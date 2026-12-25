@@ -1,0 +1,57 @@
+namespace mktg.place
+
+fn put(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } { for (name, text) in files { ground.files.write_whole("$dir/$name", text)? } }
+
+test "a project that has skills of its own is not taken for the package, and the package around the program is" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("place")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        put(shop, [("skills-manifest.json", "{\"version\":1,\"skills\":{}}"), ("package.json", "{\"name\":\"harbor-coffee\"}")])?
+        assert around("$shop/bin/mktg") is .None
+        let package = "$shop/node_modules/marketing-cli"
+        put(package, [("skills-manifest.json", "{\"version\":1,\"skills\":{}}"), ("package.json", "{\"name\":\"marketing-cli\"}")])?
+        assert around("$package/bin/mktg") == .Some(package.clone())
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MKTG_CLI_ROOT", "$shop")?) } { assert around("$package/bin/mktg") == .Some(shop.clone()) }
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MKTG_CLI_ROOT", "/nowhere")?) } { assert around("$package/bin/mktg") == .Some(package.clone()) }
+    }
+}
+
+test "the skills are laid out whole, once, and again where one is missing or was cut off" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("place")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let there = own(home, "")
+        let r = core.skills.of_package(there)?
+        for name in r.names { assert core.disk.is_file("$there/skills/$name/SKILL.md") }
+        assert r.names.len() > 50 && core.catalogs.shipped(there).len() > 0
+        assert core.disk.is_program("$there/skills/typefully/scripts/typefully.js") && !core.disk.is_program("$there/skills/cmo/SKILL.md")
+
+        let (whole, gone, cut) = ("$there/skills/cmo/SKILL.md", "$there/skills/cmo/references", "$there/skills/copy")
+        let text = core.disk.text(whole)?
+        std.os.remove_all(gone)?
+        ground.files.write_whole(whole, "---\nname: cmo")?
+        assert own(home, "") == there && core.disk.text(whole)? == text && core.disk.names(gone)?.len() > 0
+        assert !core.disk.exists(cut)
+
+        // The one before stays, for an agent that has its paths. Older ones go.
+        let above = std.path.parent(there) ?? ""
+        for old in ["first", "second"] { put("$above/$old", [("skills-manifest.json", "{}")])? }
+        std.os.remove_all(there)?
+        assert own(home, "") == there
+        assert core.disk.names(above)?.len() == 2
+    }
+}
+
+test "where the home folder may not be written the skills lie in the temporary one, and only in one of our own" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("place")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (home, ours, open) = ("${tmp.path()}/home", "${tmp.path()}/ours", "${tmp.path()}/open")
+        for (name, mode) in [("home", 0o500u32), ("ours", 0o700), ("open", 0o777)] { std.sys.Fs.create_dir_mode("${tmp.path()}/$name", mode)? }
+        assert own(home, ours).starts_with("$ours/mktg-package/")
+        assert core.skills.of_package(own("", ours))?.names.len() > 50
+        assert (try core.skills.of_package(own(home, open))).is_err() && core.disk.names(open)?.is_empty()
+    }
+}

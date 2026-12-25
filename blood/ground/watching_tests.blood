@@ -1,0 +1,36 @@
+namespace ground.watching
+
+test "a folder made later, a file in it, another folder in its place, and a file in that one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("learn-watch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = tmp.join("outbox")?
+        let told = Atomic.new(0u64)
+        let step: u64 = 1
+        let done = false
+        let heard: u64 = 0
+        let still: u64 = 0
+        let looks: u64 = 0
+        // Each step waits for word of the one before it, and then for four looks without any, so that
+        // a late word of one step is not taken for the next.
+        watch_folder(folder, {
+            => looks += 1
+            let n = told.load(.Acquire)
+            still = if n == heard { still + 1 } else { 0 }
+            if done && n > heard { step += 1; done = false }
+            heard = n
+            if !done && still >= 4 {
+                done = true
+                match step {
+                    1 => std.sys.Fs.make_dir_all(folder) ?? ()
+                    2 => std.sys.write_text("$folder/a.json", "{}") ?? ()
+                    3 => { std.sys.Fs.remove_tree(folder) ?? (); std.sys.Fs.make_dir_all(folder) ?? () }
+                    4 => std.sys.write_text("$folder/b.json", "{}") ?? ()
+                    _ => ()
+                }
+            }
+            looks < 80 && step < 5
+        }, { => let _ = told.fetch_add(1, .AcqRel); true })?
+        assert step == 5
+    }
+}

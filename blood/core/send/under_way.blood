@@ -1,0 +1,101 @@
+/// A sign-in that is under way, between two commands: `~/.mktg/send/connecting/<id>.json`, which only its owner reads.
+/// One at a time: a new one takes the place of any other, and whoever listens for the old one sees that it is gone.
+namespace core.connecting
+
+/// Where the person stands. Those that need no file are `Ready`, `NotThisPost` and `NeedsPerson`.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum State { Ready, Waiting, Paste, Key, Connected, Refused, Expired, WrongAccount, NotThisPost, NeedsPerson, Down }
+
+/// `good_until`: `None` when it does not end.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct As { pub id: str, pub name: str, pub good_until: Option<str> }
+
+/// The half of a sign-in that proves the answer is ours. `state`: the word that comes back with it. `back`: where the
+/// page was told to come back to. It leaves the file once, to be used, and nothing that is shown holds it.
+@derive(std.Json)
+struct Secret { state: str, back: str, kept: Map<str, str> }
+
+/// `again`: the account that is brought back; no other one is taken. `asks`: the field of the place, "address" for the
+/// whole address of a page, or "code". `tries`: how often the place did not answer. `told`: what was said last, so that
+/// nothing is said twice. `values`: what was filled in so far, as secret as `secret`: it can hold the key of an app.
+@derive(std.Json)
+struct UnderWay {
+    id: str, place: str, project: str, post: Option<str>, again: Option<str>, @std.Json(omit_empty) expected: Option<str> = .None
+    state: State, since: str, until: str
+    link: Option<str> = .None, opened: bool = false, asks: Option<str> = .None, why: Option<str> = .None, account: Option<As> = .None
+    // Only the original launcher context may reopen a guarded sign-in.
+    @std.Json(omit_empty) opener: Option<str> = .None
+    tries: u64 = 0, told: Option<str> = .None, values: Map<str, str>, secret: Option<Secret> = .None
+}
+/// Something is still expected of the person.
+fn UnderWay.is_open(c: UnderWay) -> bool { c.state is .Waiting | .Paste | .Key }
+fn UnderWay.is_over(c: UnderWay) -> bool needs { std.sys.Clock } { c.is_open() && core.steps.left(c.until) < 0 }
+
+priv fn folder(home: str) -> str { "$home/.mktg/send/connecting" }
+priv fn file_of(home: str, id: str) -> str { "${folder(home)}/$id.json" }
+pub fn is_id(id: str) -> bool { ground.rx.of(r"^cn_[a-z0-9]{4,12}$", "").test(id) }
+
+/// Without the letters that look alike.
+const LETTERS: str = "abcdefghjkmnpqrstuvwxyz23456789"
+fn new_id() -> str needs { ground.hash.CommonCrypto } {
+    let id = "cn_"
+    for b in core.steps.of_hex(ground.hash.random_hex(6)) { id.push_byte(LETTERS.byte(b.to_u64() % LETTERS.len()) & 127) }
+    id
+}
+
+/// `None`: another one took its place, or it never was. One that is half written or damaged is none either: a new one
+/// takes its place, and no account is lost with it.
+fn under_way(home: str, id: str) -> Option<UnderWay> needs { std.sys.Fs } {
+    if !is_id(id) { return .None }
+    let .Some(text) = core.disk.text_or_none(file_of(home, id)) else { return .None }
+    ground.js.decoded<UnderWay>(text)
+}
+priv fn ids(home: str) -> Vec<str> needs { std.sys.Fs } {
+    [ground.text.without_end(name, ".json") for name in core.disk.names_or_none(folder(home)) if name.ends_with(".json") && is_id(ground.text.without_end(name, ".json"))]
+}
+/// The one that waits for a key of this place.
+fn waits_for_key(home: str, place: str) -> Option<UnderWay> needs { std.sys.Fs } {
+    for id in ids(home) { if under_way(home, id) is .Some(c) && c.place == place && c.state == .Key { return .Some(c) } }
+    .None
+}
+
+/// Two that start at the same moment go one after the other, so one of them is left.
+fn start(home: str, c: UnderWay) needs { ground.files.Turns } fails { core.Refusal } {
+    let turn = core.turns.hold_in_send(home, "connecting", core.turns.MOMENT_MS) catch { no => fail core.io(folder(home), no.why()) }
+    defer turn.release()
+    ground.files.make_folder(folder(home), 0o700) catch { std.sys.IoError { kind, .. } => fail core.io(folder(home), core.disk.why(kind)) }
+    for id in ids(home) { if id != c.id { ground.files.clear(file_of(home, id)) } }
+    write(home, c)?
+}
+priv fn write(home: str, c: UnderWay) needs { ground.files.Turns } fails { core.Refusal } { core.turns.put(file_of(home, c.id), "${std.json.encode(c)}\n")? }
+
+/// One change at a time, on what is there by then. `edit`: false leaves it as it is. `None`: it is gone, and stays so.
+fn change(home: str, id: str, edit: |mut UnderWay| -> bool from { edit }) -> Option<UnderWay> needs { ground.files.Turns } fails { core.Refusal } {
+    if under_way(home, id) is .None { return .None }
+    let turn = core.turns.hold(file_of(home, id), core.turns.MOMENT_MS) catch { no => fail core.io(file_of(home, id), no.why()) }
+    defer turn.release()
+    let c = under_way(home, id) ?? return .None
+    if edit(mut c) { write(home, c)? }
+    .Some(c)
+}
+
+/// Only one program listens for the browser. `None`: another one does.
+fn listening(home: str, id: str) -> Option<ground.lock.Held> needs { ground.files.Turns } fails { core.Refusal } {
+    alone(home, "$id.listening")?
+}
+
+/// A waiter can be a different program from the one listening for the callback.
+/// The browser lock must never keep the listener from writing its answer.
+fn opening(home: str, id: str) -> Option<ground.lock.Held> needs { ground.files.Turns } fails { core.Refusal } {
+    alone(home, "$id.opening")?
+}
+
+priv fn alone(home: str, name: str) -> Option<ground.lock.Held> needs { ground.files.Turns } fails { core.Refusal } {
+    let held = core.turns.hold("${folder(home)}/$name", 0) catch {
+        core.turns.NoTurn.Held { .. } => return .None
+        core.turns.NoTurn.Closed { why } => fail core.io(folder(home), why)
+    }
+    .Some(move held)
+}

@@ -1,0 +1,121 @@
+/// The few things every reader of an answer needs. Answers come from many services, so nothing in one is trusted to be
+/// there or to be what it says.
+namespace core.teardown.read
+
+pub struct Draft { pub text: str, pub seen: bool, pub url: str }
+pub struct DraftPiece { pub label: str, pub title: str, pub words: Option<str> = .None, pub url: str, pub picture: Option<str> = .None, pub at: Option<str> = .None, pub facts: Vec<str> = [] }
+/// `doubt`: why an answer was left out, such as an account with the same name that is somebody else's.
+pub struct Read { pub findings: Vec<Draft> = [], pub pieces: Vec<DraftPiece> = [], pub doubt: Option<str> = .None }
+/// `day`: when the answer came, so that the same answer always reads the same. `look`: where a person would look for it.
+pub struct About { pub facts: core.teardown.Facts, pub day: str, pub look: str }
+
+/// What this answer says about the brand. `.None`: it answered, and there was nothing.
+pub fn of(id: core.teardown.Id, answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    match id {
+        .Home => .Some(home(answer, about)), .Pricing => .Some(pricing(answer, about)), .Start => .Some(start(answer, about))
+        .MetaAds => meta_ads(answer, about), .GoogleAds => google_ads(answer, about), .TiktokAds => tiktok_ads(answer, about), .LinkedinAds => linkedin_ads(answer, about)
+        .SearchSize => search_size(answer, about), .Keywords => keywords(answer, about), .TopPages => top_pages(answer), .Pages => site_pages(answer, about)
+        .Links => links(answer, about), .WhoLinks => who_links(answer, about)
+        .Chatgpt => ai_answer("ChatGPT", answer, about), .GoogleAi => ai_answer("Google's AI", answer, about)
+        .Instagram => instagram(answer, about), .Tiktok => tiktok(answer, about), .Youtube => youtube(answer, about), .Linkedin => linkedin(answer, about)
+        .Reddit => reddit(answer, about), .AppReviews => app_reviews(answer, about)
+        .Interest => interest(answer, about), .Story => story(answer, about), .Emails => emails(answer, about), .Headlines => headlines(answer, about)
+        .Prices => prices(answer), .Tools => tools(answer, about), .Mail => mail(answer, about)
+    }
+}
+
+const TEXT: u64 = 400
+/// The words on one line, cut at a word. `.None` when there are none.
+pub fn flat(typed: str, most: u64) -> Option<str> {
+    let one = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.rx.of(r"[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+", "g").replace_all(typed, { _ => " " }), { _ => " " }))
+    if one == "" { return .None }
+    if ground.text.units(one) <= most { return .Some(one) }
+    .Some("${ground.rx.of(r"\s+\S*$", "").replace_all(ground.text.first_units(one, most), { _ => "" })}…")
+}
+priv fn text(v: std.json.Value, key: str, most: u64) -> Option<str> { flat(core.shape.text(v, key)?, most) }
+/// A number that counts something. 0 for anything else.
+priv fn num(v: std.json.Value, key: str) -> f64 { if core.shape.number(v, key) is .Some(n) && n >= 0.0 { n } else { 0.0 } }
+priv fn first(v: std.json.Value, key: str) -> std.json.Value { let all = core.shape.list(v, key); if all.len() > 0 { all[0].clone() } else { .Null } }
+pub fn or(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(_) { a.clone() } else { b.clone() } }
+/// The names in a list of texts.
+priv fn texts(v: std.json.Value, key: str) -> Vec<str> { [t.clone() for one in core.shape.list(v, key) if one.as_str() is .Some(t)] }
+
+pub fn web(typed: str) -> Option<str> { if core.site.address.read(typed) is .Some(u) { .Some(u.text.clone()) } else { .None } }
+priv fn link(v: std.json.Value, key: str) -> Option<str> { web(core.shape.text(v, key)?) }
+priv fn path_of(url: str) -> str { if core.site.address.read(url) is .Some(u) { u.path.clone() } else { "/" } }
+priv fn parts_of(url: str) -> Vec<str> { [p.clone() for p in path_of(url).split("/") if p != ""] }
+/// The first that a browser can show from another page: https, and not in Apple's own form.
+pub fn picture(all: [str]) -> Option<str> {
+    for typed in all { if web(typed) is .Some(url) && url.starts_with("https://") && !ground.rx.of(r"\.hei[cf](?:$|\?)", "i").test(url) { return .Some(url) } }
+    .None
+}
+
+/// 2026-12-22 from a date, a time in seconds or a time in words. A time without a zone keeps its own day, wherever this
+/// computer is.
+priv fn day(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(.Str(typed)) { return day_in(typed) }
+    let n = core.shape.number(v, key)?
+    if n < 0.0 || n > 253_402_300_799.0 { return .None }
+    .Some(ground.dates.iso(std.time.Timestamp { ns: (n * 1000.0).to_i64() * 1_000_000 })[0..10].clone())
+}
+priv fn day_in(typed: str) -> Option<str> {
+    let t = ground.text.trim(typed)
+    if core.days.moment(t) is .Some(at) { return .Some(ground.dates.iso(at)[0..10].clone()) }
+    if ground.rx.of(r"^\d{4}-\d{2}(?:-\d{2})?", "").first(t, 0) is .Some(f) {
+        let begin = f.text(t, 0)
+        let whole = if begin.len() == 7 { "$begin-01" } else { begin }
+        return if core.days.is_day(whole) { .Some(whole) } else { .None }
+    }
+    if ground.dates.of_mail(t) is .Some(at) { return .Some(ground.dates.iso(at)[0..10].clone()) }
+    let (words, turned) = (ground.rx.of(r"^(?:\w{3,9},?\s+)?([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b", ""), ground.rx.of(r"^(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b", ""))
+    if words.first(t, 0) is .Some(f) { return named_day(f.text(t, 1), f.text(t, 2), f.text(t, 3)) }
+    if turned.first(t, 0) is .Some(f) { return named_day(f.text(t, 2), f.text(t, 1), f.text(t, 3)) }
+    .None
+}
+priv fn named_day(month: str, day: str, year: str) -> Option<str> {
+    let at = "janfebmaraprmayjunjulaugsepoctnovdec".find(std.text.ascii_lower_str(month)[0..3]) catch { std.NotFound {} => return .None }
+    if at % 3 != 0 { return .None }
+    let whole = "$year-${two(at / 3 + 1)}-${if day.len() == 1 { "0$day" } else { day.clone() }}"
+    if core.days.is_day(whole) { .Some(whole) } else { .None }
+}
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn say(n: f64) -> str { core.say.commas(std.f64.round(n)) }
+priv fn count(n: f64, one: str, more: str) -> str { "${say(n)} ${if n == 1.0 { one } else { more }}" }
+priv fn len<T>(all: [T]) -> f64 { all.len().to_f64() }
+priv fn quoted(words: str, most: u64) -> str { "\"${(flat(words, most) ?? "").replace("\"", "'")}\"" }
+priv const QUOTE: u64 = 110
+/// "the United States" from US.
+priv fn country_name(code: str) -> str needs { ground.text.Icu } {
+    let name = ground.text.country(code)
+    let known = if name == "" { code.clone() } else { name }
+    if ground.rx.of(r"^(?:United|Netherlands|Philippines)", "").test(known) { "the $known" } else { known }
+}
+/// The value that comes most often, with how often. The first of two that come as often.
+priv fn most_often(values: [str]) -> Option<(str, f64)> {
+    let times: Map<str, f64> = Map.new()
+    for v in values { times.insert(v.clone(), (times.lookup(v) ?? 0.0) + 1.0) }
+    top(times)
+}
+priv fn top(times: Map<str, f64>) -> Option<(str, f64)> {
+    let best: Option<(str, f64)> = .None
+    for (value, n) in times.entries() { if best is .Some((_, known)) && known >= n { continue }; best = .Some((value.clone(), n)) }
+    best
+}
+priv fn once(all: [str]) -> Vec<str> { let out: Vec<str> = []; for s in all { if !out.contains(s) { out.push(s.clone()) } }; out }
+priv fn joined(all: [str], most: u64) -> str { let shown: Vec<str> = [all[i].clone() for i in 0..std.num.min(all.len(), most)]; std.text.join(shown, ", ") }
+/// With a capital, for a name in small letters.
+pub fn capital(name: str) -> str { let begin = name[0..std.num.min(1, name.len())].clone(); let rest = name[begin.len()..name.len()].clone(); "${std.text.ascii_upper_str(begin)}$rest" }
+priv fn left_out(doubt: str) -> Read { Read { doubt: .Some(doubt.clone()) } }
+
+/// Small letters and numbers only, however they are written.
+priv fn letters(s: str) -> str needs { ground.text.Icu } { ground.rx.of(r"[^\p{L}\p{N}]", "gu").replace_all(ground.text.normal(ground.text.lower(s), .Nfkd), { _ => "" }) }
+/// The first part of its address: "breadbox" of breadbox.example.
+priv fn short(f: core.teardown.Facts) -> str { f.domain[0..ground.text.place(f.domain, ".") ?? f.domain.len()].clone() }
+/// False when a name that came back shares nothing with the brand's, so that it is probably somebody else.
+priv fn is_theirs(name: str, f: core.teardown.Facts) -> bool needs { ground.text.Icu } {
+    let theirs = letters(name)
+    if theirs == "" { return false }
+    for one in [f.brand.clone(), f.search.clone(), short(f)] { let known = letters(one); if theirs.contains(known) || known.contains(theirs) { return true } }
+    false
+}

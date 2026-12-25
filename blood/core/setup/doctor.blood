@@ -1,0 +1,261 @@
+/// Whether everything is there that the marketing needs: the brand, the skills, the programs, the keys and Studio.
+namespace core.doctor
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Pass, Warn, Fail }
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Severity { Info, Warn, Error }
+
+/// `fix`: what to do about it.
+@derive(std.Json)
+pub struct Check { pub name: str, pub status: Status, @std.Json(omit_empty) pub severity: Option<Severity> = .None, pub detail: str, @std.Json(omit_empty) pub fix: Option<str> = .None }
+
+/// Only some jobs need it, and the job says so when it comes.
+pub fn Check.is_for_later(c: Check) -> bool { c.status == .Warn && (c.severity == .Some(.Info) || c.name.starts_with("integration-") || c.name.starts_with("catalog-")) }
+
+pub struct Section { pub title: str, pub checks: Vec<Check> }
+
+@derive(std.Copy, std.Json)
+pub struct Summary { pub total: u64, pub passed: u64, pub warned: u64, pub failed: u64 }
+
+/// `studio`: the program that starts it.
+pub struct Where { pub root: str, pub home: str, pub ours: core.published.Ours, pub studio: Option<str> }
+
+pub bundle Looking = { core.cleanup.Looking, ground.text.Icu, std.os.Libc, std.sys.Clock }
+
+/// The parts one after the other. What cannot be looked at is a check that failed, never one that is left out. Without the
+/// brand folder there is nothing to say about the rest.
+pub fn look(w: Where, asked: str) -> Vec<Section> needs { Looking } fails { core.Refusal } {
+    let skills = try core.skills.of_package(w.ours.package)
+    let extra: Vec<Section> = [
+        .{ title: "External Skills", checks: outside(w.root) }, .{ title: "Integrations", checks: match skills { .Ok(r) => keys(r), .Err(_) => [] } }, .{ title: "Catalogs", checks: services(w) }
+    ]
+    let out: Vec<Section> = [
+        .{ title: "Brand", checks: brand(w.root)? }, .{ title: "Skills", checks: apps(w, asked) }, .{ title: "Graph", checks: match skills { .Ok(r) => [graph(r)], .Err(e) => [.{ name: "skill-graph", status: .Warn, detail: e.message.clone() }] } }
+        .{ title: "Tools", checks: programs(w.home) }
+    ]
+    for s in extra { if s.checks.len() > 0 { out.push(.{ title: s.title.clone(), checks: s.checks.clone() }) } }
+    out.push(.{ title: "Studio", checks: [match w.studio {
+        .Some(path) => .{ name: "studio-launcher-resolves", status: .Pass, detail: "Studio launcher resolves ($path)" }
+        .None => Check {
+            name: "studio-launcher-resolves", status: .Warn, severity: .Some(.Info), detail: "Studio is not in this installation"
+            fix: .Some("Reinstall: npm i -g marketing-cli - or set MKTG_STUDIO_BIN=/abs/path/to/mktg-studio")
+        }
+    }] })
+    out
+}
+
+pub fn every(all: [Section]) -> Vec<Check> {
+    let out: Vec<Check> = []
+    for s in all { for c in s.checks { out.push(c.clone()) } }
+    out
+}
+
+pub fn summary(all: [Check]) -> Summary {
+    let out = Summary { total: all.len(), passed: 0, warned: 0, failed: 0 }
+    for c in all { match c.status { .Pass => out.passed += 1, .Warn => out.warned += 1, .Fail => out.failed += 1 } }
+    out
+}
+pub fn Summary.line(s: Summary) -> str { "${s.passed} passed, ${s.warned} warned, ${s.failed} failed" }
+
+// --- The brand
+
+priv fn brand(root: str) -> Vec<Check> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let files = core.brand.all(root)?
+    // A folder without marketing is not broken. The set-up writes what is needed.
+    if !files.view_of().any({ s => s.exists }) {
+        return [Check { name: name.clone(), status: .Warn, detail: "This project is not set up yet", fix: .Some("mktg start --json") } for name in ["brand-profiles", "brand-append"]]
+    }
+    // The set-up writes a file when a step needs it, so there a missing one is no fault.
+    let as_needed = core.disk.is_file("$root/${core.start.FILE}")
+    let (profiles, growing, gone, gone_growing, old, there, blank): (u64, u64, Vec<str>, Vec<str>, Vec<str>, u64, Vec<str>) = (0, 0, [], [], [], 0, [])
+    for s in files {
+        let name = s.file.name.clone()
+        if !s.exists && as_needed { continue }
+        if s.file.grows() { growing += 1; if !s.exists { gone_growing.push(name) }; continue }
+        profiles += 1
+        match s.freshness() { .Missing => { gone.push(name); continue }, .Template => blank.push(name), .Stale => old.push(name), .Current => {} }
+        there += 1
+    }
+    let out: Vec<Check> = []
+    out.push(if gone.len() > 0 { not_there("brand-profiles", gone) }
+        else if old.len() > 0 { .{ name: "brand-profiles", status: .Warn, detail: "${old.len()} stale: ${std.text.join(old, ", ")}", fix: .Some("mktg brand freshness --json") } }
+        else { .{ name: "brand-profiles", status: .Pass, detail: "$profiles profile files present and current" } })
+    if blank.len() > 0 {
+        out.push(.{ name: "brand-content", status: .Warn, detail: "${blank.len()} files still have template content: ${std.text.join(blank, ", ")}", fix: .Some("Run /cmo to populate brand files with real content") })
+    } else if there > 0 { out.push(.{ name: "brand-content", status: .Pass, detail: "$there profile files have real content" }) }
+    out.push(if gone_growing.len() > 0 { not_there("brand-append", gone_growing) } else { .{ name: "brand-append", status: .Pass, detail: "$growing append-only files present" } })
+    out
+}
+priv fn not_there(name: str, files: Vec<str>) -> Check { .{ name: name.clone(), status: .Fail, detail: "Missing: ${std.text.join(files, ", ")}", fix: .Some("mktg init") } }
+
+// --- The skills
+
+/// No app at all with skills is a fault. One app without them, beside another that has them, is a choice.
+pub fn apps(w: Where, asked: str) -> Vec<Check> needs { core.cleanup.Looking, ground.text.Icu } {
+    let l = core.host_report.look(w.ours, w.home)
+    let reports = l.of(core.hosts.of(asked, w.home))
+    let anywhere = reports.view_of().any({ r => r.state != .Missing })
+    let out: Vec<Check> = []
+    for r in reports {
+        let first = out.len() == 0
+        let c = Check {
+            name: if first { "skills" } else { "skills-${r.host}" }, status: .Warn
+            detail: if r.far_apart { "${r.detail}. Some skills may not work" } else { r.detail.clone() }
+            fix: if r.commands.len() > 0 { .Some(std.text.join(r.commands, " && ")) } else { .None }
+        }
+        match r.state {
+            .Ready => c.status = .Pass
+            .Missing => if first && !anywhere { c.status = .Fail } else { c.severity = .Some(.Info) }
+            // A patch apart still works together.
+            .Behind | .CliBehind => if r.route == .Plugin && !r.far_apart { c.status = .Pass; c.severity = .Some(.Info) }
+            .Copies | .Off => {}
+        }
+        out.push(c)
+    }
+    let old = l.cleanup.remove.len()
+    if old > 0 {
+        out.push(.{ name: "old-files", status: .Warn, detail: "$old old marketing-cli ${if old == 1 { "file or folder is" } else { "files and folders are" }} left in agent app folders", fix: .Some("mktg cleanup") })
+    }
+    let twice = [k.clone() for k in l.cleanup.kept if k.twice_in.len() > 0]
+    if twice.len() > 0 {
+        let apps: Vec<str> = []
+        for k in twice { for app in k.twice_in { if !apps.contains(app) { apps.push(app.clone()) } } }
+        out.push(.{
+            name: "skills-twice", status: .Warn, detail: "${std.text.join(apps, " and ")} shows ${std.text.join([k.name.clone() for k in twice], ", ")} twice, once from the plugin and once from a copy"
+            fix: .Some("Keep one. To keep the plugin's, delete ${std.text.join([k.path.clone() for k in twice], " and ")}")
+        })
+    }
+    out
+}
+
+priv fn graph(r: core.skills.Registry) -> Check {
+    let g = core.skill_graph.of(r)
+    let (skills, edges) = g.size()
+    if g.has_cycles { .{ name: "skill-graph", status: .Warn, detail: "Dependency cycle detected - skill execution order is undefined" } }
+    else { .{ name: "skill-graph", status: .Pass, detail: "No cycles ($skills skills, $edges edges)" } }
+}
+
+/// The skills that the project added from another folder.
+priv fn outside(root: str) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
+    let project = core.skills.of_project(root) catch { r => return [.{ name: "external-skills", status: .Fail, detail: r.message, fix: r.fixes.get_cloned(0) }] }
+    let all = core.shape.child(project, "external_skills")
+    let names = core.shape.names(all)
+    let (out, healthy): (Vec<Check>, u64) = ([], 0)
+    for key in names {
+        let e = core.shape.child(all, key)
+        let (name, at) = (core.shape.said(e, "name"), core.shape.said(e, "source_path"))
+        if core.disk.is_file("$at/SKILL.md") { healthy += 1 } else {
+            out.push(.{ name: "external-$name", status: .Fail, detail: "External skill '$name' source missing: $at", fix: .Some("Re-install the skill or remove with: mktg skill unregister $name --confirm") })
+        }
+        for env in core.shape.texts(e, "env_vars") {
+            if (std.sys.Env.var(env) ?? "") == "" { out.push(.{ name: "external-env-$name-$env", status: .Warn, detail: "External skill '$name' needs $env but it is not set" }) }
+        }
+    }
+    if names.len() == 0 { return [] }
+    if out.len() == 0 { return [.{ name: "external-skills", status: .Pass, detail: "${names.len()} external skill${if names.len() == 1 { "" } else { "s" }} healthy" }] }
+    if healthy == 0 { return out }
+    let with: Vec<Check> = [.{ name: "external-skills", status: .Warn, detail: "$healthy/${names.len()} external skills healthy" }]
+    for c in out { with.push(c.clone()) }
+    with
+}
+
+// --- Programs, keys and services
+
+/// None of them is needed by mktg itself, so a missing one is a note.
+priv fn programs(home: str) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Check> = []
+    for (name, how) in core.ready.PROGRAMS {
+        out.push(if name == "remotion" { remotion(home, how) }
+            else if core.ready.has_program(name) { .{ name: "cli-$name", status: .Pass, detail: "$name found" } }
+            else if name == "bun" { .{ name: "cli-bun", status: .Warn, detail: "Marketing Studio needs Bun, and it is not on this computer. Everything else works without it", fix: .Some(how.clone()) } }
+            else { .{ name: "cli-$name", status: .Warn, severity: .Some(.Info), detail: "$name not found (optional)", fix: .Some(how.clone()) } })
+    }
+    out
+}
+priv fn remotion(home: str, how: str) -> Check needs { std.sys.Env, std.sys.Fs } {
+    let runs = std.text.join(["$p:${if core.ready.has_program(p) { "ok" } else { "missing" }}" for p in ["node", "npx", "ffmpeg"]], " ")
+    let all = core.remotion.copies(home)
+    let c = Check { name: "cli-remotion", status: .Pass, severity: .Some(.Info), detail: "" }
+    if all.len() == 0 {
+        c.fix = .Some(how.clone())
+        c.detail = if core.ready.has_program("remotion") { "remotion CLI found (no official Remotion plugin detected; $runs)" } else { "remotion plugin not installed (optional; $runs)" }
+        return c
+    }
+    let newest = core.remotion.newest(all)
+    let every = std.text.join(["${a.app}@${a.version}" for a in all], ", ")
+    let old = std.text.join(["${a.app}@${a.version}" for a in all if core.semver.compare(a.version, newest) == .Less], ", ")
+    if old == "" { c.detail = "remotion plugin detected: $every ($runs)"; return c }
+    c.status = .Warn
+    c.detail = "remotion plugin stale copies detected: $old (latest local: $newest; all: $every; $runs)"
+    c.fix = .Some("Update stale Remotion plugin copies to $newest ($how)")
+    c
+}
+
+/// Each key that a skill asks for, in the order in which the skills name them.
+priv fn keys(r: core.skills.Registry) -> Vec<Check> needs { std.sys.Env } {
+    let seen: Vec<str> = []
+    for i in 0..r.names.len() { for env in core.shape.texts(r.entries[i], "env_vars") { if !seen.contains(env) { seen.push(env.clone()) } } }
+    let out: Vec<Check> = []
+    for env in seen {
+        let users = std.text.join(r.with("env_vars", env), ", ")
+        out.push(if (std.sys.Env.var(env) ?? "") != "" { .{ name: "integration-$env", status: .Pass, detail: "$env set ($users)" } }
+            else { .{ name: "integration-$env", status: .Warn, detail: "$env not set - used by $users when that integration path is selected" } })
+    }
+    out
+}
+
+priv fn services(w: Where) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
+    let all = core.catalogs.all(w.ours.package, w.root) catch { core.catalogs.Trouble { why, .. } => {
+        return [.{ name: "catalogs-manifest", status: .Fail, detail: why, fix: .Some("mktg catalog list --json  (shows structured error envelope)") }]
+    } }
+    let out: Vec<Check> = []
+    for s in all {
+        let missing = s.missing()
+        out.push(if missing.len() == 0 { .{ name: "catalog-${s.name}", status: .Pass, detail: "${s.name} configured (${core.shape.said(s.entry, "transport")} -> ${s.base() ?? "null"})" } } else {
+            .{ name: "catalog-${s.name}", status: .Warn, detail: "${s.name} unconfigured - missing: ${std.text.join(missing, ", ")}", fix: .Some("mktg catalog info ${s.name} --json  (shows required env vars + docs_url)") }
+        })
+    }
+    out
+}
+
+// --- Repairs
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Outcome { Fixed, Skipped, Failed }
+@derive(std.Json)
+pub struct Fix { pub check: str, pub action: str, pub result: Outcome, pub detail: str }
+
+/// Why only a person can repair it, or `.None`.
+priv fn by_hand(name: str) -> Option<str> {
+    if name == "brand-content" { return .Some("Template content requires human/agent input \u{2014} run /cmo") }
+    if name == "old-files" { return .Some("Look at the list first, then confirm it yourself") }
+    if name == "skill-graph" { return .Some("Dependency cycles require manual skill editing") }
+    if name == "skills" || name.starts_with("skills-") { return .Some("The app's own installer adds the plugin. Run the command yourself") }
+    if name.starts_with("cli-") { return .Some("System tools must be installed manually") }
+    if name.starts_with("catalog-") { return .Some("It needs a key or an address that only you can set") }
+    if name.starts_with("integration-") { return .Some("Environment variables must be set manually") }
+    .None
+}
+
+/// Puts the missing brand files there, and says of every other fault who repairs it.
+pub fn repair(root: str, all: [Check], blanks: [(str, str)], dry: bool) -> Vec<Fix> needs { ground.files.Turns } {
+    let out: Vec<Fix> = []
+    for c in all {
+        let .Some(action) = c.fix else { continue }
+        if c.status == .Pass { continue }
+        let fix = Fix { check: c.name.clone(), action: action.clone(), result: .Skipped, detail: "" }
+        if by_hand(c.name) is .Some(why) { fix.detail = why } else if c.name is "brand-profiles" | "brand-append" {
+            try {
+                let made = core.brand.begin(root, blanks, dry)?.created
+                fix.result = .Fixed
+                fix.detail = if made.len() > 0 { "Created ${std.text.join(made, ", ")}" } else { "All brand files already exist" }
+            } catch { r => { fix.result = .Failed; fix.detail = r.message } }
+        } else { fix.detail = "No auto-fix available for ${c.name}" }
+        out.push(fix)
+    }
+    out
+}

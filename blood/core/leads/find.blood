@@ -1,0 +1,233 @@
+/// Finds companies, and shows them before anything is saved. Firecrawl searches the web and reads the lists it finds,
+/// treg asks its company data. Both are asked at the same time. As `src/core/leads/find.ts`.
+namespace core.leads
+
+const FREE_LOOK: str = "Your CMO can look on public pages, for free"
+/// Of what a search of the web finds, how many lists are opened.
+const LISTS_READ: u64 = 3
+const MOST_LIST_BYTES: u64 = 5_000_000
+/// A search takes a minute or two. One that is still open after five was cut off.
+const SEARCH_ENDS: i64 = 300
+
+/// Whom to ask what. Every entry goes out at the same time. `news`: the pages found are news, and none of them is opened.
+struct Asking { priv q: core.sources.Question, priv from: Vec<core.sources.Id>, priv is_web: bool, priv news: bool = false }
+priv fn web(words: str, limit: u64) -> Asking { .{ q: .Search { words: words.clone(), limit: std.num.clamp(limit, 10, 20) }, from: [.FirecrawlOpen, .Firecrawl], is_web: true } }
+priv fn asks_for(way: Way, f: Filters) -> Vec<Asking> {
+    let words = ground.text.trim("${f.industry} ${f.words}")
+    match way {
+        .News => [.{ q: .News { words: words.clone(), limit: f.limit }, from: [.Treg], is_web: false, news: true }, Asking { news: true, ..web("$words news", f.limit) }]
+        .Similar => {
+            let out: Vec<Asking> = []
+            for site in f.like {
+                out.push(.{ q: .Company { about: .Similar, company: .{ site: site.clone(), name: "" }, role: "", limit: f.limit }, from: [.Treg], is_web: false })
+                out.push(web("companies like $site", f.limit))
+            }
+            out
+        }
+        _ => [.{ q: .Companies { words: f.words.clone(), place: f.place.clone(), industry: f.industry.clone(), limit: f.limit }, from: [.Treg], is_web: false }, web(ground.text.trim("$words ${f.place}"), f.limit)]
+    }
+}
+priv fn price_of(asks: [Asking]) -> Vec<Price> needs { core.sources.Asks } fails { core.Refusal } {
+    let prices: Vec<Price> = []
+    for a in asks {
+        if !a.is_web { for o in core.sources.offers(a.q, a.from)? { add_price(mut prices, o, 1) }; continue }
+        add_reading(mut prices, a.q, 1)?
+        if !a.news { add_reading(mut prices, .Page { url: "https://example.com/", country: COUNTRY.clone() }, LISTS_READ)? }
+    }
+    said_prices(prices)?
+}
+
+/// A sentence, the words it was turned into, or both. A given word wins over the one from the sentence, and an empty one
+/// takes away what the sentence said.
+priv fn read_search(input: std.json.Value, fallback: Option<str>) -> (str, Way, Filters) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let say = f.optional_text("say") ?? (fallback ?? "").clone()
+    let (way, filters) = read_sentence(say)
+    let given: Vec<str> = f.optional_list("like")
+    let like: Vec<str> = []
+    for l in given { if site_of(l) is .Some(s) { like.push(s) } else { f.wrong("like", "must hold web addresses, such as acme.com") } }
+    if f.has("way") { way = WAY[f.choice("way", WAYS)] } else if !like.is_empty() { way = .Similar }
+    filters.words = word(mut f, "words", filters.words)
+    filters.place = word(mut f, "place", filters.place)
+    filters.industry = word(mut f, "industry", filters.industry)
+    filters.role = word(mut f, "role", filters.role)
+    if !like.is_empty() { filters.like = like }
+    if f.has("limit") { filters.limit = std.num.clamp(f.number_from("limit", "how many to find", 1.0), 1.0, MOST_FOUND.to_f64()).to_u64() }
+    finish(f)?
+    if way is .Similar && filters.like.is_empty() { fail core.invalid("Say which companies they should be like, by their sites", []) }
+    if !(way is .Similar) && filters.words == "" && filters.industry == "" { fail core.invalid("Say who to look for, such as: 20 coffee roasters in Ontario that sell online", []) }
+    (if say == "" { say_search(way, filters) } else { say }, way, filters)
+}
+priv fn word(mut f: core.fields.Fields, key: str, said: str) -> str needs { ground.text.Icu } { if f.take(key).as_str() == .Some("") { "" } else { f.optional_text(key) ?? said.clone() } }
+
+priv fn short_id() -> str needs { ground.hash.CommonCrypto } { ground.hash.random_hex(4) }
+pub fn Search.is_going_on(s: Search) -> bool needs { std.sys.Clock } { s.state == "searching" && core.days.is_fresh(s.at, SEARCH_ENDS) }
+
+/// The words it chose and the price. Without `dry` it is saved, so that whoever looks sees it before anybody answers, and
+/// [[look]] does the rest.
+pub fn begin_find(root: str, input: std.json.Value, by: str, dry: bool) -> Search needs { core.sources.Asks } fails { core.Refusal } {
+    let l = load(root)?
+    let (ask, way, filters) = read_search(input, if l.fit is .Some(fit) { .Some(fit.who.clone()) } else { .None })?
+    let price = price_of(asks_for(way, filters))?
+    let trouble: Vec<str> = if price.any({ p => p.can }) { [] } else { [FREE_LOOK.clone()] }
+    let search = Search { id: short_id(), ask, way, filters, by: by.clone(), at: core.now(), price, state: "searching", trouble }
+    if !dry { change(root, false, { mut l => l.search = .Some(search.clone()) })? }
+    search
+}
+
+struct Raws { priv found: Vec<Found>, priv cost: Cost, priv trouble: Option<str> }
+bundle Looks = { core.sources.Asks, std.tasks.Tasks }
+
+/// Asks everybody, and saves what they found beside the table.
+pub fn look(root: str, search: Search) -> Search needs { Looks } fails { core.Refusal } {
+    let before = load(root)?.forgotten
+    let asks = asks_for(search.way, search.filters)
+    let all = std.tasks.for_n_bounded(asks.len(), 4, { i => ask_one(asks[i]) catch { r => Raws { found: [], cost: Cost {}, trouble: .Some(r.message.clone()) } } })
+    let done = search.clone()
+    done.state = "found"
+    for a in all { done.cost = done.cost.and(a.cost); if a.trouble is .Some(t) && !done.trouble.contains(t) { done.trouble.push(t.clone()) } }
+    let raw = in_turn([a.found.clone() for a in all])
+    let gone: Vec<core.left_alone.Named> = []
+    change(root, false, { mut l =>
+        let (found, hidden) = l.merge(raw, search.filters.limit)
+        done.found = found
+        done.hidden = hidden
+        // Somebody began another search in the meantime. Theirs is the one to look at.
+        if l.search is .Some(now) && now.id == search.id { l.search = .Some(done.clone()) }
+        let news: Vec<core.left_alone.Named> = [f.named() for f in raw if !before.knows(f.named())]
+        gone = l.gone_from(news)
+    })?
+    // Somebody was forgotten while it searched, and the answers came after that.
+    let _ = clear_answers(root, gone, false)?
+    done
+}
+
+/// One from each in turn, so that a long list does not crowd out the others.
+priv fn in_turn(lists: Vec<Vec<Found>>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let most: u64 = 0
+    for l in lists { most = std.num.max(most, l.len()) }
+    for i in 0..most { for l in lists { if i < l.len() { out.push(l[i].clone()) } } }
+    out
+}
+priv fn name_of(s: core.sources.Id) -> str { match s { .FirecrawlOpen | .Firecrawl => "Firecrawl", .Treg => "treg", _ => s.name() } }
+priv fn or_none(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+priv fn ask_one(a: Asking) -> Raws needs { Looks } fails { core.Refusal } {
+    let out = Raws { found: [], cost: Cost {}, trouble: .None }
+    if a.is_web {
+        let asked = core.sources.ask(a.q, a.from, 1, { v => core.firecrawl.read_search(v) })?
+        out.note(asked.tried, asked.got is .Some(_), a.is_web)
+        if asked.got is .Some(got) { if a.news { for r in got.value { out.found.push(Found { name: r.title.clone(), what: or_none(bare(r.text)), url: .Some(r.url.clone()), from: ["Firecrawl"] }) } } else { out.from_search(got.value) } }
+        return out
+    }
+    if a.news {
+        let asked = core.sources.ask(a.q, a.from, 1, { v => core.companies.read_news(v) })?
+        out.note(asked.tried, asked.got is .Some(_), a.is_web)
+        if asked.got is .Some(got) { for r in got.value { out.found.push(Found { name: r.title.clone(), url: r.url.clone(), on: r.on.clone(), from: [name_of(got.source)] }) } }
+        return out
+    }
+    let asked = core.sources.ask(a.q, a.from, 1, { v => core.companies.read_listed(v) })?
+    out.note(asked.tried, asked.got is .Some(_), a.is_web)
+    if asked.got is .Some(got) {
+        for r in got.value {
+            let .Some(site) = site_of(r.site) else { continue }
+            if !can_be_lead(site) { continue }
+            let place = if r.facts.place is .Some(_) { r.facts.place.clone() } else { r.facts.country.clone() }
+            out.found.push(Found { name: plain_name(r.name ?? site.split(".")[0]), site: .Some(site), what: r.facts.what.clone(), industry: r.facts.industry.clone(), people: r.facts.people.clone(), place, from: [name_of(got.source)] })
+        }
+    }
+    out
+}
+priv fn Raws.note(mut r: Raws, tried: [core.sources.Try], answered: bool, web: bool) {
+    for t in tried { r.cost = r.cost.and(if web { Cost { credits: .Some(t.cost) } } else { Cost { usd: .Some(t.cost) } }) }
+    if !answered && tried.len() > 0 && !(tried[tried.len() - 1].state is .Empty) { r.trouble = .Some(said_of(tried[tried.len() - 1])) }
+}
+/// The sites of companies, and the companies on the lists that were found.
+priv fn Raws.from_search(mut out: Raws, results: [core.firecrawl.Found]) needs { Looks } {
+    let own: Vec<Found> = []
+    let lists: Vec<str> = []
+    for r in results {
+        let .Some(site) = site_of(r.url) else { continue }
+        if !can_be_lead(site) { continue }
+        if is_list(r.title) { if lists.len() < LISTS_READ { lists.push(r.url.clone()) }; continue }
+        let deep = [p.clone() for p in path_of(r.url).split("/") if p != ""].len()
+        if deep <= 1 { own.push(Found { name: name_from(r.title, site), site: .Some(site), what: or_none(bare(r.text)), url: .Some(r.url.clone()), from: ["Firecrawl"] }) }
+    }
+    let pages = std.tasks.for_n_bounded(lists.len(), LISTS_READ, { i => read_page(lists[i]) })
+    let all: Vec<Vec<Found>> = [own]
+    for p in pages {
+        out.cost = out.cost.and(p.cost)
+        if p.page is .Some(page) { all.push([Found { site: .Some(c.site.clone()), name: c.name.clone(), what: c.what.clone(), url: .Some(page.url.clone()), from: ["Firecrawl"] } for c in companies_on(page.markdown, page.url)]) }
+    }
+    out.found = in_turn(all)
+}
+
+/// Each company once, the surest first: those that more than one source found. And how many asked to be left alone.
+priv fn Leads.merge(l: Leads, raw: [Found], limit: u64) -> (Vec<Found>, u64) needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let known = l.ids()
+    let out: Vec<Found> = []
+    let ids: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    let hidden: Vec<str> = []
+    for r in raw {
+        let id = id_of(r.site, r.name)
+        if l.forgotten.knows(r.named()) { if !hidden.contains(id) { hidden.push(id) }; continue }
+        let one = r.clone()
+        // A list says an address in any way it likes, and some lines hold two. Whom to write to is one, or nobody.
+        if one.contact.clone() is .Some(c) { c.address = address_of(c.address ?? ""); one.contact = if c.name is .Some(_) || c.address is .Some(_) { .Some(c) } else { .None } }
+        if ids.get_cloned(id) is .Some(at) {
+            let had = out[at].clone()
+            if had.what is .None { had.what = one.what }
+            if had.industry is .None { had.industry = one.industry }
+            if had.people is .None { had.people = one.people }
+            if had.place is .None { had.place = one.place }
+            if had.contact is .None { had.contact = one.contact }
+            if had.url is .None { had.url = one.url }
+            for f in one.from { if !had.from.contains(f) { had.from.push(f.clone()) } }
+            out[at] = had
+            continue
+        }
+        one.have = known.place(id) is .Some(_)
+        ids.insert(id, out.len())
+        out.push(one)
+    }
+    out.sort_by({ a, b => b.from.len().cmp(a.from.len()) })
+    out.truncate(limit)
+    (out, hidden.len())
+}
+
+/// Looks at a list of the person's own before it goes in: a CSV file in the project, or its text.
+pub fn bring(root: str, input: std.json.Value, by: str, dry: bool) -> Search needs { ground.files.Turns, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let (file, given) = (f.optional_text("file"), f.optional_text("name"))
+    let text = f.take("text").as_str() ?? ""
+    finish(f)?
+    let name = if given is .Some(n) { n.clone() } else if file is .Some(f) { f.clone() } else { "Your list" }
+    if file is .Some(path) {
+        let real = core.project.inside(root, path) catch { r => fail core.invalid("$path: ${r.message}", []) }
+        let size = core.disk.size(real) ?? 0
+        let bytes: Option<Vec<u8>> = if core.disk.is_file(real) && size > 0 && size <= MOST_LIST_BYTES { core.disk.bytes_or_none(real) } else { .None }
+        let list: Option<(str, Letters)> = if bytes is .Some(b) { read_list(b) } else { .None }
+        let .Some((read, _)) = list else { fail core.invalid("$path is not a CSV file in this project, or it is larger than 5 MB", []) }
+        text = read
+    }
+    let raw: Vec<Found> = []
+    for line in lines_of(text).lines {
+        let site = site_of(line.site)
+        let called = plain_name(if line.name != "" { line.name.clone() } else if site is .Some(s) { s.split(".")[0].clone() } else { "" })
+        if called == "" { continue }
+        let contact = Contact { name: or_none(line.contact), role: or_none(line.role), address: or_none(line.email), found: if line.url == "" { "known" } else { line.url.clone() }, at: core.now() }
+        raw.push(Found { site, name: called, what: or_none(line.what), industry: or_none(line.industry), people: or_none(line.people), place: or_none(line.place), contact: .Some(contact), url: or_none(line.url), from: ["your list"] })
+    }
+    if raw.is_empty() { fail core.invalid("$name has no companies in it. It needs a column with their names or sites", []) }
+    let search = Search { id: short_id(), ask: name, way: .List, filters: Filters { limit: 0 }, by: by.clone(), at: core.now(), state: "found" }
+    change(root, dry, { mut l =>
+        let (found, hidden) = l.merge(raw, raw.len())
+        search.filters.limit = found.len()
+        search.found = found
+        search.hidden = hidden
+        l.search = .Some(search.clone())
+        if file is .Some(path) { let all = l.brought.clone() ?? []; let plain = std.path.normalize(path); if !all.contains(plain) { all.push(plain) }; l.brought = .Some(all) }
+    })?
+    search
+}

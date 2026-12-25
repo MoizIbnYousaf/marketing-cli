@@ -1,0 +1,43 @@
+namespace core
+
+/// Hears everything and writes down its name, for tests.
+layer Live.Kept(path: str): Live needs { std.sys.Fs } {
+    fn tell(e: Event) {
+        let (name, _) = e.frame()
+        let before = (try ground.files.read(path)).ok() ?? .None
+        let _ = (try ground.files.write_whole(path, "${before ?? ""}$name\n")).ok()
+    }
+    fn waits(agent: str) -> bool { false }
+    fn opened() -> str { "" }
+}
+
+priv fn add(title: str, dry: bool, sorry: bool) -> str needs { ground.db.Db, Live } {
+    try {
+        change<str, Refusal>(dry) { mut told =>
+            let _ = core.sql.run("INSERT INTO t (title) VALUES (?)", [core.sql.text(title)])?
+            told.tell(.PostChanged { id: 1 })
+            told.tell(.PostChanged { id: 1 })
+            if sorry { fail conflict("no", "wait") }
+            "added $title"
+        }?
+    } catch { Refusal { code, .. } => code }
+}
+
+test "a change is kept whole, and a refusal and a dry run leave nothing and tell nobody" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("core-change")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(tmp.join("marketing.db")?) } {
+            core.sql.script("CREATE TABLE t (title TEXT NOT NULL UNIQUE)")?
+            let heard = tmp.join("heard")?
+            provide { Live.Kept(heard) } {
+                assert add("one", false, false) == "added one"
+                assert add("two", true, false) == "added two"
+                assert add("three", false, true) == "CONFLICT"
+                assert add("one", false, false) == "DATABASE"
+            }
+            assert core.sql.rows("SELECT title FROM t", [])?.json() == "[{\"title\":\"one\"}]"
+            assert ground.files.read(heard)? == .Some("post-changed\n")
+        }
+    }
+}

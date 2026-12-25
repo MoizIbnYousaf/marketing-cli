@@ -1,0 +1,267 @@
+/// The goal of a project and the moves toward it: `marketing/growth.json`, which `mktg grow` writes.
+/// Here it is read: who has the next step, and what it is, in one sentence.
+namespace core.growth
+
+pub const FILE: str = "marketing/growth.json"
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Stage { Reach, Act, Buy, Stay }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Goal { pub outcome: str, pub metric: str, pub start: f64, pub target: f64, pub by: str, pub set_on: str = "" }
+
+/// A goal that another one replaced before it was reached or ran out, and who said yes to that.
+@derive(std.Json)
+pub struct Change { pub on: str, pub by: str, pub was: str }
+
+/// The owner's own words for the stages: "trials" instead of "people who took the first step".
+@derive(std.Json)
+pub struct Words {
+    @std.Json(omit_empty) pub reach: Option<str> = .None, @std.Json(omit_empty) pub act: Option<str> = .None
+    @std.Json(omit_empty) pub buy: Option<str> = .None, @std.Json(omit_empty) pub stay: Option<str> = .None
+}
+pub fn Words.of(w: Words, stage: Stage) -> Option<str> { match stage { .Reach => w.reach.clone(), .Act => w.act.clone(), .Buy => w.buy.clone(), .Stay => w.stay.clone() } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Business {
+    pub customers: str = ""
+    /// `.None` until somebody says.
+    pub hours_per_week: Option<f64>
+    pub monthly_budget: Option<f64>
+    pub currency: str = ""
+    pub limits: Option<str>
+    /// Finished work that holds one of these is refused.
+    pub never_say: Vec<str> = []
+    pub words: Words = .{}
+}
+
+/// One look at the numbers. `.None` always says "nobody knows", never zero.
+@derive(std.Json)
+pub struct Reading {
+    pub on: str
+    /// What the goal counted when this was read, so that a new goal never inherits an old number.
+    pub metric: str
+    pub days: f64 = 30.0
+    pub now: Option<f64>, pub reach: Option<f64>, pub act: Option<f64>, pub buy: Option<f64>, pub left: Option<f64>
+    pub source: str = ""
+}
+@derive(std.Json)
+pub struct Focus { pub stage: Stage, pub why: str = "", pub on: str = "" }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum MoveState { Chosen, Agreed, Made, Approved, Live, Measured, Dropped }
+
+/// `out_of`: the tries that `from` was a share of, such as visits. `.None` when it is a plain count.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Expect { pub what: str = "", pub from: f64, pub out_of: Option<f64>, pub to: f64, pub by: str }
+@derive(std.Json)
+pub struct Message { @std.Json(rename: "for") pub audience: str, pub say: str, pub proof: str }
+/// Whoever read the work without having written it, and what they found.
+@derive(std.Json)
+pub struct Review { pub by: str, pub found: str }
+/// The owner's yes, for exactly these files. `mark`: made on the computer where it was given.
+@derive(std.Json)
+pub struct Approval { pub by: str = "", pub on: str = "", pub hashes: ground.by_name.ByName<str>, @std.Json(omit_empty) pub mark: str = "" }
+@derive(std.Json)
+pub struct Out { pub on: str, @std.Json(rename: "where") pub place: str = "", pub seen: str = "" }
+/// News before the date. It is no verdict.
+@derive(std.Json)
+pub struct News { pub on: str = "", pub got: Option<f64>, pub count: Option<f64>, pub note: str }
+/// `count`: how many tries it rests on, such as visits, calls and people. `ended_early`: why it was judged before its date.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Result {
+    pub on: str, pub got: Option<f64>, pub count: Option<f64>, pub source: str = "", pub verdict: str, pub strength: str
+    pub share: Option<str>, pub learned: str, @std.Json(rename: "then") pub after: str = "", pub ended_early: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Move {
+    pub id: str = ""
+    pub name: str
+    pub stage: Stage = .Reach
+    pub why: str = ""
+    /// The other moves weighed, and why each lost.
+    pub ruled_out: str = ""
+    pub skill: Option<str>
+    pub done_by: str = "agent"
+    /// The owner's time.
+    pub minutes: f64 = 0.0
+    /// Money, in the owner's currency.
+    pub cost: f64 = 0.0
+    pub expect: Expect = .{ from: 0.0, out_of: .None, to: 0.0, by: "" }
+    pub stop_if: str = ""
+    pub state: MoveState
+    pub added_on: str = ""
+    pub message: Message = .{ audience: "", say: "", proof: "" }
+    /// Whoever said yes to the message.
+    pub agreed_by: Option<str>
+    pub files: Vec<str> = []
+    pub review: Option<Review>
+    /// Lines of the finished work that make a claim no rule can judge. The owner sees them beside the proof.
+    pub claims: Vec<str> = []
+    /// Files that were edited after the owner's yes. Worked out at every look.
+    pub changed: Vec<str> = []
+    pub approved: Option<Approval>
+    pub live: Option<Out>
+    pub so_far: Option<News>
+    pub result: Option<Result>
+    pub dropped_because: Option<str>
+    /// The move of the plan that this one carries out.
+    pub planned: Option<str>
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Said { Yes, Feedback, Skip }
+@derive(std.Json)
+pub struct Answer { pub said: Said, pub by: str = "", pub on: str = "", pub words: Option<str> }
+
+/// `brand`: who it worked for, `.None` for what nobody else shows. `seen`: false for what was worked out and not read.
+@derive(std.Json)
+pub struct Proof { pub brand: Option<str>, pub text: str, pub url: Option<str>, pub at: str = "", pub seen: bool = true }
+/// What is there now that a gap is closed.
+@derive(std.Json)
+pub struct Closed { pub on: str = "", pub what: str = "" }
+
+/// One move of the plan, before any work on it. Its id stays when it is put forward again, so that no answer is asked
+/// for twice.
+@derive(std.Json)
+pub struct Planned {
+    pub id: str
+    pub title: str
+    pub stage: Stage
+    pub source: str = ""
+    pub brand: Option<str>
+    pub proof: Vec<Proof> = []
+    /// How it would be done here.
+    pub ours: str = ""
+    /// What the owner has to give besides time and money.
+    pub needs: str = ""
+    pub minutes: f64 = 0.0
+    pub cost: f64 = 0.0
+    pub sign: str = ""
+    pub stop: str = ""
+    /// 1 to 4, counted from the plan's first Monday.
+    pub week: f64 = 1.0
+    pub answer: Option<Answer>
+    /// A gap of the Notebook that is finished once it is there. It needs no goal and no number.
+    pub once: bool = false
+    pub done: Option<Closed>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Plan {
+    /// `.None` while the plan holds only moves that search or AI answers asked for.
+    pub for_whom: Option<str>
+    pub say: Option<str>
+    /// Used until the owner has set a goal with a number.
+    pub goal: Option<str>
+    pub starts: str = ""
+    pub moves: Vec<Planned>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Growth {
+    pub version: i64
+    /// What was typed as a goal before it had a number and a date.
+    pub said_goal: Option<str>
+    pub goal: Option<Goal>
+    pub goal_changes: Vec<Change> = []
+    pub business: Option<Business>
+    pub readings: Vec<Reading>
+    pub focus: Option<Focus>
+    pub moves: Vec<Move>
+    pub plan: Option<Plan>
+    /// The day the last step was saved.
+    pub saved_on: Option<str>
+}
+
+pub fn empty() -> Growth { .{ version: 1, said_goal: .None, goal: .None, business: .None, readings: [], focus: .None, moves: [], plan: .None, saved_on: .None } }
+
+/// An empty one when there is no file. A file that cannot be read is a refusal, so nobody takes it for an empty one.
+pub fn load(root: str) -> Growth needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let .Some(text) = core.project.read_text(root, FILE)? else {
+        return empty()
+    }
+    let g = std.json.decode<Growth>(text) catch { std.json.Bad { .. } => fail core.project.damaged(FILE) }
+    if g.version != 1 { fail core.project.damaged(FILE) }
+    g.ask_again(root)
+    g
+}
+
+/// A yes covers the exact files that the owner read. Edited since, they need a new one.
+priv fn Growth.ask_again(mut g: Growth, root: str) needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let .Some(i) = g.open() else { return }
+    let .Some(yes) = g.moves[i].approved.clone() else { return }
+    let changed: Vec<str> = []
+    for file in yes.hashes.keys_view() { if hash_of(root, file) != yes.hashes.lookup(file) { changed.push(file.clone()) } }
+    if changed.len() == 0 { return }
+    g.moves[i].state = .Made
+    g.moves[i].approved = .None
+    g.moves[i].changed = changed
+}
+
+/// `.None` for one that cannot be read, or that lies outside: then nobody can say that it is the one of the yes.
+priv fn hash_of(root: str, file: str) -> Option<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    try { .Some(ground.hash.sha256(std.sys.Fs.read(ground.inside.path(root, file)?)?)) } catch { ground.inside.Outside { .. } => .None, std.sys.IoError { .. } => .None }
+}
+
+/// The move that somebody works on now.
+pub fn Growth.open(g: Growth) -> Option<u64> {
+    for i in 0..g.moves.len() { if g.moves[i].state is .Chosen | .Agreed | .Made | .Approved { return .Some(i) } }
+    .None
+}
+
+pub fn Growth.live(g: Growth) -> Vec<Move> { [m.clone() for m in g.moves if m.state == .Live] }
+
+// --- The plan
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum PlannedState { Shown, Yes, Feedback, Skip, Running, Done, Dropped }
+
+pub fn Growth.state_of(g: Growth, p: Planned) -> PlannedState {
+    let made: Option<MoveState> = .None
+    for m in g.moves { if m.planned == .Some(p.id.clone()) { made = .Some(m.state) } }
+    if made is .Some(state) { return match state { .Measured => .Done, .Dropped => .Dropped, _ => .Running } }
+    if p.done is .Some(_) { return .Done }
+    match p.answer { .Some(a) => match a.said { .Yes => .Yes, .Feedback => .Feedback, .Skip => .Skip }, .None => .Shown }
+}
+
+/// The moves of the plan that stand like this.
+pub fn Growth.planned(g: Growth, state: PlannedState) -> Vec<Planned> {
+    let .Some(plan) = g.plan else { return [] }
+    [p.clone() for p in plan.moves if g.state_of(p) == state]
+}
+
+/// What the plan says, line by line, or `.None` without one. The answers and how far each move is are the owner's own doing.
+pub fn Growth.says(g: Growth) -> Option<Vec<core.seen.Fact>> {
+    let .Some(plan) = g.plan else { return .None }
+    let goal = if g.goal is .Some(own) { own.outcome.clone() } else { plan.goal.clone() ?? g.said_goal.clone() ?? "" }
+    let out: Vec<core.seen.Fact> = [.{ key: "goal", name: "Goal", text: goal }]
+    if plan.for_whom is .Some(who) { out.push(.{ key: "for", name: "For whom", text: who.clone() }) }
+    if plan.say is .Some(words) { out.push(.{ key: "say", name: "What we say", text: words.clone() }) }
+    for i in 0..plan.moves.len() {
+        let m = plan.moves[i]
+        out.push(.{ key: "move ${m.id}", name: "Move ${i + 1}", text: "${m.title}\n${m.ours}" })
+    }
+    .Some(out)
+}
+
+/// "gap-search" is the first gap of the part "search", "gap-search-2" the next one.
+pub fn Planned.gap(p: Planned) -> Option<(str, u64)> {
+    if p.source != "gap" { return .None }
+    let .Some(f) = ground.rx.of(r"^gap-([a-z]+)(?:-(\d+))?$", "").first(p.id, 0) else { return .None }
+    let nth = f.text(p.id, 2)
+    .Some((f.text(p.id, 1), if nth == "" { 1 } else { std.num.parse_u64(nth) ?? 1 }))
+}
+
+/// The step is a good one, and its turn has not come. Whoever asked is told which one has.
+pub struct NotNow { pub why: str }

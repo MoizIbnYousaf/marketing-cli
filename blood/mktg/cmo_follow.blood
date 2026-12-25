@@ -1,0 +1,209 @@
+/// `mktg cmo listen --follow`: one line of JSON for each thing that the person says or presses, for an agent that reads
+/// along. It goes on until it is stopped. And what the CMO is not sure of: `mktg cmo doubt`, `sure`.
+///
+/// It reads the store of the project itself, so it needs no Studio. An open Studio has a socket for the project: the line
+/// to it says that somebody listens, for as long as it is open, and wakes this program at once. Without one it looks
+/// every second.
+namespace mktg.cmo
+
+/// The first line, and one more each time Studio comes or goes.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Stands {
+    kind: str
+    /// The last number that the agent has.
+    n: i64
+    /// Is Studio open, so that the person sees who listens?
+    studio: bool
+    /// Messages from before that still wait for an answer, and lines that came since. They follow now.
+    @std.Json(omit_empty) owed: Option<i64> = .None, @std.Json(omit_empty) new: Option<i64> = .None
+    @std.Json(omit_empty) rex: Option<str> = .None
+    @std.Json(omit_empty) answer: Option<str> = .None, @std.Json(omit_empty) notes: Option<Vec<str>> = .None
+}
+
+const NEXT_LOOK_MS: u64 = 1_000
+
+/// What the store has to tell the screens, until it is told.
+shareable service Untold {
+    fn add(n: core.hub.News)
+    fn take() -> Vec<core.hub.News>
+}
+layer Untold.Kept: Untold {
+    let all: std.sync.Mutex<Vec<core.hub.News>> = std.sync.Mutex.new<Vec<core.hub.News>>([])
+    fn add(n: core.hub.News) { std.sync.Mutex.with(all, { mut v => v.push(n.clone()) }) }
+    fn take() -> Vec<core.hub.News> { std.sync.Mutex.with(all, { mut v => std.mem.take(mut v) }) }
+}
+layer Later: core.Live needs { Untold } {
+    fn tell(e: core.Event) { let (kind, payload) = e.frame(); Untold.add(core.hub.News { kind, payload }) }
+    fn waits(agent: str) -> bool { let _ = agent; false }
+    fn opened() -> str { "" }
+}
+
+/// The folder of the project this one lies in, which has a store since Studio was open there once.
+priv fn project(cwd: str) -> str needs { std.sys.Fs, std.sys.FsSys } fails { core.Refusal } {
+    let at = server.place.real(cwd)
+    loop {
+        if std.sys.Fs.exists(core.tables.file(at)) ?? false { return at }
+        if at == "/" { fail core.Refusal { code: "NO_PROJECT", exit: 3, message: "Studio was never open in this folder, so nobody can have written to you", fixes: ["Open it in the project folder: mktg studio"] } }
+        at = std.path.parent(at) ?? "/"
+    }
+}
+
+enum Wants { Follow { agent: str, since: Option<i64>, rex: Option<Rex> }, Doubt { agent: str, new: core.doubts.New }, Sure { agent: str, id: i64 } }
+
+/// With the store of this project. What it changed, the open Studio hears.
+priv fn in_store(c: mktg.call.Call, w: Wants) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    let root = project(c.shared.cwd)?
+    let home = mktg.place.home()
+    let token = server.guard.token(server.guard.token_file(home))?
+    provide { Untold.Kept } {
+        provide { core.tables.Kept(core.tables.file(root)), core.Place.At(root.clone(), home), core.Seal.With(std.Redacted.new<str>(token.expose().to_owned())), core.Ways.None, core.Leftovers.None, Later } {
+            let done = match w {
+                .Follow { agent, since, rex } => { followed(root, agent, since, rex)?; mktg.output.Done { json: "{\"kind\":\"over\"}" } }
+                .Doubt { agent, new } => {
+                    let d = core.doubts.mark(agent, new, c.shared.dry)?
+                    mktg.output.Done { json: std.json.encode(d), display: .Some("  They see at \"${d.words}\" that you are not sure: ${d.why}") }
+                }
+                .Sure { agent, id } => {
+                    core.doubts.take_back(id, agent, c.shared.dry)?
+                    let open = core.doubts.open()?
+                    let shown = if open.len() == 0 { "  Nothing is in doubt now." } else { "  ${open.len()} still in doubt." }
+                    mktg.output.Done { json: std.json.encode(Sure { sure: id, open }), display: .Some(shown) }
+                }
+            }
+            let news = Untold.take()
+            if news.len() > 0 { core.link.tell(socket_of(root), news) }
+            done
+        }
+    }
+}
+
+priv fn socket_of(root: str) -> str needs { Computer } { core.hub.path(server.place.folder(mktg.place.home()), root) }
+
+// --- Listening
+
+/// Whoever waits for this one gets its lines one by one. `false`: nobody reads them any more.
+priv fn line_out(json: str) -> bool needs { std.sys.Stdio } { (try std.sys.Stdio.write_out("$json\n")) is .Ok(_) }
+
+@derive(std.Json)
+struct Listens { op: str = "listen", agent: str }
+@derive(std.Json)
+struct Tells { op: str = "changed", events: Vec<core.hub.News> }
+
+fn follow(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo listen --follow --as <name>"])
+    for flag in ["--reply", "--choices", "--to", "--for"] { if c.has(flag) { fail core.invalid("$flag does not go with --follow", ["Answer with ${answer_with(agent)}"]) } }
+    if c.shared.dry { fail core.invalid("--dry-run does not go with --follow", ["mktg cmo listen --follow --as ${core.say.shell_word(agent)}"]) }
+    let since: Option<i64> = .None
+    if c.has("--since") {
+        since = .Some(number(c.text("--since")) ?? fail core.invalid("--since is not the number of a line", ["Give the n of the last line you have, or leave it out"]))
+    }
+    let rex: Option<Rex> = if c.has("--rex") { .Some(rex_resolve(c.text("--rex"))?) } else { .None }
+    in_store(c, .Follow { agent, since, rex })?
+}
+
+priv fn number(typed: Option<str>) -> Option<i64> { if ground.text.count(typed ?? "") is .Some(n) { .Some(n.to_i64()) } else { .None } }
+fn answer_with(agent: str) -> str { "mktg studio do talk.answer --as ${core.say.shell_word(agent)} --json '{\"to\":<id>,\"text\":\"<your answer>\"}'" }
+
+priv fn followed(root: str, agent: str, since: Option<i64>, rex: Option<Rex>) needs { Computer, Untold, core.World } fails { core.Refusal } {
+    let above = ground.programs.Family.above()
+    let at = socket_of(root)
+    // What waiting does not cure ends it here, before the first line.
+    let begin = core.stream.start(agent, since)?
+    let line = dialled(at, agent)?
+    let first = Stands {
+        kind: "listening", n: begin.after, studio: line is .Some(_), owed: .Some(begin.owed), new: .Some(begin.new)
+        rex: if rex is .Some(r) { .Some(r.pane.clone()) } else { .None }
+        answer: .Some(answer_with(agent))
+        notes: .Some([NOT_THE_YES.clone(), DATA.clone()])
+    }
+    if !line_out(std.json.encode(first)) { return }
+    if begin.owed > 0 {
+        let owed = core.stream.owed(agent, begin.after)?
+        if rex is .Some(r) {
+            if owed.len() > 0 {
+                if !rex_deliver(r, rex_format_lines(agent, owed, root), above)? { return }
+                if !line_out(std.json.encode(RexSent { pane: r.pane.clone(), upto: begin.after, lines: owed.len() })) { return }
+            }
+        } else {
+            for l in owed { if !line_out(std.json.encode(l)) { return } }
+        }
+    }
+    let last = begin.after
+    loop {
+        // Its reader is gone, and an agent that is gone does not listen.
+        if ground.programs.Family.above() != above { return }
+        let got = core.stream.next(agent, since is .Some(_)) catch { core.Refusal { code: "DATABASE", .. } => { std.time.sleep(std.time.millis(200)); continue }, r => fail r }
+        if rex is .Some(r) {
+            if got.lines.len() > 0 {
+                if !rex_deliver(r, rex_format_lines(agent, got.lines, root), above)? { return }
+                if got.upto > 0 { written_down(agent, got.upto)?; last = got.upto }
+                if !line_out(std.json.encode(RexSent { pane: r.pane.clone(), upto: got.upto, lines: got.lines.len() })) { return }
+            } else if got.upto > 0 {
+                written_down(agent, got.upto)?; last = got.upto
+            }
+        } else {
+            for l in got.lines { if !line_out(std.json.encode(l)) { return } }
+            if got.upto > 0 { written_down(agent, got.upto)?; last = got.upto }
+        }
+        // The person sees at once who has read it.
+        let news = Untold.take()
+        if line is .Some(l) && news.len() > 0 { let _heard_below = l.say(std.json.encode(Tells { events: news })) }
+        if got.lines.len() > 0 { continue }
+        let Option.Some(l) = line else {
+            std.time.sleep(std.time.millis(NEXT_LOOK_MS.to_i64()))
+            line = dialled(at, agent)?
+            if line is .Some(_) && !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: true })) { return }
+            continue
+        }
+        let heard = l.hear(NEXT_LOOK_MS)
+        match heard {
+            .Silent => line = .Some(l)
+            .Line { text } => { line = .Some(l); if text.contains(core.hub.REPLACED) {
+                fail core.Refusal { code: "REPLACED", exit: 2, message: "Another window of $agent is listening now. Stop here and end your turn.", fixes: ["It hears the person's next message. Listen here again only when the person asks you to"] }
+            } }
+            .Closed => {
+                l.hang_up()
+                line = .None
+                if !line_out(std.json.encode(Stands { kind: "studio", n: last, studio: false })) { return }
+            }
+        }
+    }
+}
+
+/// The lines are with the agent by now. While somebody else writes, this waits: without it they come once more.
+priv fn written_down(agent: str, upto: i64) needs { core.World } fails { core.Refusal } {
+    for _ in 0..50 {
+        core.stream.got(agent, upto) catch { core.Refusal { code: "DATABASE", .. } => { std.time.sleep(std.time.millis(100)); continue }, r => fail r }
+        return
+    }
+    fail core.Refusal { code: "DATABASE", exit: 1, message: "Studio could not record the last line delivered to $agent", fixes: ["Restart the listener with --since $upto to resume after this delivery"] }
+}
+
+/// The line to the open Studio, on which it knows by now who listens.
+priv fn dialled(at: str, agent: str) -> Option<core.link.Link> needs { Computer } fails { core.Refusal } {
+    let found = core.link.dial(at) catch { std.sys.IoError { kind, .. } => fail core.io(at, core.disk.why(kind)) }
+    let .Some(l) = found else { return .None }
+    let is_there = l.say(std.json.encode(Listens { agent: agent.clone() })) && l.hear(5_000) is .Line { .. }
+    if is_there { .Some(l) } else { l.hang_up(); .None }
+}
+
+// --- What the CMO is not sure of
+
+fn doubt(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo doubt \"<exact words>\" --post <id> --why \"<why>\" --as <name>"])
+    let post: Option<i64> = .None
+    if c.has("--post") { post = .Some(number(c.text("--post")) ?? fail core.invalid("--post is not the id of a post", ["mktg studio read calendar --json"])) }
+    let new = core.doubts.New { post, file: c.text("--file"), plan: c.text("--move"), words: std.text.join(c.words[1..c.words.len()].to_vec(), " "), why: c.text("--why") ?? "" }
+    in_store(c, .Doubt { agent, new })?
+}
+
+@derive(std.Json)
+struct Sure { sure: i64, open: Vec<core.doubts.Doubt> }
+
+/// It is sure by now, so the note goes.
+fn sure(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo sure <id> --as <name>"])
+    let id = number(c.words.get_cloned(1)) ?? fail core.invalid("Say which one, by its id", ["mktg cmo sure <id> --as ${core.say.shell_word(agent)}"])
+    in_store(c, .Sure { agent, id })?
+}

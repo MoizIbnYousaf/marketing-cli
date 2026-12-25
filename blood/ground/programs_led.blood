@@ -1,0 +1,78 @@
+/// A program that may start others of its own, and costs money for as long as it runs: an agent without a window.
+namespace ground.programs
+
+/// The programs around this one.
+pub shareable extern service Family {
+    /// The number of the one that started this one. It changes when that one ends.
+    fn above() -> i32 = "getppid"
+    /// Only for an attached Studio. Return the shell's group, or zero when it keeps the terminal.
+    fn foreground() -> i32 = "ground_studio_foreground"
+    fn give_back(group: i32) -> i32 = "ground_studio_return"
+    /// A number below 0 means a whole group.
+    fn tell(pid: i32, signal: i32) -> i32 = "kill"
+}
+
+/// How long they have to end by themselves.
+const TO_END: u64 = 1_000_000_000
+const LOOK_AT_IT: u64 = 100_000_000
+const STOP: i32 = 15
+
+/// All of them end with it: at the limit, and when this program is told to stop. They are asked first, and a second later
+/// they are gone. At the limit, what it said until then comes back.
+pub fn led(program: str, args: [str], ms: u64, cwd: str, env: Vec<str>) -> Ran needs { Family, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.own_group = true
+    try {
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let c = std.sys.spawn_io(cmd, options)?
+        listened(move c, signals, std.sys.Clock.now() + ms * 1_000_000)?
+    } catch { std.sys.IoError { kind, .. } => Ran { code: .None, out: "", err: std.text.show(kind), timed_out: false } }
+}
+
+priv fn listened(move c: std.sys.IoChild, signals: std.sys.SignalWatcher, limit: u64) -> Ran needs { Family, std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let group = 0 - std.sys.IoChild.pid(c).to_i32()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (out_open, err_open, timed_out) = (true, true, false)
+    // Since when they were asked to stop, and what this program itself was told.
+    let (asked_at, told): (Option<u64>, Option<i32>) = (.None, .None)
+    while out_open || err_open {
+        if out_open { out_open = hear(mut c, mut out, false, LOOK_AT_IT) }
+        if err_open { err_open = hear(mut c, mut err, true, if out_open { 0 } else { LOOK_AT_IT }) }
+        let now = std.sys.Clock.now()
+        if asked_at is .Some(at) { if now - at > TO_END { break } else { continue } }
+        // Without the watcher Ctrl+C still ends this program, and the others with the terminal.
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) { told = .Some(match signal { .Int => 2, .Hup => 1, _ => STOP }) }
+        timed_out = told is .None && now >= limit
+        if timed_out || told is .Some(_) {
+            let _ = Family.tell(group, told ?? STOP)
+            asked_at = .Some(now)
+        }
+    }
+    let ran = Ran { code: .None, out: std.text.from_utf8_lossy(out.view_of()), err: last_of(std.text.from_utf8_lossy(err.view_of()), MOST_SAID), timed_out }
+    if asked_at is .None {
+        if std.sys.IoChild.close_exit(move c)? is .Code(n) { ran.code = .Some(n) }
+        return ran
+    }
+    // Whoever closed its ends and lives on (or ignored TERM in the group) is ended here too.
+    let _ = Family.tell(group, 9)
+    std.sys.IoChild.abort(move c)
+    if told is .Some(signal) { std.sys.Process.exit((128 + signal).to_u8()) }
+    ran
+}
+
+/// What it has said by now on one of the two ways. `false` once that way is closed.
+priv fn hear(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, beside: bool, wait: u64) -> bool {
+    let more = std.bytes.Bytes.new()
+    let n = try { if beside { std.sys.IoChild.read_stderr_within(mut c, mut more, wait)? } else { std.sys.IoChild.read_stdout_within(mut c, mut more, wait)? } } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return true,
+        std.sys.IoError { .. } => return false,
+    }
+    if into.len() + more.len() < MOST { into.push_bytes(more.view_of()) }
+    n > 0
+}

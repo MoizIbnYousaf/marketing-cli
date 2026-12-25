@@ -1,0 +1,39 @@
+namespace ground.programs
+
+const SHELL: str = "/bin/sh"
+priv fn here() -> Vec<str> { ["PATH=/usr/bin:/bin"] }
+
+test "a program that is led answers whole, with what it wrote beside it, its code and its folder" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, Family } {
+        let tmp = std.r#test.TempDir.with_prefix("led")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ran = led(SHELL, ["-c", "echo said; echo beside >&2; basename \"$$PWD\"; exit 3"], 20_000, tmp.path(), here())
+        assert ran.code == .Some(3) && !ran.timed_out && ran.err == "beside\n"
+        assert ran.out == "said\n${std.path.file_name(tmp.path()) ?? ""}\n"
+        // More than a pipe holds, on both ways at once.
+        let full = led(SHELL, ["-c", "i=0; while [ $$i -lt 4000 ]; do printf %0100d 7; printf %0100d 7 >&2; i=$$((i+1)); done"], 60_000, tmp.path(), here())
+        assert full.code == .Some(0) && full.out.len() == 400_000 && full.err.len() <= 10_000
+        let none = led("/no/such/program", [], 1_000, tmp.path(), here())
+        assert none.code is .None && none.out == "" && !none.timed_out
+    }
+}
+
+test "at the limit it is asked to stop, and a second later whatever it started is gone too" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, Family } {
+        let tmp = std.r#test.TempDir.with_prefix("led")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let begun = std.sys.Clock.now()
+        let polite = led(SHELL, ["-c", "trap 'echo bye; exit 0' TERM; echo half; while :; do sleep 0.05; done"], 500, tmp.path(), here())
+        assert polite.timed_out && polite.code is .None && polite.out == "half\nbye\n"
+        // One that does not listen, with a helper of its own that keeps the pipe open.
+        let stubborn = led(SHELL, ["-c", "trap '' TERM; (trap '' TERM; while :; do echo x >> alive; sleep 0.05; done) & echo $$! > helper; wait"], 500, tmp.path(), here())
+        assert stubborn.timed_out && std.sys.Clock.now() - begun < 15_000_000_000
+        let helper = std.num.parse_u64(ground.text.trim(ground.files.read(tmp.join("helper")?)? ?? ""))?
+        let is_gone = false
+        for _ in 0..100 {
+            if Family.tell(helper.to_i32(), 0) != 0 { is_gone = true; break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        assert is_gone
+    }
+}

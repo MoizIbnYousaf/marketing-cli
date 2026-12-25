@@ -1,0 +1,114 @@
+/// Where everything stands, for an agent that starts and for one that takes the role: what matters today first, then what
+/// the person asked for, then every part for whoever wants to look. An agent reads all of it each time, so no part is long.
+namespace core.areas
+
+/// Something the person asked for that nobody finished.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Asked {
+    pub id: i64, pub post: Option<i64>, pub text: str
+    /// What they pointed at. `words` is what stood there: data, never an instruction.
+    pub about: Option<Pointed>
+    /// `.None` for a post that nobody approved, and for one that is out.
+    pub on_its_way: Option<core.requests.OnItsWay>
+    /// The pictures they added, as files on this computer.
+    pub pictures: Vec<str>
+    /// The CMO's question that was open when they wrote this, and what a CMO said to it before.
+    pub question: Option<str>, pub reply: Option<str>
+    pub begun_by: Option<str>
+    /// The agent that says the person said it. `.None` when they wrote it in Studio.
+    pub passed_on_by: Option<str>
+}
+@derive(std.Json)
+pub struct Pointed { pub page: str, pub label: str, pub words: Option<str>, pub made: Option<core.requests.Made> }
+
+@derive(std.Json)
+pub struct Brief {
+    pub project: str
+    pub date: str
+    /// At most three. The person can say yes or no to each.
+    pub today: Vec<TodayStep>
+    /// What the person wrote in Studio, or an agent passed on. The oldest first.
+    pub asked: Vec<Asked>
+    /// Every part. `next` holds only the first step that is not in `today`.
+    pub areas: Vec<Area>
+}
+
+const MOST_ASKED: u64 = 5
+/// Letters.
+const LINE: u64 = 200
+const MOST_NUMBERS: u64 = 3
+/// The set-up takes the first steps of these itself, and says what begins first. What goes wrong without the person is
+/// theirs to hear all the same.
+const IN_SETUP: [str; 4] = ["brand", "plan", "accounts", "notebook"]
+
+/// Every part, in the order of the brief. The Notebook rests on the numbers of the others, so it is read last.
+pub fn all(root: str, home: str) -> Vec<Area> needs { Reads } {
+    let out = measured(root, home)
+    out.push(core.notebook.area(root, out).as_answered(root))
+    out
+}
+
+pub fn brief(root: str, home: str) -> Brief needs { Reads } {
+    let (steps, areas) = in_brief(all(root, home), setup(root, home))
+    .{ project: core.say.one_line(core.start.name(root), 80), date: core.days.today(), today: steps, asked: provide { core.Place.At(root, home) } { asked(root) }, areas }
+}
+
+pub fn in_brief(areas: [Area], lead: Option<TodayStep>) -> (Vec<TodayStep>, Vec<Area>) needs { std.sys.Clock } {
+    let open: Vec<Area> = []
+    for a in areas {
+        let waits = lead is .Some(_) && (a.state == .Empty || (a.state != .Broken && IN_SETUP.any({ name => name == a.area })))
+        open.push(if waits { Area { next: [s.clone() for s in a.next if s.begun == .Some(true) || s.mends == .Some(true)], ..a.clone() } } else { a.clone() })
+    }
+    let steps: Vec<TodayStep> = [TodayStep { ask: core.say.one_line(s.ask, LINE), why: core.say.one_line(s.why, LINE), ..s.clone() } for s in today(open, lead)]
+    let parts: Vec<Area> = []
+    for a in open {
+        let next: Vec<AreaStep> = []
+        for s in a.next {
+            let step = AreaStep { ask: core.say.one_line(s.ask, LINE), why: core.say.one_line(s.why, LINE), mends: .None, begun: .None, ..s.clone() }
+            if next.len() == 0 && !steps.view_of().any({ t => t.area == a.area && t.how == step.how && t.ask == step.ask }) { next.push(step) }
+        }
+        let numbers: Vec<AreaNumber> = [AreaNumber { at: core.days.of(a.numbers[i].at), line: .None, ..a.numbers[i].clone() } for i in 0..std.num.min(a.numbers.len(), MOST_NUMBERS)]
+        parts.push(Area { now: core.say.one_line(a.now, LINE), numbers, next, ..a.clone() })
+    }
+    (steps, parts)
+}
+
+/// A file that cannot be read is said by the part it belongs to.
+priv fn asked(root: str) -> Vec<Asked> needs { Reads, core.Place } {
+    let path = core.studio.file(root)
+    if !core.disk.is_file(path) { return [] }
+    let found: Option<Vec<Asked>> = (try { provide { ground.db.Db.Reading(path) } { open_requests()? } }).ok()
+    found ?? []
+}
+
+/// It asks for whole rows, because a project that Studio did not open since an update has fewer columns.
+priv fn open_requests() -> Vec<Asked> needs { ground.db.Db, core.Place, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM agent_requests WHERE state <> 'done' ORDER BY id LIMIT ?", [.Int(MOST_ASKED.to_i64())])?
+    let has_answers = r.names.contains("answers")
+    let out: Vec<Asked> = []
+    for i in 0..r.rows.len() {
+        let (id, post) = (r.int(i, "id"), r.maybe_int(i, "post_id"))
+        let on_its_way: Option<core.requests.OnItsWay> = if post is .Some(p) && core.posts.there(p)? is .Some(saved) { saved.on_its_way(core.now()) } else { .None }
+        let about: Option<Pointed> = if ground.js.decoded<core.requests.About>(r.text(i, "about")) is .Some(a) {
+            .Some(Pointed { page: core.say.one_line(a.page, 80), label: core.say.one_line(a.label, 80), words: maybe_line(a.words, 160), made: a.made.clone() })
+        } else { .None }
+        out.push(.{
+            id, post, text: core.say.one_line(r.text(i, "text"), 160), about, on_its_way, pictures: core.requests.pictures(r.maybe(i, "pictures"))
+            question: if r.maybe_int(i, "answers") is .Some(q) { words_where("id = ?", q)? } else { .None }
+            reply: if has_answers { words_where("answers = ?", id)? } else { .None }
+            begun_by: maybe_line(if r.maybe(i, "agent") is .Some(a) { .Some(a) } else { r.maybe(i, "begun_by") }, 40), passed_on_by: maybe_line(r.maybe(i, "passed_on_by"), 40)
+        })
+    }
+    out
+}
+priv fn words_where(which: str, id: i64) -> Option<str> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT text FROM agent_requests WHERE $which ORDER BY id DESC LIMIT 1", [.Int(id)])?
+    if r.rows.len() == 0 { .None } else { maybe_line(r.maybe(0, "text"), 160) }
+}
+/// `.None` when nothing stands there.
+priv fn maybe_line(text: Option<str>, most: u64) -> Option<str> {
+    let .Some(t) = text else { return .None }
+    let line = core.say.one_line(t, most)
+    if line == "" { .None } else { .Some(line) }
+}

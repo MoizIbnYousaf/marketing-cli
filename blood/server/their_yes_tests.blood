@@ -1,0 +1,82 @@
+/// The person's yes, passed on by an agent: what it hears first, that a yes is good for what was shown and for one go,
+/// and that nobody else can make one.
+namespace server
+
+priv fn agent_does(name: str, body: str, project: str) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    call(http.TestReq.post("/api/actions/$name").host("127.0.0.1:4900").bearer(TOKEN).body_json(body), project)
+}
+priv fn yes_lines() -> Vec<core.activity.Line> needs { core.World } { core.activity.list("custom", "", 50, 0) ?? [] }
+const THEIR_WORDS: str = ",\"yesBy\":\"Sam\",\"said\":\"yes, that one\"}"
+
+test "an agent passes on a yes once, for what was shown" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.aeo.Round.One, server.leads.Jobs.Kept, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let made = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu", due_at: .Some("2099-01-15T09:00:00.000Z"), versions: [core.posts.Draft { platform: "linkedin", text: "Two new teas." }] }, false)?
+            let post = core.posts.ready(made.id, "codex", .None, .None, false)?
+            let input = "{\"agent\":\"codex\",\"id\":${post.id},\"rev\":${post.rev}"
+            let before = stored()?
+
+            // Without words it hears what to show, and what to run then.
+            let no = agent_does("post.approve", "$input}", project)
+            let told = no.body_text()?
+            assert no.status == 403 && told.contains("\"code\":\"NEEDS_YES\"") && told.contains("Shall this go out in public on ") && told.contains("Two new teas.")
+            assert told.contains("mktg studio do post.approve --as codex --json ")
+            // Its own name, the example and nothing at all are no yes. Neither is one that nobody asked for here.
+            for bad in [",\"yesBy\":\"codex\",\"said\":\"yes\"}", ",\"yesBy\":\"<their name>\",\"said\":\"yes\"}", ",\"yesBy\":\"Sam\",\"said\":\" \"}", ",\"said\":\"yes\"}"] {
+                assert agent_does("post.approve", "$input$bad", project).status == 403
+            }
+            assert stored()? == before && !core.disk.is_file("$project/marketing/yes.json")
+
+            // Other words than those they saw need a new yes.
+            let _ = core.posts.update(post.id, core.posts.Update { agent: "codex", versions: .Some([core.posts.Draft { platform: "linkedin", text: "Three new teas." }]) }, false)?
+            let now = core.posts.ready(post.id, "codex", .None, .None, false)?
+            let input = "{\"agent\":\"codex\",\"id\":${post.id},\"rev\":${now.rev}"
+            let other = agent_does("post.approve", "$input$THEIR_WORDS", project)
+            assert other.status == 403 && other.body_text()?.contains("\"changed\":[\"LinkedIn, from \\\"Autumn menu\\\": text\"]")
+
+            assert agent_does("post.approve", "$input$THEIR_WORDS", project).status == 200
+            assert core.posts.load(post.id)?.status == .Scheduled
+            let first = yes_lines()[0].clone()
+            assert first.summary == "codex passed on a yes from Sam: \"yes, that one\"" && first.yes is .Some(y) && y.agent == "codex" && y.who == "Sam"
+            assert (first.detail ?? "").contains("Three new teas.")
+            // Used up, and it is approved already.
+            assert agent_does("post.approve", "$input$THEIR_WORDS", project).status != 200
+            assert yes_lines().len() == 1
+        }
+    }
+}
+
+test "what only the window has takes no words, and nobody writes a yes into the activity" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.aeo.Round.One, server.leads.Jobs.Kept, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            for (name, body, code) in [
+                ("rule.auto", "{\"agent\":\"codex\",\"platform\":\"x\",\"perDay\":3$THEIR_WORDS", "UNAUTHORIZED"), ("rule.ask", "{\"agent\":\"codex\",\"platform\":\"x\"$THEIR_WORDS", "BAD_INPUT")
+                ("rule.sender", "{\"platform\":\"x\",\"adapter\":\"postiz\"$THEIR_WORDS", "BAD_INPUT"), ("rule.sender", "{\"agent\":\"You\",\"platform\":\"x\",\"adapter\":\"postiz\"$THEIR_WORDS", "BAD_INPUT")
+            ] { let said = agent_does(name, body, project).body_text()?; std.test.assert_eq("$name $body: $said", said.contains("\"code\":\"$code\""), true) }
+            assert core.rules.standing("x")?.adapter == .Some("direct")
+
+            let forged = "{\"agent\":\"codex\",\"kind\":\"custom\",\"summary\":\"Sam said yes\",\"meta\":{\"kept\":1,\"yes\":{\"agent\":\"codex\",\"who\":\"Sam\",\"said\":\"yes\",\"back\":null,\"mark\":\"1\"}}}"
+            assert agent_does("activity.log", forged, project).status < 300
+            let line = yes_lines()[0].clone()
+            assert line.yes is .None && ground.js.compact(line.meta) == "{\"kept\":1}"
+        }
+    }
+}

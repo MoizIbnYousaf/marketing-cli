@@ -1,0 +1,71 @@
+namespace core.slack
+
+const KEY: str = "harborSecretPart000000001"
+fn harbor() -> core.accounts.Account { core.senders.an_account("slack", "#launches", [("workspace", "T0HARBOR"), ("link", "B0LAUNCH")], [("key", KEY)]) }
+fn values(link: str, channel: str) -> Map<str, str> { core.senders.facts([("link", link.clone()), ("channel", channel.clone())]) }
+fn sends(text: str, options: str) -> core.platforms.Sent needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } { send(core.senders.a_job(harbor(), core.senders.a_draft(text, options))) }
+
+test "a link is checked without a word in the channel, and only one of Slack's own is asked" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        let link = "https://hooks.slack.com/services/T0HARBOR/B0LAUNCH/$KEY"
+        core.calls.Desk.says(core.calls.made(400, [], "no_text"))
+        let new = connect(values(" $link ", " #launches\n"))?
+        assert new.id == "slack:T0HARBOR/B0LAUNCH" && new.name == "#launches" && new.account("slack").key("key") == KEY && new.sign_in_until is .None
+        assert core.calls.Desk.asked() == ["POST $link Content-Type: application/json {}"]
+        assert stands_for(harbor(), new.account("slack"))
+        for odd in ["https://harbor.slack.com/archives/C1", "https://hooks.slack.com/triggers/T0HARBOR/1/abc", link.replace("https", "http"), link.replace("slack.com", "slack.com.evil.example"), "${link}?x=1"] {
+            assert (try connect(values(odd, "#launches"))).err() is .Some(no) && no.why.contains("not a Slack channel link")
+        }
+        for odd in [link.clone(), KEY, "", " "] { assert (try connect(values(link, odd))).err() is .Some(no) && no.why == "Write the channel's name, for example #launches. The link goes in the other field." }
+        assert core.senders.after(1).is_empty()
+        // A surprise is no yes.
+        for (status, body, why) in [(200u16, "ok", "Slack had a problem: ok"), (404, "no_service", "Slack no longer accepts this link. Make a new one for the channel and connect it again.")] {
+            core.calls.Desk.says(core.calls.made(status, [], body))
+            assert (try connect(values(link, "#launches"))).err() is .Some(no) && no.why == why
+        }
+    } } }
+}
+
+test "the words arrive as they were written, so no code in them calls a whole channel" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        for (text, options, body) in [
+            ("Ships & boats <!channel> &amp; https://harbor.example/?a=1&b=2", "{}", "{\"text\":\"Ships &amp; boats &lt;!channel&gt; &amp;amp; https://harbor.example/?a=1&amp;b=2\"}")
+            ("<!here> *Now*", "{\"codes\":true,\"formatting\":false}", "{\"text\":\"<!here> *Now*\",\"mrkdwn\":false}")
+        ] {
+            let asked = core.calls.Desk.asked().len()
+            core.calls.Desk.says(core.calls.made(200, [], "ok"))
+            assert sends(text, options) == .Out { id: "20261222-0a1b2c3d4e", url: .None }
+            let after = core.senders.after(asked)
+            assert after.len() == 1 && after[0].ends_with(" $body")
+        }
+    } } }
+}
+
+test "a no, a sign-in that ended and an answer that nobody understands are three things" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        for (status, body, means) in [
+            (410u16, "channel_is_archived", "no: Slack said no: the channel is archived.")
+            (403, "action_prohibited", "no: Slack said no: an administrator of the workspace does not allow this.")
+            (400, "invalid_blocks for $KEY", "no: Slack said no: invalid_blocks for [hidden]")
+            (403, "team_disabled", "no sign-in: Slack no longer accepts this link. Make a new one for the channel and connect it again.")
+            (500, "no_team", "may be out: Slack gave an unclear answer (no_team). The post may be out. Look there before you try again.")
+            (200, "", "may be out: Slack gave an unclear answer (HTTP 200). The post may be out. Look there before you try again.")
+        ] {
+            core.calls.know(harbor())
+            core.calls.Desk.says(core.calls.made(status, [], body))
+            assert core.calls.words(sends("Hello", "{}")) == means
+        }
+        core.calls.Desk.says(core.calls.made(429, [("retry-after", "30")], "rate_limited"))
+        assert core.calls.words(sends("Hello", "{}")) == "no in 30 s: Slack is limiting how often you post: rate_limited"
+    } } }
+}
+
+fn said(text: str, options: str) -> str { problem(core.senders.a_draft(text, options)) ?? "" }
+test "4000 letters as Slack counts them, and no files" {
+    assert said("a".repeat(4000), "{}") == "" && said("&".repeat(800), "{}") == "" && said("&".repeat(4000), "{\"codes\":true}") == ""
+    assert said("a".repeat(4001), "{}") == "Slack keeps 4000 letters in one message, and this has 4001." && said("&".repeat(801), "{}").contains("this has 4005")
+    assert said(" ", "{}") == "This post has no text." && said("x", "{\"codes\":\"yes\"}") == "Slack: codes is either true or false."
+    let with_file = core.senders.a_draft("x", "{}")
+    with_file.media.push(core.senders.a_file("/a.png", "image/png", 1, ""))
+    assert problem(with_file) is .Some(why) && why.contains("no files through a channel link")
+}

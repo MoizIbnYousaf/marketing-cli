@@ -1,0 +1,43 @@
+/// Small video files for tests: real boxes that say how long and how large they are, with nothing where the pictures
+/// would be. No player could show them.
+namespace core.clips
+
+/// `sound`: it has no picture.
+@derive(Copy)
+struct Film { seconds: f64 = 12.0, scale: u64 = 1000, wide: bool = false, turned: bool = false, early: bool = false, sound: bool = false, bytes: u64 = 200 }
+
+fn big_end(n: u64, bytes: u64) -> Vec<u8> { [((n >> (8 * (bytes - 1 - i))) & 255).to_u8() for i in 0..bytes] }
+fn joined(parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.append_move(p.clone()) }
+    out
+}
+fn nothing(n: u64) -> Vec<u8> { [0 for _ in 0..n] }
+/// `open`: it goes to the end of the file. `long`: its length takes eight bytes.
+fn a_box(name: str, move body: Vec<u8>, kind: str) -> Vec<u8> {
+    match kind {
+        "open" => joined([big_end(0, 4), std.bytes.of_str(name), body])
+        "long" => joined([big_end(1, 4), std.bytes.of_str(name), big_end(16 + body.len(), 8), body])
+        _ => joined([big_end(8 + body.len(), 4), std.bytes.of_str(name), body])
+    }
+}
+fn start() -> Vec<u8> { a_box("ftyp", std.bytes.of_str("isom0000isom"), "") }
+fn movie(f: Film) -> Vec<u8> {
+    let long = std.f64.round(f.seconds * f.scale.to_f64()).to_u64()
+    let head = if f.wide { joined([[1], nothing(19), big_end(f.scale, 4), big_end(long, 8), nothing(80)]) } else { joined([nothing(12), big_end(f.scale, 4), big_end(long, 4), nothing(80)]) }
+    let track = if f.sound { nothing(0) } else {
+        let turn = if f.turned { joined([big_end(0, 4), big_end(65536, 4), nothing(4), big_end(4294901760, 4), nothing(20)]) } else { joined([big_end(65536, 4), nothing(12), big_end(65536, 4), nothing(12), big_end(1073741824, 4)]) }
+        a_box("trak", joined([a_box("tkhd", joined([nothing(40), turn, big_end(1280 << 16, 4), big_end(720 << 16, 4)]), ""), a_box("mdia", a_box("hdlr", joined([nothing(8), std.bytes.of_str("vide"), nothing(12)]), ""), "")]), "")
+    }
+    a_box("moov", joined([a_box("mvhd", head, ""), track]), "")
+}
+fn film(f: Film) -> Vec<u8> {
+    let pictures = a_box("mdat", nothing(f.bytes), "")
+    if f.early { joined([start(), movie(f), pictures]) } else { joined([start(), pictures, movie(f)]) }
+}
+/// The file of a post, as the outbox keeps it.
+fn put(folder: str, name: str, data: Vec<u8>, mime: str, alt: str) -> core.sending.Media needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/$name"
+    std.sys.Fs.write(path, data)?
+    core.sending.Media { path, mime: mime.clone(), bytes: data.len(), sha256: "", alt: alt.clone() }
+}

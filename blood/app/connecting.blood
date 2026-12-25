@@ -1,0 +1,244 @@
+/// Connecting a place: what the person does on its page, one line to paste, or the key of a place that has no page to
+/// sign in on. It stands under the place, one at a time, as there is one sign-in at a time. Then they say, once, how
+/// far the CMO may go there.
+namespace studio
+
+/// What connecting a place answers.
+@derive(Eq, std.Json)
+pub struct SignIn { connect: Option<str> = .None, state: str, place: str, name: str, link: Option<str> = .None, next: SignInNext }
+@derive(Eq, std.Json)
+pub struct SignInNext { say: Option<str> = .None, question: Option<SignInQuestion> = .None, command: Option<str> = .None }
+@derive(Eq, std.Json)
+pub struct SignInQuestion { answers: Vec<SignInPick> }
+@derive(Eq, std.Json)
+pub struct SignInPick { label: str, command: str }
+@derive(std.Json)
+pub struct SignInAnswer { data: SignIn }
+
+/// What stands open under a row of Accounts: the lines for a key, or how the sign-in stands.
+@derive(Eq)
+pub struct Signing { row: str, place: str, now: Option<SignIn> = .None }
+
+/// A line that the person fills in to connect a place.
+@derive(std.Json)
+pub struct KeyLine { @std.Json(rename_all: "camelCase") name: str, label: str, secret: bool = false, required: bool = false, kept: bool = false, with_key: bool = false }
+@derive(std.Json)
+pub struct KeyStep { @std.Json(rename: "do") what: str, page: Option<str> = .None }
+
+@derive(Eq)
+pub enum ConnectMsg {
+    /// What the page gave them goes to the sign-in.
+    Paste
+    /// The lines of a key go to the place.
+    Key
+    /// By their own hand, or once more.
+    Pick { command: str }
+    Close
+    /// How far the CMO may go at a place, and that this counts now.
+    Free { platform: str, is_free: bool }
+    SaveFar { platform: str }
+}
+
+const PASTED: str = "secret-pasted"
+fn place_line(place: str, line: str) -> str { "${SECRET}line-$place-$line" }
+fn most_field(platform: str) -> str { "most-$platform" }
+pub fn far_of(platform: str) -> str { "far-$platform" }
+
+/// The row of an account there, the one that asks for a sign-in first, or else that of the place.
+pub fn Studio.row_of(s: Studio, place: str) -> str {
+    let .Some(now) = s.accounts else { return place.clone() }
+    let first: Option<str> = .None
+    for a in now.accounts { if a.platform == place { if a.sign_in_soon { return a.id.clone() }; if first is .None { first = .Some(a.id.clone()) } } }
+    first ?? place.clone()
+}
+
+pub fn Studio.connect(mut s: Studio, place: str, how: SignInAs, mut cmds: ui.Cmds<Msg>) {
+    s.menu = .None
+    if !s.settles(mut cmds) { return }
+    let row = match how { .Again { account } | .Another { account } => account.clone(), .First | .ByHand => s.row_of(place) }
+    let way: Option<Way> = if s.accounts is .Some(now) { now.way(place) } else { .None }
+    if way is .Some(w) {
+        if w.connect_with == "fields" && how != .ByHand { s.signing = .Some(Signing { row, place: place.clone() }); return }
+    }
+    s.signing_row = row
+    s.do_once(if way is .Some(w) && w.sign_in == "app" { .ConnectBy { place: place.clone(), values: [] } } else { .Connect { place: place.clone(), how: how.clone() } })
+}
+
+pub fn Studio.on_connect(mut s: Studio, what: ConnectMsg, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Close => { s.signing = .None; s.forget_keys() }
+        .Free { platform, is_free } => { let _ = s.far.insert(platform.clone(), is_free) }
+        .SaveFar { platform } => {
+            let is_free = s.far.lookup(platform) ?? false
+            let most = if is_free { ground.text.count((s.typed.lookup(most_field(platform)) ?? "$SOME_A_DAY").trim()) ?? 0 } else { 0 }
+            if is_free && most == 0 { s.tell("Type a whole number, such as $SOME_A_DAY.", .None, true) } else { s.do_once(.Rule { platform: platform.clone(), per_day: most }) }
+        }
+        .Pick { command } => if s.signing is .Some(at) { let place = at.place.clone(); s.connect(place, how_in(command, at.row), mut cmds) }
+        .Paste => {
+            let text = (s.typed.lookup(PASTED) ?? "").trim()
+            if text.is_empty() { return }
+            if s.signing is .Some(at) && at.now is .Some(now) && now.connect is .Some(id) { s.do_once(.Pasted { id: id.clone(), text }) }
+        }
+        .Key => if s.signing is .Some(at) && s.accounts is .Some(now) && now.way(at.place) is .Some(way) {
+            let values: Vec<(str, str)> = []
+            for line in way.fields {
+                let text = (s.typed.lookup(place_line(at.place, line.name)) ?? "").trim()
+                if text.is_empty() {
+                    if line.required && !line.kept && !line.with_key { s.tell("Fill in ${line.label}.", .None, true); return }
+                } else { values.push((line.name.clone(), text)) }
+            }
+            s.do_once(.ConnectBy { place: at.place.clone(), values })
+        }
+    }
+}
+
+/// An answer to a question of the sign-in is a command. This is the same one as a press.
+fn how_in(command: str, row: str) -> SignInAs {
+    if command.contains("--road by-hand") { return .ByHand }
+    if command.contains("--another") { return .Another { account: row.clone() } }
+    let halves = command.splitn("--again ", 2)
+    if halves.len() < 2 { return .First }
+    let rest = halves[1].clone()
+    let parts: Vec<str> = if rest.starts_with("'") { rest.split("'") } else { rest.split(" ") }
+    let at: u64 = if rest.starts_with("'") { 1 } else { 0 }
+    .Again { account: parts[at].clone() }
+}
+
+/// What they typed for a key is not kept for longer than it is needed.
+priv fn Studio.forget_keys(mut s: Studio) { for field in s.typed.keys() { if field.starts_with("${SECRET}line-") || field == PASTED { let _ = s.typed.remove(field) } } }
+
+/// What a press or a pasted line led to.
+pub fn Studio.signed(mut s: Studio, body: str) {
+    let _ = s.typed.remove(PASTED)
+    let .Some(now) = (try std.json.decode<SignIn>(body)).ok() else { s.tell(UNREAD, .None, true); return }
+    s.signing = .Some(Signing { row: if s.signing_row.is_empty() { s.row_of(now.place) } else { s.signing_row.clone() }, place: now.place.clone(), now: .Some(now) })
+    s.refresh(.Accounts)
+}
+
+/// The key is in.
+pub fn Studio.keyed(mut s: Studio) { s.signing = .None; s.forget_keys(); s.refresh(.Accounts) }
+
+/// Whoever started a sign-in, in a terminal or in a chat: what it needs from the person shows here.
+pub fn Studio.follow_sign_in(mut s: Studio) {
+    let .Some(all) = s.accounts else { return }
+    let .Some(way) = all.connecting.clone() else {
+        if s.signing is .Some(at) && at.now is .Some(now) && now.connect is .Some(_) { s.signing = .None }
+        return
+    }
+    if s.signing is .Some(at) {
+        if at.now is .Some(now) && now.connect == .Some(way.id.clone()) && now.state == way.state { return }
+    }
+    s.signing_row = if s.signing is .Some(at) && at.place == way.place { at.row.clone() } else { s.row_of(way.place) }
+    if way.state == "key" { s.signing = .Some(Signing { row: s.signing_row.clone(), place: way.place.clone() }); return }
+    s.asks.push(.SignIn { id: way.id.clone() })
+}
+
+// --- What is drawn under a row
+
+/// What stands open under this row.
+pub fn Studio.is_signing(s: Studio, row: str) -> bool { if s.signing is .Some(at) { at.row == row } else { false } }
+
+pub fn sign_in(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let .Some(at) = s.signing else { return }
+    if at.now is .Some(now) { how_it_stands(s, mut v, now, room); return }
+    if s.accounts is .Some(all) && all.way(at.place) is .Some(way) { key_lines(s, mut v, way, room) }
+}
+
+priv fn how_it_stands(s: Studio, mut v: ui.View<Msg>, now: SignIn, room: f32) {
+    let look = s.look
+    let has_shown = false
+    let said = (now.next.say.clone() ?? "").split("\n\n")
+    let open: Option<Act> = if now.link is .Some(link) { .Some(Act { key: "page", name: "Open ${now.name}", msg: .Browse { url: link.clone() }, is_go: true }) } else { .None }
+    for i in 0..said.len() {
+        if now.link == .Some(said[i].clone()) && open is .Some(act) { button(mut v, look, act); has_shown = true }
+            else if !said[i].is_empty() { flow(mut v, "said-$i", bold(said[i], look.ink), room, 14.0, LINE) }
+    }
+    if !has_shown && open is .Some(act) { button(mut v, look, act) }
+    if now.state == "paste" {
+        let line = if now.link is .Some(_) { Typing { what: PASTED, name: "What the page gave you", hint: "Paste it here" } } else { Typing { what: PASTED, name: "Your address on ${now.name}", hint: "Such as mastodon.social" } }
+        entry_with(s, mut v, line, "Go on", true, .Connecting { what: .Paste })
+    }
+    if now.next.question is .Some(asks) {
+        v.row("picks", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v => for pick in asks.answers { button(mut v, look, Act { key: pick.label.clone(), name: pick.label.clone(), msg: .Connecting { what: .Pick { command: pick.command.clone() } } }) } }
+    }
+    if now.state is "expired" | "needs_person" | "down" { button(mut v, look, Act { key: "again", name: "Try again", msg: .Connecting { what: .Pick { command: now.next.command.clone() ?? "" } } }) }
+}
+
+/// Two stars stand around what is to be pressed.
+pub fn bold(text: str, ink: ui.Color) -> Vec<Bit> {
+    let parts = text.split("**")
+    [Bit { text: parts[i].clone(), ink, face: if i % 2 == 1 { STRONG } else { TEXT } } for i in 0..parts.len()]
+}
+
+/// The steps to the key, and the lines to put it in. Only the person types one.
+priv fn key_lines(s: Studio, mut v: ui.View<Msg>, way: Way, room: f32) {
+    let look = s.look
+    let steps = way.key_steps.clone() ?? way.steps
+    for i in 0..steps.len() {
+        // The last one says to put it in here.
+        if i + 1 == steps.len() { break }
+        let says: Vec<Bit> = [Bit { text: "${i + 1}. ${steps[i].what}", ink: look.ink }]
+        if steps[i].page is .Some(page) { says.push(Bit { text: ". ", ink: look.ink }); says.push(Bit { text: "See how", ink: look.ink_2, msg: .Some(.Browse { url: page.clone() }) }) }
+        flow(mut v, "step-$i", says, room, 14.0, LINE)
+    }
+    for line in way.fields {
+        if line.with_key { continue }
+        // A line that is no secret can be read while it is typed, but none of them is written down.
+        let what = place_line(way.id, line.name)
+        place_entry(s, mut v, what, line)
+    }
+    button(mut v, look, Act { key: "connect", name: "Connect", msg: .Connecting { what: .Key }, is_go: true })
+}
+
+priv fn place_entry(s: Studio, mut v: ui.View<Msg>, what: str, line: KeyLine) {
+    let row = v.scope_id().child(what)
+    v.row(what, ui.Box { style: v.style(field_edge(s.look, words_of_example(row))), w: .Fill, h: .Fixed(37.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        example(mut v, s.look, line.label, line.label, s.typed.lookup(what) ?? "", .Connecting { what: .Key }, .Blur, { move text => .Typed { what: what.clone(), text } }, if line.secret { HIDDEN } else { TEXT })
+    }
+}
+
+// --- How far the CMO may go
+
+/// So many a day stand there until another number is typed.
+const SOME_A_DAY: u64 = 3
+/// "Ask me each time" stands chosen until the person says otherwise.
+pub fn how_far(s: Studio, mut v: ui.View<Msg>, rule: Rule) {
+    let look = s.look
+    let platform = rule.platform.clone()
+    let is_free = s.far.lookup(platform) ?? ((rule.per_day ?? 0) > 0)
+    let field = most_field(platform)
+    let now = if (rule.per_day ?? 0) > 0 { "${rule.per_day ?? 0}" } else { "$SOME_A_DAY" }
+    v.col("asks", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", "How far may your CMO go on ${platform_name(platform)}?", look.ink) }
+    radio(mut v, look, "each", "Ask me each time", !is_free, .Connecting { what: .Free { platform: platform.clone(), is_free: false } })
+    v.row("free-line", ui.Box { w: .Hug, h: .Fixed(37.0), gap: 8.0, align: .Center }) { mut v =>
+        radio(mut v, look, "free", "Post by itself, up to", is_free, .Connecting { what: .Free { platform: platform.clone(), is_free: true } })
+        let row = v.scope_id().child(field)
+        v.row(field, ui.Box { style: v.style(field_edge(look, words_of_example(row))), w: .Fixed(52.0), h: .Fixed(37.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            example(mut v, look, "How many a day", "", s.typed.lookup(field) ?? now, .Connecting { what: .SaveFar { platform: platform.clone() } }, .Blur) { move text => .FarTyped { platform: platform.clone(), text } }
+        }
+        words(mut v, "a-day", "a day", TEXT, 14.0, look.ink)
+    }
+    button(mut v, look, Act { key: "save", name: "Save", msg: .Connecting { what: .SaveFar { platform: platform.clone() } } })
+}
+
+pub fn Studio.far_typed(mut s: Studio, platform: str, text: str) { let _ = s.far.insert(platform.clone(), true); let _ = s.typed.insert(most_field(platform), text.clone()) }
+
+/// They said how far, and the question goes.
+pub fn Studio.far_set(mut s: Studio, platform: str) { let _ = s.far.remove(platform); let _ = s.typed.remove(most_field(platform)); let _ = s.opened.remove(far_of(platform)) }
+
+fn radio(mut v: ui.View<Msg>, look: Look, key: str, name: str, is_on: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(LINE), gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, name)
+        v.row("round", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(look.paper), border: .Some(if is_on { look.ink } else { look.ink_3 }), border_w: if is_on { 2.0 } else { 1.0 } }), w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+            if is_on { v.rect("is", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink) }), w: .Fixed(8.0), h: .Fixed(8.0) }) }
+        }
+        words(mut v, "name", name, TEXT, 14.0, look.ink)
+    }
+}
+
+/// How far the CMO may go there, in a line.
+pub fn Rule.stands(r: Rule) -> str {
+    if (r.per_day ?? 0) > 0 { let n = r.per_day ?? 0; return "Up to $n a day ${if n == 1 { "goes" } else { "go" }} out by ${if n == 1 { "itself" } else { "themselves" }}" }
+    match r.clean_approvals { 0 => "Waits for your yes", 1 => "You said yes once without a change", n => "You said yes $n times in a row without a change" }
+}

@@ -1,6 +1,6 @@
 ---
 name: typefully
-description: "Draft, schedule, and manage X/Twitter posts, threads, and cross-posts (LinkedIn, Threads, Bluesky, Mastodon) via Typefully. Answers: should this ship as a single post or thread, and is the draft verified before scheduling? For other channels via Postiz, see postiz. For full campaign planning, see social-campaign."
+description: "Draft, schedule and change posts and threads for X/Twitter in Typefully, and the same story on LinkedIn, Threads, Bluesky and Mastodon. Answers: one post or a thread, and is the draft over there really the one that was approved? For other channels via Postiz, see postiz. For planning a campaign, or posting without a service, see social-campaign."
 category: distribution
 layer: distribution
 tier: must-have
@@ -11,17 +11,6 @@ writes:
   - marketing/social/typefully/
 depends-on:
   - content-atomizer
-triggers:
-  - tweet
-  - thread
-  - X post
-  - Twitter post
-  - schedule a tweet
-  - Typefully
-  - LinkedIn post
-  - Threads post
-  - Bluesky post
-  - social-set
 allowed-tools: Bash(./scripts/typefully.js:*)
 metadata:
   last-updated: "2026-12-20"
@@ -30,6 +19,8 @@ metadata:
 # Typefully
 
 Create, edit and verify posts on a specific account. Use a single provider draft when the same story belongs on multiple connected channels at the same time. Keep independent stories and different publication times separate.
+
+Typefully is not the only way out. When the user did not name Typefully and `mktg accounts --json` lists an account for the platform, a new post can go out with `mktg publish --adapter direct`, which needs no service and asks for their yes itself. `social-campaign` has the steps. Drafts that already live in Typefully stay here. A long text that still has to become posts goes to `content-atomizer` first.
 
 ## On activation
 
@@ -51,7 +42,7 @@ Create, edit and verify posts on a specific account. Use a single provider draft
 
 ## New posts
 
-A user asking for drafts authorizes private drafts. Confirm an exact destination and timing before scheduling or publishing. Leave `--share` off unless requested. Use `--scratchpad` for requested private notes and check `tags:list` before creating a tag.
+A user asking for drafts authorizes private drafts. Before scheduling or publishing, show the exact words, destination and time, and wait for a yes. `mktg publish --adapter typefully --confirm` asks for it and keeps it: run `error.yes.command` with their name and their own words. The bundled script asks for nothing, so there the asking is yours. Leave `--share` off unless requested. Use `--scratchpad` for requested private notes and check `tags:list` before creating a tag.
 
 ```sh
 ./scripts/typefully.js drafts:create SET_ID --platform x --file post.txt --dry-run
@@ -74,4 +65,4 @@ Append a short entry to `marketing/social/typefully-log.md` with the date, chann
 - Guessing from a display name can route a company update to an individual.
 - Confusing a calendar date with publication can turn a plan into an unintended send.
 
-The CLI uses Node.js 20.9 or later. Run `mktg update` to sync a changed bundle. Verify API changes against [Typefully's documentation](https://typefully.com/docs/api). Adapted from [Typefully agent skills](https://github.com/typefully/agent-skills).
+The CLI uses Node.js 20.9 or later. Verify API changes against [Typefully's documentation](https://typefully.com/docs/api). Adapted from [Typefully agent skills](https://github.com/typefully/agent-skills).

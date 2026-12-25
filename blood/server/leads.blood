@@ -1,0 +1,122 @@
+/// The Leads page: `GET /api/leads` and the actions behind its buttons. The rules are in [[core.leads]], the same ones as
+/// for `mktg leads` in a terminal.
+namespace server.leads
+
+const LOOK: str = "GET /api/leads says how it stands and what comes next"
+/// What stands as the name of whoever said yes when they pressed it themselves.
+const PRESSED: str = "The person, in Studio"
+
+// --- What is shown
+
+/// `r`: why the file of the leads cannot be read. Nothing is shown in its place.
+priv fn broken(r: core.Refusal) -> core.Refusal {
+    core.Refusal { code: "INTERNAL_ERROR", exit: 1, message: core.project.reason(r), fixes: ["Fix the file it names. Nothing was changed"] }
+}
+bundle Reads = { core.World, std.sys.Fs }
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { Reads } fails { core.Refusal } {
+    a.shown(std.json.encode(core.leads.overview(core.Place.root()) catch { r => fail broken(r) }))?
+}
+/// `?since=`: only what changed from then on.
+pub fn rows(a: server.asked.Asked) -> http.Response needs { Reads } fails { core.Refusal } {
+    a.shown(std.json.encode(core.leads.screen(core.Place.root(), a.text("since")) catch { r => fail broken(r) }))?
+}
+pub fn row(a: server.asked.Asked) -> http.Response needs { Reads } fails { core.Refusal } {
+    let l = core.leads.load(core.Place.root()) catch { r => fail broken(r) }
+    let .Some(at) = l.place(a.name) else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no company \"${ground.text.first_units(a.name, 80)}\" in the table", fixes: ["GET /api/leads/rows lists them"] }
+    }
+    a.shown(std.json.encode(l.whole(at)))?
+}
+
+// --- What is done
+
+/// `keep` in `leads.keep`.
+pub fn step(action: str) -> str { ground.text.without_start(action, "leads.") }
+
+priv fn changed() needs { server.live.Shows } { server.live.show("leads-changed", server.live.Nothing {}) }
+/// Nothing in here is a failure of Studio: it is what the caller sent, or a file of theirs.
+priv fn no(r: core.Refusal) -> core.Refusal {
+    let fixes: Vec<str> = if r.fixes.is_empty() { [LOOK.clone()] } else { r.fixes.clone() }
+    if r.code == "NOT_NOW" { core.Refusal { code: "CONFLICT", fixes: [LOOK.clone()], ..r.clone() } } else { core.invalid(core.project.reason(r), fixes) }
+}
+/// A dry run says what would come of it, such as the price.
+priv fn answered(a: server.asked.Asked, now: std.json.Value) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
+    if !a.dry { changed() }
+    a.shown(ground.js.compact(now))?
+}
+priv fn by(a: server.asked.Asked) -> str needs { core.World } fails { core.Refusal } { a.agent_if_named()? ?? core.leads.YOU.clone() }
+
+pub fn keep(a: server.asked.Asked, step: str) -> http.Response needs { core.World, ground.files.Turns, server.live.Shows, std.sys.Fs } fails { core.Refusal } {
+    let who = by(a)?
+    let input = a.input()
+    if core.leads.theirs(step) is .Some(t) {
+        a.only_the_person("do this: ${core.leads.does(step)}", core.pass_on("leads.$step"))?
+        input = t.input(input, if a.theirs is .Some(yes) { yes.by.clone() } else { PRESSED.clone() })
+    }
+    answered(a, core.leads.do_in_files(core.Place.root(), step, input, who, a.dry) catch { r => fail no(r) })?
+}
+/// What reads a page first, to see that it says so.
+pub fn look_up(a: server.asked.Asked, step: str) -> http.Response needs { core.World, core.sources.Asks, server.live.Shows, std.tasks.Tasks } fails { core.Refusal } {
+    let who = by(a)?
+    provide { core.leads.Told.Nobody } {
+        answered(a, core.leads.do_move(core.Place.root(), step, a.input(), who, a.dry) catch { r => fail no(r) })?
+    }
+}
+
+// --- What goes on after the answer
+
+pub enum Job { Find(core.leads.Search), Fill(core.leads.Work) }
+/// What was begun and nobody does yet. It asks many others, which may take an hour, so [[work]] does it.
+pub shareable service Jobs {
+    fn begin(j: Job)
+    fn take() -> Option<Job>
+}
+pub layer Jobs.Kept: Jobs {
+    let all: std.sync.Mutex<Vec<Job>> = std.sync.Mutex.new<Vec<Job>>([])
+    fn begin(j: Job) { std.sync.Mutex.with(all, { mut v => v.push(j.clone()) }) }
+    fn take() -> Option<Job> { std.sync.Mutex.with(all, { mut v => (try v.remove(0)).ok() }) }
+}
+bundle Asks = { Jobs, core.World, core.sources.Asks, server.live.Shows }
+
+pub fn find(a: server.asked.Asked) -> http.Response needs { Asks } fails { core.Refusal } {
+    let who = by(a)?
+    let begun = core.leads.begin_find(core.Place.root(), a.input(), who, a.dry) catch { r => fail no(r) }
+    let answer = answered(a, ground.js.of(begun))?
+    if !a.dry { Jobs.begin(.Find(begun)) }
+    answer
+}
+pub fn fill(a: server.asked.Asked) -> http.Response needs { Asks } fails { core.Refusal } {
+    let who = by(a)?
+    let (begun, work) = core.leads.begin_fill(core.Place.root(), a.input(), who, a.dry) catch { r => fail no(r) }
+    let answer = answered(a, ground.js.of(begun))?
+    if work is .Some(w) { Jobs.begin(.Fill(w)) }
+    answer
+}
+
+/// A save that no change of the list of actions stands around. `BACK`: it began a moment before it is told.
+const BACK: i64 = 1_000_000_000
+layer Told: core.leads.Told needs { server.live.Shows, server.turns.Turns } {
+    fn saved() { server.turns.Turns.wrote(std.sys.Clock.wall().ns - BACK); changed() }
+}
+bundle Works = { Jobs, core.World, core.sources.Asks, server.live.Shows, server.turns.Turns, std.sys.Stdio, std.tasks.Tasks }
+
+/// Until Studio stops. A few of these run at a time, so that a search does not wait for the table to be filled.
+pub fn work() needs { Works } {
+    provide { Told } {
+        while !std.tasks.scope_cancelled() {
+            let .Some(job) = Jobs.take() else { std.time.sleep(std.time.millis(50)); continue }
+            match job {
+                .Find(search) => {
+                    let did = try core.leads.look(core.Place.root(), search)
+                    if did is .Err(r) { server.sending.say("The search for companies", r) }
+                    core.leads.Told.saved()
+                }
+                .Fill(w) => {
+                    let did = try w.finish(core.Place.root())
+                    if did is .Err(r) { server.sending.say("Filling the table", r) }
+                }
+            }
+        }
+    }
+}

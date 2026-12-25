@@ -20,6 +20,8 @@ If an input is unavailable, mark it **MISSING** and keep going. Do not estimate 
 
 ## The check, in order
 
+**Trigger:** "are our ads paying off", "pause or keep this campaign"
+
 Work top to bottom. The order matters: a problem higher in the list explains symptoms lower down, so stop at the first real cause instead of chasing its effects.
 
 | # | Question | What to look at | Typical cause when it moved |

@@ -1,0 +1,88 @@
+/// `mktg lint copy <file...>`: the rules are [[core.lint]].
+namespace mktg.lint
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Report {
+    ok: bool
+    files_checked: Vec<str>
+    claims_checked: u64
+    error_count: u64
+    warning_count: u64
+    issues: Vec<core.lint.Issue>
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    match c.words.get_cloned(0) ?? "" {
+        "copy" => copy(c)?
+        "campaign" => campaign(c)?
+        _ => fail core.invalid("Usage: mktg lint <copy|campaign> <file...> [--strict] [--input <json>] [--json]", [])
+    }
+}
+
+priv fn copy(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let forbidden = core.lint.forbidden(c.shared.cwd)?
+    let strict = c.has("--strict")
+    let files = c.rest()
+    let report = Report { ok: true, files_checked: [], claims_checked: forbidden.count(), error_count: 0, warning_count: 0, issues: [] }
+    let rules = core.lint.rules()
+    if c.shared.input is .Some(text) && text != "" && files.len() > 0 { fail core.invalid("Give the files or --input, not both", []) }
+    if c.input()? is .Some(given) {
+        let .Some(text) = field(given, "text") else { fail core.invalid("--input JSON must contain string field 'text'", []) }
+        core.say.refuse_control(text, "text")?
+        let name = field(given, "file") ?? "<input>"
+        let options = core.lint.Options { strict, status: if field(given, "status") is .Some(s) { .Some(s) } else { c.text("--status") } }
+        report.issues = rules.check(name, text, forbidden, options)
+        report.files_checked.push(name)
+    } else {
+        if files.len() == 0 { fail core.invalid("Missing file path(s) for 'mktg lint copy'", ["Usage: mktg lint copy <file...> [--strict] [--json]"]) }
+        for file in files {
+            for i in rules.check(file, read(c.shared.cwd, file)?, forbidden, .{ strict, status: c.text("--status") }) { report.issues.push(i.clone()) }
+            report.files_checked.push(file.clone())
+        }
+    }
+    for i in report.issues { if i.severity == .Error { report.error_count += 1 } else { report.warning_count += 1 } }
+    if report.error_count > 0 || (strict && report.issues.any({ i => i.rule.stops() })) {
+        let all: Vec<str> = []
+        for i in report.issues { all.push("${i.file}:${i.line} [${i.rule.name()}] ${i.message}") }
+        fail core.Refusal { code: "LINT_FAILED", exit: 1, message: "Copy lint failed with ${report.error_count} error(s) and ${report.warning_count} warning(s)", fixes: all }
+    }
+    .{ json: std.json.encode(report) }
+}
+
+priv fn field(v: std.json.Value, name: str) -> Option<str> { if v.get_view(name) is .Some(t) { t.as_str() } else { .None } }
+
+/// A full path may lead anywhere: the person or their agent typed it, and it is only read.
+priv fn read(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(file, "file")?
+    let path = if file.starts_with("/") { std.path.normalize(file) } else {
+        ground.inside.path(cwd, file) catch { ground.inside.Outside { why } => fail core.invalid("Invalid path '$file': $why", []) }
+    }
+    let text = ground.files.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(file, core.disk.why(kind)) }
+    text ?? fail core.not_found("file: $file", ["Give its path from this folder, or a full one"])
+}
+
+const LARGEST_CALENDAR: u64 = 65_536
+
+priv fn campaign(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let files = c.rest()
+    if files.len() + (if c.shared.input is .Some(_) { 1 } else { 0 }) != 1 { fail core.invalid("Supply one JSON file or --input.", []) }
+    let text = c.shared.input.clone() ?? calendar(root, files[0])?
+    let given = mktg.call.json(.Some(text), "", [])? ?? fail core.invalid("Invalid JSON", [])
+    let report = core.campaign.review(root, given)?
+    let failing = if c.has("--strict") { report.failing() } else { [] }
+    if failing.len() > 0 {
+        let first: Vec<str> = []
+        for i in failing { if first.len() < 5 { first.push("${if i.row is .Some(n) { "Row $n" } else { "Campaign" }} [${i.rule}] ${i.message}") } }
+        fail core.Refusal { code: "CAMPAIGN_REVIEW_FAILED", exit: 4, message: "${failing.len()} campaign issue(s). Omit --strict for the full local report.", fixes: first }
+    }
+    .{ json: std.json.encode(report) }
+}
+
+priv fn calendar(root: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let path = core.project.inside(root, file) catch { r => fail core.invalid(r.message, []) }
+    if !core.disk.exists(path) { fail core.io(file, "Cannot read the campaign file.") }
+    if (core.disk.size(path) ?? LARGEST_CALENDAR + 1) > LARGEST_CALENDAR { fail core.invalid("Use a regular campaign file up to 64 KiB.", []) }
+    core.disk.text_or_none(path) ?? fail core.io(file, "Cannot read the campaign file.")
+}

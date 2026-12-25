@@ -1,0 +1,164 @@
+namespace core.calls
+
+/// Who answers what the test wants, and keeps what it was asked.
+shareable service Desk {
+    fn says(a: ground.web.Answer)
+    fn fails_with(what: str)
+    fn asked() -> Vec<str>
+    fn next() -> (Option<ground.web.Answer>, str)
+    fn note(line: str)
+}
+layer Desk.Made: Desk {
+    let answers: std.sync.Mutex<Vec<ground.web.Answer>> = std.sync.Mutex.new<Vec<ground.web.Answer>>([])
+    let wrong: std.sync.Mutex<str> = std.sync.Mutex.new<str>("")
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn says(a: ground.web.Answer) { std.sync.Mutex.with(answers, { mut all => all.push(a.clone()) }) }
+    fn fails_with(what: str) { std.sync.Mutex.with(wrong, { mut w => w = what.clone() }) }
+    fn asked() -> Vec<str> { std.sync.Mutex.with(lines, { l => l.clone() }) }
+    fn next() -> (Option<ground.web.Answer>, str) {
+        let first: Option<ground.web.Answer> = std.sync.Mutex.with(answers, { mut all => if all.is_empty() { .None } else { (try all.remove(0)).ok() } })
+        (first, std.sync.Mutex.with(wrong, { w => w.clone() }))
+    }
+    fn note(line: str) { std.sync.Mutex.with(lines, { mut l => l.push(line.clone()) }) }
+}
+layer Line.Made: Line needs { Desk } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = match r.body { .Bytes { data } => std.text.from_utf8_lossy(data), .File { path, at, len } => "$path from $at for $len", .Form { parts } => shown(parts), .Empty => "" }
+        Desk.note("${r.method} ${r.url} ${std.text.join(r.headers, "|")} $body")
+        let (answer, wrong) = Desk.next()
+        match wrong {
+            "refused" => fail .Refused { why: "A header has a line end in it." }
+            "not sent" => fail .NotSent { why: "Couldn't connect to server" }
+            "no answer" => fail .NoAnswer { why: "Timeout", timeout: true }
+            "large" => fail .TooLarge
+            _ => answer ?? fail .NotSent { why: "nobody is there" }
+        }
+    }
+}
+/// `name=value`, and a file as `name=@red door.png image/png`.
+fn shown(parts: [ground.web.Part]) -> str {
+    let all: Vec<str> = [match p { .Text { name, value } => "$name=$value", .File { name, called, mime, .. } => "$name=@$called $mime", .Bytes { name, data, called, mime } => "$name=@$called $mime ${data.len()}" } for p in parts]
+    std.text.join(all, "&")
+}
+fn made(status: u16, headers: Vec<(str, str)>, body: str) -> ground.web.Answer { .{ status, headers: headers.clone(), body: std.bytes.of_str(body) } }
+fn get(url: str) -> Ask { Ask { method: "GET", url: url.clone() } }
+fn words(s: core.platforms.Sent) -> str {
+    match s {
+        .Out { id, .. } => "out $id"
+        .No { detail, later, sign_in } => "no${if later is .Some(ms) { " in ${ms / 1000} s" } else { "" }}${if sign_in { " sign-in" } else { "" }}: $detail"
+        .MayBeOut { detail } => "may be out: $detail"
+    }
+}
+fn reply(c: Came) -> Reply fails { std.NotFound } { if c is .Reply { reply } { reply.clone() } else { fail std.NotFound {} } }
+
+test "an answer comes whole, and with no key in it whatever the status" {
+    provide { std.os.Libc, core.Mac } { provide { std.sys.Clock.Live, Desk.Made, Kept } { provide { Line.Made } {
+        let key = "sk live/key+1"
+        Desk.says(made(400, [("content-type", "application/json"), ("x-echo", "for $key")], "{\"error\":\"no such token sk live/key+1\",\"list\":[\"sk+live%2Fkey%2B1\",\"sk%20live%2fkey%2b1\"],\"n\":7,\"id\":\"A1\"}"))
+        let r = reply(Ask { url: "https://api.x.example/2/tweets?access_token=another%20key&x=1", headers: [("Authorization", "Bearer sk_live_other"), ("x-api-key", key.clone())], send: .Json { value: ground.js.or_null("{\"text\":\"Two \\\"new\\\" teas\"}") } }.go())?
+        assert r.status == 400 && r.text == "{\"error\":\"no such token [hidden]\",\"list\":[\"[hidden]\",\"[hidden]\"],\"n\":7,\"id\":\"A1\"}"
+        assert ground.js.compact(r.json) == r.text && r.header("x-echo") == .Some("for [hidden]")
+        assert field(r.json, ["n"]) == .Some("7") && field(r.json, ["id"]) == .Some("A1") && field(r.json, ["list"]) is .None && field(r.json, ["none", "x"]) is .None
+        assert Keys.hide("sk_live_other and another key") == "[hidden] and [hidden]"
+        assert Desk.asked() == ["POST https://api.x.example/2/tweets?access_token=another%20key&x=1 Authorization: Bearer sk_live_other|x-api-key: $key|Content-Type: application/json {\"text\":\"Two \\\"new\\\" teas\"}"]
+        // Without `Bearer` all of it is the key.
+        Desk.says(made(200, [], "it was two words, dHdvIHdvcmRz"))
+        assert reply(Ask { url: "https://api.x.example/a", headers: [("Authorization", "two words")] }.go())?.text == "it was [hidden], [hidden]"
+        // A long answer that somebody paid for is there to the end.
+        Desk.says(made(200, [], "x".repeat(3_000_000)))
+        assert reply(get("https://api.x.example/").go())?.text.len() == 3_000_000
+    } } }
+}
+
+test "a key that a sign-in gives is handed over once by its name, and hidden from then on" {
+    provide { std.os.Libc, core.Mac } { provide { std.sys.Clock.Live, Desk.Made, Kept } { provide { Line.Made } {
+        Desk.says(made(200, [], "{\"access_token\":\"given-key-1\",\"expires_in\":7200,\"me\":{\"token\":\"\"}}"))
+        let r = reply(Ask { url: "https://api.x.example/token", headers: [("Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str("app:the secret"), .Standard)}")], send: .Fields { fields: [("code", "code-from-the-page"), ("grant_type", "authorization_code"), ("redirect", "a b&c=\u{e9}~")] } }.go())?
+        let .Some(key) = r.key_at(["access_token"]) else { fail std.NotFound {} }
+        assert key.expose() == "given-key-1" && r.key_at(["me", "token"]) is .None && r.key_at(["none"]) is .None
+        assert Keys.hide("given-key-1 app:the secret the secret code-from-the-page authorization_code") == "[hidden] [hidden] [hidden] [hidden] authorization_code"
+        assert Desk.asked()[0].ends_with("Content-Type: application/x-www-form-urlencoded code=code-from-the-page&grant_type=authorization_code&redirect=a+b%26c%3D%C3%A9%7E")
+    } } }
+}
+
+test "no form of a key is left in what is hidden, whatever is in it" (seed: u64) {
+    provide { std.os.Libc, core.Mac } { provide { Kept } {
+        let signs: Vec<str> = ["a", "Z", "0", "9", "-", "_", ".", "~", "!", "*", "'", "(", ")", "+", "/", "=", "&", "%", "?", ":", ";", ",", " ", "\"", "\\", "@", "#", "\u{e9}", "\u{1f375}"]
+        let (key, n) = ("", seed)
+        for _ in 0..8 + seed % 30 { n = (n * 48_271 + 11) % 281_474_976_710_597; key.push(signs[n % signs.len()]) }
+        Keys.remember(key)
+        for form in forms_of(key) {
+            if form == "" { continue }
+            let text = "It said: $form."
+            assert !Keys.hide(text).contains(form) || "It said: [hidden].".contains(form)
+            assert keyless(text, [key.clone()]) == Keys.hide(text)
+        }
+        let both: Vec<str> = ["a $key b", key.clone()]
+        let v = ground.js.of(both)
+        assert ground.js.compact(hidden(v)) == "[\"a [hidden] b\",\"[hidden]\"]"
+        assert Keys.hide("a word") == "a word"
+    } }
+}
+
+test "each way it can go wrong says whether the post may be out" {
+    provide { std.os.Libc, core.Mac } { provide { std.sys.Clock.Live, Desk.Made, Kept } { provide { Line.Made } {
+        for (what, post, upload) in [
+            ("not sent", "no in 60 s: X: This computer could not reach it.", "no in 60 s: X: This computer could not reach it.")
+            ("refused", "no: X: A header has a line end in it.", "no: X: A header has a line end in it.")
+            ("no answer", "may be out: X: It did not answer in time. The post may be out. Look there before you try again.", "no in 120 s: X: It did not answer in time.")
+            ("large", "may be out: X: It answered with more than this computer takes in. The post may be out. Look there before you try again.", "no in 120 s: X: It answered with more than this computer takes in.")
+        ] {
+            Desk.fails_with(what)
+            let came = get("https://api.x.example/").go()
+            assert came.done() is .None && words(failure("X", came, .None, false)) == post && words(failure("X", came, .None, true)) == upload
+        }
+        Desk.fails_with("")
+        let soon = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 90_000_000_000 })
+        let table: Vec<(u16, Vec<(str, str)>, str, str)> = [
+            (401, [], "no sign-in: X no longer accepts this sign-in: Bad words", "no sign-in: X no longer accepts this sign-in: Bad words")
+            (403, [("retry-after", "9")], "no: X said no: Bad words", "no: X said no: Bad words")
+            (302, [("location", "https://other.example/")], "no: X said no: Bad words", "no: X said no: Bad words")
+            (429, [], "no in 300 s: X is limiting how often you post: Bad words", "no in 300 s: X is limiting how often you post: Bad words")
+            (429, [("retry-after", "30")], "no in 30 s: X is limiting how often you post: Bad words", "no in 30 s: X is limiting how often you post: Bad words")
+            (429, [("date", "Wed, 21 Oct 2026 07:28:00 GMT"), ("x-rate-limit-reset", "1792567740")], "no in 60 s: X is limiting how often you post: Bad words", "no in 60 s: X is limiting how often you post: Bad words")
+            (429, [("date", "Wed, 21 Oct 2026 07:28:00 GMT"), ("retry-after", "Wed, 21 Oct 2026 07:30:00 GMT")], "no in 120 s: X is limiting how often you post: Bad words", "no in 120 s: X is limiting how often you post: Bad words")
+            (429, [("retry-after", "soon")], "no in 300 s: X is limiting how often you post: Bad words", "no in 300 s: X is limiting how often you post: Bad words")
+            (503, [("retry-after", "20"), ("x-ratelimit-reset", "99")], "may be out: X gave an unclear answer (Bad words). The post may be out. Look there before you try again.", "no in 20 s: X had a problem: Bad words")
+            (408, [], "may be out: X gave an unclear answer (Bad words). The post may be out. Look there before you try again.", "no in 300 s: X had a problem: Bad words")
+            (200, [], "may be out: X gave an unclear answer (Bad words). The post may be out. Look there before you try again.", "no in 300 s: X had a problem: Bad words")
+        ]
+        for (status, headers, post, upload) in table.view_of() {
+            Desk.says(made(status, headers, ""))
+            let came = get("https://api.x.example/").go()
+            let own: Option<str> = .Some(" Bad\u{200b}\n\twords ")
+            assert words(failure("X", came, own, false)) == post
+            assert words(failure("X", came, own, true)) == upload
+        }
+        Desk.says(made(429, [("x-ratelimit-reset", soon)], ""))
+        assert failure("X", get("https://api.x.example/").go(), .None, false) is .No { detail: "X is limiting how often you post: HTTP 429", later: .Some(ms), .. } && ms > 60_000 && ms <= 90_000
+        assert said("a".repeat(300)).len() == 200
+    } } }
+}
+
+test "a key goes only over https or to this computer, and a refused sign-in is renewed once" {
+    provide { std.os.Libc, core.Mac } { provide { std.sys.Clock.Live, Desk.Made, Kept } { provide { Line.Made } {
+        for url in [
+            "http://api.x.example/", "ftp://x.example", "", "http://localhost.x.example/", "http://127.0.0.1.example/"
+            "https://", "https://user@api.x.example/", "https://api.x.example/\n", "https://api.x.example\\evil"
+            "http://127.0.0.1:0/", "http://127.0.0.1:99999/", "http://127.0.0.1:123@api.x.example/"
+        ] {
+            assert get(url).go() is .NotAsked { detail: "The address must start with https://." }
+        }
+        assert Desk.asked().is_empty()
+        for (status, asks) in [(200u16, 1u64), (401u16, 2u64)] {
+            let before = Desk.asked().len()
+            Desk.says(made(status, [], ""))
+            if status == 401 { Desk.says(made(201, [], "")) }
+            let came = signed({ again => if again { [("Authorization", "Bearer new-key-1")] } else { [("Authorization", "Bearer old-key-1")] } }, { headers => Ask { url: "http://127.0.0.1:1/", headers: headers.clone() }.go() })
+            assert came.done() is .Some(_) && Desk.asked().len() == before + asks
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MKTG_X_API", "http://127.0.0.1:4999/"), ("MKTG_SLACK_API", "https://evil.example")])?) } {
+            assert base("x", "https://api.x.com") == "http://127.0.0.1:4999" && base("slack", "https://slack.com/api") == "https://slack.com/api" && base("threads", "https://t.example") == "https://t.example"
+        }
+    } } }
+}

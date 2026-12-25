@@ -1,0 +1,179 @@
+/// From what was typed to what is printed, for every command the same way.
+namespace mktg.shell
+
+/// What a command may use. One that needs the network or another program names that in its own `needs`,
+/// so what it can do stands in its first line.
+pub bundle Here = {
+    core.Stock, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, mktg.inside.Files, mktg.place.Package,
+    std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+}
+
+/// What connecting an account takes besides: a terminal to type in, and a small address for the browser to come back to.
+pub bundle Connecting = { std.sys.Net, std.sys.Poll, std.sys.Tty }
+
+/// What `mktg` does once it knows what was asked.
+pub enum Next {
+    /// Print this and end.
+    Say(mktg.output.Printed)
+    /// Be Studio until it is stopped.
+    Studio { project: str, asked: server.opening.Asked }
+    /// Reuse the integrated native window when the command owns a pane.
+    Pane { args: Vec<str> }
+    /// Go on as another program, with these settings besides the shell's.
+    Another { argv: Vec<str>, set: Vec<(str, str)> }
+    /// Studio is another program: it has the terminal, and `asked` has what is said when it is over.
+    Beside { argv: Vec<str>, set: Vec<(str, str)>, asked: server.opening.Asked }
+}
+
+/// The one list of what this program does itself. The rest is refused by its name, or goes to MKTG_REST.
+const HERE: [str; 41] = ["accounts", "ad", "aeo", "brand", "catalog", "cleanup", "cmo", "compete", "context", "doctor", "email", "grow", "index", "init", "leads", "lint", "list", "media", "notebook", "outbox", "plan", "publish", "release", "route", "run", "schema", "seo", "setup", "setup-rex", "ship-check", "show", "skill", "start", "status", "studio", "teardown", "tool", "transcribe", "update", "verify", "voice"]
+
+priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, Connecting, core.page_check.Scripts, core.calls.Calls, ground.p256.Signing, mktg.cmo.Computer, ground.names.Names, std.sys.Dns } fails { core.Refusal } {
+    match name {
+        "lint" => mktg.lint.run(c)?
+        "leads" => mktg.leads.run(c)?
+        "list" => mktg.list.run(c)?
+        "brand" => mktg.brand.run(c)?
+        "cmo" => mktg.cmo.run(c)?
+        "context" => mktg.context.run(c)?
+        "grow" => mktg.grow.run(c)?
+        "media" => mktg.media.run(c)?
+        "accounts" => provide { core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.platforms.Direct(std.sys.Env.snapshot()), core.signins.Direct(std.sys.Env.snapshot()) } { mktg.accounts.run(c)? }
+        "notebook" => mktg.notebook.run(c)?
+        "outbox" => provide { core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.platforms.Direct(std.sys.Env.snapshot()) } { mktg.outbox.run(c)? }
+        "email" => mktg.email.run(c)?
+        "plan" => mktg.plan.run(c)?
+        "release" => mktg.release.run(c)?
+        "publish" => provide { core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.platforms.Direct(std.sys.Env.snapshot()) } { mktg.publish.run(c)? }
+        "schema" => mktg.schema.run(c)?
+        "route" => mktg.route.run(c)?
+        "show" => mktg.show.run(c)?
+        "seo" => mktg.seo.run(c)?
+        "aeo" => mktg.aeo.run(c)?
+        "teardown" => mktg.teardown.run(c)?
+        "run" => mktg.run.run(c)?
+        "skill" => mktg.skill.run(c)?
+        "start" | "init" => {
+            let env = std.sys.Env.snapshot()
+            let settings = ["$k=$v" for (k, v) in std.sys.Env.vars()]
+            provide { core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.platforms.Direct(env), core.sources.Settings.Of(settings) } { if name == "init" { mktg.init.run(c)? } else { mktg.start.run(c)? } }
+        }
+        "status" => mktg.status.run(c)?
+        "studio" => if c.words.get_cloned(0) == .Some("read") { mktg.read.run(c)? } else { mktg.do.run(c)? }
+        "ad" => mktg.ad.run(c)?
+        "tool" => mktg.tool.run(c)?
+        "transcribe" => mktg.transcribe.run(c)?
+        "voice" => mktg.voice.run(c)?
+        "setup" => mktg.setup.run(c)?
+        "setup-rex" => mktg.setup_rex.run(c)?
+        "update" => mktg.update.run(c)?
+        "cleanup" => mktg.cleanup.run(c)?
+        "doctor" => mktg.doctor.run(c)?
+        "index" => mktg.index.run(c)?
+        "catalog" => mktg.catalog.run(c)?
+        "compete" => mktg.compete.run(c)?
+        "verify" => mktg.verify.run(c)?
+        "ship-check" => mktg.ship_check.run(c)?
+        _ => fail core.not_built("mktg $name")
+    }
+}
+
+/// `argv` without the program's name.
+pub fn run(argv: [str], cwd: str) -> Next needs { mktg.studio.Computer } {
+    let tty = std.sys.Stdio.is_tty(1)
+    let start = mktg.call.Shared {
+        json: !tty || std.sys.Env.var("OUTPUT_FORMAT") == .Some("json"), color: tty && (std.sys.Env.var("NO_COLOR") ?? "") == "", cwd: cwd.clone(), argv: argv.to_vec()
+    }
+    let t = mktg.call.typed(argv, start)
+    // While there are two programs: the shell can name the one that has the rest. Nothing was read or done by now.
+    if t.command is .Some(name) && !HERE.any({ h => h == name }) && mktg.inside.command(mktg.inside.files(), name) is .Some(_) && std.sys.Env.var_non_empty("MKTG_REST") is .Some(rest) {
+        let all: Vec<str> = [rest]
+        for a in argv { all.push(a.clone()) }
+        return .Another { argv: all, set: [] }
+    }
+    answered(t) catch { r => .Say(mktg.output.refused(helped(r, t), t.shared)) }
+}
+
+/// A refusal that names nothing to do next gets a call that works, from the description of the command, and its help.
+priv fn helped(r: core.Refusal, t: mktg.call.Typed) -> core.Refusal needs { ground.cmem.CMemory, mktg.inside.Files } {
+    let out = r.clone()
+    if r.fixes.is_empty() && t.command is .Some(name) && mktg.inside.command(mktg.inside.files(), name) is .Some(whole) {
+        let part = if t.args.get_cloned(0) is .Some(word) { mktg.inside.subcommand(whole, word) } else { Option<std.json.Value>.None }
+        for e in core.shape.list(part ?? whole, "examples") { if out.fixes.is_empty() { out.fixes.push(core.shape.said(e, "args")) } }
+        out.fixes.push("mktg $name${if part is .Some(p) { " ${core.shape.said(p, "name")}" } else { "" }} --help")
+    }
+    out
+}
+
+priv fn answered(t: mktg.call.Typed) -> Next needs { mktg.studio.Computer } fails { core.Refusal } {
+    if t.bad_format is .Some(name) {
+        fail core.invalid(if name == "" { "--format needs a value" } else { "Unknown --format value: '$name'" }
+            ["Supported formats: json, toon (default: json)", "mktg list --format toon", "mktg schema --json"])
+    }
+    // One of these that is still here had nothing after it.
+    for a in t.args { if a == "--cwd" || a == "--fields" || a == "--input" { fail core.invalid("$a needs a value", ["mktg --help"]) } }
+    // What Studio starts reads the project's settings again each time, so it gets those of the shell alone.
+    let shell = if t.command == .Some("studio") { server.command.settings() } else { [] }
+    let project = core.env.of_project(t.shared.cwd)
+    provide { std.sys.Env.Overlay(move project) } { looked_up(t, shell)? }
+}
+
+@derive(std.Json)
+struct Version { version: str }
+
+priv fn looked_up(t: mktg.call.Typed, shell: Vec<str>) -> Next needs { mktg.studio.Computer } fails { core.Refusal } {
+    let p = mktg.inside.files()
+    let s = t.shared
+    let help = t.args.contains("--help") || t.args.contains("-h")
+    let .Some(name) = t.command else {
+        if t.args.contains("--version") || t.args.contains("-v") {
+            let v = mktg.inside.version(p)
+            return .Say(.{ text: if s.json { std.json.encode(Version { version: v.clone() }) } else { "mktg v$v" }, exit: 0 })
+        }
+        let unknown = mktg.flags.unknown_at_the_start(t.args)
+        if unknown.len() > 0 {
+            fail core.Refusal {
+                code: "UNKNOWN_FLAG", exit: 2, message: "Unknown flag${if unknown.len() > 1 { "s" } else { "" }}: ${std.text.join(unknown, ", ")}"
+                fixes: ["Global flags: ${mktg.flags.shared()}", "mktg --help", "mktg schema --json"]
+            }
+        }
+        if !help { return .Say(mktg.output.done(mktg.home.view(s), s)?) }
+        return .Say(.{ text: mktg.help.program(p, s), exit: 0 })
+    }
+    let .Some(about) = mktg.inside.command(p, name) else {
+        fail core.Refusal {
+            code: "UNKNOWN_COMMAND", exit: 2, message: "Unknown command: '$name'"
+            fixes: ["mktg --help", "Available: ${std.text.join(mktg.inside.commands(p), ", ")}"]
+        }
+    }
+    if help { return .Say(.{ text: mktg.help.command(about, t.args, s), exit: 0 }) }
+    if !is_folder(s.cwd) {
+        fail core.invalid("--cwd is not an existing directory: ${s.cwd}", ["Pass an absolute path to a project directory", "Omit --cwd to use the current directory"])
+    }
+    let trouble = mktg.flags.check(about, t.args)
+    let more = trouble.hints.clone()
+    more.push("mktg schema $name --json")
+    more.push("mktg $name --help")
+    if trouble.unknown.len() > 0 {
+        fail core.Refusal {
+            code: "UNKNOWN_FLAG", exit: 2, fixes: more
+            message: "Unknown flag${if trouble.unknown.len() > 1 { "s" } else { "" }} for 'mktg $name': ${std.text.join(trouble.unknown, ", ")}"
+        }
+    }
+    if trouble.misused.len() > 0 { fail core.invalid(std.text.join(trouble.misused, ". "), more) }
+    // `--input -`: from the standard input, so that nothing needs quoting.
+    if s.input == .Some("-") { s.input = .Some(all_input()?) }
+    if name == "studio" && !["do", "read"].any({ w => w == (t.args.get_cloned(0) ?? "") }) { return mktg.studio.run(s, t.args, shell)? }
+    .Say(mktg.output.done(command(name, mktg.call.read(s, t.args, about))?, s)?)
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+priv fn all_input() -> str needs { std.sys.Stdio } fails { core.Refusal } {
+    let given = std.bytes.Bytes.new()
+    try { while std.sys.Stdio.read_in(mut given)? > 0 {} } catch { std.sys.IoError { .. } => fail core.invalid("--input - found nothing to read", []) }
+    std.text.from_utf8_lossy(given)
+}

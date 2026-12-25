@@ -1,325 +1,159 @@
 ---
 name: free-tool-strategy
-description: "Plan free tools, calculators, generators, and interactive widgets as engineering-as-marketing assets for search and social sharing. Answers: is this tool worth building vs a guide, and how does it capture leads naturally? For gated PDFs or checklists, see lead-magnet. For SEO page batches, see seo-machine."
+description: "Choose and plan a free tool people search for or pass on: a calculator, checker, generator, converter or template that leads visitors to the product. Finds out whether it is worth building before anyone builds it, then writes the plan, the page and the way to the product. Answers: which small tool should we build, is it worth the days, and how do we get leads from it? For a PDF or checklist in exchange for an email, see lead-magnet. For many pages from one pattern, see seo-machine."
 allowed-tools: []
 ---
 
 # Free Tool Strategy (Engineering as Marketing)
 
-## Purpose
-
-Free tools are permanent acquisition assets. Build a calculator, checker, generator, or grader that your target audience actively searches for. It ranks in Google, gets shared, and funnels users to your paid product. One tool can drive more signups than months of content.
-
-## Reads
-
-- `brand/audience.md` — Personas, daily workflow, pain points
-- `brand/keyword-plan.md` — Search volume data for tool-related queries
-- `brand/positioning.md` — Positioning angles to connect tool → product
-- `brand/creative-kit.md` — Brand colors, fonts for tool landing page
+A free tool works when a future customer has a small question, types it into a search box or asks a colleague, and your page answers it in a minute. Most free tools fail before the first line of code: nobody asks the question, or those who ask never buy. So the choice gets most of the time here, and the first version a day or two.
 
 ## On Activation
 
-1. Read `brand/audience.md`, `brand/keyword-plan.md`, `brand/positioning.md`, `brand/creative-kit.md`.
-2. If any file is missing, note what's unavailable. The skill works at zero context — ask the user directly for missing info in Step 1.
-3. Pre-fill persona details, keyword data, and positioning angles from whatever brand/ files exist. Only ask for what's genuinely unknown.
+1. Read `marketing/free-tool-strategy/plan.md` if present, and go on from there.
+2. Read `brand/audience.md`, `brand/positioning.md`, `brand/keyword-plan.md` and `brand/creative-kit.md` if present: who it is for, what the product does, what they search for, how it should look.
+3. Without them, ask in one message: who buys, what the product does for them, and which sum, check or text they do by hand again and again. Then start.
 
-Why these files matter: audience.md tells you whose pain to solve (without this, tools target the wrong users). keyword-plan.md gives search volume data so you don't build tools nobody searches for. positioning.md connects the free tool to the paid product (without this connection, traffic doesn't convert). creative-kit.md ensures the tool landing page matches the brand.
+## Step 1: Collect the Questions
 
-## Workflow
+Look for small things the buyer does right before they need your product. Sources, best first:
 
-### Step 1: Identify Audience Workflow Pain Points
+1. What customers ask in support and in first talks: "how many do I need", "what would that cost", "is mine right".
+2. The table or text file they send around. A spreadsheet people pass on is a tool that nobody has built yet.
+3. Forums and groups where they meet. Search with `firecrawl_search`, or your own web search, for "[their task] spreadsheet", "how do I calculate [thing]", "[thing] template".
 
-If `brand/audience.md` exists, extract the primary persona and their pain points — skip the interview below and go straight to Step 2 with that data. If not, map the target audience's daily workflow and find friction:
+Write ten down, in their words.
 
-```
-Persona: [Role/Title]
-Daily workflow:
-1. [Task] -> Pain: [what's annoying about this]
-2. [Task] -> Pain: [what's tedious/manual]
-3. [Task] -> Pain: [what requires expensive tools]
-4. [Task] -> Pain: [what they currently use spreadsheets for]
-5. [Task] -> Pain: [what they google repeatedly]
-```
+## Step 2: Match to Buildable Tools
 
-Best free tool candidates solve pains that are:
-- Recurring (done weekly or more)
-- Currently solved with manual effort or spreadsheets
-- Searchable ("X calculator", "X generator", "X checker")
-- Completable in one session (not ongoing SaaS)
-- Adjacent to your paid product's value prop
+**Trigger:** "build a calculator people will share", "a small free app that brings visitors"
 
-### Step 2: Match to Buildable Tools
+| They want to | Tool | How long to a first version |
+|---|---|---|
+| Know a number before they decide | Calculator | Hours |
+| Turn one thing into another | Converter | Hours |
+| Start from something half done | Template, or a generator that fills it in | A day |
+| Know if theirs is right | Checker, with what to repair | Days. It needs rules that are right |
+| See how the product feels | A small part of it, open to all | Days. Only when that part can stand alone |
 
-#### Tool Type Matrix
+Then strike out, in this order. What remains is a short list:
 
-| Tool Type | Best For | Search Pattern | Build Effort |
-|-----------|----------|---------------|-------------|
-| Calculator | Quantifiable decisions | "[X] calculator" | Low |
-| Generator | Content/creative tasks | "[X] generator" | Low-Medium |
-| Checker/Auditor | Quality assessment | "[X] checker", "[X] audit" | Medium |
-| Grader/Scorer | Benchmarking | "[X] grader", "[X] score" | Medium |
-| Converter | Format transformations | "[X] to [Y] converter" | Low |
-| Template library | Workflow shortcuts | "[X] templates" | Low |
-| Comparison tool | Purchase decisions | "compare [X]" | Medium |
-| Playground/Sandbox | Try-before-buy | "try [X] online" | High |
+1. **Would somebody who needs this ever buy from you?** A word counter brings many people and no customers. This question comes first, because nothing later repairs it.
+2. **Can it be right without upkeep?** Tax rates, prices and rules change. A wrong answer with your name on it is worse than none.
+3. **Is it safe to answer?** Health, law and money: say what it can and cannot tell, and leave out what needs a professional.
+4. **Can you be better than what is there?** See the next step.
 
-#### Idea Generation Framework
+## Step 3: Is Anybody Looking?
 
-For each persona pain point, ask:
-1. Can we calculate something for them? -> Calculator
-2. Can we create something for them? -> Generator
-3. Can we evaluate something for them? -> Checker/Grader
-4. Can we simplify a conversion? -> Converter
-5. Can we give them a head start? -> Template
-6. Can we let them try before buying? -> Playground
+**How many search for it.** `mktg seo ideas "<the words they type>" --dry-run --json` says what the lookup costs. After the owner's yes, without `--dry-run`, it gives the searches a month. No key, no account: look at what the search box completes and at the questions people ask on the results page. Write "not measured" where you have no number.
 
-Score each idea:
+**What they find today.** Search for it and open the first five results with `firecrawl_scrape`, or your own page reader. Use the tools as a customer would. Note: does it want an email first, how many fields, is the answer clear, is it for your sort of customer?
 
-| Criteria | Weight | Score 1-5 |
-|----------|--------|-----------|
-| Search volume for "[tool] [type]" | 30% | |
-| Relevance to paid product | 25% | |
-| Build effort (inverse) | 20% | |
-| Shareability | 15% | |
-| Data capture opportunity | 10% | |
-
-### Step 3: Validate Search Volume
-
-For each tool candidate, check:
+How few searches are too few depends on what a customer is worth:
 
 ```
-Primary keyword: "[tool name]" — Volume: [X], Difficulty: [Y]
-Variations:
-- "free [tool name]" — Volume: [X]
-- "[tool name] online" — Volume: [X]
-- "best [tool name]" — Volume: [X]
-- "[specific use case] [tool type]" — Volume: [X]
-
-Total addressable search volume: [sum]
-Current top results: [list competitors and their quality]
-Opportunity: [Can we build something meaningfully better?]
+Customers a month = searches × share that comes to you × share that tries the product × share that pays
+300 × 10% × 5% × 20%  = 0.3 a month, about 4 a year
 ```
 
-Kill the idea if:
-- Total search volume < 1,000/month
-- Top 3 results are high-authority sites with excellent tools
-- Tool requires ongoing data maintenance you can't sustain
+Four customers a year at $9 a month hardly pay for two days of work. At $300 a month they do. These shares are guesses: write them down as guesses, and count the real ones later.
 
-### If Web Search Is Unavailable
+**Is it something people pass on?** Then searches matter less. Ask five customers "would you use this, and who would you send it to?" A name is a yes.
 
-Assess tool viability based on: (1) audience pain intensity from brand/audience.md, (2) user's direct knowledge of search intent, (3) competitive landscape from brand/competitors.md. Skip search volume validation but note: 'Tool concept is validated on strategic merit, not search data. Run keyword validation before investing in development.'
+**Go or stop:** go when somebody who could buy needs it, you can be clearly better in one thing, and the sum or five names speak for it. Otherwise say plainly that a guide does the job, and which one. That goes to seo-content.
 
-### Step 4: Design Tool UX Flow
+## Step 4: Design It
 
-```
-Page 1: Landing + Input
-|- Headline: "[Verb] your [thing] in [time]"
-|- Subheadline: "Free [tool type] — no signup required"
-|- Input area: [minimal fields/inputs needed]
-|- CTA: "[Action verb] — it's free"
-|- Social proof: "[X] people used this tool this month"
+- **The answer comes without an email.** The email is for something more: the table to keep, the long version, a reminder. Say what they get, and what mail follows. Asking first sends them back to the results page.
+- **As few fields as it can do with**, with sensible values already in them, so there is an answer on the screen from the start.
+- **The answer is a sentence**, then the number: "You need 3 people on Saturdays." Then what it means and what to do.
+- **Show how it calculates.** People check, and it is what others link to.
+- **Something to pass on:** a link that opens with their numbers. Nothing personal in that link.
+- **It works on a phone**, by keyboard, and without a sign-in.
+- **What they type stays with them**, when it can be worked out in the browser. Say so on the page, only if it is true.
 
-Page 2: Results
-|- Results display: [clear, visual, actionable output]
-|- Shareable result: [unique URL or image for sharing]
-|- Email gate (optional): "Get detailed results + recommendations"
-|- Product tie-in: "Want to [do this automatically]? Try [Product]"
-|- CTA: "[Start free trial]" (secondary, not aggressive)
+One HTML page is enough for most of these. It is quick, costs next to nothing, and still works in three years. Take the framework of the site when the site has one.
 
-Optional: Comparison/benchmark
-|- "Your score: [X]. Average in your industry: [Y]"
-|- "Top performers score [Z]. Here's how to get there."
-|- Link to relevant content/product features
-```
+## Step 5: The Way to the Product
 
-#### UX Principles for Free Tools
+One link, right under the answer, about what comes next for this person:
 
-- **No signup wall before results.** Let them use the tool first. Gate the detailed report or saved results, not the core function.
-- **Instant results.** No "we'll email you." Show results immediately.
-- **One input screen.** If you need 10 fields, progressive disclosure or smart defaults.
-- **Shareable output.** Unique URL, downloadable image, or embeddable widget.
-- **Mobile-first.** Most discovery happens on phones.
+| After the answer they have to | The link says |
+|---|---|
+| Do it again next week | "Harbor Notes does this for you every Monday" |
+| Do something about it | "Here is how to repair the three red ones" |
+| Show it to others | "Share it with your team" |
 
-### Step 5: Plan SEO Strategy
+It has to be true and to follow from the answer. No window that covers the result.
 
-On-page optimization for the tool landing page:
-
-```
-Title tag: "Free [Tool Name] — [Benefit] | [Brand]"
-Meta description: "[Verb] your [thing] with our free [tool type]. No signup required. Used by [X]+ [personas]."
-H1: "[Verb] Your [Thing] in [Time]"
-URL: /tools/[tool-name]
-
-Content sections (below the tool):
-1. "How to use this [tool type]" — captures "how to" queries
-2. "What is [concept]?" — captures informational queries
-3. "Why [concept] matters" — builds authority
-4. "[Tool type] methodology" — transparency + E-E-A-T
-5. FAQ — captures long-tail questions
-
-Internal links:
-- From tool -> relevant blog posts
-- From tool -> product features that automate this
-- From blog posts -> tool (embed or link)
-```
-
-Link building angles:
-- Pitch to roundup posts: "best [X] tools" articles
-- Resource pages in your niche
-- Social sharing of interesting results/benchmarks
-
-### Step 6: Define Conversion Hooks
-
-The tool-to-product bridge. Never bait-and-switch — the connection must be genuine:
-
-| Hook Type | When to Use | Example |
-|-----------|-------------|---------|
-| Automation hook | Tool does manually what product automates | "Tired of running this manually? [Product] does it continuously." |
-| Depth hook | Tool gives surface results, product goes deeper | "Want the full analysis? [Product] checks [X] more factors." |
-| Save/history hook | Tool has no memory, product persists | "Save your results and track changes over time with [Product]." |
-| Team hook | Tool is single-player, product is multiplayer | "Share results with your team. [Start free trial]" |
-| Integration hook | Tool is standalone, product connects | "[Product] connects this to your [workflow/tools]." |
-
-### Step 7: Write Tool Landing Page Copy
+## Step 6: The Page
 
 ```markdown
-# [Verb] Your [Thing] in [Time]
+Title:  Staff calculator for cafés: how many people per shift
+Says:   Type in your guests per hour and see how many people you need. Free, no sign-up.
+Address: /tools/staff-calculator
 
-Free [tool type] for [audience]. No signup required.
+# How many people do you need per shift?
+[the tool, with an answer already in it]
+[the link to what comes next]
 
-[Tool input area]
+## How it is worked out
+[the sum, in words, where the numbers come from, and the day you checked them]
 
-[Primary CTA: "Analyze" / "Generate" / "Calculate"]
+## When it is wrong
+[what it does not take into account]
 
----
-
-## How It Works
-1. [Input step — what user provides]
-2. [Process step — what the tool does]
-3. [Output step — what user gets]
-
-## Why [X,000]+ [Personas] Use This Tool
-
-[2-3 specific testimonials or usage stats]
-
-## [Concept] Explained
-[Educational content that captures informational search traffic
-and establishes authority. 300-500 words.]
-
-## FAQ
-**Is this really free?**
-Yes. No credit card, no signup, no catch.
-
-**How accurate is this?**
-[Methodology explanation. Transparency builds trust.]
-
-**Can I save my results?**
-[If gated: "Create a free account to save and share results."]
-[If not: "Download your results as [format]."]
-
-**Who built this?**
-[Product] is [brief description]. This tool is part of how we help
-[audience] [achieve outcome].
-
----
-
-## Want to [automate/go deeper]?
-
-[Product] does everything this tool does — automatically,
-continuously, and with [additional benefits].
-
-[Start Free Trial] — No credit card required.
+## Questions
+[the ones people really ask, two to five]
 ```
 
-## Anti-Patterns
+"Used by 10,000 cafés" belongs there on the day it is true. Until then, leave it out. Link to it from your pages on the same subject, and from the front page or the footer.
 
-| Mistake | Why It Fails |
-|---------|-------------|
-| Building a tool that requires ongoing data maintenance | You'll abandon it in 3 months. Tools should be stateless or use user-provided input. |
-| Tool has no connection to paid product | Drives traffic that never converts. The tool must demonstrate a pain your product solves. |
-| Too complex for a side project | If it takes more than 2-3 weeks to build, it's not a free tool — it's a product. Scope aggressively. |
-| Gating core results behind signup | Users bounce. Show results first, gate the detailed report or saved history. |
-| Copying an existing tool without differentiation | "Another X calculator" won't rank or get shared. Find the angle — faster, more specific, better UX. |
-| Building for vanity search volume | High-volume generic tools (e.g., "word counter") attract the wrong audience. Target tool queries adjacent to your product. |
+## Step 7: Get It Out, Then Count
 
-## Tech Stack Recommendations
+Build it, then try it with three people who do not know it, without helping. Repair where they stop. Then tell those who asked the question: the five customers, the forum thread where it fits and the rules allow it, whoever keeps a list of such tools. Each post and message needs the owner's yes. off-page-seo and social-campaign have the rest.
 
-Pick the simplest stack that works:
+Count: opened, got an answer, went on to the product, became a customer. conversion-tracking sets that up. Put it into the plan with `mktg grow move`, with the number that means it worked, the day, and what ends it. Searches take months. What people pass on shows in two weeks.
 
-| Complexity | Stack | When to Use |
-|-----------|-------|-------------|
-| Low | Single HTML + vanilla JS | Calculators, converters, simple generators |
-| Medium | Next.js / Astro | Multi-page tools, tools needing API calls |
-| High | Next.js + database | Tools requiring saved results, user accounts |
-
-Default recommendation: **single-page HTML/JS** unless the tool genuinely requires server-side processing. Simpler = ships faster = starts ranking sooner.
-
-## Tool Category Examples
-
-**For Marketers:**
-- Headline analyzer, email subject line grader, readability checker
-- Ad copy generator, CTA optimizer, meta description writer
-- SEO audit tool, keyword density checker, backlink checker
-
-**For Developers:**
-- JSON formatter, regex tester, cron expression builder
-- API response validator, color palette generator, favicon generator
-- Performance budget calculator, bundle size analyzer
-
-**For Business:**
-- ROI calculator, pricing calculator, break-even analyzer
-- Invoice generator, proposal template builder
-- Competitor comparison matrix generator
-
-**For Designers:**
-- Color contrast checker, font pairing tool, spacing calculator
-- Responsive breakpoint visualizer, icon search
-
-## Metrics to Track
-
-| Metric | What It Tells You |
-|--------|------------------|
-| Tool pageviews | SEO and sharing effectiveness |
-| Tool completions | UX quality (started vs finished) |
-| Result shares | Viral potential |
-| Email captures | Lead gen effectiveness |
-| Tool -> Signup rate | Conversion hook quality |
-| Tool -> Paid rate | Product-tool alignment |
-| Organic ranking | SEO investment payoff |
+| What you see | Do |
+|---|---|
+| Opened, no answer | Fewer fields |
+| Answers, nobody goes on | Another link, or the wrong tool for your buyers |
+| Nobody comes | The title and the words they search for, then links from others |
+| Customers come | A second one for the same people |
 
 ## Output
 
-Write all deliverables to `marketing/free-tool-strategy/`. Each strategy produces:
+`marketing/free-tool-strategy/plan.md`, one page:
 
 ```markdown
-# Free Tool Strategy: [Product Name]
-
-## Recommended Tool: [Tool Name]
-- Type: [Calculator/Generator/Checker/etc.]
-- Primary keyword: "[keyword]" — [X] monthly searches
-- Build effort: [Low/Medium/High] — estimated [X] days
-- Tech stack: [recommendation]
-
-## Tool Ideas (Ranked)
-
-| Rank | Tool | Type | Search Vol | Product Relevance | Score |
-|------|------|------|-----------|-------------------|-------|
-| 1 | [name] | [type] | [vol] | [relevance] | [X/5] |
-| 2 | ... | ... | ... | ... | ... |
-| 3 | ... | ... | ... | ... | ... |
-
-## Search Volume Validation (Top 3)
-[Validation data per Step 3]
-
-## UX Flow
-[Per Step 4 template]
-
-## SEO Strategy
-[Per Step 5]
-
-## Conversion Hook
-[Per Step 6]
-
-## Landing Page Copy
-[Per Step 7 template]
+# Free tool: [name]
+**Build it?** [yes, no, or a guide instead, and the reason in one sentence]
+**For:** [who, and the question in their words]
+**Found:** [searches a month or "not measured", what the first five offer, what is missing there, day]
+**The sum:** [customers a month, with each guess marked]
+**First version:** [fields, the answer, how it calculates, what it leaves out, days of work]
+**Then:** [the link, and why it follows]
+**The page:** [title, text, questions]
+**Counts as a success:** [number, day] **Ends when:** [ ]
+**Looked at and left out:** [tool, why]
 ```
+
+Asked to build it as well? Build the first version from this plan, check three answers by hand, and show it before it goes online.
+
+## Anti-Patterns
+
+| Anti-pattern | Why it fails | Instead |
+|---|---|---|
+| The tool with the most searches | The visitors want the tool, and nothing you sell | Start with who buys |
+| An email before the answer | They go back and take the next result | The answer first |
+| A small product | Weeks of work, and then upkeep | One question, one or two days |
+| The same as the first result | There is no reason to rank it or pass it on | Better in one thing that matters to your buyers |
+| Invented numbers of users | It is untrue, and it is found out | How it calculates, shown openly |
+
+## Related Skills
+
+- **lead-magnet**: something to download for an email.
+- **keyword-research**: what they search for, all of it.
+- **page-cro**: when visitors do not go on.
+- **seo-content**: when a guide does the job.

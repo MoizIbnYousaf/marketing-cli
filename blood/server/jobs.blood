@@ -1,0 +1,82 @@
+/// Work that was asked for here and is done elsewhere, or takes a while (`/api/jobs/:id`). It is kept until
+/// Studio stops; what came of it also stands in the table `skill_runs`.
+namespace server.jobs
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Job { pub id: str, kind: str, pub status: str, started_at: str, completed_at: Option<str>, log: Vec<Word>, error: Option<str> }
+@derive(std.Json)
+struct Word { ts: i64, message: str }
+
+pub shareable service Jobs {
+    fn keep(job: Job)
+    fn find(id: str) -> Option<Job>
+}
+pub layer Jobs.Kept: Jobs {
+    let all: std.sync.Mutex<Vec<Job>> = std.sync.Mutex.new<Vec<Job>>([])
+    fn keep(job: Job) { std.sync.Mutex.with(all, { mut list => list = [j.clone() for j in list if j.id != job.id]; list.push(job.clone()) }) }
+    fn find(id: str) -> Option<Job> {
+        let out: Option<Job> = .None
+        std.sync.Mutex.with(all, { mut list => for j in list { if j.id == id { out = .Some(j.clone()) } } })
+        out
+    }
+}
+
+/// Somebody else does it: the job is over as soon as that is said.
+pub fn queued<T: std.Json>(kind: str, message: str, result: T) -> str needs { core.World, server.live.Shows, Jobs } {
+    let id = new_id()
+    begin(id, kind)
+    end(id, kind, [message.clone()], .None, std.json.encode(result), 0)
+    id
+}
+
+pub fn new_id() -> str needs { ground.hash.CommonCrypto } {
+    let h = ground.hash.random_hex(16)
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-a${h[17..20]}-${h[20..32]}"
+}
+
+pub fn begin(id: str, kind: str) needs { core.World, server.live.Shows, Jobs } {
+    let at = core.now()
+    Jobs.keep(Job { id: id.clone(), kind: kind.clone(), status: "running", started_at: at, completed_at: .None, log: [], error: .None })
+    server.live.show("job-created", Told { id: id.clone(), kind: kind.clone(), status: "queued" })
+    tell(id, "job-started", Told { id: id.clone(), kind: kind.clone(), status: "running" })
+}
+/// To every screen, and to whoever listens to this one alone.
+priv fn tell<T: std.Json>(id: str, kind: str, payload: T) needs { server.live.Shows } { server.live.also(id, kind, payload); server.live.show(kind, payload) }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Told { id: str, kind: str, status: str, @std.Json(omit_empty) duration_ms: Option<i64> = .None, @std.Json(omit_empty) error: Option<str> = .None }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Line { job_id: str, message: str }
+
+/// `result`: JSON, for the table.
+pub fn end(id: str, kind: str, said: Vec<str>, error: Option<str>, result: str, ms: i64) needs { core.World, server.live.Shows, Jobs } {
+    let status = if error is .None { "success" } else { "failed" }
+    let at = std.sys.Clock.wall().ns / 1_000_000
+    let started = if Jobs.find(id) is .Some(j) { j.started_at } else { core.now() }
+    Jobs.keep(Job { id: id.clone(), kind: kind.clone(), status: status.clone(), started_at: started, completed_at: .Some(core.now()), log: [Word { ts: at, message: m.clone() } for m in said], error: error.clone() })
+    for m in said { tell(id, "job-log", Line { job_id: id.clone(), message: m.clone() }) }
+    tell(id, if error is .None { "job-completed" } else { "job-failed" }, Told { id: id.clone(), kind: kind.clone(), status: status.clone(), duration_ms: .Some(ms), error: error.clone() })
+    // The work is over and everybody has heard how it ended. When this fails, only the list of old runs misses one.
+    let _ = (try core.sql.run("INSERT INTO skill_runs (skill, status, duration_ms, result, note, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))", [
+        .Text(kind.clone()), .Text(status), .Int(ms), if error is .None { .Text(result.clone()) } else { .Null }, core.sql.maybe(error)
+    ])).ok()
+}
+
+/// Its events alone, with what it said so far. It listens first, so a word may come twice and none is missed.
+pub fn stream(meta: http.RequestMeta, id: str) -> http.Outcome needs { Jobs, http.SseHub, server.live.Audience, std.sys.Clock } {
+    if Jobs.find(id) is .None { return .Reply(server.answer.refused(nobody())) }
+    let out = server.live.open(meta, id)
+    let .Some(j) = Jobs.find(id) else { return out }
+    server.live.before(meta.conn_id, "job-started", Told { id: id.clone(), kind: j.kind.clone(), status: "running" })
+    for w in j.log { server.live.before(meta.conn_id, "job-log", Line { job_id: id.clone(), message: w.message.clone() }) }
+    if j.completed_at is .Some(_) { server.live.before(meta.conn_id, if j.error is .None { "job-completed" } else { "job-failed" }, Told { id: id.clone(), kind: j.kind.clone(), status: j.status.clone(), error: j.error.clone() }) }
+    out
+}
+priv fn nobody() -> core.Refusal { core.Refusal { code: "NOT_FOUND", exit: 1, message: "Job not found", fixes: ["Use the jobId that starting it answered"] } }
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { Jobs } fails { core.Refusal } {
+    let .Some(job) = Jobs.find(a.name) else { fail nobody() }
+    a.shown(std.json.encode(job))?
+}

@@ -1,0 +1,18 @@
+namespace server.ways
+
+test "who posts where stays as it was while its file cannot be read, and a line that makes no sense is passed over" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ways")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let file = "$root/marketing/channels.json"
+        provide { core.Place.At(root.clone(), root.clone()) } {
+            assert roads() == .Some([])
+            ground.files.write_whole(file, "{\"threads\":{\"road\":\"by-hand\"},\"bluesky\":{\"road\":\"by-pigeon\"}}")?
+            assert roads() == .Some([("threads", "by-hand")])
+            std.sys.Fs.remove(file)?
+            std.sys.Fs.make_dir_all(file)?
+            assert roads() is .None
+        }
+    }
+}

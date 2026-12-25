@@ -1,0 +1,173 @@
+/// Posts through Postiz. Without `publish_at` an item stays a draft there. With it, Postiz sends it out by itself, and then
+/// anything short of a clear answer counts as "maybe there": a draft that is made twice is a nuisance, and a post that goes
+/// out twice cannot be repaired.
+namespace core.postiz
+
+/// What a run knows after the first item. `lost`: why nobody can go. `is_over`: the rest would hear the same no.
+struct Work { door: core.postiz_client.Door, channels: Option<Vec<std.json.Value>>, lost: str, is_over: bool }
+struct No { why: str }
+
+pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { core.roads.Goes } {
+    let service = core.roads.Service { id: "postiz", name: "Postiz", key: "POSTIZ_API_KEY", lost: "which posts Postiz has already" }
+    let work = Work { door: core.postiz_client.ours(), channels: .None, lost: "", is_over: false }
+    r.over(service, tell, { i, _, mut book => one(r, i, mut work, mut book) catch { No { why } => core.roads.failed(i, why), core.postiz_plan.No { why } => core.roads.failed(i, why) } })
+}
+
+priv fn connected(mut w: Work) -> Vec<std.json.Value> needs { core.roads.Goes } fails { No } {
+    if w.channels is .Some(all) { return all.clone() }
+    if w.lost != "" { fail No { why: w.lost.clone() } }
+    let why = try {
+        let v = w.door.read("/public/v1/integrations")?
+        if v is .List { .. } { w.channels = .Some(core.shape.items(v)); return core.shape.items(v) }
+        "Postiz answered without a list of channels."
+    } catch { no => no.words() }
+    w.lost = "$why Nothing was sent."
+    fail No { why: w.lost.clone() }
+}
+
+priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } fails { No, core.postiz_plan.No } {
+    if w.is_over { return core.roads.skipped(i, "Skipped — prior item failed with hard-stop error") }
+    let item = r.items[i].clone()
+    let plan = core.postiz_plan.plan(item, connected(mut w)?)?
+    let is_post = plan.at is .Some(_)
+    let what = if is_post { "post" } else { "draft" }
+    let mark = mark_of(r, item, plan, is_post)
+    let before = book.entry(mark)
+    // The same words may be there as a draft and as a post. Whichever it is, a second one would stand beside it.
+    for as_post in [is_post, !is_post] {
+        let its = mark_of(r, item, plan, as_post)
+        let .Some(e) = book.entry(its) else { continue }
+        if e.cancelled_at is .Some(_) { continue }
+        if e.is_open() { fail No { why: "Unconfirmed: a previous run sent this item to Postiz at ${e.posted_at} but did not record Postiz's answer. Check Postiz for the ${if as_post { "post" } else { "draft" }} before re-sending; to send it again, remove entry $its from ${book.path()}." } }
+        if as_post != is_post { fail No { why: if as_post { other_time(e) } else { "Postiz has a draft with these words since ${e.posted_at}, and asking again would make a second one. Give that draft its time in Postiz, or use another campaign name. Nothing was sent." } } }
+        if is_post && plan.at != .Some(core.roads.NEXT) && e.publish_at != plan.at { fail No { why: other_time(e) } }
+        return core.roads.went_before(i, if r.confirm { "already-sent (sent-marker hit)" } else { "[dry-run] already-sent (sent-marker hit); would skip" })
+    }
+
+    let (paths, urls) = core.postiz_plan.media(item)
+    if !r.confirm {
+        let n = paths.len() + urls.len()
+        let files = if n == 0 { "" } else { " with $n media upload(s)" }
+        let filled = if plan.filled_in.is_empty() { "" } else { ". Filled in: ${std.text.join(plan.filled_in, ", ")}" }
+        return core.roads.skipped(i, if plan.at is .Some(at) { "[dry-run] would schedule for $at on: ${plan.labels()}$files$filled" } else { "[dry-run] would draft to: ${std.text.join(plan.providers(), ", ")}$files" })
+    }
+
+    let media: Vec<std.json.Value> = []
+    for (given, is_file) in [(paths, true), (urls, false)] {
+        for f in given.view_of() {
+            media.push(try { if is_file { from_project(w.door, r.root, f)? } else { from_web(w.door, f)? } } catch {
+                No { why } => fail No { why: "Media upload failed for $f: $why${if is_post { " Nothing was sent." } else { "" }}" }
+                core.postiz_client.No { kind, status, said, wait_s } => {
+                    let no = core.postiz_client.No { kind, status, said, wait_s }
+                    w.is_over = no.stops_all()
+                    fail No { why: "Media upload failed for $f: ${no.words()}${if is_post { " Nothing was sent." } else { "" }}" }
+                }
+            })
+        }
+    }
+    // Asked for last: an upload can take minutes, and the time may pass meanwhile.
+    let date = when(plan, mut w.door)?
+    let entry = core.book.Entry { posted_at: core.now(), providers: plan.providers(), publish_at: if plan.at == .Some("now") { .Some("now") } else if is_post { .Some(ground.dates.iso(date)) } else { .None } }
+    book.put(mark, .{ state: .Some(.Pending), ..entry.clone() }) catch { no => {
+        w.is_over = true
+        fail No { why: "Could not write the sent-marker ${book.path()} (${core.project.reason(no)}); nothing was sent for this item. Make the folder writable and re-run." }
+    } }
+
+    let answer = w.door.make("POST", "/public/v1/posts", .Json { value: plan.post(item.content, media, ground.dates.iso(date)) }) catch { no => {
+        w.is_over = no.stops_all()
+        // A 5xx may have left a draft behind. One more draft goes out to nobody, so it is asked for again.
+        if !no.is_sure() && (is_post || no.kind != .Broken) {
+            let odd = "Postiz answered HTTP ${no.status} with a body that is not JSON, so the $what is not confirmed"
+            // The dash is what callers of a draft look for.
+            if no.status >= 200 && no.status < 300 { fail No { why: if is_post { unsure("$odd.", book) } else { "$odd — check Postiz before re-sending. ${recorded(book)}" } } }
+            fail No { why: unsure("Postiz gave no clear answer (${no.words()}) The $what is not confirmed.", book) }
+        }
+        let note = try { drop_or_back(mut book, mark, before)?; "" } catch { err => " The pending entry could not be removed from ${book.path()} (${core.project.reason(err)}); a re-run will report this item unconfirmed." }
+        fail No { why: "${if !is_post { no.words() } else if no.kind == .Refused { "Postiz refused it (HTTP ${no.status}): ${no.said}. Nothing was sent." } else { "${no.words()} Nothing was sent." }}$note" }
+    } }
+    let ids: Vec<str> = [core.shape.said(row, "postId") for row in core.shape.items(answer) if core.postiz_posts.is_id(core.shape.said(row, "postId"))]
+    if is_post && ids.len() < plan.channels.len() { fail No { why: unsure("Postiz answered without the id of the post. The post is not confirmed.", book) } }
+
+    let done: core.book.Entry = .{ posted_at: core.now(), ..entry }
+    let kept = if is_post { core.book.Entry { remote_ids: .Some(ids.clone()), channels: .Some(plan.ids()), ..done } } else { done }
+    let note = try { book.put(mark, kept)?; "" } catch {
+        no => "; the sent-marker could not record the acceptance (${core.project.reason(no)}), so a re-run will report this item unconfirmed rather than send it again"
+    }
+    if !is_post { return core.roads.Told { item: i, status: .DraftExternal, detail: "draft on postiz → ${std.text.join(plan.providers(), ", ")}$note" } }
+    let (status, says) = became(plan, ids, date, mut w.door)
+    core.roads.Told { item: i, status, detail: "$says$note", post_type: if status == .DraftExternal { .None } else { .Some(if plan.at == .Some("now") { "now" } else { "schedule" }) }, remote_id: .Some(ids[0].clone()) }
+}
+
+/// A draft and a post that goes out are two different things to send.
+priv fn mark_of(r: core.roads.Run, item: core.roads.Item, p: core.postiz_plan.Plan, as_post: bool) -> str needs { ground.hash.CommonCrypto } {
+    let kind: Vec<str> = if as_post { ["scheduled"] } else { [] }
+    core.book.key(r.campaign, item.content, p.ids(), kind)
+}
+/// Nothing came of this call. A post that was taken back before keeps its record.
+priv fn drop_or_back(mut book: core.book.Book, mark: str, before: Option<core.book.Entry>) needs { std.sys.Fs } fails { core.Refusal } { if before is .Some(e) { book.put(mark, e)? } else { book.drop(mark)? } }
+priv fn unsure(why: str, book: core.book.Book) -> str { "$why Check Postiz before re-sending, it may be there. ${recorded(book)}" }
+priv fn recorded(book: core.book.Book) -> str { "It is recorded as unconfirmed in ${book.path()}, so a re-run will not send it again." }
+/// The same item for another time. A second call would post it twice.
+priv fn other_time(e: core.book.Entry) -> str {
+    let ids = e.remote_ids ?? []
+    let how = if ids.is_empty() { "" } else { " (mktg publish --adapter postiz --cancel ${ids[0]} --confirm)" }
+    "This item is already with Postiz for ${e.publish_at ?? "another time"} (post ${if ids.is_empty() { "unknown" } else { std.text.join(ids, ", ") }}), and asking again would post it twice. Cancel that one first$how, or use another campaign name. Nothing was sent."
+}
+
+/// The moment it goes out. For `next-free-slot` Postiz is asked for the channel's own.
+priv fn when(p: core.postiz_plan.Plan, mut d: core.postiz_client.Door) -> std.time.Timestamp needs { core.roads.Goes } fails { No } {
+    let now = std.sys.Clock.wall()
+    let asked = p.at ?? "now"
+    if asked == "now" { return now }
+    if asked != core.roads.NEXT {
+        let at = core.roads.moment(asked) ?? now
+        if at.ns <= now.ns { fail No { why: "The time $asked passed while the files were on their way. Nothing was sent." } }
+        return at
+    }
+    let slot = d.read("/public/v1/find-slot/${core.content.encoded(p.channels[0].id)}") catch { no => fail No { why: "Postiz did not give a free slot. ${no.words()} Nothing was sent." } }
+    let at = core.postiz_posts.utc(core.shape.said(slot, "date")) ?? now
+    if at.ns <= std.sys.Clock.wall().ns { fail No { why: "Postiz did not give a free slot ahead. Nothing was sent." } }
+    at
+}
+
+// --- Files
+
+/// A file of the project. It goes out piece by piece and never lies in memory.
+priv fn from_project(d: core.postiz_client.Door, root: str, given: str) -> std.json.Value needs { core.roads.Goes } fails { No, core.postiz_client.No } {
+    let path = ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail No { why: "$why." } }
+    let size = core.disk.size(path) ?? 0
+    if size == 0 { fail No { why: if core.disk.is_file(path) { "the file is empty." } else { "Media file not found." } } }
+    let mime = match core.postiz_plan.ending(path) { "png" => "image/png", "gif" => "image/gif", "webp" => "image/webp", "avif" => "image/avif", "bmp" => "image/bmp", "tif" | "tiff" => "image/tiff", "mp4" => "video/mp4", _ => "image/jpeg" }
+    // Two megabits a second, and never longer than four minutes: Studio gives up on a hand-over after five.
+    let time = std.num.min(15_000 + size / 250, 240_000)
+    checked(d.make("POST", "/public/v1/upload", .Form { parts: [.File { name: "file", path: path.clone(), called: std.path.file_name(path) ?? "file", mime }] }, time)?)?
+}
+/// Postiz fetches it itself, so it has to be one that anybody can open.
+priv fn from_web(d: core.postiz_client.Door, given: str) -> std.json.Value needs { core.roads.Goes } fails { No, core.postiz_client.No } {
+    let url = core.address.href(given)
+    if !core.address.is_public(if ground.text.after(url, "http://") is .Some(rest) { "https://$rest" } else { url }) { fail No { why: "that is no address on the open web." } }
+    checked(d.make("POST", "/public/v1/upload-from-url", .Json { value: core.shape.with(std.json.object().finish(), "url", ground.js.of(url)) })?)?
+}
+priv fn checked(v: std.json.Value) -> std.json.Value fails { No } {
+    if core.shape.text(v, "id") is .None || core.shape.text(v, "path") is .None { fail No { why: "Postiz took it and did not say where it is." } }
+    v.clone()
+}
+
+// --- What became of it
+
+/// Postiz is asked for the posts it has just taken, and that is what is told.
+priv fn became(p: core.postiz_plan.Plan, ids: Vec<str>, date: std.time.Timestamp, mut d: core.postiz_client.Door) -> (core.roads.Status, str) needs { core.roads.Goes } {
+    let is_now = p.at == .Some("now")
+    let (posts, on) = ("post ${std.text.join(ids, ", ")}", p.labels())
+    let taken = if is_now { "Postiz accepted it and is publishing it now on $on ($posts); publishing is asynchronous" } else { "Scheduled on Postiz for ${ground.dates.iso(date)} on $on ($posts)" }
+    let there = core.postiz_posts.near(mut d, ids, date) catch { core.postiz_posts.No { .. } => [] }
+    if there.is_empty() { return (.Sent, "$taken. Postiz accepted it and did not show it in its calendar when asked") }
+    for t in there.view_of() { if t.state == .Error { return (.Failed, "Postiz took it and reports an error ($posts): ${t.error}. Check Postiz before re-sending") } }
+    if there.view_of().any({ t => t.state == .Draft }) { return (.DraftExternal, "Postiz kept it as a draft and did NOT schedule it ($posts). Schedule it in Postiz; re-sending creates another one") }
+    if there.view_of().all({ t => t.state == .Published }) {
+        let urls: Vec<str> = [t.url.clone() for t in there.view_of() if t.url != ""]
+        return (.Sent, "Published on Postiz to $on ($posts)${if urls.is_empty() { "" } else { ": ${std.text.join(urls, ", ")}" }}")
+    }
+    let moved = if !is_now && there[0].at is .Some(at) && std.num.max(at.ns - date.ns, date.ns - at.ns) >= 60_000_000_000 { ". Postiz shows it for ${ground.dates.iso(at)}, not the time that was asked for" } else { "" }
+    (.Sent, "$taken$moved")
+}

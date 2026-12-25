@@ -1,0 +1,33 @@
+namespace server.films
+
+const READER: http.ConnId = http.ConnId { slot: 1, gen: 1 }
+
+test "a film goes out in pieces, ends in the middle when it became shorter, and is closed when nobody comes for it" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("films")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/launch.mp4"
+        ground.files.write_whole(path, std.text.repeat("tea ", 40_000))?
+        provide { Films.Kept } {
+            let film = opened(path)?
+            Films.leave(READER, film)
+            assert outcome(READER) is .Some(.Pull { .. }) && outcome(READER) is .None
+            let got = std.bytes.Bytes.new()
+            assert Films.next(READER, mut got) == .More && got.len() == PIECE
+            assert Films.next(READER, mut got) == .More && Films.next(READER, mut got) == .Done && got.len() == 160_000
+            Films.over(READER)
+            assert Films.next(READER, mut got) == .Abort
+
+            Films.leave(READER, opened(path)?)
+            // In its place, as a program that records does it. Somebody who puts another file there changes nothing.
+            assert ground.programs.run("/bin/sh", ["-c", "printf t > \"$$0\"", path.clone()], 5_000, .None).code == .Some(0)
+            assert Films.next(READER, mut got) == .Abort
+            Films.over(READER)
+        }
+    }
+}
+priv fn opened(path: str) -> Film needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(o) = ground.files.open(path)? else { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+    let len = o.there.len
+    Film { file: o.keep(), len, facts: [("Content-Type", "video/mp4")] }
+}

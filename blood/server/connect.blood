@@ -1,0 +1,124 @@
+/// Getting one place ready, as `mktg accounts connect`, `wait` and `answer` do it. Studio opens no page itself:
+/// the button on the card opens `link` in the browser the person is in.
+///
+/// What is under way is in a file that a terminal writes too. Studio looks at it now and then, so a card
+/// appears whoever started it.
+namespace server.connect
+
+bundle Here = { core.World, server.command.Callers, server.command.Mktg, server.live.Audience, server.ways.Ways, http.SseHub, server.bell.Bell, Shown }
+
+const SHOWN_FOR: i64 = 1_800_000_000_000
+const FIX: str = "Look at GET /api/accounts, then connect the place again"
+
+/// The last state that the screens were told, so that each is told once.
+pub shareable service Shown { fn is_new(state: str) -> bool }
+pub layer Shown.Kept: Shown {
+    let last: std.sync.Mutex<str> = std.sync.Mutex.new<str>("")
+    fn is_new(state: str) -> bool { std.sync.Mutex.with(last, { mut l => if l == state { false } else { l = state.clone(); true } }) }
+}
+
+struct UnderWay { id: str, state: str, place: str, since: str }
+
+/// A flag and its value are one argument, so no value can be read as a flag.
+pub fn start(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let place = a.must("place")
+    if !ground.rx.of("^[a-z0-9][a-z0-9._-]{0,63}$$", "").test(place) {
+        fail core.invalid("That is not a valid place name.", [FIX])
+    }
+    let args: Vec<str> = ["connect", place]
+    for flag in ["post", "road", "again"] {
+        if a.maybe(flag) is .Some(v) && v != "" {
+            if flag == "road" && v != "direct" && v != "by-hand" { fail core.invalid("road must be direct or by-hand", [FIX]) }
+            if flag == "again" && (v.starts_with("-") || ground.rx.of(r"[\s\x00-\x1f\x7f]", "").test(v)) { fail core.invalid("again must be a valid account id", [FIX]) }
+            args.push("--$flag=$v")
+        }
+    }
+    if a.body.get_view("another") is .Some(.Bool { value: true }) { args.push("--another") }
+    asked(a, args, "")?
+}
+
+pub fn wait(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let id = id_in(a.name)?
+    let seconds = a.text("wait") ?? "0"
+    if !(seconds.len() < 3 && ground.text.is_digits(seconds) && (ground.text.count(seconds) ?? 99) <= 45) {
+        fail core.invalid("wait is a number of seconds from 0 to 45", ["Leave it out for an answer at once"])
+    }
+    asked(a, ["wait", id, "--no-open", "--seconds=$seconds"], "")?
+}
+
+/// `id`: the sign-in that the address or the action names.
+pub fn answer(a: server.asked.Asked, id: str) -> http.Response needs { Here } fails { core.Refusal } {
+    asked(a, ["answer", id_in(id)?, "--input", "-"], std.json.encode(Pasted { pasted: a.must("pasted") }))?
+}
+
+@derive(std.Json)
+struct Pasted { pasted: str }
+@derive(std.Json)
+struct Step { id: str, state: str, place: str }
+
+priv fn id_in(id: str) -> str fails { core.Refusal } {
+    if ground.rx.of("^cn_[a-z0-9]{4,12}$$", "").test(id) { return id.clone() }
+    fail core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "That is not a sign-in", fixes: ["Use `connect` from the answer of POST /api/accounts/connect"] }
+}
+
+priv fn asked(a: server.asked.Asked, args: Vec<str>, input: str) -> http.Response needs { Here } fails { core.Refusal } {
+    let words: Vec<str> = ["accounts"]
+    for w in args { words.push(w.clone()) }
+    if a.dry { words.push("--dry-run") }
+    server.command.Callers.waits(a.conn)
+    defer server.command.Callers.is_over(a.conn)
+    let data = server.accounts.done(server.command.Mktg.told(words, server.command.Given { input: input.clone(), caller: .Some(a.conn) }, 330_000), FIX)?
+    if core.shape.text(data, "link") is .Some(link) && !ground.desktop.is_web_link(link, true) {
+        fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "Refused an unsafe sign-in address from mktg.", fixes: [FIX] }
+    }
+    if !a.dry {
+        // Another account, or a place the person takes over, counts at once.
+        server.ways.look()?
+        if core.shape.text(data, "connect") is .Some(id) { tell(id, core.shape.said(data, "state"), core.shape.said(data, "place")) }
+    }
+    a.shown(ground.js.compact(data))?
+}
+
+priv fn tell(id: str, state: str, place: str) needs { Shown, server.live.Audience, http.SseHub, server.bell.Bell, std.sys.Clock } {
+    if Shown.is_new("$id $state") { server.live.show("connect-changed", Step { id: id.clone(), state: state.clone(), place: place.clone() }) }
+}
+
+/// For the look at the files every few seconds. True while somebody is signing in.
+pub fn look() -> bool needs { core.Place, Shown, server.live.Audience, http.SseHub, server.bell.Bell, std.sys.Clock, std.sys.Fs } {
+    let .Some(l) = last() else { return false }
+    tell(l.id, l.state, l.place)
+    l.state == "waiting" && !is_old(l)
+}
+priv fn is_old(l: UnderWay) -> bool needs { std.sys.Clock } {
+    let since = ground.dates.moment(l.since) ?? std.time.Timestamp { ns: 0 }
+    std.sys.Clock.wall().ns - since.ns > SHOWN_FOR
+}
+
+/// What still waits for the person, or went wrong a moment ago, whoever started it. Null when nothing does.
+pub fn under_way() -> std.json.Value needs { core.Place, std.sys.Clock, std.sys.Fs } {
+    let .Some(l) = last() else { return .Null }
+    if l.state == "connected" || is_old(l) { return .Null }
+    let out = std.json.object()
+    out.push("id", .Str { value: l.id.clone() })
+    out.push("state", .Str { value: l.state.clone() })
+    out.push("place", .Str { value: l.place.clone() })
+    out.finish()
+}
+
+/// `.None` also when the folder cannot be opened: this look only tells the screens sooner, and `mktg accounts` says it.
+/// One runs at a time, and an ended one can still lie beside it, so the newest counts. The secret half of its
+/// file is not kept here.
+priv fn last() -> Option<UnderWay> needs { core.Place, std.sys.Fs } {
+    let folder = std.path.join(core.Place.home(), ".mktg/send/connecting")
+    let newest: Option<UnderWay> = .None
+    let name = ground.rx.of("^cn_[a-z0-9]+\\.json$$", "")
+    for e in std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return .None } {
+        if !name.test(e.name) { continue }
+        // One that was replaced just now is seen by the next look.
+        let v = core.disk.json_or_null(std.path.join(folder, e.name))
+        let one = UnderWay { id: core.shape.said(v, "id"), state: core.shape.said(v, "state"), place: core.shape.said(v, "place"), since: core.shape.said(v, "since") }
+        if one.id == "" || (newest is .Some(n) && one.since <= n.since) { continue }
+        newest = .Some(move one)
+    }
+    newest
+}

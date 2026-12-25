@@ -1,0 +1,135 @@
+/// Walks through a site from one address the way a search engine does: robots.txt, the links from page to page, and then
+/// what only the sitemap knows.
+namespace core.site.walk
+
+const MOST_SITEMAPS: u64 = 20
+const MOST_LISTED: u64 = 5_000
+
+pub struct Seen {
+    pub address: str
+    /// 0 when no answer came.
+    pub status: u16
+    pub ms: u64
+    pub moved_to: Option<str>
+    pub refused: bool
+    pub say: Option<str>
+    /// `.None` for anything that is not a page of words.
+    pub page: Option<core.site.page.Page>
+    /// Clicks from where it started. `.None` when no link led here.
+    pub clicks: Option<u64>
+}
+pub struct Walk {
+    /// Where it began, after the site sent it on.
+    pub start: str
+    pub seen: Vec<Seen>
+    /// `.None` when the site has no robots.txt.
+    pub robots: Option<core.site.rules.Robots>
+    /// What the sitemap lists. `.None` when there is none.
+    pub listed: Option<Vec<str>>
+    /// Pages the site has and this did not read, because robots.txt closes them.
+    pub closed: Vec<str>
+    /// Why it ended before every page was read.
+    pub stopped: Option<str>
+}
+
+pub bundle Reads = { core.site.visit.Web, ground.cmem.CMemory, ground.hash.CommonCrypto }
+
+/// What is known while it walks. Each address is in `clicks` from the moment it was heard of.
+priv struct Way { start: str, most: u64, robots: Option<core.site.rules.Robots>, seen: Vec<Seen>, clicks: Map<str, Option<u64>>, waiting: Vec<str>, at: u64, closed: Set<str>, home: str }
+
+/// Reads up to `most` pages of the site that `start` is on. `told` hears after each one how many are read, and of how many
+/// known ones.
+pub fn walk(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |u64, u64|) -> Walk needs { Reads } { walk_reading(start, most, mut visitor, told, { _ => }) }
+/// `reads` sees each answer as it came, for whoever wants more of a page than a [[core.site.page.Page]] keeps.
+pub fn walk_reading(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) -> Walk needs { Reads } {
+    let robots = robots_of(start, mut visitor)
+    let w = Way { start: start.clone(), most, robots: robots.clone(), seen: [], clicks: Map.new(), waiting: [], at: 0, closed: Set.new(), home: start.clone() }
+    if !w.lets(start) { return Walk { start: start.clone(), seen: [], robots, listed: .None, closed: [start.clone()], stopped: .None } }
+    w.add(start, .Some(0))
+    w.read_all(mut visitor, told, reads)
+    let is_there = w.seen.view_of().any({ s => s.address == w.home && s.status == 200 && !s.refused })
+    // Without the first page there is no site to speak of, and the sitemap would only hide that.
+    if !is_there { return Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed: .None, closed: [], stopped: visitor.stopped() } }
+
+    let named: Vec<str> = if robots is .Some(r) { [s.clone() for s in r.sitemaps if core.site.address.same_site(s, w.home)] } else { [] }
+    let listed = sitemaps(named, w.home, mut visitor)
+    if listed is .None && core.site.address.read(w.home) is .Some(u) { listed = sitemaps(["${core.site.address.origin(u)}/sitemap.xml"], w.home, mut visitor) }
+    let known: Set<str> = Set.new()
+    for a in w.clicks.keys_view() { let _ = known.insert(core.site.address.key(a)) }
+    if listed is .Some(all) { for a in all { if !known.contains(core.site.address.key(a)) { w.add(a, .None) } } }
+    w.read_all(mut visitor, told, reads)
+    let left = w.waiting.len() - w.at
+    let stopped = visitor.stopped()
+    if stopped is .None && left > 0 { stopped = .Some("It read ${w.seen.len()} addresses, and $left more were waiting") }
+    Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed, closed: w.closed.items_view().to_vec(), stopped }
+}
+
+/// Whether its robots.txt lets Google open this address.
+pub fn Walk.lets_google(w: Walk, address: str) -> bool { if w.robots is .Some(r) { r.lets("googlebot", address) } else { true } }
+
+/// The rules of the site that `address` is on. A page in the place of the file is none.
+pub fn robots_of(address: str, mut visitor: core.site.visit.Visitor) -> Option<core.site.rules.Robots> needs { core.site.visit.Web } {
+    let .Some(u) = core.site.address.read(address) else { return .None }
+    let file = visitor.visit("${core.site.address.origin(u)}/robots.txt")
+    if file.moved_to is .Some(to) && core.site.address.same_site(to, address) { file = visitor.visit(to) }
+    if file.status != 200 || ground.text.trim(file.body).starts_with("<") { .None } else { .Some(core.site.rules.robots(file.body, address)) }
+}
+
+/// One page of a site that nobody walks through, also when the site sends us on within itself. `.None` when it cannot be
+/// read, or when robots.txt closes it.
+pub fn one_page(address: str, mut visitor: core.site.visit.Visitor) -> Option<core.site.visit.Visit> needs { core.site.visit.Web } {
+    let robots = robots_of(address, mut visitor)
+    if visitor.stopped() is .Some(_) || (robots is .Some(r) && !r.lets(core.site.visit.WHO, address)) { return .None }
+    let got = visitor.visit(address)
+    if got.moved_to is .Some(to) && core.site.address.same_site(to, address) { got = visitor.visit(to) }
+    if got.status == 200 && !got.refused { .Some(got) } else { .None }
+}
+
+priv fn Way.lets(w: Way, address: str) -> bool { if w.robots is .Some(r) { r.lets(core.site.visit.WHO, address) } else { true } }
+priv fn Way.add(mut w: Way, address: str, far: Option<u64>) {
+    if w.clicks.lookup(address) is .Some(known) {
+        if known is .None && far is .Some(_) { w.clicks.insert(address.clone(), far) }
+        return
+    }
+    if !w.lets(address) { let _ = w.closed.insert(address.clone()); return }
+    w.clicks.insert(address.clone(), far)
+    w.waiting.push(address.clone())
+}
+priv fn Way.read_all(mut w: Way, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) needs { Reads } {
+    while w.at < w.waiting.len() && w.seen.len() < w.most && visitor.stopped() is .None {
+        let address = w.waiting[w.at].clone()
+        w.at += 1
+        let got = visitor.visit(address)
+        reads(got)
+        let far = w.clicks.lookup(address) ?? .None
+        let kind = std.text.ascii_lower_str(got.header("content-type"))
+        let page: Option<core.site.page.Page> = if got.status == 200 && !got.refused && (kind == "" || kind.contains("html")) { .Some(core.site.page.read(got.body, address, got.headers)) } else { .None }
+        w.seen.push(Seen { address: address.clone(), status: got.status, ms: got.ms, moved_to: got.moved_to.clone(), refused: got.refused, say: got.say.clone(), page: page.clone(), clicks: far })
+        if got.moved_to is .Some(to) && core.site.address.same_site(to, w.start) {
+            if address == w.home { w.home = to.clone() }
+            w.add(to, far)
+        }
+        let next: Option<u64> = if far is .Some(n) { .Some(n + 1) } else { .None }
+        if page is .Some(p) { for link in p.links { w.add(link, next) } }
+        told(w.seen.len(), std.num.min(w.most, w.seen.len() + w.waiting.len() - w.at))
+    }
+}
+
+/// Every page the sitemaps in `first` list, and the ones those name. `.None` when none of them is a sitemap.
+priv fn sitemaps(first: Vec<str>, site: str, mut visitor: core.site.visit.Visitor) -> Option<Vec<str>> needs { core.site.visit.Web } {
+    let waiting = first.clone()
+    let listed: Set<str> = Set.new()
+    let found = false
+    let i: u64 = 0
+    while i < waiting.len() && i < MOST_SITEMAPS && listed.len() < MOST_LISTED && visitor.stopped() is .None {
+        let got = visitor.visit(waiting[i])
+        i += 1
+        if got.moved_to is .Some(to) && core.site.address.same_site(to, site) { got = visitor.visit(to) }
+        if got.status != 200 { continue }
+        let .Some(map) = core.site.rules.sitemap(got.body, got.address, MOST_LISTED) else { continue }
+        found = true
+        for page in map.pages { if listed.len() < MOST_LISTED && core.site.address.same_site(page, site) && core.site.address.is_page(page) { let _ = listed.insert(page.clone()) } }
+        for more in map.more { if core.site.address.same_site(more, site) && !waiting.contains(more) { waiting.push(more.clone()) } }
+    }
+    if found { .Some(listed.items_view().to_vec()) } else { .None }
+}

@@ -1,0 +1,139 @@
+namespace core.brand_tests
+
+priv fn text_of(r: core.Refusal) -> str { "${r.code} ${r.exit}: ${r.message}" }
+
+test "a bundle whose text was changed on the way is refused as a whole" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("bundle")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/brand/voice-profile.md", "# We roast\n")?
+        ground.files.write_whole("${tmp.path()}/brand/stack.md", "# Stack\n")?
+        let whole = core.bundle.of(tmp.path())?
+        assert core.bundle.read(whole)? == [("voice-profile.md", "# We roast\n"), ("stack.md", "# Stack\n")]
+        let changed = core.bundle.read(whole.replace("# We roast", "# We toast")) catch { r => { assert text_of(r) == "INVALID_ARGS 2: Invalid bundle: voice-profile.md is not the text that was exported"; return } }
+        assert changed.len() == 0
+    }
+}
+
+test "the state that a diff keeps is never read or written through a link" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("diff")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ground.files.write_whole("$root/brand/stack.md", "# Stack\n")?
+        ground.files.write_whole("${tmp.path()}/other/brand-hashes.json", "theirs")?
+        std.sys.Fs.symlink("${tmp.path()}/other", "$root/.mktg")?
+        let r: Option<core.Refusal> = (try core.changes.since(root, true)).err()
+        assert (r ?? return).code == "IO_ERROR"
+        assert ground.files.read("${tmp.path()}/other/brand-hashes.json")? == .Some("theirs")
+        std.sys.Fs.remove("$root/.mktg")?
+        assert core.changes.since(root, false)?.baseline_saved == false
+        assert !core.disk.exists("$root/.mktg")
+        assert core.changes.since(root, true)?.has_changes
+        assert !core.changes.since(root, true)?.has_changes
+    }
+}
+
+test "a reset keeps what was sent and who sends, and a link is taken away without what it leads to" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("reset")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        for f in ["publish/a.json", "published/b.json", "native-publish/c.json", "send/accounts.json", "brand-backups/d.md", "plan.json", "compete/e.json"] { ground.files.write_whole("$root/.mktg/$f", "x")? }
+        ground.files.write_whole("${tmp.path()}/theirs/note.md", "x")?
+        std.sys.Fs.symlink("${tmp.path()}/theirs", "$root/.mktg/linked")?
+        let (cleared, kept) = core.brand.remembered(root, true)?
+        assert cleared == [".mktg/compete", ".mktg/linked", ".mktg/plan.json"]
+        assert kept == [".mktg/brand-backups/", ".mktg/native-publish/", ".mktg/publish/", ".mktg/published/", ".mktg/send/"]
+        core.brand.forget(root, cleared)?
+        assert core.disk.names_or_none("$root/.mktg") == ["brand-backups", "native-publish", "publish", "published", "send"]
+        assert core.disk.is_file("${tmp.path()}/theirs/note.md")
+    }
+}
+
+test "a reference is never a link that expires, and its hash changes with the file behind it" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("refs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for (given, code) in [("https://a.example/x?X-Amz-Signature=1", "EPHEMERAL_URL_REJECTED"), ("https://a.example/x?access_token=1", "EPHEMERAL_URL_REJECTED"), ("../secret.md", "INVALID_ARGS"), ("/etc/hosts", "INVALID_ARGS")] {
+            let r: Option<core.Refusal> = (try core.refs.source(root, given, false)).err()
+            assert (r ?? return).code == code
+        }
+        ground.files.write_whole("$root/docs/tea.md", "One\n")?
+        let new = core.refs.New { slug: "tea", title: "Tea", category: "product-info", when_to_use: "", how_to_use: "", owner: "brand", stale_after_days: 90 }
+        let index = core.refs.load(root)?
+        let (_, again) = index.add(root, new, core.refs.source(root, "docs/tea.md", false)?, "key", false)?
+        assert !again
+        let saved = core.refs.load(root)?
+        assert saved.issues(root)?.len() == 0
+        let (_, twice) = saved.add(root, new, core.refs.source(root, "docs/tea.md", false)?, "key", false)?
+        assert twice
+        ground.files.write_whole("$root/docs/tea.md", "Two\n")?
+        assert core.refs.load(root)?.issues(root)?.len() == 1
+    }
+}
+
+test "what a stopped reset left goes back, the newest of it, and never over files that are there" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("stopped")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        let brand = "$root/brand"
+        ground.files.write_whole("$root/.brand-previous-1.tmp/voice-profile.md", "Older\n")?
+        ground.files.write_whole("$root/.brand-previous-0.tmp/voice-profile.md", "Newest\n")?
+        ground.files.write_whole("$root/.brand-reset-0.tmp/voice-profile.md", "# Empty\n")?
+        for _again in 0..2 {
+            core.brand.put_back(root)?
+            assert core.disk.text("$brand/voice-profile.md")? == .Some("Newest\n") && core.disk.names(root)? == [".brand-previous-1.tmp", "brand"]
+        }
+    }
+}
+
+test "whoever writes to brand/ puts the person's own files back first, and a dry run moves nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("writers")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let row = ground.js.parse(r#"{"action":"a post","result":"ten replies","learning":"short works","nextStep":"one more"}"#)?
+        for (dry, by) in [(true, "begin"), (true, "learn"), (false, "begin"), (false, "learn"), (false, "write")] {
+            let root = "${tmp.path()}/$by-$dry"
+            ground.files.write_whole("$root/.brand-previous-1.tmp/voice-profile.md", "Plain words\n")?
+            ground.files.write_whole("$root/.brand-reset-1.tmp/voice-profile.md", "# Voice\n")?
+            match by {
+                "begin" => { let _ = core.brand.begin(root, [("voice-profile.md", "# Voice\n"), ("audience.md", "# Audience\n")], dry)? }
+                "learn" => { let _ = core.brand.learn(root, row, "# Learnings\n", dry)? }
+                _ => core.brand.write(root, [("audience.md", "# Bakers\n")])?
+            }
+            if dry { assert core.disk.names(root)? == [".brand-previous-1.tmp", ".brand-reset-1.tmp"]; continue }
+            assert core.disk.names(root)? == ["brand"] && core.disk.text("$root/brand/voice-profile.md")? == .Some("Plain words\n")
+            assert core.disk.names("$root/brand")? == [if by == "learn" { "learnings.md" } else { "audience.md" }, "voice-profile.md"]
+        }
+    }
+}
+
+test "a file in the letters of an old editor is never written back without them" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("letters")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        // The last letter of a coffee house in Latin-1 is one byte that no UTF-8 has.
+        let cafe: Vec<u8> = [99, 97, 102, 0xe9]
+        assert ground.files.write_new_bytes("$root/brand/voice-profile.md", cafe, .Plain)?
+        let seen = core.disk.text("$root/brand/voice-profile.md")? ?? ""
+        let .Some(no) = (try core.brand.write(root, [("audience.md", "# Bakers\n"), ("voice-profile.md", "$seen\nPlain.\n")])).err() else { assert false; return }
+        assert text_of(no) == "IO_ERROR 1: brand/voice-profile.md is not saved as UTF-8, so some of its letters would be lost. Save it as UTF-8 in your editor, then try again. Nothing was changed"
+        assert std.sys.Fs.read("$root/brand/voice-profile.md")? == cafe && core.disk.names("$root/brand")? == ["voice-profile.md"]
+        // A text without the old letters takes nothing from anybody who meant to write it.
+        core.brand.write(root, [("voice-profile.md", "Plain.\n")])?
+        assert core.disk.text("$root/brand/voice-profile.md")? == .Some("Plain.\n")
+
+        let json = std.slice.to_vec(std.bytes.of_str(r#"{"note":""#))
+        for b in cafe { json.push(b) }
+        json.push('"')
+        json.push('}')
+        assert ground.files.write_new_bytes("$root/marketing/list.json", json, .Plain)?
+        let .Some(r) = (try core.project.read_json(root, "marketing/list.json")).err() else { assert false; return }
+        assert r.message == core.project.damaged("marketing/list.json").message
+        assert (core.project.read_text(root, "marketing/list.json")? ?? "").contains("caf\u{fffd}")
+    }
+}

@@ -1,0 +1,434 @@
+/// Made for you: every page, picture and video of the CMO, and one of them as large as there is room. The person presses
+/// a part, says what should change, and the new version comes in the same place.
+namespace studio
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Made { id: str, path: str, kind: str, name: str, changed_at: str, look: str = "" }
+@derive(std.Json)
+pub struct MadeList { made: Vec<Made> = [], more: u64 = 0 }
+/// One of them. `seen`: the version they last had before them. `before`: that one, when it is not this one.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MadeOpen { id: str, path: str, kind: str, name: str, changed_at: str, look: str = "", version: str, seen: Option<str> = .None, frame: str, needs_more: bool = false, coming: bool = false, before: Option<MadeBefore> = .None, changes: Vec<core.seen.Shift> = [] }
+@derive(std.Json)
+pub struct MadeBefore { version: str, at: str, frame: str }
+@derive(std.Json)
+pub struct MadeListAnswer { data: MadeList }
+@derive(std.Json)
+pub struct MadeOneAnswer { data: MadeOpen }
+
+/// What a field stands open about. Without a spot it is a place in a picture, or all of it when there is no box either.
+@derive(Eq, std.Json)
+pub struct AboutMade { label: str, spot: Option<PageSpot> = .None, at: Option<SpotBox> = .None }
+
+/// Where a link in a page goes. Without an address: nowhere a person can go.
+@derive(Eq)
+pub struct LinkTo { name: str, to: Option<str> }
+
+@derive(Copy, Eq)
+pub enum MadePanel { None, Said, Changed }
+
+@derive(Copy, Eq)
+pub enum MadeMsg {
+    /// What a press on it does: it points, or it works as for a visitor.
+    Try { is_on: bool }
+    Phone { is_on: bool }
+    Panel { which: MadePanel }
+    Earlier { is_on: bool }
+    /// To the place of a change, by its number.
+    Show { n: u64 }
+    GotIt
+    AskBack
+    AskOntoSite
+    /// A field about all of it.
+    About
+    /// They pressed a picture there, in points of the stage and as a share of the picture.
+    Press { x: f32, y: f32, across: f32, down: f32 }
+    Close
+    Save
+    /// Where the link led is not said any more.
+    Led
+    Again
+    /// Through its parts by keys, through the words of one, and to say something about it.
+    Step { by: i64 }
+    Word { by: i64, more: bool }
+    Hold
+    Turn { by: i64 }
+}
+
+/// The page that is open, and the web views behind it.
+pub struct MadeNow {
+    list: Option<MadeList> = .None
+    known: Map<str, MadeOpen>
+    /// What stands on the screen. A newer version is drawn behind it first, and until then all that is said here is about this one.
+    screen: Option<MadeOpen> = .None
+    tries: bool = false
+    is_phone: bool = false
+    panel: MadePanel = .None
+    earlier: bool = false
+    found: Vec<u64> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    about: Option<AboutMade> = .None
+    /// Where that part is now.
+    at: Option<SpotBox> = .None
+    is_lost: bool = false
+    leads: Option<LinkTo> = .None
+    /// Where the keys stand on it.
+    stands: str = ""
+    pages: Pages
+    /// What our script in the page on the screen is told next.
+    orders: Vec<str> = []
+    /// Where it stands in the window, as it was drawn last.
+    stage: Option<ui.Rect> = .None
+    /// Which version was said to be seen, so that is said once.
+    told: str = ""
+    /// The files that go to the folder with their downloads.
+    saves: Vec<str> = []
+    /// Of the ones that are gone.
+    gone: Set<str>
+}
+pub fn MadeNow.new() -> MadeNow { MadeNow { known: Map.new(), pages: Pages {}, gone: Set.new() } }
+
+pub const NOTHING_MADE: str = "Every page, picture and video your CMO makes opens here. Press any part of it to say what should change."
+const COMING: str = "A new version is on its way."
+const FAULTS: str = "The check found faults in this version."
+const NOT_THERE: str = "This file is not there any more."
+const TRY_IT: str = "Try it as a visitor would. Type nothing secret."
+const PRESS_PART: str = "Press any part to say what should change."
+const PRESS_PLACE: str = "Press the place that should change."
+const NO_PARTS: str = "Its parts cannot be pressed."
+const ONLY_LOOK: str = "The look changed, the words are the same."
+const ALL_OF_IT: str = "All of it"
+const PART_GONE: str = "This part is gone or changed. Your words still go to your CMO."
+const ONTO_SITE: str = "Please put this page on my website. Say first what you will do, and what you need from me."
+const NEEDS_MORE: str = "Saved. It needs other files too, such as its pictures. Your CMO can put it on your website with all of them."
+/// How wide a page is drawn on a phone and on a computer.
+const PHONE_WIDE: f32 = 390.0
+const COMPUTER_WIDE: f32 = 1440.0
+/// The place of a page or a video in the window.
+pub const MADE_PLACE: u32 = 4
+/// So long the window says where a link leads.
+pub const LED: std.time.Duration = std.time.Duration { ns: 6_000_000_000 }
+const FIELD: str = "made/"
+
+// --- What is known of it
+
+/// The one that the address names.
+pub fn Studio.made_id(s: Studio) -> str { if s.here() is .Made { at } { (at.split("/"))[0].clone() } else { "" } }
+pub fn Studio.made(s: Studio) -> Option<MadeOpen> { s.made_now.known.lookup(s.made_id()) }
+/// What is said on the page is about the version that they see.
+fn Studio.made_seen(s: Studio) -> Option<MadeOpen> {
+    if s.made_now.screen is .Some(on) && on.id == s.made_id() { .Some(on.clone()) } else { s.made() }
+}
+fn MadeOpen.is_page(m: MadeOpen) -> bool { m.kind == "page" }
+fn MadeOpen.when_before(m: MadeOpen, clock: Clock) -> str {
+    let .Some(before) = m.before else { return "" }
+    let .Some(at) = (try std.time.parse_rfc3339(before.at)).ok() else { return "" }
+    "${day_label(at, clock)}, ${time_label(at, clock)}"
+}
+/// Where the web view finds it. A video is a file as it is.
+fn MadeOpen.address(m: MadeOpen) -> str { if m.is_page() { m.frame.clone() } else { "/api/cmo/content/media?path=${core.content.encoded(m.path)}&v=${core.content.encoded(m.version)}" } }
+
+/// "2 pages and 1 picture".
+pub fn MadeList.says(l: MadeList) -> str {
+    let out: Vec<str> = []
+    for kind in ["page", "picture", "video"] {
+        let n = [() for m in l.made if m.kind == kind].len()
+        if n > 0 { out.push(many(n, kind)) }
+    }
+    if out.len() > 0 { list(out) } else { "Nothing here yet" }
+}
+pub fn Made.note(m: Made, clock: Clock) -> str {
+    let kind = match m.kind { "page" => "Page", "picture" => "Picture", _ => "Video" }
+    let when = if (try std.time.parse_rfc3339(m.changed_at)).ok() is .Some(at) { ", ${day_label(at, clock)} ${time_label(at, clock)}" } else { "" }
+    "$kind${if m.look == "faults" { " with faults" } else { "" }}$when"
+}
+
+/// One thing they said about it, and what came of it.
+pub struct Remark { id: i64, text: str, pictures: u64, part: str, stands: str, answer: Option<str> }
+/// Newest first.
+pub fn Studio.remarks(s: Studio, id: str) -> Vec<Remark> {
+    let out: Vec<Remark> = []
+    for l in s.spoken.lines {
+        let .Some(about) = l.about else { continue }
+        if l.state is .None || about.page != "made/$id" { continue }
+        let answer: Option<str> = .None
+        for r in s.home.requests { if r.id == l.id { answer = r.reply.clone() } }
+        out.push(Remark { id: l.id, text: l.text.clone(), pictures: l.pictures.len(), part: about.label.clone(), stands: l.stands(), answer })
+    }
+    out.reverse()
+    out
+}
+
+/// Not for one with faults, and not while the CMO has it on its list.
+pub fn may_go_onto_site(m: MadeOpen, said: Vec<Remark>) -> bool {
+    m.is_page() && m.look != "faults" && !m.coming && !said.any({ r => r.text == ONTO_SITE && r.answer is .None })
+}
+
+/// Where a link in a page goes.
+pub fn leads_to(to: str, frame: str, made: Vec<Made>) -> Option<LinkTo> {
+    let lower = std.text.ascii_lower_str(to)
+    for kind in ["mailto:", "tel:"] { if lower.starts_with(kind) { let who = to[kind.len()..to.len()].clone(); return .Some(LinkTo { name: page_line((who.split("?"))[0], 80), to: .None }) } }
+    let own = "http://localhost:"
+    if (lower.starts_with("http://") || lower.starts_with("https://")) && !lower.starts_with(own) {
+        let rest = to.splitn("://", 2)
+        let host = (rest[1].splitn("/", 2))[0]
+        return .Some(LinkTo { name: page_line(host, 80), to: .Some(to.clone()) })
+    }
+    if lower.contains(":") && !lower.starts_with(own) { return .None }
+    let nowhere: Option<LinkTo> = .Some(LinkTo { name: "a page that is not there yet", to: .None })
+    let path = if lower.starts_with(own) { "/${(to.splitn("/", 4)).get_cloned(3) ?? ""}" } else { to.clone() }
+    let shut = (frame.splitn("/", 4))
+    if !path.starts_with("/shut/") || shut.len() < 4 { return nowhere }
+    let inside = (path.splitn("/", 4)).get_cloned(3) ?? ""
+    let file = core.site.address.decoded((inside.split("#"))[0].split("?")[0])
+    for m in made { if m.path == file || m.path == "${file}index.html" || m.path == "$file/index.html" || m.path == "$file.html" { return .Some(LinkTo { name: m.name.clone(), to: .Some("/made/${m.id}") }) } }
+    nowhere
+}
+
+// --- What they say about it
+
+/// Under this name the words are kept until they are sent, so a window that was ended opens the field beside the same part.
+priv fn name_of_field(id: str, about: AboutMade) -> str { "$FIELD$id ${std.json.encode(about)}" }
+pub fn Studio.made_field(s: Studio) -> str { if s.made_now.about is .Some(a) { name_of_field(s.made_id(), a) } else { "" } }
+pub fn Studio.made_meant(s: Studio) -> Option<Meant> {
+    let (.Some(a), .Some(m)) = (s.made_now.about.clone(), s.made()) else { return .None }
+    .Some(about_made(m, a))
+}
+priv fn about_made(m: MadeOpen, a: AboutMade) -> Meant {
+    let spot = a.spot
+    Meant {
+        page: "made/${m.id}", label: a.label.clone(), words: if spot is .Some(one) { one.words.clone() } else { .None }
+        made: .Some(MeantMade { file: m.path.clone(), selector: if spot is .Some(one) { .Some(one.selector.clone()) } else { .None }, nth: if spot is .Some(one) { one.nth } else { 0 } })
+    }
+}
+
+priv fn made_words() -> ui.Id { under(ui.Id.root(), ["all", "made-field", "place", "about", "say", "words"]) }
+
+/// Opens the field. Words they began about something else come along.
+fn Studio.say_of_made(mut s: Studio, about: AboutMade) {
+    let was = s.made_field()
+    s.made_now.about = .Some(about.clone())
+    s.made_now.is_lost = false
+    s.made_now.leads = .None
+    let now = s.made_field()
+    if !was.is_empty() && was != now {
+        if s.typed.remove(was) is .Some(text) { let _ = s.typed.insert(now.clone(), text) }
+        if s.along.remove(was) is .Some(all) { let _ = s.along.insert(now, all) }
+    }
+    if s.made_now.earlier { s.made_now.earlier = false }
+    s.takes = .Some(made_words())
+}
+
+/// The field goes, and what stood in it only when it was sent.
+pub fn Studio.close_made(mut s: Studio) {
+    s.made_now.about = .None
+    s.made_now.is_lost = false
+    s.made_now.orders.push(LET_GO.clone())
+}
+
+/// Another page is open: it begins as it was made, and with the words that were begun about it.
+pub fn Studio.meet_made(mut s: Studio) {
+    let id = s.made_id()
+    if s.made_now.screen is .Some(on) && on.id == id { return }
+    if id.is_empty() { if s.made_now.screen is .Some(_) { s.made_now.screen = .None; s.made_now.about = .None; s.made_now.leads = .None }; return }
+    let .Some(m) = s.made() else { return }
+    let wants_changes = m.before is .Some(_) && s.here() is .Made { at } && at.ends_with("/changed")
+    s.made_now = MadeNow { screen: .Some(m.clone()), panel: if wants_changes { .Changed } else { .None }, is_phone: s.made_now.is_phone, told: s.made_now.told.clone(), stage: s.made_now.stage, list: std.mem.take(mut s.made_now.list), known: std.mem.replace(mut s.made_now.known, Map.new()), pages: std.mem.replace(mut s.made_now.pages, Pages {}), saves: s.made_now.saves.clone(), gone: s.made_now.gone.clone() }
+    s.open_begun(s.typed.keys())
+    s.news += 1
+}
+
+/// Words that were begun about this page open their field again. `fields`: where these words stand.
+pub fn Studio.open_begun(mut s: Studio, fields: Vec<str>) {
+    if s.made_now.screen is .None || s.made_now.about is .Some(_) { return }
+    let its = "$FIELD${s.made_id()} "
+    for name in fields {
+        if name.starts_with(its) && (try std.json.decode<AboutMade>(name[its.len()..name.len()])).ok() is .Some(a) { s.made_now.at = a.at; s.made_now.about = .Some(a) }
+    }
+}
+
+pub fn Studio.on_made(mut s: Studio, what: MadeMsg, mut cmds: ui.Cmds<Msg>) {
+    let .Some(m) = s.made_seen() else { return }
+    match what {
+        .Try { is_on } => { s.made_now.tries = is_on; s.made_now.leads = .None; s.made_now.stands = ""; s.made_now.orders.push(ask_mode(!is_on)) }
+        .Phone { is_on } => s.made_now.is_phone = is_on
+        .Panel { which } => {
+            let next = if s.made_now.panel == which { MadePanel.None } else { which }
+            s.made_now.panel = next
+            s.made_now.found = []
+            s.made_now.earlier = false
+            // A page that is tried out shows no marks.
+            if next == .Changed && s.made_now.tries { s.made_now.tries = false; s.made_now.orders.push(ask_mode(true)) }
+            s.made_now.orders.push(ask_mark(if next == .Changed { m.changes.clone() } else { [] }))
+        }
+        .Earlier { is_on } => { s.made_now.earlier = is_on; s.made_now.found = [] }
+        .Show { n } => s.made_now.orders.push(ask_number("go-to", "n", n.to_i64()))
+        .GotIt => { s.made_now.panel = .None; s.made_now.earlier = false; s.made_now.orders.push(ask_mark([])); s.do_once(.MadeSeen { id: m.id.clone(), version: m.version.clone() }) }
+        .AskBack => { s.say_at_once(m, "Please go back to the version of ${m.when_before(s.clock)}."); s.made_now.panel = .Said; s.made_now.earlier = false }
+        .AskOntoSite => s.say_at_once(m, ONTO_SITE)
+        .About => s.say_of_made(AboutMade { label: ALL_OF_IT.clone() })
+        .Press { x, y, across, down } => if s.made_now.about is .None {
+            let part = "Picture, ${share_of(across)}% from the left, ${share_of(down)}% from the top"
+            s.say_of_made(AboutMade { label: part, at: .Some(SpotBox { x: x.to_f64(), y: y.to_f64(), width: 0.0, height: 0.0 }) })
+        }
+        .Close => { s.close_made(); cmds.focus(ui.Id.none()) }
+        .Save => { s.menu = .None; s.made_now.saves.push(m.path.clone()) }
+        .Led => s.made_now.leads = .None
+        .Again => { s.made_now.pages.again(s.made_wants().main); s.refresh(.MadeOne { id: m.id.clone() }) }
+        .Step { by } => s.made_now.orders.push(ask_number("step", "by", by))
+        .Word { by, more } => s.made_now.orders.push(ask_word(by, more))
+        .Hold => s.made_now.orders.push(HOLD.clone())
+        .Turn { by } => s.made_now.orders.push(ask_number("turn", "by", by))
+    }
+}
+priv fn share_of(part: f32) -> u64 { std.f32.round(std.f32.clamp(part, 0.0, 1.0) * 100.0).to_u64() }
+
+priv fn Studio.say_at_once(mut s: Studio, m: MadeOpen, text: str) { s.do_once(.Say { what: ToSay { at: "", text: text.clone(), about: .Some(about_made(m, AboutMade { label: ALL_OF_IT.clone() })) } }) }
+
+/// A copy of the file goes to their downloads, as a browser would put it there.
+pub fn Studio.save_files(mut s: Studio) needs { Disk, std.sys.Env } {
+    if s.made_now.saves.is_empty() { return }
+    let (.Some(home), .Some(root)) = (std.sys.Env.var("HOME"), s.home.project.root.clone()) else { return }
+    for file in std.mem.take(mut s.made_now.saves) { if is_inside(file) { Disk.want(.Copy { from: "$root/$file", folder: "$home/Downloads" }) } }
+}
+pub fn Studio.file_saved(mut s: Studio, name: str, is_there: bool) {
+    s.news += 1
+    let needs_more = if s.made_seen() is .Some(m) { m.needs_more } else { false }
+    s.tell(if !is_there { "“$name” could not be saved to your downloads." } else if needs_more { NEEDS_MORE.clone() } else { "Saved to your downloads." }, .None, !is_there)
+}
+
+// --- The page on the screen
+
+/// What the window wants to have in its web views.
+pub fn Studio.made_wants(s: Studio) -> Wants {
+    if s.is_down { return Wants {} }
+    if s.made() is .Some(m) {
+        if m.kind == "picture" || s.made_now.gone.contains(m.id) { return Wants {} }
+        let main = if s.made_now.earlier && m.before is .Some(b) { b.frame.clone() } else { m.address() }
+        return Wants { of: m.id.clone(), main }
+    }
+    // Whoever looks at the list is likely to open the newest page, so it is there before they do.
+    let next = s.made_first()
+    if !next.is_empty() && s.made_now.known.lookup(next) is .Some(m) { return Wants { early: m.address(), early_of: m.id.clone() } }
+    Wants {}
+}
+/// The newest page of the list, while the list is open.
+pub fn Studio.made_first(s: Studio) -> str {
+    if s.here() is .Made { at } && at.is_empty() && s.made_now.list is .Some(all) { for m in all.made { if m.kind == "page" { return m.id.clone() } } }
+    ""
+}
+
+@derive(Copy, Eq)
+pub enum RoomKind { Page, PhonePage, Media }
+
+/// How wide a page is laid out, and how much smaller it is drawn.
+pub fn page_room(kind: RoomKind, room: f32) -> (f32, f32) {
+    if kind == .Media || room <= 0.0 { return (room, 1.0) }
+    let wide = if kind == .PhonePage { PHONE_WIDE } else { COMPUTER_WIDE }
+    let scale = std.f32.min(1.0, room / wide)
+    (wide * scale, scale)
+}
+/// A narrow Studio always shows a readable phone layout. The desktop
+/// switch keeps the person's choice for when the pane widens again.
+fn Studio.made_phone(s: Studio) -> bool {
+    s.made_now.is_phone || (s.wide > 0.0 && s.wide <= PHONE_WIDE_MAX)
+}
+
+fn Studio.page_scale(s: Studio) -> (f32, f32) {
+    let .Some(at) = s.made_now.stage else { return (0.0, 1.0) }
+    let is_page = if s.made() is .Some(m) { m.is_page() } else { true }
+    let kind = if !is_page { RoomKind.Media } else if s.made_phone() { RoomKind.PhonePage } else { RoomKind.Page }
+    page_room(kind, at.w)
+}
+
+/// After each turn: hears the pages, brings the one that is wanted up, and tells it what a press means.
+pub fn Studio.run_pages(mut s: Studio, port: u16, over: Option<ui.engine.SurfacePlacement>) needs { MacView, std.sys.Clock } {
+    let now = std.time.wall_ns().to_u64() / 1_000_000
+    if over is .Some(place) && s.made_now.stage != .Some(place.rect) { s.made_now.stage = .Some(place.rect); s.news += 1 }
+    let raw = Vec.filled<u8>(16 * 1024 + 16, 0)
+    loop {
+        let n = MacView.made_hear(mut raw)
+        if n == 0 { break }
+        let line = std.text.from_utf8_lossy(raw[0..n])
+        if page_says(line) is .Some((load, says)) && s.made_now.pages.hears(load, says, now) is .Some(act) { s.do_page(act, port) }
+    }
+    let wants = s.made_wants()
+    for act in s.made_now.pages.step(wants, now) { s.do_page(act, port) }
+    s.see_page(wants)
+    for said in std.mem.take(mut s.made_now.pages.out) { s.from_page(said) }
+    if s.made_now.pages.front() is .Some(i) { for order in std.mem.take(mut s.made_now.orders) { MacView.made_tell(i.to_u32(), std.bytes.of_str(order).view_of()) } } else { s.made_now.orders.clear() }
+    s.lay_pages(over)
+    if s.made_now.pages.front() is .Some(i) { MacView.made_keys(i.to_u32(), s.made_now.tries && s.made_now.about is .None && s.menu is .None && !s.is_typing) }
+}
+
+/// The page that is on the screen now is the one they have seen.
+priv fn Studio.see_page(mut s: Studio, wants: Wants) {
+    let .Some(m) = s.made() else { return }
+    if m.kind != "picture" {
+        let .Some(i) = s.made_now.pages.front() else { return }
+        if s.made_now.pages.all[i].path != wants.main || s.made_now.earlier { return }
+    }
+    if s.made_now.screen is .Some(on) { if on.id != m.id || on.version != m.version || on.changes.len() != m.changes.len() || (on.before is .None) != (m.before is .None) || on.coming != m.coming { s.made_now.screen = .Some(m.clone()); s.news += 1 } }
+    let name = "${m.id} ${m.version}"
+    if m.seen is .None && s.made_now.told != name { s.made_now.told = name; s.decide(.MadeSeen { id: m.id.clone(), version: m.version.clone() }, .None) }
+}
+
+priv fn Studio.do_page(mut s: Studio, act: PageAct, port: u16) needs { MacView } {
+    match act {
+        .Load { place, load, path } => MacView.made_load(place.to_u32(), load, port, std.bytes.of_str(path).view_of())
+        .Drop { place } => MacView.made_drop(place.to_u32())
+        .Greet { place } => {
+            let of = s.made_now.pages.all[place].path.clone()
+            let is_now = if s.made() is .Some(m) { m.address() == of } else { false }
+            let changes: Vec<core.seen.Shift> = if is_now && s.made_now.panel == .Changed && s.made() is .Some(m) { m.changes.clone() } else { [] }
+            let spot: Option<PageSpot> = if is_now && s.made_now.about is .Some(a) { a.spot.clone() } else { .None }
+            // A video has nothing to press but its own buttons.
+            let is_page = if s.made() is .Some(m) { m.is_page() } else { true }
+            for order in [ask_mode(is_page && is_now && !s.made_now.tries), ask_start(s.made_now.x, s.made_now.y, spot), ask_mark(changes)] { MacView.made_tell(place.to_u32(), std.bytes.of_str(order).view_of()) }
+        }
+    }
+}
+
+priv fn Studio.lay_pages(mut s: Studio, over: Option<ui.engine.SurfacePlacement>) needs { MacView } {
+    let .Some(at) = s.made_now.stage else { return }
+    let (wide, zoom) = s.page_scale()
+    let x = at.x + (at.w - wide) / 2.0
+    let fills = s.wide <= NARROW && !s.is_side_open
+    let radius: f64 = if !fills && wide >= at.w - 1.0 { ROUND.to_f64() } else { 0.0 }
+    for i in 0..WEB_VIEWS {
+        let one = s.made_now.pages.all[i]
+        if one.stand == .Empty { continue }
+        let is_lost = one.stand is .Tried | .Gone | .Ended
+        let is_over = one.seat == .Main && over is .Some(_) && !is_lost
+        // One that rests has no room, so it stops moving.
+        let room: f32 = if one.seat == .Away { 0.0 } else { wide }
+        MacView.made_lay(i.to_u32(), is_over, x.to_f64(), at.y.to_f64(), room.to_f64(), at.h.to_f64(), radius, zoom.to_f64())
+    }
+}
+
+/// What the page on the screen said.
+priv fn Studio.from_page(mut s: Studio, said: PageSays) {
+    s.news += 1
+    match said {
+        .Scrolled { x, y } => { s.made_now.x = x; s.made_now.y = y }
+        .Marked { found } => s.made_now.found = found.clone()
+        .Moved { to } => if s.made_now.about is .Some(a) && a.spot is .Some(_) {
+            s.made_now.is_lost = to is .None
+            // The words are kept under the part as it was pressed, so only the place of the field moves.
+            if to is .Some(_) { s.made_now.at = to }
+        }
+        .Escape => { s.made_now.panel = .None; s.made_now.orders.push(ask_mark([])) }
+        // A page can say this by itself, so it opens one field at most, and only while a press means that.
+        .Picked { spot } => if !s.made_now.tries && !s.made_now.earlier && s.made_now.about is .None {
+            s.made_now.at = .Some(spot.around)
+            s.say_of_made(AboutMade { label: spot.label(), spot: .Some(spot.clone()), at: .Some(spot.around) })
+        }
+        .Link { to } => if s.made_now.tries && s.made_now.about is .None && s.made_seen() is .Some(m) { s.made_now.leads = leads_to(to, m.frame, if s.made_now.list is .Some(all) { all.made.clone() } else { [] }) }
+        .At { spot } => s.made_now.stands = if spot is .Some(one) { one.label() } else { "" }
+        .Lacks { address } => s.made_now.orders.push(ask_take(address))
+        _ => ()
+    }
+}

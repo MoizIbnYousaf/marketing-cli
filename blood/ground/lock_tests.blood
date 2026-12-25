@@ -1,0 +1,107 @@
+namespace ground.lock
+
+test "one holds it, a dead one is taken over, and what was given back is gone" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join(".mktg/growing")?
+        let .Some(first) = take(path, 10)? else { assert false; return }
+        assert is_taken(path)
+        first.release()
+        assert !std.sys.Fs.exists(path)?
+        // A number no program has.
+        ground.files.write_whole(path, "99999999 dead")?
+        taken_from_us(path)?
+        assert !std.sys.Fs.exists("$path.takeover")?
+        assert std.sys.Fs.read_text(path)? == "1 theirs"
+        assert is_taken(path)
+    }
+}
+
+test "one from before the computer started is left, and one that says no number only after a minute" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("outbox/add.lock")?
+        // Its number is one of a program that runs: ours.
+        ground.files.write_whole(path, "${std.sys.Process.pid()} an earlier one")?
+        assert !is_left(path, FOR_LIFE)
+        assert holder(path) == .Some(std.sys.Process.pid().to_u64())
+        dated(path, "202001010000")
+        assert is_left(path, FOR_LIFE)
+        ground.files.write_whole(path, "")?
+        assert !is_left(path, FOR_LIFE) && holder(path) is .None
+        assert !is_left(tmp.join("outbox/none.lock")?, 1)
+    }
+}
+fn dated(path: str, when: str) needs { std.sys.Process } { assert ground.programs.run("/usr/bin/touch", ["-t", when.clone(), path.clone()], 10_000, .None).code == .Some(0u8) }
+
+test "folders that were made for it and not used go with it" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("home/.mktg/send/accounts.json.lock")?
+        let .Some(unused) = take(path, FOR_LIFE)? else { assert false; return }
+        unused.release()
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+        let .Some(used) = take(path, FOR_LIFE)? else { assert false; return }
+        let written = try ground.files.write_whole(path.replace(".lock", ""), "{}")
+        used.release()
+        written?
+        assert std.sys.Fs.list(tmp.join("home/.mktg/send")?)?.len() == 1
+    }
+}
+
+fn is_taken(path: str) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let got = try { take(path, 10)? } catch { std.sys.IoError { .. } => return true }
+    match move got { .None => true, .Some(held) => { held.release(); false } }
+}
+
+/// Holds it, and gives back ours after somebody else took it over.
+fn taken_from_us(path: str)
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(held) = take(path, 10)? else { return }
+    defer held.release()
+    ground.files.write_whole(path, "1 theirs")?
+}
+
+test "whoever comes while the folder of the last one goes away gets their turn" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-lock-gone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("home/.mktg/growing")?
+        scope {
+            let a = fork { turns(path) }
+            let b = fork { turns(path) }
+            let c = fork { turns(path) }
+            let all = a.join_ok() + b.join_ok() + c.join_ok()
+            assert all == 180
+        }
+    }
+}
+fn turns(path: str) -> u64 needs { ground.files.Turns } {
+    let n: u64 = 0
+    for _ in 0..60 {
+        let got = wait(path, 10, 20_000) catch { std.sys.IoError { .. } => continue }
+        match move got { .None => {}, .Some(held) => { held.release(); n += 1 } }
+    }
+    n
+}
+
+test "where nobody can write it, that is said, and never that somebody has it" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-lock-shut")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (shut, file) = (tmp.join("shut")?, tmp.join("file")?)
+        std.sys.Fs.create_dir(shut)?
+        assert ground.programs.run("/bin/chmod", ["500", shut.clone()], 5_000, .None).code == .Some(0)
+        defer ground.programs.run("/bin/chmod", ["700", shut.clone()], 5_000, .None)
+        ground.files.write_whole(file, "no folder")?
+        for path in ["$shut/lock", "$shut/in/lock", "$file/lock"] {
+            for ms in [0u64, 15, 60] {
+                let said = try { if move wait(path, 5, ms)? is .Some(held) { held.release(); "ours" } else { "theirs" } }
+                assert said is .Err(_)
+            }
+        }
+    }
+}

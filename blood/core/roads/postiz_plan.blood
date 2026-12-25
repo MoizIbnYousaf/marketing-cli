@@ -1,0 +1,252 @@
+/// What one item asks Postiz for, checked before anything is uploaded or sent. A dry run goes through all of it, so it
+/// says no to what a confirmed run would say no to. What a platform needs comes from Postiz's own pages:
+/// https://docs.postiz.com/public-api/providers
+namespace core.postiz_plan
+
+pub struct Channel { pub provider: str, pub id: str, pub label: str, settings: Option<std.json.Value> = .None }
+/// `at`: "now", "next-free-slot" or a time in UTC. A draft has none. `filled_in`: what nobody chose and is usual there.
+pub struct Plan { pub channels: Vec<Channel>, pub at: Option<str>, pub filled_in: Vec<str> }
+pub struct No { pub why: str }
+
+pub fn Plan.providers(p: Plan) -> Vec<str> { [c.provider.clone() for c in p.channels.view_of()] }
+pub fn Plan.ids(p: Plan) -> Vec<str> { [c.id.clone() for c in p.channels.view_of()] }
+pub fn Plan.labels(p: Plan) -> str { let all: Vec<str> = [c.label.clone() for c in p.channels.view_of()]; std.text.join(all, ", ") }
+
+// --- What a platform needs
+
+@derive(std.Copy, std.Eq)
+enum Media { AsYouLike, AtLeastOne, OneVideo }
+/// `usual`: what an ordinary public post has there. `title`: how long it may be, from `metadata.title`. `ask`: what only a
+/// person can choose, and what it decides.
+struct Platform { name: str, usual: Vec<(str, std.json.Value)> = [], title: Option<(u64, u64)> = .None, ask: Vec<(str, str)> = [], media: Media = .AsYouLike }
+
+priv fn word(name: str, value: str) -> (str, std.json.Value) { (name.clone(), ground.js.of(value.clone())) }
+priv fn yes(name: str, value: bool) -> (str, std.json.Value) { (name.clone(), ground.js.of(value)) }
+
+priv fn platform(id: str) -> Option<Platform> {
+    let title: Option<(u64, u64)> = .Some((1, 300))
+    .Some(match id {
+        "x" => Platform { name: "X", usual: [word("who_can_reply_post", "everyone")] }
+        "linkedin" | "linkedin-page" => Platform { name: "LinkedIn" }
+        "facebook" => Platform { name: "Facebook" }
+        "instagram" | "instagram-standalone" => Platform { name: "Instagram", usual: [word("post_type", "post")], media: .AtLeastOne }
+        "threads" => Platform { name: "Threads" }
+        "bluesky" => Platform { name: "Bluesky" }
+        "mastodon" => Platform { name: "Mastodon" }
+        "telegram" => Platform { name: "Telegram" }
+        "nostr" => Platform { name: "Nostr" }
+        "vk" => Platform { name: "VK" }
+        "kick" => Platform { name: "Kick" }
+        "warpcast" => Platform { name: "Warpcast" }
+        "gmb" => Platform { name: "Google My Business" }
+        "youtube" => Platform { name: "YouTube", usual: [word("type", "public")], title: .Some((2, 100)), media: .OneVideo }
+        // DIRECT_POST publishes. UPLOAD only leaves the video in the inbox of the app.
+        "tiktok" => Platform { name: "TikTok", media: .AtLeastOne, usual: [
+            word("privacy_level", "PUBLIC_TO_EVERYONE"), word("content_posting_method", "DIRECT_POST"), yes("comment", true), yes("duet", false), yes("stitch", false)
+            word("autoAddMusic", "no"), yes("brand_content_toggle", false), yes("brand_organic_toggle", false)
+        ] }
+        "pinterest" => Platform { name: "Pinterest", ask: [("board", "which board to pin it to")], media: .AtLeastOne }
+        "reddit" => Platform { name: "Reddit", ask: [("subreddit", "which subreddit to post in, and the title there")] }
+        "lemmy" => Platform { name: "Lemmy", ask: [("subreddit", "which community to post in, and the title there")] }
+        "discord" => Platform { name: "Discord", ask: [("channel", "which channel to post in")] }
+        "slack" => Platform { name: "Slack", ask: [("channel", "which channel to post in")] }
+        "dribbble" => Platform { name: "Dribbble", title }
+        "devto" => Platform { name: "Dev.to", title }
+        "medium" => Platform { name: "Medium", title, ask: [("subtitle", "the subtitle")] }
+        "hashnode" => Platform { name: "Hashnode", title, ask: [("tags", "which tags to use")] }
+        "wordpress" => Platform { name: "WordPress", title, ask: [("type", "which type of post to make")] }
+        "listmonk" => Platform { name: "Listmonk", ask: [("subject", "the subject"), ("preview", "the preview text"), ("list", "which list to send to")] }
+        _ => return .None
+    })
+}
+/// "instagram-standalone" as a person writes it.
+priv fn name_of(id: str) -> str { if platform(id) is .Some(p) { p.name.clone() } else { id.clone() } }
+
+/// The files an item brings: those of the project, and those on the web.
+pub fn media(item: core.roads.Item) -> (Vec<str>, Vec<str>) { (named(item, "mediaPaths", "mediaPath"), named(item, "mediaUrls", "mediaUrl")) }
+priv fn named(item: core.roads.Item, many: str, one: str) -> Vec<str> {
+    let all: Vec<str> = if core.shape.child(item.metadata, many) is .List { .. } { core.shape.texts(item.metadata, many) } else { [core.shape.said(item.metadata, one)] }
+    [ground.text.trim(p) for p in all if ground.text.trim(p) != ""]
+}
+pub fn ending(path: str) -> str { std.text.ascii_lower_str(std.path.extension(path) ?? "") }
+
+priv fn media_problem(p: Platform, item: core.roads.Item) -> Option<str> {
+    let (paths, urls) = media(item)
+    for f in paths.view_of() {
+        if !["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "tif", "tiff", "mp4"].any({ e => e == ending(f) }) { return .Some("Postiz takes JPG, PNG, GIF, WebP, AVIF, BMP, TIFF and MP4 files, and $f is none of them.") }
+    }
+    let n = paths.len() + urls.len()
+    if p.media == .OneVideo && (n != 1 || (paths.len() == 1 && ending(paths[0]) != "mp4")) {
+        return .Some("${p.name} needs exactly one video, an MP4 file, and this post has ${if n == 0 { "none" } else if n == 1 { "a picture" } else { "$n files" }}.")
+    }
+    if p.media != .AsYouLike && n == 0 { .Some("${p.name} needs a picture or a video, and this post has none.") } else { .None }
+}
+
+priv fn is_unset(v: std.json.Value) -> bool { v is .Null || (v.as_str() is .Some(t) && ground.text.trim(t) == "") || (v is .List { items } && items.len() == 0) }
+
+/// The settings that a post on this channel goes out with, and what was filled in. What was chosen always wins, and what
+/// only a person can choose is asked for and never guessed.
+priv fn settings(id: str, chosen: Option<std.json.Value>, item: core.roads.Item) -> (std.json.Value, Vec<str>) fails { No } {
+    let here = "metadata.settings.$id"
+    let given = chosen ?? std.json.object().finish()
+    let known = platform(id)
+    if known is .None && chosen is .None { fail No { why: "mktg does not know what Postiz needs to schedule on $id. Set it in $here." } }
+    let p = known ?? Platform { name: id.clone() }
+    if media_problem(p, item) is .Some(why) { fail No { why } }
+
+    let usual = p.usual.clone()
+    if p.title is .Some(_) && core.shape.text(item.metadata, "title") is .Some(t) { usual.push(word("title", ground.text.trim(t))) }
+    let start = std.json.object()
+    for (name, value) in usual.view_of() { start.push(name, value) }
+    let out = core.shape.with(core.shape.merged(start.finish(), given), "__type", ground.js.of(id.clone()))
+
+    let unset: Vec<(str, str)> = [a.clone() for a in p.ask.view_of() if is_unset(core.shape.child(out, a.0))]
+    if !unset.is_empty() {
+        let what: Vec<str> = [text.clone() for (_, text) in unset.view_of()]
+        let where_: Vec<str> = ["$here.$name" for (name, _) in unset.view_of()]
+        fail No { why: "${p.name} needs to know ${std.text.join(what, ", ")}. Nobody chose it for this post. Set ${std.text.join(where_, " and ")}." }
+    }
+    if p.title is .Some(t) {
+        let (least, most) = t
+        let n: u64 = 0
+        for _ in ground.text.trim(core.shape.said(out, "title")).chars() { n += 1 }
+        if n < least || n > most { fail No { why: "${p.name} needs a title of $least to $most characters, and this one has $n. Set metadata.title or $here.title." } }
+    }
+    for (name, _) in p.usual.view_of() { if is_unset(core.shape.child(out, name)) { fail No { why: "${p.name} needs $here.$name, and it was set to nothing." } } }
+    (out, ["$name ${ground.js.compact(value)}" for (name, value) in usual.view_of() if given.get_view(name) is .None])
+}
+
+// --- Where it goes
+
+/// Two kinds of channel for one network. `metadata.platforms` names the network.
+priv fn is_kind_of(id: str, network: str) -> bool {
+    id == network || (network == "linkedin" && id == "linkedin-page") || (network == "instagram" && id == "instagram-standalone") || (network == "tiktok" && id == "tiktok-business")
+}
+priv fn is_on(c: std.json.Value) -> bool { !core.shape.yes(c, "disabled") }
+
+/// The name of an account comes from Postiz: one short line that can be shown.
+priv fn channel(c: std.json.Value) -> Channel {
+    let provider = core.shape.said(c, "identifier")
+    let name = ground.text.first_units(ground.text.trim(ground.rx.of(r"[\p{Cc}\p{Cf}]", "gu").replace_all(core.shape.said(c, "name"), { _ => " " })), 60)
+    Channel { provider: provider.clone(), id: core.shape.said(c, "id"), label: if name == "" { provider } else { "$name ($provider)" } }
+}
+priv fn each_once(all: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for a in all.view_of() { if !out.contains(a) { out.push(a.clone()) } }
+    out.sort()
+    if out.is_empty() { "(none)" } else { std.text.join(out, ", ") }
+}
+priv fn labels(all: Vec<std.json.Value>) -> str { let out: Vec<str> = [channel(c).label.clone() for c in all.view_of()]; std.text.join(out, ", ") }
+priv fn several(name: str, fits: Vec<std.json.Value>) -> No {
+    let ids: Vec<str> = [core.shape.said(c, "id") for c in fits.view_of()]
+    No { why: "Postiz has ${fits.len()} accounts that fit ${name_of(name)}: ${labels(fits)}. mktg does not choose between accounts. Name one by its id in metadata.providers (${std.text.join(ids, " or ")})." }
+}
+
+/// The channels, and the name each was asked for by.
+priv fn chosen(meta: std.json.Value, connected: Vec<std.json.Value>, is_post: bool) -> (Vec<Channel>, Vec<str>) fails { No } {
+    let on: Vec<std.json.Value> = [c.clone() for c in connected.view_of() if is_on(c)]
+    let there: Vec<str> = [core.shape.said(c, "identifier") for c in on.view_of()]
+    let out: Vec<Channel> = []
+    if meta.get_view("platforms") is .Some(_) {
+        if meta.get_view("providers") is .Some(_) { fail No { why: "Use either metadata.platforms or metadata.providers, not both." } }
+        let raw = core.shape.list(meta, "platforms")
+        let asked = core.shape.texts(meta, "platforms")
+        if raw.is_empty() || asked.len() < raw.len() || asked.view_of().any({ a => ground.text.trim(a) == "" }) { fail No { why: "metadata.platforms must list at least one platform, for example [\"instagram\"]." } }
+        for a in asked.view_of() {
+            let all: Vec<std.json.Value> = [c.clone() for c in connected.view_of() if is_kind_of(core.shape.said(c, "identifier"), a)]
+            let fits: Vec<std.json.Value> = [c.clone() for c in all.view_of() if is_on(c)]
+            if fits.len() > 1 { fail several(a, fits) }
+            if fits.is_empty() {
+                let next = if all.is_empty() { "Connect it in Postiz first." } else { "${labels(all)} is switched off in Postiz. Connect it again there." }
+                fail No { why: "Postiz has no channel for ${name_of(a)}. Connected: ${each_once(there)}. $next" }
+            }
+            out.push(channel(fits[0]))
+        }
+        return (out, asked)
+    }
+    let raw = core.shape.list(meta, "providers")
+    let asked = core.shape.texts(meta, "providers")
+    if raw.is_empty() { fail No { why: "Missing item.metadata.providers[] — add at least one postiz identifier (e.g., \"linkedin\", \"bluesky\")" } }
+    if asked.len() < raw.len() { fail No { why: "item.metadata.providers[] must contain only strings (postiz identifiers)" } }
+    let missing: Vec<str> = []
+    for a in asked.view_of() {
+        let by_id: Vec<std.json.Value> = [c.clone() for c in on.view_of() if core.shape.said(c, "id") == a]
+        let fits: Vec<std.json.Value> = if !by_id.is_empty() { [by_id[0].clone()] } else { [c.clone() for c in on.view_of() if core.shape.said(c, "identifier") == a] }
+        if is_post && fits.len() > 1 { fail several(a, fits) }
+        // A draft goes to the account that is listed last, as it always has. Nothing goes out in public.
+        if fits.is_empty() { missing.push(a.clone()) } else { out.push(channel(fits[fits.len() - 1])) }
+    }
+    if !missing.is_empty() { fail No { why: "Unconnected provider(s): ${std.text.join(missing, ", ")}. Connected: ${each_once(there)}. Connect in the postiz UI first." } }
+    (out, asked)
+}
+
+/// `metadata.settings` for each channel. A name that belongs to none of them is refused and not dropped.
+priv fn passed(raw: std.json.Value, asked: Vec<str>, mut channels: Vec<Channel>) fails { No } {
+    if raw is .Null { return }
+    if !core.shape.is_object(raw) { fail No { why: "metadata.settings must be an object with one entry per platform, for example {\"reddit\": {...}}." } }
+    for name in core.shape.names(raw) {
+        let value = core.shape.child(raw, name)
+        if !core.shape.is_object(value) { fail No { why: "metadata.settings.$name must be an object." } }
+        let is_used = false
+        for i in 0..channels.len() {
+            if channels[i].provider != name && channels[i].id != name && asked[i] != name { continue }
+            is_used = true
+            channels[i].settings = .Some(if channels[i].settings is .Some(s) { core.shape.merged(s, value) } else { value.clone() })
+        }
+        if !is_used { fail No { why: "metadata.settings names $name, and this item does not go there." } }
+    }
+}
+
+pub fn plan(item: core.roads.Item, connected: Vec<std.json.Value>) -> Plan needs { std.sys.Clock } fails { No } {
+    let asked = core.shape.child(item.metadata, "publish_at")
+    let is_post = !(asked is .Null) && asked.as_str() != .Some("")
+    made(item, connected, asked, is_post) catch { No { why } => fail No { why: if is_post { "$why Nothing was sent." } else { why } } }
+}
+priv fn made(item: core.roads.Item, connected: Vec<std.json.Value>, asked: std.json.Value, is_post: bool) -> Plan needs { std.sys.Clock } fails { No } {
+    if core.roads.time_problem(asked) is .Some(why) { fail No { why: "$why." } }
+    let at: Option<str> = if is_post { asked.as_str() } else { .None }
+    if at is .Some(t) && core.roads.moment(t) is .Some(m) {
+        // Postiz does not say what it does with a time that has passed.
+        if m.ns <= std.sys.Clock.wall().ns { fail No { why: "The time $t has passed. Pick a later one, or \"now\"." } }
+        at = .Some(ground.dates.iso(m))
+    }
+    let (channels, names) = chosen(item.metadata, connected, is_post)?
+    passed(core.shape.child(item.metadata, "settings"), names, mut channels)?
+    if !is_post {
+        for i in 0..channels.len() { if channels[i].settings is .Some(s) { channels[i].settings = .Some(core.shape.with(s, "__type", ground.js.of(channels[i].provider.clone()))) } }
+        return Plan { channels, at: .None, filled_in: [] }
+    }
+
+    let (paths, urls) = media(item)
+    let out = Plan { channels, at, filled_in: [] }
+    if ground.text.trim(item.content) == "" && paths.is_empty() && urls.is_empty() { fail No { why: "This post has no text and no picture." } }
+    let ids = out.ids()
+    let seen: Vec<str> = []
+    for id in ids.view_of() {
+        if seen.contains(id) { fail No { why: "This item names the same Postiz channel twice: ${out.labels()}." } }
+        seen.push(id.clone())
+    }
+    if out.at == .Some(core.roads.NEXT) && ids.len() > 1 { fail No { why: "Each channel has its own free slots in Postiz. Ask for next-free-slot with one channel per item." } }
+    for i in 0..ids.len() {
+        let (all, filled) = settings(out.channels[i].provider, out.channels[i].settings, item)?
+        out.channels[i].settings = .Some(all)
+        out.filled_in.append_move(filled)
+    }
+    out
+}
+
+/// The body of the one call that makes it. `date`: when. Postiz wants one for a draft too.
+pub fn Plan.post(p: Plan, content: str, media: Vec<std.json.Value>, date: str) -> std.json.Value {
+    let posts: Vec<Post> = [Post { integration: Id { id: c.id.clone() }, value: [Words { content: content.clone(), image: media.clone() }], settings: c.settings.clone() } for c in p.channels.view_of()]
+    let kind = match p.at { .None => "draft", .Some("now") => "now", _ => "schedule" }
+    ground.js.of(Create { r#type: kind, short_link: false, date: date.clone(), tags: [], posts })
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Create { r#type: str, short_link: bool, date: str, tags: Vec<str>, posts: Vec<Post> }
+@derive(std.Json)
+struct Post { integration: Id, value: Vec<Words>, @std.Json(omit_empty: true) settings: Option<std.json.Value> }
+@derive(std.Json)
+struct Id { id: str }
+@derive(std.Json)
+struct Words { content: str, image: Vec<std.json.Value> }

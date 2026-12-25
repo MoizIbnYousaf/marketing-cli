@@ -1,0 +1,613 @@
+namespace core.connecting
+
+/// What the made places do, and what was asked of them.
+struct Stage { page: str, account: str, no: str, opened: Vec<str>, behind: Vec<str>, sent: Vec<str>, out: Vec<str>, came: Vec<str>, state: str, asked: u64 }
+shareable service Desk { fn see() -> Stage; fn set(s: Stage) }
+layer Desk.Kept: Desk {
+    let all: std.sync.Mutex<Stage> = std.sync.Mutex.new<Stage>(Stage { page: "open", account: "1", no: "", opened: [], behind: [], sent: [], out: [], came: [], state: "", asked: 0 })
+    fn see() -> Stage { std.sync.Mutex.with(all, { s => s.clone() }) }
+    fn set(s: Stage) { std.sync.Mutex.with(all, { mut was => was = s.clone() }) }
+}
+fn stage(edit: |mut Stage| -> () from { edit }) needs { Desk } { let s = Desk.see(); edit(mut s); Desk.set(s) }
+
+layer World.Made: World needs { Desk } {
+    fn opener() -> Option<str> { .None }
+    fn open(url: str) -> bool { stage({ mut s => s.opened.push(url.clone()) }); true }
+    fn behind(id: str) { stage({ mut s => s.behind.push(id.clone()) }) }
+    fn studio() -> Option<str> { .None }
+}
+fn new_as(id: str) -> core.accounts.New { .{ id: "bluesky:$id", name: "@oda$id.example", keys: core.signins.keys([("token", "secret-token")]) } }
+layer SignIns.Made: core.signins.SignIns needs { Desk } {
+    fn open(_: str, values: Map<str, str>, _: str, state: str) -> core.signins.Page {
+        stage({ mut s => { s.state = state.clone(); s.asked += 1 } })
+        match Desk.see().page {
+            "open" => .Open { url: "https://sign.example/$state", kept: core.signins.keys([("verifier", "secret-verifier"), ("server", values.lookup("server") ?? "")]) }
+            "down" => .Shut { detail: "It does not answer.", down: true, asks: .None }
+            "server" => .Shut { detail: "That is no server.", down: false, asks: .Some("server") }
+            _ => core.signins.shut("Not today.")
+        }
+    }
+    fn finish(_: str, kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New fails { core.accounts.No } {
+        stage({ mut s => s.came.push("${came.code} ${came.back} ${core.signins.held(kept, "verifier")}") })
+        if Desk.see().no != "" { fail core.signins.no(Desk.see().no) }
+        new_as(Desk.see().account)
+    }
+    fn connect(_: str, _: Map<str, str>) -> core.accounts.New fails { core.accounts.No } { new_as(Desk.see().account) }
+}
+layer Places.Made: core.platforms.Platforms needs { Desk } {
+    fn problem(_: str, d: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { if d.text.len() > 300 { .Some("This is too long for Bluesky.") } else { .None } }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> core.platforms.Size { .{ letters: text.len(), most: .None } }
+    fn repeats(_: str) -> bool { false }
+    fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> {
+        stage({ mut s => s.sent.push("${job.account.id} ${job.draft.text}") })
+        .{ answer: .Out { id: "1", url: .Some("https://harbor.example/1") } }
+    }
+    fn look_up(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> { .{ answer: .NotThere } }
+    fn take_down(_: core.accounts.Account, _: str) -> core.platforms.Told<Option<core.platforms.Cannot>> { .{ answer: .None } }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { .{ answer: core.platforms.Reading {} } }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { .{ answer: .Works } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(a: core.accounts.Account) { stage({ mut s => s.out.push(a.id.clone()) }) }
+}
+layer Made = { Desk.Kept, World.Made, SignIns.Made, Places.Made, core.calls.Kept, std.tasks.PoolTasks }
+bundle Test = { Way, Desk, std.os.Libc, std.sys.Host }
+
+/// A port that nobody has in this moment, from those that tests may use.
+fn free_port() -> str needs { ground.door.Opening, ground.hash.CommonCrypto } {
+    let from = core.steps.of_hex(ground.hash.random_hex(1))[0].to_u64()
+    for i in 0..100 {
+        let p = (4_900 + (from + i) % 100).to_u16()
+        if move ground.door.open(p) is .Some(d) { d.close(); return "$p" }
+    }
+    assert false
+    ""
+}
+fn env(more: [(str, str)]) -> std.sys.EnvMap needs { ground.door.Opening, ground.hash.CommonCrypto } {
+    let all: Vec<(str, str)> = [("MKTG_SIGN_IN_PORT", free_port())]
+    for (name, value) in more { all.push((name.clone(), value.clone())) }
+    std.sys.EnvMap.from(all) catch { std.Malformed { .. } => { assert false; std.sys.EnvMap.empty() } }
+}
+
+fn waiting(home: str, place: str, text: str, account: core.sending.Name, at: str) -> core.sending.Post needs { ground.files.Turns } fails { core.Refusal } {
+    let a = core.sending.adding(home) catch { n => fail core.conflict(n.why(), "") }
+    let made = try a.add(.{ project: "$home/shop", campaign: "launch", platform: place.clone(), account: account.clone(), draft: .{ text: text.clone(), media: [], options: std.json.object().finish() }, send_at: at.clone(), state: .SignIn })
+    a.release()
+    made?
+}
+const PAST: str = "2026-01-02T10:00:00.000Z"
+const FAR: str = "2099-01-02T10:00:00.000Z"
+fn said(a: Answer) -> str { (a.next.say ?? "").clone() }
+fn no(r: Result<Answer, core.Refusal>) -> str { if r is .Err(x) { "${x.code} ${x.message} | ${if x.next is .Some(n) { n.command ?? "a question" } else { "nothing" }}" } else { "" } }
+
+/// The browser comes back to the address, as soon as somebody listens there.
+fn comes_back(port: u16, query: str) -> u64 needs { ground.door.Opening, std.os.Libc } {
+    for _ in 0..200 {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => { core.steps.pause(20); continue } }
+        let sent = try std.sys.Net.send(fd, "GET /signed-in?$query HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n")
+        let got = std.bytes.Bytes.new()
+        while (std.sys.Net.recv_upto(fd, mut got, 4_096) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+        std.sys.Net.close_quiet(move fd)
+        if sent is .Ok(_) && got.len() > 12 { return ground.text.count(std.text.from_utf8_lossy(got.view_of())[9..12]) ?? 0 }
+    }
+    0
+}
+
+test "one press connects the place, and the post that waited goes out once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([])) } {
+            let p = waiting(home, "bluesky", "Two new teas", core.sending.nobody("bluesky"), PAST)?
+            let shop = "$home/shop"
+            let first = connect(home, Asked { place: "bluesky", project: shop.clone() })?
+            assert first.state == .Waiting && !first.opened && first.post == .Some(p.id.clone()) && said(first) == "The page of Bluesky comes next. Press **Authorize** there, and your post \"Two new teas\" goes out."
+            assert Desk.see().opened.is_empty() && Desk.see().behind.len() == 1
+            let id = first.connect ?? ""
+            let port = (ground.text.count(std.sys.Env.var("MKTG_SIGN_IN_PORT") ?? "") ?? 0).to_u16()
+            let state = Desk.see().state
+            let (wrong, right): (u64, u64) = (0, 0)
+            let done: Option<Answer> = .None
+            scope {
+                let browser = fork { (comes_back(port, "code=evil&state=of-another"), comes_back(port, "code=c0de&state=$state")) }
+                done = (try follow(home, id, 20_000, true)).ok()
+                let (w, r) = browser.join()?
+                wrong = w
+                right = r
+            }
+            assert wrong == 400 && right == 200
+            let .Some(a) = done else { assert false; return }
+            assert a.state == .Connected && said(a) == "It is out: https://harbor.example/1. From now on I can post there after your yes. The sign-in does not end."
+            let s = Desk.see()
+            assert s.opened == ["https://sign.example/$state"].to_vec() && s.sent == ["bluesky:1 Two new teas"].to_vec()
+            assert s.came == ["c0de http://127.0.0.1:$port/signed-in secret-verifier"].to_vec()
+            // No secret of it stays, and nothing is said twice.
+            let file = std.sys.Fs.read_text("$home/.mktg/send/connecting/$id.json")?
+            assert !file.contains("secret-")
+            assert std.sys.Fs.stat("$home/.mktg/send/connecting/$id.json")?.mode & 0o777 == 0o600
+            assert follow(home, id, 0, true)?.next.say is .None
+            assert no((try answer(home, id, "https://x.example/?code=c0de&state=$state"))).starts_with("NOTHING_ASKED")
+        }
+    }
+}
+
+/// A browser that has allowed it before: it shows nothing, and is back in the same moment.
+layer World.AtOnce(port: u16): World needs { Desk, ground.door.Opening, std.os.Libc } {
+    fn opener() -> Option<str> { .None }
+    fn open(url: str) -> bool {
+        let state = url.split("/").get_cloned(3) ?? ""
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => { stage({ mut s => s.opened.push("nobody listens") }); return false } }
+        let sent = try std.sys.Net.send(fd, "GET /signed-in?code=c1&state=$state HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n")
+        std.sys.Net.close_quiet(move fd)
+        stage({ mut s => s.opened.push(if sent is .Ok(_) { "came back" } else { "nobody heard it" }) })
+        sent is .Ok(_)
+    }
+    fn behind(_: str) {}
+    fn studio() -> Option<str> { .None }
+}
+
+test "a page that needs no press comes back at once, and somebody listens there already" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([])) } {
+            let port = (ground.text.count(std.sys.Env.var("MKTG_SIGN_IN_PORT") ?? "") ?? 0).to_u16()
+            provide { World.AtOnce(port) } {
+                let first = connect(home, Asked { place: "bluesky", project: "$home/shop" })?
+                assert first.state == .Waiting && !first.opened && Desk.see().opened.is_empty()
+                let after = follow(home, first.connect ?? "", 10_000, true)?
+                assert Desk.see().opened == ["came back"] && after.state == .Connected && core.accounts.all(home)?.len() == 1
+            }
+        }
+    }
+}
+
+test "over a distance the person sends what the page ended on, and it counts once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "/dev/ttys001")])) } {
+            let first = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let (id, state) = ((first.connect ?? "").clone(), Desk.see().state)
+            assert first.state == .Paste && said(first).contains("https://sign.example/$state") && first.next.command == .Some("mktg accounts answer $id --input - --json")
+            assert ground.js.compact(first.next.example) == "{\"pasted\":\"<the whole address>\"}" && Desk.see().behind.is_empty()
+            for (text, says) in [("", "INVALID_ARGS Nothing was sent."), ("hello", "WRONG_ADDRESS That is not the address. It is long, and holds the word code."), ("http://127.0.0.1:1/signed-in?code=a&state=other", "WRONG_ADDRESS That address belongs to another sign-in. The one from the newest page is needed.")] {
+                assert no((try answer(home, id, text))) == "$says | mktg accounts answer $id --input - --json"
+            }
+            assert Desk.see().came.is_empty()
+            // A page of ours may put them behind the #.
+            let done = answer(home, id, "  https://mktg.example/signed-in#code=c0de&state=$state \n")?
+            assert done.state == .Connected && said(done).starts_with("Bluesky is connected as @oda1.example. From now on")
+            assert no((try answer(home, id, "https://mktg.example/#code=c0de&state=$state"))).starts_with("NOTHING_ASKED") && Desk.see().came.len() == 1
+            // Whoever only looks takes no words away from the one who waits.
+            for (opens, has_words) in [(false, true), (false, true), (true, true), (true, false), (false, true)] { assert (follow(home, id, 0, opens)?.next.say is .Some(_)) == has_words }
+        }
+    }
+}
+
+test "somebody says no, signs in as somebody else, or the place does not answer" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "/dev/ttys001")])) } {
+            let old = core.accounts.save(home, "bluesky", new_as("7"))?
+            let one = connect(home, Asked { place: "bluesky", project: home.clone(), again: .Some(old.id.clone()) })?
+            let other = answer(home, one.connect ?? "", "https://a.example/?code=c&state=${Desk.see().state}")?
+            assert other.state == .WrongAccount && said(other).starts_with("That was @oda1.example, and I need @oda7.example. Nothing was changed.")
+            assert Desk.see().out == ["bluesky:1"].to_vec() && core.accounts.all(home)?.len() == 1
+
+            let two = connect(home, Asked { place: "bluesky", project: home.clone(), another: true })?
+            assert no((try follow(home, one.connect ?? "", 0, false))).starts_with("NOT_FOUND No sign-in is under way as")
+            let denied = answer(home, two.connect ?? "", "https://a.example/?error=access_denied&state=${Desk.see().state}")?
+            assert denied.state == .Refused && denied.why == .Some("You said no on the sign-in page, so nothing was connected.") && denied.next.question is .Some(q) && q.answers.len() == 2
+
+            stage({ mut s => s.no = "Bluesky took it back." })
+            let three = connect(home, Asked { place: "bluesky", project: home.clone(), another: true })?
+            let odd = answer(home, three.connect ?? "", "https://a.example/?code=c&state=${Desk.see().state}")?
+            assert odd.state == .Refused && odd.why == .Some("Bluesky took it back.") && core.accounts.all(home)?.len() == 1
+
+            stage({ mut s => s.page = "evil" })
+            assert connect(home, Asked { place: "bluesky", project: home.clone(), another: true })?.why == .Some("Not today.")
+        }
+    }
+}
+
+test "time goes by: slow, over, down and asked again" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } { provide { std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([])) } {
+            let c = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let id = c.connect ?? ""
+            assert follow(home, id, 0, true)?.next.say is .None
+            std.sys.Clock.TestControl.advance(std.time.seconds(200))
+            assert said(follow(home, id, 0, true)?) == "Bluesky still waits for you. Press **Authorize** on its page when you are ready." && follow(home, id, 0, true)?.next.say is .None
+            // The program that took the answer may be gone since. Then nothing is left of the secret, and its time ends.
+            let _ = change(home, id, { mut now => now.secret = .None; true })?
+            std.sys.Clock.TestControl.advance(std.time.seconds(1_100))
+            let over = follow(home, id, 0, true)?
+            assert over.state == .Expired && over.link is .None && over.next.command == .Some("mktg accounts connect bluesky --json") && Desk.see().opened.len() == 1
+
+            stage({ mut s => s.page = "down" })
+            let down = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let it = down.connect ?? ""
+            assert down.state == .Down && said(down) == "Bluesky does not answer right now. I try again in ten minutes and tell you." && down.next.command == .Some("mktg accounts wait $it --json")
+            let asked = Desk.see().asked
+            assert follow(home, it, 0, true)?.state == .Down && Desk.see().asked == asked
+            std.sys.Clock.TestControl.advance(std.time.seconds(601))
+            assert follow(home, it, 0, true)?.next.command == .Some("mktg accounts connect bluesky --road by-hand --json")
+            stage({ mut s => s.page = "open" })
+            std.sys.Clock.TestControl.advance(std.time.seconds(601))
+            assert follow(home, it, 0, true)?.state == .Waiting && Desk.see().opened.len() == 1
+        }
+    } }
+}
+
+test "a server that is asked for, a build server that has nobody, a post that does not fit, and one that stays theirs" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([])) } {
+            let asks = connect(home, Asked { place: "mastodon", project: home.clone() })?
+            assert asks.state == .Paste && said(asks) == "What is your address on Mastodon?" && asks.next.faults().is_empty()
+            stage({ mut s => s.page = "server" })
+            let again = answer(home, asks.connect ?? "", "nowhere")?
+            assert again.state == .Paste && said(again) == "That is no server. What is your address on Mastodon?"
+            stage({ mut s => s.page = "open" })
+            assert answer(home, asks.connect ?? "", "mastodon.example")?.state == .Waiting
+
+            let shop = "$home/shop"
+            let long = waiting(home, "bluesky", std.text.repeat("a", 301), core.sending.nobody("bluesky"), FAR)?
+            let no_fit = connect(home, Asked { place: "bluesky", project: shop.clone(), post: .Some(long.id.clone()) })?
+            assert no_fit.state == .NotThisPost && no_fit.why == .Some("This is too long for Bluesky.")
+            let p = waiting(home, "discord", "Tea", core.sending.nobody("discord"), PAST)?
+            let theirs = connect(home, Asked { place: "discord", project: shop.clone(), road: .Some(.ByHand) })?
+            assert theirs.state == .Ready && theirs.road == .ByHand && theirs.next.command == .Some("mktg outbox open ${p.id} --json")
+            assert core.sending.one(home, p.id) is .Some(now) && now.state == .Yours
+            assert connect(home, Asked { place: "discord", project: shop.clone(), post: .Some(p.id.clone()) })?.state == .Ready
+            assert no((try connect(home, Asked { place: "x", project: shop.clone(), road: .Some(.Direct) }))) == "INVALID_ARGS X has no such road. | mktg accounts ways x --json"
+            assert no((try connect(home, Asked { place: "nowhere", project: shop.clone() }))).starts_with("INVALID_ARGS")
+            assert connect(home, Asked { place: "x", project: shop.clone() })?.link is .None && connect(home, Asked { place: "linkedin", project: shop.clone() })?.state == .Ready
+        }
+        provide { std.sys.Env.Fixed(env([("GITHUB_ACTIONS", "true")])) } {
+            let before = Desk.see().asked
+            assert connect(home, Asked { place: "bluesky", project: home.clone() })?.state == .NeedsPerson && Desk.see().asked == before
+        }
+        provide { std.sys.Env.Fixed(env([])) } { assert connect(home, Asked { place: "bluesky", project: home.clone(), dry: true })?.state == .NeedsPerson }
+    }
+}
+
+fn may(mode: str, dir: str) needs { std.sys.Process } { assert ground.programs.run("/bin/chmod", [mode.clone(), dir.clone()], 5_000, .None).code == .Some(0) }
+
+test "a folder that is closed is said, and no account is lost" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-connect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "x")])) } {
+            let c = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let dir = "$home/.mktg/send/connecting"
+            may("500", dir)
+            let sent = try answer(home, c.connect ?? "", "https://a.example/?code=c&state=${Desk.see().state}")
+            may("700", dir)
+            // Nothing was traded for it, so the same address still counts.
+            assert sent is .Err(_) && Desk.see().came.is_empty()
+            assert answer(home, c.connect ?? "", "https://a.example/?code=c&state=${Desk.see().state}")?.state == .Connected
+        }
+    }
+}
+
+test "only the answer to this very sign-in is taken, whatever else is asked" {
+    provide { core.Mac, core.calls.Kept } {
+        let all: Vec<(str, str, str, u16, bool)> = [
+            ("127.0.0.1:4910", "GET", "/signed-in?code=c&state=s3cret&iss=https%3A%2F%2Fa.example", 200, true), ("localhost:4910", "GET", "/signed-in?state=s3cret&error=x", 200, true)
+            ("127.0.0.1:4910", "GET", "/signed-in?state=s3cret", 200, true), ("127.0.0.1:4910", "GET", "/signed-in?code=c&state=s3creT", 400, false), ("127.0.0.1:4910", "GET", "/signed-in", 400, false)
+            ("127.0.0.1:4910", "GET", "/signed-in?code=c&state=wrong&state=s3cret", 400, false), ("127.0.0.1:4910", "GET", "/signed-in?code=c&state=s3cret&state=wrong", 400, false)
+            ("127.0.0.1:4910", "GET", "/signed-in?code=c1&code=c2&state=s3cret", 400, false), ("127.0.0.1:4910", "GET", "/signed-in?code=c&state=s3cret&iss=a&iss=b", 400, false)
+            ("evil.example:4910", "GET", "/signed-in?code=c&state=s3cret", 403, false), ("", "GET", "/signed-in?code=c&state=s3cret", 403, false)
+            ("127.0.0.1", "GET", "/signed-in?code=c&state=s3cret", 403, false), ("127.0.0.1:4910", "GET", "/", 404, false), ("127.0.0.1:4910", "GET", "/signed-in/?code=c&state=s3cret", 404, false), ("127.0.0.1:4910", "POST", "/signed-in?code=c&state=s3cret", 405, false)
+        ]
+        for (host, method, target, status, came) in all {
+            let (page, brought) = heard(ground.door.Request { method: method.clone(), target: target.clone(), host: host.clone() }, 4_910, "s3cret")
+            assert page.status == status && (brought is .Some(_)) == came
+        }
+    }
+}
+
+test "every row leads on, in every state" {
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        let place = core.places.of("bluesky") ?? core.places.PLACES[0].clone()
+        for state in [State.Ready, .Waiting, .Paste, .Key, .Connected, .Refused, .Expired, .WrongAccount, .NotThisPost, .NeedsPerson, .Down] { for asks in ["", "address", "code"] { for tries in 0..3 { for slow in [false, true] {
+            let s = Point {
+                id: .Some("cn_abcdef"), place: place.clone(), road: .Direct, state, here: true, asks: if asks == "" { .None } else { .Some(asks.clone()) }, tries, slow, why: .Some("No.")
+                account: .Some(As { id: "bluesky:1", name: "@oda.example", good_until: .None }), again: .Some(core.sending.Name { id: "bluesky:it's", name: "@harbor.example" }), post: .None
+            }
+            let next = s.next()
+            assert next.faults().is_empty()
+            if state is .Expired { assert next.command == .Some("mktg accounts connect bluesky --again 'bluesky:it'\\''s' --json") }
+        } } } }
+    }
+}
+
+layer World.Closed: World {
+    fn opener() -> Option<str> { .None }
+    fn open(_: str) -> bool { false }
+    fn behind(_: str) {}
+    fn studio() -> Option<str> { .None }
+}
+
+layer SignIns.Custom(open_url: str, returned_id: str, returned_name: str): core.signins.SignIns needs { Desk } {
+    fn open(_: str, _: Map<str, str>, _: str, state: str) -> core.signins.Page {
+        stage({ mut s => { s.state = state.clone(); s.asked += 1 } })
+        .Open { url: open_url.replace("{state}", state), kept: core.signins.keys([("verifier", "secret-verifier")]) }
+    }
+    fn finish(_: str, _: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New fails { core.accounts.No } {
+        stage({ mut s => s.came.push("${came.code} ${came.back}") })
+        .{ id: returned_id.clone(), name: returned_name.clone(), keys: core.signins.keys([("token", "secret-token")]) }
+    }
+    fn connect(_: str, _: Map<str, str>) -> core.accounts.New fails { core.accounts.No } {
+        .{ id: returned_id.clone(), name: returned_name.clone(), keys: core.signins.keys([("token", "secret-token")]) }
+    }
+}
+
+test "a browser handoff and a connected app have different instructions and lifetimes" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-handoff")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let project = "$home/shop"
+        provide { std.sys.Env.Fixed(env([])) } {
+            for id in ["x", "instagram", "youtube", "linkedin"] {
+                let .Some(at) = core.places.of(id) else { assert false; return }
+                let ready = connect(home, Asked { place: id.clone(), project: project.clone(), dry: true })?
+                assert ready.state == .Ready && said(ready).contains("Sign in on ${at.name} if needed") && said(ready).contains("yourself")
+                let requested = try connect(home, Asked { place: id.clone(), project: project.clone(), road: .Some(.Direct), dry: true })
+                assert requested is .Err(r) && r.next is .Some(next) && next.say is .Some(words) && words.contains("separate app connection")
+                assert core.channels.used(project, id) is .None
+                let _ = core.accounts.save(home, id, .{ id: "${id}:test", name: "Test", sign_in_until: .Some(FAR), keys: Map.new() })?
+                let active = core.ways.all(home, [at.clone()], project, .None)?.ways[0]
+                assert active.road == .Direct && active.presses == [0, 0] && active.lasts == "until $FAR"
+                assert active.other == .Some(ready.road)
+                core.channels.choose(project, id, ready.road, .None)?
+                let manual = core.ways.all(home, [at.clone()], project, .None)?.ways[0]
+                assert manual.road == ready.road && manual.other == .Some(.Direct) && manual.presses[0] > 0
+            }
+            assert Desk.see().asked == 0 && Desk.see().opened.is_empty() && Desk.see().sent.is_empty()
+        }
+    }
+}
+
+test "ways warns about expired and ambiguous accounts, respects a post's account and keeps a manual post manual" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-way-account")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let project = "$home/shop"
+        let .Some(at) = core.places.of("x") else { assert false; return }
+        let _ = core.accounts.save(home, "x", .{ id: "x:old", name: "Old", sign_in_until: .Some("2001-01-01T00:00:00.000Z"), keys: Map.new() })?
+        let expired = core.ways.all(home, [at.clone()], project, .None)?
+        assert expired.ways[0].connected.is_none() && expired.ways[0].lasts == "sign-in expired"
+        assert expired.ways[0].presses[0] > 0 && expired.next.command == .Some("mktg accounts list --json")
+        let _ = core.accounts.save(home, "x", .{ id: "x:current", name: "Current", sign_in_until: .Some(FAR), keys: Map.new() })?
+        let ambiguous = core.ways.all(home, [at.clone()], project, .None)?
+        assert ambiguous.ways[0].connected.is_none() && ambiguous.ways[0].attention is .Some(reason) && reason.contains("2 X accounts")
+        let p = waiting(home, "x", "Review", .{ id: "x:current", name: "Current" }, FAR)?
+        let chosen = core.ways.all(home, [at.clone()], project, .Some(p.clone()))?.ways[0]
+        assert chosen.connected == .Some("Current") && chosen.attention.is_none() && chosen.road == .Direct
+        p.state = .Yours
+        let manual = core.ways.all(home, [at.clone()], project, .Some(p))?.ways[0]
+        assert manual.road == .Window && manual.other == .Some(.Direct)
+        assert core.channels.used(project, "x").is_none()
+        assert Desk.see().asked == 0 && Desk.see().opened.is_empty() && Desk.see().sent.is_empty()
+    }
+}
+
+test "an expected account uses exact IDs or a provider handle, never a channel display name or wrong provider" {
+    for place in ["instagram", "x"] {
+        let a = core.accounts.New { id: "$place:123", name: "@Harbor", keys: Map.new() }
+        assert matches_identity(place, .None, a) && matches_identity(place, .Some("@harbor"), a)
+        assert matches_identity(place, .Some("$place:123"), a)
+        for wrong in ["", "@", "@other", "Harbor", "$place:", "$place:1234", "$place:1 23", "youtube:123", "@harbor/"] {
+            assert !matches_identity(place, .Some(wrong.clone()), a)
+        }
+    }
+    let channel = core.accounts.New { id: "youtube:Abc", name: "@harbor", keys: Map.new() }
+    assert matches_identity("youtube", .Some("youtube:Abc"), channel)
+    assert !matches_identity("youtube", .Some("youtube:abc"), channel)
+    assert !matches_identity("youtube", .Some("@harbor"), channel)
+    assert !matches_identity("x", .Some("@harbor"), channel)
+    // Even without an expected identity, a mismatched provider prefix is rejected.
+    assert !matches_identity("x", .None, channel)
+}
+
+test "valid_provider_url rejects wrong provider hosts, bad schemes, userinfo and unexpected HTTP" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        assert valid_provider_url("x", "https://x.com/i/oauth2/authorize?state=s1")
+        assert valid_provider_url("youtube", "https://accounts.google.com/o/oauth2/v2/auth?state=s1")
+        assert valid_provider_url("linkedin", "https://www.linkedin.com/oauth/v2/authorization?state=s1")
+        assert valid_provider_url("bluesky", "https://bsky.social/oauth/authorize?request_uri=urn:1")
+        assert valid_provider_url("mastodon", "https://mastodon.social/oauth/authorize?state=s1")
+        for (place, bad) in [
+            ("x", "https://accounts.google.com/o/oauth2/v2/auth?state=s1")
+            ("x", "https://evil.example/i/oauth2/authorize?state=s1")
+            ("x", "https://x.com:8443/i/oauth2/authorize?state=s1")
+            ("x", "http://x.com/i/oauth2/authorize?state=s1")
+            ("x", "http://127.0.0.1:4999/i/oauth2/authorize?state=s1")
+            ("x", "https://x.com@evil.example/i/oauth2/authorize?state=s1")
+            ("youtube", "https://x.com/i/oauth2/authorize?state=s1")
+            ("linkedin", "https://evil.linkedin.example/oauth/v2/authorization")
+            ("bluesky", "javascript:alert(1)")
+            ("bluesky", "file:///etc/passwd")
+            ("bluesky", "http://127.0.0.1:4999/oauth")
+            ("discord", "https://discord.com/oauth2/authorize")
+        ] {
+            assert !valid_provider_url(place, bad)
+        }
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MKTG_X_API", "http://127.0.0.1:4999")])?) } {
+        assert valid_provider_url("x", "http://127.0.0.1:4999/i/oauth2/authorize?state=s1")
+        assert !valid_provider_url("x", "http://127.0.0.1:5000/i/oauth2/authorize?state=s1")
+        assert !valid_provider_url("x", "https://x.com/i/oauth2/authorize?state=s1")
+    }
+}
+
+test "wrong provider URLs, wrong callbacks and wrong provider accounts are rejected before saving or altering routes" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-provider-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let project = "$home/shop"
+        let .Some(at_x) = core.places.of("x") else { assert false; return }
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "/dev/ttys001")])) } {
+            let p = waiting(home, "x", "Launch post", core.sending.nobody("x"), PAST)?
+            core.channels.choose(project, "x", .Window, .None)?
+            let route = std.sys.Fs.read_text("$project/marketing/channels.json")?
+            let port = std.sys.Env.var("MKTG_SIGN_IN_PORT") ?? core.signins.PORT
+
+            let app_values = core.senders.facts([("clientId", "app-id")])
+
+            // Wrong provider authorization URL is refused before storing a link or starting a listener.
+            provide { SignIns.Custom("https://accounts.google.com/o/oauth2/v2/auth?state={state}", "x:1", "@harbor") } {
+                let refused = begin(home, at_x, project, .Some(p.id.clone()), .None, app_values)?
+                assert refused.state == .Refused && refused.link.is_none() && Desk.see().behind.is_empty()
+            }
+
+            // Wrong callback scheme, non-loopback host, wrong port, wrong path, unexpected HTTPS and duplicate params are rejected.
+            provide { SignIns.Custom("https://x.com/i/oauth2/authorize?state={state}", "instagram:99", "@harbor") } {
+                let started = begin(home, at_x, project, .Some(p.id.clone()), .None, app_values)?
+                let id = started.connect ?? ""
+                let state = Desk.see().state
+                for bad in [
+                    "javascript:alert(1)?code=c&state=$state"
+                    "file:///signed-in?code=c&state=$state"
+                    "ftp://127.0.0.1:$port/signed-in?code=c&state=$state"
+                    "http://evil.example:$port/signed-in?code=c&state=$state"
+                    "http://localhost.evil.example:$port/signed-in?code=c&state=$state"
+                    "http://127.0.0.1:9999/signed-in?code=c&state=$state"
+                    "http://127.0.0.1:$port/other?code=c&state=$state"
+                    "http://user@127.0.0.1:$port/signed-in?code=c&state=$state"
+                    "https://evil.example/signed-in?code=c&state=$state"
+                    "http://127.0.0.1:$port/signed-in?code=c&state=$state&state=dup"
+                    "http://127.0.0.1:$port/signed-in?code=c1&code=c2&state=$state"
+                ] {
+                    assert no((try answer(home, id, bad))).starts_with("WRONG_ADDRESS")
+                }
+                assert Desk.see().came.is_empty()
+
+                // Valid loopback callback runs finish(), which rejects the wrong provider account (instagram:99 for x).
+                let wrong_provider = answer(home, id, "http://127.0.0.1:$port/signed-in?code=c1&state=$state")?
+                assert wrong_provider.state == .Refused && wrong_provider.account.is_none() && wrong_provider.why == .Some(WRONG_PROVIDER)
+                assert core.accounts.all(home)?.is_empty() && Desk.see().sent.is_empty()
+                assert std.sys.Fs.read_text("$project/marketing/channels.json")? == route
+                assert core.sending.one(home, p.id) is .Some(still) && still.state == .SignIn
+            }
+        }
+    }
+}
+
+test "an expected account is checked before saving a grant, changing a manual route or releasing waiting posts" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-account-match")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let project = "$home/shop"
+        let .Some(at) = core.places.of("bluesky") else { assert false; return }
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "/dev/ttys001")])) } {
+            let p = waiting(home, "bluesky", "Launch update", core.sending.nobody("bluesky"), PAST)?
+            core.channels.choose(project, "bluesky", .Window, .None)?
+            let route = std.sys.Fs.read_text("$project/marketing/channels.json")?
+            let one = begin(home, at, project, .Some(p.id.clone()), .None, Map.new(), .Some("bluesky:7"))?
+            let id = one.connect ?? ""
+            let refused = answer(home, id, "https://a.example/?code=c&state=${Desk.see().state}")?
+            assert refused.state == .Refused && refused.account.is_none() && refused.why == .Some(DIFFERENT_ACCOUNT)
+            assert under_way(home, id) is .Some(way) && way.secret.is_none() && way.values.is_empty()
+            assert core.accounts.all(home)?.is_empty() && Desk.see().sent.is_empty() && Desk.see().out.is_empty()
+            assert std.sys.Fs.read_text("$project/marketing/channels.json")? == route
+            assert core.sending.one(home, p.id) is .Some(still) && still.state == .SignIn
+            let two = begin(home, at, project, .None, .None, Map.new(), .Some("bluesky:1"))?
+            let allowed = answer(home, two.connect ?? "", "https://a.example/?code=c&state=${Desk.see().state}")?
+            assert allowed.state == .Connected && core.accounts.all(home)?.len() == 1
+            assert core.channels.used(project, "bluesky") == .Some(.Direct)
+        }
+    }
+}
+
+test "a Rex pane over SSH can retry the same sign-in after the browser refuses to open" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-browser")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([("SSH_TTY", "/dev/pts/1"), ("REX_BLOCK", "block:lab")])) } {
+            let first = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let id = first.connect ?? ""
+            assert first.state == .Waiting && !first.opened && first.link is .Some(_)
+            provide { World.Closed } {
+                let refused = no((try follow(home, id, 1_000, true)))
+                assert refused.starts_with("OPEN_FAILED ") && !refused.contains(Desk.see().state)
+            }
+            let closed = follow(home, id, 0, false)?
+            assert !closed.opened && closed.link == first.link && Desk.see().opened.is_empty()
+            assert follow(home, id, 0, true)?.opened
+            assert follow(home, id, 0, true)?.opened
+            let seen = Desk.see()
+            assert seen.opened == [first.link ?? ""].to_vec() && seen.asked == 1 && seen.behind.len() == 1
+            assert seen.sent.is_empty() && seen.came.is_empty() && core.accounts.all(home)?.is_empty()
+        }
+    }
+}
+
+test "a tampered sign-in link on disk is refused before opening any browser" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tamper")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([])) } {
+            let first = connect(home, Asked { place: "bluesky", project: home.clone() })?
+            let id = first.connect ?? ""
+            let _ = change(home, id, { mut now => { now.link = .Some("javascript:alert(1)"); true } })?
+            let refused = no((try follow(home, id, 0, true)))
+            assert refused.starts_with("INVALID_ADDRESS ") && Desk.see().opened.is_empty()
+        }
+    }
+}
+
+layer World.Chosen(name: str): World needs { Desk } {
+    fn opener() -> Option<str> { .Some(name.clone()) }
+    fn open(url: str) -> bool { stage({ mut s => s.opened.push(url.clone()) }); true }
+    fn behind(id: str) { stage({ mut s => s.behind.push(id.clone()) }) }
+    fn studio() -> Option<str> { .None }
+}
+
+test "only the original opener context may retry a guarded sign-in, and only once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-chosen")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { std.sys.Env.Fixed(env([("REX_BLOCK", "block:lab")])) } {
+            let first = provide { World.Chosen("ctx-1") } { connect(home, Asked { place: "bluesky", project: home.clone() })? }
+            let id = first.connect ?? ""
+            assert first.state == .Waiting && !first.opened && first.link is .Some(_)
+            // A fresh shell without an opener fingerprint is refused.
+            assert no((try follow(home, id, 0, true))).starts_with("OPEN_FAILED ")
+            // A different pane/window fingerprint is refused, while --no-open status check still works.
+            provide { World.Chosen("ctx-2") } {
+                assert no((try follow(home, id, 0, true))).starts_with("OPEN_FAILED ")
+                let waiting = follow(home, id, 0, false)?
+                assert !waiting.opened && waiting.link == first.link && Desk.see().opened.is_empty()
+            }
+            // The original launcher context opens the sign-in once.
+            provide { World.Chosen("ctx-1") } {
+                assert follow(home, id, 0, true)?.opened
+                assert follow(home, id, 0, true)?.opened
+            }
+            let seen = Desk.see()
+            assert seen.opened == [first.link ?? ""].to_vec() && seen.asked == 1 && seen.behind.len() == 1
+            assert seen.sent.is_empty() && seen.came.is_empty() && core.accounts.all(home)?.is_empty()
+        }
+    }
+}

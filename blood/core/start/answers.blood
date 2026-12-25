@@ -1,0 +1,302 @@
+/// What the person answered, in the chat or on a card. Whoever passes it on gives their words. No words, or no yes in them,
+/// is no answer.
+namespace core.start
+
+/// Which questions of the walk have an answer that is passed on.
+pub const ANSWERED: [StepId; 3] = [.IsThisYou, .FirstPost, .Week]
+
+/// Nobody has to be asked for a name: the plan takes this one.
+const OWNER: str = "the owner"
+const FITS: str = "The answer fits. Nothing was written"
+const MOST_ANSWER: u64 = 1_000
+/// Friendly, and no yes to a post in their name.
+const ONLY_NICE: str = "^(?:nice|hm+|mh+m*|cool|interesting|\u{1F44D}\\p{M}?|\u{1F44D}[\u{1F3FB}-\u{1F3FF}]|\u{1F642}|\u{1F60A})[\\s.!]*$$"
+
+/// `agent`: who passes it on. `pressed`: their words, when they pressed it in Studio and nobody passes anything on.
+pub struct Passed { pub raw: std.json.Value, pub agent: Option<str>, pub pressed: Option<str> = .None, pub dry: bool }
+
+/// A place to fill in that nobody filled in is no word of theirs.
+priv fn text_in(raw: std.json.Value, key: str, most: u64) -> str {
+    let text = core.shape.said(raw, key)
+    if is_blank(text) { "" } else { ground.text.first_units(ground.text.trim(text), most) }
+}
+pub fn is_blank(text: str) -> bool { ground.text.trim(text) == "" || ground.rx.of(r"^\s*<[^<>]*>\s*$", "").test(text) }
+priv fn no_words() -> core.Refusal { core.invalid("said is missing: their own words, as they wrote them", ["No answer, an empty one or a time limit is no yes. The question stays open"]) }
+
+priv fn State.noted(s: State, id: StepId, choice: str, said: str, agent: Option<str>) -> State needs { std.sys.Clock } {
+    let out = s.clone()
+    out.answers.push(Answer { id: id.word(), choice: choice.clone(), said: said.clone(), at: core.now(), agent: agent.clone() })
+    out
+}
+
+/// The goal as `mktg grow` takes it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Agreed {
+    outcome: str, metric: str, start: f64, target: f64, by: str, customers: str, hours_per_week: Option<f64>, monthly_budget: Option<f64>
+    @std.Json(omit_empty) agreed_by: Option<str>
+}
+/// The goal on the card is theirs with their yes to the card. A goal they set before stays.
+priv fn agree_goal(suggested: Goal, replace: bool) needs { Walks } fails { core.Refusal } {
+    let (root, today) = (core.Place.root(), core.days.today())
+    core.growth.change(root, false, { =>
+        let g = core.growth.load(root)?
+        if g.goal is .Some(_) && !replace { return () }
+        // What nobody has said yet stays open, and mktg grow asks for it when it matters.
+        let (customers, hours, budget): (str, Option<f64>, Option<f64>) = if g.business is .Some(b) { (b.customers.clone(), b.hours_per_week, b.monthly_budget) } else { ("", .None, .None) }
+        let new = Agreed {
+            outcome: suggested.outcome.clone(), metric: suggested.metric.clone(), start: suggested.start, target: suggested.target, by: suggested.by.clone()
+            customers: if customers == "" { core.notebook.NOT_KNOWN_YET.clone() } else { customers }, hours_per_week: hours, monthly_budget: budget
+            agreed_by: if g.goal is .Some(_) { .Some(OWNER.clone()) } else { .None }
+        }
+        g.set_goal(ground.js.of(new), today)?
+        g.save(root, today)?
+    }) catch { core.Refusal { message, .. } => fail stop(message) }
+}
+
+priv fn suggested_goal(s: State, k: Known) -> Goal {
+    let fresh = guess_goal(k.card.name, k.today)
+    let g = s.goal ?? return fresh
+    // Days may have passed since it was written.
+    let checked: Option<Goal> = try { .Some(check_goal(ground.js.of(g.clone()), k.today)?) } catch { Fault { .. } => .None }
+    if checked is .Some(c) { Goal { why: g.why.clone(), ..c.clone() } } else { Goal { by: fresh.by.clone(), ..g } }
+}
+
+pub fn take_answer(id: StepId, p: Passed) -> Done needs { Walks } fails { core.Refusal } {
+    step_with(p.dry, { loaded =>
+        let s = loaded.state() ?? fail stop(NOT_READ)
+        let choice = ground.text.lower(text_in(p.raw, "choice", 60))
+        let said = text_in(p.raw, "said", MOST_ANSWER)
+        if core.person.says_nothing(said) { fail no_words() }
+        if choice == "" { fail stop("choice is missing: which of the answers they gave") }
+        match id {
+            .IsThisYou => answer_card(s, choice, said, p)?
+            .Week => answer_week(s, choice, said, p)?
+            _ => answer_post(s, choice, said, p)?
+        }
+    })?
+}
+
+priv fn answer_card(s: State, choice: str, said: str, p: Passed) -> Done needs { Walks } fails { core.Refusal } {
+    if !(choice is "yes" | "later") { fail core.invalid("choice is \"yes\" or \"later\", not ${std.json.encode(choice.clone())}", ["Something on the card is wrong? $CHANGE"]) }
+    if !texts(core.Place.root()).is_described() { fail stop("There is nothing on the card yet") }
+    if p.dry { return look_only([FITS.clone()], Talk {}) }
+    if choice == "yes" { agree_goal(suggested_goal(s, known(core.Place.root(), core.Place.home())), false)? }
+    finish(.Some(s.noted(.IsThisYou, choice, said, p.agent)), Talk { mid: true }, [])?
+}
+
+@derive(std.Json)
+struct NotForUs { choice: str = "not-for-us", said: str }
+priv fn no_posts(next: State, said: str, agent: Option<str>) -> Done needs { Walks } fails { core.Refusal } {
+    // Without a page there is nowhere to note it, and the walk goes on all the same.
+    let _ = (try core.notebook.answer_gap(core.Place.root(), core.Place.home(), "posts", ground.js.of(NotForUs { said: said.clone() }), .{ via: agent.clone() }, false)).ok()
+    finish(.Some(next.clone()), Talk { first: .Some("Then we leave posts out, and I will not bring them up again."), mid: true }, [])?
+}
+
+/// The other posts of the first week. A yes needs no answer: they are written, and read one by one.
+priv fn answer_week(s: State, choice: str, said: str, p: Passed) -> Done needs { Walks } fails { core.Refusal } {
+    if !(choice is "later" | "none") { fail core.invalid("choice is \"later\" or \"none\", not ${std.json.encode(choice.clone())}", ["They want fewer posts, or more? Write that many: $WEEK"]) }
+    if p.dry { return look_only([FITS.clone()], Talk {}) }
+    let next = s.noted(.Week, choice, said, p.agent)
+    if choice == "none" { no_posts(next, said, p.agent)? } else { finish(.Some(next), Talk { first: .Some("Fine, no more posts for now. I ask again in a week."), mid: true }, [])? }
+}
+
+/// A yes to exactly what `shown` names, by whoever gave it.
+priv fn Passed.yes(p: Passed, said: str, at: str, shown: str, later: Option<str>) -> Yes {
+    let (who, how, words) = if p.pressed is .Some(there) { ("the person in Studio", core.yes.How.InStudio, there.clone()) } else { (OWNER.clone(), core.yes.How.PassedOn, said.clone()) }
+    Yes { who, how: how.words(), said: words, at: at.clone(), shown: shown.clone(), later: later.clone() }
+}
+
+priv fn answer_post(s: State, choice: str, said: str, p: Passed) -> Done needs { Walks } fails { core.Refusal } {
+    let root = core.Place.root()
+    let k = known(root, core.Place.home())
+    // What waits in the outbox under the old answer must not leave any more.
+    let looked = k.stands() == .Open
+    if choice == "none" {
+        if p.dry { return look_only([FITS.clone()], Talk {}) }
+        if let_go(s.first_post, looked) is .Some(why) { fail stop(why) }
+        return no_posts(s.noted(.FirstPost, "none", said, p.agent), said, p.agent)?
+    }
+    let post = k.post ?? fail stop("There is no first post yet")
+    let first = s.first_post ?? fail stop("There is no first post yet")
+    // No yes to a place yet: they said where not, or how. Their words may name one.
+    let is_open = choice is "elsewhere" | "by-hand"
+    let place: Option<str> = if choice is "yes" | "out" | "tomorrow" { .None } else { place_in(if is_open { said } else { choice }) }
+    if place is .None && !is_open && !(choice is "yes" | "out" | "back" | "tomorrow") {
+        fail core.invalid("choice: ${std.json.encode(choice.clone())} is not an answer here", ["yes, out, back, elsewhere, by-hand, tomorrow, none, or the name of one place, such as linkedin"])
+    }
+    let by_hand = !(post.place is .Some(at) && at.road == .Direct)
+    let in_talk = p.pressed is .None && core.gate.in_the_talk(root, said)
+    if choice == "yes" || (choice == "tomorrow" && !by_hand) || (place is .Some(_) && !is_open) {
+        if ground.rx.of(ONLY_NICE, "iu").test(said) { fail core.invalid("\"$said\" is friendly, and no yes", ["Ask once: \"Shall it go out? Say yes and it goes.\""]) }
+        // An old yes never covers new words.
+        if core.shape.text(p.raw, "shown") != .Some(post.shown.clone()) { fail stop("The words are not the ones they saw. Show them the new ones, then ask again") }
+        if in_talk && place is .None { fail core.invalid("\"$said\" is from the talk in Studio, and a word there is no yes", ["Tell them to press the button on the card of their first post, on Home"]) }
+    }
+    if choice == "yes" && post.place is .None { fail stop("Where shall it go? Give the name of the place as choice") }
+    if p.dry { return look_only([FITS.clone()], Talk {}) }
+
+    // The same yes twice, on the card and in the chat: it is on its way, or out.
+    let goes_now = first.yes is .Some(y) && y.later is .None
+    if choice == "yes" && first.id is .Some(_) && (post.state == .Out || (post.state == .Going && goes_now)) { return finish(.Some(s.clone()), Talk { first: k.is_out(), mid: true }, [])? }
+    let at = core.now()
+    let kept = s.noted(.FirstPost, choice, said, p.agent)
+    if choice == "out" {
+        // They sent it themselves, or it was unclear whether ours arrived. Or they were faster than this program.
+        let link: Option<str> = if core.shape.text(p.raw, "url") is .Some(u) && ground.rx.of(r"^https:\/\/\S+$", "").test(u) { .Some(u.clone()) } else { .None }
+        if post.id is .Some(id) && !k.taken_back && k.live is .None {
+            if looked || by_hand { let _ = core.sending.mark_sent(core.Place.home(), id, link, false) catch { core.Refusal { message, .. } => fail stop(message) } } else if let_go(s.first_post, looked) is .Some(why) { fail stop(why) }
+        }
+        kept.live = .Some(Live { place: if post.place is .Some(to) { to.id.clone() } else { place_in(said) ?? "by hand" }, link: link.clone(), on: at, said: .Some(said.clone()) })
+        return finish(.Some(kept), Talk { first: .Some(if !by_hand && post.place is .Some(to) { out_at(to.name, link, false, .None) } else { OUT_BY_HAND.clone() }), mid: true }, [])?
+    }
+    if choice == "tomorrow" && by_hand { return finish(.Some(kept), Talk { first: .Some("Fine, tomorrow. It waits here for you."), mid: true }, [])? }
+    if let_go(s.first_post, looked) is .Some(why) { fail stop(why) }
+    let open = First { id: .None, yes: .None, ..first.clone() }
+    if choice == "back" {
+        kept.first_post = .Some(First { id: first.id.clone(), ..open })
+        return finish(.Some(kept), Talk { first: .Some(TAKEN_BACK.clone()), mid: true }, [])?
+    }
+    if is_open || place is .Some(_) {
+        let to = place_at(place ?? "", k.connected)
+        // "Where?" was asked under these very words, so the name of a place is the yes to them there. It named no price.
+        let direct = to is .Some(t) && t.road == .Direct
+        if !in_talk && !is_open && direct && costs_at(to) is .None { open.yes = .Some(p.yes(said, at, shown_key(first.text, to, .None), .None)) }
+        if is_open && place is .None { open.not = if post.place is .Some(was) { .Some(was.id.clone()) } else { first.not.clone() } }
+        open.place = place.clone()
+        kept.first_post = .Some(open)
+        return finish(.Some(kept), Talk { first: if to is .Some(t) && is_open { .Some("Fine, ${t.name}.") } else { .None }, mid: true }, [])?
+    }
+    // Where they press Post themselves, a yes opens the page and sends nothing.
+    if !by_hand { open.yes = .Some(p.yes(said, at, post.shown, if choice == "tomorrow" { .Some(tomorrow_morning()) } else { .None })) }
+    kept.first_post = .Some(open)
+    finish(.Some(kept), Talk { mid: true }, [])?
+}
+
+// --- Their own words
+
+const LOOKS_THERE: [str; 6] = ["colours.primary", "colours.accent", "colours.background", "colours.text", "type.headings", "type.body"]
+const NEW_KIT: str = "# Creative Kit\n\n## Brand Colors\n\n## Typography\n"
+
+priv fn field_of(key: str) -> Option<Field> { for f in FIELDS { if f.word() == key { return .Some(f) } }; .None }
+priv fn is_a_look(key: str) -> bool { LOOKS_THERE.any({ l => l == key }) }
+priv fn all_fields() -> str {
+    let out: Vec<str> = [f.word() for f in FIELDS]
+    for one in ["goal", "post", "why"] { out.push(one.clone()) }
+    for one in LOOKS_THERE { out.push(one.clone()) }
+    std.text.join(out, ", ")
+}
+
+priv fn change_trouble(key: str, value: std.json.Value) -> Option<str> {
+    if field_of(key) is .None && !is_a_look(key) && !(key is "goal" | "post" | "why") { return .Some("$key: cannot be changed here. The lines are ${all_fields()}") }
+    if key == "goal" { return .None }
+    let .Str { value: text } = value else { return .Some("$key: write it as one text, in quotes") }
+    if is_blank(text) { return .Some("$key: empty") }
+    if key != "post" && ground.text.units(text) > 400 { return .Some("$key: longer than 400 characters") }
+    if key.starts_with("colours.") && core.colour.read(text) is .None { return .Some("$key: not a colour. Write it like #0f766e") }
+    .None
+}
+
+/// How the change is said back, in half a line.
+priv fn said_back(key: str, value: str, goal: Option<Goal>, today: str) -> Option<str> {
+    match key {
+        "name" => .Some("the name is $value")
+        "oneLine" => .Some(value.clone())
+        "for" => .Some("for ${ground.rx.of(r"^for\s+", "i").replace_all(value, { _ => "" })}")
+        "sounds" => .Some("I write $value")
+        "goal" => if goal is .Some(g) { .Some("the goal is ${aim(g.outcome, g.by, today)}") } else { .None }
+        _ => .None
+    }
+}
+
+priv fn Texts.of(t: Texts, file: str) -> Option<str> { if file == VOICE { t.voice.clone() } else if file == AUDIENCE { t.audience.clone() } else if file == KIT { t.kit.clone() } else { t.positioning.clone() } }
+priv fn Texts.put(mut t: Texts, file: str, text: str) {
+    let new: Option<str> = .Some(text.clone())
+    if file == VOICE { t.voice = new } else if file == AUDIENCE { t.audience = new } else if file == KIT { t.kit = new } else { t.positioning = new }
+}
+
+/// Their words, in the very line each old word came from. It counts as the yes to the rest of the card. `was` is what a line
+/// said when they began to write: one that says something else by now is not written over.
+pub fn change_card(p: Passed) -> Done needs { Walks } fails { core.Refusal } {
+    step_with(p.dry, { loaded =>
+        let root = core.Place.root()
+        let before = texts(root)
+        // A brand they wrote themselves can be changed without a set-up.
+        let s = loaded.state() ?? (if before.is_described() { new_state() } else { fail stop(NOT_READ) })
+        let said = text_in(p.raw, "said", MOST_ANSWER)
+        if core.person.says_nothing(said) { fail no_words() }
+        let keys: Vec<str> = [key.clone() for key in core.shape.names(p.raw) if !(key is "said" | "was" | "shown")]
+        let troubles: Vec<str> = []
+        for key in keys { if change_trouble(key, core.shape.child(p.raw, key)) is .Some(why) { troubles.push(why) } }
+        if keys.is_empty() { troubles.push("Say what changes: ${all_fields()}") }
+        if !troubles.is_empty() { fail core.invalid("Nothing was changed", troubles) }
+        let shows = card(root, before, .Some(s.clone()))
+        let was = core.shape.child(p.raw, "was")
+        for key in core.shape.names(was) {
+            if !keys.contains(key) || (field_of(key) is .None && !is_a_look(key)) { continue }
+            let now = shows.line(key)
+            if now != core.shape.text(was, key) { fail core.invalid("Somebody changed this while you wrote. It says now: \"${now ?? "nothing"}\"", ["Save again to put your words there"]) }
+        }
+
+        let today = core.days.today()
+        let goal_before = suggested_goal(s, known(root, core.Place.home()))
+        let goal: Option<Goal> = if keys.contains("goal") { .Some(change_goal(goal_before, core.shape.child(p.raw, "goal"), today) catch { Fault { why } => fail core.invalid("Nothing was changed", [why]) }) } else { .None }
+        let new_post = text_in(p.raw, "post", 5_000)
+        let on_post = new_post != "" || keys.contains("why")
+        if on_post {
+            if s.live is .Some(_) { fail stop("The first post is out already, so it stays as it is") }
+            let first = s.first_post ?? fail stop("There is no first post yet")
+            // What they say themselves is a source like their own page.
+            let wrong = context(root, .Some(s.clone()), before, said).reader_for([]).look("post", if new_post == "" { first.text } else { new_post }).problems.clone()
+            if !wrong.is_empty() { fail core.invalid("The post was not changed", wrong) }
+        }
+        if p.dry { return look_only(["The change fits. Nothing was written"], Talk {}) }
+
+        let next = s.clone()
+        let mark = core.lines.whose(.None, today)
+        let (now, edited): (Texts, Vec<str>) = (before.clone(), [])
+        let their_site: Option<str> = .None
+        for key in keys {
+            let words = core.person.flat(core.shape.said(p.raw, key))
+            if field_of(key) is .Some(f) {
+                // Said before the brand is written: it waits, and wins over what the agent hands in.
+                if !before.is_described() {
+                    match f { .Name => { next.yours.name = .Some(words) }, .OneLine => { next.yours.one_line = .Some(words) }, .For => { next.yours.whom = .Some(words) }, .Sounds => { next.yours.sounds = .Some(words) } }
+                    continue
+                }
+                if now.line(f) is .Some(at) {
+                    if at.line.mark is .From { place } && !place.starts_with("you") && s.source.url is .Some(_) { their_site = .Some(at.line.text.clone()) }
+                    now.put(at.file, core.lines.put(now.of(at.file) ?? "", at.line, words, mark))
+                    edited.push(at.file.clone())
+                } else {
+                    let (file, heading, label) = match f { .Name => (POSITIONING, "Core Positioning", "Name"), .OneLine => (POSITIONING, "Core Positioning", "One line"), .For => (POSITIONING, "Core Positioning", "For"), .Sounds => (VOICE, "Voice DNA", "Tone") }
+                    now.put(file, core.lines.added(now.of(file) ?? "", .{ heading: heading.clone(), label: label.clone(), words: words.clone(), mark: mark.clone() }))
+                    edited.push(file.clone())
+                }
+            } else if is_a_look(key) {
+                let facts = if s.read is .Some(r) { r.facts.clone() } else { core.about.Facts {} }
+                let kit = now.kit.clone() ?? kit_text(facts) ?? NEW_KIT.clone()
+                let role = key.split(".")[1].clone()
+                now.kit = .Some(core.kit.changed(kit, key.starts_with("type."), role, core.colour.read(words) ?? words, mark))
+                edited.push(KIT.clone())
+            }
+        }
+        let files: Vec<(str, str)> = [(file.clone(), now.of(file) ?? "") for file in [VOICE, POSITIONING, AUDIENCE, KIT] if edited.contains(file)]
+        if !files.is_empty() { core.brand.write(root, files) catch { core.Refusal { message, .. } => fail stop(message) } }
+        if goal is .Some(_) { next.goal = goal.clone() }
+        if on_post && next.first_post.clone() is .Some(first) {
+            if let_go(next.first_post, false) is .Some(why) { fail core.invalid("The post was not changed", [why]) }
+            let why = text_in(p.raw, "why", 400)
+            next.first_post = .Some(First { text: if new_post == "" { first.text.clone() } else { new_post }, why: if why == "" { first.why.clone() } else { why }, id: .None, yes: .None, ..first })
+        }
+        if before.is_described() && keys.any({ key => !(key is "post" | "why") }) {
+            agree_goal(goal ?? goal_before, goal is .Some(_))?
+            next = next.noted(.IsThisYou, "changed", said, p.agent)
+        }
+        let what: Vec<str> = []
+        for key in keys { if said_back(key, ground.text.trim(core.shape.said(p.raw, key)), goal, today) is .Some(half) { what.push(half) } }
+        let first = if what.is_empty() { "Changed." } else { "Changed: ${core.say.sentence(std.text.join(what, ", "))}" }
+        if their_site is .Some(old) { first = "$first Your site still says: \"$old\"" }
+        finish(.Some(next), Talk { first: .Some(first), mid: true }, [])?
+    })?
+}

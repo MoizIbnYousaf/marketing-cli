@@ -1,0 +1,18 @@
+/// Brotli, unpacked by the system (libcompression on macOS, libbrotlidec on Linux). Fonts for the web are packed so.
+namespace ground.brotli
+
+pub shareable extern service Compression {
+    /// How many bytes it wrote. 0 when it could not.
+    fn decode(@ptr mut to: [u8], to_len: u64, @ptr from: [u8], from_len: u64) -> u64 = "ground_brotli_decode"
+}
+
+/// `.None` when it is damaged, or longer than `most`. The room for `most` is taken at once.
+pub fn unpack(data: [u8], most: u64) -> Option<Vec<u8>> needs { Compression } {
+    if most == 0 { return .None }
+    let out = Vec.zeroed_u8(most)
+    let n = Compression.decode(mut out.slice_mut(0, most), most, data, data.len())
+    // A full buffer can be the start of something longer: it says the same for both.
+    if n == 0 || n >= most { return .None }
+    out.truncate(n)
+    .Some(out)
+}

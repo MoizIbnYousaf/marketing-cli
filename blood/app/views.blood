@@ -1,0 +1,147 @@
+/// The views of the Mac that lie over the window where `ui` cannot draw: the web screens of today
+/// (`screens.m`), the words while they are changed (`editor.m`), the calendar for a date (`date.m`)
+/// and the panels for a colour (`brand.m`) and a file (`leads.m`). They speak through one pipe. What the CMO
+/// made (`made.m`) has a way of its own, for a page may say a lot. The Mac reads the pictures as well
+/// (`pictures.m`).
+namespace studio
+
+pub extern service Views {
+    fn open() -> i32 = "studio_views_open"
+    fn hear(mut into: [u8]) -> i64 = "studio_views_hear"
+    /// Says a line as one of the views would.
+    fn say(line: [u8]) = "studio_say_line"
+
+    /// Whether the person's Mac shows dark windows.
+    fn is_dark() -> bool = "studio_is_dark"
+    /// Whether the person asked macOS for reduced motion.
+    fn reduce_motion() -> bool = "studio_reduce_motion"
+    /// Puts words on their clipboard. Only ever for a press on a button that says so.
+    fn copy(text: [u8]) = "studio_copy"
+
+    fn go(port: u16, path: [u8]) = "studio_screens_go"
+    fn show(x: f64, y: f64, wide: f64, high: f64, radius: f64) = "studio_screens_show"
+    fn hide() = "studio_screens_hide"
+
+    fn write(text: [u8], name: [u8], pt: f64, high: f64, title: bool, by_hand: bool) = "studio_editor_open"
+    fn lay(x: f64, y: f64, wide: f64, cx: f64, cy: f64, cw: f64, ch: f64, ink: u32, tag: u32) -> f64 = "studio_editor_show"
+    fn put_away() = "studio_editor_hide"
+    fn words(from: u64, mut into: [u8]) -> u64 = "studio_editor_words"
+    fn close() = "studio_editor_close"
+    /// The words that were just opened are not those of a post, and have this name. Enter saves a line.
+    fn own(name: [u8], is_line: bool) = "studio_editor_own"
+    /// The file with the letters for such words.
+    fn face(file: [u8]) = "studio_editor_face"
+
+    fn day(x: f64, y: f64, wide: f64, high: f64, moment: f64) = "studio_day_open"
+    fn browse(link: [u8]) = "studio_browse"
+    fn colour(now: u32) = "studio_colour_open"
+    fn ask_picture(path: [u8], wide: u32, high: u32) -> u64 = "studio_picture_ask"
+    fn take_picture(number: u64, mut into: [u8]) -> bool = "studio_picture_take"
+    /// Asks for a file whose name ends in one of these. The one that is chosen is said as "file <path>".
+    fn file(ends: [u8]) = "studio_file_open"
+    fn lead_name(name: [u8], mut into: [u8]) -> i64 = "studio_lead_name"
+
+    fn made_script(text: [u8]) = "studio_made_script"
+    fn made_load(place: u32, load: u32, port: u16, path: [u8]) = "studio_made_load"
+    fn made_lay(place: u32, over: bool, x: f64, y: f64, wide: f64, high: f64, radius: f64, zoom: f64) = "studio_made_lay"
+    fn made_tell(place: u32, ask: [u8]) = "studio_made_tell"
+    fn made_keys(place: u32, into: bool) = "studio_made_keys"
+    fn made_drop(place: u32) = "studio_made_drop"
+    fn made_hear(mut into: [u8]) -> u64 = "studio_made_hear"
+    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64) = "studio_video_show"
+    fn video_hide() = "studio_video_hide"
+}
+
+/// What only a judge asks for: the real window that nobody sees, and presses that go to it alone.
+pub extern service Unseen {
+    /// Before the window opens: this program gets no sign in the Dock and never comes to the front.
+    fn quiet() = "studio_quiet"
+    fn unseen() = "studio_unseen"
+    fn picture(place: u32, file: [u8]) = "studio_made_picture"
+    fn event(kind: u64, x: f64, y: f64, code: u16, held: u64, text: [u8]) = "studio_event"
+}
+
+/// What lies over the window or reaches the person's own Mac. On a judge's desk it is `OnPaper`, see `door.blood`.
+pub service MacView {
+    fn is_dark() -> bool
+    fn reduce_motion() -> bool
+    fn copy(text: [u8])
+    fn go(port: u16, path: [u8])
+    fn show(x: f64, y: f64, wide: f64, high: f64, radius: f64)
+    fn hide()
+    fn write(text: [u8], name: [u8], pt: f64, high: f64, title: bool, by_hand: bool)
+    fn lay(x: f64, y: f64, wide: f64, cx: f64, cy: f64, cw: f64, ch: f64, ink: u32, tag: u32) -> f64
+    fn put_away()
+    fn words(from: u64, mut into: [u8]) -> u64
+    fn close()
+    fn own(name: [u8], is_line: bool)
+    fn face(file: [u8])
+    fn day(x: f64, y: f64, wide: f64, high: f64, moment: f64)
+    fn browse(link: [u8])
+    fn colour(now: u32)
+    fn file(ends: [u8])
+    /// The script that goes into every page that was made.
+    fn made_script(text: [u8])
+    /// Loads what Studio serves there into one of the places, or empties it.
+    fn made_load(place: u32, load: u32, port: u16, path: [u8])
+    /// Lays it over what the window draws, or under it.
+    fn made_lay(place: u32, over: bool, x: f64, y: f64, wide: f64, high: f64, radius: f64, zoom: f64)
+    fn made_tell(place: u32, ask: [u8])
+    fn made_keys(place: u32, into: bool)
+    fn made_drop(place: u32)
+    /// The next thing one of them said: the number of its loading, and what.
+    fn made_hear(mut into: [u8]) -> u64
+    /// Plays a post's film inside its frame, or stops and hides the player.
+    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64)
+    fn video_hide()
+}
+pub layer OfTheMac: MacView needs { Views } {
+    fn is_dark() -> bool { Views.is_dark() }
+    fn reduce_motion() -> bool { Views.reduce_motion() }
+    fn copy(text: [u8]) { Views.copy(text) }
+    fn go(port: u16, path: [u8]) { Views.go(port, path) }
+    fn show(x: f64, y: f64, wide: f64, high: f64, radius: f64) { Views.show(x, y, wide, high, radius) }
+    fn hide() { Views.hide() }
+    fn write(text: [u8], name: [u8], pt: f64, high: f64, title: bool, by_hand: bool) { Views.write(text, name, pt, high, title, by_hand) }
+    fn lay(x: f64, y: f64, wide: f64, cx: f64, cy: f64, cw: f64, ch: f64, ink: u32, tag: u32) -> f64 { Views.lay(x, y, wide, cx, cy, cw, ch, ink, tag) }
+    fn put_away() { Views.put_away() }
+    fn words(from: u64, mut into: [u8]) -> u64 { Views.words(from, mut into) }
+    fn close() { Views.close() }
+    fn own(name: [u8], is_line: bool) { Views.own(name, is_line) }
+    fn face(file: [u8]) { Views.face(file) }
+    fn day(x: f64, y: f64, wide: f64, high: f64, moment: f64) { Views.day(x, y, wide, high, moment) }
+    fn browse(link: [u8]) { Views.browse(link) }
+    fn colour(now: u32) { Views.colour(now) }
+    fn file(ends: [u8]) { Views.file(ends) }
+    fn made_script(text: [u8]) { Views.made_script(text) }
+    fn made_load(place: u32, load: u32, port: u16, path: [u8]) { Views.made_load(place, load, port, path) }
+    fn made_lay(place: u32, over: bool, x: f64, y: f64, wide: f64, high: f64, radius: f64, zoom: f64) { Views.made_lay(place, over, x, y, wide, high, radius, zoom) }
+    fn made_tell(place: u32, ask: [u8]) { Views.made_tell(place, ask) }
+    fn made_keys(place: u32, into: bool) { Views.made_keys(place, into) }
+    fn made_drop(place: u32) { Views.made_drop(place) }
+    fn made_hear(mut into: [u8]) -> u64 { Views.made_hear(mut into) }
+    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64) { Views.video_show(path, x, y, wide, high, radius) }
+    fn video_hide() { Views.video_hide() }
+}
+
+/// What the disk says of a picture, from any thread.
+pub shareable extern service Sizes {
+    fn stamp(path: [u8]) -> u64 = "studio_picture_stamp"
+    fn size(path: [u8], mut size: [f32]) -> bool = "studio_picture_size"
+}
+
+/// Wakes the window, from any thread.
+pub shareable extern service Ring { fn ring() = "studio_ring" }
+pub layer Rings: server.near.Knock needs { Ring } { fn knock() { Ring.ring() } }
+
+/// What they have said since the last look.
+pub fn heard_views() -> Vec<str> needs { Views } {
+    let came = std.bytes.Bytes.new()
+    loop {
+        let bite: [u8; 512] = [0; 512]
+        let got = Views.hear(mut bite)
+        if got <= 0 { break }
+        came.push_bytes(bite[0..got.to_u64()])
+    }
+    [line.clone() for line in std.text.split(came.into_str_lossy(), "\n") if !line.is_empty()]
+}

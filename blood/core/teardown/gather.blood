@@ -1,0 +1,61 @@
+/// The answers on the disk become findings, pieces for the canvas and named gaps.
+namespace core.teardown
+
+struct Gathered {
+    findings: Vec<Finding> = [], pieces: Vec<Piece> = [], gaps: Vec<Gap> = []
+    level: core.firecrawl.Level = .Pasted
+    /// What this brand's own calls cost. The shared ones belong to all brands.
+    credits: f64 = 0.0
+    /// The day of the newest answer. "" while there is none.
+    at: str = ""
+}
+
+/// An id comes from the thing itself. By its place in the answer, a caption would slide to another picture when the
+/// brand is read again.
+priv fn mark(of: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(of))[0..6].clone() }
+
+priv fn gather(f: Facts) -> Gathered needs { Reads } fails { core.Refusal } {
+    let (own, shared) = (core.folder.read(folder_of(f.domain))?, core.folder.read(TOGETHER)?)
+    let out = Gathered { credits: own.spent() }
+    for c in CALLS {
+        let asking = c.asks(f)
+        let (folder, key) = place_of(c, f, asking)
+        let look = c.look(f)
+        let found = if folder == TOGETHER { shared.calls.lookup(key) } else { own.calls.lookup(key) }
+        let .Some(e) = found else {
+            out.gaps.push(gap(c, if asking is .None { why } { read.capital(why) } else if c.via == .Tool { "Not asked yet. It needs a Firecrawl account" } else { "Not asked yet" }, look))
+            continue
+        }
+        let day = core.days.of(e.at)
+        if core.days.is_after(day, out.at) { out.at = day.clone() }
+        if e.state == .Failed || e.state == .Terms { out.gaps.push(gap(c, e.say ?? "It failed", e.link ?? look)); continue }
+        // A smaller answer never passes for the full one: the level is what they were fetched with, at best.
+        if e.by != .Pasted { if c.via == .Tool { out.level = .All } else if out.level == .Pasted { out.level = .Free } }
+        let came = read_answer(c, f, e, (folder.clone(), key.clone()), day, look) catch { NotOfItsForm {} => { out.gaps.push(gap(c, "It answered in a form that cannot be read here", look)); continue } }
+        if came.doubt is .Some(why) { out.gaps.push(gap(c, why, look)); continue }
+        for d in came.findings { out.findings.push(.{ id: "${c.id.id()}-${mark(d.text)}", kind: c.kind, text: d.text.clone(), seen: d.seen, url: d.url.clone(), at: day.clone(), call: c.id.id() }) }
+        for p in came.pieces { out.pieces.push(.{ id: "${c.id.id()}-p${mark("${p.url}\n${p.title}\n${p.words ?? ""}")}", kind: c.kind, label: p.label.clone(), title: p.title.clone(), words: p.words.clone(), url: p.url.clone(), picture: p.picture.clone(), at: p.at.clone(), facts: p.facts.clone(), call: c.id.id() }) }
+    }
+    without_logos(mut out.pieces)
+    out
+}
+priv fn gap(c: Call, why: str, link: str) -> Gap { .{ call: c.id.id(), what: c.what.clone(), why: why.clone(), link: .Some(link.clone()) } }
+
+@derive(std.Copy)
+struct NotOfItsForm {}
+priv fn read_answer(c: Call, f: Facts, e: core.folder.Entry, at: (str, str), day: str, look: str) -> read.Read needs { core.Place, ground.text.Icu, std.sys.Fs } fails { NotOfItsForm } {
+    let nothing = read.Read { findings: [.{ text: c.nothing.clone(), seen: true, url: look.clone() }] }
+    if e.state == .Empty { return nothing }
+    let answer = core.folder.answer(at.0, at.1) ?? .Null
+    if answer.get_view(c.has) is .None { fail NotOfItsForm {} }
+    read.of(c.id, answer, .{ facts: f.clone(), day: day.clone(), look: look.clone() }) ?? nothing
+}
+
+/// A picture that stands for two pages is the one that the site puts everywhere, mostly its logo. It says nothing about
+/// either, so the words stand there.
+priv fn without_logos(mut pieces: Vec<Piece>) {
+    let shown: Map<str, u64> = Map.new()
+    for p in pieces { if is_of_page(p) && p.picture is .Some(url) { shown.insert(url.clone(), (shown.lookup(url) ?? 0) + 1) } }
+    for i in 0..pieces.len() { if is_of_page(pieces[i]) && pieces[i].picture is .Some(url) && (shown.lookup(url) ?? 0) > 1 { pieces[i].picture = .None } }
+}
+priv fn is_of_page(p: Piece) -> bool { call_named(p.call) is .Some(c) && c.via == .Page }

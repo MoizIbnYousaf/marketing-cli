@@ -1,0 +1,102 @@
+/// Slack, through the link of one channel (an incoming webhook).
+///
+/// Facts, read on 2026-12-22 at docs.slack.dev: messaging/sending-messages-using-incoming-webhooks,
+/// messaging/formatting-message-text, reference/methods/chat.postMessage (length), apis/web-api/rate-limits and
+/// changelog/2016-05-17 (error answers).
+///
+/// Such a link takes words only. Slack answers "ok" with no id, so a post can not be found or taken down from here,
+/// and it recognises no repeat. The link is the key: its last part is a secret.
+namespace core.slack
+
+const NAME: str = "Slack"
+/// Slack may split anything longer into several messages.
+const LETTERS: u64 = 4000
+const LINK: str = r"^https:\/\/hooks\.slack\.com\/services\/(T[A-Z0-9]+)\/(B[A-Z0-9]+)\/([A-Za-z0-9]{16,})\/?$"
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "slack", name: NAME, sign_in: .App, takes: "4000 letters, and no files"
+        fields: [
+            .{ name: "link", label: "Channel link", help: "Starts with https://hooks.slack.com/services/. Whoever has it can post there.", secret: true }
+            .{ name: "channel", label: "Channel name", help: "The channel you chose, for example #launches. Slack does not tell us, so write it here." }
+        ]
+        steps: core.senders.nothing_to_connect("The words are copied and $NAME opens. You paste them and send them")
+        key_steps: [
+            .{ does: "Press Create New App, choose Pick features, name it and pick your workspace", page: .Some("https://api.slack.com/apps?new_app=1") }
+            .{ does: "Open Incoming Webhooks and switch on \"Activate Incoming Webhooks\"" }
+            .{ does: "Press \"Add New Webhook to Workspace\", choose the channel and press Authorize" }
+            .{ does: "Copy the address under \"Webhook URLs for Your Workspace\" and paste it here, with the name of the channel" }
+        ]
+        options: [
+            ("codes", "true: Slack reads <...> and & in the text as its own codes")
+            ("formatting", "false: *stars* and _lines_ stay as they are")
+        ]
+    }
+}
+
+/// Slack reads <, > and & as code. As written, they are letters, and nobody is told by accident.
+priv fn as_sent(draft: core.sending.Draft) -> str {
+    if core.shape.yes(draft.options, "codes") { draft.text.clone() } else { draft.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+}
+pub fn size(text: str) -> core.platforms.Size { .{ letters: ground.text.units(as_sent(.{ text: text.clone(), media: [] })), most: .Some(LETTERS) } }
+
+pub fn problem(draft: core.sending.Draft) -> Option<str> {
+    if about().odd_option(draft.options, ["codes", "formatting"]) is .Some(wrong) { return .Some(wrong) }
+    if draft.media.len() > 0 { return .Some("$NAME takes no files through a channel link. Send the words alone, or put a link to the picture in them.") }
+    if ground.text.trim(draft.text) == "" { return .Some("This post has no text.") }
+    let letters = ground.text.units(as_sent(draft))
+    if letters > LETTERS { .Some("$NAME keeps $LETTERS letters in one message, and this has $letters.") } else { .None }
+}
+
+priv fn post(a: core.accounts.Account, value: std.json.Value) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } {
+    core.calls.Ask { url: "${core.calls.base("slack", "https://hooks.slack.com")}/services/${a.fact("workspace")}/${a.fact("link")}/${a.key("key")}", send: .Json { value: value.clone() } }.go()
+}
+priv fn word_of(came: core.calls.Came) -> str { if came is .Reply { reply } { ground.text.trim(reply.text) } else { "" } }
+
+/// Slack's codes for a link that nobody can post with any more.
+const GONE: [str; 6] = ["invalid_token", "no_active_hooks", "no_service", "no_service_id", "no_team", "team_disabled"]
+priv fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { ground.text.Icu, core.calls.Keys, std.sys.Clock } {
+    let code = word_of(came)
+    if came is .Reply { reply } && reply.status >= 400 && reply.status < 500 && GONE.any({ g => g == code }) {
+        return core.platforms.signed_out("$NAME no longer accepts this link. Make a new one for the channel and connect it again.")
+    }
+    core.calls.failure(NAME, came, .Some(match code {
+        "action_prohibited" => "an administrator of the workspace does not allow this."
+        "channel_is_archived" => "the channel is archived."
+        "channel_not_found" => "the channel does not exist any more."
+        "posting_to_general_channel_denied" => "this link may not post in the workspace's general channel."
+        _ => code
+    }), harmless)
+}
+
+/// A message without words is refused, so this asks if the link works and posts nothing.
+pub fn check(a: core.accounts.Account) -> core.platforms.SignIn needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let came = post(a, std.json.object().finish())
+    if came is .Reply { reply } && reply.status == 400 && ["no_text", "invalid_payload"].any({ w => w == word_of(came) }) { return .Works }
+    failed(came, true).as_sign_in()
+}
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Sent needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let message = std.json.object()
+    message.push("text", ground.js.of(as_sent(job.draft)))
+    if core.parts.is_off(job.draft.options, "formatting") { message.push("mrkdwn", .Bool { value: false }) }
+    let came = post(job.account, message.finish())
+    // Slack names no message, so the outbox's own key stands in for one.
+    if came is .Reply { reply } && reply.status == 200 && word_of(came) == "ok" { .Out { id: job.key.clone(), url: .None } } else { failed(came, false) }
+}
+
+/// The key is the last part of the link that the person pastes, and Slack does not say which channel it leads to.
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } fails { core.accounts.No } {
+    let given = ground.text.trim(values.get_cloned("link") ?? "")
+    let .Some(link) = ground.rx.of(LINK, "").first(given, 0) else {
+        fail core.accounts.No { why: "That is not a Slack channel link. It starts with https://hooks.slack.com/services/ and has three parts after that." }
+    }
+    let (workspace, hook, key) = (link.text(given, 1), link.text(given, 2), link.text(given, 3))
+    core.calls.Keys.remember(key)
+    let name = core.senders.channel_name(values, key)?
+    let new = core.accounts.New { id: "slack:$workspace/$hook", name, facts: core.senders.facts([("workspace", workspace), ("link", hook)]), keys: core.senders.key(key) }
+    core.senders.works(check(new.account("slack")))?
+    new
+}
+
+pub fn stands_for(old: core.accounts.Account, new: core.accounts.Account) -> bool { old.fact("workspace") == new.fact("workspace") && old.name == new.name }

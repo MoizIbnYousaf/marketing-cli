@@ -1,0 +1,290 @@
+/// Companies going into the table, one row for each, and what the CMO or the person says about them. As
+/// `src/core/leads/rows.ts`.
+namespace core.leads
+
+const FOR_A_NOT_NOW: i64 = 90
+const A_YEAR: i64 = 365
+const MOST_SIGNALS: u64 = 20
+
+priv fn new_row(id: str, name: str, site: Option<str>, list: Option<str>, how: str, url: Option<str>, now: str) -> Row needs { std.sys.Clock } {
+    Row { id: id.clone(), name: name.clone(), site: site.clone(), lists: if list is .Some(l) { [l.clone()] } else { [] }, found: Origin { how: how.clone(), url: url.clone(), on: core.days.of(now) }, cells: Map.new(), state: .New, touched: now.clone() }
+}
+
+/// What a source said when it was found, in the columns that ask for it.
+priv fn Found.fills(f: Found, mut row: Row, columns: [Column], now: str) {
+    for c in columns {
+        let .Fact { fact } = c.how else { continue }
+        if row.cells.contains(c.id) { continue }
+        let said = match fact { "what" => f.what ?? "", "industry" => f.industry ?? "", "people" => f.people ?? "", "place" => f.place ?? "", _ => "" }
+        if said != "" { row.cells.insert(c.id.clone(), .Found { value: ground.js.of(said), from: std.text.join(f.from, " and "), at: now.clone(), url: f.url.clone() }) }
+    }
+}
+
+@derive(std.Json)
+pub struct Kept { pub added: u64, pub had: u64, pub list: str }
+/// Puts what a search found into the table.
+pub fn Leads.keep(mut l: Leads, input: std.json.Value, now: str) -> Kept needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let .Some(search) = l.search.clone() else { fail not_now("There is nothing to keep. Find or bring some companies first") }
+    if search.state != "found" { fail not_now("It is still searching") }
+    let f = core.fields.of(input)
+    let (only, leave_out) = (f.optional_list("only"), f.optional_list("leaveOut"))
+    finish(f)?
+    if search.way is .News { fail core.invalid("These are pieces of news. Add the companies they are about, each with its news as a signal", []) }
+    let ids = [id_of(x.site, x.name) for x in search.found]
+    let strange: Vec<str> = []
+    for id in only { if !ids.contains(id) { strange.push(id.clone()) } }
+    for id in leave_out { if !ids.contains(id) { strange.push(id.clone()) } }
+    if !strange.is_empty() { fail core.invalid("Not in what was found: ${std.text.join(strange, ", ")}", []) }
+
+    let list = List { id: search.id.clone(), name: if search.way is .List { search.ask.clone() } else { say_search(search.way, search.filters) }, how: search.way, on: core.days.of(now) }
+    l.begin_columns()
+    let role = search.filters.role.clone()
+    if role != "" && !l.columns.any({ c => c.is_person() }) { l.columns.push(Column { id: "person", ask: "Who is their $role?", kind: .Text, how: .Person { role } }) }
+    let known = l.ids()
+    let out = Kept { added: 0, had: 0, list: list.name.clone() }
+    for i in 0..search.found.len() {
+        let id = ids[i].clone()
+        if id == "" || (!only.is_empty() && !only.contains(id)) || leave_out.contains(id) { continue }
+        let x = search.found[i].clone()
+        // Somebody can have said no since it was found.
+        if l.forgotten.knows(x.named()) { continue }
+        let at = if known.place(id) is .Some(at) { out.had += 1; at } else {
+            out.added += 1
+            l.rows.push(new_row(id, x.name, x.site, .None, std.text.join(x.from, " and "), x.url, now))
+            l.rows.len() - 1
+        }
+        let row = l.rows[at].clone()
+        if !row.lists.contains(list.id) { row.lists.push(list.id.clone()) }
+        x.fills(mut row, l.columns, now)
+        if row.contact is .None { row.contact = x.contact.clone() }
+        row.touched = now.clone()
+        l.rows[at] = row
+    }
+    if out.added + out.had == 0 { fail core.invalid("That leaves nothing to keep", []) }
+    l.search = .None
+    l.lists.push(list)
+    out
+}
+
+/// Among those that came in just now.
+priv fn newer(rows: [Row], from: u64, id: str) -> Option<u64> { for i in from..rows.len() { if rows[i].id == id { return .Some(i) } }; .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Added { pub added: u64, pub had: u64, pub left_out: Vec<str> }
+/// Companies that the CMO or the person found themselves. One that is there already gets the new signal.
+pub fn Leads.add(mut l: Leads, input: std.json.Value, by: str, now: str) -> Added needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let known = l.ids()
+    let first_new = l.rows.len()
+    let out = Added { added: 0, had: 0, left_out: [] }
+    for i in 0..f.objects("companies", "each with a name and a site", 1, 500) {
+        f.item("companies", i)
+        let (name, address, url) = (f.optional_text("name"), f.optional_text("site"), f.optional_text("url"))
+        let site: Option<str> = if address is .Some(a) { site_of(a) } else { .None }
+        if address is .Some(_) && site is .None { f.wrong("site", "is not a web address") }
+        if name is .None && site is .None { f.wrong("name", "or site is missing") }
+        let signal: Option<Signal> = .None
+        if f.has("signal") {
+            f.within("signal", "what happened there")
+            let page = f.text("url", "the page that says so")
+            if page != "" && !ground.rx.of(r"^https?:\/\/", "").test(page) { f.wrong("url", "must begin with https://") }
+            signal = .Some(Signal { kind: SIGNALS[f.choice("kind", SIGNALS)].clone(), say: f.text("say", "what happened, in one line"), url: page, on: if f.has("on") { .Some(f.date("on")) } else { .None }, seen: now.clone() })
+            f.leave()
+        }
+        let id = id_of(site, name ?? "")
+        if (name is .Some(_) || site is .Some(_)) && !ground.rx.of(r"^[\p{L}\p{N}][\p{L}\p{N}.-]{0,120}$", "u").test(id) { f.wrong("name", "has no letters in it") }
+        f.leave()
+        if l.forgotten.knows(.{ site: site.clone(), name: (name ?? "").clone() }) { out.left_out.push((name ?? id).clone()); continue }
+        let at = if known.place(id) is .Some(at) { out.had += 1; at } else if newer(l.rows, first_new, id) is .Some(at) { out.had += 1; at } else {
+            out.added += 1
+            let called = (name ?? (site ?? "")).clone()
+            if name is .None { called = called.split(".")[0].clone() }
+            l.rows.push(new_row(id, plain_name(called), site, .None, by, url, now))
+            l.rows.len() - 1
+        }
+        if signal is .Some(s) && !l.rows[at].signals.any({ o => o.url == s.url }) { let all: Vec<Signal> = [s]; for o in l.rows[at].signals { if all.len() < MOST_SIGNALS { all.push(o.clone()) } }; l.rows[at].signals = all }
+        l.rows[at].touched = now.clone()
+    }
+    finish(f)?
+    l.begin_columns()
+    out
+}
+
+/// Where a company stands: what they answered, or why it is left out.
+pub fn Leads.mark(mut l: Leads, input: std.json.Value, now: str) -> Row needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let id = f.text("id", "the company's id")
+    let words: Vec<str> = [word.clone() for (word, s) in STATES if !(s is .Written)]
+    let word = words[f.choice("state", words)].clone()
+    let note = f.optional_text("note")
+    let until: Option<str> = if f.has("until") { .Some(f.date("until")) } else { .None }
+    if word == "out" && note is .None { f.wrong("note", "is missing: why it is left out") }
+    finish(f)?
+    let at = l.must(id)?
+    let said = if note is .Some(_) { note } else { l.rows[at].note.clone() }
+    if word == "no" { return l.no_from(at, said, now) }
+    if l.rows[at].state is .No { fail core.invalid("They said no, and that stays", []) }
+    let row = l.rows[at].clone()
+    for (w, s) in STATES { if w == word { row.state = s } }
+    row.note = said
+    row.until = if row.state is .NotNow { .Some(until ?? core.days.add(core.days.of(now), FOR_A_NOT_NOW)) } else { .None }
+    if !(row.state is .New) { row.draft = .None }
+    row.touched = now.clone()
+    l.rows[at] = row.clone()
+    row
+}
+
+/// The person's yes to who fits.
+pub fn Leads.agree(mut l: Leads, input: std.json.Value, now: str) -> Yes needs { ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let yes = Yes { by: f.person("agreedBy", "the person who said yes"), on: core.days.of(now) }
+    finish(f)?
+    let .Some(fit) = l.fit.clone() else { fail not_now("Nobody said yet who fits") }
+    fit.agreed = .Some(yes.clone())
+    l.fit = .Some(fit)
+    yes
+}
+
+/// Nobody touched them for a year, so there is no reason to keep them. The person is asked.
+pub fn Leads.old(l: Leads, today: str) -> Vec<str> needs { std.sys.Clock } {
+    let line = core.days.add(today, -A_YEAR)
+    [r.id.clone() for r in l.rows if !(r.state is .Customer) && core.days.of(r.touched) < line]
+}
+
+@derive(Copy, std.Json)
+pub struct Deleted { pub deleted: u64 }
+pub fn Leads.delete(mut l: Leads, input: std.json.Value, now: str) -> Deleted needs { ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let _ = f.person("agreedBy", "the person who said yes")
+    let gone = f.optional_list("rows")
+    finish(f)?
+    let ids = l.ids()
+    let strange: Vec<str> = [id.clone() for id in gone if ids.place(id) is .None]
+    if !strange.is_empty() { fail core.invalid("Not in the table: ${std.text.join(strange, ", ")}", []) }
+    if gone.is_empty() { gone = l.old(core.days.of(now)) }
+    if gone.is_empty() { fail not_now("Every company was touched in the last year, so there is nothing old to delete") }
+    let out = [false for _ in l.rows]
+    for id in gone { if ids.place(id) is .Some(at) { out[at] = true } }
+    let before = l.rows.len()
+    let kept: Vec<Row> = []
+    for i in 0..before { if !out[i] { kept.push(l.rows[i].clone()) } }
+    l.rows = kept
+    Deleted { deleted: before - l.rows.len() }
+}
+
+/// One answer, read and checked. `said`: none when somebody looked and nobody knows.
+struct Given { priv id: str, priv column: str, priv said: Option<Said>, priv guess: bool }
+@derive(Copy, std.Json)
+pub struct Answered { pub answered: u64, pub guesses: u64 }
+/// Answers from the CMO or the person. The sentence has to be on the page it names.
+pub fn answer(root: str, input: std.json.Value, by: str, dry: bool) -> Answered needs { ground.files.Turns, core.sources.Asks, std.tasks.Tasks } fails { core.Refusal } {
+    let now = core.now()
+    let given = load(root)?.read_answers(input, by, now)?
+    let out = Answered { answered: 0, guesses: [g.guess for g in given if g.guess].len() }
+    change(root, dry, { mut l =>
+        let ids = l.ids()
+        let saved = core.now()
+        for g in given {
+            let .Some(at) = ids.place(g.id) else { continue }
+            let had = l.rows[at].cells.get_cloned(g.column)
+            // What the person typed stays theirs.
+            if by != YOU && had is .Some(.Found { from, .. }) && from == YOU { continue }
+            let cost = if had is .Some(c) { c.cost() } else { Cost {} }
+            let cell: Cell = if g.said is .Some(s) { .Found { value: s.value.clone(), from: s.from.clone(), at: s.at.clone(), url: s.url.clone(), quote: s.quote.clone(), cost, guess: g.guess } } else { .Nothing { from: by.clone(), at: now.clone(), cost } }
+            l.rows[at].cells.insert(g.column.clone(), cell)
+            l.rows[at].touched = saved.clone()
+            out.answered += 1
+        }
+    })?
+    out
+}
+
+/// A sentence that is looked for on its page before the answer counts.
+struct Claim { priv place: str, priv url: str, priv quote: str, priv at: u64 }
+priv fn Leads.read_answers(l: Leads, input: std.json.Value, by: str, now: str) -> Vec<Given> needs { core.sources.Asks, std.tasks.Tasks } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let out: Vec<Given> = []
+    let claims: Vec<Claim> = []
+    let ids = l.ids()
+    for i in 0..f.objects("answers", "each with an id, a column and a value", 1, 100) {
+        f.item("answers", i)
+        let (id, column) = (f.text("id", "the company's id"), f.text("column", "the column's id"))
+        let is_there = f.has("value")
+        let value = f.take("value")
+        let (url, quote) = (f.optional_text("url"), f.optional_text("quote"))
+        let guess = f.has("guess") && f.flag("guess", "true only when no page shows it")
+        if !is_there { f.wrong("value", "is missing. Send null when nobody knows") }
+        let (at, asked) = (ids.place(id), l.column(column))
+        if id != "" && at is .None { f.wrong("id", "is not in the table") }
+        if column != "" && asked is .None { f.wrong("column", "is not in the table") }
+        if at is .Some(row) && asked is .Some(c) {
+            if c.is_worked_out() { f.wrong("column", "is worked out from others, so nobody can answer it") }
+            else if c.is_person() && l.rows[row].state is .No { f.wrong("id", "said no, so nobody there is named") }
+            else if c.is_person() && value.as_str() is .Some(who) && l.forgotten.knows(core.left_alone.Named { site: .None, name: "", person: .Some(who.split(",")[0].clone()), address: .Some(who.clone()) }) { f.wrong("value", "names somebody who asked not to be written to") }
+            else if value is .Null { out.push(Given { id, column, said: .None, guess: false }) }
+            else if as_kind(value, c.kind) is .Some(read) {
+                let cell = l.rows[row].cells.get_cloned(column)
+                if chosen(cell, read, by, url, quote) is .Some(there) { out.push(Given { id, column, said: .Some(there), guess: false }) } else {
+                    let is_guess = by != YOU && guess
+                    if by != YOU {
+                        if url is .Some(u) && quote is .Some(q) {
+                            let is_read = if cell is .Some(.Open { parts, .. }) { parts.any({ p => p.url == u && p.text.contains(q) }) } else { false }
+                            if !is_read { claims.push(Claim { place: "answers[$i].", url: u.clone(), quote: q.clone(), at: out.len() }) }
+                        } else if guess { is_guess = true } else { f.wrong("needs", "url and quote: the page, and the sentence there that shows it. Without them send guess: true") }
+                    }
+                    out.push(Given { id, column, said: .Some(Said { value: read, from: by.clone(), at: now.clone(), url, quote }), guess: is_guess })
+                }
+            } else { f.wrong("value", "must be ${if c.kind is .YesOrNo { "true or false" } else { "a ${KINDS[kind_place(c.kind)]}" }}, or null when nobody knows") }
+        }
+        f.leave()
+    }
+    finish(f)?
+    let pages = std.tasks.for_n_bounded(claims.len(), 4, { i => opened(claims[i].url) })
+    let wrong: Vec<str> = []
+    for i in 0..claims.len() {
+        // A page that cannot be read again shows nothing, so the answer is marked as a guess.
+        if pages[i].page is .None { out[claims[i].at].guess = true } else if !pages[i].holds(claims[i].quote) { wrong.push("${claims[i].place}quote is not on ${claims[i].url}. Copy the sentence as it stands there") }
+    }
+    if !wrong.is_empty() { fail core.invalid(std.text.join(wrong, "; "), []) }
+    out
+}
+priv fn kind_place(k: Kind) -> u64 { for i in 0..KIND.len { if KIND[i] == k { return i } }; 0 }
+/// One of the answers that are there already: it is chosen, and keeps its source.
+priv fn chosen(cell: Option<Cell>, read: std.json.Value, by: str, url: Option<str>, quote: Option<str>) -> Option<Said> {
+    let .Some(.Found { value, from, at, url: page, quote: words, others, .. }) = cell else { return .None }
+    let all: Vec<Said> = [Said { value: value.clone(), from: from.clone(), at: at.clone(), url: page.clone(), quote: words.clone() }]
+    for o in others { all.push(o.clone()) }
+    for s in all { if s.value == read && (by == YOU || (s.url is .Some(_) && (url is .None || url == s.url) && (quote is .None || quote == s.quote))) { return .Some(s.clone()) } }
+    .None
+}
+
+/// Whom to write to. The address has to stand on the page that is named, or be the person's own contact.
+pub fn set_contact(root: str, input: std.json.Value, dry: bool) -> Contact needs { ground.files.Turns, core.sources.Asks } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let id = f.text("id", "the company's id")
+    let (name, role, typed) = (f.optional_text("name"), f.optional_text("role"), f.optional_text("address"))
+    let address: Option<str> = if typed is .Some(t) { address_of(t) } else { .None }
+    let found = f.text("found", "the page it is published on, or known when the person knows them")
+    if name is .None && typed is .None { f.wrong("name", "or address is missing") }
+    if typed is .Some(_) && address is .None { f.wrong("address", "must be one email address") }
+    if found != "" && found != "known" && !ground.rx.of(r"^https?:\/\/", "").test(found) { f.wrong("found", "must be a page that begins with https://, or known") }
+    finish(f)?
+    if found != "known" {
+        let read = read_page(found)
+        let .Some(page) = read.page else { fail core.invalid("That page could not be read: ${read.say}", []) }
+        let text = std.text.lower("${page.markdown} ${std.text.join(page.links, " ")}")
+        for one in [name.clone(), address.clone()] { if one is .Some(w) && !text.contains(std.text.lower(w)) { fail core.invalid("$w is not on that page. Only what they or their company published can be used, never a guess", []) } }
+    }
+    let contact = Contact { name, role, address, found, at: "" }
+    change(root, dry, { mut l =>
+        contact.at = core.now()
+        let at = l.must(id)?
+        let row = l.rows[at].clone()
+        row.contact = .Some(contact.clone())
+        if row.state is .No || l.forgotten.knows(row.named()) { fail core.invalid("They asked not to be written to", []) }
+        row.touched = contact.at.clone()
+        l.rows[at] = row
+    })?
+    contact
+}

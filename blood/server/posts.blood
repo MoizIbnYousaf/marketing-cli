@@ -1,0 +1,266 @@
+/// `/api/posts`. What a post may do is `core.posts`: here a request becomes its values, and its answer JSON.
+namespace server.posts
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let filter = core.posts.Filter { from: a.date("from")?, to: a.date("to")? }
+    for name in (a.text("status") ?? "").split(",") {
+        if name == "" { continue }
+        filter.statuses.push(std.json.decode<core.posts.Status>(std.json.encode(name)) catch { std.json.Bad { .. } =>
+            fail core.invalid("status is not one this API knows", ["Use idea, working, needs-you, scheduled, posted, failed, or several with commas"])
+        })
+    }
+    a.shown(std.json.encode(core.posts.list(filter)?))?
+}
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let (post, events) = core.posts.read(a.id()?)?
+    a.shown(with(post, "events", ground.js.of(events)))?
+}
+/// The post with one more field at its end.
+priv fn with(post: core.posts.Post, key: str, value: std.json.Value) -> str { ground.js.compact(core.shape.with(ground.js.of(post), key, value)) }
+
+// --- What an agent does
+
+pub fn create(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.changed(201, std.json.encode(core.posts.create(new_in(a)?, a.dry)?))?
+}
+
+/// A new post written by the person in Marketing Studio (internal person-only path).
+pub fn create_by_person(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.only_the_person("write a post as the person", "An agent creates a post with POST /api/posts and its own agent name")?
+    let post = core.posts.create_by_person(a.must("title"), versions_in(a)? ?? [], set(a.time("dueAt")?), a.dry)?
+    a.changed(201, std.json.encode(post))?
+}
+priv fn new_in(a: server.asked.Asked) -> core.posts.New needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    core.posts.New {
+        agent, title: a.must("title"), status: status_in(a) ?? .Working, versions: versions_in(a)? ?? [], due_at: set(a.time("dueAt")?)
+        skill: a.maybe("skill"), doing: a.maybe("doing"), why: a.maybe("why"), checks: a.texts("checks") ?? [], media: media_in(a) ?? []
+    }
+}
+
+@derive(std.Json)
+struct Taken { posts: Vec<i64> }
+/// The old queue becomes posts to finish. `only`: the ids they want.
+pub fn take_over(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    let queue = core.posts.old_queue(core.Place.root())?
+    if queue.is_empty() { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is nothing in the old queue", fixes: ["mktg publish --native-list-posts --json shows what it holds"] } }
+    let only = a.texts("only")
+    let strange: Vec<str> = [id.clone() for id in only ?? [] if !queue.any({ q => q.id == id })]
+    if strange.len() > 0 { fail core.invalid("The old queue has no ${std.text.join(strange, ", ")}", ["The ids are in mktg publish --native-list-posts --json"]) }
+    let posts: Vec<core.posts.New> = []
+    for q in queue {
+        if only is .Some(some) && !some.any({ id => id == q.id }) { continue }
+        for (place, words) in q.places {
+            if !ground.rx.of("^[a-z]\\w{0,63}$$", "i").test(place) || ground.text.trim(words) == "" { fail core.invalid("${q.id} cannot become a post: ${if ground.text.trim(words) == "" { "it has no words" } else { "'$place' is no place" }}", ["Name the others in only, and write this one with post.create"]) }
+        }
+        posts.push(q.to_finish(agent))
+    }
+    a.changed(200, std.json.encode(Taken { posts: core.posts.take_over(posts, a.dry)? }))?
+}
+
+pub fn update(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    let post = core.posts.update(id, core.posts.Update {
+        agent, rev: a.number("rev"), title: a.maybe("title"), status: status_in(a), versions: versions_in(a)?, due_at: a.time("dueAt")?
+        skill: a.field("skill"), doing: a.field("doing"), why: a.field("why"), checks: a.texts("checks"), media: media_in(a)
+    }, a.dry)?
+    a.changed(200, std.json.encode(post))?
+}
+
+pub fn ready(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    a.changed(200, std.json.encode(core.posts.ready(id, agent, a.maybe("message"), a.maybe("askBecause"), a.dry)?))?
+}
+pub fn question(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    a.changed(200, std.json.encode(core.posts.question(id, agent, a.must("question"), a.texts("choices") ?? [], a.dry)?))?
+}
+pub fn note(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    a.changed(201, std.json.encode(core.posts.note(id, agent, a.must("kind"), a.must("text"), a.maybe("doing"), a.dry)?))?
+}
+pub fn delivered(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    let state = std.json.decode<core.posts.State>(std.json.encode(a.must("state"))) catch { std.json.Bad { .. } => fail server.body.wrong("state", "Invalid input") }
+    let report = core.posts.Report { agent, platform: a.must("platform"), state, adapter: a.maybe("adapter"), detail: a.maybe("detail"), url: a.page("url")? }
+    a.changed(200, std.json.encode(core.posts.delivered(id, report, a.dry)?))?
+}
+
+// --- What the person does. An agent may pass on a yes, a message or a new time, under its own name.
+
+pub fn approve(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    a.only_the_person("approve a post", "Mark it ready with POST /api/posts/$id/ready. ${core.pass_on("post.approve")}")?
+    let agent = a.agent_if_named()?
+    let goes_out: Vec<(str, Option<str>)> = []
+    if a.body.get_view("goesOut") is .Some(.Object { keys, values }) { for i in 0..keys.len() { goes_out.push((keys[i].clone(), values[i].as_str())) } }
+    let yes = core.posts.Yes { rev: a.number("rev") ?? 0, goes_out, as_it_is: core.shape.yes(a.body, "asItIs") }
+    a.changed(200, std.json.encode(core.posts.approve(id, yes, a.ask(agent))?))?
+}
+pub fn remove(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent_if_named()?
+    core.posts.remove(id, a.ask(agent))?
+    a.changed(200, std.json.encode(Gone { id }))?
+}
+@derive(std.Json, Copy)
+struct Gone { id: i64 }
+
+/// The person's own words are kept in any case, at once. `.None`: somebody can say if they can go out like this.
+pub fn edit_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    a.only_the_person("use edit", "An agent changes the words with PATCH /api/posts/:id")?
+    let post = core.posts.edit(id, a.must("platform"), a.must("text"), a.number("rev") ?? 0, a.ask(.None))?
+    if !a.dry && core.posts.can_misfit(id, a.must("platform"))? { return .None }
+    .Some(a.changed(200, with(post, "problem", .Null))?)
+}
+/// After [[edit_here]]. `problem`: why the words cannot go out like this.
+pub fn edit(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    let id = a.id()?
+    let problem = core.posts.misfit(id, a.must("platform"))?
+    let (post, _) = core.posts.read(id)?
+    a.changed(200, with(post, "problem", ground.js.of(problem)))?
+}
+/// The words of one platform, by either side. The CMO's leave the other platforms as they are, and are checked first.
+pub fn words_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World } fails { core.Refusal } { if a.is_person { edit_here(a)? } else { .None } }
+pub fn words(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    if a.is_person { return edit(a)? }
+    let id = a.id()?
+    let agent = a.agent()?
+    let platform = a.must("platform")
+    let (post, _) = core.posts.read(id)?
+    let versions: Vec<core.posts.Draft> = []
+    let names: Vec<str> = []
+    for v in post.versions {
+        names.push(v.platform.clone())
+        versions.push(core.posts.Draft { platform: v.platform.clone(), text: if v.platform == platform { a.must("text") } else { v.text.clone() } })
+    }
+    if names.len() > 0 && !names.contains(platform) { fail core.invalid("This post has no ${core.posts.called(platform)} version", ["It has ${std.text.join(names, ", ")}"]) }
+    a.changed(200, std.json.encode(core.posts.update(id, core.posts.Update { agent, rev: a.number("rev"), versions: .Some(versions) }, a.dry)?))?
+}
+
+/// By either side, when it comes through the list of actions. The CMO takes back only its own change: the store
+/// knows whose it was.
+pub fn undo(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    if !a.through_actions() { a.only_the_person("take back their own change", "Tell the person with /ready or /ask. They change it in Studio")? }
+    let agent = a.agent_if_named()?
+    a.changed(200, std.json.encode(core.posts.undo(id, a.ask(agent))?))?
+}
+
+const ANSWER: str = "Tell the person with /ready or /ask. They answer in Studio"
+
+/// The posts that others are asked about just now, so a second tap does not ask a service twice.
+pub shareable service Stopping {
+    fn begin(id: i64) -> bool
+    fn end(id: i64)
+    fn is_on(id: i64) -> bool
+}
+pub layer Stopping.Kept: Stopping {
+    let ids: std.sync.Mutex<Set<i64>> = std.sync.Mutex.new<Set<i64>>(Set.new<i64>())
+    fn begin(id: i64) -> bool { std.sync.Mutex.with(ids, { mut s => s.insert(id) }) }
+    fn end(id: i64) { let _ = std.sync.Mutex.with(ids, { mut s => s.remove(id) }) }
+    fn is_on(id: i64) -> bool { std.sync.Mutex.with(ids, { s => s.contains(id) }) }
+}
+
+/// Leaves a post out where nobody else has a part in it. `.None`: somebody has, and [[skip]] asks them. What
+/// waited here does not go out any more. By either side, when it comes through the list of actions.
+pub fn skip_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World, Stopping } fails { core.Refusal } {
+    let id = a.id()?
+    if !a.through_actions() { a.only_the_person("leave a post out", ANSWER)? }
+    alone(id)?
+    done(a, core.posts.skip_here(id, not_out(a), a.ask(a.signer()))?)?
+}
+pub fn skip(a: server.asked.Asked) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } {
+    let id = a.id()?
+    if !Stopping.begin(id) { fail being_stopped() }
+    defer Stopping.end(id)
+    a.changed(200, std.json.encode(core.posts.skip(id, not_out(a), a.ask(a.signer()))?))?
+}
+priv fn done(a: server.asked.Asked, post: Option<core.posts.Post>) -> Option<http.Response> fails { core.Refusal } {
+    match post { .Some(p) => .Some(a.changed(200, std.json.encode(p))?), .None => .None }
+}
+pub fn being_stopped() -> core.Refusal { core.conflict("This post is being stopped right now", "Load the post again in a few seconds") }
+/// Nobody asks the others about this post now.
+pub fn alone(id: i64) needs { Stopping } fails { core.Refusal } { if Stopping.is_on(id) { fail being_stopped() } }
+
+/// Feedback, or an answer. The post does not go out with the words they want changed, where it can still be stopped.
+pub fn reply_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World, Stopping } fails { core.Refusal } { end_here(a, .Message { text: a.must("text") })? }
+pub fn reply(a: server.asked.Asked) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } { end(a, .Message { text: a.must("text") })? }
+/// Another time. What the outbox or a service has is taken back there first.
+pub fn move_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World, Stopping } fails { core.Refusal } { end_here(a, .Moved { to: set(a.time("dueAt")?) ?? "" })? }
+pub fn move_to(a: server.asked.Asked) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } { end(a, .Moved { to: set(a.time("dueAt")?) ?? "" })? }
+/// The CMO takes a post back to work that was to go out.
+pub fn hold_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World, Stopping } fails { core.Refusal } { end_here(a, .BackToWork { why: a.must("why") })? }
+pub fn hold(a: server.asked.Asked) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } { end(a, .BackToWork { why: a.must("why") })? }
+
+priv fn end_here(a: server.asked.Asked, how: core.posts.Ending) -> Option<http.Response> needs { core.World, Stopping } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent_if_named()?
+    alone(id)?
+    done(a, core.posts.end_here(id, how, a.ask(agent))?.map({ move e => e.post.clone() }))?
+}
+priv fn end(a: server.asked.Asked, how: core.posts.Ending) -> http.Response needs { core.Asks, Stopping } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent_if_named()?
+    if !Stopping.begin(id) { fail being_stopped() }
+    defer Stopping.end(id)
+    a.changed(200, std.json.encode(core.posts.end(id, how, a.ask(agent))?.post))?
+}
+/// Those that the person looked at, and that are not there.
+priv fn not_out(a: server.asked.Asked) -> Vec<core.posts.NotOut> {
+    let out: Vec<core.posts.NotOut> = []
+    if a.body.get_view("notOut") is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push(core.posts.NotOut { platform: keys[i].clone(), at: values[i].as_str() ?? "" }) } }
+    out
+}
+pub fn again(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    let id = a.id()?
+    a.only_the_person("send a post again", core.pass_on("post.retry"))?
+    a.changed(200, std.json.encode(core.posts.again(id, a.must("platform"), a.maybe("notOut"), a.ask(.None), core.shape.yes(a.body, "asItIs"))?))?
+}
+pub fn found(a: server.asked.Asked) -> http.Response needs { core.Asks } fails { core.Refusal } {
+    let id = a.id()?
+    a.only_the_person("say that a post is out", core.pass_on("post.found"))?
+    a.changed(200, std.json.encode(core.posts.found(id, a.must("platform"), a.page("url")?, a.ask(.None))?))?
+}
+
+// --- What a body holds of a post
+
+priv fn set(f: core.posts.Field<str>) -> Option<str> { match f { .To(t) => .Some(t.clone()), _ => .None } }
+priv fn status_in(a: server.asked.Asked) -> Option<core.posts.Status> { match a.maybe("status") ?? "" { "idea" => .Some(.Idea), "working" => .Some(.Working), _ => .None } }
+
+priv fn versions_in(a: server.asked.Asked) -> Option<Vec<core.posts.Draft>> fails { core.Refusal } {
+    let .Some(.List { items }) = a.body.get_view("versions") else { return .None }
+    let out: Vec<core.posts.Draft> = []
+    let named = ground.rx.of("^[a-z]\\w{0,63}$$", "i")
+    for i in 0..items.len() {
+        let v = items[i]
+        let platform = core.shape.said(v, "platform")
+        if out.any({ d => d.platform == platform }) { fail server.body.wrong("versions", "one version per platform") }
+        let options: Option<std.json.Value> = .None
+        if v.get_view("options") is .Some(o) {
+            if o is .Object { keys, .. } && (keys.len() > 30 || keys.view_of().any({ k => !named.test(k) })) {
+                fail server.body.wrong("versions.$i.options", "up to 30 options, with names such as visibility")
+            }
+            options = .Some(o.to_owned())
+        }
+        out.push(core.posts.Draft { platform, text: core.shape.said(v, "text"), options })
+    }
+    .Some(out)
+}
+
+priv fn media_in(a: server.asked.Asked) -> Option<Vec<core.posts.Media>> {
+    let .Some(.List { items }) = a.body.get_view("media") else { return .None }
+    let out: Vec<core.posts.Media> = []
+    for m in items.view_of() {
+        out.push(core.posts.Media { path: core.shape.said(m, "path"), kind: core.shape.said(m, "kind"), alt: core.shape.said(m, "alt") })
+    }
+    .Some(out)
+}

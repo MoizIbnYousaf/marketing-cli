@@ -1,0 +1,23 @@
+/// Proof that a yes was given on this computer.
+///
+/// `marketing.db` lies in the project's folder, so it can arrive with a repository somebody else made.
+/// An approval and a rule therefore carry an HMAC made with the Studio's token, which is never in a
+/// project. No seal that holds: not sent, and the person is asked again.
+namespace core
+
+/// Makes and checks seals. The token stays inside, so nothing that uses this can write it down.
+pub shareable service Seal {
+    /// `parts`: the JSON text of everything the yes covers.
+    fn make(parts: str) -> str
+    fn holds(seal: Option<str>, parts: str) -> bool
+}
+
+pub layer Seal.With(token: std.Redacted<str>): Seal needs { ground.hash.CommonCrypto } {
+    fn make(parts: str) -> str { ground.hash.hmac_sha256(std.bytes.of_str(token.expose()), std.bytes.of_str(parts)) }
+    fn holds(seal: Option<str>, parts: str) -> bool {
+        match seal {
+            .Some(s) => ground.hash.same(s, ground.hash.hmac_sha256(std.bytes.of_str(token.expose()), std.bytes.of_str(parts)))
+            .None => false
+        }
+    }
+}

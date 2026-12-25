@@ -1,0 +1,162 @@
+/// A month as a grid that fills the window. In a small one it is a list of the days that have something.
+namespace studio
+
+/// So many posts fit on a day before compacting behind a link.
+const FITS: u64 = 3
+/// So many posts show per day in the narrow-window month list before "N more".
+const FITS_SMALL: u64 = 3
+/// The least height of a week row, tall enough for a post preview card with copy and thumbnail.
+const WEEK: f32 = 136.0
+/// Height of the weekday header strip above the grid.
+const WEEKDAYS_H: f32 = 26.0
+/// The head over the grid, when its line does not wrap.
+const OVER: f32 = 94.4
+
+pub fn month(s: Studio, mut v: ui.View<Msg>, l: Laid, first: std.time.Date, room: f32) {
+    let weeks = l.span.days.len() / 7
+    let is_small = v.vp().w <= SMALL
+    let fits = !is_small && v.height() - 12.0 - BAR - OVER - WEEKDAYS_H >= weeks.to_f32() * (WEEK + 1.0)
+    if fits { v.col("month", ui.Box { w: .Fill, h: .Fill }) { mut v => month_in(s, mut v, l, first, room, true) } }
+        else { v.scroll("month", ui.Box { w: .Fill, h: .Fill }) { mut v => month_in(s, mut v, l, first, room, false) } }
+}
+
+priv fn month_in(s: Studio, mut v: ui.View<Msg>, l: Laid, first: std.time.Date, room: f32, fits: bool) {
+    let look = s.look
+    let is_small = v.vp().w <= SMALL
+    let edge: f32 = if is_small { 16.0 } else { 24.0 }
+    let inside = [day for day in l.span.days if day.month == first.month]
+    let standing: Vec<u64> = []
+    for day in inside { for at in l.here(day) { standing.push(at) } }
+    let how = if standing.len() > 0 { "${many(standing.len(), "post")}. " } else if is_before(inside[inside.len() - 1], l.today) { "Nothing went out." } else { "Nothing is planned yet." }
+    let note: Vec<Bit> = [Bit { text: how, ink: look.ink_3 }]
+    for bit in waits(s, standing) { note.push(bit.clone()) }
+    v.col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: edge, top: 20.0, right: edge, bottom: 14.0 } }) { mut v =>
+        top(mut v, look, "", "${std.time.month_long(first.month)} ${first.year}", note, room - 2.0 * edge)
+    }
+    if is_small {
+        for day in l.span.days {
+            let here = l.here(day)
+            if here.len() == 0 { continue }
+            line(mut v, "over-${day_key(day)}", look)
+            v.col(day_key(day), ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0) }) { mut v => month_day(s, mut v, l, first, day, here, std.f32.max(room - 24.0, 120.0), true) }
+        }
+        return
+    }
+    let wide = (room - 6.0) / 7.0
+    v.row("weekdays", ui.Box { w: .Fill, h: .Fixed(WEEKDAYS_H) }) { mut v =>
+        for i in 0..7u64 {
+            let day = l.span.days[i]
+            if i > 0 { v.spacer("gap-$i", .Fixed(1.0), .Fill) }
+            v.row("wd-$i", ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                words(mut v, "is", std.time.weekday_short(std.time.weekday(day)), STRONG, 12.0, look.ink_3)
+            }
+        }
+    }
+    for week in 0..l.span.days.len() / 7 {
+        line(mut v, "over-$week", look)
+        v.row("week-$week", ui.Box { w: .Fill, h: if fits { .Fill } else { .Hug }, min_h: if fits { 0.0 } else { WEEK } }) { mut v =>
+            for i in 0..7u64 {
+                let day = l.span.days[week * 7 + i]
+                if i > 0 { v.rect("line-$i", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fixed(1.0), h: .Fill }) }
+                v.col(day_key(day), ui.Box { style: v.style(ui.Style { bg: s.over_day(day) }), w: .Fixed(wide), h: .Fill, pad: ui.Insets.xy(5.0, 5.0) }) { mut v =>
+                    month_day(s, mut v, l, first, day, l.here(day), std.f32.max(wide - 10.0, 32.0), false)
+                }
+            }
+        }
+    }
+}
+
+priv fn month_day(s: Studio, mut v: ui.View<Msg>, l: Laid, first: std.time.Date, day: std.time.Date, here: Vec<u64>, wide: f32, is_named: bool) {
+    let look = s.look
+    let is_today = is_same(day, l.today)
+    let shape = v.style(ui.Style { corners: .Capsule, bg: if is_today { .Some(look.ink) } else { .None } })
+    let ink = if is_today { look.paper } else if day.month == first.month { look.ink } else { look.ink_3 }
+    let number = "${day.day.to_u64()}"
+    let to: Msg = .Go { to: "/calendar/${day_key(day)}" }
+    v.row("number", ui.Box { style: shape, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        v.on_click(to.clone())
+        v.describe(0u8, "${weekday_of(day)} ${dated(day)}")
+        words(mut v, "is", if is_named { "${weekday_of(day)} $number" } else { number }, if is_today { STRONG } else { TEXT }, 12.0, ink)
+    }
+    if here.len() == 0 { return }
+    v.spacer("under", .Fill, .Fixed(4.0))
+    let total = here.len()
+    let shown = if is_named { std.num.min(total, FITS_SMALL) } else if total > FITS { 2 } else { total }
+    let gap: f32 = if is_named { 8.0 } else { 3.0 }
+    for i in 0..shown {
+        if i > 0 { v.spacer("g-$i", .Fill, .Fixed(gap)) }
+        let post = s.home.posts[here[i]].clone()
+        let is_compact = !is_named && total >= 3
+        let is_pair = !is_named && total == 2
+        month_card(s, mut v, post, wide, is_pair, is_compact)
+    }
+    if total > shown {
+        v.spacer("more-gap", .Fill, .Fixed(3.0))
+        v.row("more", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            link_of(mut v, "all", "${total - shown} more", TEXT, if is_named { 12.0 } else { 11.0 }, look.ink_2, to)
+        }
+    }
+}
+
+/// A compact post preview card inside a Month cell:
+/// - full (`!is_pair && !is_compact`): meta (dot, time, platform), title (1-2 lines), excerpt, rounded thumbnail
+/// - pair (`is_pair`): meta (dot, time, platform), 1-line title, 1-line excerpt, optional small right thumbnail
+/// - compact (`is_compact`): dot, time, 1-line title, optional tiny right thumbnail
+priv fn month_card(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, is_pair: bool, is_compact: bool) {
+    let look = s.look
+    let when = if post.due() is .Some(at) { time_label(at, s.clock) } else { "" }
+    let places = post_platforms_short(post)
+    let stands = post.beside_time(s.clock)
+    let excerpt = post.preview_copy()
+    let has_media = post.media.len() > 0
+    let pad_x: f32 = if is_compact { 6.0 } else { 7.0 }
+    let pad_y: f32 = if is_compact { 3.0 } else if is_pair { 4.0 } else { 6.0 }
+    let inner = std.f32.max(wide - 2.0 * pad_x, 20.0)
+    let style = v.style(ui.Style { bg: .Some(card_bg(look)), hover_bg: .Some(card_hover(look)), border: .Some(look.line), hover_border: .Some(look.line_strong), border_w: 1.0, radius: if is_compact { 6.0 } else { 8.0 }, clip_children: true })
+    v.col("post-${post.id}", ui.Box { style, w: .Fill, h: .Hug, gap: if is_compact { 1.0 } else { 2.0 }, pad: ui.Insets.xy(pad_x, pad_y) }) { mut v =>
+        if post.can_change() { v.on_drag { ev => .Some(.Drag { post: post.id, ev }) } }
+        v.on_click(.Go { to: "/posts/${post.id}" })
+        v.describe(0u8, "${post.title}, $when, $stands${if places.is_empty() { "" } else { ", $places" }}")
+        if is_compact {
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                dot(mut v, look, post.signal(s.clock.now))
+                let text_w = std.f32.max(inner - 12.0 - (if has_media { 23.0 } else { 0.0 }), 16.0)
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    cut(mut v, "title", post.title, text_w, STRONG, 11.0, look.ink)
+                }
+                if has_media { post_thumb(s, mut v, post, 18.0, 18.0, 3.0) }
+            }
+            if !when.is_empty() || !places.is_empty() {
+                let meta = if !when.is_empty() && !places.is_empty() { "$when · $places" } else if !when.is_empty() { when } else { places }
+                cut(mut v, "meta", meta, inner, TEXT, 10.0, look.ink_3)
+            }
+            return
+        }
+        v.row("meta", ui.Box { w: .Fill, h: .Fixed(13.0), gap: 5.0, align: .Center }) { mut v =>
+            dot(mut v, look, post.signal(s.clock.now))
+            let meta_room = std.f32.max(inner - 12.0, 16.0)
+            let meta = if !when.is_empty() && !places.is_empty() { "$when · $places" } else if !when.is_empty() { when } else { places }
+            cut(mut v, "is", meta, meta_room, TEXT, 10.0, look.ink_3)
+        }
+        if is_pair {
+            v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let text_w = std.f32.max(inner - (if has_media { 32.0 } else { 0.0 }), 16.0)
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    cut(mut v, "title", post.title, text_w, STRONG, 11.5, look.ink)
+                    if !excerpt.is_empty() { cut(mut v, "copy", excerpt, text_w, TEXT, 10.0, look.ink_3) }
+                }
+                if has_media { post_thumb(s, mut v, post, 26.0, 26.0, 4.0) }
+            }
+            return
+        }
+        if has_media {
+            cut(mut v, "title", post.title, inner, STRONG, 11.5, look.ink)
+            if !excerpt.is_empty() { cut(mut v, "copy", excerpt, inner, TEXT, 10.5, look.ink_3) }
+            v.spacer("thumb-gap", .Fill, .Fixed(2.0))
+            post_thumb(s, mut v, post, inner, 42.0, 5.0)
+        } else {
+            clamped(mut v, "title", post.title, 2, Letters { face: STRONG, pt: 11.5, line: 14.0 }, inner, look.ink)
+            if !excerpt.is_empty() { clamped(mut v, "copy", excerpt, 2, Letters { face: TEXT, pt: 10.5, line: 13.0 }, inner, look.ink_3) }
+        }
+    }
+}

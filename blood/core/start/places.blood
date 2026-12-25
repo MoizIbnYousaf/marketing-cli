@@ -1,0 +1,97 @@
+/// Where the first post goes, and what exactly leaves with it.
+namespace core.start
+
+/// `road`: whoever has connected a place, by whichever road, does not send it by hand.
+@derive(std.Eq, std.Json, std.Show)
+pub struct At { pub id: str, pub name: str, pub road: core.places.Road }
+
+pub fn place_at(id: str, connected: Vec<str>) -> Option<At> {
+    let p = core.places.of(id) ?? return .None
+    .Some(.{ id: id.clone(), name: p.name.clone(), road: if connected.contains(id) { .Direct } else { p.roads()[0].road } })
+}
+
+/// Among those that are theirs: one that is connected, else the one with the fewest presses.
+fn place_for(profiles: [core.about.Profile], connected: Vec<str>) -> Option<str> {
+    let theirs: Vec<str> = [p.id.clone() for p in core.places.PLACES if profiles.any({ one => one.platform == p.id })]
+    for id in theirs { if connected.contains(id) { return .Some(id.clone()) } }
+    theirs.get_cloned(0)
+}
+
+/// The account that would post there. `site`: what their own site says of it.
+struct Speaker { account: core.accounts.Account, site: Site }
+@derive(std.Copy, std.Eq, std.Show)
+enum Site { This, Another, Nobody }
+
+/// The account their site links to, else the one connected last. A sign-in that has ended posts nothing.
+fn speaker_at(at: str, accounts: [core.accounts.Account], profiles: [core.about.Profile]) -> Option<Speaker> needs { ground.text.Icu, std.sys.Clock } {
+    let profile: Option<core.about.Profile> = .None
+    for p in profiles { if p.platform == at && profile is .None { profile = .Some(p.clone()) } }
+    let last: Option<core.accounts.Account> = .None
+    let theirs: Option<core.accounts.Account> = .None
+    for a in accounts {
+        if a.platform != at || a.has_ended() { continue }
+        if !(last is .Some(l) && l.connected_at >= a.connected_at) { last = .Some(a.clone()) }
+        if profile is .Some(p) && names(p, a) && !(theirs is .Some(t) && t.connected_at >= a.connected_at) { theirs = .Some(a.clone()) }
+    }
+    if theirs is .Some(account) { return .Some(.{ account, site: .This }) }
+    let .Some(account) = last else { return .None }
+    .Some(.{ account, site: if profile is .Some(_) { .Another } else { .Nobody } })
+}
+
+/// Their site links to this account. An invite to a Discord server names none.
+priv fn names(p: core.about.Profile, a: core.accounts.Account) -> bool needs { ground.text.Icu } {
+    if p.platform == "discord" { return true }
+    let .Some(f) = ground.rx.of(r"^\w+:\/\/([^\/?#:]+)[^\/?#]*([^?#]*)", "").first(p.url, 0) else { return false }
+    let handle = ""
+    for part in f.text(p.url, 2).split("/") { if part != "" { handle = part.clone() } }
+    let bare = ground.rx.of(r"[^\p{L}\p{N}]", "gu")
+    let plain = bare.replace_all(ground.text.lower(a.name), { _ => "" })
+    for name in [handle.clone(), "$handle${f.text(p.url, 1)}"] { if bare.replace_all(ground.text.lower(name), { _ => "" }) == plain { return true } }
+    false
+}
+
+/// The two places to name to somebody nobody can place. Whoever has an account nowhere tells the people they know.
+fn places_to_ask(connected: Vec<str>, not: Option<str>, by_hand: bool) -> Vec<At> {
+    let ids: Vec<str> = if by_hand { ["whatsapp", "facebook", "instagram"] } else { [p.id.clone() for p in core.places.PLACES if connected.contains(p.id)] }
+    if !by_hand { for id in ["x", "linkedin", "bluesky"] { if !ids.contains(id) { ids.push(id.clone()) } } }
+    let out: Vec<At> = []
+    for id in ids { if out.len() < 2 && not != .Some(id.clone()) && place_at(id, connected) is .Some(at) { out.push(at.clone()) } }
+    out
+}
+
+/// "x", "LinkedIn, not X" or "on bluesky please": what they said, as a place. `.None` when it names none, or two.
+fn place_in(words: str) -> Option<str> {
+    let small = std.text.ascii_lower_str(words).replace("twitter", "x")
+    let plain = ground.rx.of("[^a-z0-9]+", "g").replace_all(small, { _ => " " })
+    let said = " ${ground.rx.of(r"\bnot (?:on |at )?\w+", "g").replace_all(plain, { _ => " " })} "
+    let found: Vec<str> = [p.id.clone() for p in core.places.PLACES if said.contains(" ${std.text.ascii_lower_str(p.name)} ") || said.contains(" ${p.id} ")]
+    if found.len() == 1 { found.get_cloned(0) } else { .None }
+}
+
+fn words_only(text: str) -> core.sending.Draft { .{ text: text.clone(), media: [], options: std.json.object().finish() } }
+/// Why these words cannot go there, in the platform's own way of counting.
+fn does_not_fit(place: Option<str>, text: str, account: Option<core.accounts.Account>) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let at = core.places.of(place ?? "")
+    if at is .Some(p) && p.sends && core.platforms.trouble(p.id, words_only(text), account) is .Some(why) { return .Some(why) }
+    let (most, name): (u64, str) = if at is .Some(p) { (p.letters ?? 280, p.name.clone()) } else { (280, "a post that fits everywhere") }
+    let long = std.text.char_count(text)
+    if long > most { .Some("$long characters, and $name takes $most") } else { .None }
+}
+
+/// What a post there costs them. X's own window costs nothing, and neither does any other place.
+fn costs_at(at: Option<At>) -> Option<str> { if at is .Some(p) && p.id == "x" && p.road == .Direct { .Some(core.places.X_COSTS) } else { .None } }
+
+/// All that leaves with the first post. A yes covers just this.
+fn leaving(text: str, at: Option<At>, account: Option<core.accounts.Account>) -> core.yes.Leaving {
+    let parts: Map<str, str> = Map.new()
+    if at is .Some(p) { parts.insert("on", p.id.clone()) }
+    if account is .Some(a) { parts.insert("as", "${a.name} (${a.id})") }
+    parts.insert("text", text.clone())
+    parts.insert("pictures", "none")
+    if costs_at(at) is .Some(c) { parts.insert("costs", c.clone()) }
+    .{ what: "the first post", parts }
+}
+/// The short name of all that. An answer carries it back, so an old yes never covers anything new.
+pub fn shown_key(text: str, at: Option<At>, account: Option<core.accounts.Account>) -> str needs { ground.hash.CommonCrypto } {
+    core.yes.marks_of([leaving(text, at, account)])[0].cover[0..8].clone()
+}

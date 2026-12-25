@@ -1,0 +1,119 @@
+/// Terminal widgets. All coordinates are zero based cell positions until
+/// paint, with one source of geometry for text, mouse targets and clipping.
+namespace studio
+
+@derive(Copy, Eq)
+pub struct CellBox { x: u64, y: u64, w: u64, h: u64 }
+
+pub fn CellBox.has(b: CellBox, x: u64, y: u64) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
+
+pub struct CellSheet {
+    cols: u64
+    rows: u64
+    lines: Vec<str>
+    hits: Vec<(CellBox, u64)> = []
+}
+
+pub fn cell_rgb(c: ui.Color) -> str {
+    "${ui.linear_to_srgb_u8(c.r)};${ui.linear_to_srgb_u8(c.g)};${ui.linear_to_srgb_u8(c.b)}"
+}
+
+pub fn CellSheet.new(sz: RexSize, bg: ui.Color) -> CellSheet {
+    let high = std.num.min(512, sz.rows)
+    let wide = std.num.min(1024, sz.cols)
+    let paint = "\u{1b}[0;48;2;${cell_rgb(bg)}m\u{1b}[2K"
+    CellSheet { cols: wide, rows: high, lines: Vec.filled<str>(high, paint) }
+}
+
+/// A project name and the words of a draft are data, never terminal commands.
+pub fn cell_text(text: str, wide: u64) -> str {
+    if wide == 0 { return "" }
+    let out = ""
+    let at: u64 = 0
+    let width: u64 = 0
+    let cut_at: u64 = 0
+    while at < text.len() {
+        let end = std.text.next_grapheme(text, at)
+        let scalar = std.text.scalar_at(text, at)
+        let unsafe_char = scalar < 32 || (scalar >= 127 && scalar <= 159) || (scalar >= 0x202a && scalar <= 0x202e) || (scalar >= 0x2066 && scalar <= 0x2069)
+        let piece = if unsafe_char { " " } else { text[at..end].clone() }
+        let size = std.text.str_width(piece)
+        if width + size > wide { return "${out[0..cut_at]}…" }
+        out.push(piece)
+        width += size
+        if width < wide { cut_at = out.len() }
+        at = end
+    }
+    out
+}
+
+pub fn CellSheet.put(mut c: CellSheet, x: u64, y: u64, w: u64, text: str, ink: ui.Color, bg: ui.Color, bold: bool = false) {
+    if x >= c.cols || y >= c.rows || w == 0 { return }
+    let face = if bold { 1u64 } else { 0u64 }
+    let shown = cell_text(text, std.num.min(w, c.cols - x))
+    c.lines[y].push("\u{1b}[${x + 1}G\u{1b}[0;${face};38;2;${cell_rgb(ink)};48;2;${cell_rgb(bg)}m$shown")
+}
+
+/// Painting the same screen twice sends nothing, including the cursor.
+pub fn CellSheet.diff(c: CellSheet, previous: Vec<str>) -> str {
+    let out = ""
+    for y in 0..c.lines.len() {
+        if previous.len() == c.lines.len() && previous[y] == c.lines[y] { continue }
+        out.push("\u{1b}[${y + 1};1H${c.lines[y]}")
+    }
+    if out.is_empty() { "" } else { "\u{1b}[?2026h$out\u{1b}[0m\u{1b}[H\u{1b}[?2026l" }
+}
+
+pub fn CellSheet.card(mut c: CellSheet, b: CellBox, l: Look) {
+    if b.w < 4 || b.h < 2 { return }
+    let rule = std.text.repeat("─", b.w - 2)
+    c.put(b.x, b.y, b.w, "╭${rule}╮", l.line_strong, l.sheet)
+    c.put(b.x, b.y + b.h - 1, b.w, "╰${rule}╯", l.line_strong, l.sheet)
+    for i in 1..b.h - 1 {
+        c.put(b.x, b.y + i, b.w, std.text.repeat(" ", b.w), l.ink, l.paper)
+    }
+}
+
+pub fn CellSheet.pill(mut c: CellSheet, end: u64, y: u64, name: str, color: ui.Color, bg: ui.Color) {
+    let text = " ● $name "
+    let width = std.text.str_width(text)
+    if end >= width { c.put(end - width, y, width, text, color, bg.mix_srgb(color, 0.11), true) }
+}
+
+pub fn CellSheet.gauge(mut c: CellSheet, x: u64, y: u64, w: u64, n: u64, total: u64, ink: ui.Color, l: Look) {
+    let filled = if total == 0 { 0u64 } else { std.num.min(n, total) * w / total }
+    c.put(x, y, w, std.text.repeat("━", w), l.line_strong, l.paper)
+    c.put(x, y, filled, std.text.repeat("━", filled), ink, l.paper)
+}
+
+/// One column per observation. A genuine zero has no height.
+pub fn spark(values: Vec<u64>) -> str {
+    let levels: [str; 9] = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let peak: u64 = 1
+    for n in values { peak = std.num.max(n, peak) }
+    let line = ""
+    for n in values { line.push(levels[if n == 0 { 0u64 } else { std.num.max(1u64, 8u64 * n / peak) }]) }
+    line
+}
+
+pub fn CellSheet.choice(mut c: CellSheet, b: CellBox, item: u64, label: str, hint: str, selected: bool, l: Look) {
+    if b.y >= c.rows || b.w < 7 { return }
+    c.hits.push((b, item))
+    let bg = if selected { l.item_on } else { l.sheet }
+    let ink = if selected { l.ink } else { l.ink_2 }
+    let y = b.y + b.h / 2
+    for row in b.y..b.y + b.h { c.put(b.x, row, b.w, std.text.repeat(" ", b.w), ink, bg) }
+    if selected { c.put(b.x, y, 2, " ▎", l.name, bg, true) }
+    let room = b.w - 6
+    let tail = std.text.str_width(hint)
+    let aside = if !hint.is_empty() && room > tail + 9 { tail + 1 } else { 0u64 }
+    c.put(b.x + 3, y, room - aside, label, ink, bg, selected)
+    if aside > 0 { c.put(b.x + b.w - 3 - tail, y, tail, hint, l.ink_3, bg) }
+    c.put(b.x + b.w - 2, y, 1, "›", if selected { l.name } else { l.ink_3 }, bg)
+}
+
+pub fn CellSheet.keys(mut c: CellSheet, x: u64, w: u64, label: str, l: Look) {
+    if c.rows < 2 { return }
+    c.put(x, c.rows - 2, w, std.text.repeat("─", w), l.line, l.sheet)
+    c.put(x, c.rows - 1, w, label, l.ink_3, l.sheet)
+}

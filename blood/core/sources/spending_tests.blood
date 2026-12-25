@@ -1,0 +1,171 @@
+namespace core.spending
+
+const TREG: str = "treg"
+fn who() -> Who { Who { id: "treg", name: "treg", unit: .Usd } }
+fn id_of(h: Held) -> str { match h { .Id(id) => id.clone(), .Again(id) => id.clone(), .No(why) => "no: $why" } }
+fn no<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(x) { x.message.clone() } else { "" } }
+fn allow(n: Option<f64>) needs { Turns } fails { core.Refusal } { let _ = set_limit(TREG, n, { _ => () })? }
+fn put(home: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { ground.files.write_whole("$home/$FILE", text)? }
+fn kept(home: str) -> str needs { std.sys.Fs } { core.disk.text_or_none("$home/$FILE") ?? "" }
+
+test "a price is put aside, and what it cost is written down once" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            assert id_of(hold(who(), "tool/run", 0.02, "one")?) == "no: treg costs up to $$0.02 for this, and no monthly limit is set"
+            assert !core.disk.exists("${tmp.path()}/$FILE")
+            assert id_of(hold(who(), "tool/run", 0.0, "free")?) != ""
+            allow(.Some(0.07))?
+            let a = id_of(hold(who(), "search/ideas", 0.05, "one")?)
+            // Asked again before it answered: the same call, and it is not counted twice.
+            assert id_of(hold(who(), "search/ideas", 0.05, "one")?) == a && budget(TREG)?.used == 0.05
+            assert id_of(hold(who(), "search/ideas", 0.05, "two")?) == "no: treg costs up to $$0.05 for this, and $$0.02 of $$0.07 is left this month"
+            settle(a, TREG, "search/ideas", 0.03)?
+            // The other of two that sent the same one was refused, or paid the same.
+            settle(a, TREG, "search/ideas", 0.0)?
+            settle(a, TREG, "search/ideas", 0.03)?
+            let b = budget(TREG)?
+            assert b.used == 0.03 && b.on.lookup("search/ideas") == .Some(0.03) && b.limit == .Some(0.07)
+            // It paid more: only what is above counts, and it stays one call.
+            settle(a, TREG, "search/ideas", 0.04)?
+            assert budget(TREG)?.used == 0.04 && kept(tmp.path()).contains("\"calls\": 1")
+            // What was paid is written down also when nothing was put aside for it.
+            settle("never held", TREG, "tool/run", 0.01)?
+            note(TREG, "tool/run", 0.005)?
+            assert budget(TREG)?.used == 0.055
+            assert no((try note(TREG, "tool/run", 0.0))) == "What it cost is a number above 0"
+        }
+    }
+}
+
+test "a book that is damaged stops all spending and stays as it is" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            for text in [
+                "{\"version\":1,\"limits\":{\"treg\":5},", "", "null", "[]", "{\"version\":2,\"limits\":{},\"months\":{},\"open\":{}}", "{\"version\":1,\"limits\":{\"treg\":\"5\"},\"months\":{},\"open\":{}}"
+                "{\"version\":1,\"limits\":{\"treg\":-5},\"months\":{},\"open\":{}}", "{\"version\":1,\"limits\":{},\"months\":{\"2026-12\":{\"treg\":{\"amount\":-1,\"calls\":1,\"on\":{}}}},\"open\":{}}"
+                "{\"version\":1,\"limits\":{},\"months\":{},\"open\":{\"a\":{\"source\":\"treg\",\"question\":\"q\",\"most\":1,\"same\":\"s\",\"at\":\"soon\"}}}"
+            ] {
+                put(tmp.path(), text)?
+                for done in [no((try hold(who(), "q", 0.01, "s"))), no((try settle("a", TREG, "q", 0.01))), no((try budget(TREG))), no((try note(TREG, "q", 1.0))), no((try allow(.Some(5.0))))] {
+                    assert done.contains("~/$FILE is damaged")
+                }
+                assert kept(tmp.path()) == text
+            }
+            // What a newer program keeps beside it stays.
+            put(tmp.path(), "{\"version\":1,\"limits\":{\"treg\":5},\"months\":{},\"open\":{},\"news\":[1]}")?
+            note(TREG, "q", 1.0)?
+            assert kept(tmp.path()).contains("\"news\"")
+        }
+    }
+}
+
+test "a call that never said what it cost counts as paid after a day, in the month it went out" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } { provide { std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            // 31 January 2026, noon in Greenwich.
+            std.sys.Clock.TestControl.advance(std.time.seconds(1_769_860_800))
+            allow(.Some(1.0))?
+            let id = id_of(hold(who(), "q", 0.4, "one")?)
+            std.sys.Clock.TestControl.advance(std.time.seconds(23 * 3_600))
+            assert budget(TREG)?.used == 0.4 && id_of(hold(who(), "q", 0.4, "one")?) == id
+            std.sys.Clock.TestControl.advance(std.time.seconds(48 * 3_600))
+            // A new month begins with nothing, and the old one keeps what it cost.
+            assert budget(TREG)?.used == 0.0 && id_of(hold(who(), "q", 0.4, "one")?) != id
+            assert kept(tmp.path()).contains("\"2026-01\": {\n      \"treg\": {\n        \"amount\": 0.4,\n        \"calls\": 1")
+        }
+    } }
+}
+
+test "in a folder that is closed nothing is put aside, so nothing goes out" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            allow(.Some(1.0))?
+            let dir = "${tmp.path()}/.mktg"
+            assert ground.programs.run("/bin/chmod", ["500", dir.clone()], 5_000, .None).code == .Some(0)
+            let said = no((try hold(who(), "q", 0.4, "one")))
+            assert ground.programs.run("/bin/chmod", ["700", dir], 5_000, .None).code == .Some(0)
+            assert said.contains("cannot be written")
+            assert budget(TREG)?.used == 0.0
+        }
+    }
+}
+
+test "four at once stay under the limit together, and the same call goes out under one name" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            allow(.Some(0.1))?
+            let taken: u64 = 0
+            let names: Vec<str> = []
+            scope {
+                let a = fork { ask("a") }
+                let b = fork { ask("b") }
+                let c = fork { ask("c") }
+                let d = fork { ask("d") }
+                for (n, same) in [a.join_ok(), b.join_ok(), c.join_ok(), d.join_ok()] { taken += n; if !names.contains(same) { names.push(same.clone()) } }
+            }
+            assert taken == 9 && names.len() == 1 && budget(TREG)?.used == 0.1
+        }
+    }
+}
+/// How many of ten calls for a cent went through, and the name of the one that all four send.
+fn ask(mine: str) -> (u64, str) needs { Turns } {
+    let shared = try { id_of(hold(who(), "q", 0.01, "shared")?) } catch { core.Refusal { message, .. } => message }
+    let n: u64 = 0
+    for i in 0..10 { if (try hold(who(), "q", 0.01, "$mine $i")) is .Ok(.Id(_)) { n += 1 } }
+    (n, shared)
+}
+
+/// The book of a person and one in memory, side by side through calls that answer, get lost and come back.
+test "what is left is always the limit without what was paid and what may still be" (seed: u64) {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("spending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("none", tmp.path()) } {
+            allow(.Some(0.05))?
+            let paid: f64 = 0.0
+            let n = seed + 7
+            let open: Map<str, (str, f64)> = Map.new()
+            for _ in 0..40 {
+                n = (n * 48_271 + 11) % 2_147_483_647
+                let (name, price) = ("call ${n % 5}", (n / 5 % 90 + 1).to_f64() / 10_000.0)
+                let aside: f64 = 0.0
+                for k in open.keys() { aside += (open.lookup(k) ?? ("", 0.0)).1 }
+                let before = budget(TREG)?.used
+                // The limit is kept by the numbers a person sees, so half of the last place can go past it, and only once.
+                assert core.money.clean(paid + aside) == before && before <= 0.05005
+                let held = hold(who(), "q", price, name)?
+                match held {
+                    .No(why) => assert core.money.clean(before + price) > 0.05 && why.contains("is left this month")
+                    _ => {
+                        let id = id_of(held)
+                        assert (held is .Again(_)) == open.contains(name)
+                        if open.lookup(name) is .Some(o) { assert o.0 == id } else { open.insert(name.clone(), (id.clone(), price)) }
+                        if n / 450 % 3 == 0 { continue }
+                        // Some cost less than was said, and nothing here costs more.
+                        let most = (open.lookup(name) ?? ("", 0.0)).1
+                        let cost = if n / 1_350 % 2 == 0 { most } else { core.money.clean(most / 2.0) }
+                        settle(id, TREG, "q", cost)?
+                        paid += cost
+                        let _ = open.remove(name)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "only a limit that lets less through is an agent's" {
+    assert is_lower(.None, .None) && !is_lower(.None, .Some(5.0)) && is_lower(.Some(3.0), .Some(5.0)) && is_lower(.Some(5.0), .Some(5.0))
+    assert !is_lower(.Some(5.01), .Some(5.0)) && is_lower(.Some(0.0), .None) && !is_lower(.Some(0.01), .None)
+    assert (try check(.Some(-1.0))).is_err() && (try check(.Some(1_000_001.0))).is_err() && (try check(.Some(0.0 / 0.0))).is_err() && (try check(.Some(0.0))).is_ok()
+}

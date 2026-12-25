@@ -1,0 +1,8 @@
+/// Wakes the thread that answers, when another thread has something for it: a live event, or the end of a
+/// call that is held. Without it both would wait for the next tick.
+namespace server.bell
+
+pub shareable service Bell { fn ring() }
+pub layer Bell.Of(h: http.ServerHandle): Bell { fn ring() { h.wake() } }
+/// For tests, where nobody sleeps.
+pub layer Bell.Silent: Bell { fn ring() {} }

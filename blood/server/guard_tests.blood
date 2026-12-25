@@ -1,0 +1,15 @@
+namespace server.guard
+
+test "only our own page without a token is the person" {
+    let at = At { port: 4900 }
+    assert said_by(at, "http://localhost:4900", false)
+    for (origin, has_token) in [("http://localhost:4900", true), ("http://localhost:3000", false), ("https://localhost:4900", false), ("http://localhost:4900.harbor.example", false), ("null", false), ("", false)] {
+        assert !said_by(at, origin, has_token)
+    }
+}
+
+test "only our own names, whatever stands around them" {
+    let at = At { port: 4900 }
+    for host in ["localhost", "LOCALHOST:4900", "127.0.0.1:3001", "[::1]:4900"] { assert is_ours(at, host) }
+    for host in ["", "localhost.harbor.example", "localhost:4900.harbor.example", "localhost:", "harbor.example:4900", "127.0.0.1@harbor.example", "[::1]4900"] { assert !is_ours(at, host) }
+}

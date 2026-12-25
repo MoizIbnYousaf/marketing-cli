@@ -1,0 +1,154 @@
+/// Where a person types: a line, the button that sends it, and the round field that holds both.
+/// What is typed on a page is kept in `Studio.typed` under a name of its own until it is sent.
+namespace studio
+
+/// One line to type in. While it is empty it shows `hint`, which is also its name for a screen reader.
+/// Enter sends `enter`, Escape leaves the line.
+pub fn entry(mut v: ui.View<Msg>, look: Look, hint: str, text: str, move enter: Msg, move leave: Msg, change: |move str| -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(look.paper), hover_bg: .Some(look.paper), corners: .Capsule, font: ui.Font.sized(14.0, TEXT), color: .Some(if text.is_empty() { look.ink_3 } else { look.ink }) })
+    v.field("words", hint, text, ui.FieldSpec { w: .Fill, style }) { move text => change(move text) }
+    v.on_key(.Enter, ui.Mods {}, move enter)
+    v.on_key(.Escape, ui.Mods {}, move leave)
+}
+
+/// What is typed under the name `what`. `now` is what holds until something else is typed. `name` is
+/// for a screen reader, where the hint is only an example.
+/// `side`: the room at its left and right. `leave`: what Escape does, if it does more than leave the field.
+pub struct Typing { what: str, hint: str, now: str = "", name: str = "", side: f32 = 8.0, leave: Option<Msg> = .None }
+
+/// The edge of a field. The ring is around it while the keyboard is in its `words`.
+pub fn field_edge(look: Look, words: ui.Id) -> ui.Style {
+    ui.Style { bg: .Some(look.paper), border: .Some(look.line_field), border_w: 1.0, corners: .Capsule, focus_for: words }
+}
+
+/// A line in a round field of its own.
+pub fn entry_field(s: Studio, mut v: ui.View<Msg>, line: Typing, move enter: Msg) {
+    let row = v.scope_id().child(line.what)
+    let shape = field_edge(s.look, if line.name.is_empty() { row.child("words") } else { words_of_example(row) })
+    v.row(line.what, ui.Box { style: v.style(shape), w: .Fill, h: .Fixed(37.0), align: .Center, pad: ui.Insets.xy(line.side, 0.0) }) { mut v =>
+        let leave = line.leave.clone() ?? Msg.Blur
+        let text = s.typed.lookup(line.what) ?? line.now
+        if line.what.starts_with(SECRET) { secret(mut v, s.look, line.name, line.hint, text, move enter, move leave) { move text => .Typed { what: line.what.clone(), text } } }
+            else if line.name.is_empty() { entry(mut v, s.look, line.hint, text, move enter, move leave) { move text => .Typed { what: line.what.clone(), text } } }
+            else { example(mut v, s.look, line.name, line.hint, text, move enter, move leave) { move text => .Typed { what: line.what.clone(), text } } }
+    }
+}
+
+/// A field whose words nobody can read, on the screen or with a screen reader.
+priv fn secret(mut v: ui.View<Msg>, look: Look, name: str, hint: str, text: str, move enter: Msg, move leave: Msg, change: |move str| -> Msg) {
+    example(mut v, look, name, hint, text, move enter, move leave, change, HIDDEN)
+}
+
+/// A field whose hint is an example lies under that, and has its own name.
+pub fn example(mut v: ui.View<Msg>, look: Look, name: str, hint: str, text: str, move enter: Msg, move leave: Msg, change: |move str| -> Msg, face: u8 = TEXT) {
+    v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let ink = if text.is_empty() { look.ink.with_alpha(0.0) } else { look.ink }
+        let style = v.style(ui.Style { bg: .Some(look.paper), hover_bg: .Some(look.paper), corners: .Capsule, font: ui.Font.sized(14.0, face), color: .Some(ink), caret_ink: .Some(look.ink) })
+        v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.field("words", name, text, ui.FieldSpec { w: .Fill, style }) { move text => change(move text) }
+            v.on_key(.Enter, ui.Mods {}, move enter)
+            v.on_key(.Escape, ui.Mods {}, move leave)
+            if face == HIDDEN && !text.is_empty() { v.describe(0u8, hidden_mask(text)) }
+        }
+        if text.is_empty() {
+            v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: FIELD_PAD, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                words(mut v, "is", hint, TEXT, 14.0, look.ink_3)
+                v.decorative()
+            }
+        }
+    }
+}
+/// A masked string with the exact same byte length and UTF-8 char boundaries as `text`,
+/// so `pkg/ui` keeps caret/selection offsets exact while never exposing secrets to a11y or Cmd+C.
+pub fn hidden_mask(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() {
+        if c < 0x80 { out.push_byte('*') }
+        else if c < 0x800 { out.push_str("\u{00B7}") }
+        else if c < 0x10000 { out.push_str("\u{2022}") }
+        else { out.push_str("\u{1F512}") }
+    }
+    out.into_str_lossy()
+}
+
+/// Empties the field it stands at the end of.
+pub fn take_out(mut v: ui.View<Msg>, look: Look, move msg: Msg) {
+    v.row("clear", ui.Box { w: .Fixed(24.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, "Clear")
+        words(mut v, "is", "\u{D7}", STRONG, 20.0, look.ink)
+    }
+}
+
+/// Where one types in an `example` that stands in `row`.
+pub fn words_of_example(row: ui.Id) -> ui.Id { row.child("in").child("line").child("words") }
+/// So far in a field begins its text.
+const FIELD_PAD: f32 = 7.0
+
+/// A line in a round field and its button.
+pub fn entry_with(s: Studio, mut v: ui.View<Msg>, line: Typing, name: str, is_go: bool, move enter: Msg) {
+    let press = enter.clone()
+    v.row("${line.what}-line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        entry_field(s, mut v, line, move enter)
+        button(mut v, s.look, Act { key: "do", name: name.clone(), msg: move press, is_go })
+    }
+}
+
+/// The round button that sends what stands beside it.
+pub fn send(mut v: ui.View<Msg>, look: Look, size: f32, is_ready: bool, move msg: Msg) {
+    let is_large = size > 30.0
+    let (ground, ink) = if is_ready { (look.ink, look.paper) } else if is_large { (look.softer, look.ink_2) } else { (look.off, look.paper) }
+    v.row("send", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(ground) }), w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, "Send")
+        sign(mut v, "is", studio.signs.SEND, 16.0, ink)
+    }
+}
+
+/// The rounded field where the person tells the CMO something about a post.
+pub fn say(s: Studio, mut v: ui.View<Msg>, post: Post, text: str) {
+    let id = post.id
+    say_line(s, mut v, "", if post.question is .Some(_) { "Write your answer" } else { CHANGE }, text, .Send { post: id }, .Close { post: id }) { move text => .Wrote { post: id, text } }
+}
+pub const CHANGE: str = "Say what should change"
+
+/// `about` says to a screen reader what it is about, where the hint does not.
+pub fn say_line(s: Studio, mut v: ui.View<Msg>, about: str, hint: str, text: str, move enter: Msg, move leave: Msg, change: |move str| -> Msg) {
+    let look = s.look
+    let press = enter.clone()
+    v.row("say", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        if !about.is_empty() { v.describe(0u8, about) }
+        me(mut v, "me", s, 24.0, 12.0)
+        let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line_field), border_w: 1.0, corners: .Capsule })
+        v.row("field", ui.Box { style: shape, w: .Fill, h: .Fixed(37.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v =>
+            words(mut v, "to", "@CMO", TEXT, 14.0, look.name)
+            entry(mut v, look, hint, text, move enter, move leave) { move text => change(move text) }
+            send(mut v, look, 27.0, !text.trim().is_empty(), move press)
+        }
+    }
+}
+
+/// A link as somebody pastes it, with or without https. Nothing when that is no address.
+pub fn link_in(text: str) -> Option<str> {
+    let said = text.trim()
+    let rest = if said.starts_with("https://") { said[8..said.len()].clone() } else if said.starts_with("http://") { said[7..said.len()].clone() } else { said.clone() }
+    let host = rest.splitn("/", 2)[0]
+    if host.is_empty() || host.starts_with(".") || !host.contains(".") || rest.contains(" ") || rest.contains("\n") { .None } else { .Some("https://$rest") }
+}
+
+/// What to press on the page that was opened for them, and then where the post is public.
+pub fn by_hand(s: Studio, mut v: ui.View<Msg>, post: Post, page: Sending, room: f32) {
+    let look = s.look
+    let parts: Vec<Bit> = []
+    // The words to press are set strong: "Press **Post** there."
+    let pieces = page.words.split("**")
+    for i in 0..pieces.len() { parts.push(Bit { text: pieces[i].clone(), ink: look.ink_2, face: if i % 2 == 1 { STRONG } else { TEXT } }) }
+    if page.link is .Some(_) {
+        parts.push(Bit { text: " ", ink: look.ink_2 })
+        parts.push(Bit { text: if page.is_open { "Open it again" } else { "Open ${platform_name(page.platform)}" }, ink: look.ink, msg: .Some(.OpenIt { post: post.id, platform: page.platform.clone() }) })
+    }
+    v.col("by-hand", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        flow(mut v, "says", parts, room, 14.0, LINE)
+        entry_field(s, mut v, Typing { what: "link-${post.id}", name: "The link to your post", hint: "Its link, if you have it" }, .Found { post: post.id, platform: page.platform.clone() })
+    }
+}

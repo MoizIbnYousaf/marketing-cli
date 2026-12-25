@@ -1,0 +1,112 @@
+namespace core.x
+
+const FAR: str = "2099-01-01T00:00:00.000Z"
+fn harbor() -> core.accounts.Account {
+    core.senders.an_account("x", "@harbor", [("user", "1"), ("handle", "harbor"), ("clientId", "app"), ("tokenUntil", FAR)], [("token", "a-token-of-harbor"), ("refresh", "a-refresh-of-harbor")])
+}
+fn give(status: u16, body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(status, body)) }
+fn sends(options: str) -> core.platforms.Sent needs { core.steps.Sends } { send(core.senders.a_job(harbor(), core.senders.a_draft("New teas", options))).answer }
+
+test "a thread that stops half way is never sent again as a whole" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let options = "{\"thread\":[\"second\",\"third\"]}"
+        for id in ["10", "11", "12"] { give(201, "{\"data\":{\"id\":\"$id\"}}") }
+        assert sends(options) == .Out { id: "10,11,12", url: .Some("https://x.com/harbor/status/10") }
+        let asked = core.calls.Desk.asked()
+        assert asked[0].ends_with("{\"text\":\"New teas\"}") && asked[1].ends_with("{\"text\":\"second\",\"reply\":{\"in_reply_to_tweet_id\":\"10\"}}") && asked[2].ends_with("{\"text\":\"third\",\"reply\":{\"in_reply_to_tweet_id\":\"11\"}}")
+        // A clear no to the second one is no clear no to the thread.
+        give(201, "{\"data\":{\"id\":\"10\"}}")
+        give(403, "{\"detail\":\"You already said that.\"}")
+        assert sends(options) == .MayBeOut { detail: "1 of 3 posts of this thread are out, from https://x.com/harbor/status/10. Post 2 stopped it: X said no: You already said that. Do not send the whole thread again." }
+        give(500, "{}")
+        assert sends(options) is .MayBeOut { detail } && detail.ends_with("The rest of the thread was not sent.")
+        assert core.calls.Desk.asked().len() == 6
+    } } }
+}
+
+test "the same words of the same post say the same key on every try" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for _ in 0..2 {
+            give(503, "{}")
+            assert sends("{}") is .MayBeOut { .. }
+        }
+        let keys: Vec<str> = [a.split("Idempotency-Key: ")[1].split("|")[0].clone() for a in core.calls.Desk.asked()]
+        assert keys.len() == 2 && keys[0].len() == 64 && keys[0] == keys[1]
+    } } }
+}
+
+test "an old refusal that is played back made no post, and an old success did" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        core.calls.Desk.says(core.calls.made(403, [("content-type", "application/json"), ("idempotency-replayed", "true")], "{}"))
+        give(201, "{\"data\":{\"id\":\"10\"}}")
+        assert sends("{}") is .Out { .. } && !core.calls.Desk.asked()[1].contains("Idempotency-Key")
+        core.calls.Desk.says(core.calls.made(500, [("content-type", "application/json"), ("idempotency-replayed", "true")], "{}"))
+        assert sends("{}") is .MayBeOut { .. } && core.calls.Desk.asked().len() == 3
+        give(409, "{\"type\":\"https://api.x.com/2/problems/idempotency-key-in-use\"}")
+        assert sends("{}") is .MayBeOut { .. }
+    } } }
+}
+
+test "what X says no to is told in words that say what to do" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for (status, body, means) in [
+            (402u16, "{}", "no: Your X developer account has no credits left. Add some at console.x.com, then try again.")
+            (403, "{\"type\":\"https://api.x.com/2/problems/credits-depleted\"}", "no: Your X developer account has no credits left. Add some at console.x.com, then try again.")
+            (403, "{\"type\":\"https://api.x.com/2/problems/spend-cap-reached\"}", "no: Your X developer account reached the spending limit you set. Raise it at console.x.com, then try again.")
+            (403, "{\"type\":\"https://api.x.com/2/problems/missing-scopes\"}", "no sign-in: This sign-in does not allow mktg to do that on X. Connect X again and allow everything it asks for.")
+            (400, "{\"errors\":[{\"message\":\"Bad a-token-of-harbor\"}]}", "no: X said no: Bad [hidden]")
+            (200, "{\"data\":{}}", "may be out: X gave an unclear answer (HTTP 200). The post may be out. Look there before you try again.")
+        ] {
+            give(status, body)
+            assert core.calls.words(sends("{}")) == means
+        }
+    } } }
+}
+
+test "a thread is taken down from its end, and what is gone already counts as gone" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        give(200, "{\"data\":{\"deleted\":true}}")
+        give(404, "{}")
+        give(200, "{\"data\":{\"deleted\":true}}")
+        assert take_down(harbor(), "10,11,12").answer is .None
+        assert [a.split(" ")[1].clone() for a in core.calls.Desk.asked()] == ["https://api.x.com/2/tweets/12", "https://api.x.com/2/tweets/11", "https://api.x.com/2/tweets/10"]
+        give(200, "{}")
+        give(429, "{\"title\":\"Too Many Requests\"}")
+        assert take_down(harbor(), "10,11").answer == .Some(core.platforms.Cannot { detail: "1 of 2 posts of this thread are gone. X is limiting how often you post: Too Many Requests" })
+        // Nobody said yes to the money that a look costs.
+        assert look_up(core.senders.a_job(harbor(), core.senders.a_draft("New teas", "{}"))) is .NobodyKnows { .. } && core.calls.Desk.asked().len() == 5
+    } } }
+}
+
+test "a sign-in that ends in the middle is renewed once, written down first, and handed back" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { core.senders.Quiet, core.Place.At(home, home) } { provide { core.calls.Line.Made } {
+            let a = harbor()
+            core.accounts.save(home, "x", .{ id: a.id.clone(), name: a.name.clone(), facts: a.facts.clone(), keys: a.keys.clone() })?
+            let job = core.senders.a_job(a, core.senders.a_draft("New teas", "{}"))
+            give(401, "{\"title\":\"Unauthorized\"}")
+            give(200, "{\"access_token\":\"a-second-token\",\"refresh_token\":\"a-second-refresh\",\"expires_in\":7200}")
+            give(201, "{\"data\":{\"id\":\"10\"}}")
+            let told = send(job)
+            assert told.answer is .Out { .. } && told.renewed is .Some(now) && now.key("refresh") == "a-second-refresh"
+            assert core.accounts.all(home)?[0].key("token") == "a-second-token" && core.calls.Desk.asked()[2].contains("Bearer a-second-token")
+            // The next one starts with the old keys in its hand and does not use the first one twice.
+            give(401, "{\"title\":\"Unauthorized\"}")
+            give(201, "{\"data\":{\"id\":\"11\"}}")
+            assert send(job).answer is .Out { .. } && core.calls.Desk.asked().len() == 5
+            // Over for good. Whoever asked can see that it was the newest sign-in that was refused.
+            give(401, "{}")
+            give(400, "{\"error_description\":\"Value passed for the token a-second-refresh was invalid.\"}")
+            let newest = core.accounts.all(home)?[0].clone()
+            let over = send(core.senders.a_job(newest, core.senders.a_draft("New teas", "{}")))
+            assert over.answer == core.platforms.signed_out("X no longer accepts this sign-in: Value passed for the token [hidden] was invalid. Connect X again.") && over.renewed is .None
+            give(401, "{}")
+            give(401, "{}")
+            let late = send(job)
+            assert late.answer is .No { sign_in: true, .. } && late.renewed is .Some(tried) && core.accounts.same_keys(tried, newest) && core.accounts.end(home, tried)?
+        } }
+    }
+}

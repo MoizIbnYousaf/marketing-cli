@@ -1,0 +1,13 @@
+/// The web screens: where old addresses lead, and what the first picture is given.
+namespace server.screens
+
+test "every page of 0.10 has a place now" {
+    for (from, to) in MOVED {
+        let cut = from.find("?") ?? from.len()
+        let query: Vec<(str, str)> = if cut < from.len() { http.parse_query_pairs(from[cut + 1..from.len()])? } else { [] }
+        assert moved_to(from[0..cut], query) == .Some(to.clone())
+    }
+    assert moved_to("/skills/cmo", []) == .Some("/") && moved_to("/posts", []) == .None && moved_to("/settings", []) == .None
+    assert moved_to("/dashboard", [("tab", "elsewhere")]) == .Some("/activity")
+}
+

@@ -1,0 +1,63 @@
+/// What matters today: at most three things across all areas, always chosen the same way. What is broken or wrong where
+/// people see it, then what waits for the person, first what goes wrong without them, then what the CMO can do. In each
+/// of these the areas have a fixed order, and an area gets one place. While the set-up goes on its next step leads, and
+/// when that is the CMO's the CMO begins nothing else first.
+namespace core.areas
+
+@derive(std.Json)
+pub struct TodayStep {
+    @std.Json(rename: "do") pub how: str
+    pub ask: str
+    pub why: str
+    pub who: str
+    pub cost: Option<str>
+    pub area: str
+    pub skill: str
+    /// Which step of the set-up, the same one that `mktg start` names.
+    @std.Json(omit_empty) pub id: Option<core.start.StepId> = .None
+}
+
+const MOST: u64 = 3
+/// The goal leads, then what people see, then what feeds it.
+const ORDER: [str; 10] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors"]
+
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Kind { Repair, Mends, Person, Cmo }
+
+priv fn Area.is_repair(a: Area, place: u64) -> bool { a.state == .Broken && place == 0 }
+priv fn Area.kind(a: Area, place: u64) -> Kind { if a.is_repair(place) { .Repair } else if a.next[place].mends == .Some(true) { .Mends } else if a.next[place].who == "person" { .Person } else { .Cmo } }
+/// Its first step of this kind. `only_begun`: the CMO goes on with what they said yes to, and begins nothing.
+priv fn Area.first(a: Area, kind: Kind, only_begun: bool) -> Option<TodayStep> {
+    for i in 0..a.next.len() {
+        if a.kind(i) != kind || (only_begun && a.next[i].begun != .Some(true)) { continue }
+        let s = a.next[i].clone()
+        return .Some(TodayStep { how: s.how, ask: s.ask, why: s.why, who: s.who, cost: s.cost, area: a.area.clone(), skill: a.skill.clone() })
+    }
+    .None
+}
+
+pub fn today(areas: [Area], setup: Option<TodayStep>) -> Vec<TodayStep> {
+    let out: Vec<TodayStep> = []
+    if setup is .Some(s) { out.push(s.clone()) }
+    let is_ours = setup is .Some(s) && s.who == "cmo"
+    let kinds: [Kind; 4] = [.Repair, .Mends, .Person, .Cmo]
+    for kind in kinds {
+        for name in ORDER {
+            for a in areas { if a.area == name && out.len() < MOST && a.first(kind, is_ours && kind == .Cmo) is .Some(s) { out.push(s) } }
+        }
+    }
+    out
+}
+
+/// How far the set-up is, until it is done, and the other posts of the first week. `ask` is never a second question: the
+/// set-up asks its own.
+pub fn setup(root: str, home: str) -> Option<TodayStep> needs { Reads } {
+    let lead = core.start.setup(root, home)
+    let s = lead.step
+    if s.id == .Week { return .Some(setup_step(.Week, "I write this week's other posts, and you read each one before it goes out", "Your first post is out", "cmo")) }
+    if !s.open { return .None }
+    .Some(setup_step(s.id, if s.begun { "Go on with the set-up. Next: ${s.short}" } else { "Set up the marketing" }, lead.missing ?? "The set-up is not finished", if lead.is_theirs() { "person" } else { "cmo" }))
+}
+priv fn setup_step(id: core.start.StepId, ask: str, why: str, who: str) -> TodayStep {
+    .{ how: "mktg start --json", ask: ask.clone(), why: why.clone(), who: who.clone(), cost: .None, area: "setup", skill: "marketing-setup", id: .Some(id) }
+}

@@ -1,0 +1,107 @@
+namespace core.notebook
+
+const GROWTH: str = "{\"version\":1,\"goal\":{\"outcome\":\"30 paying cafes\",\"metric\":\"cafes\",\"start\":14,\"target\":30,\"by\":\"2099-06-01\",\"setOn\":\"2026-03-01\"},\"business\":{\"customers\":\"14 cafes\",\"hoursPerWeek\":4,\"budgetPerMonth\":0},\"readings\":[],\"focus\":null,\"moves\":[],\"plan\":null}"
+const THREE: [str; 3] = ["page", "friends", "search"]
+
+priv fn gap_of(part: str) -> str { "{\"part\":\"$part\",\"title\":\"Mend $part\",\"ours\":\"Write it and show it to you.\",\"needs\":\"You read two lines.\",\"minutes\":20,\"cost\":0,\"once\":true,\"sign\":\"3 of 5 say yes\",\"stop\":\"Fewer than 3 do\"}" }
+/// A page with a gap in each of the three parts, and nothing said to any of them.
+priv fn lay(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let gaps: Vec<str> = [gap_of(p) for p in THREE]
+    let parts: Vec<str> = ["\"$p\":{\"is\":\"leaks\",\"why\":\"Nobody can tell who it is for.\",\"proof\":[\"seen\"],\"on\":\"2026-03-01\"}" for p in THREE]
+    let page = "{\"version\":1,\"rev\":1,\"savedAt\":\"2026-03-01T09:00:00Z\",\"savedBy\":\"codex\",\"headline\":{\"text\":\"14 cafes pay now.\",\"proof\":[\"seen\"],\"on\":\"2026-03-01\"},\"offers\":[${std.text.join(gaps, ",")}],\"names\":{},\"blocks\":[],\"parts\":{${std.text.join(parts, ",")}},\"answers\":{},\"moving\":[],\"proof\":{\"seen\":{\"from\":\"person\",\"by\":\"Lena\",\"words\":\"Seven came from my visits\",\"at\":\"2026-03-01\"}}}"
+    ground.files.write_whole("$root/$FILE", page)?
+    ground.files.write_whole("$root/${core.growth.FILE}", GROWTH)?
+}
+priv fn said(choice: str, words: str) -> std.json.Value { ground.js.or_none("{\"choice\":\"$choice\",\"said\":\"$words\"}") ?? .Null }
+
+/// Where a gap is: on the page, on its way, in the plan, or kept with the answer that set it aside.
+priv fn places(n: Now, part: str) -> str {
+    let out: Vec<str> = []
+    let .Some(p) = n.page else { return "" }
+    for o in p.offers { if o.part == part { out.push("open") } }
+    for m in p.moving { if m.offer.part == part { out.push("yes") } }
+    for g in n.around.growth.gaps() { if g.part == part && !g.is_over() { out.push("yes") } }
+    if p.answers.lookup(part) is .Some(a) && a.offer is .Some(_) { out.push(if a.choice == .Later { "later" } else { "not-for-us" }) }
+    std.text.join(out, " ")
+}
+
+test "whatever they answer and in whatever order, each gap is in one place and their last words are kept" (seed: u64) {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let r = std.rand.seeded(seed)
+        let tmp = std.r#test.TempDir.with_prefix("notebook")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        lay(root)?
+        let stands: Vec<str> = ["open", "open", "open"]
+        let words: Vec<str> = ["", "", ""]
+        for step in 0..10 {
+            let i = r.below(3)
+            let choice = CHOICES[r.below(4)].clone()
+            let told = "Na gut, Schritt $step 好的"
+            let was = stands[i].clone()
+            // What a person can say to a gap that stands like that, and how it stands then.
+            let after: Option<str> = if choice == "take-back" { if was == "open" { .None } else { .Some("open") } }
+                else if choice == "yes" { if was is "open" | "yes" { .Some("yes") } else { .None } }
+                else if was == "yes" { .None } else { .Some(choice.clone()) }
+            let went = try { let _pressed = answer_gap(root, root, THREE[i], said(choice, told), .{ via: .Some("codex") }, false)?; true } catch { core.Refusal { .. } => false, core.growth.NotNow { .. } => false }
+            assert went == after.is_some()
+            if after is .Some(s) {
+                stands[i] = s.clone()
+                if !(was == "yes" && choice == "yes") { words[i] = if choice == "take-back" { "" } else { told } }
+            }
+            let now = settle(root, root, false)?
+            let files = "${std.sys.Fs.read_text("$root/$FILE")?}${std.sys.Fs.read_text("$root/${core.growth.FILE}")?}"
+            for n in 0..3 { assert places(now, THREE[n]) == stands[n] && files.contains(words[n]) }
+        }
+    }
+}
+
+test "a yes covers the words they read, and a yes that was stopped halfway is finished by whoever comes next" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("notebook")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        lay(root)?
+        let late = try { let _pressed = answer_gap(root, root, "page", said("yes", "Go"), .{ read: .Some("Mend page\nWrite a whole new site.\nYou read two lines. 20 minutes, no money.") }, false)?; "" } catch { core.growth.NotNow { why } => why.clone(), core.Refusal { message, .. } => message.clone() }
+        assert late == "Your CMO changed this while you read it. Please read it once more"
+        let shown = "Mend page\nWrite it and show it to you.\nYou read two lines. 20 minutes, no money."
+        assert answer_gap(root, root, "page", said("yes", "Go"), .{ read: .Some(shown) }, false)?.said.waiting == ["friends", "search"]
+
+        // The page was saved, and the program was gone before the plan was: then only the page knows of the yes.
+        let page = std.sys.Fs.read_text("$root/$FILE")?
+        ground.files.write_whole("$root/$FILE", page.replace("\"moving\": []", "\"moving\": [{\"offer\":${gap_of("page")},\"to\":\"plan\",\"said\":\"Go\",\"by\":\"Ana\",\"on\":\"2026-03-02\"}]"))?
+        ground.files.write_whole("$root/${core.growth.FILE}", GROWTH)?
+        let now = settle(root, root, false)?
+        assert places(now, "page") == "yes" && load(root)? is .Some(p) && p.moving.len() == 0
+        assert core.growth.load(root)?.gaps()[0].planned.answer is .Some(a) && a.by == "Ana" && a.words == .Some("Go")
+    }
+}
+
+test "a page that is damaged is left as it is, and every fault in it is said" {
+    provide { std.sys.Host, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("notebook")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        assert load(root)? is .None
+        lay(root)?
+        let page = std.sys.Fs.read_text("$root/$FILE")?
+        ground.files.write_whole("$root/$FILE", page.replace("\"rev\":1", "\"rev\":\"one\"").replace("\"is\":\"leaks\"", "\"is\":\"bad\""))?
+        let why = try { let _page = load(root)?; "" } catch { core.Refusal { message, .. } => message.clone() }
+        assert why.contains("is damaged") && why.contains("rev") && why.contains("page.is") && why.contains("search.is")
+    }
+}
+
+test "a quote is found in every writing, whatever the page did to its quotes and spaces" {
+    provide { ground.cmem.CMemory, ground.text.Icu } {
+        let long = "Our roastery opens at seven and we bring the beans before that, every single day of the week, to each cafe in the old town and by the harbour."
+        assert holds("$long Tell me \u{201c}by six\u{201d}, or don\u{2019}t come.", "tell me \"by six\", or don't  come") == .Some(true)
+        assert holds(long, "we close on sundays") == .Some(false)
+        // Too little on the page to say no: it may need a browser to show the rest.
+        assert holds("Loading", "we close on sundays") is .None
+        // These write no space between words, and are as many words all the same.
+        let japanese = "私たちの焙煎所は朝七時に開き、毎日その前に旧市街と港のすべてのカフェへ豆を届けます。遅れるときは前の日の六時までに必ず電話で知らせます。"
+        assert holds(japanese, "豆を届けます") == .Some(true) && holds(japanese, "日曜日は休みです") == .Some(false)
+        let thai = "โรงคั่วของเราเปิดเจ็ดโมงเช้าและส่งเมล็ดกาแฟก่อนเวลานั้นทุกวันไปยังร้านกาแฟทุกแห่งในเมืองเก่าและริมท่าเรือ ถ้าจะมาสายเราโทรบอกก่อนหกโมงเย็นของวันก่อนหน้า"
+        assert holds(thai, "ส่งเมล็ดกาแฟ") == .Some(true) && holds(thai, "ปิดวันอาทิตย์") == .Some(false)
+    }
+}

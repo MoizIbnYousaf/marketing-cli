@@ -1,0 +1,137 @@
+/// What the person hears at each point of connecting a place, and the one thing that comes next. Every state has its row
+/// in [[Point.next]]: a new one without a row does not compile.
+namespace core.connecting
+
+/// Everything the words depend on. `id`: the sign-in, when one is under way. `others`: how many more posts wait for the
+/// same press. `link`: the page that waits for the person; for a key, the field in Studio, when Studio is open. `slow`:
+/// the page has been open for a while. `here`: a browser opens on this computer.
+struct Point {
+    id: Option<str> = .None, place: core.places.Place, road: core.places.Road, state: State, post: Option<core.sending.Post>, others: u64 = 0
+    here: bool, link: Option<str> = .None, asks: Option<str> = .None, why: Option<str> = .None, account: Option<As> = .None
+    again: Option<core.sending.Name> = .None, tries: u64 = 0, slow: bool = false
+}
+
+const START: str = "mktg start --json"
+
+priv fn person(say: str, command: str, move do: Vec<str> = [], move example: std.json.Value = .Null) -> core.next.Step { .{ id: "connect", who: "person", say: .Some(say.clone()), do, example, command: .Some(command.clone()) } }
+priv fn agent(say: str, command: str, move do: Vec<str> = []) -> core.next.Step { .{ id: "connect", who: "agent", say: .Some(say.clone()), do, command: .Some(command.clone()) } }
+priv fn Point.ask(s: Point, say: str, move answers: Vec<core.next.Answer>, what: str = "What now?") -> core.next.Step {
+    .{ id: "connect", who: "person", say: .Some(say.clone()), do: [], question: .Some(core.next.Question { header: ground.text.first_units(s.place.name, 12), ask: what.clone(), answers }) }
+}
+
+/// Which way to begin once more: for the same account, for another one, or without a sign-in.
+@derive(Copy)
+priv enum How { Same, Another, ByHand }
+priv fn Point.connect(s: Point, how: How) -> str {
+    let words: Vec<str> = ["mktg accounts connect", s.place.id.clone()]
+    if s.post is .Some(p) { words.push("--post ${p.id}") }
+    match how {
+        .ByHand => words.push("--road by-hand")
+        .Another => words.push("--another")
+        .Same => if s.again is .Some(a) { words.push("--again ${core.accounts.quoted(a.id)}") }
+    }
+    words.push("--json")
+    std.text.join(words, " ")
+}
+priv fn Point.wait(s: Point) -> str { "mktg accounts wait ${s.id ?? ""} --json" }
+
+@derive(std.Json)
+struct Pasted { pasted: str }
+@derive(std.Json)
+struct Said { said: str }
+
+fn Point.next(s: Point) -> core.next.Step needs { std.sys.Clock, std.sys.Env } {
+    let (place, name) = (s.place.name.clone(), if s.account is .Some(a) { a.name.clone() } else { "" })
+    match s.state {
+        .Ready => if s.post is .Some(p) { person(core.by_hand.words(s.place, p.draft, s.here, s.link), "mktg outbox open ${p.id} --json") }
+            else if s.road == .Window { agent("You can use the $place composer without connecting an account to Studio. Sign in on $place if needed, check the draft and press Post yourself.", START) }
+            else { agent("You can post manually without connecting an account to Studio. Sign in on $place if needed, add the draft there and send it yourself.", START) }
+        .Waiting if s.slow => person("$place still waits for you. Press **Authorize** on its page when you are ready.", s.wait(), ["Go on with other work. Run the command again when they are back"])
+        // An agent's next command opens the page. In Studio the button for it stands right under this.
+        .Waiting => person("The page of $place comes next. Press **Authorize** there${s.goes_out()}.", s.wait(), ["If they say that the page cannot be reached, ask for its whole address and pass it on: mktg accounts answer"])
+        .Paste => {
+            let page = "Open this on your phone or computer, and press **Authorize**:\n\n${s.link ?? ""}\n\n"
+            let (say, pasted) = match s.asks ?? "" {
+                "address" => ("${page}After that the page says it cannot be reached. That is right. Copy the whole address from the top and send it to me.", "<the whole address>")
+                "code" => ("${page}Then copy the code from the page and send it to me.", "<the code>")
+                _ => ("${if s.why is .Some(why) { "$why " } else { "" }}What is your address on $place?", "<their address, such as mastodon.social>")
+            }
+            person("$say${s.then_out()}", "mktg accounts answer ${s.id ?? ""} --input - --json", ["Put what they send into the shape of example"], ground.js.of(Pasted { pasted }))
+        }
+        .Key => {
+            let how = if s.link is .Some(_) { "I open the field for it in Studio. Paste it there, and never here in the chat: it is a key." }
+                else { "Then type this in your own terminal, and paste it there: mktg accounts add ${s.place.id}${if s.place.id == "bluesky" { " --with-key" } else { "" }}. Never paste it here in the chat: it is a key." }
+            person("${key_words(s.place.id)} $how${s.then_out()}", s.wait())
+        }
+        .Connected => {
+            if s.post is .Some(p) && p.state == .SignIn {
+                return s.ask("This is connected as $name.", [
+                    .{ label: "Yes, send it", means: "It goes out as $name", command: "mktg outbox retry ${p.id} --input - --json", input: .Some(ground.js.of(Said { said: "<their words>" })) }
+                    .{ label: "Another account", means: "I open $place again", command: s.connect(.Another) }
+                ], "Shall it go out there?")
+            }
+            if s.post is .Some(p) && p.is_leaving() { return agent("$place is connected as $name, and your post is on its way.", if s.id is .Some(_) { s.wait() } else { START }) }
+            agent("${s.became()} From now on I can post there after your yes.${lasting(if s.account is .Some(a) { a.good_until.clone() } else { .None })}", START)
+        }
+        .Refused => s.ask(s.why ?? "$place said no, and nothing is connected.", [
+            .{ label: "Try again", means: "I open $place once more", command: s.connect(.Same) }
+            .{ label: "I paste it myself", means: "You get each post ready to send", command: s.connect(.ByHand) }
+        ])
+        .Expired => agent("That page has expired. Here is a fresh one.", s.connect(.Same))
+        .WrongAccount => s.ask("That was $name, and I need ${if s.again is .Some(a) { a.name.clone() } else { "" }}. Nothing was changed. Switch to the right account on $place's page, then I open it again.", [
+            .{ label: "I switched", means: "I open $place again", command: s.connect(.Same) }
+            .{ label: "Use the new one", means: "Posts go out as $name from now on", command: s.connect(.Another) }
+        ])
+        .NotThisPost => agent(s.why ?? "", START, ["Make a version that fits, and put it in as a new post"])
+        .NeedsPerson => person("To post on $place, I need one press from you on its page.", s.connect(.Same), ["Nobody is here now, so nothing was opened. Say this the next time you talk to them, then run the command"])
+        .Down if s.tries < 2 => agent("$place does not answer right now. I try again in ten minutes and tell you.", s.wait(), ["Go on with other work, and run the command in ten minutes"])
+        .Down => agent("$place still does not answer. I give you the post to send yourself.", s.connect(.ByHand))
+    }
+}
+
+/// How a person gets the key, in the words of the place. Its last step is always the pasting, which is said here.
+priv fn key_words(place: str) -> str needs { std.sys.Env } {
+    let .Some(a) = core.senders.about(place) else { return "" }
+    let steps = if a.key_steps.is_empty() { a.steps.clone() } else { a.key_steps.clone() }
+    let _ = steps.pop() ?? core.senders.Step { does: "" }
+    std.text.join(["${s.does}." for s in steps], " ")
+}
+
+/// How long it lasts, for a person. Two weeks to the hour is "two weeks".
+priv fn lasting(until: Option<str>) -> str needs { std.sys.Clock } {
+    let .Some(at) = until else { return " The sign-in does not end." }
+    let half = core.steps.DAY / 2
+    let is_two_weeks = std.i64.div_floor(core.steps.left(at) + half, core.steps.DAY) == 14
+    " The sign-in lasts ${if is_two_weeks { "two weeks" } else { "until ${core.days.plain_at(at)}" }}, and I tell you before it ends."
+}
+
+fn core.sending.Post.is_due(p: core.sending.Post) -> bool needs { std.sys.Clock } { core.steps.left(p.send_at) <= 0 }
+/// It goes out in this moment, or in the next.
+fn core.sending.Post.is_leaving(p: core.sending.Post) -> bool needs { std.sys.Clock } { p.state == .Sending || (p.state == .Scheduled && p.tries == 0 && p.is_due()) }
+
+/// Which post goes, and when, that waited for this. Whoever only signs in again hears of it here.
+priv fn Point.goes_out(s: Point) -> str needs { std.sys.Clock } {
+    let .Some(p) = s.post else { return "" }
+    if p.state != .SignIn { return "" }
+    let words = core.html.clip(core.person.flat(p.draft.text), 40)
+    let post = ", and your post ${if words == "" { "" } else { "\"$words\" " }}goes out"
+    if !p.is_due() { "$post on ${core.days.plain_at(p.send_at)}" } else if s.others > 0 { ", and your ${s.others + 1} posts go out" } else { post }
+}
+/// The same for what takes more than a press. Nothing goes out that they were not told of.
+priv fn Point.then_out(s: Point) -> str needs { std.sys.Clock } {
+    let .Some(p) = s.post else { return "" }
+    if p.state != .SignIn || !p.is_due() || (s.others == 0 && s.again is .None) { return "" }
+    " Then your ${if s.others > 0 { "${s.others + 1} posts" } else { "post" }} can go out."
+}
+/// What became of it, in place of "it is connected" when it is out.
+priv fn Point.became(s: Point) -> str needs { std.sys.Clock } {
+    let is = "${s.place.name} is connected as ${if s.account is .Some(a) { a.name.clone() } else { "" }}"
+    let .Some(p) = s.post else { return "$is." }
+    let why = if p.detail is .Some(d) { " $d" } else { "" }
+    match p.state {
+        .Sent => "It is out${if p.url is .Some(u) { ": $u" } else { "" }}."
+        .Scheduled => if p.is_due() { "$is. Your post is not out yet:$why I try again by myself." } else { "$is, and your post goes out on ${core.days.plain_at(p.send_at)}." }
+        .Failed | .Unclear | .Late => "$is. Your post did not go out as it should:$why"
+        _ => "$is."
+    }
+}

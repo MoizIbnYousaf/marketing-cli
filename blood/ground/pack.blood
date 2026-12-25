@@ -1,0 +1,47 @@
+/// Files that travel inside a program: help, skills, descriptions. A pack is one text that a person can change too: a
+/// line `=== name` before each file, and a new line after it. No line inside a file begins with `=== `.
+///
+/// A program puts its pack in with `#embed` in a C file of its own, see `mktg/inside.c`.
+namespace ground.pack
+
+/// Where each file of the pack stands. Made once, at the start.
+pub struct Pack { priv places: Map<str, Place>, pub names: Vec<str> }
+
+@derive(Copy)
+struct Place { from: u64, size: u64 }
+
+const HEAD: str = "=== "
+
+/// `start` and `size` are where the pack lies in the program. `None` when it is broken, which only a
+/// wrong build can cause.
+pub fn open(start: u64, size: u64) -> Option<Pack> needs { ground.cmem.CMemory } {
+    let all = ground.cmem.bytes_at(start, size)
+    if !std.bytes.starts_with(all, std.bytes.of_str(HEAD)) || all[size - 1] != '\n' { return .None }
+    let p = Pack { places: Map.new(), names: [] }
+    let at: u64 = 0
+    while at < size {
+        let from = std.bytes.find_byte(all, at, size, '\n') + 1
+        // Without another file the new line at the end of the pack ends this one.
+        let end = std.num.min(std.bytes.find(all, from, size, std.bytes.of_str("\n$HEAD")), size - 1)
+        if end < from || std.bytes.starts_with(all[from..end], std.bytes.of_str(HEAD)) { return .None }
+        let name = std.text.from_utf8_lossy(all[at + HEAD.len()..from - 1])
+        p.names.push(name.clone())
+        p.places.insert(name, Place { from: start + from, size: end - from })
+        at = end + 1
+    }
+    .Some(p)
+}
+
+/// A pack without files.
+pub fn empty() -> Pack { Pack { places: Map.new(), names: [] } }
+
+pub fn Pack.file(p: Pack, name: str) -> Option<Vec<u8>> needs { ground.cmem.CMemory } {
+    let place = p.places.lookup(name)?
+    .Some(ground.cmem.bytes_at(place.from, place.size))
+}
+
+pub fn Pack.size(p: Pack, name: str) -> Option<u64> { if p.places.lookup(name) is .Some(place) { .Some(place.size) } else { .None } }
+
+pub fn Pack.text(p: Pack, name: str) -> Option<str> needs { ground.cmem.CMemory } {
+    .Some(std.text.from_utf8_lossy(p.file(name)?))
+}

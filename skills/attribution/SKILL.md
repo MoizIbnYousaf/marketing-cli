@@ -1,6 +1,6 @@
 ---
 name: attribution
-description: "Work out which marketing drives revenue, or decide whether a channel is working, which numbers to trust, or how to credit dark social and podcasts: attribution models, over-claiming platforms, MMM, holdout tests, and self-reported attribution. For tracking plans and UTMs, see cmo. For pixels and CAPI, see conversion-tracking. For AI search blind spots, see ai-seo."
+description: "Find out where customers come from, whether a channel is worth its money, which numbers to trust when tools disagree, or how to credit podcasts and word of mouth: attribution models, over-claiming platforms, MMM, holdout tests, and self-reported attribution. For pixels, CAPI and missing conversions, see conversion-tracking. For what AI answers say about you, see ai-seo."
 category: conversion
 tier: must-have
 reads:
@@ -10,112 +10,99 @@ reads:
 writes:
   - marketing/attribution/report.md
   - brand/learnings.md
-triggers:
-  - attribution
-  - attribution model
-  - multi-touch attribution
-  - first-touch
-  - last-touch
-  - incrementality
-  - holdout test
-  - self-reported attribution
-  - dark social
-  - media mix modeling
-  - MMM
 metadata:
   version: 1.2.1
 ---
 
 # Attribution
 
-You help users answer the hardest question in marketing: **which of my efforts actually caused this conversion and this revenue?** Attribution is where marketers lose the most money - to channels that look good in one dashboard and terrible in another, to "direct" and "branded search" that hide the real source, and to models that quietly encode an opinion as if it were fact.
+Answer the question every owner has: **where do our customers come from, and which of the things I pay for or spend evenings on is worth it?** No tool knows. Each one shows its own part and claims the sale. Your job is an answer good enough to decide with, and honest about what it rests on.
 
-This skill has two pillars. Know which one the user needs before you dive in:
+## On Activation
 
-- **(A) Interpretation**: choosing an attribution model, picking a measurement approach, and *reconciling the conflicting numbers* your tools report. This applies to everyone, even with zero engineering.
-- **(B) Own your attribution (first-party)**: instrumenting and stitching attribution *yourself* when you control the site/app. This is the build track. Use it when the user says "I want to track this myself" or is hitting a conversion that lives on a domain they don't own.
+1. Read `brand/stack.md`, `brand/positioning.md` and `brand/learnings.md` when they exist, and `mktg grow --json` for the goal and the counts already saved.
+2. Name the decision first: more of what, less of what, stop what? With no decision behind it, one table is enough.
+3. Choose the road by the number of new customers in the period.
 
-Most requests start with (A). Reach for (B) only when they control the surface and want to build.
+| New customers | Road |
+|---|---|
+| Under about 50 | Few sales, below. No model says anything at this size |
+| More, and tools that disagree | [interpretation-and-first-party.md](references/interpretation-and-first-party.md), Pillar A |
+| They own the site and want the journey recorded, or the sale happens on another domain (a booking tool, a hosted checkout) | [first-party-tracking.md](references/first-party-tracking.md) |
 
-Product context: check for `brand/stack.md`, `brand/positioning.md`, and `brand/learnings.md` first and read them if present. Business type, sales cycle, and primary conversion drive almost every recommendation here.
+## Few sales: go through them one by one
 
-## Boundaries - what this skill does NOT own
+1. List every new customer of the last two or three months from the shop, the payment provider or the inbox: date, what they paid, the first trace (link, campaign, first page, first mail).
+2. Fill the gaps by asking, in one line: **"How did you first hear about us, and what made you buy now?"** The first half finds the source, the second the push. Put the question on the order, booking or signup page from today, as free text. The owner sends the messages, or says yes to yours.
+3. Keep what they said and what the link says in two columns. They answer two questions: where it began, and what they clicked last. Never overwrite one with the other.
+4. Group by source, with people, money, cost, and the owner's own hours.
 
-State these up front so you don't rebuild neighboring skills:
+| Source | Customers | Paid | Cost | Hours | Read |
+|---|---|---|---|---|---|
+| A friend told them | 7 of 19 | $610 | $0 | 0 | Nobody asks for this yet |
+| Search advert | 5 of 19 | $290 | $340 | 2 | Costs more than the first order brings. Do they order again? |
+| Instagram | 3 of 19 | $95 | $0 | 10 | Ten evenings for three small orders |
+| Unknown | 4 of 19 | $300 | | | Ask them |
 
-- **General event tracking, tracking plans, UTM setup, GA4/GTM** → **conversion-tracking**. Attribution *assumes tracking exists*. The line: tracking = "what events and how to fire them"; attribution = "how touches join to conversions and survive to revenue."
-- **Ad-platform pixels, CAPI, server-side conversion tracking** → **conversion-tracking**. Attribution consumes platform-reported numbers and corrects for their bias; it doesn't set up the pixels.
-- **Pipeline stages, lead lifecycle, CRM revenue dashboards** → the CRM owner's job; no shipped skill covers it. Attribution feeds pipeline data; it doesn't define stages.
-- **Showing up in / measuring AI search** → **ai-seo**. Attribution names AI traffic as a blind spot only.
+Say it in counts ("7 of 19"). The unknown stay in the table: leaving them out makes every other row look surer than it is. Then one advice: do more of what works and nobody pushes yet, before cutting anything.
 
----
+To learn whether a paid channel causes sales, pause it for two or three weeks with nothing else changing, and watch **all** sales rather than its own report. Ask the owner first, and say what it may cost.
 
 ## Core Pillars (Load Detail on Demand)
 
-Full attribution models, platform availability notes (2023 GA4/Google Ads retirements), measurement paradigms (MTA / MMM / Incrementality), self-reported attribution, source reconciliation/normalization, blind spots, business-type forks, and the first-party `identify()` + third-party webhook stitch live in [references/interpretation-and-first-party.md](references/interpretation-and-first-party.md).
+**Trigger:** "where do our customers come from", "which channel brings customers", "which channel is worth it", "does the flyer bring anybody in", "can we stop paying for this"
 
-Non-negotiable rules:
-- Attribution is directional, not truth; never sum across ad platforms claiming the same conversion.
-- Normalize currency, timezone, entity IDs, and status vocabulary before comparing tools.
-- Pick one conversion-count source of truth (CRM/backend), then explain channel credit separately.
-- On first-party third-party-domain stitches, fail closed on PII (never smuggle email/authenticated IDs) and exclude OAuth/checkout/self-referrals.
-- For worked examples, see [references/attribution-models.md](references/attribution-models.md), [references/measurement-paradigms.md](references/measurement-paradigms.md), [references/demo-attribution.md](references/demo-attribution.md), [references/by-business-type.md](references/by-business-type.md), and [references/first-party-tracking.md](references/first-party-tracking.md).
+Whatever the size:
 
-## Output format
+- **One count of sales,** from where the money is: shop, payment provider or CRM. Everything else explains where those came from.
+- **Never add up what platforms claim.** Google 80 and Meta 100 with 120 orders is 120 orders with two claimants.
+- Same currency, time zone, days and meaning of "sale" before you compare two tools.
+- "Direct" and searches for your own name are where people arrive who heard of you elsewhere. Do not praise them as channels, and do not cut what feeds them.
+- A model hands out credit. It does not show cause. Only holding something back does.
+- Every number carries its source and its dates.
 
-Deliver an **attribution readout**, not a data dump:
+| Read | When |
+|---|---|
+| [attribution-models.md](references/attribution-models.md) | Two models disagree, or one must be chosen: the same journey scored six ways |
+| [demo-attribution.md](references/demo-attribution.md) | Sales go through a demo or a call |
+| [by-business-type.md](references/by-business-type.md) | Long sales with several people, or a shop with real advertising money |
+| [measurement-paradigms.md](references/measurement-paradigms.md) | Holdout tests, mix models (MMM), and how to read their result |
+
+## Where the numbers are
+
+Read-only through `mktg tool`, when its key is set (`mktg tool --list --json` shows which): `ga4`, `plausible`, `google-search-console`, `google-ads`, `meta-ads`, `dub` for links, `paddle` for money. Otherwise ask for an export, or for the numbers on their screen.
+
+## What you give back
+
+Save it as `marketing/attribution/report.md`, the answer first:
 
 ```markdown
-# Attribution Readout - [date]
+# Where customers come from: <dates>
 
-## The question
-[What decision this informs - e.g. "where should next quarter's budget go?"]
+<The answer in two sentences, and what to do.>
 
-## Source of truth
-[Which system defines the conversion count, and why]
+| Source | Customers | Paid | Cost | What they said | What the link says | How sure |
+|---|---|---|---|---|---|---|
 
-## What each source says
-| Channel / metric | Platform-reported | GA | CRM | Self-reported | Delta vs. source of truth | Tolerance | Our read |
-|---------|------------------|----|----|--------------|------|------|----------|
-| Revenue, Nov 1–30 UTC (finance check) | Stripe: $48,200 | - | QuickBooks (truth): $46,900 | - | Stripe +2.8% | ±3% (refunds, fees, payout timing) | Within tolerance; no action |
-[De-duped against source of truth; not summed. Investigate any delta outside its tolerance. Label every figure with source and date range.]
-
-## Model comparison (for long cycles)
-[First-touch vs last-touch side by side; the gap is the insight]
-
-## Confidence & gaps
-[The attribution gap, the blind spots, what we can't see]
-
-## Recommendation
-[Allocation call with confidence levels; the tiebreaker test worth running]
+- Counted in: <the one place, with dates>
+- Platforms claim: <Google 80, Meta 100> against <120> orders
+- We cannot see: <the unknown, and what would show it>
+- Next: <one change, the count to watch, the date>
 ```
 
-## Tool Integrations
+For long sales add first and last touch side by side: the gap between them is the finding. Compared two money systems? Give the difference, and the difference you would expect (refunds, fees, payout days).
 
-Use `mktg tool` for local zero-dep connectors (including `ga4`, `plausible`, `dub`, `google-search-console`, `google-ads`, `meta-ads`, and `paddle`) or connect your analytics platform directly:
-
-| Tool | Fits | Notes |
-|------|------|-------|
-| **PostHog** | First-party attribution, identify/merge, funnels | Self-host or cloud |
-| **GA4** | Web analytics, model comparison, user-id stitching | Available via `mktg tool ga4` |
-| **Plausible** | Lightweight privacy-first UTM and source readout | Available via `mktg tool plausible` |
-| **Dub** | Short-link and click attribution | Available via `mktg tool dub` |
-| **Segment** | CDP to route identify/track to every destination | Server or client SDK |
-| **HubSpot** | CRM lead-source and self-reported fields | API or native integration |
-| **Salesforce** | CRM as revenue source of truth | API or native integration |
-| **Paddle** | SaaS MoR revenue truth for reconciliation | Available via `mktg tool paddle` |
-
----
+Save the lesson with `mktg brand append-learning`. A change of money or hours is a move: `mktg grow propose --input`, with these counts as its proof.
 
 ## Anti-Patterns
 
-- Summing platform-reported conversions across Meta, Google, and LinkedIn as if they were a real total.
-- Treating first-touch or last-touch as objective truth instead of stating the model's bias.
-- Ignoring dark social, brand search spillover, or self-reported attribution in multi-touch cycles.
+- **Adding up platform reports:** the total is larger than the business, and money follows whoever claims loudest.
+- **Cutting what starts the story because it never finishes it:** the podcast goes, and two months later "direct" falls too.
+- **Changing the model until a channel looks good:** nobody believes the next report.
+- **Percentages of twelve people:** one more customer turns the ranking round.
 
 ## Related Skills
 
-- **cmo** (`references/analytics-guide.md`): event tracking, tracking plans, UTMs, and GA4/GTM setup before attribution.
-- **conversion-tracking**: ad-platform pixels, CAPI, server-side conversion tracking, and tracking audits.
-- **ai-seo**: the AI-search attribution blind spot in depth.
-- **ab-testing**: controlled experiments and the incrementality mindset applied to on-site changes.
+- **conversion-tracking**: sales are missing or counted twice, pixels, server-side events. **cmo** (its analytics guide): named links (UTMs), and what to count at all.
+- **ai-seo**: what assistants say about you. Their part in a sale is mostly invisible here.
+- **ads**: what to do with the advertising money. **ab-testing**: whether a change on the site helped.

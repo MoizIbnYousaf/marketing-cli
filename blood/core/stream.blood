@@ -1,0 +1,148 @@
+/// What the person says and presses, in the order it happened, for an agent that listens the whole time. The database
+/// writes the lines itself (`014_stream.sql`), so none is forgotten, whichever program made the change. Here an agent
+/// gets each of them once: see [[start]], [[next]] and [[got]].
+namespace core.stream
+
+/// The post that a line is about, with its own words, so that nobody has to ask for them.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct OfPost { pub id: i64, pub title: str, pub status: str, pub due_at: Option<str>, pub rev: i64, pub words: Vec<Words> }
+@derive(std.Eq, std.Json, std.Show)
+pub struct Words { pub platform: str, pub text: str }
+
+/// One thing the person did. `n`: its number, which only grows. What is not there is left out.
+@derive(std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Line {
+    pub n: i64
+    /// message, answer, point, feedback: words of theirs, answered with their `id`. yes, no, back, edited, moved,
+    /// posted: what they did with a post. doubt: what they say to words that the CMO was not sure of.
+    pub kind: str
+    @std.Json(omit_empty) pub id: Option<i64> = .None
+    pub text: str
+    pub at: str
+    @std.Json(omit_empty) pub about: Option<core.requests.About> = .None
+    @std.Json(omit_empty) pub post: Option<OfPost> = .None
+    @std.Json(omit_empty) pub change: Option<core.posts.WordChange> = .None
+    @std.Json(omit_empty) pub doubt: Option<core.doubts.Doubt> = .None
+    @std.Json(omit_empty) pub on_its_way: Option<core.requests.OnItsWay> = .None
+    @std.Json(omit_empty) pub pictures: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub question: Option<str> = .None
+    @std.Json(omit_empty) pub passed_on_by: Option<str> = .None
+    /// The agent may have had this line before. It is the same one, by its number.
+    @std.Json(omit_empty) pub again: Option<bool> = .None
+}
+
+/// Where an agent begins. `after`: the last number that it has. `owed`: messages up to there that still wait for an answer.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct Start { pub after: i64, pub owed: i64, pub new: i64 }
+
+const MOST: i64 = 200
+
+priv const OWED: str = "FROM stream s JOIN agent_requests r ON r.id = s.request_id WHERE s.n <= ? AND r.state <> 'done' AND NOT EXISTS (SELECT 1 FROM agent_requests a WHERE a.answers = r.id)"
+
+/// The number of the newest line.
+pub fn newest() -> i64 needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT COALESCE(MAX(n), 0) AS n FROM stream", [])?.int(0, "n") }
+
+/// Who waits for the person has the role, or nobody has it. `since`: the last number that the agent has by its own
+/// count, and then it gets everything after it. Without it, it goes on after the last one it got here. An agent that
+/// was never here gets what waits for an answer, and no history.
+pub fn start(agent: str, since: Option<i64>) -> Start needs { core.World } fails { core.Refusal } {
+    core.posts.signs(agent)?
+    core.agents.for_the_cmo(agent)?
+    let top = newest()?
+    if since is .Some(n) && n > top {
+        fail core.invalid("There is no line $n yet. The newest one is $top", ["Leave --since out: mktg knows what $agent has heard"])
+    }
+    let had = core.sql.rows("SELECT heard FROM heard WHERE agent = ?", [.Text(agent.clone())])?
+    let after = since ?? (if had.rows.len() > 0 { had.int(0, "heard") } else { top })
+    core.change<(), core.Refusal>(false) { mut told =>
+        core.agents.follows(agent, mut told)?
+        let _new = core.sql.run("INSERT INTO heard (agent, offered, heard) VALUES (?, ?, ?) ON CONFLICT (agent) DO UPDATE SET heard = excluded.heard, offered = MAX(offered, excluded.heard)", [.Text(agent.clone()), .Int(after), .Int(after)])?
+    }?
+    let owed = if since is .Some(_) { 0 } else { core.sql.rows("SELECT COUNT(*) AS n $OWED", [.Int(after)])?.int(0, "n") }
+    Start { after, owed, new: core.sql.rows("SELECT COUNT(*) AS n FROM stream WHERE n > ?", [.Int(after)])?.int(0, "n") }
+}
+
+/// The messages up to `after` that nobody answered: this agent, or the one before it, stopped in the middle.
+pub fn owed(agent: str, after: i64) -> Vec<Line> needs { core.World } fails { core.Refusal } {
+    core.change<Vec<Line>, core.Refusal>(false) { mut told => {
+        let r = core.sql.rows("SELECT s.* $OWED ORDER BY s.n", [.Int(after)])?
+        let out: Vec<Line> = []
+        for i in 0..r.rows.len() { if line(r, i)? is .Some(l) { out.push(Line { again: .Some(true), ..l }) } }
+        in_hand(agent, out, mut told)?
+        out
+    } }?
+}
+
+/// The next lines after what this agent has got, oldest first, and the number up to which that is everything. What it
+/// gets now the person can no longer take back. A message that somebody has answered already is nobody's work, so it is
+/// passed over, unless the agent counts for itself (`all`).
+pub struct Next { pub lines: Vec<Line>, pub upto: i64 }
+pub fn next(agent: str, all: bool) -> Next needs { core.World } fails { core.Refusal } {
+    if core.sql.rows("SELECT 1 FROM stream WHERE n > (SELECT heard FROM heard WHERE agent = ?) LIMIT 1", [.Text(agent.clone())])?.rows.len() == 0 { return Next { lines: [], upto: 0 } }
+    core.change<Next, core.Refusal>(false) { mut told => {
+        core.agents.for_the_cmo(agent)?
+        let at = core.sql.rows("SELECT offered, heard FROM heard WHERE agent = ?", [.Text(agent.clone())])?
+        let r = core.sql.rows("SELECT * FROM stream WHERE n > ? ORDER BY n LIMIT ?", [.Int(at.int(0, "heard")), .Int(MOST)])?
+        let out: Vec<Line> = []
+        let upto = at.int(0, "heard")
+        for i in 0..r.rows.len() {
+            upto = r.int(i, "n")
+            let .Some(l) = line(r, i)? else { continue }
+            if !all && l.id is .Some(id) && core.requests.is_done(id)? { continue }
+            out.push(Line { again: if l.n <= at.int(0, "offered") { .Some(true) } else { .None }, ..l })
+        }
+        let _one = core.sql.run("UPDATE heard SET offered = MAX(offered, ?) WHERE agent = ?", [.Int(upto), .Text(agent.clone())])?
+        in_hand(agent, out, mut told)?
+        Next { lines: out, upto }
+    } }?
+}
+
+/// The agent has everything up to `upto`.
+pub fn got(agent: str, upto: i64) needs { ground.db.Db } fails { core.Refusal } {
+    let _one = core.sql.run("UPDATE heard SET heard = MAX(heard, ?) WHERE agent = ?", [.Int(upto), .Text(agent.clone())])?
+}
+
+priv fn in_hand(agent: str, lines: Vec<Line>, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let ids: Vec<i64> = []
+    for l in lines { if l.id is .Some(id) { ids.push(id) } }
+    if ids.len() == 0 { return }
+    core.agents.note_seen(agent, "Read your message", .None, .None, mut told)?
+    core.requests.seen_now(agent, ids, mut told)?
+}
+
+/// `.None`: what it was about is gone.
+priv fn line(r: ground.db.Rows, i: u64) -> Option<Line> needs { core.World } fails { core.Refusal } {
+    let n = r.int(i, "n")
+    if r.maybe_int(i, "request_id") is .Some(id) { return said(n, id)? }
+    if r.maybe_int(i, "event_id") is .Some(id) { return pressed(n, r.text(i, "kind"), id)? }
+    if r.maybe_int(i, "doubt_id") is .Some(id) && core.doubts.find(id)? is .Some(d) {
+        return .Some(Line { n, kind: "doubt", text: (d.said ?? "").clone(), at: (d.answered_at ?? "").clone(), post: if d.post is .Some(p) { post(p)? } else { .None }, doubt: .Some(d.clone()) })
+    }
+    .None
+}
+
+priv fn said(n: i64, id: i64) -> Option<Line> needs { core.World } fails { core.Refusal } {
+    let .Some(r) = core.requests.one(id)? else { return .None }
+    let on: Option<i64> = if r.post_id is .Some(_) { r.post_id } else if r.about is .Some(a) { a.post } else { .None }
+    .Some(Line {
+        n, id: .Some(id), text: r.text, at: r.created_at
+        kind: if r.question is .Some(_) { "answer" } else if on is .Some(_) { "feedback" } else if r.about is .Some(_) { "point" } else { "message" }
+        about: r.about, post: if on is .Some(p) { post(p)? } else { .None }, on_its_way: r.on_its_way, question: r.question, passed_on_by: r.passed_on_by
+        pictures: if r.pictures.len() > 0 { .Some(r.pictures) } else { .None }
+    })
+}
+
+priv fn pressed(n: i64, kind: str, id: i64) -> Option<Line> needs { core.World } fails { core.Refusal } {
+    let e = core.sql.rows("SELECT * FROM post_events WHERE id = ?", [.Int(id)])?
+    if e.rows.len() == 0 { return .None }
+    let word = match kind { "approved" => "yes", "skipped" => "no", "undone" => "back", "delivered" => "posted", other => other.clone() }
+    let change: Option<core.posts.WordChange> = if e.maybe(0, "change") is .Some(json) { ground.js.decoded<core.posts.WordChange>(json) } else { .None }
+    .Some(Line { n, kind: word, text: e.text(0, "text"), at: e.text(0, "created_at"), post: post(e.int(0, "post_id"))?, change })
+}
+
+priv fn post(id: i64) -> Option<OfPost> needs { ground.db.Db } fails { core.Refusal } {
+    let .Some(p) = core.posts.there(id)? else { return .None }
+    .Some(OfPost { id: p.id, title: p.title.clone(), status: core.posts.name_of(p.status), due_at: p.due_at.clone(), rev: p.rev, words: [Words { platform: v.platform.clone(), text: v.text.clone() } for v in p.versions] })
+}

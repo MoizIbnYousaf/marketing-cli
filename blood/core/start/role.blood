@@ -1,0 +1,44 @@
+/// The CMO role in the Studio that is open on this very folder. The agent that sets the marketing up gets it when nobody
+/// has it. It is never taken from another one.
+namespace core.start
+
+/// Who runs this. `app`: the program it runs in.
+@derive(std.Json)
+pub struct Me { pub agent: str, @std.Json(omit_empty) pub app: Option<str> = .None }
+
+/// `cmo`: who has it now. `notes`: what the one who runs this has to know about it.
+pub struct Role { pub cmo: Option<str> = .None, pub notes: Vec<str> = [] }
+
+@derive(std.Json)
+struct Take { agent: str, @std.Json(omit_empty) app: Option<str>, because: str = "Sets up the marketing", @std.Json(omit_empty) doing: Option<str> }
+
+const WRITES_WEEK: str = "Writes this week's posts"
+
+/// One at a time, so two agents that set the same project up do not both find the role free.
+pub fn role(me: Option<Me>, next: core.next.Step) -> Role needs { Walks } {
+    let doing: Option<str> = if next.id == "week" && next.who == "agent" { .Some(WRITES_WEEK.clone()) } else { .None }
+    let asked: Result<Option<str>, core.Refusal> = try { one_at_a_time(core.Place.root(), false, { => free_role(me, doing)? })? }
+    match asked {
+        .Err(r) => if r.code == "BUSY" { Role {} } else { Role { notes: [r.in_a_line()] } }
+        .Ok(.None) => Role { notes: ["Nobody is the CMO in Marketing Studio yet. Add --as <your name> to the next command and you are"] }
+        .Ok(.Some(cmo)) => {
+            let notes: Vec<str> = if me is .Some(m) && ground.text.lower(m.agent) != ground.text.lower(cmo) { ["$cmo is the CMO here. Take over only when the person asks you to: mktg cmo take --as ${m.agent}"] } else { [] }
+            Role { cmo: .Some(cmo.clone()), notes }
+        }
+    }
+}
+
+/// For whoever opens Studio. Nothing depends on it, so what goes wrong here is said by the next command.
+pub fn take_role(me: Me) needs { Beside, core.Place, ground.files.Turns, ground.text.Icu } {
+    // Who has it now is told by the next command.
+    let _ = one_at_a_time(core.Place.root(), false, { => free_role(.Some(me.clone()), .None)? }) catch { core.Refusal { .. } => Option<str>.None }
+}
+
+priv fn holder(now: std.json.Value) -> Option<str> { core.shape.text(core.shape.child(now, "cmo"), "agent") }
+/// `doing`: what it has in hand now, for the person to see.
+priv fn free_role(me: Option<Me>, doing: Option<str>) -> Option<str> needs { Beside, ground.text.Icu } fails { core.Refusal } {
+    let now = holder(Beside.ask("GET", "/api/cmo", .None)?)
+    let m = me ?? return now
+    if now is .Some(there) && (doing is .None || ground.text.lower(there) != ground.text.lower(m.agent)) { return now }
+    holder(Beside.ask("POST", "/api/cmo/take", .Some(ground.js.of(Take { agent: m.agent.clone(), app: m.app.clone(), doing: doing.clone() })))?)
+}

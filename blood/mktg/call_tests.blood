@@ -1,0 +1,17 @@
+namespace mktg.call
+
+priv fn of(text: str) -> Option<u64> fails { NoNumber } {
+    let c = Call { shared: Shared { json: true, cwd: "/" }, flags: Map.new(), words: [] }
+    c.flags.insert("--budget", [text.clone()])
+    budget(c)?
+}
+
+test "a budget is a number of tokens from 1, and one that is too large to count means all of them" {
+    assert of("2000 tokens")? == .Some(2_000) && of("99999999999999999999")? == .Some(MOST_TOKENS) && of("18446744073709551615")? == .Some(MOST_TOKENS)
+    for wrong in ["0", "-5", "many", ""] { assert (try of(wrong)) is .Err(_) }
+}
+
+test "an empty word behind a flag is meant for it, and no word of its own" {
+    let c = read(Shared { json: true, cwd: "/" }, ["run", "--max-credits", "", "breadbox.example", "--dry", ""], ground.js.or_null("{\"flags\":[{\"name\":\"--dry\",\"type\":\"boolean\"}]}"))
+    assert c.has("--max-credits") && c.text("--max-credits") is .None && c.words == ["run", "breadbox.example", ""]
+}

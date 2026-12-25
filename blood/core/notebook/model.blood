@@ -1,0 +1,155 @@
+/// The shape of `marketing/notebook.json`, and what the person said to it.
+namespace core.notebook
+
+pub const FILE: str = "marketing/notebook.json"
+
+/// What the CMO thinks of one part of the marketing.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Verdict { Works, Leaks, Missing, NotForYou, NotLooked }
+pub const VERDICTS: [Verdict; 5] = [.Works, .Leaks, .Missing, .NotForYou, .NotLooked]
+const VERDICT_NAMES: [str; 5] = ["works", "leaks", "missing", "not-for-you", "not-looked"]
+pub fn Verdict.name(v: Verdict) -> str { for i in 0..5 { if VERDICTS[i] == v { return VERDICT_NAMES[i].clone() } }; "" }
+/// What the page calls it.
+pub fn Verdict.called(v: Verdict) -> str { match v { .Works => "Works", .Leaks => "Loses people", .Missing => "Not there yet", .NotForYou => "Not for you", .NotLooked => "Could not look" } }
+
+/// What a sentence rests on. The program fills in every day, and `checked`: whether it saw the words itself.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "from", rename_all: "camelCase")
+pub enum Proof {
+    Page { url: str, words: str, at: str, checked: bool }
+    Look { text: str, url: str, at: str, checked: bool }
+    /// Its name and value as they were that day.
+    Number { number: str, name: str, was: std.json.Value, at: str }
+    Nothing { looked: str, url: Option<str>, at: str }
+    Person { by: str, words: str, at: str }
+}
+/// The words that a sentence may lean on.
+pub fn Proof.words(p: Proof) -> str {
+    match p { .Number { name, was, .. } => "$name: ${plain(was)}", .Nothing { looked, .. } => looked.clone(), .Look { text, .. } => text.clone(), .Page { words, .. } => words.clone(), .Person { words, .. } => words.clone() }
+}
+pub fn Proof.day(p: Proof) -> str { match p { .Page { at, .. } => at.clone(), .Look { at, .. } => at.clone(), .Number { at, .. } => at.clone(), .Nothing { at, .. } => at.clone(), .Person { at, .. } => at.clone() } }
+pub fn Proof.link(p: Proof) -> Option<str> { match p { .Page { url, .. } => .Some(url.clone()), .Look { url, .. } => .Some(url.clone()), .Nothing { url, .. } => url.clone(), _ => .None } }
+pub fn Proof.is_checked(p: Proof) -> bool { match p { .Page { checked, .. } => checked, .Look { checked, .. } => checked, _ => true } }
+/// Whether both say the same. The day they were looked at is no difference.
+pub fn Proof.same_fact(a: Proof, b: Proof) -> bool { a.kind() == b.kind() && a.words() == b.words() && a.link() == b.link() }
+priv fn Proof.kind(p: Proof) -> u64 { match p { .Page { .. } => 0, .Look { .. } => 1, .Number { .. } => 2, .Nothing { .. } => 3, .Person { .. } => 4 } }
+
+/// 17, or "2 of 5", as one reads it.
+pub fn plain(v: std.json.Value) -> str { match v { .Str { value } => value.clone(), .Number { value } => ground.js.number_text(value.text), _ => "" } }
+
+@derive(std.Json)
+pub struct Line { pub text: str, pub proof: Vec<str>, pub on: str }
+@derive(std.Json)
+pub struct Cell { pub text: str, pub proof: str }
+@derive(std.Json)
+pub struct Mark { pub on: str, pub text: str }
+/// `.None`: nobody could look.
+@derive(std.Json)
+pub struct Row { pub name: str, pub you: Option<Cell>, pub them: Vec<Option<Cell>> }
+
+@derive(std.Json)
+@std.Json(tag: "is", rename_all: "camelCase")
+pub enum Block {
+    Words { title: str, lines: Vec<Line> }
+    Numbers { title: str, show: Vec<str> }
+    Line { title: str, number: str, marks: Vec<Mark> }
+    Beside { title: str, them: Vec<str>, rows: Vec<Row> }
+    Heard { title: str, quotes: Vec<str> }
+    Doing { title: str }
+}
+/// The numbers of the project that it shows.
+pub fn Block.numbers(b: Block) -> Vec<str> { match b { .Numbers { show, .. } => show.clone(), .Line { number, .. } => [number.clone()], _ => [] } }
+
+@derive(std.Json)
+pub struct Judgement {
+    @std.Json(rename: "is") pub verdict: Verdict
+    pub why: str
+    /// What it does to them.
+    @std.Json(omit_empty) pub costs: Option<str> = .None
+    pub proof: Vec<str>
+    pub on: str
+    /// The sign, in words, that would bring it back.
+    @std.Json(omit_empty) pub until: Option<str> = .None
+    /// What would make it possible to look.
+    @std.Json(omit_empty) pub needs: Option<str> = .None
+    /// "mktg": judged by a rule of the program. An agent may write over it, and a rule never over an agent.
+    @std.Json(omit_empty) pub by: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Offer {
+    pub part: str
+    pub title: str
+    /// What the CMO would do.
+    pub ours: str
+    /// What the person has to do.
+    pub needs: str
+    pub minutes: f64
+    pub cost: f64
+    /// True for work that is finished when it is there, false for work that goes on.
+    pub once: bool
+    pub sign: str
+    pub stop: str
+}
+pub fn Offer.gap(o: Offer) -> core.growth.Gap {
+    let stage = if part_of(o.part) is .Some(p) { p.stage } else { core.growth.Stage.Reach }
+    .{ part: o.part.clone(), stage, title: o.title.clone(), ours: o.ours.clone(), needs: o.needs.clone(), minutes: o.minutes, cost: o.cost, once: o.once, sign: o.sign.clone(), stop: o.stop.clone() }
+}
+pub fn offer_of(g: core.growth.Gap) -> Offer { .{ part: g.part.clone(), title: g.title.clone(), ours: g.ours.clone(), needs: g.needs.clone(), minutes: g.minutes, cost: g.cost, once: g.once, sign: g.sign.clone(), stop: g.stop.clone() } }
+
+/// Something the person said, and how it got here. `said`: their exact words, or `.None` when they pressed a button.
+/// `via`: the agent that passed it on, or `.None` when they said it here.
+@derive(std.Json)
+pub struct Said { pub said: Option<str>, pub by: str, pub via: Option<str>, pub on: str }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Refused { Later, NotForUs }
+
+/// What they said to one part. A yes is not here: it is a move of the plan.
+@derive(std.Json)
+pub struct Answer {
+    pub choice: Refused
+    /// The gap they answered, kept in case they take it back. `.None` when none was put forward.
+    pub offer: Option<Offer>
+    pub said: Option<str>, pub by: str, pub via: Option<str>, pub on: str
+    /// The day to ask again. `.None` for a no.
+    pub until: Option<str>
+    /// Every number as it was then. Only one that moved since may open the gap again.
+    pub numbers: ground.by_name.ByName<std.json.Value>
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Goes { Plan, Page }
+
+/// A gap on its way into the plan, or back out of it. Two files change, so what is under way stands here first, and
+/// whoever comes next finishes it.
+@derive(std.Json)
+pub struct Moving { pub offer: Offer, pub to: Goes, pub said: Option<str>, pub by: str, pub via: Option<str>, pub on: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Page {
+    pub version: i64 = 1
+    /// One more at every save, so that nobody writes over what they have not read.
+    pub rev: f64
+    pub saved_at: str
+    /// "mktg" until an agent has written it.
+    pub saved_by: str
+    pub headline: Line
+    /// In the order they are asked.
+    pub offers: Vec<Offer>
+    pub blocks: Vec<Block>
+    /// What each number in the blocks is called, for the day when nobody measures it any more.
+    pub names: ground.by_name.ByName<str>
+    pub parts: ground.by_name.ByName<Judgement>
+    pub answers: ground.by_name.ByName<Answer>
+    pub moving: Vec<Moving>
+    /// Where their last customers came from. Asked once, so `.None` only until then.
+    pub customers: Option<Said>
+    /// The gaps in the plan that were over at the last save, by the id of their move.
+    pub ended: Vec<str>
+    pub proof: ground.by_name.ByName<Proof>
+}

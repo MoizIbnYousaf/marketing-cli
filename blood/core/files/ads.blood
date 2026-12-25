@@ -1,0 +1,287 @@
+/// Ads: ideas that really differ, the brand's own pictures locked by their hash, a job file for each picture, and what can
+/// be checked of it without a person. All of one campaign is in `marketing/ads/<campaign>/`.
+///
+/// `ad-pack.json` is edited by hand too, so what a person or their agent put in it stays.
+namespace core.ads
+
+pub const BACKENDS: [str; 4] = ["gemini", "higgsfield", "html", "figma"]
+const ANGLES: [str; 6] = ["problem", "proof", "contrast", "outcome", "identity", "mechanism"]
+const SIZES: [(str, u64, u64); 4] = [("feed-square", 1080, 1080), ("feed-portrait", 1080, 1350), ("story", 1080, 1920), ("link-landscape", 1200, 628)]
+const AWAITING: str = "awaiting-direction"
+const CONFIRMED: str = "direction-confirmed"
+/// Two ideas that share more of their words than this are one idea.
+const ALIKE: f64 = 0.65
+const SAID_TWICE: f64 = 0.7
+
+@derive(std.Json)
+pub struct Locked { pub path: str, pub sha256: str }
+
+/// One idea. What stands in the file beside it stays there.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Concept {
+    pub id: str, pub title: str, pub angle_type: str, pub premise: str, pub motivation: str, pub visual_idea: str, pub headline: str, pub body: str, pub cta: str, pub caption: str
+    pub warnings: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Head {
+    schema_version: u64, campaign: str, status: str, direction: str, backend: str, placements: Vec<str>, refs: Vec<str>, locked_assets: Vec<Locked>, concepts: Vec<std.json.Value>, disclosures: Vec<std.json.Value>
+    legal_approval: str, created_at: str, updated_at: str
+}
+
+pub fn folder(campaign: str) -> str { "marketing/ads/$campaign" }
+priv fn file(campaign: str) -> str { "${folder(campaign)}/ad-pack.json" }
+
+/// What the campaign has so far, or `.None`.
+pub fn find(root: str, campaign: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    core.resource_id(campaign, "ad campaign")?
+    let .Some(v) = core.project.read_json(root, file(campaign))? else { return .None }
+    let whole = core.shape.text(v, "status") is .Some(_) && ["placements", "refs", "lockedAssets", "concepts", "disclosures"].all({ name => core.shape.child(v, name) is .List { .. } })
+    if !whole { fail core.project.damaged(file(campaign)) }
+    .Some(v)
+}
+pub fn need(root: str, campaign: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } { find(root, campaign)? ?? fail core.not_found("ad campaign: $campaign", ["mktg ad init $campaign --direction \"...\" --json"]) }
+
+/// Nobody else changes the campaign while `f` reads it, decides and writes.
+pub fn in_turn<T>(root: str, campaign: str, dry: bool, f: || -> T from { f } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    core.resource_id(campaign, "ad campaign")?
+    core.project.in_turn(root, file(campaign), dry, f)?
+}
+
+priv fn size(placement: str) -> Option<core.pictures.Size> {
+    for (name, width, height) in SIZES { if name == placement { return .Some(.{ width, height }) } }
+    let given = ground.rx.of("^(\\d{2,4})x(\\d{2,4})$$", "").first(placement, 0) ?? return .None
+    .Some(.{ width: ground.text.count(given.text(placement, 1)) ?? 0, height: ground.text.count(given.text(placement, 2)) ?? 0 })
+}
+pub fn sizes() -> str { std.text.join([s.0.clone() for s in SIZES], ", ") }
+pub fn backend(given: str) -> str fails { core.Refusal } {
+    if BACKENDS.any({ b => b == given }) { return given.clone() }
+    fail core.invalid("Invalid --backend '$given'. Valid: ${std.text.join([b.clone() for b in BACKENDS], ", ")}", [])
+}
+priv fn now() -> str needs { std.sys.Clock } { ground.dates.iso(std.sys.Clock.wall()) }
+
+// --- The campaign
+
+/// What somebody names, `.None` for all that stays as it was.
+pub struct Asked { pub direction: Option<str>, pub backend: Option<str>, pub placements: Option<Vec<str>>, pub refs: Option<Vec<str>>, pub assets: Option<Vec<str>>, pub is_confirmed: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Set { campaign: str, status: str, backend: str, locked_assets: Vec<Locked>, placements: Vec<str>, legal_approval: str, dry_run: bool }
+
+/// The person agrees to the words of a direction, so other words need their agreement again.
+pub fn set(root: str, campaign: str, asked: Asked, dry: bool) -> Set needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let was = find(root, campaign)? ?? .Null
+    let direction = asked.direction ?? core.shape.said(was, "direction")
+    let backend = backend(asked.backend ?? (core.shape.text(was, "backend") ?? "html"))?
+    core.say.refuse_control(direction, "direction")?
+    let is_new = was is .Null
+    let placements = asked.placements.clone() ?? if is_new { ["1080x1080"] } else { core.shape.texts(was, "placements") }
+    let unknown: Vec<str> = [p.clone() for p in placements if size(p) is .None]
+    if unknown.len() > 0 { fail core.invalid("Unknown --placement: ${std.text.join(unknown, ", ")}", ["Use a size such as 1080x1350, or: ${sizes()}"]) }
+    let refs = asked.refs.clone() ?? core.shape.texts(was, "refs")
+    for r in refs {
+        if core.address.is_passing(r) { fail core.Refusal { code: "EPHEMERAL_URL_REJECTED", exit: 2, message: "Refusing to store ephemeral signed reference URL: $r", fixes: ["Use a canonical URL or local file."] } }
+    }
+    let locked = if asked.assets is .Some(paths) { [lock(root, p)? for p in paths] } else { locked_in(was) }
+    let status = if asked.is_confirmed || (core.shape.said(was, "status") == CONFIRMED && core.shape.said(was, "direction") == direction) { CONFIRMED.clone() } else { AWAITING.clone() }
+    if !dry {
+        let at = now()
+        let pack = Head {
+            schema_version: 1, campaign: campaign.clone(), status: status.clone(), direction: direction.clone(), backend: backend.clone(), placements: placements.clone(), refs, locked_assets: locked.clone()
+            concepts: core.shape.list(was, "concepts"), disclosures: core.shape.list(was, "disclosures"), legal_approval: "not-claimed", created_at: core.shape.text(was, "createdAt") ?? at, updated_at: at
+        }
+        let page = "# Creative Direction: $campaign\n\n${if direction == "" { "[TO FILL OUT]" } else { direction }}\n\n- **Status:** $status\n- **Backend:** $backend\n- **Placements:** ${std.text.join(placements, ", ")}\n"
+        core.project.write_all(root, [("${folder(campaign)}/direction.md", page), (file(campaign), text(ground.js.of(pack)))])?
+    }
+    Set { campaign: campaign.clone(), status, backend, locked_assets: locked, placements, legal_approval: "not-claimed", dry_run: dry }
+}
+priv fn text(v: std.json.Value) -> str { "${ground.js.pretty(v)}\n" }
+
+priv fn lock(root: str, given: str) -> Locked needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let path = if given.starts_with("/") { std.path.normalize(given) } else { ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail core.invalid("Invalid brand asset path '$given': $why", []) } }
+    Locked { path: given.clone(), sha256: sum(path) ?? fail core.not_found("brand asset: $given", []) }
+}
+/// `.None` when there is no such file. A large one is read piece by piece.
+priv fn sum(path: str) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    if !core.disk.is_file(path) { return .None }
+    let .Some(o) = (ground.files.open(path) ?? .None) else { return .None }
+    defer o.close()
+    (try o.sum()).ok()
+}
+priv fn locked_in(pack: std.json.Value) -> Vec<Locked> { [Locked { path: core.shape.said(l, "path"), sha256: core.shape.said(l, "sha256") } for l in core.shape.list(pack, "lockedAssets")] }
+
+// --- Its ideas
+
+priv fn Concept.sentence(c: Concept) -> str { "${c.premise} ${c.headline} ${c.visual_idea}" }
+priv fn words(text: str) -> Vec<str> needs { ground.text.Icu } { core.lint.words_of(ground.text.lower(text)) }
+priv fn sentences(text: str) -> u64 {
+    let said = ground.text.trim(text)
+    if said == "" { 0 } else { ground.rx.of("(?<=[.!?])\\s+", "").split(said).len() }
+}
+
+/// Adds an idea, or says why it may not be one. Answers how much of the closest other one is in it, from 0 to 1.
+/// `c.id`: "" for the next free one.
+pub fn add(root: str, campaign: str, given: Concept, dry: bool) -> (Concept, f64) needs { ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let pack = need(root, campaign)?
+    let before = core.shape.list(pack, "concepts")
+    let c = given.clone()
+    if c.id == "" { c.id = "c${before.len() + 1}" }
+    core.resource_id(c.id, "concept id")?
+    if c.title == "" { c.title = c.id.clone() }
+    if before.any({ b => core.shape.said(b, "id") == c.id }) { fail core.Refusal { code: "CONFLICT", exit: 2, message: "Concept '${c.id}' already exists in '$campaign'" } }
+    if !ANGLES.any({ a => a == c.angle_type }) { fail core.invalid("Invalid --angle-type '${c.angle_type}'", ["Valid: ${std.text.join([a.clone() for a in ANGLES], ", ")}"]) }
+    let copy = "${c.title} ${c.premise} ${c.visual_idea} ${c.headline} ${c.body} ${c.cta} ${c.caption}"
+    core.say.refuse_control(copy, "concept copy")?
+    if copy.contains("\u{2014}") { fail core.Refusal { code: "EM_DASH_ERROR", exit: 2, message: "Ad concept copy contains literal em dash (U+2014)", fixes: ["Remove em dashes from all copy fields."] } }
+    for (rule, why) in core.lint.forbidden(root)?.in_text(copy) {
+        fail core.Refusal { code: if rule == .ClaimsBlacklist { "CLAIMS_BLACKLIST" } else { "RULED_OUT_WORD" }, exit: 2, message: "Ad concept '${c.id}': $why", fixes: ["Say it another way"] }
+    }
+    let most = 0.0
+    let own = words(c.sentence())
+    for b in before {
+        let alike = core.lint.shared(own, words("${core.shape.said(b, "premise")} ${core.shape.said(b, "headline")} ${core.shape.said(b, "visualIdea")}"))
+        most = std.f64.max(most, alike)
+        if alike > ALIKE { c.warnings.push("High lexical overlap (Jaccard ${std.text.fmt_f64_fixed(alike, 2)}) with concept '${core.shape.said(b, "id")}'; diversify angle instead of tweaking synonyms.") }
+    }
+    let (headline, body, cta) = (words(c.headline), words(c.body), words(c.cta))
+    if headline.len() >= 3 && body.len() >= 3 && core.lint.shared(headline, body) > SAID_TWICE { c.warnings.push("Headline and body repeat >70% of tokens.") }
+    if headline.len() >= 2 && cta.len() >= 2 && core.lint.shared(headline, cta) > SAID_TWICE { c.warnings.push("Headline and CTA repeat >70% of tokens.") }
+    let long = sentences(c.caption)
+    if long > 2 { c.warnings.push("Caption has $long sentences (handoff max is 2).") }
+    if !dry {
+        let all = before.clone()
+        all.push(ground.js.of(c.clone()))
+        let dir = "${folder(campaign)}/concepts/${c.id}"
+        let prompt = std.json.object()
+        for name in ["backend", "lockedAssets"] { prompt.push(name, core.shape.child(pack, name)) }
+        prompt.push("concept", ground.js.of(c.clone()))
+        core.project.write_all(root, [
+            ("$dir/brief.md", "# ${c.title} (${c.angle_type})\n\n- **Premise:** ${c.premise}\n- **Visual Idea:** ${c.visual_idea}\n- **Headline:** ${c.headline}\n- **CTA:** ${c.cta}\n"), ("$dir/prompt.json", text(prompt.finish()))
+            (file(campaign), text(core.shape.with(core.shape.with(pack, "concepts", ground.js.list(all)), "updatedAt", ground.js.of(now()))))
+        ])?
+    }
+    (c, std.f64.round(most * 100.0) / 100.0)
+}
+
+// --- A job for each picture
+
+@derive(std.Json)
+pub struct Job { id: str, backend: str, status: str, @std.Json(omit_empty) path: Option<str> }
+@derive(std.Json)
+pub struct NoJob { id: str, detail: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Jobs { campaign: str, backend: str, pub rendered: Vec<Job>, failed: Vec<NoJob>, partial_failure: bool, note: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Render { backend: str, concept_id: str, locked_assets: std.json.Value, placements: std.json.Value, generated_at: str }
+
+const NOT_DRAWN: str = "Nothing is drawn yet. Make each picture from its render-job.json, then put its path as outputPath of the concept in ad-pack.json, so that mktg ad check can look at it."
+
+pub struct Which {
+    /// The id of one idea, or "" for all.
+    pub only: str
+    pub backend: Option<str>
+    /// Although nobody agreed to the direction yet.
+    pub anyway: bool
+}
+pub fn jobs(root: str, campaign: str, w: Which, dry: bool) -> Jobs needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let pack = need(root, campaign)?
+    let status = core.shape.said(pack, "status")
+    if status != CONFIRMED && !w.anyway { fail core.Refusal { code: "DIRECTION_UNCONFIRMED", exit: 2, message: "Campaign '$campaign' status is '$status'. Confirm direction before rendering.", fixes: ["Re-init with --confirm-direction or pass --force"] } }
+    let backend = backend(w.backend.clone() ?? core.shape.said(pack, "backend"))?
+    let ids: Vec<str> = [core.shape.said(c, "id") for c in core.shape.list(pack, "concepts") if w.only == "" || core.shape.said(c, "id") == w.only]
+    if ids.is_empty() { fail core.not_found("concept${if w.only == "" { "" } else { " '${w.only}'" }} in '$campaign'", ["mktg ad concept add $campaign --title \"...\" --premise \"...\""]) }
+    let out = Jobs { campaign: campaign.clone(), backend: backend.clone(), rendered: [], failed: [], partial_failure: false, note: NOT_DRAWN.clone() }
+    let files: Vec<(str, str)> = []
+    for id in ids {
+        // It names a folder, and somebody may have written it by hand.
+        core.resource_id(id, "concept id")?
+        let at = "${folder(campaign)}/concepts/$id/render-job.json"
+        if dry { out.rendered.push(.{ id: id.clone(), backend: backend.clone(), status: "dry-run", path: .None }) }
+        else if backend == "figma" { out.rendered.push(.{ id: id.clone(), backend: backend.clone(), status: "editable-handoff-required", path: .None }) }
+        else if backend == "gemini" && std.sys.Env.var_non_empty("GEMINI_API_KEY") is .None { out.failed.push(.{ id: id.clone(), detail: "GEMINI_API_KEY not set" }) }
+        else {
+            files.push((at.clone(), text(ground.js.of(Render { backend: backend.clone(), concept_id: id.clone(), locked_assets: core.shape.child(pack, "lockedAssets"), placements: core.shape.child(pack, "placements"), generated_at: now() }))))
+            out.rendered.push(.{ id: id.clone(), backend: backend.clone(), status: "queued", path: .Some("$root/$at") })
+        }
+    }
+    if files.len() > 0 { core.project.write_all(root, files)? }
+    out.partial_failure = out.failed.len() > 0 && out.rendered.len() > 0
+    out
+}
+
+// --- What can be checked
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Looked { concept_id: str, path: str, width: u64, height: u64, matches_placement: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ByEye { photography: Vec<str>, graphics: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report { campaign: str, pub ok: bool, legal_approval: str, pub errors: Vec<str>, pub warnings: Vec<str>, asset_checks: Vec<Looked>, manual_qa_checklist: ByEye }
+
+pub fn check(root: str, campaign: str, strict: bool) -> Report needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let pack = need(root, campaign)?
+    let r = Report {
+        campaign: campaign.clone(), ok: true, legal_approval: "not-claimed", errors: [], warnings: [], asset_checks: []
+        manual_qa_checklist: ByEye { photography: ["anatomy", "contact-points", "reflections", "skin-texture"], graphics: ["shape-hierarchy", "logo-exactness", "font-consistency"] }
+    }
+    for l in locked_in(pack) {
+        match sum(core.project.resolve(root, l.path)) {
+            .None => r.errors.push("Locked brand asset missing: ${l.path}")
+            .Some(now) => { if now != l.sha256 { r.errors.push("Locked brand asset tampered (SHA-256 mismatch): ${l.path}") } }
+        }
+    }
+    let forbidden = core.lint.forbidden(root)?
+    let placements = core.shape.texts(pack, "placements")
+    for c in core.shape.list(pack, "concepts") {
+        let id = core.shape.said(c, "id")
+        let copy = std.text.join([core.shape.said(c, name) for name in ["title", "premise", "headline", "body", "cta", "caption"]], " ")
+        if copy.contains("\u{2014}") { r.errors.push("Concept '$id' contains em dash (U+2014)") }
+        for (_, why) in forbidden.in_text(copy) { r.errors.push("Concept '$id': $why") }
+        if sentences(core.shape.said(c, "caption")) > 2 { r.warnings.push("Concept '$id' caption exceeds 2 sentences") }
+        let picture = core.shape.said(c, "outputPath")
+        if picture == "" { r.warnings.push("Concept '$id' has no picture yet. Put its path as outputPath in ${file(campaign)}"); continue }
+        let path = core.project.resolve(root, picture)
+        if !core.disk.is_file(path) { r.errors.push("Concept '$id' output missing: $picture"); continue }
+        let .Some(s) = core.pictures.size_of(path) else { r.errors.push("Concept '$id' output is not a readable PNG/JPEG/WebP: $picture"); continue }
+        let matches_placement = placements.any({ p => if size(p) is .Some(want) { fits(s, want) } else { false } })
+        if !matches_placement { r.errors.push("Concept '$id' image ${s.width}x${s.height} does not meet ${std.text.join(placements, " or ")} (<=2% ratio tolerance)") }
+        r.asset_checks.push(.{ concept_id: id, path: picture, width: s.width, height: s.height, matches_placement })
+    }
+    r.ok = r.errors.is_empty() && !(strict && r.warnings.len() > 0)
+    r
+}
+/// Large enough, and of the same shape.
+priv fn fits(s: core.pictures.Size, want: core.pictures.Size) -> bool {
+    let shape = want.width.to_f64() / want.height.to_f64()
+    s.width >= want.width && s.height >= want.height && std.f64.abs(s.width.to_f64() / s.height.to_f64() - shape) / shape <= 0.02
+}
+
+// --- Handing it over
+
+/// All of the campaign for whoever looks at it next. `out`: the whole path of a folder that gets it as `handoff.json`, also outside the project.
+pub fn handoff(root: str, campaign: str, out: Option<str>, dry: bool) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let pack = need(root, campaign)?
+    let v = std.json.object()
+    for name in ["campaign", "direction", "status", "backend", "placements"] { v.push(name, core.shape.child(pack, name)) }
+    v.push("legalApproval", ground.js.of("not-claimed"))
+    v.push("disclosuresPending", core.shape.child(pack, "disclosures"))
+    v.push("lockedAssetCount", ground.js.number(core.shape.list(pack, "lockedAssets").len().to_f64()))
+    let ideas: Vec<std.json.Value> = []
+    for c in core.shape.list(pack, "concepts") {
+        let one = std.json.object()
+        for name in ["id", "title", "angleType", "premise", "visualIdea", "headline", "body", "cta", "caption", "outputPath", "editableUrl", "warnings"] { one.push(name, core.shape.child(c, name)) }
+        ideas.push(one.finish())
+    }
+    v.push("concepts", ground.js.list(ideas))
+    let whole = v.finish()
+    if out is .Some(dir) && !dry { ground.files.write_whole("$dir/handoff.json", text(whole)) catch { std.sys.IoError { kind, .. } => fail core.io("$dir/handoff.json", core.disk.why(kind)) } }
+    whole
+}

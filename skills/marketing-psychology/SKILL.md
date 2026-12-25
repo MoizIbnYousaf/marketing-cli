@@ -1,6 +1,6 @@
 ---
 name: marketing-psychology
-description: "Apply behavioral psychology, Cialdini's principles, and cognitive biases ethically to sharpen headlines, offers, and conversion assets. Answers: why does a draft feel flat and which mental trigger fits without manipulation? Invoked alongside copy or CRO skills. For full page rewrites, see direct-response-copy or page-cro."
+description: "Find out why people read, nod and still do not act, and change the two or three things that hold them back: doubt, effort, fear of a mistake, no reason to do it now. Uses what is known about how people decide, and only where it stays honest. Answers: what stops them here, and what would make it easier? For rewriting the whole text, see direct-response-copy. For how a page is built, see page-cro."
 category: knowledge
 layer: foundation
 tier: nice-to-have
@@ -10,137 +10,71 @@ reads:
   - brand/voice-profile.md
 writes: []
 depends-on: []
-triggers:
-  - marketing psychology
-  - persuasion
-  - Cialdini
-  - scarcity
-  - social proof
-  - cognitive bias
-  - psychological triggers
-  - influence tactics
-  - make this more convincing
-  - add urgency
 allowed-tools: []
 ---
 
 # Marketing Psychology
 
-## Purpose
+Somebody wanted it and did not do it. Between the two stands something small and human: a doubt, too much work, the fear of choosing wrong. You find which one it is on this page, in this email or at this price, and take it away. You do not add tricks on top.
 
-This is a KNOWLEDGE skill. It does not produce standalone deliverables. Instead, it enhances any marketing asset — landing pages, emails, ads, CTAs, pricing pages, onboarding flows — by applying behavioral psychology principles that increase persuasion and conversion.
+Use it on something that exists: a page, an email, a price list, a sign-up, an offer. Nothing written yet? Then `direct-response-copy` comes first.
 
-When another skill produces copy or UX, this skill provides the psychological layer: why certain framings work, which biases to apply, and specific before/after rewrites grounded in research.
+## On Activation
 
-## No Reads/Writes
+`mktg run marketing-psychology --with-context --json` gives who they are, what we say and how we sound. Then get the thing itself: read the page with `firecrawl_scrape` or the app's own page reader, look at a picture of it on a phone, open the file. Ask one question when nobody told you: **what should they do here, and what do they do instead?** Real answers beat every theory, so look for them first: questions people send, reasons they gave for leaving, where they stop in the numbers.
 
-This skill is pure reference. It reads no brand files and writes no outputs. It is applied ON TOP of other skills' work.
+## 1. Find what stops them
 
-## Brand Context Enhancement
+**Trigger:** "people like it and still do not buy", "why do they hesitate"
 
-While this skill reads no files itself, the calling skill should provide brand context when available:
+Go through it once as the reader, from the first line to the last step. Name the one place where you would stop, then look at what fits:
 
-- **audience.md** -> Knowing the audience helps select the right social proof type (peer testimonials for B2B, user statistics for consumer), the right authority signals (industry certifications for enterprise, founder story for indie), and the right scarcity framing (launch pricing for startups, seat limits for teams).
-- **voice-profile.md** -> Brand voice affects HOW principles are applied. A playful brand uses conversational loss aversion ("Don't miss out on..."). A professional brand uses data-driven framing ("Companies without X lose an average of...").
-- **positioning.md** -> Premium positioning supports authority and anchoring. Challenger positioning supports liking and social proof from peers.
+| They think | What is going on | What helps |
+|---|---|---|
+| "Is this for me?" | They cannot see themselves in it | Name who it is for, in their words, with an example like them |
+| "Is that true?" | A claim nobody can check | The proof next to the claim: who, how much, when |
+| "What if it goes wrong?" | Losing something weighs more than winning the same | Say how to stop or send it back, right at the button |
+| "Which one do I take?" | Choosing costs effort, and a mistake is embarrassing | Fewer to choose from, or say which one most people like them take, when that is true |
+| "Is that a lot of money?" | They have nothing to compare it with | What it replaces, and what that costs them today |
+| "That looks like work" | The next step is too large or unclear | A smaller first step, and say how long it takes |
+| "Later" | Nothing gets worse by waiting | The true reason to do it now. When there is none, make coming back easy |
+| "We have always done it this way" | Changing is the risk, staying feels safe | What stays the same, and who helps with the move |
+| "What do they want from me?" | They feel pushed | Take pressure out. Say what it does not do |
 
-When calling this skill, pass relevant brand context so principles are applied in voice, not generically.
+Write it as one sentence: `They stop at the price, because nothing says what is in it.` Say what makes you think so, and whether you saw it or suppose it.
 
-## Workflow
+[references/principles-and-biases.md](references/principles-and-biases.md) has the names behind this, what each one is good for and where it turns against you. Read it when they ask by name (Cialdini, anchoring, scarcity), or when you need a second idea.
 
-### Step 1: Identify the Asset Type
+## 2. Change two or three things
 
-Determine what marketing asset is being optimized:
+More than three and nobody knows what helped. For each one, give the exact words, ready to put in:
 
-- Landing page (hero, body, CTA)
-- Email (subject, body, CTA)
-- Ad copy (headline, description, creative)
-- Pricing page (tiers, anchoring, CTA)
-- Onboarding flow (screens, copy, nudges)
-- Social post (hook, body, CTA)
-- Cancel flow (retention, objection handling)
-- Sales page (long-form persuasion)
+> **At the button.** They fear being tied down.
+> Before: `Start your subscription`
+> After: `Get the first bag`, and below it: `Stop by email until Friday, no reason needed.`
+> **Because:** the second sentence of four emails this month asks how to cancel. `support inbox, March`
+> **You need:** is "until Friday" right?
 
-### Step 2: Select Applicable Principles
+Take the one closest to the decision first. The button, the price and the last form field matter more than a clever headline further up. When what is there works already, say so and leave it.
 
-Not every principle applies to every asset. Match principles to context. Use the Application Matrix below for quick selection.
+## 3. Is it honest?
 
-### Step 3: Consider B2B vs B2C Differences
+Two questions, for each change:
 
-| Principle | B2B Emphasis | B2C Emphasis |
-|-----------|-------------|-------------|
-| Social proof | Case studies, logos, ROI metrics | User counts, ratings, peer testimonials |
-| Authority | Industry certifications, compliance | Celebrity endorsements, media features |
-| Scarcity | Limited pilot spots, implementation slots | Limited stock, countdown timers |
-| Loss aversion | Revenue at risk, competitive disadvantage | Missing out on experiences, wasted time |
-| Anchoring | ROI comparison, cost of inaction | Was/now pricing, competitor comparison |
+1. **Is it a fact?** Three places left, 40 customers, "most take this one", an end date: each is true today and somebody can show it. Otherwise it goes out, or stands as `[NEED: ...]`.
+2. **Would it still work if they knew why you did it?** "We show the yearly price first so that you compare it" is fine to say aloud. "The clock starts again for each visitor" is not.
 
-**For real-world case studies of each principle in action:** See [references/case-studies.md](references/case-studies.md) — 11 examples from companies like HubSpot, Netflix, Stripe, Duolingo, and Superhuman showing how principles translate to specific implementations.
+What never passes: a clock that starts again, stock that does not run out, made-up customers, costs that appear at the end, a box that is ticked already, a way out that is hard to find, a "no" that insults (`No, I like to waste money`). They bring sales this week, then refunds, complaints and in many countries a fine. When somebody asks for one, say what it costs and offer the honest version of the same idea.
 
-## How to Use This Skill
+## 4. Did it help?
 
-This is a knowledge skill — it enhances other skills' output rather than producing standalone deliverables.
+What works in a study can fail on this page, so each change is a guess until people have seen it. Say what you would watch: the step where they stop now, before and after. `ab-testing` tells whether there are enough visitors to compare. With few, change one thing, wait, and ask the next five customers what nearly kept them from buying. Keep the answer with `mktg brand append-learning --input '{...}'`.
 
-**Invocation pattern:** When another skill produces copy or UX, ask: "Apply marketing psychology principles to this asset." This skill audits the output and suggests principle-specific rewrites.
-
-**Example:** After /direct-response-copy produces a landing page, apply this skill to audit the hero for anchoring, the CTA for scarcity, and the testimonials for social proof.
-
-## Principles & Cognitive Biases
-
-Full breakdown of Cialdini's 6 principles and core cognitive biases with marketing applications and ethical guardrails lives in [references/principles-and-biases.md](references/principles-and-biases.md). Load it when diagnosing persuasion gaps.
-
-## Framework Application Matrix
-
-Quick reference — which principles apply to which assets:
-
-| Principle | Landing Page | Email | Pricing | Onboarding | Ads |
-|-----------|-------------|-------|---------|------------|-----|
-| Reciprocity | Medium | High | Low | High | Low |
-| Commitment | Low | High | Medium | High | Low |
-| Social Proof | High | Medium | High | Medium | High |
-| Authority | High | Medium | Medium | Low | High |
-| Liking | Medium | High | Low | High | Medium |
-| Scarcity | Medium | High | High | Low | High |
-| Loss Aversion | Medium | High | High | High | Medium |
-| Anchoring | Medium | Low | High | Low | Medium |
-| Endowment | Low | Medium | Low | High | Low |
-| Framing | High | High | Medium | Medium | High |
-| Status Quo | Medium | Low | Low | High | Medium |
-
-## How to Apply This Skill
-
-When reviewing any marketing asset:
-
-1. **Identify** the asset type and primary conversion goal
-2. **Select** 2-4 most relevant principles (don't force all of them)
-3. **Consider** B2B vs B2C context — application differs significantly
-4. **Audit** current copy/UX for existing psychology use (intentional or accidental)
-5. **Suggest** specific changes with before/after examples
-6. **Prioritize** by expected impact: social proof and loss aversion almost always win
-7. **Warn** about dark patterns: if a suggestion feels manipulative, flag it and offer an ethical alternative
+You change no page yourself. Hand over the finding, the changes and the open questions. `direct-response-copy` or `page-cro` puts them in when the person wants that.
 
 ## Anti-Patterns
 
-| Mistake | Why it fails | Instead |
-|---------|-------------|---------|
-| Applying all principles to every asset | Stacking 10 principles on one page creates a manipulative wall of tricks that readers feel viscerally — less is more persuasive | Select 2-4 most relevant using the Application Matrix |
-| Forcing scarcity where none exists | Users share notes about fake urgency on social media — one "fake countdown timer" screenshot can destroy brand trust permanently | Only use scarcity with real constraints. Fake urgency destroys trust |
-| Generic "add social proof" without specifics | "Add social proof" gives the agent nothing to work with — peer testimonials work differently than user counts, and the wrong type falls flat | Specify the TYPE of social proof (peer testimonial, user count, expert endorsement) based on audience |
-| Applying principles without considering brand voice | A corporate brand writing "Don't miss out!!" and a playful brand writing "Enterprise-grade urgency metrics" both sound absurd | A playful brand and a corporate brand apply the same principle very differently |
-| Suggesting dark patterns as psychological techniques | Dark patterns generate short-term conversions but long-term refunds, chargebacks, and reputation damage | Always apply the transparency test: would you be comfortable if the user knew? |
-| Ignoring that the asset might already be effective | Over-optimizing working copy risks breaking what already converts — psychology should enhance, not overhaul | Audit first — if conversion is strong, don't add psychology for the sake of it |
-
-## Ethical Boundaries
-
-Use psychology to help people make better decisions, not to trick them:
-
-- **Use:** Helping users understand value they're already getting (loss aversion in cancel flow)
-- **Don't use:** Manufacturing fake urgency to pressure purchases
-- **Use:** Social proof showing real users with real results
-- **Don't use:** Fake testimonials or inflated numbers
-- **Use:** Anchoring to help frame fair pricing in context
-- **Don't use:** Hiding fees or making comparison deliberately confusing
-- **Use:** Commitment/consistency to help users follow through on goals they set
-- **Don't use:** Dark patterns that make cancellation impossible
-
-The test: Would you be comfortable if the user knew exactly what psychological principle you were applying? If yes, proceed. If no, find another approach.
+- **A principle looking for a place.** "Add scarcity here" is backwards. Begin with what stops them.
+- **Proof everywhere.** Numbers of customers next to every paragraph read like somebody who is worried. One, where the doubt is.
+- **Fear as the way in.** It works on people who are already worried, and they remember who worried them.
+- **Everything at once.** Badge, clock, pop-up and discount on one screen say one thing: do not trust this.

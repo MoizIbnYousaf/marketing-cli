@@ -1,0 +1,178 @@
+namespace core.sources
+
+/// A made DataForSEO and a made treg. `says`: how the next calls end, one after the other, and then all well. What it
+/// takes for each is in `took`, as in the account of the person.
+struct Shop { says: Vec<str> = [], asked: Vec<str> = [], ids: Vec<str> = [], took: f64 = 0.0, tools: str = "" }
+shareable service Till {
+    fn see() -> Shop
+    fn set(s: Shop)
+}
+layer Till.Made: Till {
+    let all: std.sync.Mutex<Shop> = std.sync.Mutex.new<Shop>(Shop {})
+    fn see() -> Shop { std.sync.Mutex.with(all, { s => s.clone() }) }
+    fn set(s: Shop) { std.sync.Mutex.with(all, { mut now => { now = s.clone() } }) }
+}
+const COST: f64 = 0.02
+fn reply(status: u16, headers: Vec<(str, str)>, body: str) -> ground.web.Answer { .{ status, headers: headers.clone(), body: std.bytes.of_str(body) } }
+const COUNTED: str = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"backlinks\":12,\"referring_domains\":4}]}]}"
+layer Line.Shop: core.calls.Line needs { Till } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let s = Till.see()
+        if r.url.contains("/catalog/search") { return reply(200, [], s.tools) }
+        if r.url.ends_with("/tools") { return reply(200, [], "{}") }
+        s.asked.push(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" })
+        let id = ""
+        for h in r.headers { if h.starts_with("Idempotency-Key: ") { id = h[17..h.len()].clone() } }
+        let how: str = if s.says.is_empty() { "well" } else { s.says[0].clone() }
+        s.says = [s.says[i].clone() for i in 0..s.says.len() if i > 0]
+        // treg knows a call by its name, and DataForSEO takes money for each.
+        let is_new = id == "" || !s.ids.contains(id)
+        if how != "not there" && how != "no" && is_new { s.took = core.money.clean(s.took + COST) }
+        if id != "" && is_new && how != "not there" && how != "no" { s.ids.push(id) }
+        Till.set(s)
+        let paid: Vec<(str, str)> = [("x-treg-cost-micro", "20000")]
+        match how {
+            "not there" => fail .NotSent { why: "nobody is there" }
+            "lost" => fail .NoAnswer { why: "timeout", timeout: true }
+            "cut" => reply(200, [], "{\"status_code\":20000,\"tasks\":[{\"cost\":0.0")
+            "between" => reply(502, [], "<html>Bad gateway</html>")
+            "no" => reply(200, [], "{\"status_code\":40200,\"status_message\":\"Payment Required.\",\"detail\":{\"error\":\"funds_required\"},\"tasks\":[]}")
+            "nothing" => reply(200, paid, "{\"status_code\":20000,\"tasks\":[{\"status_code\":40501,\"status_message\":\"No Search Results.\",\"cost\":0.02}]}")
+            "no price" => reply(200, [], COUNTED.replace("\"cost\":0.02", "\"cost\":\"free\""))
+            "below nothing" => reply(200, [("x-treg-cost-micro", "-5")], COUNTED.replace("0.02", "-1"))
+            _ => reply(200, paid, COUNTED)
+        }
+    }
+}
+bundle World = { Asks, Till }
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+fn asked(s: Id) -> str needs { World } {
+    let from: [Id; 1] = [s]
+    let a = try { ask(.LinkCount { site: "harbor.example" }, from, 7, { v => core.searches.read_count(v) })? } catch { core.Refusal { message, .. } => return message }
+    let said: Vec<str> = ["${t.source.id()} ${t.state.words()}: ${t.say}" for t in a.tried]
+    if a.got is .Some(g) { "${ground.js.float_text(g.value.links)} for ${ground.js.float_text(g.cost)}" } else { std.text.join(said, "; ") }
+}
+fn says(words: Vec<str>) needs { Till } { let s = Till.see(); s.says = words.clone(); Till.set(s) }
+fn used(s: str) -> f64 needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } { core.spending.budget(s)?.used }
+fn allow(s: str, n: f64) needs { core.spending.Turns } fails { core.Refusal } { let _ = core.spending.set_limit(s, .Some(n), { _ => () })? }
+const LOGIN: str = "DATAFORSEO_API_KEY=me@harbor.example:made-up"
+
+test "an answer is paid for once, kept with its date, and what it cost is written down" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of([LOGIN]), Known.Here } { provide { Line.Shop } {
+            let q: Question = .LinkCount { site: "harbor.example" }
+            // Nothing goes out without the person's limit, and the price comes first.
+            assert offers(q, [.DataForSeo])?[0].say == "DataForSEO costs up to $$0.024 for this, and no monthly limit is set"
+            assert asked(.DataForSeo).contains("no monthly limit is set") && Till.see().asked.is_empty()
+            allow("dataforseo", 0.1)?
+            let o = offers(q, [.DataForSeo])?
+            assert o[0].can && o[0].say == "DataForSEO costs up to $$0.024 for this" && Till.see().asked.is_empty()
+            assert asked(.DataForSeo) == "12 for 0.02" && asked(.DataForSeo) == "12 for 0"
+            assert Till.see().asked.len() == 1 && used("dataforseo")? == 0.02
+            // Nothing found is an answer, and it is not paid for twice either.
+            says(["nothing"])
+            for _ in 0..2 { let a = ask(.LinkCount { site: "other.example" }, [.DataForSeo], 7, { v => core.searches.read_count(v) })?; assert a.got is .None && a.tried[0].say == "DataForSEO found nothing for this" }
+            assert Till.see().asked.len() == 2 && used("dataforseo")? == 0.04
+        } }
+    }
+}
+
+test "what cannot be known counts as the most it can cost, and stays in the book" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of([LOGIN]), Known.Here } { provide { Line.Shop } {
+            allow("dataforseo", 5.0)?
+            let ends: Vec<(str, str, f64)> = [("lost", "did not answer in time. It may have cost money", 0.024036), ("cut", "answered 200 and nothing else. It may have cost money", 0.024036), ("between", "answered 502", 0.024036), ("no", "There is no money left at DataForSEO", 0.0), ("not there", "cannot be reached", 0.0)]
+            for (how, say, adds) in ends {
+                let before = used("dataforseo")?
+                says([how.clone()])
+                assert asked(.DataForSeo).contains(say)
+                assert core.money.clean(used("dataforseo")? - before) == adds
+            }
+            for how in ["no price", "below nothing"] {
+                let before = used("dataforseo")?
+                says([how.clone()])
+                let a = ask(.LinkCount { site: "$how.example" }, [.DataForSeo], 7, { v => core.searches.read_count(v) })?
+                assert a.got is .Some(_) && core.money.clean(used("dataforseo")? - before) == 0.024036
+            }
+        } }
+    }
+}
+
+test "where an answer cannot be kept, nothing is asked" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of([LOGIN]), Known.Here } { provide { Line.Shop } {
+            allow("dataforseo", 5.0)?
+            ground.files.write_whole("${tmp.path()}/shop/.mktg", "a file where the folder has to be")?
+            assert asked(.DataForSeo).contains(".mktg/answers cannot be written") && Till.see().asked.is_empty() && used("dataforseo")? == 0.0
+        } }
+    }
+}
+
+const TOOL: str = "{\"results\":[{\"id\":\"d.count\",\"provider_display\":\"DataForSEO\",\"capability\":\"web.backlinks.summary\",\"method\":\"POST\",\"cost\":{\"usd\":0.02,\"type\":\"per_call\"},\"input\":{\"body\":{\"target\":{\"required\":true}}}}]}"
+
+/// Answers that get lost, cut off or refused, in any order: the book is never below what the source took, and an
+/// answer that treg gave is paid for once however often it was asked.
+test "the book is never below what was taken" (seed: u64) {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of([LOGIN, "TREG_TOKEN=a-made-up-token"]), Known.Here } { provide { Line.Shop } {
+            allow("dataforseo", 5.0)?
+            allow("treg", 5.0)?
+            let start = Till.see()
+            start.tools = TOOL.clone()
+            Till.set(start)
+            let n = seed + 3
+            let s: Id = if seed % 2 == 0 { .DataForSeo } else { .Treg }
+            for _ in 0..6 {
+                n = (n * 48_271 + 11) % 2_147_483_647
+                let how = ["lost", "cut", "between", "no", "not there", "well"][n % 6]
+                says([how.clone()])
+                let told = asked(s)
+                let (took, book) = (Till.see().took, used(s.id())?)
+                assert book >= took
+                if told.starts_with("12 for") {
+                    if s == .Treg { assert took == COST && book == COST }
+                    let before = Till.see().asked.len()
+                    assert asked(s) == "12 for 0" && Till.see().asked.len() == before
+                    break
+                }
+            }
+        } }
+    }
+}
+
+test "two that ask the same at once pay once" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), Till.Made, core.calls.Kept, Settings.Of([LOGIN]), Known.Here } { provide { Line.Shop } {
+            allow("dataforseo", 5.0)?
+            scope {
+                let a = fork { asked(.DataForSeo) }
+                let b = fork { asked(.DataForSeo) }
+                let (one, two) = (a.join_ok(), b.join_ok())
+                assert one.starts_with("12 for") && two.starts_with("12 for") && one != two
+            }
+            assert Till.see().asked.len() == 1 && used("dataforseo")? == 0.02
+        } }
+    }
+}
+
+test "an accent that is typed as one sign or as two is the same call" {
+    provide { Computer } {
+        let one = planned(.DataForSeo, .Ideas { words: "caf\u{e9}", country: "FR", limit: 20 })
+        let two = planned(.DataForSeo, .Ideas { words: "cafe\u{301}", country: "FR", limit: 20 })
+        let .Some(a) = one else { assert false; return }
+        let .Some(b) = two else { assert false; return }
+        assert core.answers.name("dataforseo", a.call) == core.answers.name("dataforseo", b.call)
+        // The name that the TypeScript program gives the same call.
+        assert ground.js.compact(a.call.input) == "{\"keyword\":\"caf\u{e9}\",\"location_code\":2250,\"language_code\":\"fr\",\"limit\":20,\"depth\":3,\"include_seed_keyword\":true}"
+    }
+}

@@ -1,0 +1,44 @@
+/// What the tests of every sender share, and one made account for each.
+namespace core.senders
+
+fn an_account(platform: str, name: str, known: [(str, str)], keys: [(str, str)]) -> core.accounts.Account {
+    let secret: Map<str, std.Redacted<str>> = Map.new()
+    for (n, k) in keys { secret.insert(n.clone(), std.Redacted.new<str>(k.clone())) }
+    core.accounts.Account { id: "$platform:1", platform: platform.clone(), name: name.clone(), connected_at: "2026-12-22T10:00:00.000Z", sign_in_until: .None, facts: facts(known), keys: secret }
+}
+fn a_draft(text: str, options: str) -> core.sending.Draft { core.sending.Draft { text: text.clone(), media: [], options: ground.js.or_null(options) } }
+fn a_job(a: core.accounts.Account, draft: core.sending.Draft) -> core.platforms.Job { core.platforms.Job { draft: draft.clone(), account: a.clone(), key: "20261222-0a1b2c3d4e", created_at: "2026-12-22T10:00:00.000Z" } }
+fn a_file(path: str, mime: str, bytes: u64, alt: str) -> core.sending.Media { core.sending.Media { path: path.clone(), mime: mime.clone(), bytes, sha256: "", alt: alt.clone() } }
+/// No file at all, for a list of cases.
+fn none() -> Vec<core.sending.Media> { [] }
+fn json(status: u16, body: str) -> ground.web.Answer { core.calls.made(status, [("content-type", "application/json")], body) }
+/// What was asked after the first `n` questions.
+fn after(n: u64) -> Vec<str> needs { core.calls.Desk } { [a.clone() for a in core.calls.Desk.asked()[n..]] }
+
+/// Everything a sender asks for, made up: a line that answers what the test says, a clock that only sleeping moves, and
+/// no settings.
+layer Quiet = { std.sys.Clock.Test, std.sys.Env.Test, core.calls.Desk.Made, core.calls.Kept }
+
+test "the version and the address that places are told are those of the package" {
+    provide { std.sys.Host } {
+        let package = ground.js.or_null(std.sys.Fs.read_text("../package.json")?)
+        assert core.shape.said(package, "version") == core.VERSION && core.shape.said(package, "homepage") == core.HOMEPAGE
+    }
+}
+
+test "every place with a sender says what it takes, how to connect it and what its options do" {
+    let all: Vec<About> = []
+    provide { std.sys.Env.Test } { all = [core.bluesky.about(), core.instagram.about(), core.linkedin.about(), core.mastodon.about(), core.threads.about(), core.x.about(), core.discord.about(), core.slack.about(), core.telegram.about(), core.youtube.about()] }
+    for a in all {
+        let .Some(p) = core.places.of(a.id) else { fail std.NotFound {} }
+        assert p.name == a.name && (p.sends || a.id == "instagram" || a.id == "youtube") && a.takes != "" && !a.fields.is_empty() && !a.steps.is_empty() && !a.options.is_empty()
+        assert (a.sign_in == .Browser || a.fields.any({ f => f.secret })) && (a.sign_in != .App || !a.key_steps.is_empty())
+        for s in a.steps { if s.page is .Some(page) { assert core.calls.is_safe(page) } }
+        // An option is known by its name, and one of another kind is refused.
+        assert a.odd_option(ground.js.or_null("{\"board\":1}"), []) == .Some("${a.name} has no option called board. It knows: ${std.text.join([name.clone() for (name, _) in a.options], ", ")}.")
+        let option = a.options[0].0.clone()
+        assert a.odd_option(ground.js.or_null("{\"$option\":\"yes\"}"), [option.clone()]) == .Some("${a.name}: $option is either true or false.")
+    }
+    let steps: Vec<Step> = [.{ does: "Open it", page: .Some("https://a.example") }, .{ does: "Press Go" }]
+    assert paragraph(steps) == "Open it (https://a.example). Press Go."
+}

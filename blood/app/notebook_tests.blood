@@ -1,0 +1,299 @@
+/// The Notebook: what is read from Studio, the one gap that waits, and what was kept of an answer.
+namespace studio
+
+const WRITTEN: str = """
+{"ok":true,"data":{"state":"ready","looking":false,"wrong":null,"notebook":{"rev":4,"savedAt":"2026-12-21T17:45:00Z","planWaits":null,
+"headline":{"text":"23 cafes pay now.","on":"2026-12-21","old":true,"proof":[{"text":"paying cafes: 23","url":null,"source":"your own numbers, December 21","checked":true}]},
+"offers":[{"part":"page","title":"Say who it is for","again":null,"seen":"Your first line names nobody.","proof":[],"costs":null,"would":"Write a new first line.","takes":"2 minutes.","sign":"3 of 5","stop":"Fewer"}],
+"blocks":[{"is":"words","title":"What the visits taught","lines":[{"text":"They taste it first.","old":false,"proof":[]}]},
+{"is":"numbers","title":"This week","numbers":[{"id":"a","name":"paying cafes","value":23,"before":17,"at":"2026-12-20"},{"id":"b","name":"Answers","value":"3 of 8","before":null,"at":null},{"id":"c","name":"Clicks","value":null,"before":null,"at":null}]},
+{"is":"line","title":"On the way to 40","number":{"id":"a","name":"paying cafes","value":23,"before":17,"at":"2026-12-20"},"points":[{"on":"2026-10-24","value":14},{"on":"2026-12-20","value":23}],"marks":[{"on":"2026-11-23","text":"six visits"}]},
+{"is":"beside","title":"You beside North Pour","them":["North Pour"],"rows":[{"name":"Price","you":{"text":"12 a bag","proof":{"text":"","url":null,"source":"harbor.example","checked":true}},"them":[null]}]},
+{"is":"heard","title":"What cafes say","quotes":[{"text":"Tell me by six.","url":"https://forum.example/1","source":"forum.example","checked":false}]},
+{"is":"doing","title":"Going on","moves":[{"id":"m","planned":null,"title":"Friday boxes","sign":"3 trials","soFar":"Six are out."}]}],
+"parts":[{"part":"seo","name":"Search","page":"seo","is":null,"why":null,"on":null,"old":false,"until":null,"needs":null,"proof":[],"answer":null}]}}}
+"""
+
+priv fn source(url: Option<str>) -> Proof { Proof { text: "What it said", url: url.clone(), source: "harbor.example, December 21", checked: true } }
+priv fn stated(text: str) -> Stated { Stated { text: text.clone(), old: false, proof: [source(.None)] } }
+priv fn gap(part: str, title: str) -> Gap {
+    Gap { part: part.clone(), title: title.clone(), again: .None, seen: "Seen", proof: [source(.Some("https://harbor.example/"))], costs: .Some("It costs"), would: "I would $title", takes: "2 minutes.", sign: "3 of 5", stop: "Fewer" }
+}
+priv fn area(part: str, is: Option<str>) -> Area { Area { part: part.clone(), name: capital(part), page: .None, is: is.clone(), why: .Some("Because"), old: false, until: .None, needs: .None, proof: [], answer: .None } }
+
+/// A Notebook with these gaps in it.
+priv fn noted(headline: str, offers: Vec<Gap>) -> NotebookNow {
+    NotebookNow { state: "ready", looking: false, wrong: .None, notebook: .Some(Notebook { saved_at: "2026-12-21T17:45:00Z", headline: stated(headline), plan_waits: .None, offers: offers.clone(), blocks: [], parts: [area("page", .Some("leaks")), area("price", .Some("works"))] }) }
+}
+priv fn on_notebook(headline: str, offers: Vec<Gap>) -> Studio {
+    let s = studio()
+    s.path = "/notebook"
+    s.wide = 1280.0
+    s.home.has_posts = true
+    s.arrive()
+    s.asks = []
+    s.take_notebook(noted(headline, offers))
+    s
+}
+priv fn headline_of(s: Studio) -> str { if s.book.now is .Some(now) && now.notebook is .Some(n) { n.headline.text.clone() } else { "" } }
+
+/// Presses this letter, a while after the last one, or at once.
+priv fn presses(mut s: Studio, key: Key, at_once: bool = false) { if !at_once { s.desk.is_settling = false }; on(mut s, .Press { key }, mut ui.Cmds.new<Msg>()) }
+
+test "all that the CMO can put on the page is read, and half of it changes nothing" {
+    let s = studio()
+    s.path = "/notebook"
+    for at in 0..WRITTEN.trim().len() / 40 {
+        s.take_in(Said { ask: .Notebook, status: 200, body: WRITTEN[0..at * 40 + 1] })
+        assert s.book.now is .None
+    }
+    s.take_in(Said { ask: .Notebook, status: 200, body: WRITTEN })
+    assert s.misread.len() == 0 && s.missing() is .None
+    let .Some(now) = s.book.now else { assert false; return }
+    let .Some(of) = now.notebook else { assert false; return }
+    assert of.blocks.len() == 6 && of.headline.old && of.parts[0].is is .None
+    let .Numbers { numbers, .. } = of.blocks[1] else { assert false; return }
+    assert counted(numbers[0].value) == .Some("23") && counted(numbers[1].value) == .Some("3 of 8") && counted(numbers[2].value) is .None
+    for wide in [320.0f32, 540.0, 1280.0, 2400.0] { assert drawn(s, wide) == 1 }
+}
+
+/// A stand-in that keeps the gaps, and answers as Studio does.
+priv service Drawer {
+    fn put(offers: Vec<Gap>)
+    fn offers() -> Vec<Gap>
+    fn answers() -> Vec<(str, GapAnswer)>
+}
+priv struct Shelved { offers: Vec<Gap> = [], away: Vec<Gap> = [], answers: Vec<(str, GapAnswer)> = [] }
+
+priv layer InDrawer: Drawer, Hand {
+    let kept: std.sync.Shared<std.sync.Mutex<Shelved>> = std.sync.Shared.new_mutex<Shelved>(Shelved {})
+    fn put(offers: Vec<Gap>) { std.sync.Shared.with_mutex<Shelved, ()>(kept, |mut k: Shelved| { k.offers = offers.clone() }) }
+    fn offers() -> Vec<Gap> { std.sync.Shared.with_mutex<Shelved, Vec<Gap>>(kept, |mut k: Shelved| -> Vec<Gap> { k.offers.clone() }) }
+    fn answers() -> Vec<(str, GapAnswer)> { std.sync.Shared.with_mutex<Shelved, Vec<(str, GapAnswer)>>(kept, |mut k: Shelved| -> Vec<(str, GapAnswer)> { k.answers.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        let .AnswerGap { part, answer, shown } = what else { return .Some(.No { why: "Not here." }) }
+        std.sync.Shared.with_mutex<Shelved, Option<Word>>(kept, |mut k: Shelved| -> Option<Word> {
+            if answer == .TakeBack {
+                let .Some(at) = k.away.find_index({ g => g.part == part }) else { return .Some(.No { why: "It is not there." }) }
+                let was = k.away[at].clone()
+                k.away = [g.clone() for g in k.away if g.part != part]
+                k.offers = [was]
+                k.answers = [a.clone() for a in k.answers if a.0 != part]
+                return .Some(.Answered { say: "It waits again.", woke: .None })
+            }
+            let .Some(at) = k.offers.find_index({ g => g.part == part }) else { return .Some(.No { why: "It is gone." }) }
+            if answer == .Yes && k.offers[at].shown() != shown { return .Some(.No { why: "Your CMO changed this. Please read it once more." }) }
+            k.away.push(k.offers[at].clone())
+            k.offers = [g.clone() for g in k.offers if g.part != part]
+            k.answers.push((part.clone(), answer))
+            .Some(.Answered { say: "I begin with it.", woke: if part == "search" { .Some("seo") } else { .None } })
+        })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+/// What the loop does with a decision: it goes to the store, and the page is read again.
+priv fn over_to_drawer(mut s: Studio) needs { Drawer, Hand } {
+    s.hand_over()
+    s.arrive()
+    if s.asks.contains(.Notebook) { s.take_notebook(noted("One.", Drawer.offers())) }
+    s.asks = []
+}
+
+test "one gap at a time, by letter, and the last answer can be taken back" {
+    provide { InDrawer } {
+        let s = on_notebook("One.", [gap("page", "First"), gap("asks", "Second"), gap("search", "Third")])
+        Drawer.put([gap("page", "First"), gap("asks", "Second"), gap("search", "Third")])
+        presses(mut s, .Skip)
+        // The second press of a hasty hand does not answer the next one.
+        presses(mut s, .Skip, true)
+        over_to_drawer(mut s)
+        presses(mut s, .Skip, true)
+        over_to_drawer(mut s)
+        assert Drawer.answers() == [("page", GapAnswer.NotForUs)] && (if s.open_gap() is .Some(g) { g.part == "asks" } else { false })
+        assert s.takes == .Some(waiting_id())
+        presses(mut s, .Later)
+        over_to_drawer(mut s)
+        presses(mut s, .Approve)
+        over_to_drawer(mut s)
+        assert Drawer.answers().len() == 3 && s.open_gap() is .None && (if s.book.did is .Some(did) { did.woke == .Some("seo") } else { false })
+        assert drawn(s, 1280.0) == 1
+        presses(mut s, .Undo)
+        over_to_drawer(mut s)
+        assert Drawer.answers() == [("page", GapAnswer.NotForUs), ("asks", GapAnswer.Later)] && s.book.did is .None
+        assert (if s.open_gap() is .Some(g) { g.part == "search" } else { false })
+        // There is nothing more to take back, and no letter for what this page does not have.
+        presses(mut s, .Undo)
+        presses(mut s, .Feedback)
+        over_to_drawer(mut s)
+        assert Drawer.answers().len() == 2
+    }
+}
+
+test "a yes covers what they read, and nothing that came after it" {
+    provide { InDrawer } {
+        let s = on_notebook("One.", [gap("page", "First")])
+        Drawer.put([Gap { would: "Write a whole new site.", ..gap("page", "First") }])
+        presses(mut s, .Approve)
+        over_to_drawer(mut s)
+        assert Drawer.answers().len() == 0 && (if s.told is .Some(told) { told.is_bad && told.text.contains("read it once more") } else { false })
+        assert (if s.open_gap() is .Some(g) { g.would == "Write a whole new site." } else { false }) && s.book.did is .None
+        // An answer to a gap that is not the one on the page is no yes at all.
+        s.desk.is_settling = false
+        on(mut s, .AnswerGap { part: "asks", answer: .Yes }, mut ui.Cmds.new<Msg>())
+        assert s.decided.len() == 0
+        presses(mut s, .Approve)
+        over_to_drawer(mut s)
+        assert Drawer.answers() == [("page", GapAnswer.Yes)]
+    }
+}
+
+test "beside the Studio of today an answer leaves the page as it was, and says where it is taken" {
+    provide { OnItsPage } {
+        let s = on_notebook("One.", [gap("page", "First")])
+        for key in [Key.Approve, .Later, .Skip] {
+            presses(mut s, key)
+            assert s.decided.len() == 1
+            s.hand_over()
+            assert (if s.told is .Some(told) && told.press is .Some(press) { told.text == PAGE_ONLY && press.name == "Open its page" } else { false })
+            assert s.open_gap() is .Some(_) && s.book.did is .None && s.path == "/notebook"
+        }
+    }
+}
+
+/// Puts the pointer or the keyboard there, and looks what is in use.
+priv fn use_it(mut t: ui.Scene<Msg>, mut s: Studio, ev: ui.Input) { hand_to(mut t, mut s, ev); s.use_page(t) }
+
+test "a newer page waits under the pointer and under the keyboard, and comes as soon as neither is there" {
+    let s = on_notebook("One.", [gap("page", "First")])
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    s.take_notebook(noted("Two.", [gap("page", "First")]))
+    assert headline_of(s) == "Two."
+    shows(mut t, s)
+    let do_it = under(waiting_id(), ["gap", "in", "do"])
+    let (x, y) = middle(t, do_it.child("shall"))?
+    use_it(mut t, mut s, .Move { x, y })
+    assert s.book.is_in_use
+    s.take_notebook(noted("Three.", [gap("page", "First")]))
+    assert headline_of(s) == "Two." && s.book.next is .Some(_)
+    shows(mut t, s)
+    // That the CMO looks around moves nothing, so it is said at once.
+    s.take_notebook(NotebookNow { looking: true, ..noted("Three.", [gap("page", "First")]) })
+    assert headline_of(s) == "Two." && (if s.book.now is .Some(now) { now.looking } else { false })
+    use_it(mut t, mut s, .Move { x: 4.0, y: 850.0 })
+    assert headline_of(s) == "Three." && s.book.next is .None
+    use_it(mut t, mut s, .Focus { id: do_it.child("later") })
+    assert s.book.is_in_use && t.focused() == do_it.child("later")
+    s.take_notebook(noted("Four.", [gap("page", "First")]))
+    assert headline_of(s) == "Three."
+    on(mut s, .TurnPage, mut ui.Cmds.new<Msg>())
+    assert headline_of(s) == "Four."
+    // Their own answer does not wait.
+    s.answer_gap("page", .Later, mut ui.Cmds.new<Msg>())
+    s.take_notebook(noted("Five.", []))
+    assert headline_of(s) == "Five."
+}
+
+test "the keyboard can stand on what waits after an answer, and Tab goes on from there" {
+    let s = on_notebook("One.", [gap("page", "First")])
+    s.gap_answered("asks", .Yes, "I begin with it.", .None)
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    hand_to(mut t, mut s, .Focus { id: waiting_id() })
+    assert t.focused() == waiting_id()
+    hand_to(mut t, mut s, .Key { key: .Tab })
+    assert is_under(t, t.focused(), waiting_id())
+    // A press inside it still goes to its button.
+    let (x, y) = middle(t, under(waiting_id(), ["gap", "in", "do", "yes"]))?
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut t, mut s, ev) }
+    assert [d.what.clone() for d in s.decided] == [.AnswerGap { part: "page", answer: .Yes, shown: gap("page", "First").shown() }]
+}
+
+test "no to a part of the marketing goes the same way, and its open gap is answered above" {
+    let s = on_notebook("One.", [gap("page", "First")])
+    let _ = s.opened.insert("parts")
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 1600.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let level = under(ui.Id.root(), SHEET).child("notebook").child("middle").child("column").child("parts").child("in")
+    assert t.rect_of(under(level, ["leaks", "page", "more"])) is .None
+    let (x, y) = middle(t, under(level, ["works", "price", "more", "More about Price"]))?
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut t, mut s, ev) }
+    assert s.more_of == "price" && [c.name.clone() for c in s.choices()] == ["Not for us"]
+    on(mut s, s.choices()[0].msg.clone(), mut ui.Cmds.new<Msg>())
+    assert s.menu is .None && [d.what.clone() for d in s.decided] == [.AnswerGap { part: "price", answer: .NotForUs, shown: "" }]
+}
+
+test "a page that is not there yet, or broken, asks the CMO for it" {
+    let (s, t) = (studio(), ui.Scene.open<Msg>(2_000, 1280.0, 860.0))
+    s.path = "/notebook"
+    s.home.has_posts = true
+    t.prefer(.Instant)
+    for (state, wrong, asks) in [("empty", "", ToAsk { text: ASK_NOTEBOOK }), ("damaged", "Line 3 is no JSON.", ToAsk { text: "Repair the Notebook", about: "What is wrong with its file", words: "Line 3 is no JSON." })] {
+        s.book.now = .Some(NotebookNow { state: state.clone(), looking: false, wrong: .Some(wrong.clone()), notebook: .None })
+        shows(mut t, s)
+        s.decided = []
+        let (x, y) = middle(t, under(ui.Id.root(), SHEET).child("notebook").child("middle").child("column").child("welcome").child("do").child("ask"))?
+        for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut t, mut s, ev) }
+        assert asked(mut s) == [.Ask { what: ToAsk { page: "notebook", ..asks.clone() } }]
+    }
+}
+
+test "only an address of the web can be opened" {
+    for (url, opens) in [("https://harbor.example/", true), ("http://harbor.example/", true), ("file:///etc/hosts", false), ("javascript:1", false), ("", false)] {
+        assert source(.Some(url.clone())).bits(studio().look).any({ b => b.msg is .Some(_) }) == opens
+    }
+}
+
+priv fn odd(mut t: std.Tape) -> str { ODD[t.pick(16)].clone() }
+priv fn moment(mut t: std.Tape) -> str { MOMENTS[t.pick(6)].clone() }
+
+test "a Notebook of any words draws in any width" {
+    verify.property(seed: 41, trials: 150) { mut t =>
+        let s = on_notebook("One.", [])
+        let proof: Vec<Proof> = [Proof { text: odd(mut t), url: .Some(odd(mut t)), source: odd(mut t), checked: t.pick(2) == 0 }]
+        let says: Vec<Stated> = [Stated { text: odd(mut t), old: t.pick(2) == 0, proof: proof.clone() }]
+        let one = Gap { part: odd(mut t), title: odd(mut t), again: .Some(odd(mut t)), seen: odd(mut t), proof: proof.clone(), costs: .Some(odd(mut t)), would: odd(mut t), takes: "", sign: "", stop: odd(mut t) }
+        let figure = Figure { name: odd(mut t), value: [std.json.Value.Null, .Str(odd(mut t)), .Bool(true)][t.pick(3)].clone(), before: .Null, at: .Some(moment(mut t)) }
+        let points = [Point { on: moment(mut t), value: [0.0f64, -3.5, 1.0e300, 23.0][t.pick(4)] } for _ in 0..t.pick(4)]
+        let blocks: Vec<Passage> = [
+            .Words { title: odd(mut t), lines: says.clone() }
+            .Numbers { title: odd(mut t), numbers: [figure.clone() for _ in 0..t.pick(5)] }
+            .Line { title: odd(mut t), number: figure.clone(), points, marks: [Mark { on: moment(mut t), text: odd(mut t) }] }
+            .Beside { title: odd(mut t), them: [odd(mut t) for _ in 0..t.pick(4)], rows: [Compared { name: odd(mut t), you: .None, them: [.None] }] }
+            .Heard { title: odd(mut t), quotes: proof.clone() }
+            .Doing { title: odd(mut t), moves: [Going { planned: .Some(odd(mut t)), title: odd(mut t), sign: "", so_far: .Some(odd(mut t)) }] }
+        ]
+        let parts: Vec<Area> = [Area { part: odd(mut t), name: odd(mut t), page: .Some(odd(mut t)), is: .Some(["works", "leaks", "not-for-you", "elsewhere"][t.pick(4)].clone()), why: .None, old: true, until: .Some(odd(mut t)), needs: .Some(odd(mut t)), proof: proof.clone(), answer: .Some(AreaAnswer { choice: "no", on: moment(mut t), said: .Some(odd(mut t)), until: .None }) }]
+        let written = Notebook { saved_at: moment(mut t), headline: says[0].clone(), plan_waits: .Some(odd(mut t)), offers: [one.clone() for _ in 0..t.pick(3)], blocks, parts }
+        s.take_notebook(NotebookNow { state: "ready", looking: t.pick(2) == 0, wrong: .None, notebook: .Some(written) })
+        for name in ["parts", "gap-"] { let _ = s.opened.insert(name.clone()) }
+        if t.pick(2) == 0 { s.gap_answered("page", .Yes, odd(mut t), .Some(odd(mut t))) }
+        drawn(s, [320u64, 480, 899, 1181, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+test "of thousands of lines only a part is drawn, and every line can be reached" {
+    let s = on_notebook("One.", [])
+    let many = Notebook {
+        saved_at: "", headline: Stated { text: "One.", old: false, proof: [] }, plan_waits: .None, offers: [], parts: [area("part-$i", .Some("works")) for i in 0..10_000u64]
+        blocks: [.Words { title: "Words", lines: [stated("Line $i") for i in 0..10_000u64] }, .Heard { title: "Heard", quotes: [source(.None) for _ in 0..10_000u64] }]
+    }
+    s.take_notebook(NotebookNow { state: "ready", looking: false, wrong: .None, notebook: .Some(many) })
+    let _ = s.opened.insert("parts")
+    let t = ui.Scene.open<Msg>(4_000, 1280.0, 860.0)
+    shows(mut t, s)
+    assert t.slab.v.decl.len() < 4_000
+    // One press further, and back.
+    let lines = under(ui.Id.root(), SHEET).child("notebook").child("middle").child("column").child("passage-0")
+    assert t.rect_of(lines.child("line-59")) is .Some(_) && t.rect_of(lines.child("line-60")) is .None
+    on(mut s, .From { list: "passage-0", row: 60 }, mut ui.Cmds.new<Msg>())
+    shows(mut t, s)
+    assert t.rect_of(lines.child("line-59")) is .None && t.rect_of(lines.child("line-60")) is .Some(_)
+    assert s.part_of("passage-0", 10_000) == (60, 120) && s.part_of("passage-0", 100) == (60, 100)
+    // The list became shorter, so it begins at its beginning again.
+    assert s.part_of("passage-0", 60) == (0, 60)
+}

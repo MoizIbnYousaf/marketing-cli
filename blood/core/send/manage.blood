@@ -1,0 +1,370 @@
+/// What a person or an agent does to a post that is already in the outbox. `dry`: only says what would become of it.
+namespace core.sending
+
+const BUSY: str = "This post is going out right now. Look again in a minute."
+priv fn refused(why: str) -> core.Refusal { core.Refusal { code: "OUTBOX_REFUSED", exit: 4, message: why.clone(), fixes: ["mktg outbox --json"] } }
+priv fn unanswered(why: str) -> core.Refusal { core.Refusal { code: "NO_RESULTS", exit: 4, message: why.clone(), fixes: [] } }
+priv fn no_post(id: str) -> core.Refusal { core.Refusal { code: "NOT_FOUND", exit: 1, message: "No post in the outbox is called $id.", fixes: ["Ids: mktg outbox --json"] } }
+
+/// Changes one post while nobody is sending it. `edit` answers why not, or changes it.
+priv fn edited(home: str, id: str, dry: bool, edit: |mut Post| -> Option<str> from { edit }) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    if !is_there(home, id) { fail no_post(id) }
+    let m = mine(home, id, 0) catch { no => fail refused(if no is .Held { .. } { BUSY } else { no.why() }) }
+    defer m.release()
+    let p = m.post() ?? fail refused(unreadable(home, id))
+    let next = p.clone()
+    if edit(mut next) is .Some(why) { fail refused(why) }
+    if dry { honest(next) } else { m.change({ mut p => p = next.clone() })? }
+}
+
+/// `not_out` is what a person says after they looked: the `changed_at` of what they looked at. It counts for that try
+/// only. Asked twice, the second must not send again what the first may have put out.
+priv fn Post.unlooked(p: Post, not_out: Option<str>) -> Option<str> {
+    if p.state != .Unclear || not_out == .Some(p.changed_at.clone()) { return .None }
+    .Some("This post may be out on ${core.places.name(p.platform)}${if not_out is .Some(_) { ", from a try after the one you looked at" } else { "" }}. Look there first. If it is not there, add --not-out ${p.changed_at}")
+}
+
+/// Keeps a post from going out, or lets go of one that did not. Certain: nothing has left this computer, or a person
+/// looked.
+pub fn cancel(home: str, id: str, not_out: Option<str>, dry: bool) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    edited(home, id, dry, { mut p => match p.state {
+        .Scheduled | .Late | .Yours | .SignIn => { p.state = .Cancelled; p.detail = .None; p.next_try_at = .None; .None }
+        .Failed | .Unclear => {
+            if p.unlooked(not_out) is .Some(why) { return .Some(why) }
+            p.state = .Cancelled
+            p.may_be_out = false
+            p.detail = .Some("It did not go out, and was left at that.")
+            .None
+        }
+        .Cancelled => .Some("This post was cancelled before.")
+        .Sent => .Some("This post is out. To take it off the platform: mktg outbox take-down")
+        .Sending => .Some(BUSY.clone())
+    } })?
+}
+
+priv fn to_connect(p: Post) -> str { "${core.places.name(p.platform)} ${if p.is_nobodys() { "is not connected yet" } else { "waits for a new sign-in" }}: ${p.leads_on()}" }
+
+/// Puts one back in, to leave at once. `shown`: the account that the person saw when they said yes to it.
+priv fn put_back(home: str, id: str, not_out: Option<str>, shown: Option<Name>, dry: bool) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    // The same words may be out or waiting under another id by now. While this is held, no other post is put in.
+    let a = adding(home) catch { no => fail refused(no.why()) }
+    defer a.release()
+    let found = one(home, id) ?? fail if is_there(home, id) { refused(unreadable(home, id)) } else { no_post(id) }
+    let to: Option<Name> = if found.state != .SignIn { .Some(found.account.clone()) } else { able(all_connected(home), found) }
+    if shown is .Some(s) && to is .Some(t) && s.id != t.id { fail refused("It would go to ${t.name} now, and they said yes to ${s.name}. Show them again.") }
+    if twin(a.there()?, id, found.campaign, found.platform, to ?? found.account, found.draft) is .Some(same) {
+        fail refused("The same post is in the outbox as ${same.id} (${same.state.word()}). Sending this one too would post it twice.")
+    }
+    edited(home, id, dry, { mut p => {
+        match p.state {
+            .Sent | .Sending => return .Some("This post is out, or on its way.")
+            .Cancelled => return .Some("This post was cancelled. Make a new one.")
+            .Yours => return .Some("The person sends this one themselves: ${p.leads_on()}")
+            .SignIn if to is .None => return .Some(to_connect(p))
+            _ => {}
+        }
+        if p.unlooked(not_out) is .Some(why) { return .Some(why) }
+        if p.state == .Unclear { p.may_be_out = false }
+        if to is .Some(t) { p.account = t.clone() }
+        p.state = .Scheduled
+        p.tries = 0
+        p.next_try_at = .None
+        p.detail = .None
+        .None
+    } })?
+}
+/// Its own account, or the newest one of that place when nobody has the post yet: the person was asked which it is.
+priv fn able(all: [core.accounts.Account], p: Post) -> Option<Name> needs { std.sys.Clock } {
+    let best: Option<Name> = .None
+    for a in all {
+        if a.platform != p.platform || a.has_ended() { continue }
+        if best is .Some(b) && b.id == p.account.id { continue }
+        best = .Some(Name { id: a.id.clone(), name: a.name.clone() })
+    }
+    best
+}
+
+/// What sending it again would be, for the person to see.
+pub fn retry_shown(home: str, id: str, not_out: Option<str>) -> Post needs { ground.files.Turns } fails { core.Refusal } { put_back(home, id, not_out, .None, true)? }
+
+/// Sends one again, now. A post that may be out needs a person's word that it is not.
+pub fn retry(home: str, id: str, not_out: Option<str>, shown: Option<Name>) -> Post needs { Loop } fails { core.Refusal } {
+    let ready = put_back(home, id, not_out, shown, false)?
+    let went = run(home, .Some(id.clone()), false)?
+    if went.problems.len() > 0 { fail refused(went.problems[0]) }
+    if !went.ran { fail refused("Another post is going out to this account right now. This one is back in the outbox and goes after it.") }
+    one(home, id) ?? ready
+}
+
+/// The person says that it is out: they sent it themselves, or they looked for an unclear one and found it.
+pub fn mark_sent(home: str, id: str, url: Option<str>, dry: bool) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    edited(home, id, dry, { mut p => {
+        match p.state {
+            .Yours => { p.detail = .Some("You posted it yourself."); p.url = url.clone() }
+            .Unclear => { p.detail = .Some("It was unclear if this went out. A person found it there."); if url is .Some(_) { p.url = url.clone() } }
+            _ => return .Some("Only a post that they send themselves, or one that may be out, can be marked as sent.")
+        }
+        p.state = .Sent
+        p.may_be_out = false
+        .None
+    } })?
+}
+
+/// Opens a post for the person who sends it themselves. Nothing leaves this computer.
+pub fn open(home: str, id: str, dry: bool) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+    let p = edited(home, id, dry, { mut p => match p.state {
+        .Yours if p.browser_at is .Some(_) => .Some("The CMO already has this post in Terminal Browser. Check the existing tab and account first.")
+        .Yours => { p.opened_at = .Some(core.now()); .None }
+        .SignIn => .Some(to_connect(p))
+        .Sent => .Some("This post is out.")
+        _ => .Some("mktg sends this post itself, so there is nothing to open. It is ${p.state.word()}.")
+    } })?
+    let place = core.places.of(p.platform) ?? fail refused("mktg knows no place called ${p.platform}.")
+    core.by_hand.put_in_front(p, place, dry)
+}
+
+pub fn State.word(s: State) -> str { if ground.js.of(s) is .Str { value } { value.clone() } else { "" } }
+
+/// The browser must show the same identity that the person approved. An ambiguous local profile
+/// or an unnamed destination cannot be resolved by inspecting whichever account happens to be open.
+priv fn browser_account(p: Post) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let profiles = core.native.connected(p.project)
+    if profiles.providers_state == .Unreadable { fail refused("Check the project's unreadable list of publishing profiles first.") }
+    let local: Option<str> = .None
+    for profile in profiles.integrations {
+        if profile.disabled || profile.identifier != p.platform || profile.profile.trim() == "" { continue }
+        let handle = if profile.profile.starts_with("@") { profile.profile.clone() } else { "@${profile.profile}" }
+        if local is .Some(other) && other != handle { fail refused("Several profiles match this platform. Verify the approved account first.") }
+        local = .Some(handle)
+    }
+    let name = p.account.name.trim()
+    if name.starts_with("@") && local is .Some(handle) && std.text.ascii_lower_str(name) != std.text.ascii_lower_str(handle) {
+        fail refused("The approved account differs from the project's profile. Verify the account before opening a browser.")
+    }
+    if name != "" { return name }
+    local ?? fail refused("This post has no identified account. Verify its destination in Accounts first.")
+}
+
+priv fn same_media(home: str, p: Post) -> bool needs { ground.files.Turns } {
+    for i in 0..p.draft.media.len() {
+        let f = p.draft.media[i]
+        let name = "${i + 1}${extension(f.path)}"
+        if f.path != "${folder_of(home, p.id)}/$name" { return false }
+        // Missing, unreadable or symlinked media cannot pass integrity verification, so nothing opens with unverified files.
+        let file = ground.inside.open(folder(home), "${p.id}/$name") catch {
+            ground.inside.Outside { .. } => return false
+            std.sys.IoError { .. } => return false
+        }
+        let .Some(o) = move file else { return false }
+        let sum = try o.sum()
+        o.close()
+        match move sum {
+            .Ok(digest) if digest == f.sha256 => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Take exactly one due post out of the automatic sender's hands. Hold the same two turns as
+/// retry and connect. Even a crash while opening the browser cannot put the post back in line.
+priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, str) needs { ground.files.Turns } fails { core.Refusal } {
+    if !is_there(home, id) { fail no_post(id) }
+    let a = adding(home) catch { no => fail refused(no.why()) }
+    defer a.release()
+    let m = mine(home, id, 0) catch { no => fail refused(if no is .Held { .. } { BUSY } else { no.why() }) }
+    defer m.release()
+    let p = m.post() ?? fail refused(unreadable(home, id))
+    if p.project == "" || p.project != ground.files.real(project) { fail refused("Run this in the project that approved this post.") }
+    if p.may_be_out || p.state is .Unclear | .Sending | .Sent || p.remote_id is .Some(_) || p.url is .Some(_) {
+        fail refused("Check the platform first. This post may already be out. Do not send it again.")
+    }
+    if !(p.state is .Failed | .SignIn | .Yours) || p.next_try_at is .Some(_) || p.leaves_in() > 0 {
+        fail refused("Only a due post with no pending delivery can move to Terminal Browser.")
+    }
+    if p.tries >= MOST_TRIES { fail refused("Retries were exhausted. Resolve the provider error or rate limit before continuing.") }
+    if p.opened_at is .Some(_) || (p.browser_at is .Some(_) && !dry) {
+        fail refused("This post already has a browser handoff. Check the existing tab and the live account before continuing.")
+    }
+    let page = core.by_hand.destination(p.platform) ?? fail refused("There is no verified browser destination for this platform.")
+    let all = read(home)?
+    if !all.damaged.is_empty() { fail refused("Check the unreadable outbox entries first. Another copy may already be out.") }
+    if twin(all.posts, id, p.campaign, p.platform, nobody(p.platform), p.draft) is .Some(same) {
+        fail refused("Another copy of this post is in the outbox as ${same.id}. Check it first.")
+    }
+    let who = browser_account(p)?
+    if !same_media(home, p) { fail refused("An approved file is missing or changed. Review the post again.") }
+    p.account = Name { id: p.platform.clone(), name: who }
+    if dry { return (p, page) }
+    p.state = .Yours
+    p.browser_at = .Some(core.now())
+    p.detail = .Some("Reserved for Terminal Browser. Check ${p.account.name} and verify the post before marking it sent.")
+    let held = m.change({ mut now => now = p.clone() })?
+    (held, page)
+}
+
+/// A single browser attempt. No account defaults, posting rules or sibling posts change.
+pub fn browser(home: str, id: str, project: str, dry: bool) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+    if !dry && !ground.desktop.in_pane() { fail refused("Choose the Rex pane for Terminal Browser first. No post has moved.") }
+    let (p, page) = reserve_browser(home, id, project, dry)?
+    core.by_hand.for_cmo(p, page, dry)
+}
+
+/// A receipt never opens a page, sends a post, or fabricates a person's words.
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct BrowserReceipt {
+    pub id: str, pub agent: str, pub account: str, pub platform: str, pub url: str, pub reserved_at: str, pub verified_at: str
+}
+
+/// A public permalink without credentials, tracking parameters or redirects. A profile or a
+/// composer is never a receipt. For places without a known stable format use the person's review.
+fn BrowserReceipt.permalink(r: BrowserReceipt) -> bool {
+    if r.url.len() > 2000 || r.url.contains("..") || r.url.trim() != r.url { return false }
+    match r.platform {
+        "x" => {
+            if !ground.rx.of(r"^https://x[.]com/[a-zA-Z0-9_]{1,15}/status/[0-9]+$", "").test(r.url) { return false }
+            let parts = r.url.split("/")
+            parts.len() == 6 && std.text.ascii_lower_str("@${parts[3]}") == std.text.ascii_lower_str(r.account)
+        }
+        "instagram" => ground.rx.of(r"^https://www[.]instagram[.]com/(p|reel)/[a-zA-Z0-9_-]+/?$", "").test(r.url)
+        "youtube" => ground.rx.of(r"^https://www[.]youtube[.]com/(watch[?]v=|shorts/)[a-zA-Z0-9_-]{11}$", "").test(r.url)
+        "linkedin" => ground.rx.of(r"^https://www[.]linkedin[.]com/(posts/[a-zA-Z0-9_-]+|feed/update/urn:li:activity:[0-9]+)/?$", "").test(r.url)
+        _ => false
+    }
+}
+
+/// Only for the exact reserved item in the active project. Replaying the same proof is read-only.
+pub fn receipt(home: str, project: str, r: BrowserReceipt, dry: bool) -> BrowserReceipt needs { ground.files.Turns } fails { core.Refusal } {
+    if !r.permalink() { fail refused("Use the public post permalink for the verified account, without tracking parameters.") }
+    let .Some(at) = core.days.moment(r.verified_at) else { fail refused("Give the time the live post was verified.") }
+    let .Some(start) = core.days.moment(r.reserved_at) else { fail refused("Use the reservation time from the handoff.") }
+    if at.ns < start.ns || at.ns > std.sys.Clock.wall().ns { fail refused("The verification time must be between the handoff and now.") }
+    let a = adding(home) catch { no => fail refused(no.why()) }
+    defer a.release()
+    let m = mine(home, r.id, 0) catch { no => fail refused(if no is .Held { .. } { BUSY } else { no.why() }) }
+    defer m.release()
+    let p = m.post() ?? fail refused(unreadable(home, r.id))
+    if p.project == "" || p.project != ground.files.real(project) || p.platform != r.platform || p.account.name != r.account || p.browser_at != .Some(r.reserved_at.clone()) {
+        fail refused("The project, platform, account or reservation differs from the browser handoff.")
+    }
+    if p.state == .Sent && p.browser_receipt == .Some(r.clone()) { return r.clone() }
+    if p.state != .Yours || p.may_be_out || p.url is .Some(_) || p.remote_id is .Some(_) { fail refused("This post is not waiting for a browser receipt.") }
+    if a.there()?.any({ other => other.id != p.id && other.url == .Some(r.url.clone()) }) { fail refused("Another post already has that permalink.") }
+    if !dry {
+        let _ = m.change({ mut now => {
+            now.state = .Sent
+            now.url = .Some(r.url.clone())
+            now.browser_receipt = .Some(r.clone())
+            now.detail = .Some("${r.agent} verified the live post for ${r.account} in Terminal Browser.")
+        } })?
+    }
+    r.clone()
+}
+
+// --- When a place is connected, or is not
+
+/// Another way out for posts that wait. Their words do not change, so the yes they have still holds.
+enum Way {
+    /// `named`: the one they are at, which may have failed. `all`: whatever waits in this project too.
+    ByHand { named: Option<str>, all: bool }
+    /// `first`, `instead`: as in [[to_account]].
+    From { account: Name, named: Option<str>, first: bool, instead: Vec<str> }
+}
+priv fn Way.fits(w: Way, p: Post, here: str) -> bool {
+    match w {
+        .ByHand { named, all } => {
+            let waits = p.state is .Scheduled | .SignIn
+            !p.may_be_out && (if named == .Some(p.id.clone()) { waits || p.state is .Failed | .Late } else { all && waits && p.project == here })
+        }
+        .From { account, named, first, instead } => {
+            p.state == .SignIn && (if p.is_nobodys() { first && (named == .Some(p.id.clone()) || p.project == here) } else { p.account.id == account.id || instead.contains(p.account.id) })
+        }
+    }
+}
+priv fn moved(home: str, place: str, project: str, w: Way) -> Vec<str> needs { ground.files.Turns } fails { core.Refusal } {
+    let (here, out): (str, Vec<str>) = (ground.files.real(project), [])
+    let to = if w is .From { account, .. } { account.clone() } else { nobody(place) }
+    let a = adding(home) catch { no => fail refused(no.why()) }
+    defer a.release()
+    // Nothing is put in meanwhile, so one look is enough, however many wait.
+    let all = a.there()?
+    for i in 0..all.len() {
+        if all[i].platform != place || !w.fits(all[i], here) { continue }
+        let id = all[i].id.clone()
+        let done = try edited(home, id, false, { mut p => {
+            // The same words to two accounts are two posts, also when the person takes over one of them.
+            if !w.fits(p, here) || twin(all, id, p.campaign, p.platform, if w is .ByHand { .. } { p.account } else { to }, p.draft) is .Some(_) { return .Some("It stays as it is.") }
+            p.account = to.clone()
+            p.next_try_at = .None
+            p.detail = .None
+            if w is .ByHand { .. } { p.state = .Yours } else { p.state = .Scheduled; p.tries = 0; p.pressed_at = .Some(core.now()) }
+            .None
+        } })
+        if move done is .Ok(p) { all[i] = p; out.push(id) }
+    }
+    out
+}
+
+/// The person sends posts to this place themselves from now on.
+pub fn to_hand(home: str, place: str, project: str, named: Option<str>, all: bool) -> Vec<str> needs { ground.files.Turns } fails { core.Refusal } {
+    moved(home, place, project, .ByHand { named: named.clone(), all })?
+}
+
+/// What goes out once they sign in there, the earliest first: this project's posts, and with an account, what waits for
+/// that one from anywhere.
+pub fn waiting_for(home: str, place: str, project: str, account: Option<str>) -> Vec<Post> needs { std.sys.Fs } fails { core.Refusal } {
+    let here = ground.files.real(project)
+    [p.clone() for p in read(home)?.posts if p.platform == place && p.state == .SignIn && (if account is .Some(a) && !p.is_nobodys() { p.account.id == a } else { p.project == here })]
+}
+
+/// They signed in. What waited for this account goes out from it at its time, from any project, and so does what waited
+/// for the first account of this project. `named`: the post they signed in for. `first`: false when somebody has to say
+/// first that this is the right account. `instead`: accounts that this one stands in for.
+pub fn to_account(home: str, a: Name, place: str, project: str, named: Option<str>, first: bool, instead: Vec<str>) -> Vec<str> needs { ground.files.Turns } fails { core.Refusal } {
+    moved(home, place, project, .From { account: a.clone(), named: named.clone(), first, instead: instead.clone() })?
+}
+
+// --- On the platform
+
+/// A post that is out, with the account that can still reach it.
+struct Out { post: Post, remote_id: str, account: core.accounts.Account }
+priv fn found_out(home: str, p: Post, no: |str| -> core.Refusal from { no }) -> Out needs { std.sys.Fs } fails { core.Refusal } {
+    if p.state != .Sent { fail no("This post is not out.") }
+    let remote_id = p.remote_id ?? fail no("The person posted this one, or found it there, so only ${core.places.name(p.platform)} itself can show it.")
+    let account = core.accounts.of(core.accounts.all(home)?, p.account.id) ?? fail no("${p.account.name} is no longer connected.")
+    Out { post: p.clone(), remote_id: remote_id.clone(), account }
+}
+priv fn there(home: str, id: str) -> Post needs { std.sys.Fs } fails { core.Refusal } { one(home, id) ?? fail if is_there(home, id) { refused(unreadable(home, id)) } else { no_post(id) } }
+
+/// A public post that mktg can take off again, for the person to see.
+pub fn take_down_shown(home: str, id: str) -> Post needs { std.sys.Fs } fails { core.Refusal } {
+    let o = found_out(home, there(home, id)?, refused)?
+    let place = core.places.of(o.post.platform)
+    if !(place is .Some(p) && p.takes_down) { fail refused("${core.places.name(o.post.platform)} does not let mktg take a post down. Do it there: ${o.post.url ?? core.places.name(o.post.platform)}") }
+    o.post
+}
+
+/// Takes a post off the platform. The record stays, and says so.
+pub fn take_down(home: str, id: str) -> Post needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let _ = take_down_shown(home, id)?
+    let m = mine(home, id, core.turns.MOMENT_MS) catch { no => fail refused(if no is .Held { .. } { BUSY } else { no.why() }) }
+    defer m.release()
+    let o = found_out(home, there(home, id)?, refused)?
+    let told = core.platforms.Platforms.take_down(o.account, o.remote_id)
+    if told.answer is .Some(cannot) { fail refused(cannot.detail) }
+    let name = core.places.name(o.post.platform)
+    let after = m.change({ mut p => { p.state = .Cancelled; p.detail = .Some("Taken off $name again.") } }) catch { r => fail refused("It is off $name now, and this computer could not write that down: ${r.message}") }
+    if told.renewed is .Some(new) { core.accounts.keep(home, new)? }
+    after
+}
+
+/// What people did with a post that is out, as far as the platform says.
+pub fn results(home: str, id: str) -> (Post, core.platforms.Reading) needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let o = found_out(home, there(home, id)?, unanswered)?
+    let place = core.places.of(o.post.platform)
+    if !(place is .Some(p) && p.reports) { fail unanswered("${core.places.name(o.post.platform)} does not report results for a post.") }
+    let told = core.platforms.Platforms.results(o.account, o.remote_id) catch { cannot => fail unanswered(cannot.detail) }
+    if told.renewed is .Some(new) { core.accounts.keep(home, new)? }
+    (o.post, told.answer)
+}

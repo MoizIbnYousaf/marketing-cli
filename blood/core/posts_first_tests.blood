@@ -1,0 +1,24 @@
+namespace core.posts
+
+priv fn told(said: Option<str>, id: Option<str>) -> FirstOut {
+    FirstOut {
+        live: .Some(FirstLive { place: "x", link: .Some("https://x.com/harbor/status/1"), on: core.LATER, said: said.clone() })
+        first_post: .Some(FirstWords { text: "Free berths on a map.", why: "Nobody likes a full harbour", place: .Some(FirstPlace { id: "x", road: "window" }), id: id.clone() })
+    }
+}
+
+test "the first post stands here once it is out, once, and not again after it was deleted" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        // Not out yet, or another post of theirs is.
+        keep_first(FirstOut { live: .None, ..told(.Some("it is out"), .None) })?
+        keep_first(told(.None, .None))?
+        assert core.stored("SELECT COUNT(*) FROM posts")? == "0"
+        for _ in 0..2 { keep_first(told(.Some("it is out"), .None))? }
+        assert core.stored("SELECT p.title, p.status, p.why, p.due_at, v.platform, v.delivery_state, v.delivery_url, v.delivery_detail FROM posts p JOIN post_versions v ON v.post_id = p.id")?
+            == "Free berths on a map. posted Nobody likes a full harbour ${core.LATER} x sent https://x.com/harbor/status/1 You posted it yourself."
+        core.sql.script("DELETE FROM posts")?
+        keep_first(told(.Some("it is out"), .None))?
+        assert core.stored("SELECT COUNT(*) FROM posts")? == "0"
+    } }
+}

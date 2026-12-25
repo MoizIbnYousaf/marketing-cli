@@ -1,0 +1,38 @@
+/// The places buyers ask, and how an answer can be had from each.
+namespace core.aeo
+
+/// In the order they are shown.
+pub const ENGINES: [core.sources.Engine; 7] = [.ChatGpt, .Gemini, .AiOverview, .AiMode, .Copilot, .Claude, .Perplexity]
+/// Which sources to ask, the first one first.
+pub const ASK_FROM: [core.sources.Id; 2] = [.Treg, .Firecrawl]
+
+pub fn id_of(e: core.sources.Engine) -> str { ground.text.without_start(e.question(), "ai/") }
+pub fn engine_names() -> str { std.text.join([id_of(e) for e in ENGINES], ", ") }
+pub fn name_of(e: core.sources.Engine) -> str {
+    match e {
+        .ChatGpt => "ChatGPT", .Gemini => "Gemini", .AiOverview => "Google AI Overviews", .AiMode => "Google AI Mode", .Copilot => "Copilot", .Claude => "Claude"
+        .Perplexity => "Perplexity"
+    }
+}
+/// How to get an answer when no source can be paid for it.
+pub fn by_hand(e: core.sources.Engine) -> str {
+    match e {
+        .AiOverview => "Search for it in a private window, and save the answer above the results with its links"
+        .Claude => "Ask it from an empty folder in a new session, so nothing about this project is in the answer"
+        _ => "Ask it in a new chat that remembers nothing about you, and save the whole answer with its links"
+    }
+}
+
+/// The engine somebody means, however they write it: also by its names in OpenSEO and in folders of 0.10.0.
+pub fn engine_called(name: str) -> Option<core.sources.Engine> {
+    match ground.rx.of(r"[\s_]+", "g").replace_all(std.text.ascii_lower_str(ground.text.trim(name)), { _ => "-" }) {
+        "chatgpt" | "openai" | "chat-gpt" => .Some(.ChatGpt)
+        "gemini" | "google-gemini" => .Some(.Gemini)
+        "google-ai-overview" | "google-ai-overviews" | "ai-overview" | "ai-overviews" | "aio" => .Some(.AiOverview)
+        "google-ai-mode" | "ai-mode" => .Some(.AiMode)
+        "copilot" | "bing" | "bing-copilot" | "microsoft-copilot" => .Some(.Copilot)
+        "claude" | "anthropic" => .Some(.Claude)
+        "perplexity" | "pplx" => .Some(.Perplexity)
+        _ => .None
+    }
+}

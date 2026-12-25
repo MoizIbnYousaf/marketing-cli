@@ -1,248 +1,110 @@
 ---
 name: frontend-slides
-description: "Build zero-dependency, animation-rich single-file HTML slide decks from scratch or by converting PowerPoint files. Answers: how should a pitch deck, investor deck, conference talk, or demo-day story pace visually across slides? For interactive brand token previews, see brand-kit-playground. For video output, see video-content or remotion-video."
+description: "Make a slide deck that runs in the browser as one HTML file, with keyboard, speaker notes and PDF: a pitch deck, an investor deck, a conference talk, a demo day, or an old PowerPoint file made new. Answers: what does each slide say, and does everything fit on it? For slides as a video, see video-content or remotion-video. For trying brand colors, see brand-kit-playground."
+reads:
+  - brand/creative-kit.md
+  - brand/voice-profile.md
+writes:
+  - brand/assets.md
 ---
 
-# Frontend Slides
+# Slides in the browser
 
-Create zero-dependency, animation-rich HTML presentations that run entirely in the browser.
+One HTML file that opens anywhere and needs nothing installed. The way it runs is ready in `assets/deck.html`: keys, swipe, notes, changing text in the browser, printing to PDF, and a check that nothing is cut off. You decide what is said and how it looks.
 
-## Reads
+## What comes first
 
-- `brand/creative-kit.md` — Brand colors, fonts, logo paths
-- `brand/voice-profile.md` — Copy tone for slide text
+Read `brand/creative-kit.md` for colors, fonts and logo, `brand/voice-profile.md` for the tone. Without them it works too.
 
-## On Activation
+Which job is it?
 
-1. Read `brand/creative-kit.md` for brand colors and fonts. If found, use them as defaults in Phase 2 style selection — suggest presets that complement the brand palette, or offer a "Brand Custom" option that uses their exact colors/fonts.
-2. Read `brand/voice-profile.md` for copy tone. If found, use it to guide slide copy style (formal vs. conversational vs. bold) throughout Phases 1 and 3.
-3. If brand/ files don't exist, proceed normally. The skill works at zero context.
+- **A new deck:** go on below.
+- **A PowerPoint file:** start with [From PowerPoint](#from-powerpoint).
+- **A change to an HTML deck:** change only what was asked, keep its look, then go to [Check](#check). A slide that was full before does not take one more line: make a second slide.
 
-## Core Principles
+## Phase 1: What it says
 
-1. **Zero Dependencies** — Single HTML files with inline CSS/JS. No npm, no build tools.
-2. **Show, Don't Tell** — Generate visual previews, not abstract choices. People discover what they want by seeing it.
-3. **Distinctive Design** — No generic "AI slop." Every presentation must feel custom-crafted.
-4. **Viewport Fitting** — Every slide fits exactly within 100vh. No scrolling within slides, ever. Content overflows? Split into multiple slides. This is non-negotiable because a single scrolling slide breaks the entire navigation and pacing of the presentation.
+**Trigger:** "make a deck for investors", "slides for my talk"
 
-## Design Aesthetics
+Find out what the request does not say, in one go through the host's blocking question tool, or in one message:
 
-You tend to converge toward generic, "on distribution" outputs. In frontend design, this creates what users call the "AI slop" aesthetic. Avoid this: make creative, distinctive frontends that surprise and delight.
+- Who sits there, and what should they do or believe afterwards?
+- Is somebody speaking, or is it read alone? Spoken: few words, the rest in the notes. Read alone: whole sentences.
+- How many minutes, and what material is there: text, numbers, pictures, logo?
 
-Focus on:
-- Typography: Choose fonts that are beautiful, unique, and interesting. Avoid generic fonts like Arial and Inter; opt instead for distinctive choices that elevate the frontend's aesthetics.
-- Color & Theme: Commit to a cohesive aesthetic. Use CSS variables for consistency. Dominant colors with sharp accents outperform timid, evenly-distributed palettes. Draw from IDE themes and cultural aesthetics for inspiration.
-- Motion: Use animations for effects and micro-interactions. Prioritize CSS-only solutions for HTML. Use Motion library for React when available. Focus on high-impact moments: one well-orchestrated page load with staggered reveals (animation-delay) creates more delight than scattered micro-interactions.
-- Backgrounds: Create atmosphere and depth rather than defaulting to solid colors. Layer CSS gradients, use geometric patterns, or add contextual effects that match the overall aesthetic.
+Then write the deck as a list of headings. Each heading is the point itself: "Orders hang on one person", where "The problem" would say nothing. Read only the headings from top to bottom. That has to be the whole argument.
 
-Avoid generic AI-generated aesthetics:
-- Overused font families (Inter, Roboto, Arial, system fonts)
-- Cliched color schemes (particularly purple gradients on white backgrounds)
-- Predictable layouts and component patterns
-- Cookie-cutter design that lacks context-specific character
+For a pitch to investors this order holds up: what it is in one sentence, who has the problem and how they live with it now, the product at work, proof, how many customers there could be and how you count them, how it earns, why nobody else does it like this, the people, what you ask for and what it pays for. Leave out what you have nothing for, and tell the person what is missing. **Never fill a gap with an invented number, customer or logo.** Each number carries its source and date in small print.
 
-Interpret creatively and make unexpected choices that feel genuinely designed for the context. Vary between light and dark themes, different fonts, different aesthetics. You still tend to converge on common choices (Space Grotesk, for example) across generations. Avoid this: it is critical that you think outside the box!
+Show the headings and get a yes before you design anything. Pictures belong into the list too: look at each one, and say which you use, which not and why.
 
-## Viewport Fitting Rules
+## Phase 2: How it looks
 
-These invariants apply to EVERY slide in EVERY presentation:
+**The brand has colors and fonts:** use them. Make the title and one full slide, [show them](#show-it), go on when they are right.
 
-- Every `.slide` must have `height: 100vh; height: 100dvh; overflow: hidden;`
-- ALL font sizes and spacing must use `clamp(min, preferred, max)` — never fixed px/rem
-- Content containers need `max-height` constraints
-- Images: `max-height: min(50vh, 400px)`
-- Breakpoints required for heights: 700px, 600px, 500px
-- Include `prefers-reduced-motion` support
-- Never negate CSS functions directly (`-clamp()`, `-min()`, `-max()` are silently ignored) — use `calc(-1 * clamp(...))` instead
+**It has none:** show three looks, because people know what they like when they see it. Make the title slide of this deck in three clearly different ways. Take them from [STYLE_PRESETS.md](STYLE_PRESETS.md), or invent one that fits the subject better.
 
-**When generating, read `viewport-base.css` and include its full contents in every presentation.**
+| It should feel | Presets to start from |
+|---|---|
+| Sure of itself | Bold Signal, Electric Studio, Dark Botanical |
+| Full of energy | Creative Voltage, Neon Cyber, Split Pastel |
+| Calm and clear | Notebook Tabs, Paper & Ink, Swiss Modern |
+| Moving | Dark Botanical, Vintage Editorial, Pastel Geometry |
 
-### Content Density Limits Per Slide
+Put them in `marketing/decks/{name}/looks/`, [show each](#show-it), and let them pick or mix.
 
-| Slide Type | Maximum Content |
-|------------|-----------------|
-| Title slide | 1 heading + 1 subtitle + optional tagline |
-| Content slide | 1 heading + 4-6 bullet points OR 1 heading + 2 paragraphs |
-| Feature grid | 1 heading + 6 cards maximum (2x3 or 3x2) |
-| Code slide | 1 heading + 8-10 lines of code |
-| Quote slide | 1 quote (max 3 lines) + attribution |
-| Image slide | 1 heading + 1 image (max 60vh height) |
+What makes a deck look made and not generated: one idea of form that comes from the subject and returns on every slide, one strong color, big differences in size, and slides that differ from each other. Six slides with three equal cards on each are six times the same slide.
 
-**Content exceeds limits? Split into multiple slides. Never cram, never scroll.**
+## Phase 3: Make the deck
 
----
+Copy `assets/deck.html` from this skill's folder to `marketing/decks/{name}/index.html`. Three parts are marked in it:
 
-## Phase 0: Detect Mode
+1. **LOOK:** the font link and the first `<style>` block with colors and fonts. Everything else follows from it.
+2. **SLIDES:** replace the five example slides. Each is a `<section class="slide">`. `in` lets an element come in, `on-accent` colors the slide, `<aside class="notes">` holds what is said. The shapes for points, a number, text beside a picture and tables are there. Draw your own for the rest.
+3. **FRAME, MOTION and HOW IT RUNS:** leave these as they are. Sizes follow the width and the height of the window. Use the variables (`--title`, `--heading`, `--body`, `--small`, `--gap`) and no fixed pixels, or a slide that fits on your screen is cut off on the projector.
 
-Determine what the user wants:
+About as much as a slide takes: a heading with four short points, or one number, or one picture with two sentences, or ten lines of code. More than that becomes two slides.
 
-- **Mode A: New Presentation** — Create from scratch. Go to Phase 1.
-- **Mode B: PPT Conversion** — Convert a .pptx file. Go to Phase 4.
-- **Mode C: Enhancement** — Improve an existing HTML presentation. Read it, understand it, enhance. **Follow Mode C modification rules below.**
+Pictures go into `pictures/` beside the file. If the deck is sent as a single file, put them inside as data addresses, made smaller first. For more movement, [animation-patterns.md](animation-patterns.md).
 
-### Mode C: Modification Rules
+## Check
 
-When enhancing existing presentations, viewport fitting is the biggest risk:
+A slide hides what does not fit, so a lost line leaves no trace. Look for it:
 
-1. **Before adding content:** Count existing elements, check against density limits
-2. **Adding images:** Must have `max-height: min(50vh, 400px)`. If slide already has max content, split into two slides
-3. **Adding text:** Max 4-6 bullets per slide. Exceeds limits? Split into continuation slides
-4. **After ANY modification, verify:** `.slide` has `overflow: hidden`, new elements use `clamp()`, images have viewport-relative max-height, content fits at 1280x720
-5. **Proactively reorganize:** If modifications will cause overflow, automatically split content and inform the user. Don't wait to be asked
+1. Open `index.html?check` in the browser with a window of 1280x720, then of 390x844 when people will read it on a phone. A box at the bottom right says "Everything fits" or names the slide, the text and the pixels that are cut off, and pictures that do not load. Shorten the text or split the slide until it is clean. Do not make the type smaller.
+2. Look at every slide. `index.html#3` opens the third. Is it readable from the back of a room? Is the contrast right on colored slides? Printing to PDF shows all of them at once, one page each. The `--screenshot` option of a headless Chrome shows only the first slide, the others come out empty.
+3. Read each number and name against its source once more.
 
-**When adding images to existing slides:** Move image to new slide or reduce other content first. Never add images without checking if existing content already fills the viewport.
+If there is no browser, say that nobody has looked at it.
 
----
+## Show it
 
-## Phase 1: Content Discovery (New Presentations)
+`mktg show marketing/decks/{name}/index.html --as <you> --json` puts the deck in front of the person in Studio, and again after every change. When faults come back, they have not seen it: put those right first. There they read it and point at what should change. To go through it with the keys they press **Try** first.
 
-**Ask ALL questions in a single AskUserQuestion call** so the user fills everything out at once:
+Filling the screen, saving their own changes and printing do not work inside Studio. For those, and for the talk itself, they open the file in a browser.
 
-**Question 1 — Purpose** (header: "Purpose"):
-What is this presentation for? Options: Pitch deck / Teaching-Tutorial / Conference talk / Internal presentation
+## From PowerPoint
 
-**Question 2 — Length** (header: "Length"):
-Approximately how many slides? Options: Short 5-10 / Medium 10-20 / Long 20+
-
-**Question 3 — Content** (header: "Content"):
-Do you have content ready? Options: All content ready / Rough notes / Topic only
-
-**Question 4 — Inline Editing** (header: "Editing"):
-Do you need to edit text directly in the browser after generation? Options:
-- "Yes (Recommended)" — Can edit text in-browser, auto-save to localStorage, export file
-- "No" — Presentation only, keeps file smaller
-
-**Remember the user's editing choice — it determines whether edit-related code is included in Phase 3.**
-
-If user has content, ask them to share it.
-
-### Step 1.2: Image Evaluation (if images provided)
-
-If user selected "No images" → skip to Phase 2.
-
-If user provides an image folder:
-1. **Scan** — List all image files (.png, .jpg, .svg, .webp, etc.)
-2. **View each image** — Use the Read tool (Claude is multimodal)
-3. **Evaluate** — For each: what it shows, USABLE or NOT USABLE (with reason), what concept it represents, dominant colors
-4. **Co-design the outline** — Curated images inform slide structure alongside text. This is NOT "plan slides then add images" — design around both from the start (e.g., 3 screenshots → 3 feature slides, 1 logo → title/closing slide)
-5. **Confirm via AskUserQuestion** (header: "Outline"): "Does this slide outline and image selection look right?" Options: Looks good / Adjust images / Adjust outline
-
-**Logo in previews:** If a usable logo was identified, embed it (base64) into each style preview in Phase 2 — the user sees their brand styled three different ways.
-
----
-
-## Phase 2: Style Discovery
-
-**This is the "show, don't tell" phase.** Most people can't articulate design preferences in words.
-
-### Step 2.0: Style Path
-
-Ask how they want to choose (header: "Style"):
-- "Show me options" (recommended) — Generate 3 previews based on mood
-- "I know what I want" — Pick from preset list directly
-
-**If direct selection:** Show preset picker and skip to Phase 3. Available presets are defined in [STYLE_PRESETS.md](STYLE_PRESETS.md).
-
-### Step 2.1: Mood Selection (Guided Discovery)
-
-Ask (header: "Vibe", multiSelect: true, max 2):
-What feeling should the audience have? Options:
-- Impressed/Confident — Professional, trustworthy
-- Excited/Energized — Innovative, bold
-- Calm/Focused — Clear, thoughtful
-- Inspired/Moved — Emotional, memorable
-
-### Step 2.2: Generate 3 Style Previews
-
-Based on mood, generate 3 distinct single-slide HTML previews showing typography, colors, animation, and overall aesthetic. Read [STYLE_PRESETS.md](STYLE_PRESETS.md) for available presets and their specifications.
-
-| Mood | Suggested Presets |
-|------|-------------------|
-| Impressed/Confident | Bold Signal, Electric Studio, Dark Botanical |
-| Excited/Energized | Creative Voltage, Neon Cyber, Split Pastel |
-| Calm/Focused | Notebook Tabs, Paper & Ink, Swiss Modern |
-| Inspired/Moved | Dark Botanical, Vintage Editorial, Pastel Geometry |
-
-Save previews to `.claude-design/slide-previews/` (style-a.html, style-b.html, style-c.html). Each should be self-contained, ~50-100 lines, showing one animated title slide.
-
-Open each preview automatically for the user.
-
-### Step 2.3: User Picks
-
-Ask (header: "Style"):
-Which style preview do you prefer? Options: Style A: [Name] / Style B: [Name] / Style C: [Name] / Mix elements
-
-If "Mix elements", ask for specifics.
-
----
-
-## Phase 3: Generate Presentation
-
-Generate the full presentation using content from Phase 1 (text, or text + curated images) and style from Phase 2.
-
-If images were provided, the slide outline already incorporates them from Step 1.2. If not, CSS-generated visuals (gradients, shapes, patterns) provide visual interest — this is a fully supported first-class path.
-
-**Before generating, read these supporting files:**
-- [html-template.md](html-template.md) — HTML architecture and JS features
-- [viewport-base.css](viewport-base.css) — Mandatory CSS (include in full)
-- [animation-patterns.md](animation-patterns.md) — Animation reference for the chosen feeling
-
-**Key requirements:**
-- Single self-contained HTML file, all CSS/JS inline
-- Include the FULL contents of viewport-base.css in the `<style>` block
-- Use fonts from Fontshare or Google Fonts — never system fonts
-- Add detailed comments explaining each section
-- Every section needs a clear `/* === SECTION NAME === */` comment block
-
----
-
-## Phase 4: PPT Conversion
-
-When converting PowerPoint files:
-
-1. **Extract content** — Run `python scripts/extract-pptx.py <input.pptx> <output_dir>` (install python-pptx if needed: `pip install python-pptx`)
-2. **Review extraction** — Check the output directory for:
-   - `slides.json` — Structured slide data (titles, bullets, notes)
-   - `assets/` — Extracted images
-   - If extraction fails (corrupted file, unsupported format), ask user to export as PDF and extract text manually
-3. **Handle complex elements:**
-   - **Charts/SmartArt** — Cannot be extracted as live elements. Screenshot them from the PPT and include as images.
-   - **Embedded videos** — Note their existence, link to original files. Cannot be inlined in HTML.
-   - **Custom animations** — Log them but don't try to replicate 1:1. Map to the closest CSS animation from animation-patterns.md.
-   - **Tables** — Convert to HTML tables. If too wide, split across slides or use responsive scrolling.
-4. **Confirm with user** — Present extracted slide titles, content summaries, image counts, and any elements that couldn't be converted
-5. **Style selection** — Proceed to Phase 2 for style discovery
-6. **Generate HTML** — Convert to chosen style, preserving all text, images (from assets/), slide order, and speaker notes (as HTML comments)
-
----
-
-## Phase 5: Delivery
-
-1. **Clean up** — Delete `.claude-design/slide-previews/` if it exists
-2. **Open** — Use `open [filename].html` to launch in browser
-3. **Summarize** — Tell the user:
-   - File location, style name, slide count
-   - Navigation: Arrow keys, Space, scroll/swipe, click nav dots
-   - How to customize: `:root` CSS variables for colors, font link for typography, `.reveal` class for animations
-   - If inline editing was enabled: Hover top-left corner or press E to enter edit mode, click any text to edit, Ctrl+S to save
-
-### Output Files
-
-```
-[name].html              # Self-contained presentation (all CSS/JS inline)
-[name]-assets/           # Images (only if images were provided)
+```bash
+uv run scripts/extract-pptx.py talk.pptx marketing/decks/{name}/old
 ```
 
-If style previews were generated, they were in `.claude-design/slide-previews/` and have been cleaned up.
+It writes `slides.json` with texts, tables, the numbers behind charts and the speaker notes, and the pictures into `pictures/`. `scripts/extract-pptx.py` is in this skill's folder. Without `uv`, any Python with `python-pptx` runs it.
 
----
+- It prints **NOT READ** beside what it could not take, such as SmartArt, video and drawings. Ask for a picture of those slides, or draw the content new.
+- Hidden slides are marked. Ask whether they come along.
+- Draw charts new from the numbers. Keep all words, the order and the notes. If you want to shorten or split something, say it before you do it.
 
-## Supporting Files
+Then go to Phase 2.
 
-| File | Purpose | When to Read |
-|------|---------|-------------|
-| [STYLE_PRESETS.md](STYLE_PRESETS.md) | 12 curated visual presets with colors, fonts, and signature elements | Phase 2 (style selection) |
-| [viewport-base.css](viewport-base.css) | Mandatory responsive CSS — copy into every presentation | Phase 3 (generation) |
-| [html-template.md](html-template.md) | HTML structure, JS features, code quality standards | Phase 3 (generation) |
-| [animation-patterns.md](animation-patterns.md) | CSS/JS animation snippets and effect-to-feeling guide | Phase 3 (generation) |
-| [scripts/extract-pptx.py](scripts/extract-pptx.py) | Python script for PPT content extraction | Phase 4 (conversion) |
+## Hand over
+
+Tell the person where the file is, how many slides, and how to use it in a browser: arrow keys or space, **N** shows the notes, **F** fills the screen, **E** changes text in the browser and Ctrl+S or Cmd+S saves that as a new file, printing makes the PDF. Say what still stands there as an example or is missing, and what you did not check.
+
+Remove `looks/`. Add a row to `brand/assets.md`: `| <date> | slide-deck | marketing/decks/{name}/index.html | frontend-slides | <what it is for> |`, run `mktg run frontend-slides --complete --writes <paths> --result success --json`, and hand back to `/cmo`. Putting the deck online is a separate step with its own yes.
+
+## Anti-patterns
+
+- **Designing before the headings are agreed.** Then the look is changed ten times because the argument is.
+- **Reading text as slides.** If the slide says everything, nobody listens. Put it in the notes.
+- **A deck as an answer to a one-page question.** For two or three facts, write them down.

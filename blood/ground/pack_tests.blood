@@ -1,0 +1,31 @@
+namespace ground.pack
+
+fn opened(text: str) -> Option<Pack> needs { ground.cmem.CMemory } {
+    let at = ground.cmem.CMemory.calloc(text.len() + 1, 1)
+    let _ = ground.cmem.CMemory.put(at, std.bytes.of_str(text), text.len())
+    open(at, text.len())
+}
+
+test "each file comes out as it went in" {
+    provide { ground.cmem.CMemory } {
+        verify.property(seed: 1, trials: 300) { mut t =>
+            // Pieces that could be taken for the end of a file or the start of the next.
+            let pieces = ["", "\n", "=", "=== ", "a", "Gr\u{fc}\u{df}e", "{\"a\": 1}", "\n==", "\r\n"]
+            let files: Vec<(str, str)> = []
+            for i in 0..t.pick(5) + 1 {
+                let text = ""
+                for _ in 0..t.pick(6) { text = "$text${pieces[t.pick(pieces.len)]}" }
+                if !"\n$text".contains("\n=== ") { files.push(("GET /pages/$i", text)) }
+            }
+            let written = std.text.join(["=== $name\n$text\n" for (name, text) in files], "")
+            let .Some(all) = opened(written) else { return files.is_empty() }
+            assert all.names == [name.clone() for (name, _) in files]
+            for (name, text) in files { assert all.text(name) == .Some(text.clone()) && all.size(name) == .Some(text.len()) }
+            all.text("nope") is .None
+        }
+    }
+}
+
+test "what is no pack does not open" {
+    provide { ground.cmem.CMemory } { for text in ["", "=== ", "=== a", "=== a\n", "=== a\nshort", "5 brand.json\n\nshort\n", "=== a\n=== b\n\n"] { assert opened(text) is .None } }
+}

@@ -1,0 +1,67 @@
+/// What a screen reader calls the things that can be pressed, and the ring that shows which of them has
+/// the keyboard.
+namespace studio
+
+/// The ring shows around whatever has the keyboard. The system only draws it around a button or what
+/// takes keys, so a box that can be pressed is said to take them while it has the keyboard.
+pub fn ring_by_keyboard(mut v: ui.View<Msg>, focus: ui.Id) {
+    let .Some(node) = v.decl.find(focus) else { return }
+    let i = node.to_u64()
+    if v.decl.msg[i] is .None || v.decl.kind[i] is ui.engine.Kind.Button { return }
+    v.decl.marks.push(ui.engine.Mark { node, flags: 0u8, value_at: 0u32, value_len: 0u32, input_handler: true })
+    let is_around = v.decl.style.any({ slot => v.decl.styles[slot.to_u64()].focus_for == focus })
+    let own = v.decl.styles[v.decl.style[i].to_u64()]
+    // Without this it would look pressed for as long as it has the keyboard.
+    let shape = ui.Style { focus_for: if is_around { own.focus_for } else { focus }, hover_bg: .None, pressed_opacity: .None, ..own }
+    v.decl.style[i] = v.decl.intern_style(ui.engine.NO_SLOT, shape)
+}
+
+/// Whatever can be pressed and was given no name of its own is called by the words that stand in it, as
+/// on a web page. The screen reader takes the marks in the order of the things they are about: one that
+/// comes too late would hide all that follow it, so they are put in order here.
+pub fn name_by_words(mut v: ui.View<Msg>) {
+    let given = std.mem.replace(mut v.decl.marks, Vec.new<ui.engine.Mark>())
+    given.sort_by { a, b => a.node.cmp(b.node) }
+    let next: u64 = 0
+    let silent: u64 = 0
+    for i in 0..v.decl.len() {
+        let has_name = false
+        while next < given.len() && given[next].node.to_u64() == i {
+            let mark = given[next]
+            if mark.value_len > 0 || mark.field_label is .Some(_) || mark.decorative { has_name = true }
+            if mark.decorative { silent = std.num.max(silent, v.decl.end[i].to_u64()) }
+            v.decl.marks.push(mark)
+            next += 1
+        }
+        if has_name || i < silent || v.decl.msg[i] is .None { continue }
+        let from = v.decl.bytes.len()
+        words_in(mut v, given, next, i)
+        let much = v.decl.bytes.len() - from
+        if much > 0 { v.decl.marks.push(ui.engine.Mark { node: i.to_u32(), flags: 0u8, value_at: from.to_u32(), value_len: much.to_u32() }) }
+    }
+}
+
+/// Adds the words in the thing at `i` to the letters of the picture. What has a name of its own is said
+/// by that, and what only adorns it is left out.
+priv fn words_in(mut v: ui.View<Msg>, given: Vec<ui.engine.Mark>, first: u64, i: u64) {
+    let said: Vec<u8> = []
+    let next = first
+    let at = i + 1
+    while at < v.decl.end[i].to_u64() {
+        let is_silent = false
+        let name: Option<(u32, u32)> = .None
+        while next < given.len() && given[next].node.to_u64() <= at {
+            let mark = given[next]
+            next += 1
+            if mark.node.to_u64() < at { continue }
+            if mark.decorative { is_silent = true }
+            if mark.value_len > 0 { name = .Some((mark.value_at, mark.value_len)) }
+        }
+        let is_text = v.decl.kind[at] is ui.engine.Kind.Text
+        let (from, much) = name ?? (if is_text && !is_silent { (v.decl.text_at[at], v.decl.text_len[at]) } else { (0u32, 0u32) })
+        if much > 0 && !said.is_empty() { said.push(32u8) }
+        for n in from.to_u64()..(from + much).to_u64() { said.push(v.decl.bytes[n]) }
+        at = if is_silent || name is .Some(_) { v.decl.end[at].to_u64() } else { at + 1 }
+    }
+    v.decl.bytes.push_bytes(said[..])
+}

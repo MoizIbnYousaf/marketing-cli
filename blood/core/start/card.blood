@@ -1,0 +1,136 @@
+/// The brand card: who they are, for whom, how they sound and how they look, worked out from the brand files each time. A
+/// line that somebody changed by hand is on it with the next look. The set-up and the Brand page show the same one.
+namespace core.start
+
+/// `.None`: missing, empty, or as the template has it.
+pub struct Texts { pub voice: Option<str>, pub positioning: Option<str>, pub audience: Option<str>, pub kit: Option<str> }
+pub fn texts(root: str) -> Texts needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    .{ voice: brand_file(root, VOICE), positioning: brand_file(root, POSITIONING), audience: brand_file(root, AUDIENCE), kit: brand_file(root, KIT) }
+}
+const VOICE: str = "voice-profile.md"
+const POSITIONING: str = "positioning.md"
+const AUDIENCE: str = "audience.md"
+const KIT: str = "creative-kit.md"
+
+priv fn brand_file(root: str, file: str) -> Option<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let text = core.disk.text_or_none("$root/brand/$file") ?? return .None
+    if ground.text.trim(text) == "" || (core.brand.find(file) is .Some(known) && known.is_blank(text)) { .None } else { .Some(text) }
+}
+
+/// Somebody has said what it is: this program, or a person long before it.
+pub fn Texts.is_described(t: Texts) -> bool { t.positioning is .Some(_) }
+/// They wrote the brand themselves, before the set-up came.
+pub fn Texts.is_theirs(t: Texts, s: Option<State>) -> bool { t.is_described() && !(s is .Some(now) && now.wrote.lookup(POSITIONING) is .Some(_)) }
+
+/// What they last said to "Is this you?". "Later" is no answer to it.
+pub fn State.agreed_to(s: State) -> Option<Answer> { let all = s.said(.IsThisYou); if all.is_empty() || all[all.len() - 1].choice == "later" { .None } else { .Some(all[all.len() - 1].clone()) } }
+
+// --- Where each line of the card stands
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Field { Name, OneLine, For, Sounds }
+pub fn Field.word(f: Field) -> str { match f { .Name => "name", .OneLine => "oneLine", .For => "for", .Sounds => "sounds" } }
+pub const FIELDS: [Field; 4] = [.Name, .OneLine, .For, .Sounds]
+
+/// So that a change goes back to that very line.
+pub struct Place { pub file: str, pub line: core.lines.Line }
+pub fn Texts.line(t: Texts, f: Field) -> Option<Place> needs { ground.text.Icu } {
+    let first = match f {
+        .Name => at(POSITIONING, t.positioning, ["name", "product", "product name"])
+        .OneLine => at(POSITIONING, t.positioning, ["one line", "one-liner", "elevator pitch", "we"])
+        .For => at(AUDIENCE, t.audience, ["who"])
+        .Sounds => at(VOICE, t.voice, ["tone", "voice", "personality"])
+    }
+    if first is .None && f == .For { at(POSITIONING, t.positioning, ["for"]) } else { first }
+}
+priv fn at(file: str, text: Option<str>, labels: [str]) -> Option<Place> needs { ground.text.Icu } {
+    let line = core.lines.labelled(core.lines.bullets(text ?? ""), labels) ?? return .None
+    if line.text == "" { .None } else { .Some(.{ file: file.clone(), line }) }
+}
+
+// --- The card
+
+/// One colour or typeface, and where it was found.
+@derive(std.Json)
+pub struct Look { pub role: str, pub value: str, pub from: Option<str>, pub guess: bool }
+/// `field`: name, oneLine, colours.primary and so on.
+@derive(std.Json)
+pub struct Guess { pub field: str, pub text: str, pub why: Option<str> }
+/// Their own best line, and where it stands.
+@derive(std.Json)
+pub struct Best { pub text: str, pub from: str }
+/// `Reading`: only what a program could read. `Draft`: written, and it waits for the person.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Stands { Reading, Draft, Agreed }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Card {
+    pub state: Stands, pub name: str, pub one_line: Option<str>
+    @std.Json(rename: "for") pub whom: Option<str>
+    pub sounds: Option<str>, pub colours: Vec<Look>
+    @std.Json(rename: "type") pub letters: Vec<Look>
+    /// The files of their typefaces, kept from their own page.
+    pub fonts: Vec<core.about.Font>
+    pub logo: Option<str>, pub icon: Option<str>, pub guesses: Vec<Guess>, pub proof: Vec<str>, pub best_line: Option<Best>
+}
+pub fn Card.is_guess(c: Card, field: str) -> bool { c.guesses.view_of().any({ g => g.field == field }) }
+/// What the card says in one line, by its field.
+pub fn Card.line(c: Card, field: str) -> Option<str> {
+    match field { "name" => return .Some(c.name.clone()), "oneLine" => return c.one_line.clone(), "for" => return c.whom.clone(), "sounds" => return c.sounds.clone(), _ => {} }
+    for (kind, all) in [("colours", c.colours.clone()), ("type", c.letters.clone())] { for l in all { if field == "$kind.${l.role}" { return .Some(l.value.clone()) } } }
+    .None
+}
+
+/// Until a name is known it has the project's.
+pub fn card(root: str, t: Texts, s: Option<State>) -> Card needs { ground.text.Icu, std.sys.Fs } {
+    let f = if s is .Some(now) && now.read is .Some(seen) { seen.facts.clone() } else { core.about.Facts {} }
+    let yours = if s is .Some(now) { now.yours.clone() } else { Yours {} }
+    let kit = core.lines.of(t.kit ?? "")
+    let guesses: Vec<Guess> = []
+    let words: Vec<Option<str>> = []
+    for (field, theirs) in [(Field.Name, yours.name), (Field.OneLine, yours.one_line), (Field.For, yours.whom), (Field.Sounds, yours.sounds)] {
+        let there = t.line(field)
+        if there is .Some(p) { guess(mut guesses, field.word(), p.line) }
+        words.push(if there is .Some(p) { .Some(p.line.text.clone()) } else { theirs.clone() })
+    }
+    let colours: Vec<Look> = []
+    for role in ["primary", "accent", "background", "text"] {
+        if core.kit.colour(kit, role) is .Some(l) {
+            let hex = core.kit.hex(l.text)
+            colours.push(look(role, if hex.starts_with("#") { ground.text.lower(hex) } else { hex }, l))
+            guess(mut guesses, "colours.$role", l)
+        }
+    }
+    let letters: Vec<Look> = []
+    for role in ["headings", "body"] { if core.kit.type_of(kit, role) is .Some(l) { letters.push(look(role, l.text, l)); guess(mut guesses, "type.$role", l) } }
+    let read = f.name.clone()
+    let name = words[0].clone() ?? (if read is .Some(one) { one.value.clone() } else { core.assess.name(root) })
+    if words[0] is .None {
+        if read is .None { guesses.push(.{ field: "name", text: name.clone(), why: .Some("the folder's name") }) }
+        if read is .Some(one) && one.is_guess() { guesses.push(.{ field: "name", text: name.clone(), why: .Some("from ${one.from}") }) }
+    }
+    let best: Option<Best> = if f.best_line is .Some(b) && ground.text.lower(b.value) != ground.text.lower(name) { .Some(Best { text: b.value.clone(), from: b.from.clone() }) } else { .None }
+    Card {
+        state: if t.is_theirs(s) || (s is .Some(now) && now.agreed_to() is .Some(_)) { .Agreed } else if t.is_described() { .Draft } else { .Reading }
+        name, one_line: if words[1] is .None && f.description is .Some(d) { .Some(d.value.clone()) } else { words[1].clone() }, whom: words[2].clone(), sounds: words[3].clone()
+        colours, letters, fonts: f.font_files.clone(), logo: mark_of(kit, "logo", f.logo), icon: mark_of(kit, "icon", f.icon), guesses
+        proof: [l.text.clone() for l in proof_lines(t.positioning)], best_line: best
+    }
+}
+priv fn guess(mut all: Vec<Guess>, field: str, l: core.lines.Line) { if l.mark is .Guess { why } { all.push(.{ field: field.clone(), text: l.text.clone(), why: why.clone() }) } }
+priv fn look(role: str, value: str, l: core.lines.Line) -> Look { .{ role: role.clone(), value: value.clone(), from: if l.mark is .From { place } { .Some(place.clone()) } else { .None }, guess: l.mark.is_guess() } }
+/// The logo or the icon: anywhere in the kit, else what was read.
+priv fn mark_of(kit: [core.lines.Line], label: str, read: Option<core.about.Kept>) -> Option<str> {
+    if core.lines.labelled(kit, [label.clone()]) is .Some(l) && l.text != "" { return .Some(l.text.clone()) }
+    if read is .Some(k) && k.file != "" { .Some(k.file.clone()) } else { .None }
+}
+
+/// What a reader can check. A guess proves nothing.
+pub fn proof_lines(positioning: Option<str>) -> Vec<core.lines.Line> needs { ground.text.Icu } {
+    [l.clone() for l in core.lines.bullets(positioning ?? "") if l.section is "proof" | "proof point" | "proof points" && !l.mark.is_guess()]
+}
+
+/// How they call it, for whoever greets them: on their card, and until then the project's own name.
+pub fn name(root: str) -> str needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } { card(root, texts(root), load(root).state()).name.clone() }

@@ -1,0 +1,49 @@
+/// What the last change touched, as it was before, so the person can take it back. Kept as JSON in the
+/// way the other program writes it (`UndoSnapshot` in `studio/lib/posts/store.ts`), so either one can
+/// take back what the other did.
+namespace core.posts
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Undo {
+    /// Reads on after "took back": "the yes".
+    what: str
+    /// The message it opened, which goes too.
+    request_id: Option<i64>
+    /// The agent that did it for the person. Only the person and this one can take it back.
+    @std.Json(omit_empty) by: Option<str> = .None
+    before: Before
+    /// What the person had asked for, and let go with this yes. It waits again when they take the yes back.
+    @std.Json(omit_empty) settled: Vec<i64> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Before {
+    status: Status, due_at: Option<str>, say: Option<str>, question: Option<str>, choices: Vec<str>, doing: Option<str>
+    versions: Vec<SavedVersion>, rev: i64, approved_at: Option<str>, approved_rev: Option<i64>, seal: Option<str>
+}
+
+fn remember(p: Saved, what: str, by: Option<str>) -> Undo {
+    Undo {
+        what: what.clone(), request_id: .None, by: by.clone()
+        before: Before {
+            status: p.status, due_at: p.due_at.clone(), say: p.say.clone(), question: p.question.clone(), choices: p.choices.clone(), doing: p.doing.clone()
+            versions: p.versions.clone(), rev: p.rev, approved_at: p.approved_at.clone(), approved_rev: p.approved_rev, seal: p.seal.clone()
+        }
+    }
+}
+
+/// `.None` when there is nothing, or nothing that this version can read.
+fn Saved.last_change(p: Saved) -> Option<Undo> {
+    match p.undo { .Some(json) => ground.js.decoded<Undo>(json), .None => .None }
+}
+
+/// An agent has the message `request` now, so its post can no longer be put back to before it.
+fn no_undo_of(request: i64, post: i64, mut told: core.Told) needs { ground.db.Db } fails { core.Refusal } {
+    let p = load(post)?
+    if !(p.last_change() is .Some(u) && u.request_id == .Some(request)) { return }
+    p.undo = .None
+    save(post, p)?
+    told.tell(.PostChanged { id: post })
+}

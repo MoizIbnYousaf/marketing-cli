@@ -1,0 +1,107 @@
+/// What anybody can see of a site from outside: its first line, its price, what counts its visitors, who may read it,
+/// and whether its mail says who may send it.
+namespace core.notebook
+
+pub const MOST_PAGES: u64 = 12
+const FACT_LETTERS: u64 = 120
+
+/// `price`: a line with a sum of money. Whether that is a price, only a reader can say.
+struct Front { line: Option<str>, title: Option<str>, price: Option<str> }
+
+/// Money that is no price of theirs: "Free shipping on orders $50+", "$5 off", "Gift cards from $10".
+const NO_PRICE: str = r"\b(?:shipping|delivery|postage|orders? (?:over|above|of|from)|gift ?cards?|vouchers?|discount|save|\d%? off)\b"
+
+/// `.None` where the page has none that a program can find.
+fn front_of(html: str) -> Front {
+    let (shown, line): (str, Option<str>) = (core.html.without_code(html), .None)
+    for t in core.html.tags(shown, ["h1"]) {
+        let said = core.html.plain(t.inside(shown), std.u64.MAX)
+        if said != "" { line = .Some(core.say.one_line(said, FACT_LETTERS)); break }
+    }
+    let title = core.html.title(html)
+    .{ line, title: if title == "" { .None } else { .Some(core.say.one_line(title, FACT_LETTERS)) }, price: price_in(html) }
+}
+/// A price with the words around it, because "$9" alone says nothing.
+priv fn price_in(html: str) -> Option<str> {
+    let (amount, other) = (core.compete.amount_of_money(), ground.rx.of(NO_PRICE, "i"))
+    for line in core.html.words(html, std.u64.MAX).split("\n") {
+        let long = ground.text.units(line)
+        if long > 220 { continue }
+        let f = amount.first(line, 0) ?? continue
+        if other.test(line) { continue }
+        return .Some(core.say.one_line(if long <= 90 { line } else { f.text(line, 0) }, FACT_LETTERS))
+    }
+    .None
+}
+
+/// What counts visitors, by the program it loads. Shops and site makers count by themselves.
+const COUNTERS: [(str, str); 20] = [
+    ("Google Analytics", r"google-analytics\.com|googletagmanager\.com\/gtag"), ("Google Tag Manager", r"googletagmanager\.com\/gtm")
+    ("Plausible", r"plausible\.io\/js|plausible(?:\.[\w-]+)*\.js"), ("Fathom", r"cdn\.usefathom\.com"), ("Matomo", r"(?:matomo|piwik)\.(?:js|php)")
+    ("Umami", r"umami\.is|data-website-id="), ("PostHog", r"i\.posthog\.com|posthog\.init"), ("Mixpanel", r"cdn\.mxpnl\.com|mixpanel\.init"), ("Segment", r"cdn\.segment\.com")
+    ("Amplitude", r"cdn\.amplitude\.com"), ("Cloudflare", r"static\.cloudflareinsights\.com"), ("Vercel", r"\/_vercel\/insights"), ("Simple Analytics", r"simpleanalyticscdn\.com")
+    ("GoatCounter", r"gc\.zgo\.at"), ("Pirsch", r"api\.pirsch\.io"), ("Microsoft Clarity", r"clarity\.ms")
+    ("Shopify", r"cdn\.shopify\.com"), ("Squarespace", r"static1?\.squarespace\.com"), ("Wix", r"static\.parastorage\.com"), ("WordPress", r"stats\.wp\.com")
+]
+priv fn count_in(html: str, mut known: Vec<str>) {
+    let loaded = ""
+    for t in core.html.tags(html, ["script"]) { loaded.push(html[t.at..t.close]); loaded.push("\n") }
+    for (name, sign) in COUNTERS { if !known.contains(name) && ground.rx.of(sign, "").test(loaded) { known.push(name.clone()) } }
+}
+
+const UNREADABLE: str = "The program could not read this site. Open it once and say what a stranger sees first"
+struct SiteLook { walk: core.site.walk.Walk, seen: Vec<Seen> }
+
+/// `linked` hears of the profiles on their first page while the other pages are still being read.
+fn look_at_site(address: str, mut visitor: core.site.visit.Visitor, today: str, linked: |Vec<core.profiles.Profile>|) -> SiteLook needs { core.site.walk.Reads } {
+    let (first, priced): (Option<(str, Front)>, Option<(str, str)>) = (.None, .None)
+    let counters: Vec<str> = []
+    let walk = core.site.walk.walk_reading(address, MOST_PAGES, mut visitor, { _, _ => }, { got =>
+        if got.status != 200 || got.refused || !std.text.ascii_lower_str(got.header("content-type")).contains("html") { return }
+        let front = front_of(got.body)
+        if priced is .None && front.price is .Some(price) { priced = .Some((price.clone(), got.address.clone())) }
+        count_in(got.body, mut counters)
+        if first is .None { linked(core.profiles.on_page(got.body, got.address)); first = .Some((got.address.clone(), front)) }
+    })
+    let (n, open): (u64, u64) = (0, 0)
+    for s in walk.seen { if s.page is .Some(p) { n += 1; if !p.hidden && walk.lets_google(s.address) { open += 1 } } }
+    let start = walk.start.clone()
+    if n == 0 { return .{ walk, seen: [.{ id: "pages", part: "search", text: .None, url: start, at: today.clone(), open: .Some(UNREADABLE.clone()) }] } }
+
+    let seen: Vec<Seen> = []
+    let pages = core.say.count(n, "page", "pages")
+    seen.push(fact(.{ id: "pages", part: "search", text: "$pages read. Google may open ${if open < n { "$open of them" } else if n == 1 { "it" } else { "all $n" }}.", url: start.clone(), today: today.clone() }))
+    if walk.robots is .Some(robots) {
+        let away = core.site.readers.kept_out(robots, start)
+        let says = if away.len() > 0 { "The site turns the readers of ${std.text.join(away, ", ")} away." } else { "The site turns no reader of an AI assistant away." }
+        seen.push(fact(.{ id: "readers", part: "ai", text: says, url: robots_file(start), today: today.clone() }))
+    }
+    if first is .Some((url, front)) {
+        let says: Option<str> = if front.line is .Some(line) { .Some("The heading of your front page: \"$line\"") } else if front.title is .Some(title) { .Some("No heading that a program can find. The page is called \"$title\"") } else { .None }
+        if says is .Some(text) { seen.push(fact(.{ id: "first-line", part: "page", text, url: url.clone(), today: today.clone() })) }
+    }
+    if priced is .Some((price, url)) { seen.push(fact(.{ id: "price", part: "price", text: "A sum of money on your site: \"$price\"", url: url.clone(), today: today.clone() })) }
+    let counted = if counters.len() > 0 { "Your visitors are counted by ${std.text.join(counters, ", ")}." } else { "No visitor counter that I know in the $pages I read. One that loads later would not show." }
+    seen.push(fact(.{ id: "counter", part: "count", text: counted, url: start.clone(), today: today.clone() }))
+    .{ walk, seen }
+}
+struct Fact { id: str, part: str, text: str, url: str, today: str }
+fn fact(f: Fact) -> Seen { .{ id: f.id.clone(), part: f.part.clone(), text: .Some(f.text.clone()), url: f.url.clone(), at: f.today.clone() } }
+/// Where the rules of a site stand.
+fn robots_file(address: str) -> str { if core.site.address.read(address) is .Some(u) { "${core.site.address.origin(u)}/robots.txt" } else { address.clone() } }
+
+/// `.None` where nobody gets mail, for then nothing is sent from there either, and where nobody can tell.
+fn look_at_mail(address: str, today: str) -> Option<Seen> needs { core.sources.Settings, ground.names.Names } {
+    if core.site.visit.stand_in(address) is .Some(_) { return .None }
+    let site = core.site.address.site_of(address)
+    try {
+        if !ground.names.Names.takes_mail(site)? { return .None }
+        let says = if !has_line(site, "v=spf1")? { "Nothing says who may send mail as $site (no SPF record), so letters from there may land in the spam folder." }
+            else if !has_line("_dmarc.$site", "v=dmarc1")? { "$site says who may send its mail, but not what to do with mail from anybody else (no DMARC record)." }
+            else { "$site says who may send its mail, and what to do with mail from anybody else." }
+        .Some(fact(.{ id: "mail", part: "letters", text: says, url: address.clone(), today: today.clone() }))
+    } catch { ground.names.NoAnswer {} => .None }
+}
+priv fn has_line(name: str, start: str) -> bool needs { ground.names.Names } fails { ground.names.NoAnswer } {
+    ground.names.Names.texts(name)?.view_of().any({ line => std.text.ascii_lower_str(line).starts_with(start) })
+}

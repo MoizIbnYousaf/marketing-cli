@@ -1,290 +1,156 @@
 ---
 name: referral-program
-description: "Design viral referral and affiliate programs with one-sided, two-sided, tiered, or milestone incentives, sharing mechanics, and K-factor tracking. Answers: will rewards drive profitable referrals or attract gaming? For launch distribution, see launch-strategy. For pricing and packaging, see pricing-strategy."
+description: "Get customers to bring others, and pay partners who sell for you: ask happy customers by hand first, then the reward and what you can afford, the link, the words, the rules against cheating, and the count. Answers: how do we get customers to recommend us, what should we give them, does an affiliate program make sense? For the launch itself, see launch-strategy. For what the product costs, see pricing-strategy."
 allowed-tools: []
 ---
 
 # Referral Program Design
 
-## Purpose
+People recommend what helped them, to somebody they can name, when something reminds them. A reward speeds that up. It does not start it. So find out first whether anybody recommends you at all, and build only what the number of customers can carry.
 
-Design a referral program that turns existing users into an acquisition channel. Define the incentive model, sharing mechanics, copy, and launch plan. Focus on programs that actually get used — not "refer a friend" links that collect dust.
+## On Activation
 
-## Reads
+1. Read `marketing/referral/program.md` if present. Go on from what was decided.
+2. Read `brand/audience.md`, `brand/positioning.md` and `brand/voice-profile.md` if present: who the customers are, what one is worth, how you sound.
+3. Ask in one message for what is missing: how many paying customers there are, what one pays and how long they stay, what one costs to serve, and whether customers came through others already.
+4. Choose by size:
 
-- `brand/audience.md` — Personas, what they value, their networks
-- `brand/positioning.md` — Value props, pricing context for incentive sizing
-- `brand/voice-profile.md` — Brand voice for all referral copy
+| Paying customers | Do |
+|---|---|
+| Under 30 | Ask by hand, below. No program, no software |
+| 30 to 300 | A simple offer with a link for each, counted by hand or with short links |
+| More, or it runs by itself | Built into the product, or a service for it |
+| People with an audience want to sell for you | Partners: [references/affiliate-programs.md](references/affiliate-programs.md) |
 
-## Brand Integration
+Are customers leaving as fast as they come? Then churn-prevention first. Nobody recommends what they are about to cancel.
 
-- **audience.md** — Incentive type depends on audience. B2B audiences prefer account credits. B2C audiences prefer discounts or free months. Developer audiences prefer swag or extended trials.
-- **positioning.md** — Referral messaging reinforces the brand's positioning angle, not generic 'share with a friend' copy. If positioning is around simplicity, the referral CTA is 'Know someone drowning in complexity?'
-- **voice-profile.md** — All referral copy (dashboard prompts, share text, emails) should match the brand voice. A casual brand writes "Your friend's gonna love this" while a professional brand writes "Share a professional recommendation."
+## Ask by Hand First
 
-## Workflow
+**Trigger:** "how do I get referrals", "ask customers for introductions"
 
-### Step 1: Choose Referral Model
+This week, without any reward. It brings the first customers and shows what a program would have to say.
 
-Evaluate and recommend the right model:
-
-**One-Sided (Referrer only gets reward)**
-- Best for: High-value products, enterprise, low-frequency purchases
-- Pros: Simple, lower cost per referral
-- Cons: Less motivation for referee to convert
-- Example: "Give your friend our link, you get $50 credit"
-
-**Two-Sided (Both get reward)**
-- Best for: SaaS, marketplaces, subscription products
-- Pros: Higher conversion (referee has incentive), feels fair
-- Cons: Higher cost per referral
-- Example: "Give $20, get $20"
-
-**Tiered (Rewards increase with referral count)**
-- Best for: Products with power users, community-driven products
-- Pros: Creates referral champions, gamification
-- Cons: Complex to communicate, top-heavy rewards
-- Example: "1 referral = 1 month free. 5 = premium forever."
-
-**Milestone (Unlock rewards at specific counts)**
-- Best for: Products wanting viral moments
-- Pros: Creates sharing bursts, clear goals
-- Cons: Can feel like a grind
-- Example: "3 friends = swag. 10 friends = lifetime access."
-
-Selection criteria:
-- Product price point and margins
-- Customer lifetime value (can you afford the incentive?)
-- Network effects (does the product get better with more users?)
-- Purchase frequency (one-time vs recurring)
-
-### Step 2: Define the Incentive
-
-#### Incentive Types
-
-| Type | Best When | Example |
-|------|-----------|---------|
-| Account credit | Recurring subscription | "$20 off next month" |
-| Extended trial | Freemium model | "+7 days of Pro" |
-| Feature unlock | Gated features exist | "Unlock advanced analytics" |
-| Cash/gift card | High LTV, B2B | "$50 Amazon card" |
-| Discount | E-commerce, one-time | "25% off next purchase" |
-| Donation | Mission-driven brand | "$10 to charity of choice" |
-| Exclusive access | Waitlist/beta | "Skip the waitlist" |
-| Physical swag | Community brand | "Free branded merch" |
-
-#### Incentive Sizing Rules
-
-- Referrer reward should be 10-25% of first-year LTV
-- Referee reward should lower the barrier to first purchase
-- Two-sided: referee reward can be smaller than referrer reward
-- Always test: the "right" incentive is discovered, not guessed
-- Stack with existing promotions cautiously — don't train discount hunters
-
-### Step 3: Design Sharing Mechanics
-
-#### Sharing Methods (Offer All, Optimize for Top 2)
-
-**Unique referral link** (required, baseline)
-- Personal URL: `product.com/ref/[username]` or `product.com/r/[code]`
-- One-click copy button
-- Auto-populated share text
-
-**Referral code** (supplement to link)
-- Short, memorable: 4-6 characters
-- Personalizable: user's name or custom code
-- Easy to share verbally
-
-**Email invite** (high-intent channel)
-- Import contacts option (Google, Outlook)
-- Or manual email entry
-- Pre-written message, editable by user
-
-**Social sharing** (volume channel)
-- Twitter/X: Pre-populated tweet with link
-- LinkedIn: Professional framing for B2B
-- WhatsApp/SMS: Direct message with link
-- Platform-native share sheet on mobile
-
-**In-product prompts** (highest conversion trigger)
-- Post-success moment: "You just [achievement]! Share with a friend?"
-- Milestone celebration: "You've been using [Product] for 30 days!"
-- Team detection: "Looks like [colleague] could use this too"
-
-#### Friction Reduction Checklist
-
-- [ ] One-click sharing (no extra steps)
-- [ ] Pre-written share text (editable)
-- [ ] Referral link visible in dashboard at all times
-- [ ] Mobile-optimized sharing flow
-- [ ] No login required for referee to see the offer
-- [ ] Referee landing page explains the incentive immediately
-
-### Step 4: Write Referral Copy
-
-#### Referrer-Facing Copy
-
-**Dashboard prompt:**
-```
-Give [incentive], Get [incentive]
-
-Share [Product] with friends and you both get rewarded.
-You've earned [X] so far from [Y] referrals.
-
-[Copy Your Link]  [Invite by Email]
-```
-
-**Post-achievement trigger:**
-```
-Nice — you just [achievement]!
-
-Know someone who'd love this too?
-Share your link and you both get [incentive].
-
-[Share Now]  [Maybe Later]
-```
-
-**Email nudge:**
-```
-Subject: You have $[X] in referral rewards waiting
-
-You've been using [Product] for [X] weeks and
-[specific achievement]. Know someone who'd benefit?
-
-Share your personal link and you both get [incentive]:
-[referral link]
-
-[Share via Email]  [Copy Link]
-```
-
-#### Referee-Facing Copy
-
-**Referral landing page:**
-```
-[Referrer name] invited you to [Product]
-
-[Referrer] thinks you'd love [Product] — and they're
-giving you [incentive] to try it.
-
-[What Product Does — one sentence]
-
-[Claim Your [Incentive]]
-
-[Social proof: X users, rating, testimonial]
-```
-
-**Referee welcome email:**
-```
-Subject: [Referrer] gifted you [incentive] for [Product]
-
-Welcome! [Referrer name] shared [Product] with you
-and you've got [incentive] waiting.
-
-Here's how to get started:
-1. [Quick start step]
-2. [Quick start step]
-3. [Quick start step]
-
-[Get Started with [Incentive]]
-```
-
-### Step 5: Plan Launch Strategy
-
-#### Pre-Launch (1 week before)
-
-- Seed with top 10% most active users first
-- Personal email from founder: "You're getting early access to our referral program"
-- Goal: Get first 50 referrals to validate mechanics
-
-#### Launch (Week 1)
-
-- In-app announcement banner for all users
-- Email blast to full user base
-- Social media announcement
-- Add referral link to user dashboard permanently
-
-#### Sustained Growth (Ongoing)
-
-- Trigger-based prompts (post-achievement, milestone, NPS 9-10)
-- Monthly referral leaderboard (optional, for tiered/milestone)
-- Seasonal boost: "Double rewards this month"
-- New user onboarding: mention referral program during setup
-
-## Viral Coefficient Calculation
+1. List the ten who are happiest: they use it often, wrote something kind, stayed long.
+2. Write to each of them. One question, about one sort of person they would know:
 
 ```
-Viral Coefficient (K) = i x c
+Hi Mara, you said the reminders save you an hour a day.
+Do you know one other practice that still calls patients by hand?
+If you forward them the lines below, I'll set it up for them myself.
 
-i = invitations sent per user
-c = conversion rate of invitations
-
-K > 1 = viral growth (each user brings >1 new user)
-K = 0.5 = healthy referral supplement
-K < 0.2 = program needs work
-
-Example:
-- Average user sends 5 invites
-- 15% of invites convert
-- K = 5 x 0.15 = 0.75 (strong, not viral)
-
-To improve K:
-- Increase i: More sharing triggers, easier sharing mechanics
-- Increase c: Better referee landing page, stronger incentive
+"We use Harbor Notes for our reminders. It saves us an hour a day.
+Jo, who makes it, sets it up for you: harbor.example/start"
 ```
 
-## Referral Program Metrics
+3. The owner sends it from their own address. You draft, they press.
+4. Write down who forwarded it, who came, and the words they used.
 
-| Metric | Formula | Healthy Range |
-|--------|---------|---------------|
-| Participation rate | Users who shared / Total users | 10-25% |
-| Shares per user | Total shares / Participating users | 3-8 |
-| Invite conversion rate | Signups / Total shares | 10-25% |
-| Referral revenue % | Referred revenue / Total revenue | 15-35% |
-| Time to first referral | Avg days from signup to first share | <30 days |
-| Viral coefficient | Invites x Conversion rate | >0.3 |
-| Referral CAC | Program cost / Referred customers | <Paid CAC |
+Three of ten pass it on: go on with step 1. Nobody does: ask two of them why. The answer is worth more than a program.
 
-## Anti-Patterns
+## Step 1: Choose Referral Model
 
-- Referral link buried in settings — if users can't find it, they won't share. It needs to be visible in the main dashboard, not hidden three clicks deep.
-- Requiring both parties to be paid users before reward triggers — this kills conversion because the referee has no incentive to sign up, and the referrer waits forever for credit.
-- Complex reward rules nobody understands — if the incentive takes more than one sentence to explain, participation drops. Simplicity drives sharing.
-- Rewards that expire too quickly (<30 days) — referrers who discover the program after a few weeks feel cheated. Give at least 90 days.
-- No tracking dashboard for referrers — without visibility into "how many people clicked, how many signed up," referrers lose motivation to keep sharing.
-- Generic share text that sounds corporate — "Check out this tool" gets ignored. Pre-written text should sound like something a real person would say.
-- Making the referee create an account before seeing the product — the referee should see the value (and their incentive) before being asked to commit.
+**Trigger:** "get customers to bring their friends"
 
-## Edge Cases
+| Model | Take it when | Example |
+|---|---|---|
+| **Both get something** | Nearly always. The one who recommends does not feel like a seller | "A month free for you, and one for them" |
+| **Only the new one** | Your customers would find a reward embarrassing: doctors, lawyers, large companies | "Say Mara sent you, and we set it up free" |
+| **Only the one who recommends** | Your price cannot carry two | "$30 off your next bill" |
+| **More for more** | Many users who like to be seen: a newsletter, a community | "3 friends: the archive. 10: a call with us" |
 
-- **B2B enterprise:** End-users often aren't the buyers. Referral must target decision-makers. Consider "recommend to your network" framing instead of "invite a friend." Reward the referrer's company, not just the individual.
-- **Marketplaces (two-sided):** Design separate referral programs for each side (e.g., rider referral vs. driver referral). Each side needs different incentives and copy.
-- **Pre-launch / no existing users:** Use waitlist-style referrals (Morning Brew model). "Refer friends to move up the waitlist" or "Unlock early access by inviting 3 friends."
-- **Low-price products:** Cash incentives may exceed product value. Use product-based rewards (extra storage, extended trial, feature unlock) instead of money.
+One model, one sentence. If it needs a second sentence, nobody passes it on.
 
-## Launch Measurement Milestones
+## Step 2: Define the Incentive
 
-- **Week 2:** Check participation rate (target: >5% of active users sharing) and shares per user (target: >2). If below, the prompt timing or incentive needs adjustment.
-- **Month 1:** Evaluate invite conversion rate (target: >10%) and K-factor (target: >0.3). If conversion is low, the referee landing page or incentive needs work.
-- **Month 3:** Full program review — referral CAC vs. paid CAC, referred customer LTV vs. average LTV, fraud rate. Decide whether to scale, adjust incentives, or restructure the model.
+**Trigger:** "reward people who recommend us"
+
+**What:** more of the product first. It costs you least, and only people who like the product want it. A free month, more space, something from the larger plan. Money suits customers who will not need more of it, and draws people who only want money.
+
+**How much:** from your own numbers, with both rewards in it:
+
+```
+A customer leaves you = (price − cost) a month × months they stay
+Both rewards together: at most a third of that, and earned back within about 3 months
+
+Harbor Notes: ($29 − $6) × 14 months = $322
+A month free for both: $29 you do not bill Mara + $6 to serve the new one = $35.
+That is far below $107, and earned back in the second month they pay.
+```
+
+The third is a careful start, chosen so that a wrong guess about the months does not hurt. Change it when you know how long they stay.
+
+**When it is paid:** after the new customer has paid and the time for refunds is over. Say so at the start.
+
+## Step 3: Design Sharing Mechanics
+
+1. **A link for each customer**, one press to copy. `mktg tool dub links create` makes and counts them when Dub is connected, one at a time, after a yes. Otherwise a code such as MARA, and the question "Who told you about us?" when somebody signs up. For thirty customers that is enough.
+2. **Where they see it:** in the product, always in the same place, and at the moment something worked: a goal reached, a kind answer to support, a good review. Not on the first day, and not after a problem.
+3. **How it travels:** they send it themselves, from their phone or mail. Do not collect their friends' addresses and write to them. The friend never agreed, and in the EU and elsewhere that counts as advertising without consent.
+4. **Where it lands:** a page that names who sent them, says what the product does in one sentence, and what they get. The offer is there without a sign-up.
+5. **What they see afterwards:** how many came and what they earned.
+
+## Step 4: Write Referral Copy
+
+In the voice of the brand, and only with what is true. Five pieces:
+
+```
+In the product
+  Know a practice that still calls by hand?
+  They get a month free, and so do you.   [Copy my link]
+
+The words they pass on (they can change them)
+  We use this for our reminders and it saves us an hour a day.
+  First month is free with this link: harbor.example/r/mara
+
+The page it lands on
+  Mara uses Harbor Notes and gives you a month.
+  It reminds your patients, so nobody has to call.   [Start the free month]
+
+When it worked
+  Sam's practice has started. Your free month is on the next bill. Thank you.
+
+The rules, in four lines under the link
+  Who can take part. What counts. When it is paid. When it ends.
+```
+
+Write what they pass on the way a person talks. Take it from the answers to the letters above.
+
+## Step 5: Start Small
+
+1. **Rules against cheating:** not for yourself, one reward for each new customer, paid after the refund time, a limit each month, and you may say no. Rewards can count as income or as a gift with limits, for example in health and finance. The owner checks that for their field.
+2. **Ten customers first**, for two weeks. Does the link count? Does the reward arrive? Do they understand it?
+3. **Then everybody**, with one email and a place in the product. The owner says yes to the exact text, and email-sequences or send-email sends it to people who agreed to get mail.
+4. **Put it in the plan:** `mktg grow move`, with the count before and after, and the result that ends it.
+
+## Does It Work?
+
+| Count | How | What it tells you |
+|---|---|---|
+| Who shares | Customers who copied the link ÷ all who saw it | Nobody: wrong moment or wrong reward |
+| Who comes | Sign-ups ÷ visits through links | Few: the page, or the wrong people |
+| Who pays | New customers through links | The only number that pays for it |
+| What one costs | Rewards and tools ÷ those customers | Compare with your other ways |
+| Do they stay | After three months, against the others | Leaving sooner: they came for the reward |
+
+Look after 30 days and after 90. Compare with your own month before. What other companies reach says little about yours, so leave such numbers out of the plan. "Every user brings one more" happens to hardly anybody: count it as an addition to what you do.
 
 ## Output
 
-Each referral program design produces:
-- Recommended model with justification
-- Incentive structure (type, size, trigger conditions)
-- Sharing mechanics spec (channels, copy, UX flow)
-- Referrer and referee copy for all touchpoints
-- Launch plan (pre-launch, launch, sustained)
-- Metrics dashboard spec
-- Viral coefficient projection
+`marketing/referral/program.md`: the offer in one sentence, the sum behind it, the rules, the five texts, who gets it first, the count today and the day you look again. Tell the owner in the chat what they have to decide: the reward, the text, and who sends it.
 
-## Quality Checks
+## Anti-Patterns
 
-- [ ] Incentive is ROI-positive (reward < LTV margin)
-- [ ] Sharing flow is 2 clicks or fewer
-- [ ] Copy provided for both referrer and referee touchpoints
-- [ ] Anti-fraud measures defined (at minimum: email verification, delayed payout)
-- [ ] Referee landing page has clear incentive + product value + CTA
-- [ ] Referral link is visible in user dashboard, not buried in settings
-- [ ] Copy matches brand voice (if voice-profile.md exists)
-- [ ] Launch plan includes measurement milestones with specific targets
+| Anti-pattern | Why it fails | Instead |
+|---|---|---|
+| A program for twenty customers | Weeks of work, and three people see it | Ask ten by hand |
+| A reward the sum does not carry | Each new customer costs you money, and taking it back makes people angry | The sum first |
+| Paid at sign-up | People sign themselves up | After the first payment, when refunds are over |
+| "Invite your contacts" | Strangers get advertising in your name | They send it themselves |
+| The link three menus deep | Nobody looks for it | At the moment something worked |
+
+## Related Skills
+
+- **churn-prevention**: when customers leave.
+- **page-cro**: the page the link leads to.
+- **lead-generation**: writing to people you do not know.
+- **conversion-tracking**: counting who came through a link.

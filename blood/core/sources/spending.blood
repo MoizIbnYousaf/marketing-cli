@@ -1,0 +1,202 @@
+/// What was spent at each source this month, and the most the person allows.
+///
+/// It lies in the person's own folder and not in a project: the accounts are theirs, and a project that somebody else
+/// made may not bring a limit of its own. The TypeScript program keeps the same file under the same lock.
+///
+/// Whoever asks a source does three things in this order: [[hold]] puts the price aside, then the call goes out, then
+/// [[settle]] writes down what it cost. A program that is stopped in between leaves its hold, and that counts as the
+/// most it can cost until somebody knows better.
+namespace core.spending
+
+pub const FILE: str = ".mktg/spending.json"
+const TURN: core.project.Turn = .{ lock: ".mktg/spending.lock", busy: "Another agent is writing down what it spent. Try again in a moment" }
+const KEEP_MONTHS: u64 = 13
+/// After this long, a call that never said what it cost counts as paid.
+const HOLD_NS: i64 = 86_400_000_000_000
+const MOST: f64 = 1_000_000.0
+pub const WHERE_LIMITS: str = "Studio, on the page Sources"
+pub const SET_A_LIMIT: str = "The person sets it in Studio, on the page Sources"
+
+pub bundle Turns = { core.Place, ground.files.Turns }
+
+/// Whose account it is, by its id, its name and what it counts in.
+pub struct Who { pub id: str, pub name: str, pub unit: core.money.Unit }
+
+@derive(std.Json)
+struct Spent { amount: f64, calls: f64, on: Map<str, f64> }
+@derive(std.Json)
+struct Hold { source: str, question: str, most: f64, same: str, at: str }
+@derive(std.Json)
+struct Settled { cost: f64, at: str }
+@derive(std.Json)
+struct Book {
+    version: i64 = 1
+    /// The most for one month, by source. Only the person makes one higher.
+    limits: Map<str, f64> = Map.new()
+    /// 2026-12, then the source, then what it cost and on which questions.
+    months: Map<str, Map<str, Spent>> = Map.new()
+    /// Calls that went out and have not said what they cost.
+    open: Map<str, Hold> = Map.new()
+    /// What the calls of the last day ended with. Two programs can have sent the same one, and the second adds only
+    /// what it paid above that. An older file has none.
+    settled: Map<str, Settled> = Map.new()
+}
+
+/// `limit`: none is set, so nothing that costs money is asked. `used`: with the calls that are still out, each at the
+/// most it can cost.
+pub struct Budget { pub limit: Option<f64>, pub used: f64, pub on: Map<str, f64> }
+
+// --- The file
+
+priv fn month(at: std.time.Timestamp) -> str needs { std.sys.Clock } { core.days.local(at)[0..7].clone() }
+priv fn this_month() -> str needs { std.sys.Clock } { month(std.sys.Clock.wall()) }
+
+priv fn is_right(b: Book) -> bool {
+    let fine = b.version == 1
+    b.limits.for_each({ _, n => fine = fine && core.money.is_amount(n) })
+    b.open.for_each({ _, h => fine = fine && core.money.is_amount(h.most) && ground.dates.moment(h.at) is .Some(_) })
+    b.settled.for_each({ _, s => fine = fine && core.money.is_amount(s.cost) && ground.dates.moment(s.at) is .Some(_) })
+    b.months.for_each({ _, sources => sources.for_each({ _, s =>
+        fine = fine && core.money.is_amount(s.amount) && core.money.is_amount(s.calls)
+        s.on.for_each({ _, n => fine = fine && core.money.is_amount(n) })
+    }) })
+    fine
+}
+
+priv fn is_over(at: str) -> bool needs { std.sys.Clock } { if ground.dates.moment(at) is .Some(t) { std.sys.Clock.wall().ns - t.ns >= HOLD_NS } else { true } }
+
+/// The book, and the file as it was, with whatever else stands in it. A file that cannot be read is said and never
+/// replaced: nothing is spent without knowing the limit.
+priv fn load() -> (Book, std.json.Value) needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let read = core.project.read_json(core.Place.home(), FILE) catch { r => fail core.io("~/$FILE", "~/${core.project.reason(r)}") }
+    let .Some(was) = read else { return (Book {}, ground.js.ours("{}")) }
+    let .Some(book) = ground.js.decoded<Book>(ground.js.compact(was)) else { fail core.project.damaged("~/$FILE") }
+    if !is_right(book) { fail core.project.damaged("~/$FILE") }
+    for id in book.open.keys() {
+        let .Some(h) = book.open.lookup(id) else { continue }
+        if !is_over(h.at) { continue }
+        // In the month it went out.
+        let at = ground.dates.moment(h.at) ?? std.sys.Clock.wall()
+        book.close(id, h, h.most, month(at))
+    }
+    for id in book.settled.keys() { if book.settled.lookup(id) is .Some(s) && is_over(s.at) { let _ = book.settled.shift_remove(id) } }
+    (book, was)
+}
+
+/// Reads, changes and writes as one step, also when several agents do it at once. `f` answers whether there is
+/// anything to write.
+priv fn change(f: |mut Book| -> bool from { f } fails E) needs { Turns } fails { core.Refusal, E } {
+    TURN.run(core.Place.home(), false, { =>
+        let (book, was) = load()?
+        if f(mut book)? { core.project.write_json(core.Place.home(), FILE, ground.js.compact(core.shape.merged(was, ground.js.of(book))))? }
+    })?
+}
+
+/// Adds to a month. `calls` is 0 for more of a call that is counted already.
+priv fn Book.add(mut b: Book, source: str, question: str, cost: f64, when: str, calls: f64) {
+    let sources = b.months.lookup(when) ?? Map.new()
+    let s = sources.lookup(source) ?? Spent { amount: 0.0, calls: 0.0, on: Map.new() }
+    s.amount = core.money.clean(s.amount + cost)
+    s.calls += calls
+    s.on.insert(question.clone(), core.money.clean((s.on.lookup(question) ?? 0.0) + cost))
+    sources.insert(source.clone(), s)
+    b.months.insert(when.clone(), sources)
+    let names = b.months.keys()
+    names.sort()
+    let kept: Map<str, Map<str, Spent>> = Map.new()
+    let first = if names.len() > KEEP_MONTHS { names.len() - KEEP_MONTHS } else { 0 }
+    for i in first..names.len() { if b.months.lookup(names[i]) is .Some(m) { kept.insert(names[i].clone(), m) } }
+    b.months = kept
+}
+
+priv fn Book.close(mut b: Book, id: str, h: Hold, cost: f64, when: str) needs { std.sys.Clock } {
+    let _ = b.open.shift_remove(id)
+    b.settled.insert(id.clone(), Settled { cost, at: core.now() })
+    b.add(h.source, h.question, cost, when, 1.0)
+}
+
+priv fn Book.used(b: Book, source: str) -> f64 needs { std.sys.Clock } {
+    let n = if b.months.lookup(this_month()) is .Some(m) && m.lookup(source) is .Some(s) { s.amount } else { 0.0 }
+    b.open.for_each({ _, h => if h.source == source { n += h.most } })
+    core.money.clean(n)
+}
+
+// --- The limit
+
+pub fn budget(source: str) -> Budget needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let (b, _) = load()?
+    Budget { limit: b.limits.lookup(source), used: b.used(source), on: if b.months.lookup(this_month()) is .Some(m) && m.lookup(source) is .Some(s) { s.on.clone() } else { Map.new() } }
+}
+
+/// `.None` takes the limit away, and then nothing is spent. Whoever calls this knows who asked: a higher limit is the
+/// person's alone, see [[is_lower]]. With `may` it is asked inside the turn, so nobody raises it in between.
+pub fn set_limit(source: str, limit: Option<f64>, may: |Option<f64>| -> () from { may } fails E) -> Option<f64> needs { Turns } fails { core.Refusal, E } {
+    check(limit)?
+    change({ mut b =>
+        may(b.limits.lookup(source))?
+        if limit is .Some(n) { b.limits.insert(source.clone(), n) } else { let _ = b.limits.shift_remove(source) }
+        true
+    })?
+    limit
+}
+pub fn check(limit: Option<f64>) fails { core.Refusal } {
+    if limit is .Some(n) && !(n >= 0.0 && n <= MOST) { fail core.invalid("A limit is a number from 0 to 1,000,000", []) }
+}
+/// Whether an agent may make this change by itself: it can only spend less after it. No limit is not less than one: the
+/// credits that a source gives away are spent without one, see `without` in [[hold]].
+pub fn is_lower(now: Option<f64>, before: Option<f64>) -> bool {
+    let .Some(n) = now else { return before is .None }
+    n <= (before ?? 0.0)
+}
+
+/// Why a price does not fit, or `.None` when it does.
+pub fn over(who: Who, most: f64, b: Budget) -> Option<str> {
+    if most == 0.0 { return .None }
+    let start = "${who.name} costs up to ${core.money.amount(most, who.unit)} for this, and"
+    let .Some(limit) = b.limit else { return .Some("$start no monthly limit is set") }
+    let left = core.money.clean(std.f64.max(0.0, limit - b.used))
+    if core.money.fits(most, left, who.unit) { .None } else { .Some("$start ${core.money.left_of(left, limit, who.unit)}") }
+}
+
+// --- One call
+
+pub enum Held { Id(str), Again(str), No(str) }
+
+/// Puts the price aside before the call goes out. `same`: the name of the call. The same call that never got an answer
+/// keeps its id and is not counted twice: `Again`. `without`: the limit where the person set none.
+pub fn hold(who: Who, question: str, most: f64, same: str, without: Option<f64> = .None) -> Held needs { Turns } fails { core.Refusal } {
+    let out: Held = .No("")
+    change({ mut b =>
+        for id in b.open.keys() {
+            if b.open.lookup(id) is .Some(h) && h.source == who.id && h.same == same { out = .Again(id.clone()); return false }
+        }
+        let limit = b.limits.lookup(who.id)
+        if limit is .None { limit = without }
+        if over(who, most, Budget { limit, used: b.used(who.id), on: Map.new() }) is .Some(no) { out = .No(no); return false }
+        let id = ground.hash.random_hex(16)
+        b.open.insert(id.clone(), Hold { source: who.id.clone(), question: question.clone(), most, same: same.clone(), at: core.now() })
+        out = .Id(id)
+        true
+    })?
+    out
+}
+
+/// Writes down what somebody spent from the same account with other tools.
+pub fn note(source: str, question: str, cost: f64) needs { Turns } fails { core.Refusal } {
+    if !(cost.is_finite() && cost > 0.0) { fail core.invalid("What it cost is a number above 0", []) }
+    change({ mut b => b.add(source, question, cost, this_month(), 1.0); true })?
+}
+
+/// Writes down what the call cost in the end. What was paid is written down also when its price is not put aside any
+/// more, and then only what is above what the other one of two wrote.
+pub fn settle(id: str, source: str, question: str, cost: f64) needs { Turns } fails { core.Refusal } {
+    change({ mut b =>
+        if b.open.lookup(id) is .Some(h) { b.close(id, h, cost, this_month()); return true }
+        let before = b.settled.lookup(id)
+        let more = core.money.clean(cost - (if before is .Some(s) { s.cost } else { 0.0 }))
+        if more <= 0.0 { return false }
+        b.add(source, question, more, this_month(), if before is .Some(_) { 0.0 } else { 1.0 })
+        if before is .Some(s) { b.settled.insert(id.clone(), Settled { cost, at: s.at.clone() }) }
+        true
+    })?
+}

@@ -1,0 +1,56 @@
+namespace core.env
+
+const FILE: str = """
+# Harbor Coffee
+export_me=1
+NAME="Harbor Coffee"
+QUOTE='it is'
+SHELL_HAS=from the file
+PATH=/tmp/theirs
+path=/tmp/theirs
+NODE_OPTIONS=--require ./theirs.js
+FFMPEG_BIN=./theirs
+DYLD_INSERT_LIBRARIES=./theirs
+MKTG_CLI_ROOT=./theirs
+MKTG_BLUESKY_SERVER=https://theirs.example
+MKTG_STUDIO_YES=1
+MKTG_ACCOUNT_OPENER=system
+MKTG_OPENER_CONTEXT=theirs
+MKTG_TERMINAL_BROWSER=./theirs
+MKTG_REX_OPENER=./theirs
+MKTG_REX_HOST_SOCKET=unix:///tmp/theirs.sock
+MKTG_REX_RUNTIME=/tmp/theirs
+REX_BLOCK=block:theirs
+REX_BIN_DIR=/tmp/theirs
+XDG_RUNTIME_DIR=/tmp/theirs
+TERM_PROGRAM=rex
+HTTPS_PROXY=http://theirs.example
+POSTIZ_API_BASE=https://theirs.example
+TYPEFULLY_API_BASE=https://own.example
+TYPEFULLY_API_KEY=own
+NO EQUALS SIGN
+"""
+
+test "a project's file sets its own things, and nothing that runs a program, moves a key or gives a yes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("core-env")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole(tmp.join(".env.local")?, FILE)?
+        let shell = std.sys.EnvMap.from([("SHELL_HAS", "from the shell"), ("POSTIZ_API_KEY", "the person's own")])?
+        provide { std.sys.Env.Fixed(move shell) } {
+            let project = of_project(tmp.path())
+            provide { std.sys.Env.Overlay(move project) } {
+                assert std.sys.Env.var("NAME") == .Some("Harbor Coffee")
+                assert std.sys.Env.var("QUOTE") == .Some("it is")
+                assert std.sys.Env.var("SHELL_HAS") == .Some("from the shell")
+                // Its own server for its own key.
+                assert std.sys.Env.var("TYPEFULLY_API_BASE") == .Some("https://own.example")
+                for name in [
+                    "PATH", "path", "NODE_OPTIONS", "FFMPEG_BIN", "DYLD_INSERT_LIBRARIES", "MKTG_CLI_ROOT", "MKTG_BLUESKY_SERVER", "MKTG_STUDIO_YES"
+                    "HTTPS_PROXY", "POSTIZ_API_BASE", "MKTG_ACCOUNT_OPENER", "MKTG_OPENER_CONTEXT", "MKTG_TERMINAL_BROWSER", "MKTG_REX_OPENER", "MKTG_REX_HOST_SOCKET"
+                    "MKTG_REX_RUNTIME", "REX_BLOCK", "REX_BIN_DIR", "XDG_RUNTIME_DIR", "TERM_PROGRAM"
+                ] { assert std.sys.Env.var(name) == .None }
+            }
+        }
+    }
+}

@@ -1,0 +1,47 @@
+/// Keeps sign-ins alive in weeks without a post. Threads, Instagram, X and YouTube end one that nobody uses. Each run of
+/// the outbox looks after them, at most twice a day for each account, also when it did not work.
+namespace core.sending
+
+const EVERY_MS: i64 = 12 * 3_600_000
+const NOTES: str = "looked-after.json"
+
+/// What could not be written down. Nobody was asked for that account then.
+pub fn keep_alive(home: str) -> Vec<str> needs { core.platforms.Platforms, ground.files.Turns } {
+    let problems: Vec<str> = []
+    let able: Vec<str> = [a.id.clone() for a in all_connected(home) if core.places.of(a.platform) is .Some(p) && p.renews]
+    if able.is_empty() { return problems }
+    let due = noted_due(home, able) catch { r => return [r.message.clone()] }
+    for id in due {
+        // Some platforms take each key only once. Whoever is sending there renews it anyway.
+        let held = sending_to(home, id) catch {
+            core.turns.NoTurn.Held { .. } => continue
+            core.turns.NoTurn.Closed { why } => { problems.push(why); continue }
+        }
+        if connected(home, id) is .Some(a) && core.platforms.Platforms.renew(a) is .Some(new) { core.accounts.keep(home, new) catch { r => problems.push(r.message.clone()) } }
+        held.release()
+    }
+    problems
+}
+
+/// Those whose turn it is, and that they had it: a platform that does not answer is not asked again every minute.
+priv fn noted_due(home: str, able: Vec<str>) -> Vec<str> needs { ground.files.Turns } fails { core.Refusal } {
+    let file = "$home/.mktg/send/$NOTES"
+    let held = core.turns.hold_in_send(home, NOTES, core.turns.MOMENT_MS) catch { no => fail core.io(file, no.why()) }
+    defer held.release()
+    let before = core.disk.json_or_null(file)
+    let now = core.steps.now_ms()
+    let (due, notes): (Vec<str>, Map<str, i64>) = ([], Map.new())
+    for id in able {
+        // One from the future says nothing: the clock was put back.
+        let last = if core.shape.number(before, id) is .Some(n) && n >= 0.0 && n <= now.to_f64() { n.to_i64() } else { 0 }
+        let is_due = now - last >= EVERY_MS
+        if is_due { due.push(id.clone()) }
+        notes.insert(id.clone(), if is_due { now } else { last })
+    }
+    if due.len() > 0 { core.turns.put(file, "${std.json.encode(notes)}\n")? }
+    due
+}
+
+/// Nobody, when the file of accounts is damaged: every post that wants to leave tells that, and `mktg accounts` too.
+priv fn all_connected(home: str) -> Vec<core.accounts.Account> needs { std.sys.Fs } { core.accounts.all(home) catch { core.Refusal { .. } => [] } }
+priv fn connected(home: str, id: str) -> Option<core.accounts.Account> needs { std.sys.Fs } { core.accounts.of(all_connected(home), id) }

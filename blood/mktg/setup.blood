@@ -1,0 +1,78 @@
+/// `mktg setup`: every new Claude Code session starts with `mktg status`. The rules are [[core.hook]] and [[core.host_report]].
+namespace mktg.setup
+
+/// `Plugin`: the plugin of Claude Code runs the hook already.
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+enum Status { Installed, Unchanged, UnsupportedHook, WouldInstall, Plugin }
+
+@derive(std.Json)
+struct App { host: str, status: Status, path: Option<str>, detail: str, commands: Vec<str> }
+@derive(std.Json)
+struct Hook { event: str, command: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer { installed: bool, changed: bool, dry_run: bool, scope: str, path: str, host: str, host_targets: Vec<str>, results: Vec<App>, hook: Hook, @std.Json(raw: true) settings: str }
+
+@derive(std.Json)
+struct PromptAnswer { prompt: str }
+
+pub fn prompt_text() -> str needs { ground.cmem.CMemory, mktg.inside.Files } {
+    let raw = mktg.inside.files().text("agent-setup.md") ?? ""
+    let start = raw.find("```text\n") catch { NotFound { .. } => return raw }
+    let body = raw[start + 8..raw.len()]
+    let end = body.find("\n```") catch { NotFound { .. } => return body.trim_end() }
+    body[0..end].trim_end()
+}
+
+pub fn prompt_answer() -> mktg.output.Done needs { ground.cmem.CMemory, mktg.inside.Files } {
+    let prompt = prompt_text()
+    .{ json: std.json.encode(PromptAnswer { prompt: prompt.clone() }), display: .Some("$prompt\n"), help: [] }
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(0)?
+    if c.has("--prompt") { return prompt_answer() }
+    if c.has("--rex") { return mktg.setup_rex.run(c)? }
+    let host = mktg.apps.asked(c, "claude") ?? fail core.Refusal {
+        code: "INVALID_HOST", exit: 2, message: core.hosts.wrong(), fixes: ["mktg setup --host claude --json", "mktg setup --host codex --json", "mktg setup --host all --json"]
+    }
+    let s = c.shared
+    let (home, global) = (mktg.place.home(), c.has("--global"))
+    let path = core.hook.file(home, s.cwd, global)
+    let (apps, settings, changed): (Vec<App>, std.json.Value, bool) = ([], ground.js.ours("{}"), false)
+    for r in core.host_report.look(mktg.apps.ours()?, home).of(core.hosts.of(host, home)) {
+        if r.host != "claude" {
+            apps.push(.{ host: r.host.clone(), status: .UnsupportedHook, path: .None, detail: "${r.name} does not use Claude Code's ${core.hook.EVENT} hook. ${r.detail}", commands: r.commands.clone() })
+            continue
+        }
+        if core.plugins.of("claude", home, true).on {
+            // It changes nothing here, so a file that cannot be read is only a file without that second hook.
+            settings = core.hook.read(path) catch { core.Refusal { .. } => ground.js.ours("{}") }
+            let twice = if core.hook.is_in(settings) { ". $path has the same hook, so it runs twice: delete that ${core.hook.EVENT} entry" } else { "" }
+            apps.push(.{ host: r.host.clone(), status: .Plugin, path: .Some(path.clone()), detail: "The Claude Code plugin already runs this hook$twice", commands: r.commands.clone() })
+            continue
+        }
+        let (now, is_new) = if s.dry { core.hook.with(core.hook.read(path)?) } else { core.hook.install(path)? }
+        settings = now
+        changed = is_new
+        let (status, what): (Status, str) = if !changed { (.Unchanged, "already present in") } else if s.dry { (.WouldInstall, "would be written to") } else { (.Installed, "installed in") }
+        apps.push(.{ host: r.host.clone(), status, path: .Some(path.clone()), detail: "${core.hook.EVENT} hook $what $path. ${r.detail}", commands: r.commands.clone() })
+    }
+
+    let lines: Vec<str> = [s.bold("mktg setup ($host, ${if global { "global" } else { "project" }})"), ""]
+    let commands: Vec<str> = []
+    for a in apps {
+        lines.push("  ${if a.status == .UnsupportedHook { s.yellow("!") } else { s.green("\u{2713}") }} ${a.detail}.")
+        for command in a.commands { commands.push(command.clone()) }
+    }
+    lines.push("")
+    lines.push(if changed && !s.dry { s.green("  Every new Claude Code session now starts with live mktg context.") } else { s.dim("  Nothing written.") })
+    let help = core.host_report.in_order(commands)
+    help.push("mktg status --json")
+    let answer = Answer {
+        installed: apps.view_of().any({ a => a.host == "claude" }), changed, dry_run: s.dry, scope: if global { "global" } else { "project" }, path, host, host_targets: [a.host.clone() for a in apps]
+        results: apps, hook: .{ event: core.hook.EVENT, command: core.hook.COMMAND }, settings: ground.js.compact(settings)
+    }
+    .{ json: std.json.encode(answer), display: .Some("${std.text.join(lines, "\n")}\n"), help }
+}

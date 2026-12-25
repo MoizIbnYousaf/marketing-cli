@@ -1,0 +1,104 @@
+/// Who fits: the sentence and the checks everybody is scored by, who writes, and what the messages so
+/// far taught. Before all that, the first words of all.
+namespace studio
+
+const SELL_TO: str = "20 coffee roasters in Ontario that sell online"
+const OTHER_WAYS: [(str, str); 3] = [("similar", "companies like your best customers"), ("news", "what is in the news"), ("list", "a list you have")]
+/// What is asked of who writes: the field, its name, and an example.
+const FROM: [(str, str, str); 4] = [
+    ("lead-name", "Your name", "Sam Rivers"), ("lead-business", "Your business", "Paper Tools")
+    ("lead-address", "Its postal address", "PO Box 1, Guelph, Ontario")
+    ("lead-reason", "Why you may write to them", "They published the address for business, and what I sell fits their work")
+]
+
+/// Whether one of the decisions of this page is on its way.
+pub fn Studio.is_saving(s: Studio, is: |LeadsDecision| -> bool) -> bool {
+    for all in [s.decided.view_of(), s.waiting.view_of()] { for d in all { if d.what is .Leads { what } { if is(what) { return true } } } }
+    false
+}
+
+pub fn welcome_leads(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    unread(s, mut v)
+    let look = s.look
+    v.col("welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        title(mut v, "name", "Who do you sell to?", look.ink)
+        paragraph(mut v, "why", "Say it in one sentence. Studio finds companies like that, reads their own sites, and tells you who to write to and why now. Nothing is sent by itself.", look.ink_3)
+        v.col("entry", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let is_busy = s.is_saving({ d => d is .Who { .. } })
+            entry_with(s, mut v, Typing { what: "lead-begin", hint: SELL_TO, name: "Who you sell to" }, while_busy(is_busy, "Look for them"), true, .Leads { what: .Begin })
+        }
+        let others: Vec<Bit> = [Bit { text: "Or begin with ", ink: look.ink_3 }]
+        for i in 0..OTHER_WAYS.len {
+            let (way, name) = OTHER_WAYS[i]
+            others.push(Bit { text: name.clone(), ink: look.ink_2, msg: .Some(.Leads { what: .BeginWith { way: way.clone() } }) })
+            others.push(Bit { text: if i + 1 == OTHER_WAYS.len { "." } else { ", " }, ink: look.ink_3 })
+        }
+        flow(mut v, "others", others, room, 14.0, LINE)
+    }
+}
+
+pub fn who_fits(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
+    let look = s.look
+    let is_busy = s.is_saving({ d => d is .Who { .. } })
+    let note = if now.fit is .Some(fit) { if fit.agreed is .Some(_) { "Everybody is found and scored by this." } else { "Your CMO wrote this. Is it right?" } } else { "One sentence is enough." }
+    block(mut v, look, "who", "Who you sell to", note) { mut v =>
+        let who = if now.fit is .Some(fit) { fit.who.clone() } else { "" }
+        entry_with(s, mut v, Typing { what: "lead-who", hint: SELL_TO, name: "Who you sell to", now: who }, called_now(is_busy, now.fit is .Some(_)), false, .Leads { what: .SaveWho })
+        if now.fit is .Some(fit) {
+            entry_with(s, mut v, Typing { what: "lead-not", hint: "Who to leave out, such as chains", name: "Who to leave out", now: fit.not.clone() ?? "" }, called_now(is_busy, fit.not is .Some(_)), false, .Leads { what: .SaveNot })
+            if fit.agreed is .None { agree_line(s, mut v) }
+        }
+    }
+    if now.fit is .Some(fit) {
+        let ask = if fit.checks.len() > 0 { "Ask for better ones" } else { "Ask your CMO for some" }
+        block_beside(mut v, look, "checks", "Checks", "Each company is held against these, and the reason stands beside its score.", .Some(6.0), { mut v => ask_cmo(s, mut v, ask, ToAsk { text: "Work out good checks for who fits in Leads", about: "Who you sell to", words: fit.who.clone() }, false) }) { mut v =>
+            rows(mut v, look, "checks") { mut v => up_to_many(s, mut v, "checks", fit.checks.len()) { mut v, i => a_check(mut v, look, "check-$i", fit.checks[i], room) } }
+        }
+    }
+    block(mut v, look, "from", "Who writes", "It stands under every message, with how to say no.") { mut v =>
+        in_column(mut v, "fields", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            let is = if now.sender is .Some(w) { [w.name.clone(), w.business.clone(), w.address.clone(), w.reason.clone()] } else { ["", "", "", ""] }
+            for i in 0..FROM.len {
+                let (what, name, such) = FROM[i]
+                in_column(mut v, "of-$what", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    small_lines(mut v, "label", name, room, look.ink_3)
+                    entry_field(s, mut v, Typing { what: what.clone(), hint: such.clone(), name: name.clone(), now: is[i].clone(), side: 5.5 }, .Leads { what: .SaveFrom })
+                }
+            }
+            button(mut v, look, Act { key: "save", name: called_now(s.is_saving({ d => d is .From { .. } }), now.sender is .Some(_)), msg: .Leads { what: .SaveFrom } })
+        }
+        small_lines(mut v, "rules", "Rules about writing to people you do not know are yours to follow. In Canada you need their yes, or a clear reason, such as an address they published for business that your message fits. Other countries have their own.", room, look.ink_3)
+    }
+    if now.learned is .Some(l) {
+        let best = if l.best is .Some(what) { ended(what) } else { "Too few so far to say what works." }
+        block(mut v, look, "learned", "What the messages taught", "${companies(l.written)} written to. ${count(l.answered)} answered, ${several(l.customers, "is a customer", "are customers")}. $best") { mut _ => () }
+    }
+}
+
+/// Small words on lines as high as the others.
+pub fn small_lines(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui.Color) { flow(mut v, key, [Bit { text: text.clone(), ink }], room, 13.0, LINE) }
+
+/// The button beside something that is typed.
+priv fn called_now(is_busy: bool, has_words: bool) -> str { while_busy(is_busy, if has_words { "Change" } else { "Save" }) }
+
+priv fn a_check(mut v: ui.View<Msg>, look: Look, key: str, check: Check, room: f32) {
+    let worth = match check.worth { .Number { value } => "Counts ${value.text} of 5", _ => "Must be so. Without it they are left out" }
+    row(mut v, look, key) { mut v =>
+        named(mut v, look, check.say, worth, room - row_gap(v) - 32.0)
+        let name = "More for ${check.say}"
+        let at = v.scope_id().child(name)
+        tool(mut v, look, name, studio.signs.MORE, 16.0, .Some(.Leads { what: .Open { menu: .Check { say: check.say.clone() }, at, is_left: false } }))
+    }
+}
+
+/// Who writes, as it is typed now.
+pub fn Studio.sender_typed(s: Studio) -> Sender {
+    let is: Option<Sender> = if s.leads.now is .Some(now) { now.sender.clone() } else { .None }
+    let was = is ?? Sender { name: "", business: "", address: "", reason: "" }
+    Sender {
+        name: (s.typed.lookup("lead-name") ?? was.name).trim().clone()
+        business: (s.typed.lookup("lead-business") ?? was.business).trim().clone()
+        address: (s.typed.lookup("lead-address") ?? was.address).trim().clone()
+        reason: (s.typed.lookup("lead-reason") ?? was.reason).trim().clone()
+    }
+}

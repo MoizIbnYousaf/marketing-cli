@@ -1,0 +1,70 @@
+/// The gap that waits in the Notebook: what was seen, what it does to them, what the CMO would do and
+/// what it takes, with one question. The next one opens in the same place.
+namespace studio
+
+pub fn waiting_gap(s: Studio, mut v: ui.View<Msg>, of: Notebook, on: Sheet) {
+    let look = s.look
+    v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, "What waits for you")
+        if of.offers.len() > 0 { a_gap(s, mut v, of.offers[0], on) }
+            else if of.plan_waits is .Some(waits) { flow(mut v, "plan", [Bit { text: "$waits ", ink: look.ink }, Bit { text: "Open the plan", ink: look.ink_2, msg: .Some(.Go { to: "/plan" }) }], on.room, 14.0, LINE) }
+            else { paragraph(mut v, "none", "Nothing needs your answer.", look.ink) }
+        if s.book.did is .Some(did) { flow(mut v, "did", did.bits(look), on.room, 14.0, LINE) }
+        if of.offers.len() > 1 {
+            let shown = std.num.min(of.offers.len(), MANY)
+            let titles = std.text.join(["${g.title}." for g in of.offers[1..shown]], " ")
+            flow(mut v, "after", [Bit { text: "Next", ink: look.ink_3, face: STRONG, after: 6.0 }, Bit { text: " $titles${and_more(of.offers.len(), shown)}", ink: look.ink_3 }], on.room, 14.0, LINE)
+        }
+    }
+    if s.book.did is .Some(_) { holds_keys(mut v) }
+}
+
+priv fn Answered.bits(a: Answered, look: Look) -> Vec<Bit> {
+    let out = [Bit { text: "${a.say} ", ink: look.ink_3 }]
+    if a.woke is .Some(page) {
+        out.push(Bit { text: capital(page), ink: look.ink_2, msg: .Some(.Go { to: "/$page" }) })
+        out.push(Bit { text: " is in your side bar now. ", ink: look.ink_3 })
+    }
+    out.push(Bit { text: "Take it back", ink: look.ink_2, msg: .Some(.AnswerGap { part: a.part.clone(), answer: .TakeBack }) })
+    out
+}
+
+priv fn a_gap(s: Studio, mut v: ui.View<Msg>, gap: Gap, on: Sheet) {
+    whole_card(s, mut v, Whole { key: "gap", title: gap.title.clone() }, on.room) { mut v, room => gap_says(s, mut v, gap, room, on.is_narrow) }
+}
+
+priv fn gap_says(s: Studio, mut v: ui.View<Msg>, gap: Gap, room: f32, is_narrow: bool) {
+    let look = s.look
+    if gap.again is .Some(again) { said_back(mut v, look, again, room, OPEN_LINE) }
+    let names: Vec<str> = if gap.costs is .Some(_) { ["Seen", "So", "I would", "You"] } else { ["Seen", "I would", "You"] }
+    pairs(mut v, look, "says", names, Pairs { side: 64.0, gap: 12.0, high: OPEN_LINE, last: 12.0 }, room, is_narrow) { mut v, i, beside =>
+        match names[i] {
+            "Seen" => {
+                pretty(mut v, "is", gap.seen, beside, look.ink)
+                if gap.proof.len() > 0 { v.spacer("over", .Fill, .Fixed(2.0)); rests(look, mut v, gap.proof, beside) }
+            }
+            "So" => pretty(mut v, "is", gap.costs.clone() ?? "", beside, look.ink)
+            "I would" => lead(mut v, "is", gap.would, beside, look.ink)
+            _ => pretty(mut v, "is", gap.takes, beside, look.ink)
+        }
+    }
+    v.spacer("over-fold", .Fill, .Fixed(12.0))
+    line(mut v, "fold-line", look)
+    fold(s, mut v, "gap-${gap.part}", "How we will know", "", room) { mut v =>
+        pairs(mut v, look, "knows", ["It worked when", "We stop when"], Pairs { side: 108.0, gap: 6.0, high: OPEN_LINE, last: 12.0 }, room, is_narrow) { mut v, i, beside => pretty(mut v, "is", if i == 0 { gap.sign.clone() } else { gap.stop.clone() }, beside, look.ink) }
+    }
+    v.spacer("over-do", .Fill, .Fixed(16.0))
+    v.row("do", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        words(mut v, "shall", "Shall I?", STRONG, 14.0, look.ink)
+        v.space()
+        for (name, answer) in [("Not for us", GapAnswer.NotForUs), ("Later", GapAnswer.Later), ("Yes", GapAnswer.Yes)] {
+            button(mut v, look, Act { key: answer.id(), name: name.clone(), msg: .AnswerGap { part: gap.part.clone(), answer }, is_go: answer == .Yes })
+        }
+    }
+}
+
+/// Words of 14 point in the lines of something that is read.
+pub fn pretty(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui.Color) { flow(mut v, key, [Bit { text: text.clone(), ink }], room, 14.0, OPEN_LINE, .Pretty) }
+
+/// The sentence that counts.
+pub fn lead(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui.Color) { flow(mut v, key, [Bit { text: text.clone(), ink, face: LEAD }], room, 17.0, 25.0, .Pretty) }

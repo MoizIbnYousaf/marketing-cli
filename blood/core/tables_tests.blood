@@ -1,0 +1,55 @@
+namespace core.tables
+
+test "the tables are made once, by whoever comes first" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(file(tmp.path())) } {
+            bring_up()?
+            let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('One', 'idea', 'codex', 'a', 'a')", [])?
+            bring_up()?
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 14
+            assert core.sql.rows("SELECT id FROM posts", [])?.int(0, "id") == 1
+        }
+    }
+}
+
+test "a step that an earlier build left out is made up for" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables-gap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(file(tmp.path())) } {
+            bring_up()?
+            let _ = core.sql.run("DELETE FROM schema_version WHERE version = 12", [])?
+            ground.db.Db.script("ALTER TABLE agent_requests DROP COLUMN rev")?
+            bring_up()?
+            assert core.sql.rows("SELECT version FROM schema_version WHERE version = 12", [])?.rows.len() == 1
+            assert core.sql.rows("SELECT rev FROM agent_requests", [])?.rows.len() == 0
+        }
+    }
+}
+
+test "a file that cannot be used is left as it is and said to be the reason, and a good copy is used at once" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables-broken")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = file(tmp.path())
+        let milk = std.text.repeat("Do not forget the milk.\n", 200)
+        std.sys.Fs.write(path, std.bytes.of_str(milk))?
+        provide { Kept(path) } {
+            for _ in 0..2 {
+                let said = (try core.sql.rows("SELECT id FROM posts", [])).err()
+                assert said is .Some(r) && r.code == "DATABASE_FILE" && r.message.starts_with("marketing.db is damaged. Put a copy of it back") && r.fixes == ["The file is $path"]
+            }
+            assert std.sys.Fs.read_text(path)? == milk
+            std.sys.Fs.remove(path)?
+            assert core.sql.rows("SELECT id FROM posts", [])?.rows.len() == 0
+            assert core.sql.rows("SELECT undo_seconds FROM temp.here", [])?.rows.len() == 1
+        }
+        assert ground.programs.run("/bin/chmod", ["000", path.clone()], 5_000, .None).code == .Some(0)
+        provide { Kept(path) } {
+            let said = (try core.sql.rows("SELECT id FROM posts", [])).err()
+            assert said is .Some(r) && r.message.starts_with("marketing.db is not open to you. Allow yourself to read and write it")
+        }
+    }
+}

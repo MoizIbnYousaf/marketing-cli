@@ -1,0 +1,76 @@
+/// The first week goes into Marketing Studio, in the name of the agent that wrote it.
+namespace core.start
+
+/// `options`: what one platform wants besides, such as a title or a subreddit.
+@derive(std.Json)
+pub struct Version { platform: str, text: str, options: std.json.Value }
+@derive(std.Json)
+struct Attached { path: str, kind: str, alt: str }
+/// A post of the week as it waits for Studio. `files`: its picture and what else goes with it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ReadyPost { title: str, why: str, due_at: str, versions: Vec<Version>, picture: Option<core.picture.Order> = .None, files: Vec<Attached>, key: str }
+@derive(std.Json)
+struct ReadyWeek { version: i64 = 1, agent: str, posts: Vec<ReadyPost> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct NewPostInStudio {
+    title: str, status: str = "working", due_at: str, why: str, skill: str = "marketing-setup", doing: str = "Getting the first week ready", versions: Vec<Version>
+    checks: Vec<str> = ["Fits every platform it is for", "Says nothing the brand rules out", "Every number stands in the project"], media: Vec<Attached>, agent: str
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ReadyToRead { ask_because: str = "This is your first week, so you read every post before it goes out", agent: str }
+
+/// All that a refusal says, as one line of the notes.
+fn core.Refusal.in_a_line(r: core.Refusal) -> str { let all: Vec<str> = [r.message.clone()]; for f in r.fixes { all.push(f.clone()) }; std.text.join(all, ". ") }
+
+/// `agent`: who hands it over. Whoever wrote the week may have been replaced since, and its open work went to the new CMO.
+struct Hands { agent: str }
+priv fn Hands.send(mut h: Hands, path: str, body: |str| -> std.json.Value from { body }) -> std.json.Value needs { Beside } fails { core.Refusal } {
+    Beside.ask("POST", path, .Some(body(h.agent))) catch {
+        core.Refusal { code: "REPLACED", .. } => {
+            let now = core.shape.child(Beside.ask("GET", "/api/cmo", .None)?, "cmo")
+            h.agent = core.shape.text(now, "agent") ?? fail core.not_found("Nobody is the CMO in Marketing Studio", [])
+            Beside.ask("POST", path, .Some(body(h.agent)))?
+        }
+        _ => ?
+    }
+}
+
+/// One post at a time, and each is noted at once: stopping in the middle makes no post twice. What went wrong, in lines.
+fn State.hand_over(mut s: State) -> Vec<str> needs { Beside, core.Place, std.sys.Fs } fails { core.Refusal } {
+    let root = core.Place.root()
+    let plan = s.week.clone() ?? return []
+    if plan.posts.view_of().all({ p => p.post_id is .Some(_) }) { return [] }
+    let week = ground.js.decoded<ReadyWeek>(core.disk.text_or_none("$root/$WEEK_FILE") ?? "") ?? return []
+    let there = core.shape.items(Beside.ask("GET", "/api/posts", .None) catch { r => return [r.in_a_line()] })
+    let hands = Hands { agent: week.agent.clone() }
+    let wrong: Vec<str> = []
+    for i in 0..plan.posts.len() {
+        if plan.posts[i].post_id is .Some(_) { continue }
+        let post: Option<ReadyPost> = .None
+        for p in week.posts { if p.key == plan.posts[i].key { post = .Some(p.clone()) } }
+        let p = post ?? continue
+        let taken: Vec<i64> = [id for w in plan.posts if w.post_id is .Some(id)]
+        let same: Option<std.json.Value> = .None
+        for one in there { if same is .None && p.is(one) && !taken.any({ id => core.shape.child(one, "id").as_i64() == .Some(id) }) { same = .Some(one.clone()) } }
+        let made = same ?? hands.send("/api/posts", { agent => ground.js.of(NewPostInStudio { title: p.title.clone(), due_at: p.due_at.clone(), why: p.why.clone(), versions: p.versions.clone(), media: p.files.clone(), agent: agent.clone() }) }) catch {
+            r => { wrong.push("\"${p.title}\": ${r.in_a_line()}"); continue }
+        }
+        let id = core.shape.child(made, "id").as_i64() ?? continue
+        if core.shape.said(made, "status") is "working" | "idea" {
+            let _ = hands.send("/api/posts/$id/ready", { agent => ground.js.of(ReadyToRead { agent: agent.clone() }) }) catch { r => { wrong.push("\"${p.title}\": ${r.in_a_line()}"); std.json.Value.Null } }
+        }
+        plan.posts[i].post_id = .Some(id)
+        s.week = .Some(plan.clone())
+        save(root, s)?
+    }
+    wrong
+}
+/// Studio has it already: its title, its time and as many versions.
+priv fn ReadyPost.is(p: ReadyPost, there: std.json.Value) -> bool {
+    core.shape.said(there, "title") == p.title && core.shape.list(there, "versions").len() == p.versions.len()
+        && core.days.moment(core.shape.said(there, "dueAt")) is .Some(a) && core.days.moment(p.due_at) is .Some(b) && a.ns == b.ns
+}

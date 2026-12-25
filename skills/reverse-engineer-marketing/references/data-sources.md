@@ -1,8 +1,8 @@
 # Data Sources for a Teardown
 
-Where each stage's evidence comes from. The skill is tool-agnostic for search and traffic data: use whatever the user has, but keep one vendor per curve. Social posts come from ScrapeCreators or Apify. Free sources go first. Quote a paid call's cost before making it, and keep a running total against the cap.
+Where each stage's evidence comes from. Free first, then what the person has already, then paid. One source for one curve.
 
-**What a run costs.** Quick mode can stay at $0 if it uses only the bundled script and manual checks. A full teardown's paid calls (traffic history, keywords by URL, backlinks, ad and social pulls) should be quoted as a range before the first paid call, then tracked against the cap (default $5). Tell the user the expected paid-call count and a dollar range for this target before Stage 2. If the range would exceed the cap, switch to Quick or ask to raise it. The typical range is left blank until it is filled in from a measured run on a named site, with the actual vendor cost recorded. Do not guess a figure.
+**Before a paid call:** say how many calls there will be and what they cost together, and wait for a yes. No price to be found? Say that, and make one call first to see what it costs. Keep a running total. When the next call would pass the agreed amount, stop and ask.
 
 ## Contents
 - The bundled script
@@ -56,7 +56,7 @@ Limits to state in the method notes:
 
 | Source | Use it for |
 |---|---|
-| The target's site | Pricing, sign-up flow, docs, changelog dates, partner and affiliate pages, badges |
+| The target's site, read with Firecrawl (`firecrawl_scrape`) or your own page reading | Pricing, sign-up flow, docs, changelog dates, partner and affiliate pages, badges |
 | Wayback Machine | When pages and page families first appeared: `web.archive.org/cdx/search/cdx?url=target.com/templates/*&output=json&collapse=urlkey` lists archived URLs with their dates |
 | Ad libraries | Active ads, run dates, and landing pages (links from `ads`) |
 | Google Trends | Relative brand interest by month, when no brand search volume is available |
@@ -66,6 +66,16 @@ Limits to state in the method notes:
 | App Store, npm, PyPI, and GitHub APIs | Reviews (`reviews`), downloads and stars (`adoption`) |
 
 ## Search, Traffic, and Backlinks
+
+**First what marketing-cli can ask itself:**
+
+| Command | What it gives |
+|---|---|
+| `mktg teardown plan <domain> --json` | Every call for one company with its price: ads on four networks, searches it is found for, its strongest pages and links, posts, app reviews, and the monthly interest in its name over five years. `mktg teardown run` makes them after a yes and keeps each answer in `teardowns/<domain>/raw/` |
+| `mktg seo others --dry-run --json` | Us and up to five sites side by side: found for, visits, links. Set them with `mktg seo set --beside <site>` |
+| `mktg seo links <site> --dry-run --json` | Who links to them |
+
+These are today's numbers. Only the interest in the name has a history. For visits month by month you need one of the tools below. Without one, use the interest, and call it that.
 
 Use whichever of these the user already has. Pick one for the curve and keep it for the whole window, and for the user's own domain in stage 8.
 
@@ -77,7 +87,7 @@ Use whichever of these the user already has. Pick one for the curve and keep it 
 | [Similarweb](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/similarweb.md) | Visits and traffic sources by month | Top keywords | - | Subscription |
 | [RankParse](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/rankparse.md) | - | - | Backlinks, tech stack | Pay per call |
 
-For tech stack beyond the page source, [TheirStack](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/theirstack.md) infers tools from job posts and also covers the hiring check. For news, funding, and mentions, [Exa](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/exa.md) searches the web by meaning. Multi-provider data gateways (one key, many vendors, billed per call) are listed in the [tools registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md).
+For tech stack beyond the page source, [TheirStack](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/theirstack.md) infers tools from job posts and also covers the hiring check. For news, funding, and mentions, search the web. Multi-provider data gateways (one key, many vendors, billed per call) are listed in the [tools registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md).
 
 ## AI Mentions and Citations
 
@@ -85,11 +95,9 @@ Use the prompt tracker the user has connected. It gives share of voice and citat
 
 | Option | Notes |
 |---|---|
-| Prompt trackers | Peec AI, Otterly, ZipTie, LLMrefs, Profound, Omnia, Ahrefs Brand Radar, Semrush. See the monitoring tools table in **ai-seo** |
-| [Magister](https://magistermarketing.com?ref=marketingskills) | Runs AI visibility checks and citation reports across assistants from its connected workspace |
+| Prompt trackers | Peec AI, Otterly, ZipTie, LLMrefs, Profound, Omnia, Ahrefs Brand Radar, Semrush. |
+| `mktg aeo` | Asks the assistants our own questions and keeps the answers: who is named, which pages are cited. The price is said first |
 | Manual checks | The free fallback: ask three to five buyer questions in ChatGPT, Perplexity, Gemini, and Google AI Overviews; record the order brands are named and the pages cited |
-
-*Disclosure: Magister is built by Corey Haines, who maintains this repository.*
 
 ## Social Posts and Ad Libraries
 
@@ -107,7 +115,7 @@ Use the prompt tracker the user has connected. It gives share of voice and citat
 
 - **ScrapeCreators** is one key with one response style across platforms, which makes per-channel pulls quick. Billed in credits.
 - **Apify** suits bulk pulls, scheduled runs, and platforms ScrapeCreators doesn't cover. Each actor has its own input and pricing; read its page first.
-- **LinkedIn:** read the company page, employee posts, and the LinkedIn Ad Library by hand. This repo doesn't scrape LinkedIn.
+- **LinkedIn:** read the company page, employee posts, and the LinkedIn Ad Library by hand. LinkedIn does not allow scraping.
 - Media URLs expire. Download thumbnails and covers in the same run as the pull.
 - The YouTube Data API (free with a key) and Reddit's public JSON are fine fallbacks when no paid source is set up.
 

@@ -1,0 +1,92 @@
+/// Files that other programs and people write, after something went wrong with one of them.
+namespace core.damaged_tests
+
+const SECRET: str = "planted-key-that-nobody-may-print"
+
+/// Each file once, as it should be, with a little of everything in it.
+const FILES: [(str, str); 13] = [
+    ("marketing/growth.json", """
+        {"version":1,"goal":{"outcome":"30 paying cafes","metric":"cafes","start":14,"target":30,"by":"2026-06-01"},"business":{"customers":"14 cafes","hoursPerWeek":4,"neverSay":["best"]},"readings":[{"on":"2026-03-08","metric":"cafes","now":18}],"focus":{"stage":"reach","why":"No stranger paid","on":"2026-03-08"},"moves":[{"id":"visit","name":"Visit six cafes","stage":"reach","minutes":60,"expect":{"from":0,"to":3,"by":"2026-03-24"},"state":"approved","message":{"for":"owners","say":"See it","proof":"14 cafes"},"files":["marketing/visit.md"],"approved":{"by":"Ana","on":"2026-03-09","hashes":{"marketing/visit.md":"00"}}}],"plan":{"madeOn":"2026-03-08","moves":[{"id":"gap-page","title":"Say who it is for","stage":"reach","source":"gap","week":1,"once":true,"answer":{"said":"yes","by":"Ana","on":"2026-03-09"},"done":null}]}}
+        """)
+    ("marketing/notebook.json", """
+        {"version":1,"rev":1,"savedAt":"2026-03-08T09:00:00.000Z","savedBy":"claude","headline":{"text":"17 cafes pay now."},"offers":[{"part":"page","title":"Say who it is for"}],"blocks":[],"parts":{"page":{"is":"leaks"}},"answers":{},"moving":[],"customers":null,"proof":{}}
+        """)
+    ("marketing/start.json", """
+        {"version":1,"startedAt":"2026-03-01T09:00:00.000Z","source":{"url":"https://harbor.example"},"read":{"facts":{"profiles":[{"platform":"bluesky","url":"https://bsky.app/profile/harbor.example"}]}},"wrote":{"positioning.md":"abc"},"firstPost":{"text":"Two new teas.","why":"they asked","place":"bluesky","id":"20260301-0123456789","yes":{"at":"2026-03-02T00:00:00.000Z","shown":"00000000"}},"live":null,"week":null,"answers":[{"id":"is-this-you","choice":"yes","at":"2026-03-02T00:00:00.000Z"}],"gapShown":false}
+        """)
+    ("marketing/calendar.json", """
+        {"timezone":"America/Toronto","posts":[{"channel":"x","account":"@desk","status":"scheduled","scheduledAt":"2027-01-02T01:01:00Z","copy":["Put your editor beside the window you use to read the docs.","Two teas"],"media":["tea.png"]}],"expected":{"firstDate":"2027-01-01","activeDays":2,"channels":{"x":1}}}
+        """)
+    ("brand/positioning.md", "---\nstatus: final\n---\n# Positioning\n\n- **Name:** Harbor Coffee (from: harbor.example)\n- Coffee for cafes, 17 of them pay today [verified].\n\n## Claims Blacklist\n| Wrong claim | Why | Say |\n|---|---|---|\n| Best coffee | nobody measured it | Roasted on Monday |\n")
+    ("brand/references/index.json", """
+        {"schemaVersion":1,"refs":[{"slug":"voice","title":"Voice","category":"brand-design","sourceType":"file","canonicalRef":"brand/positioning.md","cardFile":"brand/references/voice.md","visibility":"team","status":"active","owner":"brand","lastVerifiedAt":"2026-01-01T00:00:00.000Z","staleAfterDays":30,"sha256":"00"}],"idempotencyKeys":{"first":{"slug":"voice","payloadHash":"0"}}}
+        """)
+    ("brand/research/tea/evidence-pack.json", """
+        {"schemaVersion":1,"slug":"tea","sources":[{"sourceId":"s1","name":"Shop"}],"evidence":[{"evidenceId":"e1","sourceId":"s1","originalLink":"https://harbor.example","locator":"p","recordDate":"2026-01-01","observation":"17 pay","canonicalFactKey":"pay"}],"findings":[{"findingId":"f1","basis":"Observed","evidenceIds":["e1"],"formulaAndAssumptions":""}],"gaps":[]}
+        """)
+    (".cmo/content.meta.json", """
+        {"schemaVersion":1,"assets":{"marketing/visit.md":{"title":"Visit","status":"draft","group":"teas","tags":["a","b"]}},"groups":{"teas":{"title":"Teas","orderKey":"a"}}}
+        """)
+    (".mktg/runs.jsonl", "{\"skill\":\"cmo\",\"timestamp\":\"2026-03-08T09:00:00.000Z\",\"event\":\"completed\",\"result\":\"success\",\"brandFilesChanged\":[\"stack.md\"]}\n{\"skill\":\"launch\",\"timestamp\":\"2026-03-07T09:00:00.000Z\",\"event\":\"loaded\"}\n")
+    (".mktg/brand-hashes.json", """
+        {"version":1,"savedAt":"2026-03-08T09:00:00.000Z","timestamp":"2026-03-08T09:00:00.000Z","hashes":{"positioning.md":"00","voice-profile.md":"11"}}
+        """)
+    ("skill/SKILL.md", "---\nname: tea-notes\ndescription: Writes notes on teas. Use for tasting notes.\nmetadata:\n  category: content\n  reads:\n    - brand/positioning.md\n---\n\n# Tea notes\n\nRead `brand/positioning.md` first.\n")
+    (".mktg/send/accounts.json", """
+        {"version":1,"accounts":[{"id":"bluesky:1","platform":"bluesky","name":"@harbor.example","connectedAt":"2026-03-01T00:00:00.000Z","signInUntil":null,"facts":{"did":"did:plc:1"},"secrets":{"key":"planted-key-that-nobody-may-print"}}]}
+        """)
+    (".mktg/send/outbox/20260301-0123456789/post.json", """
+        {"version":1,"id":"20260301-0123456789","project":"/harbor","campaign":null,"platform":"bluesky","createdAt":"2026-03-01T00:00:00.000Z","tries":0,"mayBeOut":false,"remoteId":null,"account":{"id":"bluesky:1","name":"@harbor.example"},"draft":{"text":"Two new teas.","title":null,"media":[],"options":{}},"key":"k","sendAt":"2099-01-01T00:00:00.000Z","state":"scheduled","attempts":[],"nextTryAt":null,"url":null,"detail":null,"changedAt":"2026-03-01T00:00:00.000Z","from":null,"yes":null}
+        """)
+]
+
+/// Everything that reads them. What each says when it refuses, and "" when it does not. The calendar is looked at
+/// only when something of it changed, because that takes longer than all the others together.
+priv fn read_by_all(root: str, changed: str) -> Vec<str>
+    needs { core.start.Looks, core.Stock, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let index = try core.refs.load(root)
+    let calendar = ground.js.or_null(ground.files.read("$root/marketing/calendar.json") catch { std.sys.IoError { .. } => .None } ?? "")
+    let skill = ground.files.read("$root/skill/SKILL.md") catch { std.sys.IoError { .. } => .None } ?? ""
+    let _ = core.growth.summary(root)
+    let _ = core.content.all(root)
+    let _ = core.known.sections(root)
+    let _ = core.skill_file.head(skill)
+    let _ = core.skill_file.validate(skill)
+    let _ = core.start.step(root, root)
+    let growth = try core.growth.load(root)
+    if growth is .Ok(g) { let _ = core.notebook.asks(root, g) }
+    let pack = try core.research.read(root, "tea")
+    if pack is .Ok(p) { let _ = try core.research.evidence(p, "tea", .None) }
+    [
+        why(growth), if changed is "" | "marketing/calendar.json" | "brand/positioning.md" { why(try core.campaign.review(root, calendar)) } else { "" }, why(try core.brand.all(root))
+        why(try core.changes.since(root, false)), why(try core.research.check(root, "tea", true)), why(try core.runs.all(root)), why(try core.runs.summary(root, { _ => true }))
+        why(try core.accounts.all(root)), why(try core.sending.read(root)), why(try core.sending.needs(root, root)), why(try core.assess.project(root)), why(try core.bundle.of(root)), why(try core.project.never_say(root))
+        why(index), why(pack), if index is .Ok(i) { why(try i.issues(root)) } else { "" }
+    ]
+}
+priv fn why<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(no) { if no.message == "" { "?" } else { no.message.clone() } } else { "" } }
+
+test "whichever file is damaged, and however, it is read or refused by name, nothing stops, no key is said and no file is touched" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("damaged")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for (file, text) in FILES { ground.files.write_whole("$root/$file", text)? }
+        ground.files.write_whole("$root/marketing/visit.md", "# Visit script\n")?
+        assert std.text.join(read_by_all(root, ""), "") == ""
+        verify.property(seed: 51, trials: 200) { mut t =>
+            let (file, whole) = FILES[t.pick(FILES.len())]
+            let text = core.bent(mut t, whole)
+            // Sometimes twice, and sometimes it is another file altogether.
+            if t.pick(3) == 0 { text = core.bent(mut t, text) }
+            if t.pick(20) == 0 { text = ["", "null", "[]", "{}", "[{}]", "{\"version\":1}", "{\"version\":2}", "\u{0}", "\u{FEFF}{}"][t.pick(9)].clone() }
+            ground.files.lay_out("$root/$file", text) catch { std.sys.IoError { .. } => return false }
+            let said = read_by_all(root, file)
+            let there = ground.files.read("$root/$file") catch { std.sys.IoError { .. } => return false }
+            ground.files.lay_out("$root/$file", whole) catch { std.sys.IoError { .. } => return false }
+            there == .Some(text) && !said.contains("?") && !said.any({ no => no.contains(SECRET) })
+        }
+        assert std.text.join(read_by_all(root, ""), "") == ""
+    }
+}

@@ -1,0 +1,210 @@
+/// The Notebook: the CMO's own page. One sentence on how it is going, the gap that waits with one
+/// question, what the CMO chose to show, and how every part of the marketing stands.
+namespace studio
+
+@derive(std.Json)
+pub struct NotebookAnswer { data: NotebookNow }
+
+@derive(Eq, std.Json)
+pub struct NotebookNow {
+    /// "damaged": something in its file is wrong, and `wrong` says what.
+    state: str
+    /// The CMO is looking at what can be seen from outside.
+    looking: bool
+    wrong: Option<str>
+    notebook: Option<Notebook>
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Notebook {
+    saved_at: str
+    headline: Stated
+    /// That moves of the plan wait, in words.
+    plan_waits: Option<str>
+    /// The gaps that wait for a yes or a no, the first one open.
+    offers: Vec<Gap>
+    blocks: Vec<Passage>
+    parts: Vec<Area>
+}
+
+/// Where something is from, and the words it rests on.
+@derive(Eq, std.Json)
+pub struct Proof { text: str, url: Option<str>, source: str, checked: bool }
+
+/// `old`: a number it rests on has moved since.
+@derive(Eq, std.Json)
+pub struct Stated { text: str, old: bool, proof: Vec<Proof> }
+
+@derive(Eq, std.Json)
+pub struct Gap {
+    part: str
+    title: str
+    /// Why it is asked once more.
+    again: Option<str>
+    seen: str
+    proof: Vec<Proof>
+    costs: Option<str>
+    would: str
+    takes: str
+    sign: str
+    stop: str
+}
+
+/// What the CMO can put on the page. It chooses, orders and names them.
+@derive(Eq, std.Json)
+@std.Json(tag: "is", rename_all: "camelCase")
+pub enum Passage {
+    Words { title: str, lines: Vec<Stated> }
+    Numbers { title: str, numbers: Vec<Figure> }
+    Line { title: str, number: Figure, points: Vec<Point>, marks: Vec<Mark> }
+    Beside { title: str, them: Vec<str>, rows: Vec<Compared> }
+    Heard { title: str, quotes: Vec<Proof> }
+    Doing { title: str, moves: Vec<Going> }
+}
+/// A number, or words such as "3 of 8", or nothing when nobody measured it.
+@derive(Eq, std.Json)
+pub struct Figure { name: str, value: std.json.Value, before: std.json.Value, at: Option<str> }
+@derive(Eq, std.Json)
+pub struct Point { on: str, value: f64 }
+@derive(Eq, std.Json)
+pub struct Mark { on: str, text: str }
+@derive(Eq, std.Json)
+pub struct Compared { name: str, you: Option<Proven>, them: Vec<Option<Proven>> }
+@derive(Eq, std.Json)
+pub struct Proven { text: str, proof: Proof }
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Going { planned: Option<str>, title: str, sign: str, so_far: Option<str> }
+
+@derive(Eq, std.Json)
+pub struct Area {
+    part: str
+    name: str
+    page: Option<str>
+    /// "works", "leaks" and so on. Nothing: nobody looked yet.
+    is: Option<str>
+    why: Option<str>
+    old: bool
+    until: Option<str>
+    needs: Option<str>
+    proof: Vec<Proof>
+    answer: Option<AreaAnswer>
+}
+@derive(Eq, std.Json)
+pub struct AreaAnswer { choice: str, on: str, said: Option<str>, until: Option<str> }
+
+const LOOKING: str = "I am still looking at what can be seen of you from outside."
+const ASK_NOTEBOOK: str = "Where are my gaps? Look at our marketing and write the Notebook."
+const IT_LOOKS: str = "It looks at your site, your profiles and a few others like you. Then it writes down how it is going, where people get lost, and the one thing to do about it."
+
+/// Where the page has so much room, sources stand in its margin.
+const HAS_MARGIN: f32 = 1100.0
+const MARGIN: f32 = 208.0
+
+/// How much room the page has: its column, whether it is narrow, and whether it has a margin.
+@derive(Copy)
+pub struct Sheet { room: f32, is_narrow: bool, has_margin: bool }
+
+pub fn notebook_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    page(mut v, "notebook", room, false) { mut v, column =>
+        unread(s, mut v)
+        let .Some(now) = s.book.now else { return }
+        let on = Sheet { room: column, is_narrow: room <= SMALL, has_margin: room >= HAS_MARGIN }
+        if now.notebook is .Some(written) { read(s, mut v, written, now.looking, on) } else { no_page(s, mut v, now, on) }
+    }
+}
+
+priv fn read(s: Studio, mut v: ui.View<Msg>, of: Notebook, is_looking: bool, on: Sheet) {
+    let look = s.look
+    rested(look, mut v, "head", of.headline.proof, on, 10.0, 34.0) { mut v =>
+        in_column(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let day = s.clock.plain_day(of.saved_at)
+            paragraph(mut v, "about", if is_looking { "Your CMO, $day. $LOOKING" } else { "Your CMO, $day" }, look.ink_3)
+            headline(mut v, "name", of.headline.text, look.ink, on)
+            if of.headline.old { flow(mut v, "old", [Bit { text: OLD.trim().clone(), ink: look.ink_3, pt: 13.0 }], on.room, 14.0, LINE) }
+        }
+    }
+    waiting_gap(s, mut v, of, on)
+    for i in 0..of.blocks.len() { passage(s, mut v, i, of.blocks[i], on) }
+    all_areas(s, mut v, of, on)
+}
+
+/// Said after a sentence that rests on a number which has moved since. The CMO is told of it by itself.
+pub const OLD: str = " Being looked at again."
+
+priv fn headline(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color, on: Sheet) {
+    flow(mut v, key, [Bit { text: text.clone(), ink, face: TITLE }], on.room, if on.is_narrow { 24.0 } else { 28.0 }, if on.is_narrow { 30.0 } else { 35.0 }, .Even)
+}
+
+priv fn no_page(s: Studio, mut v: ui.View<Msg>, now: NotebookNow, on: Sheet) {
+    let look = s.look
+    let is_damaged = now.state == "damaged"
+    v.col("welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        headline(mut v, "name", if is_damaged { "This page cannot be read" } else { "Your CMO has not written here yet" }, look.ink, on)
+        paragraph(mut v, "says", if is_damaged { "Something in its file is wrong. I left the file as it is." } else if now.looking { LOOKING } else { IT_LOOKS }, look.ink_3)
+        if is_damaged || !now.looking {
+            v.col("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if is_damaged { ask_cmo(s, mut v, "Ask your CMO to repair it", ToAsk { text: "Repair the Notebook", about: "What is wrong with its file", words: now.wrong.clone() ?? "" }, true) } else { ask_cmo(s, mut v, "Where are my gaps?", ToAsk { text: ASK_NOTEBOOK }, true) }
+            }
+        }
+    }
+}
+
+/// Something with what it rests on: under it, `over` points further down, or in the margin, where it
+/// begins `beside` points lower.
+pub fn rested(look: Look, mut v: ui.View<Msg>, key: str, proof: Vec<Proof>, on: Sheet, over: f32, beside: f32, body: |mut ui.View<Msg>| -> ()) {
+    if proof.len() == 0 { v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v => body(mut v) }; return }
+    if !on.has_margin {
+        v.col(key, ui.Box { w: .Fill, h: .Hug, gap: over }) { mut v => body(mut v); rests(look, mut v, proof, on.room) }
+        return
+    }
+    v.row(key, ui.Box { w: .Fixed(on.room + 32.0 + MARGIN), h: .Hug, gap: 32.0 }) { mut v =>
+        v.col("is", ui.Box { w: .Fixed(on.room), h: .Hug }) { mut v => body(mut v) }
+        v.col("margin", ui.Box { w: .Fixed(MARGIN), h: .Hug, pad: ui.Insets { left: 0.0, top: beside, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("rests", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.describe(0u8, FROM_WHERE)
+                v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for i in 0..std.num.min(proof.len(), MANY) {
+                        v.col("rest-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            if !proof[i].text.is_empty() { flow(mut v, "words", [Bit { text: proof[i].text.clone(), ink: look.ink_2 }], MARGIN - 13.0, 13.0, 18.0) }
+                            flow(mut v, "from", proof[i].bits(look), MARGIN - 13.0, 13.0, 18.0)
+                        }
+                    }
+                    if proof.len() > MANY { small(mut v, "more", and_more(proof.len(), MANY).trim().clone(), look.ink_3) }
+                }
+                v.col("line", ui.Box { w: .Fill, h: .Fill }) { mut v => v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fixed(1.0), h: .Fill }) }
+            }
+        }
+    }
+}
+const FROM_WHERE: str = "Where this is from"
+
+/// The sources of a sentence, one after the other.
+pub fn rests(look: Look, mut v: ui.View<Msg>, proof: Vec<Proof>, room: f32) {
+    if proof.len() == 0 { return }
+    let widths: Vec<f32> = []
+    for one in proof[0..std.num.min(proof.len(), MANY)] {
+        let wide: f32 = 0.0
+        for bit in one.bits(look) { wide += v.measure_text(bit.text, ui.Font.sized(13.0, TEXT)) }
+        widths.push(std.f32.min(std.f32.ceil(wide), room))
+    }
+    v.col("rests", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.describe(0u8, FROM_WHERE)
+        for (from, to) in rows_of(widths, 14.0, room) {
+            v.row_ix(from, ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                for i in from..to { v.col("rest-$i", ui.Box { w: .Fixed(widths[i]), h: .Hug }) { mut v => flow(mut v, "from", proof[i].bits(look), widths[i], 13.0, 18.0) } }
+            }
+        }
+        if proof.len() > MANY { small(mut v, "more", and_more(proof.len(), MANY).trim().clone(), look.ink_3) }
+    }
+}
+
+/// Only an address of the web can be opened.
+fn Proof.bits(p: Proof, look: Look) -> Vec<Bit> {
+    let url: str = if p.url is .Some(url) { url.clone() } else { "" }
+    let msg: Option<Msg> = if url.starts_with("https:") || url.starts_with("http:") { .Some(.Browse { url: url.clone() }) } else { .None }
+    let out: Vec<Bit> = [Bit { text: p.source.clone(), ink: look.ink_3, msg, under: .Some(look.line_strong) }]
+    if !p.checked { out.push(Bit { text: ", not checked", ink: look.ink_3 }) }
+    out
+}

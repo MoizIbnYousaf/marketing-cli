@@ -1,0 +1,43 @@
+/// The web screens and the window go the same way.
+namespace studio
+
+test "the window goes where the page goes, and home when it goes home" {
+    let (s, screen) = (studio(), Screen {})
+    s.wide = 1280.0
+    // Behind Home a page may go where it likes.
+    s.follow(mut screen, "at /somewhere")
+    assert s.path == HOME && screen.at == "/somewhere"
+    s.path = "/somewhere"
+    s.follow(mut screen, "at /elsewhere")
+    assert s.path == "/elsewhere" && screen.at == "/elsewhere"
+    // This page is drawn here, so the web screen behind it says nothing any more.
+    s.follow(mut screen, "at /posts/7")
+    assert s.path == "/posts/7" && s.here() != .Web
+    s.follow(mut screen, "at /somewhere")
+    assert s.path == "/posts/7"
+    s.path = "/somewhere"
+    s.follow(mut screen, "at /")
+    assert s.path == HOME
+    s.follow(mut screen, "side")
+    assert !s.is_side_open && s.path == HOME
+}
+
+test "what a page may not say changes nothing" {
+    let (s, screen) = (studio(), Screen {})
+    for line in ["", "at", "at ", "at https://harbor.example/", "to /somewhere", "at\u{0}/somewhere"] { s.follow(mut screen, line) }
+    assert s.path == HOME && screen.at.is_empty()
+}
+
+test "a page that is gone is opened anew once Studio is back" {
+    let (s, screen) = (studio(), Screen { at: "/somewhere" })
+    s.path = "/somewhere"
+    s.follow(mut screen, "gone")
+    assert s.is_down && s.path == "/somewhere" && screen.at.is_empty()
+}
+
+test "a row is marked on its page and on what lies under it" {
+    let s = studio()
+    assert s.is_at(HOME) && !s.is_at("/plan")
+    s.path = "/plan/week"
+    assert s.is_at("/plan") && !s.is_at(HOME) && !s.is_at("/pla")
+}

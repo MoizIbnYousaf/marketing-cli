@@ -1,0 +1,233 @@
+/// What is kept about the companies somebody could sell to: who fits, the columns, one row for each company however
+/// often it was found, and the fingerprints of everybody who said no. All of it stands in one file, so what belongs
+/// together is saved together. As `src/core/leads/types.ts`.
+namespace core.leads
+
+/// Whose answer it is when a person typed it. Nothing writes over that.
+pub const YOU: str = "you"
+pub const OWN_SITE: str = "its own site"
+
+/// What it cost, by unit. Empty when it was free.
+@derive(std.Copy, std.Eq, std.Json)
+pub struct Cost { @std.Json(omit_empty) pub credits: Option<f64> = .None, @std.Json(omit_empty) pub usd: Option<f64> = .None }
+
+/// One answer: who gave it, and the page and the words that show it. `value` is words, a number, or yes and no.
+@derive(std.Eq, std.Json)
+pub struct Said { pub value: std.json.Value, pub from: str, pub at: str, pub url: Option<str> = .None, pub quote: Option<str> = .None }
+
+/// The text of one page that the CMO answers from.
+@derive(std.Eq, std.Json)
+pub struct Part { pub url: str, pub text: str }
+
+/// No cell at all means nobody asked yet. `Nothing`: everybody was asked and nobody knows. `Failed`: a call broke, so it
+/// is asked again. `Open`: the pages are read, and the CMO still has to answer from them.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "is", rename_all: "lowercase")
+pub enum Cell {
+    /// `others`: what another source says that is not the same. Nobody picked one in silence.
+    Found { value: std.json.Value, from: str, at: str, url: Option<str> = .None, quote: Option<str> = .None, cost: Cost = Cost {}, guess: bool = false, others: Vec<Said> = [] }
+    Nothing { from: str, at: str, cost: Cost = Cost {} }
+    Failed { from: str, at: str, cost: Cost = Cost {}, say: str }
+    Open { from: str, at: str, cost: Cost = Cost {}, parts: Vec<Part> }
+}
+pub fn Cell.cost(c: Cell) -> Cost { match c { .Found { cost, .. } => cost, .Nothing { cost, .. } => cost, .Failed { cost, .. } => cost, .Open { cost, .. } => cost } }
+
+pub const SIGNALS: [str; 6] = ["hiring", "raised", "changed tools", "complained", "asked", "news"]
+/// `say`: what happened, in one line. `on`: the day it happened, when the page says. Seeing it today does not mean it is new.
+@derive(std.Eq, std.Json)
+pub struct Signal { pub kind: str, pub say: str, pub url: str, pub on: Option<str> = .None, pub seen: str }
+
+/// The least that a message needs. There is no field for anything else about a person. `address`: a work address that
+/// they or their company published. `found`: the page it was found on, or "known" for the person's own contact.
+@derive(std.Eq, std.Json)
+pub struct Contact { pub name: Option<str> = .None, pub role: Option<str> = .None, pub address: Option<str> = .None, pub found: str, pub at: str }
+
+/// `why`: why now, in one line.
+@derive(std.Eq, std.Json)
+pub struct Message { pub subject: str, pub text: str, pub why: str, pub by: str, pub at: str }
+@derive(std.Eq, std.Json)
+pub struct Sent { pub on: str, pub subject: str, pub why: str, pub by: str }
+
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum State { New, Written, Answered, Customer, @std.Json(rename: "not now") NotNow, No, Out }
+pub const STATES: [(str, State); 7] = [("new", .New), ("written", .Written), ("answered", .Answered), ("customer", .Customer), ("not now", .NotNow), ("no", .No), ("out", .Out)]
+pub fn State.word(s: State) -> str { for (word, state) in STATES { if state == s { return word.clone() } }; "" }
+
+/// What its own site showed when it was read. `url` is none when it could not be. `named`: the company's name is on it.
+@derive(std.Eq, std.Json)
+pub struct Seen { pub url: Option<str> = .None, pub on: str, pub named: bool }
+@derive(std.Eq, std.Json)
+pub struct Origin { pub how: str, pub url: Option<str> = .None, pub on: str }
+
+@derive(std.Eq, std.Json)
+pub struct Row {
+    /// The domain, or the name in small letters when there is no site.
+    pub id: str
+    pub name: str
+    pub site: Option<str> = .None
+    pub lists: Vec<str> = []
+    /// Where it first came from.
+    pub found: Origin
+    pub seen: Option<Seen> = .None
+    /// By the column's id.
+    pub cells: Map<str, Cell>
+    pub signals: Vec<Signal> = []
+    pub contact: Option<Contact> = .None
+    pub state: State
+    /// Why it was left out, or what they said.
+    pub note: Option<str> = .None
+    /// For "not now": the day to look again.
+    pub until: Option<str> = .None
+    pub draft: Option<Message> = .None
+    pub sent: Vec<Sent> = []
+    /// The moment anything about it last changed.
+    pub touched: str
+}
+
+/// What a check, or a column worked out from others, asks of a row. `column`: one of the table, or name, site, list or
+/// signal. `than`: a value, a list of them, or null.
+@derive(std.Eq, std.Json)
+pub struct Test { pub column: str, pub is: str, pub than: std.json.Value = .Null }
+pub const TESTS: [str; 8] = ["known", "yes", "no", "same as", "one of", "has", "more than", "less than"]
+
+/// `say`: as a person would say it, "Sells to developers". `worth`: 1 to 5, or "must": a company that fails it is left out.
+@derive(std.Eq, std.Json)
+pub struct Check { pub say: str, pub when: Test, pub worth: std.json.Value }
+pub fn Check.is_must(c: Check) -> bool { c.worth is .Str { .. } }
+pub fn Check.points(c: Check) -> f64 { if c.is_must() { 5.0 } else { c.worth.as_f64() ?? 0.0 } }
+
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Text, Number, @std.Json(rename: "yes or no") YesOrNo, Date }
+pub const KINDS: [str; 4] = ["text", "number", "yes or no", "date"]
+pub const KIND: [Kind; 4] = [.Text, .Number, .YesOrNo, .Date]
+
+@derive(std.Eq, std.Json)
+@std.Json(tag: "by", rename_all: "lowercase")
+pub enum How {
+    /// A fact that a source knows without being told how to look.
+    Fact { fact: str }
+    /// From the pages of its own site. The CMO answers, with the sentence that shows it.
+    Site
+    /// Whom to write to: somebody by the job they do there, or with no role the address the company published. It fills
+    /// in the contact too.
+    Person { role: str = "" }
+    /// The CMO looks for it with its own tools.
+    Cmo
+    /// Any tool of treg. {site} and {name}, or another column, stand for what is in the row.
+    Tool { tool: str, input: Map<str, str>, field: str }
+    /// Worked out from other columns when it is read, so it is never old.
+    Words { text: str }
+    Test { when: Test, yes: std.json.Value, no: std.json.Value }
+}
+/// `ask`: the question in words, "Do they sell online?"
+@derive(std.Eq, std.Json)
+pub struct Column { pub id: str, pub ask: str, pub kind: Kind, pub how: How }
+pub fn Column.is_worked_out(c: Column) -> bool { c.how is .Words { .. } | .Test { .. } }
+pub fn Column.is_person(c: Column) -> bool { c.how is .Person { .. } }
+
+@derive(std.Eq, std.Json)
+pub struct Yes { pub by: str = "", pub on: str = "" }
+/// `agreed`: the person's yes. A change takes it away.
+@derive(std.Eq, std.Json)
+pub struct Fit { pub who: str, pub not: Option<str> = .None, pub checks: Vec<Check> = [], pub agreed: Option<Yes> = .None }
+/// `address`: a postal one, which the law asks for in many places. `reason`: why they may write to these people, said once
+/// before the first message.
+@derive(std.Eq, std.Json)
+pub struct Sender { pub name: str = "", pub business: str = "", pub address: str = "", pub reason: str = "", pub agreed: Yes = Yes {} }
+
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Way { Companies, People, Similar, News, List }
+pub const WAYS: [str; 4] = ["companies", "people", "similar", "news"]
+pub const WAY: [Way; 4] = [.Companies, .People, .Similar, .News]
+
+/// A search, as words that can be changed. An empty one does not narrow it. `role`: for people, the job they do there.
+/// `like`: for companies like these, their sites.
+@derive(std.Eq, std.Json)
+pub struct Filters { pub words: str = "", pub place: str = "", pub industry: str = "", pub role: str = "", pub like: Vec<str> = [], pub limit: u64 = 25 }
+/// A company, or a piece of news, that is not in the table yet.
+@derive(std.Eq, std.Json)
+pub struct Found {
+    /// None for news, until somebody says which company it is about.
+    pub site: Option<str> = .None
+    pub name: str
+    pub what: Option<str> = .None
+    pub industry: Option<str> = .None
+    pub people: Option<str> = .None
+    pub place: Option<str> = .None
+    /// From the person's own list. A search finds companies, never people.
+    pub contact: Option<Contact> = .None
+    pub from: Vec<str> = []
+    pub url: Option<str> = .None
+    pub on: Option<str> = .None
+    /// It is in the table already.
+    pub have: bool = false
+}
+@derive(std.Eq, std.Json)
+pub struct Price { pub source: str, pub name: str, pub most: Option<f64> = .None, pub unit: str, pub can: bool, pub say: str, pub fix: Option<str> = .None }
+@derive(std.Eq, std.Json)
+pub struct Search {
+    pub id: str
+    /// The sentence it began with.
+    pub ask: str
+    pub way: Way
+    pub filters: Filters
+    pub by: str
+    pub at: str
+    /// What each source could cost, said before it was asked.
+    pub price: Vec<Price> = []
+    /// "searching" or "found".
+    pub state: str
+    pub cost: Cost = Cost {}
+    pub found: Vec<Found> = []
+    /// Those who asked not to be written to. They are not in `found`.
+    pub hidden: u64 = 0
+    /// What did not work, in words.
+    pub trouble: Vec<str> = []
+}
+@derive(std.Eq, std.Json)
+pub struct List { pub id: str, pub name: str, pub how: Way, pub on: str }
+
+/// The table being filled now. `left`: the rows still to do. `beat` is written with every few answers: a run that is
+/// silent for a minute has stopped.
+@derive(std.Eq, std.Json)
+pub struct Run { pub id: str, pub by: str, pub columns: Vec<str>, pub left: Vec<str>, pub all: u64, pub beat: str }
+
+/// How the last filling of the table ended: what it really cost, and what was not asked.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LastFill {
+    pub by: str
+    pub at: str
+    pub rows: u64
+    /// Companies that still miss something.
+    pub more: u64 = 0
+    pub cost: Cost = Cost {}
+    /// Who was not asked, and why.
+    pub not_asked: Vec<str> = []
+    /// Cells whose pages are read, and wait for the CMO to answer.
+    pub open: u64 = 0
+    pub stopped: bool = false
+}
+
+@derive(std.Json)
+pub struct Leads {
+    pub version: u64
+    pub fit: Option<Fit> = .None
+    pub columns: Vec<Column>
+    pub lists: Vec<List>
+    pub sender: Option<Sender> = .None
+    pub search: Option<Search> = .None
+    pub run: Option<Run> = .None
+    pub filled: Option<LastFill> = .None
+    pub forgotten: core.left_alone.Kept
+    /// The files that were looked at as lists. Whoever asks to be forgotten goes from them too. An older table has none.
+    @std.Json(omit_empty) pub brought: Option<Vec<str>> = .None
+    pub rows: Vec<Row>
+}
+pub fn Leads.column(l: Leads, id: str) -> Option<Column> { for c in l.columns { if c.id == id { return .Some(c.clone()) } }; .None }
+
+/// What cannot be done now, and can be later: nobody made a mistake.
+pub fn not_now(why: str) -> core.Refusal { core.Refusal { code: "NOT_NOW", exit: 2, message: why.clone(), fixes: ["mktg leads --json"] } }

@@ -1,0 +1,72 @@
+namespace core.pauses
+
+test "what FFmpeg says about its pauses, among all else it says" {
+    let r = report()
+    for line in ["size=N/A time=00:00:02.02 bitrate=N/A", "[silencedetect @ 0x6000] silence_start: 2.0045", "[silencedetect @ 0x6000] silence_end: 12.25 | silence_duration: 10.2455", "[silencedetect @ 0x6000] silence_start: 14", "silence_end: soon"] { r.line(line) }
+    // The last pause goes on to the end.
+    assert r.kept(30.0) == [Stretch { start: 0.0, end: 2.2545 }, Stretch { start: 12.0, end: 14.25 }]
+    assert report().kept(3.0) == [Stretch { start: 0.0, end: 3.0 }] && report().kept(0.0) == []
+}
+
+test "a recording of nothing keeps nothing" {
+    let r = report()
+    r.line("silence_start: 0")
+    r.line("silence_end: 30 | silence_duration: 30")
+    assert r.kept(30.0) == []
+}
+
+test "a word keeps its place in the whole recording, wherever the pauses are" {
+    verify.property(seed: 73, trials: 400) { mut t =>
+        let (r, at): (Report, f64) = (report(), t.pick(3).to_f64())
+        for _ in 0..t.pick(6) {
+            let end = at + 1.0 + t.pick(200).to_f64() / 10.0
+            r.line("silence_start: ${ground.js.float_text(at)}")
+            r.line("silence_end: ${ground.js.float_text(end)} | silence_duration: 1")
+            at = end + 1.0 + t.pick(90).to_f64() / 10.0
+        }
+        let length = at + t.pick(20).to_f64() / 10.0
+        let kept = r.kept(length)
+        let (holds, from, before): (bool, f64, f64) = (true, 0.0, -1.0)
+        for k in kept {
+            // In order, inside the recording, and none of it twice.
+            if k.start < before || k.end <= k.start || k.end > length { holds = false }
+            before = k.end
+            let long = k.end - k.start
+            // A word in the middle of what stays is where it was.
+            let back = count_back([.{ start: from + long * 0.25, end: from + long * 0.75, text: "tea" }], kept)[0]
+            if std.f64.abs(back.start - (k.start + long * 0.25)) > 0.001 || std.f64.abs(back.end - (k.start + long * 0.75)) > 0.001 { holds = false }
+            // One that Whisper placed over the cut stays on one side of it.
+            let over = count_back([.{ start: from + long * 0.5, end: from + long + 0.1, text: "tea" }], kept)[0]
+            if over.end > k.end + 0.001 && over.start < k.end - 0.001 { holds = false }
+            from += long
+        }
+        holds
+    }
+}
+
+test "the recording without its pauses, byte by byte" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("core-pauses")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = std.bytes.Bytes.new()
+        // FFmpeg may write more about the file before the sound begins.
+        b.push_str("RIFF....WAVEfmt ")
+        b.push_u32_le(16)
+        for x in [1u16, 1] { b.push_u16_le(x) }
+        for x in [16_000u32, 32_000] { b.push_u32_le(x) }
+        for x in [2u16, 16] { b.push_u16_le(x) }
+        b.push_str("LIST\u{4}\0\0\0INFOdata....")
+        for second in 0..10u64 { for _ in 0..32_000 { b.push_byte(second.to_u8()) } }
+        let (from, to) = ("${tmp.path()}/whole.wav", "${tmp.path()}/speech.wav")
+        std.sys.Fs.write(from, b.into_vec())?
+        let r = report()
+        r.line("silence_start: 2")
+        r.line("silence_end: 8 | silence_duration: 6")
+        let (kept, seconds) = r.cut(from, to)?
+        assert seconds == 10.0 && kept == [Stretch { start: 0.0, end: 2.25 }, Stretch { start: 7.75, end: 10.0 }]
+        let cut = std.sys.Fs.read(to)?
+        assert cut.len() == 44 + 144_000 && cut[36..40] == std.bytes.of_str("data") && cut[40..44] == [0x80u8, 0x32, 0x02, 0]
+        assert cut[44] == 0 && cut[44 + 71_999] == 2 && cut[44 + 72_000] == 7 && cut[cut.len() - 1] == 9
+        assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}

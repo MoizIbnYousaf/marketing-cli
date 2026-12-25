@@ -1,0 +1,204 @@
+/// Mastodon, straight to the account's own server.
+///
+/// Facts, read on 2026-12-22 at docs.joinmastodon.org: methods/statuses, methods/media, methods/accounts, methods/apps,
+/// methods/instance, entities/Instance, entities/Status, api/oauth-scopes, api/rate-limits and user/posting.
+///
+/// A repeat with the same Idempotency-Key makes no second post, but the docs keep that promise for "up to 1 hour" only.
+/// Our tries can be further apart, so nothing here is safe to repeat, and the header is only an extra guard.
+namespace core.mastodon
+
+const NAME: str = "Mastodon"
+/// A video is made ready on the server first.
+const READY_MS: i64 = 180_000
+const VISIBILITY: [str; 4] = ["public", "unlisted", "private", "direct"]
+fn pictures() -> Vec<str> { ["image/jpeg", "image/png", "image/webp", "image/gif"] }
+fn films() -> Vec<str> { ["video/mp4", "video/webm", "video/quicktime"] }
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "mastodon", name: NAME, sign_in: .Browser, takes: "500 letters on most servers, with up to 4 pictures or one video"
+        fields: [
+            .{ name: "server", label: "Server", help: "Where you sign in, for example mastodon.social" }
+            .{ name: "key", label: "Access token", help: "From the application you made. Not your password.", secret: true, usual: .Some(""), with_key: true }
+        ]
+        steps: [
+            .{ does: "Type your server, for example mastodon.social, and press Sign in. Your server's own page opens in your browser" }
+            .{ does: "Sign in there and allow it. It may post for you, and read your name and how your posts did" }
+            .{ does: "It lasts until you end it on your server, in Preferences, then Account, then Authorized apps" }
+        ]
+        key_steps: [
+            .{ does: "On your server, open Preferences, then Development, then New application" }
+            .{ does: "Tick profile, read:statuses, write:statuses and write:media and nothing else, and save" }
+            .{ does: "Open the application, copy \"Your access token\" and paste it here" }
+        ]
+        options: [
+            ("visibility", "\"public\", \"unlisted\", \"private\" (followers) or \"direct\"")
+            ("content_warning", "words people see before they open the post")
+            ("language", "two letters, such as \"en\"")
+        ]
+    }
+}
+
+// --- What a server takes
+
+/// What a server usually takes. Every server may set its own, and an account keeps those of its server.
+@derive(Copy)
+struct Limits { letters: u64, link: u64, pictures: u64, picture_bytes: u64, video_bytes: u64, alt: u64 }
+/// Each one: its name in the account, where a server says it, and what it usually is.
+const LIMITS: [(str, str, u64); 6] = [
+    ("letters", "statuses max_characters", 500), ("linkLetters", "statuses characters_reserved_per_url", 23), ("pictures", "statuses max_media_attachments", 4)
+    ("pictureBytes", "media_attachments image_size_limit", 16_777_216), ("videoBytes", "media_attachments video_size_limit", 103_809_024), ("altLetters", "media_attachments description_limit", 1500)
+]
+priv fn limits(a: Option<core.accounts.Account>) -> Limits {
+    let n: Vec<u64> = []
+    for (name, _, usual) in LIMITS {
+        let own = if a is .Some(there) { ground.text.count(there.fact(name)) ?? 0 } else { 0 }
+        n.push(if own > 0 { own } else { usual })
+    }
+    Limits { letters: n[0], link: n[1], pictures: n[2], picture_bytes: n[3], video_bytes: n[4], alt: n[5] }
+}
+
+/// The server's own address is no part of a name, as its status_length_validator.rb counts.
+priv fn without_servers(text: str) -> str { ground.rx.of(r"(?<![\w/])(@\w+)@[a-z0-9-]+(?:\.[a-z0-9-]+)+", "gi").replace_all(text, { f => f.text(text, 1) }) }
+
+/// Every link is as long as the next, and in @name@server only the name counts.
+fn letters(text: str, link: u64) -> u64 {
+    let (rest, at): (str, u64) = ("", 0)
+    let links = core.links.of(text)
+    for l in links {
+        rest.push(text[at..l.start])
+        // One letter stands for the link, so that what is around it stays apart.
+        rest.push("x")
+        at = l.end
+    }
+    rest.push(text[at..text.len()])
+    std.text.grapheme_count(without_servers(rest)) + links.len() * (link - 1)
+}
+pub fn size(text: str, a: Option<core.accounts.Account>) -> core.platforms.Size {
+    let l = limits(a)
+    .{ letters: letters(text, l.link), most: .Some(l.letters) }
+}
+
+priv fn too_much(d: core.sending.Draft, a: Option<core.accounts.Account>) -> Option<str> {
+    let (l, place): (Limits, str) = (limits(a), if a is .None { NAME } else { "Your Mastodon server" })
+    let warning = core.shape.said(d.options, "content_warning")
+    let n = letters(d.text, l.link) + std.text.grapheme_count(warning)
+    if n > l.letters { return .Some("$place takes ${l.letters} letters${if warning == "" { "" } else { ", with the content warning," }} and this has $n.") }
+    let is_film = d.media.any({ m => films().contains(m.mime) })
+    if is_film && d.media.len() > 1 { return .Some("$place takes one video on its own, and this has ${d.media.len()} files.") }
+    if is_film {
+        let video = d.media[0]
+        if video.bytes > l.video_bytes { return .Some("$place takes a video ${core.parts.up_to(l.video_bytes)}, and this one is ${core.parts.megabytes(video.bytes)}.") }
+        let alt = ground.text.units(video.alt)
+        return if alt > l.alt { .Some("$place takes ${l.alt} letters to describe a video, and this has $alt.") } else { .None }
+    }
+    let (known, all) = (pictures(), pictures())
+    all.append_move(films())
+    for m in d.media { if !known.contains(m.mime) { return .Some("$place takes ${core.parts.kinds(all)} files here, and one is ${m.mime}.") } }
+    if d.media.count({ m => m.mime == "image/gif" }) > 1 { return .Some("$place takes one GIF in a post.") }
+    core.parts.picture_problem(place, d.media, core.parts.Pictures { most: l.pictures, types: known, bytes: l.picture_bytes, alt: .Some(l.alt) })
+}
+
+pub fn problem(d: core.sending.Draft, a: Option<core.accounts.Account>) -> Option<str> {
+    if about().odd_option(d.options, []) is .Some(wrong) { return .Some(wrong) }
+    if d.options.get_view("visibility") is .Some(v) && !VISIBILITY.any({ one => one == (v.as_str() ?? "") }) { return .Some("$NAME: visibility is one of ${std.text.join(VISIBILITY.to_vec(), ", ")}.") }
+    if d.options.get_view("language") is .Some(l) && !ground.rx.of("^[a-z]{2}$", "").test(l.as_str() ?? "") { return .Some("$NAME: language is two letters, such as \"en\".") }
+    if d.options.get_view("content_warning") is .Some(w) && ground.text.trim(w.as_str() ?? "") == "" { return .Some("$NAME: content_warning is the words people see before they open the post.") }
+    if ground.text.trim(d.text) == "" && d.media.is_empty() { return .Some("This post has no text and no picture.") }
+    too_much(d, a)
+}
+
+// --- Asking
+
+fn ask(a: core.accounts.Account, method: str, path: str) -> core.calls.Ask { .{ method: method.clone(), url: "${a.fact("server")}$path", headers: bearer(a.key("key")) } }
+fn bearer(key: str) -> Vec<(str, str)> { [("Authorization", "Bearer $key")] }
+/// Any other status than 200 is no success here, also 202.
+fn good(came: core.calls.Came) -> Option<core.calls.Reply> { if came is .Reply { reply } && reply.status == 200 { .Some(reply.clone()) } else { .None } }
+fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    core.calls.failure(NAME, came, if came is .Reply { reply } { core.shape.text(reply.json, "error") } else { .None }, harmless)
+}
+
+// --- A post
+
+/// Uploads one file and waits until the server can show it. Nothing is public yet.
+priv fn upload(a: core.accounts.Account, m: core.sending.Media) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let parts: Vec<ground.web.Part> = [core.parts.part("file", m)]
+    if m.alt != "" { parts.push(.Text { name: "description", value: m.alt.clone() }) }
+    let up = ask(a, "POST", "/api/v2/media")
+    up.send = .Form { parts }
+    up.timeout_ms = core.parts.upload_ms(m.bytes)
+    let came = up.go()
+    let .Reply { reply } = came else { fail core.steps.Stopped { sent: failed(came, true) } }
+    let id = core.calls.field(reply.json, ["id"]) ?? ""
+    if id == "" || (reply.status != 200 && reply.status != 202) { fail core.steps.Stopped { sent: failed(came, true) } }
+    let (is_ready, wait, until): (bool, u64, i64) = (reply.status == 200, 500, core.steps.now_ms() + READY_MS)
+    while !is_ready {
+        if core.steps.now_ms() >= until { fail core.steps.no_yet("$NAME is still getting ${core.parts.file_name(m.path)} ready. Nothing is out yet.", 300_000) }
+        core.steps.pause(wait)
+        wait = std.num.min(wait * 2, 10_000)
+        let now = ask(a, "GET", "/api/v1/media/${core.calls.escaped(id)}").go()
+        is_ready = good(now) is .Some(_)
+        if !is_ready && !(now is .Reply { reply: r } && r.status == 206) { fail core.steps.Stopped { sent: failed(now, true) } }
+    }
+    id
+}
+
+@derive(std.Json)
+struct Status { status: str, @std.Json(omit_empty) media_ids: Vec<str>, @std.Json(omit_empty) visibility: Option<str>, @std.Json(omit_empty) spoiler_text: Option<str>, @std.Json(omit_empty) language: Option<str> }
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } { put(job) catch { stopped => stopped.sent.clone() } }
+priv fn put(job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (a, d) = (job.account.clone(), job.draft.clone())
+    if too_much(d, .Some(a.clone())) is .Some(wrong) { return core.platforms.no(wrong) }
+    if core.parts.unready(NAME, d.media) is .Some(sent) { return sent.clone() }
+    let media_ids: Vec<str> = []
+    for m in d.media { media_ids.push(upload(a, m)?) }
+    let post = ask(a, "POST", "/api/v1/statuses").with([("Idempotency-Key", job.key.clone())])
+    post.send = .Json { value: ground.js.of(Status { status: d.text.clone(), media_ids, visibility: core.shape.text(d.options, "visibility"), spoiler_text: core.shape.text(d.options, "content_warning"), language: core.shape.text(d.options, "language") }) }
+    let came = post.go()
+    let .Some(r) = good(came) else { return failed(came, false) }
+    let .Some(id) = core.calls.field(r.json, ["id"]) else { return failed(came, false) }
+    .Out { id, url: core.shape.text(r.json, "url") }
+}
+
+// --- A post that is out
+
+/// The words of a post as the server shows them, without what it puts around them. Spaces and line ends may differ.
+priv fn plain(html: str) -> str {
+    let bare = ground.rx.of("<[^>]*>", "g").replace_all(html, { _ => "" })
+    for (code, sign) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] { bare = bare.replace(code, sign) }
+    without_spaces(bare)
+}
+priv fn without_spaces(text: str) -> str { ground.rx.of(r"\s+", "g").replace_all(text, { _ => "" }) }
+
+/// Found by its words among what this account has put out since the try. When it is not there, it may still come: a
+/// server can be slow. So that stays unsure.
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Found needs { core.steps.Sends } {
+    let unsure: core.platforms.Found = .NobodyKnows { detail: "$NAME does not show one post with these words on ${job.account.name}. Look there before you try again." }
+    let .Some(since) = job.since() else { return unsure }
+    let ids = job.account.id.split(":")
+    let came = ask(job.account, "GET", "/api/v1/accounts/${core.calls.escaped(ids[ids.len() - 1])}/statuses?limit=40&exclude_reblogs=true").go()
+    let .Some(r) = good(came) else { return .NobodyKnows { detail: failed(came, true).why() } }
+    let words = without_spaces(without_servers(job.draft.text))
+    let warning = core.shape.said(job.draft.options, "content_warning")
+    let mine: Vec<core.platforms.Found> = []
+    for s in core.shape.items(r.json) {
+        let .Some(at) = ground.dates.moment(core.shape.said(s, "created_at")) else { continue }
+        if at.ns / 1_000_000 < since || plain(core.shape.said(s, "content")) != words || core.shape.said(s, "spoiler_text") != warning || core.shape.list(s, "media_attachments").len() != job.draft.media.len() { continue }
+        if core.calls.field(s, ["id"]) is .Some(id) { mine.push(.There { id: id.clone(), url: core.shape.text(s, "url") }) }
+    }
+    if mine.len() == 1 { mine[0].clone() } else { unsure }
+}
+
+pub fn take_down(a: core.accounts.Account, id: str) -> Option<core.platforms.Cannot> needs { core.steps.Sends } {
+    let came = ask(a, "DELETE", "/api/v1/statuses/${core.calls.escaped(id)}").go()
+    if good(came) is .Some(_) { .None } else { .Some(.{ detail: failed(came, true).why() }) }
+}
+
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Reading needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    let came = ask(a, "GET", "/api/v1/statuses/${core.calls.escaped(id)}").go()
+    if came is .Reply { reply } && reply.status == 404 { fail core.platforms.Cannot { detail: "$NAME no longer has this post." } }
+    let .Some(r) = good(came) else { fail core.platforms.Cannot { detail: failed(came, true).why() } }
+    let n = r.json
+    .{ likes: .Some(core.shape.count(n, "favourites_count")), replies: .Some(core.shape.count(n, "replies_count")), reposts: .Some(core.shape.count(n, "reblogs_count") + core.shape.count(n, "quotes_count")) }
+}

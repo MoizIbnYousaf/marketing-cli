@@ -1,0 +1,22 @@
+namespace server.fields
+
+priv fn picked(data: str, asked: str) -> str {
+    let v = ground.js.parse(data) catch { std.json.Bad { .. } => return "not JSON" }
+    ground.js.compact(pick(v, asked) catch { core.Refusal { message, fixes, .. } => return "$message | ${fixes[0]}" })
+}
+
+test "a part of the answer" {
+    let post = "{\"id\":1,\"title\":\"Tea\",\"versions\":[{\"platform\":\"x\",\"text\":\"a\"},3],\"undo\":{\"until\":\"u\",\"by\":\"b\"}}"
+    assert picked(post, "title,id") == "{\"title\":\"Tea\",\"id\":1}"
+    assert picked(post, "versions.platform,undo.by, ,x!") == "{\"versions\":[{\"platform\":\"x\"},{}],\"undo\":{\"by\":\"b\"}}"
+    assert picked(post, "versions.platform,versions.text") == "{\"versions\":[{\"platform\":\"x\",\"text\":\"a\"},{}]}"
+    assert picked(post, "id.deep") == "{}"
+    assert picked(post, "nope,id") == "Unknown field(s): nope | Available top-level fields: id, title, undo, versions"
+    // None of them is on the answer, and all are on what is in a list of it.
+    assert picked(post, "platform") == "[{\"platform\":\"x\"},{}]"
+    assert picked("[$post]", "id") == "[{\"id\":1}]"
+    assert picked("[$post]", "nope") == "Unknown field(s): nope | Available top-level fields: id, title, undo, versions"
+    assert picked("[]", "nope") == "[]"
+    assert picked("[1]", "nope") == "Unknown field(s): nope | Drop the ?fields= query or pick a real field"
+    assert picked(post, "") == post
+}

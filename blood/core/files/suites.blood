@@ -1,0 +1,229 @@
+/// The test suites of marketing-cli's own repository: which there are, where each runs, and what came out. Whoever
+/// builds a new one gives it a line in `suites`.
+namespace core.suites
+
+pub bundle Running = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
+
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Unit, Integration, E2e, Dx, Typecheck }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Pass, Fail, Skipped, Error }
+
+/// The repository, with its Studio and the folder around it.
+pub struct Layout { pub cli: str, pub studio: str, pub around: str }
+
+/// `MKTG_CLI_PATH`, or the package that this program belongs to.
+pub fn layout(package: str) -> Layout needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let named = std.sys.Env.var_non_empty("MKTG_CLI_PATH")
+    let cli = std.path.normalize(named ?? package)
+    if named is .None && !core.disk.is_file("$cli/package.json") {
+        fail core.missing("the repository of marketing-cli", ["This is for releasing marketing-cli itself. Name its folder: MKTG_CLI_PATH=<folder> mktg verify --dry-run --json", "mktg doctor --json says whether this computer and this project are ready"])
+    }
+    let around = std.path.parent(cli) ?? "/"
+    let bundled = "$cli/studio"
+    let studio = if std.sys.Env.var_non_empty("MKTG_STUDIO_BIN") is .Some(bin) { std.path.parent(std.path.parent(bin) ?? "/") ?? "/" }
+        else if core.disk.is_folder(bundled) { bundled } else { "$around/mktg-studio" }
+    .{ cli, studio, around }
+}
+
+/// `will_run`: the filter lets it through and its folder is there. No suite needs a key, which the last fields say.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Suite {
+    pub name: str, pub kind: Kind, cwd_from: str, cmd: Vec<str>, required_env: Vec<str> = [], estimated_ms: u64, description: str, cwd: str
+    reachable: bool = false, env_satisfied: bool = true, missing_env: Vec<str> = [], pub will_run: bool = false, @std.Json(omit_empty) skip_reason: Option<str> = .None
+}
+
+priv fn suites(l: Layout) -> Vec<Suite> {
+    let all: [(str, Kind, [str], u64, str); 8] = [
+        ("marketing-cli-unit", .Unit, ["bun", "test", "tests"], 60_000, "marketing-cli full test suite")
+        ("marketing-cli-typecheck", .Typecheck, ["bun", "x", "tsc", "--noEmit"], 15_000, "marketing-cli TypeScript strict typecheck")
+        ("studio-unit", .Unit, ["bun", "test", "tests/unit"], 30_000, "mktg-studio unit tests")
+        ("studio-server", .Integration, ["bun", "test", "tests/server"], 30_000, "mktg-studio server route tests")
+        ("studio-integration", .Integration, ["bun", "test", "tests/integration"], 60_000, "mktg-studio integration tests (spawned server per suite)")
+        ("studio-dx", .Dx, ["bun", "test", "tests/dx", "tests/agent-dx.test.ts"], 20_000, "mktg-studio Agent DX 21/21 probe suite")
+        ("studio-typecheck", .Typecheck, ["bun", "x", "tsc", "--noEmit"], 20_000, "mktg-studio TypeScript strict typecheck")
+        ("studio-playwright", .E2e, ["bun", "x", "playwright", "test"], 120_000, "Browser E2E journeys (Playwright, headless)")
+    ]
+    let out: Vec<Suite> = []
+    for (name, kind, cmd, estimated_ms, description) in all {
+        let is_studio = name.starts_with("studio-")
+        out.push(.{ name: name.clone(), kind, cmd: cmd.to_vec(), estimated_ms, description: description.clone(), cwd_from: if is_studio { "mktg-studio" } else { "marketing-cli" }, cwd: if is_studio { l.studio.clone() } else { l.cli.clone() } })
+    }
+    out
+}
+
+/// What would run. `only`: these names, all when it is empty.
+pub fn plan(l: Layout, only: Vec<str>) -> Vec<Suite> needs { std.sys.Fs } fails { core.Refusal } {
+    let all = suites(l)
+    named(only, "suite", [s.name.clone() for s in all])?
+    for s in mut all {
+        s.reachable = core.disk.exists(s.cwd)
+        s.skip_reason = if only.len() > 0 && !only.contains(s.name) { .Some("filtered out by --suite (${std.text.join(only, ", ")})") } else if !s.reachable { .Some("cwd not found: ${s.cwd}") } else { .None }
+        s.will_run = s.skip_reason is .None
+    }
+    all
+}
+
+/// Every name in `given` is one of `all`, or it says which there are.
+pub fn named(given: Vec<str>, what: str, all: Vec<str>) fails { core.Refusal } {
+    for name in given {
+        core.say.refuse_control(name, what)?
+        let valid = "Valid ${what}s: ${std.text.join(all, ", ")}"
+        core.resource_id(name, what) catch { r => fail core.invalid(r.message, [valid]) }
+        if !all.contains(name) { fail core.invalid("Unknown $what: '$name'", [valid]) }
+    }
+}
+
+/// What `bun test` counted.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct Stats { pub pass: u64, @std.Json(rename: "fail") pub failed: u64, pub expect: u64 }
+
+@derive(std.Json)
+pub struct Files { pub stdout: str, pub stderr: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Outcome {
+    pub name: str, pub kind: Kind, pub status: Status, pub started_at: str, pub duration_ms: u64 = 0, pub exit_code: Option<u8> = .None
+    @std.Json(omit_empty) pub stats: Option<Stats> = .None, @std.Json(omit_empty) pub capture_files: Option<Files> = .None
+    @std.Json(omit_empty) pub stderr_tail: Option<str> = .None, @std.Json(omit_empty) pub skip_reason: Option<str> = .None
+}
+
+/// All of them, in the order in which they ended. `stopped`: why the rest was left out.
+pub struct Ran { pub outcomes: Vec<Outcome>, pub stopped: Option<str> }
+struct Desk { waiting: Vec<Suite>, next: u64 = 0, ran: Ran }
+priv fn Desk.take(mut d: Desk) -> Option<Suite> { d.next += 1; d.waiting.get_cloned(d.next - 1) }
+
+/// Runs those of the plan that will, `at_once` side by side. `fail_fast`: nothing new begins after the first that fails.
+/// `keep_in`: the folder that gets all that they said.
+pub fn run(plan: Vec<Suite>, at_once: u64, fail_fast: bool, keep_in: Option<str>) -> Ran needs { Running } {
+    let left_out: Vec<Outcome> = [skipped(s, s.skip_reason.clone() ?? "") for s in plan if !s.will_run]
+    let waiting: Vec<Suite> = [s.clone() for s in plan if s.will_run]
+    let env = ground.programs.env_of(std.sys.Env.snapshot())
+    let threads = std.num.min(at_once, waiting.len())
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new<Desk>(Desk { waiting, ran: Ran { outcomes: left_out, stopped: .None } })
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..threads { all.push(fork { work(desk, fail_fast, keep_in, env) }) }
+        for t in move all { t.join_ok() }
+    }
+    let d = std.sync.Mutex.into_inner(move desk)
+    d.ran.clone()
+}
+
+priv fn work(desk: std.sync.Mutex<Desk>, fail_fast: bool, keep_in: Option<str>, env: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    while std.sync.Mutex.with(desk, { mut d => d.take() }) is .Some(s) {
+        let one = s.run(keep_in, env)
+        std.sync.Mutex.with(desk, { mut d =>
+            d.ran.outcomes.push(one.clone())
+            if fail_fast && one.status != .Pass && d.ran.stopped is .None {
+                let why = "--fail-fast: ${s.name} ${if one.status == .Fail { "fail" } else { "error" }}"
+                while d.take() is .Some(rest) { d.ran.outcomes.push(skipped(rest, why)) }
+                d.ran.stopped = .Some(why)
+            }
+        })
+    }
+}
+
+priv fn skipped(s: Suite, why: str) -> Outcome needs { std.sys.Clock } { .{ name: s.name.clone(), kind: s.kind, status: .Skipped, started_at: core.now(), skip_reason: .Some(why.clone()) } }
+
+/// Longer than any suite takes, so one that hangs does not hold the report up for ever.
+const LONGEST_MS: u64 = 1_800_000
+const TAIL: u64 = 4_000
+
+priv fn Suite.run(s: Suite, keep_in: Option<str>, env: Vec<str>) -> Outcome needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let (started_at, from) = (core.now(), std.sys.Clock.now())
+    let args: Vec<str> = [s.cmd[i].clone() for i in 1..s.cmd.len()]
+    let bin = ground.programs.resolve(s.cmd[0], env)
+    let ran = ground.programs.whole(s.cwd, bin, args, LONGEST_MS, .Some(env.clone()))
+    let one = Outcome { name: s.name.clone(), kind: s.kind, status: if ran.code == .Some(0) { .Pass } else if ran.code is .Some(_) { .Fail } else { .Error }, started_at, duration_ms: (std.sys.Clock.now() - from) / 1_000_000, exit_code: ran.code }
+    one.stats = if stats(ran.out) is .Some(n) { .Some(n) } else { stats(ran.err) }
+    one.stderr_tail = .Some(match ran.code {
+        .Some(_) => shortened(ran.err)
+        .None => if ran.timed_out { "it did not end in ${LONGEST_MS / 60_000} minutes and was stopped\n${shortened(ran.err)}" } else { "${s.cmd[0]} could not be started" }
+    })
+    if keep_in is .Some(folder) && ran.code is .Some(_) {
+        let to = Files { stdout: "$folder/${s.name}.out", stderr: "$folder/${s.name}.err" }
+        let kept = try ground.files.write_all_whole([.{ path: to.stdout.clone(), content: ran.out.clone() }, .{ path: to.stderr.clone(), content: ran.err.clone() }], false)
+        match kept {
+            .Ok(_) => { one.capture_files = .Some(to); one.stderr_tail = .None }
+            // The suite has run all the same: what it said stands in the report, and what is wrong with the folder too.
+            .Err(std.sys.IoError { kind, path }) => one.stderr_tail = .Some("$path was not written: ${core.disk.why(kind)}\n${shortened(ran.err)}")
+        }
+    }
+    one
+}
+priv fn shortened(text: str) -> str { if text.len() <= TAIL { text.clone() } else { "[...truncated ${text.len() - TAIL} chars...]\n${ground.programs.last_of(text, TAIL)}" } }
+
+/// The last lines of `bun test`. Nothing when it is no test run, such as a look at the types.
+pub fn stats(said: str) -> Option<Stats> {
+    let .Some(pass) = number(said, r"^\s*(\d+)\s+pass\s*$") else { return .None }
+    let .Some(failed) = number(said, r"^\s*(\d+)\s+fail\s*$") else { return .None }
+    .Some(.{ pass, failed, expect: number(said, r"(\d+)\s+expect\(\)\s+calls") ?? 0 })
+}
+priv fn number(said: str, how: str) -> Option<u64> { if ground.rx.of(how, "m").first(said, 0) is .Some(f) { ground.text.count(f.text(said, 1)) } else { .None } }
+
+// --- The report
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Counts {
+    total: u64, will_run: u64, skipped: u64, unreachable: u64, env_missing: u64 = 0
+    @std.Json(omit_empty) pub passed: Option<u64> = .None, @std.Json(omit_empty) pub failed: Option<u64> = .None, @std.Json(omit_empty) pub errored: Option<u64> = .None
+}
+@derive(std.Json)
+pub struct Filters { suite: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Execution {
+    started_at: str, finished_at: str, total_duration_ms: u64, fail_fast: bool, parallel: u64, @std.Json(omit_empty) capture_path: Option<str>
+    pub summary_path: str, aborted: bool, @std.Json(omit_empty) abort_reason: Option<str>
+}
+/// `mode`: `dry-run` or `execute`. The last two are only there when something ran.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    mode: str, mktgmono_root: str, pub suites: Vec<Suite>, pub counts: Counts, filters: Filters
+    @std.Json(omit_empty) pub results: Option<Vec<Outcome>> = .None, @std.Json(omit_empty) pub execution: Option<Execution> = .None
+}
+
+pub struct How { pub only: Vec<str> = [], pub at_once: u64 = 1, pub fail_fast: bool = false, pub keep_in: Option<str> = .None }
+
+/// The plan as a report. Nothing runs.
+pub fn planned(l: Layout, how: How) -> Report needs { std.sys.Fs } fails { core.Refusal } {
+    let suites = plan(l, how.only)?
+    let will_run: u64 = 0
+    let unreachable: u64 = 0
+    for s in suites { if s.will_run { will_run += 1 }; if !s.reachable { unreachable += 1 } }
+    .{ mode: "dry-run", mktgmono_root: l.around.clone(), counts: Counts { total: suites.len(), will_run, skipped: suites.len() - will_run, unreachable }, suites, filters: Filters { suite: how.only.clone() } }
+}
+
+/// The folder of a person's home that keeps every report, the newest under the last name.
+pub const KEPT: str = ".mktg/verify"
+
+/// Runs them and keeps the report.
+pub fn verify(l: Layout, how: How, home: str) -> Report needs { Running } fails { core.Refusal } {
+    let r = planned(l, how)?
+    let (started_at, from) = (core.now(), std.sys.Clock.now())
+    let ran = run(r.suites, how.at_once, how.fail_fast, how.keep_in)
+    let finished_at = core.now()
+    let file = "$KEPT/${core.file_name(finished_at)}.json"
+    r.mode = "execute"
+    let number = [ran.outcomes.count({ o => o.status == .Pass }), ran.outcomes.count({ o => o.status == .Fail }), ran.outcomes.count({ o => o.status == .Error })]
+    r.counts.passed = .Some(number[0])
+    r.counts.failed = .Some(number[1])
+    r.counts.errored = .Some(number[2])
+    r.execution = .Some(.{
+        started_at, finished_at, total_duration_ms: (std.sys.Clock.now() - from) / 1_000_000, fail_fast: how.fail_fast, parallel: how.at_once, capture_path: how.keep_in.clone()
+        summary_path: "$home/$file", aborted: ran.stopped is .Some(_), abort_reason: ran.stopped.clone()
+    })
+    r.results = .Some(ran.outcomes.clone())
+    core.project.write_json(home, file, std.json.encode(r))?
+    r
+}
+/// How many of those that ran did not pass.
+pub fn Report.wrong(r: Report) -> u64 { (r.counts.failed ?? 0) + (r.counts.errored ?? 0) }

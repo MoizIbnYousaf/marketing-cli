@@ -1,0 +1,219 @@
+/// IndexNow: notify Bing, Yandex, and Yep when pages change on your own site. Free, with a host-verified key file and
+/// an explicit `--confirm` gate before anything leaves this computer.
+///
+/// The endpoint list, key-file check statuses, and fallback order follow `src/server/features/indexnow/services/IndexNowService.ts`
+/// of OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), see THIRD_PARTY_NOTICES.md.
+namespace core.seo
+
+const INDEXNOW_FILE: str = ".seo/indexnow.json"
+const INDEXNOW_MAX_URLS: u64 = 10_000
+const INDEXNOW_TIMEOUT_MS: u64 = 10_000
+
+/// IndexNow participants share every accepted submission with each other, so one 200/202 reaches all of them.
+pub const INDEXNOW_ENDPOINTS: [str; 3] = [
+    "https://www.bing.com/indexnow"
+    "https://yandex.com/indexnow"
+    "https://indexnow.yep.com/indexnow"
+]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowSubmitRecord {
+    pub at: str
+    pub endpoint: str
+    pub status: u16
+    pub url_count: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowState {
+    pub version: i64 = 1
+    pub host: str
+    pub key: str
+    pub created_at: str
+    @std.Json(omit_empty) pub last_submit: Option<IndexNowSubmitRecord> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowSetupResult {
+    pub host: str
+    pub key: str
+    pub key_location: str
+    pub created: bool
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+    pub instruction: str
+}
+
+/// `status`: "found", "missing", "wrong_content", "redirects", "moved", "unreachable", or "unknown".
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowCheckResult {
+    pub host: str
+    pub key_location: str
+    pub status: str
+    pub message: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowSubmitResult {
+    pub host: str
+    pub key_location: str
+    pub urls: Vec<str>
+    pub submitted: bool
+    @std.Json(omit_empty) pub endpoint: Option<str> = .None
+    @std.Json(omit_empty) pub status: Option<u16> = .None
+    pub message: str
+    @std.Json(omit_empty) pub needs_confirm: Option<bool> = .None
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+    @std.Json(omit_empty) pub hint: Option<str> = .None
+}
+
+priv fn indexnow_key_url(host: str, key: str) -> str { "https://$host/$key.txt" }
+
+priv fn load_indexnow(root: str) -> Option<IndexNowState> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, INDEXNOW_FILE)? else { return .None }
+    let s = ground.js.decoded<IndexNowState>(ground.js.compact(v)) ?? fail core.project.damaged(INDEXNOW_FILE)
+    if s.version != 1 || s.key == "" || s.host == "" { fail core.project.damaged(INDEXNOW_FILE) }
+    .Some(s)
+}
+
+priv fn save_indexnow(root: str, s: IndexNowState) needs { std.sys.Fs } fails { core.Refusal } {
+    core.project.write_json(root, INDEXNOW_FILE, ground.js.compact(ground.js.of(s)))?
+}
+
+/// Creates or returns the project's IndexNow verification key for the configured site host.
+pub fn indexnow_setup(root: str, dry: bool) -> IndexNowSetupResult needs { ground.files.Turns, ground.hash.CommonCrypto, Knows } fails { core.Refusal } {
+    let me = mine(root)?
+    TURN.run(root, dry, { =>
+        let existing = load_indexnow(root)?
+        if existing is .Some(s) && s.host == me.host {
+            let key_location = indexnow_key_url(s.host, s.key)
+            return IndexNowSetupResult {
+                host: s.host.clone(), key: s.key.clone(), key_location: key_location.clone(), created: false
+                dry_run: if dry { .Some(true) } else { .None }
+                instruction: "Host ${s.key} at $key_location, then run: mktg seo indexnow check --json"
+            }
+        }
+        let key = ground.hash.random_hex(16)
+        let state = IndexNowState { version: 1, host: me.host.clone(), key: key.clone(), created_at: core.now() }
+        if !dry { save_indexnow(root, state)? }
+        let key_location = indexnow_key_url(me.host, key)
+        IndexNowSetupResult {
+            host: me.host.clone(), key: key.clone(), key_location: key_location.clone(), created: true
+            dry_run: if dry { .Some(true) } else { .None }
+            instruction: "Host $key at $key_location, then run: mktg seo indexnow check --json"
+        }
+    })?
+}
+
+/// Verifies `https://<host>/<key>.txt` using the same SSRF-guarded visitor as site audits.
+pub fn indexnow_check(root: str) -> IndexNowCheckResult needs { core.site.visit.Web, Knows } fails { core.Refusal } {
+    let me = mine(root)?
+    let .Some(s) = load_indexnow(root)? else {
+        fail core.invalid("No IndexNow key exists yet for ${me.host}", ["Run: mktg seo indexnow setup --json"])
+    }
+    if s.host != me.host {
+        fail core.invalid("Stored IndexNow key belongs to ${s.host}, not ${me.host}", ["Run: mktg seo indexnow setup --json"])
+    }
+    let key_location = indexnow_key_url(s.host, s.key)
+    let v = core.site.visit.visitor(.None)
+    let got = v.visit(key_location)
+    let (status, message) = if got.refused || got.status >= 500 {
+        ("unknown", "Could not verify $key_location (status ${got.status}); a firewall or server error stood in the way")
+    } else if got.status == 0 {
+        if got.say is .Some(why) && why.contains("time") { ("unknown", why.clone()) } else { ("unreachable", got.say.clone() ?? "Could not reach $key_location") }
+    } else if got.moved_to is .Some(to) {
+        let same_host = core.site.address.site_of(to) == s.host
+        if same_host { ("redirects", "$key_location redirects to $to; serve the key file directly with 200 OK") }
+        else { ("moved", "$key_location redirects to another host ($to); set your site to that host first") }
+    } else if got.status == 404 || got.status == 410 {
+        ("missing", "$key_location returned ${got.status}. Upload a text file containing ${s.key}")
+    } else if got.status == 200 {
+        if ground.text.trim(got.body) == s.key { ("found", "$key_location matches your IndexNow key") }
+        else { ("wrong_content", "$key_location returned 200 OK, but its text does not match ${s.key}") }
+    } else {
+        ("unknown", "$key_location returned ${got.status}")
+    }
+    IndexNowCheckResult { host: s.host.clone(), key_location, status, message }
+}
+
+priv fn valid_indexnow_urls(host: str, raw: [str]) -> Vec<str> fails { core.Refusal } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let bad: Vec<str> = []
+    for typed in raw {
+        let t = ground.text.trim(typed)
+        if t == "" { continue }
+        let .Some(u) = core.site.address.read(t) else { bad.push("\"${core.say.one_line(t, 80)}\" is not a valid URL"); continue }
+        if !(u.scheme == "https" || u.scheme == "http") { bad.push("\"${core.say.one_line(t, 80)}\" must use http or https"); continue }
+        if core.site.address.site_of(u.text) != host { bad.push("\"${core.say.one_line(t, 80)}\" is not on $host"); continue }
+        if seen.insert(u.text.clone()) { out.push(u.text.clone()) }
+    }
+    if bad.len() > 0 { fail core.invalid(std.text.join(bad, "; "), ["Pass URLs belonging to $host"]) }
+    if out.len() == 0 { fail core.invalid("No URLs given to submit", ["Pass --urls https://$host/page-a,https://$host/page-b"]) }
+    if out.len() > INDEXNOW_MAX_URLS { fail core.invalid("IndexNow accepts at most $INDEXNOW_MAX_URLS URLs per submission", ["Split into smaller batches"]) }
+    out
+}
+
+/// Previews or submits URLs to IndexNow (Bing, Yandex, Yep). Never sends a network request unless `mode.sure` is true
+/// and `mode.dry` is false.
+pub fn indexnow_submit(root: str, raw_urls: [str], mode: Apply) -> IndexNowSubmitResult needs { core.calls.Keys, core.calls.Line, ground.files.Turns, Knows } fails { core.Refusal } {
+    let me = mine(root)?
+    let urls = valid_indexnow_urls(me.host, raw_urls)?
+    let .Some(s) = load_indexnow(root)? else {
+        fail core.invalid("No IndexNow key exists yet for ${me.host}", ["Run: mktg seo indexnow setup --json"])
+    }
+    if s.host != me.host {
+        fail core.invalid("Stored IndexNow key belongs to ${s.host}, not ${me.host}", ["Run: mktg seo indexnow setup --json"])
+    }
+    let key_location = indexnow_key_url(s.host, s.key)
+    if mode.dry || !mode.sure {
+        return IndexNowSubmitResult {
+            host: s.host.clone(), key_location, urls: urls.clone(), submitted: false
+            message: "Ready to submit ${urls.len()} URL${if urls.len() == 1 { "" } else { "s" }} for ${s.host} to IndexNow (Bing, Yandex, Yep). Free"
+            needs_confirm: if mode.sure { .None } else { .Some(true) }
+            dry_run: if mode.dry { .Some(true) } else { .None }
+            hint: if mode.sure { .None } else { .Some("Re-run with --confirm to submit these URLs to IndexNow") }
+        }
+    }
+    let payload = std.json.object()
+    payload.push("host", ground.js.of(s.host.clone()))
+    payload.push("key", ground.js.of(s.key.clone()))
+    payload.push("keyLocation", ground.js.of(key_location.clone()))
+    payload.push("urlList", core.shape.of(urls))
+    let body = payload.finish()
+    let last_error = "No IndexNow endpoint accepted the submission"
+    for endpoint in INDEXNOW_ENDPOINTS {
+        let came = core.calls.Ask {
+            method: "POST", url: endpoint.clone()
+            headers: [("Content-Type", "application/json; charset=utf-8")]
+            send: .Json { value: body.clone() }
+            timeout_ms: INDEXNOW_TIMEOUT_MS
+        }.go()
+        match came {
+            .Reply { reply } => {
+                if reply.status == 200 || reply.status == 202 {
+                    let at = core.now()
+                    let next = s.clone()
+                    next.last_submit = .Some(IndexNowSubmitRecord { at, endpoint: endpoint.clone(), status: reply.status, url_count: urls.len() })
+                    TURN.run(root, false, { => save_indexnow(root, next)? })?
+                    return IndexNowSubmitResult {
+                        host: s.host.clone(), key_location, urls: urls.clone(), submitted: true
+                        endpoint: .Some(endpoint.clone()), status: .Some(reply.status)
+                        message: "Submitted ${urls.len()} URL${if urls.len() == 1 { "" } else { "s" }} via $endpoint (${reply.status})"
+                    }
+                }
+                last_error = "$endpoint returned ${reply.status}"
+                // 429 and 5xx move on to the next participant; 400/403/422 are about our key or payload.
+                if !(reply.status == 429 || reply.status >= 500) { break }
+            }
+            .NotReached { detail } => { last_error = "$endpoint unreachable: $detail" }
+            .NoAnswer { detail } => { last_error = "$endpoint timed out: $detail" }
+            .NotAsked { detail } => { last_error = "$endpoint rejected request: $detail"; break }
+        }
+    }
+    fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "IndexNow submission failed: $last_error", fixes: ["Run mktg seo indexnow check --json to verify your key file, then try again"] }
+}

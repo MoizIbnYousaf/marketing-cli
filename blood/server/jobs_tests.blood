@@ -1,0 +1,18 @@
+namespace server.jobs
+
+fn heard() -> str needs { http.SseHub } { let all: Vec<str> = [d.frame.data.clone() for d in http.SseHub.drain_pending()]; std.text.join(all, "\n") }
+
+test "the stream of a job begins with what it said so far, and hears nothing of another job" {
+    let meta = http.RequestMeta { conn_id: http.ConnId { slot: 1, gen: 1 } }
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Jobs.Kept } {
+        assert stream(meta, "none") is .Reply(r) && r.status == 404
+        Jobs.keep(Job { id: "one", kind: "mktg:init", status: "running", started_at: "", completed_at: .None, log: [Word { ts: 1, message: "Roasting" }], error: .None })
+        assert stream(meta, "one") is .Pull { .. }
+        let first = heard()
+        assert first.contains("\"connected\"") && first.contains("\"channel\":\"one\"") && first.contains("job-started") && first.contains("Roasting") && !first.contains("job-completed")
+        tell("one", "job-log", Line { job_id: "one", message: "Packing" })
+        tell("two", "job-log", Line { job_id: "two", message: "Elsewhere" })
+        let then = heard()
+        assert then.contains("Packing") && !then.contains("Elsewhere")
+    }
+}

@@ -1,0 +1,422 @@
+/// What an agent does: write, change, mark ready, ask, say what it is doing, and report where a post
+/// went. `agent` in the input is who it is; the person never comes in through these.
+///
+/// What this computer sends is asked for its fit before the person sees it, outside the change, because
+/// the answer can take a while. The change then looks again whether the post is still the same.
+namespace core.posts
+
+pub fn create(input: New, dry: bool) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(dry) { mut told => write(input, mut told)? }?
+}
+
+fn write(input: New, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(input.agent)?
+    let media = checked(input.media)?
+    let at = core.now()
+    let versions: Vec<SavedVersion> = []
+    for d in input.versions { versions.push(fresh(d, at)) }
+    let new = Saved {
+        id: 0, title: input.title.clone(), status: input.status, due_at: if input.due_at is .Some(due) { .Some(utc(due)?) } else { .None }, rev: 1, agent: input.agent.clone()
+        skill: input.skill.clone(), doing: if input.status == .Working { input.doing.clone() } else { .None }
+        why: input.why.clone(), say: .None, question: .None, choices: [], checks: input.checks.clone(), media
+        approved_at: .None, approved_rev: .None, leaves_at: .None, undo: .None, seal: .None
+        created_at: at.clone(), updated_at: at.clone(), versions
+    }
+    let id = insert(new)?
+    let _ = tell(id, input.agent, "created", "wrote the post", .None, at, mut told)?
+    core.agents.works(input.agent, input.doing ?? "Working on \"${input.title}\"", .Some(id), mut told)?
+    load(id)?.shown(at)?
+}
+
+priv fn fresh(d: Draft, at: str) -> SavedVersion {
+    SavedVersion {
+        platform: d.platform.clone(), text: d.text.clone(), options: in_order(d.options), edited_by: "agent"
+        updated_at: at.clone(), leaves_as: .None, delivery: NOT_SENT
+    }
+}
+
+/// In one order, so the same choices are the same text.
+priv fn in_order(options: Option<std.json.Value>) -> std.json.Value {
+    let .Some(.Object { keys, values }) = options else { return std.json.object().finish() }
+    let order: Vec<u64> = []
+    for i in 0..keys.len() { order.push(i) }
+    order.sort_by_key({ i => keys[i].clone() })
+    let out = std.json.object()
+    for i in order { out.push(keys[i], values[i]) }
+    out.finish()
+}
+
+/// A time as the store writes it, so a later one is a greater text.
+fn utc(iso: str) -> str fails { core.Refusal } {
+    let at = std.time.parse_rfc3339(iso) catch {
+        std.Malformed { .. } => fail core.invalid("\"$iso\" is not a time", ["Send one such as 2026-01-31T09:00:00Z"])
+    }
+    ground.dates.iso(at)
+}
+
+priv fn names(versions: Vec<SavedVersion>) -> str {
+    let all: Vec<str> = []
+    for v in versions { all.push(called(v.platform)) }
+    std.text.join(all, ", ")
+}
+
+fn Saved.no_version(p: Saved, platform: str) -> core.Refusal {
+    let has: Vec<str> = []
+    for v in p.versions { has.push(v.platform.clone()) }
+    core.invalid("This post has no ${called(platform)} version", ["It has ${std.text.join(has, ", ")}"])
+}
+
+fn Saved.at(p: Saved, platform: str) -> Option<u64> {
+    for i in 0..p.versions.len() { if p.versions[i].platform == platform { return .Some(i) } }
+    .None
+}
+
+// --- Does it fit?
+
+/// Why the person cannot get this post yet, as an answer to the agent.
+priv fn fits(p: Saved, then: str) needs { core.Asks } fails { core.Refusal } {
+    let here: Vec<SavedVersion> = []
+    for v in p.versions {
+        if v.has_left() { continue }
+        let .Some(adapter) = core.rules.standing(v.platform)?.adapter else { continue }
+        if adapter == "direct" { here.push(v.clone()) } else if has_options(v) {
+            // Choices that a service would drop without a word.
+            fail core.invalid("${called(adapter)} posts the ${called(v.platform)} version, and takes no options from Studio"
+                ["Send that version with \"options\": {}, or ask the person to let this computer post to ${called(v.platform)} in Rules"])
+        }
+    }
+    let problems = p.problems(here) catch {
+        core.Refusal { message, .. } => fail core.Refusal {
+            code: "UPSTREAM_FAILED", exit: 5, message: "mktg could not check if this post fits. $message", fixes: ["Run mktg doctor, then try again"]
+        }
+    }
+    if problems.len() > 0 {
+        fail core.invalid(std.text.join(problems, " "), ["$then. GET /api/accounts says what fits: platforms[].takes and platforms[].options"])
+    }
+}
+
+fn has_options(v: SavedVersion) -> bool { v.options is .Object { keys, .. } && keys.len() > 0 }
+
+/// What the platforms say against these versions.
+fn Saved.problems(p: Saved, versions: Vec<SavedVersion>) -> Vec<str> needs { core.Asks } fails { core.Refusal } {
+    if versions.len() == 0 { return [] }
+    let due = match p.due_at { .Some(at) => if in_the_past(at) { "now" } else { at.clone() }, .None => "now" }
+    let jobs: Vec<core.Job> = []
+    for v in versions { jobs.push(p.job(v, "direct", due, .Asked(v.asked_account()))?) }
+    core.Sender.problems(jobs)?
+}
+
+/// Nothing else changed the post, and nobody took over, while it was being checked.
+priv fn still(id: i64, seen: i64, agent: str) -> Saved needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let p = load(id)?
+    if p.rev != seen { fail core.conflict("This post changed while it was being checked", "Load it again, then try again") }
+    p
+}
+
+// --- Changing it
+
+pub fn update(id: i64, input: Update, dry: bool) -> Post needs { core.Asks } fails { core.Refusal } {
+    core.agents.may_sign(input.agent)?
+    let seen = load(id)?
+    // The person has these already, so a change is checked before they see it.
+    if seen.with_person() {
+        let after = tried(id, seen.rev, input)?
+        if after.rev != seen.rev && after.with_person() { fits(after, "Nothing was changed. Send the change again so that it fits")? }
+    }
+    let (post, over) = core.change<(Post, Vec<str>), core.Refusal>(dry) { mut told => {
+        let (p, over) = change_it(id, seen.rev, input, mut told)?
+        (p.shown(core.now())?, over)
+    } }?
+    if !dry { let_go_of(over) }
+    post
+}
+
+/// What the change would make of it.
+priv fn tried(id: i64, seen: i64, input: Update) -> Saved needs { core.Asks } fails { core.Refusal } {
+    core.change<Saved, core.Refusal>(true) { mut told => { let (p, _) = change_it(id, seen, input, mut told)?; p } }?
+}
+
+/// A question is about one that is not done.
+priv fn Saved.with_person(p: Saved) -> bool { (p.status == .NeedsYou && p.question is .None) || p.status == .Scheduled }
+
+/// What did not go out and will not be tried again is let go of in the outbox, once the change is saved,
+/// so nobody is told about it for ever.
+fn let_go_of(references: Vec<str>) needs { core.Leftovers } { for r in references { core.Leftovers.forget(r) } }
+fn SavedVersion.over(v: SavedVersion) -> Option<str> { if v.delivery.needs == .Some(.Retry) { v.delivery.reference.clone() } else { .None } }
+
+priv fn field(input: Field<str>, now: Option<str>) -> Option<str> {
+    match input { .Same => now.clone(), .Gone => .None, .To(x) => .Some(x.clone()) }
+}
+
+priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Saved, Vec<str>) needs { core.World } fails { core.Refusal } {
+    let p = still(id, seen, input.agent)?
+    core.requests.not_settled(id)?
+    if input.rev is .Some(rev) { p.same_rev(rev)? }
+    let media = if input.media is .Some(m) { checked(m)? } else { p.media.clone() }
+    let at = core.now()
+    let due_at: Option<str> = match input.due_at { .Same => p.due_at.clone(), .Gone => .None, .To(due) => .Some(utc(due)?) }
+    let versions = p.merged(input.versions, at)
+    let title = (input.title ?? p.title).clone()
+
+    // What is with a service can only be changed there.
+    let all = due_at != p.due_at || media != p.media || input.status is .Some(_)
+    for v in p.versions {
+        if !v.has_left() { continue }
+        if all || !versions.any({ n => n.says_as(v) }) || (v.platform == "youtube" && title != p.title) { fail p.left_for_agent(core.now()) }
+    }
+
+    let over: Vec<str> = []
+    for v in p.versions { if v.over() is .Some(r) && !versions.any({ n => n.platform == v.platform }) { over.push(r) } }
+    let approved = p.approved_at is .Some(_)
+    let changed = p.content(title, versions, media, due_at, input.agent, mut told)?
+    if changed && approved {
+        p.clear_approval()
+        p.status = .NeedsYou
+        let _ = tell(id, input.agent, "action", "changed it after your yes, so it needs your yes again", .None, core.now(), mut told)?
+    }
+    if input.status is .Some(to) && to != p.status {
+        p.clear_approval()
+        p.status = to
+        p.question = .None
+        p.choices = []
+        p.doing = .None
+        let _ = tell(id, input.agent, "action", if to == .Working { "started working on it" } else { "put it back with the ideas" }, .None, core.now(), mut told)?
+    }
+    p.skill = field(input.skill, p.skill)
+    p.why = field(input.why, p.why)
+    if input.checks is .Some(checks) { p.checks = checks.clone() }
+    if p.status == .Working { p.doing = field(input.doing, p.doing) }
+    // One it still works on is handed in with ready.
+    else if changed { core.requests.handed_in(id)? }
+    p.agent = input.agent.clone()
+    p.undo = .None
+    core.agents.works(input.agent, field(input.doing, .None) ?? "Working on \"${p.title}\"", .Some(id), mut told)?
+    p.keep(mut told)?
+    (p, over)
+}
+
+/// The versions after a change. Choices that are left out stay, and `{}` takes them away.
+priv fn Saved.merged(p: Saved, drafts: Option<Vec<Draft>>, at: str) -> Vec<SavedVersion> {
+    let .Some(all) = drafts else { return p.versions.clone() }
+    let out: Vec<SavedVersion> = []
+    for d in all {
+        let .Some(i) = p.at(d.platform) else { out.push(fresh(d, at)); continue }
+        let old = p.versions[i].clone()
+        let next = SavedVersion { text: d.text.clone(), options: if d.options is .Some(_) { in_order(d.options) } else { old.options.clone() }, ..old.clone() }
+        if !next.says_as(old) {
+            next.updated_at = at.clone()
+            if next.text != old.text { next.edited_by = "agent" }
+        }
+        out.push(next)
+    }
+    out
+}
+
+priv fn SavedVersion.says_as(a: SavedVersion, b: SavedVersion) -> bool {
+    a.platform == b.platform && a.text == b.text && ground.js.compact(a.options) == ground.js.compact(b.options)
+}
+
+/// The place that a change to the pictures has in the history.
+const PICTURES: str = "pictures"
+/// What a person sees in them, a line for each.
+priv fn shown_as(media: Vec<Media>) -> str { std.text.join([if m.alt != "" { m.alt.clone() } else { std.path.file_name(m.path) ?? m.path.clone() } for m in media], "\n") }
+
+/// The change to what goes out, with its history in the order it reads best. `true` when there is one.
+priv fn Saved.content(mut p: Saved, title: str, versions: Vec<SavedVersion>, media: Vec<Media>, due_at: Option<str>, who: str, mut told: core.Told) -> bool
+    needs { core.World } fails { core.Refusal } {
+    let lines: Vec<(str, str, Option<WordChange>)> = []
+    for v in versions {
+        let name = called(v.platform)
+        let .Some(i) = p.at(v.platform) else { lines.push(("action", "added a version for $name", .None)); continue }
+        let old = p.versions[i]
+        if old.text != v.text { lines.push(("edited", "changed the $name words", .Some(WordChange { platform: v.platform.clone(), before: old.text.clone(), after: v.text.clone() }))) }
+        if ground.js.compact(old.options) != ground.js.compact(v.options) {
+            let now = if has_options(v) { ": ${in_short(std.text.join(notes_on(v.platform, v.options), ". "))}" } else { ". There are none now" }
+            lines.push(("action", "changed the $name options$now", .None))
+        }
+    }
+    let gone: Vec<SavedVersion> = []
+    for v in p.versions { if !versions.any({ n => n.platform == v.platform }) { gone.push(v.clone()) } }
+    if gone.len() > 0 { lines.push(("action", "removed the ${names(gone)} version${if gone.len() > 1 { "s" } else { "" }}", .None)) }
+    if media != p.media {
+        let (before, after) = (shown_as(p.media), shown_as(media))
+        lines.push(("action", "changed the pictures or video", if before != after { .Some(WordChange { platform: PICTURES, before, after }) } else { .None }))
+    }
+    // A name only Studio shows may change at any time. One the public sees is content.
+    if title != p.title && versions.any({ v => v.platform == "youtube" }) { lines.push(("action", "changed the title to \"$title\"", .None)) }
+    if due_at != p.due_at { lines.push(("moved", if due_at is .Some(at) { "moved it to ${date_text(at)}" } else { "took the date off" }, .None)) }
+
+    p.title = title.clone()
+    p.versions = versions.clone()
+    p.media = media.clone()
+    p.due_at = due_at.clone()
+    if lines.len() == 0 { return false }
+    p.rev = next(p.rev)?
+    for (kind, text, words) in lines { let _ = tell(p.id, who, kind, text, words, core.now(), mut told)? }
+    true
+}
+
+/// The history points at a change. The post itself shows all of it.
+priv fn in_short(text: str) -> str needs { ground.text.Icu } {
+    if ground.text.units(text) > 300 { "${ground.text.first_units(text, 300)}…" } else { text.clone() }
+}
+
+// --- Done, or asking
+
+const WITH_A_PRICE: str = "it names a price or a percentage"
+const AFTER_A_FAILURE: str = "the last try to send it failed"
+const WITHOUT_A_DATE: str = "it has no date"
+const TOO_LATE: str = "its time has passed"
+const FULL: str = "that day already has as many as you let go out by themselves"
+
+/// Why the person must still look, although every platform is on auto.
+priv fn Saved.why_ask(p: Saved, because: Option<str>) -> Option<str> needs { core.World } fails { core.Refusal } {
+    if because is .Some(why) && !why.is_empty() { return .Some(why.clone()) }
+    let public = p.versions.any({ v => v.platform == "youtube" })
+    if public && names_a_price(p.title) { return .Some(WITH_A_PRICE) }
+    for v in p.versions { if names_a_price(v.text) || names_a_price(words_in(v.options)) { return .Some(WITH_A_PRICE) } }
+    // After a failure it may be out there already. Only the person sends again.
+    if p.versions.any({ v => v.delivery.state == .Failed || v.delivery.needs is .Some(_) }) { return .Some(AFTER_A_FAILURE) }
+    let .Some(due) = p.due_at else { return .Some(WITHOUT_A_DATE) }
+    if in_the_past(due) { return .Some(TOO_LATE) }
+    for v in p.versions { if !v.has_left() && core.rules.is_full(v.platform, p.id, due)? { return .Some(FULL) } }
+    .None
+}
+
+/// The agent is done. The post goes to the person only when it can go out. `because`: why they must see
+/// it even where the platform goes out without asking.
+pub fn ready(id: i64, agent: str, message: Option<str>, because: Option<str>, dry: bool) -> Post needs { core.Asks } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let seen = load(id)?
+    if !seen.versions.any({ v => v.is_leaving() }) && !seen.already_approved()? { fits(seen, "Change it with PATCH /api/posts/$id, then mark it ready again")? }
+    core.change<Post, core.Refusal>(dry) { mut told => mark_ready(id, seen.rev, agent, message, because, mut told)? }?
+}
+
+priv fn mark_ready(id: i64, seen: i64, agent: str, message: Option<str>, because: Option<str>, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = still(id, seen, agent)?
+    if p.all_left() || p.versions.any({ v => v.is_leaving() }) { fail p.left_for_agent(core.now()) }
+    if p.already_approved()? { return p.shown(core.now())? }
+    core.requests.must_have_changed(id, p.rev)?
+
+    let said: Option<str> = if message is .Some(m) && m.is_empty() { .None } else { message.clone() }
+    if said is .Some(m) { let _ = tell(id, agent, "message", m, .None, core.now(), mut told)? }
+    let here: Vec<SavedVersion> = []
+    let allowed: Vec<str> = []
+    for v in p.versions {
+        if v.has_left() { continue }
+        here.push(v.clone())
+        let rule = core.rules.standing(v.platform)?
+        if rule.mode == .Auto && rule.per_day is .Some(n) { allowed.push("${called(v.platform)} (up to $n a day)") }
+    }
+    let auto = allowed.len() == here.len()
+    let why = if auto { p.why_ask(because)? } else { because.clone() }
+    p.agent = agent.clone()
+    p.say = message.clone()
+    p.undo = .None
+    core.requests.handed_in(id)?
+    if auto && why is .None && p.due_at is .Some(due) {
+        p.give_approval(core.now())?
+        let _ = tell(id, agent, "action", "scheduled it for ${date_text(due)} without asking, as you allow on ${std.text.join(allowed, ", ")}", .None, core.now(), mut told)?
+        for v in here { core.rules.went_by_itself(v.platform, id, due)? }
+    } else {
+        p.back_to_person()
+        // A message says it is ready in the agent's own words, so it needs no second line.
+        if why is .Some(w) && !w.is_empty() { let _ = tell(id, agent, "action", "needs your yes: $w", .None, core.now(), mut told)? }
+        else if said is .None { let _ = tell(id, agent, "action", "marked it ready for you", .None, core.now(), mut told)? }
+    }
+    core.agents.works(agent, "Finished \"${p.title}\"", .Some(id), mut told)?
+    p.kept(mut told)?
+}
+
+fn Saved.back_to_person(mut p: Saved) {
+    p.clear_approval()
+    p.status = .NeedsYou
+    p.question = .None
+    p.choices = []
+    p.doing = .None
+}
+
+pub fn question(id: i64, agent: str, text: str, choices: Vec<str>, dry: bool) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(dry) { mut told => ask_person(id, agent, text, choices, mut told)? }?
+}
+
+priv fn ask_person(id: i64, agent: str, text: str, choices: Vec<str>, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let p = load(id)?
+    if p.all_left() || p.versions.any({ v => v.is_leaving() }) { fail p.left_for_agent(core.now()) }
+    core.requests.not_settled(id)?
+    p.back_to_person()
+    p.say = .Some(text.clone())
+    p.question = .Some(text.clone())
+    p.choices = choices.clone()
+    p.undo = .None
+    p.agent = agent.clone()
+    let _ = tell(id, agent, "question", text, .None, core.now(), mut told)?
+    core.agents.works(agent, "Asked you about \"${p.title}\"", .Some(id), mut told)?
+    p.kept(mut told)?
+}
+
+/// What an agent may write into the history. The other kinds say what happened, and only a move writes
+/// those: a line that looks like a yes would stand in the project's record as one.
+priv const SAID_BY_AGENTS: [str; 4] = ["thought", "action", "message", "error"]
+
+pub fn note(id: i64, agent: str, kind: str, text: str, doing: Option<str>, dry: bool) -> Entry needs { core.World } fails { core.Refusal } {
+    if !SAID_BY_AGENTS.any({ k => k == kind }) { fail core.invalid("\"$kind\" is not a kind of note", ["Use thought, action, message or error"]) }
+    core.change<Entry, core.Refusal>(dry) { mut told => write_note(id, agent, kind, text, doing, mut told)? }?
+}
+
+priv fn write_note(id: i64, agent: str, kind: str, text: str, doing: Option<str>, mut told: core.Told) -> Entry needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let p = load(id)?
+    if doing is .Some(d) && !d.is_empty() && p.status == .Working {
+        p.doing = .Some(d.clone())
+        p.agent = agent.clone()
+        p.keep(mut told)?
+    }
+    core.agents.works(agent, doing ?? "Working on \"${p.title}\"", .Some(id), mut told)?
+    tell(id, agent, kind, text, .None, core.now(), mut told)?
+}
+
+/// An agent sent it, or looked at the service. Recorded as the agent says, under the agent's name.
+pub fn delivered(id: i64, report: Report, dry: bool) -> Post needs { core.World } fails { core.Refusal } {
+    let (post, over) = core.change<(Post, Option<str>), core.Refusal>(dry) { mut told => write_report(id, report, mut told)? }?
+    if !dry && over is .Some(r) { let_go_of([r]) }
+    post
+}
+
+priv fn write_report(id: i64, report: Report, mut told: core.Told) -> (Post, Option<str>) needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(report.agent)?
+    if report.state == .None || report.state == .Waiting { fail core.invalid("state is not one that can be reported", ["Use sent, handed_over, no_account or failed"]) }
+    let p = load(id)?
+    let .Some(i) = p.at(report.platform) else { fail p.no_version(report.platform) }
+    let was = p.versions[i].clone()
+    if was.is_leaving() || was.is_unsure() { fail p.left_for_agent(core.now()) }
+    if was.delivery.state == .HandedOver && was.delivery.adapter == .Some("direct") && was.delivery.reference is .Some(_) {
+        fail core.conflict("Studio reads the outbox of this computer itself", "Look at delivery in GET /api/posts/$id")
+    }
+    if report.state == .HandedOver && report.adapter == .Some("direct") {
+        fail core.invalid("Studio puts a post in the outbox of this computer itself, after the person's yes", ["Mark it ready with POST /api/posts/$id/ready"])
+    }
+    let covered = p.holds()
+    let out = report.state == .Sent || report.state == .HandedOver
+    let adapter = if report.adapter is .Some(_) { report.adapter.clone() } else { was.delivery.adapter.clone() }
+    p.versions[i].delivery = SavedDelivery {
+        state: report.state, adapter: adapter.clone(), detail: report.detail.clone(), url: report.url.clone(), at: .Some(core.now()), ..NOT_SENT.clone()
+    }
+    p.undo = .None
+    if !p.any_waiting() { p.leaves_at = .None }
+    p.settle()
+    let name = called(report.platform)
+    let what = match report.state {
+        .Sent => "reports the $name version is out"
+        .HandedOver => if adapter is .Some(a) && !a.is_empty() { "reports the $name version is scheduled on ${called(a)}" } else { "reports the $name version is scheduled" }
+        .NoAccount => "reports nothing can send the $name version"
+        _ => "reports the $name version is not going out"
+    }
+    let no_yes = if out && !covered { ". Studio has no yes from you for these words" } else { "" }
+    let detail = if report.detail is .Some(d) && !d.is_empty() { ". $d" } else { "" }
+    let _ = tell(id, report.agent, if report.state == .Failed { "error" } else { "delivered" }, "$what$no_yes$detail", .None, core.now(), mut told)?
+    core.agents.works(report.agent, "Checked \"${p.title}\"", .Some(id), mut told)?
+    (p.kept(mut told)?, was.over())
+}

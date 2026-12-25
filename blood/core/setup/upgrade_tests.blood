@@ -1,0 +1,11 @@
+namespace core.upgrade
+
+test "what npm said is told, and a folder that is closed to it has its own way out" {
+    let closed = failed(.{ code: .Some(243), out: "", err: "npm ERR! code EACCES", timed_out: false })
+    assert closed.code == "NPM_PERMISSION_DENIED" && closed.fixes.len() > 2
+    let ends: [(Option<u8>, bool, str)] = [(.Some(1), false, "npm install exited with code 1."), (.None, true, "npm install took longer than 10 minutes."), (.None, false, "npm could not be started. Is it on this computer?")]
+    for (code, late, words) in ends {
+        let r = failed(.{ code, out: "", err: "network", timed_out: late })
+        assert r.code == "NPM_UPGRADE_FAILED" && r.exit == 1 && r.message == words && r.fixes.contains("  ${core.host_report.UPGRADE}")
+    }
+}

@@ -1,0 +1,76 @@
+/// The words that posts are spoken of in: names of places, dates, and who may sign with what.
+namespace core.posts
+
+/// The name on every line of the history that the person caused. No agent may use it.
+pub const YOU: str = "you"
+/// The name on the few lines that are Studio's own: how a hand-over ended.
+pub const STUDIO: str = "Studio"
+
+/// Who can send: this computer by itself, or a service. Then the two that only keep a copy here.
+pub const SENDERS: [str; 3] = ["direct", "typefully", "postiz"]
+pub const KEEPERS: [str; 2] = ["mktg-native", "file"]
+
+/// The places a post can go to, connected or by hand.
+priv const PLACES: [str; 18] = [
+    "x", "threads", "bluesky", "mastodon", "linkedin", "discord", "telegram", "slack", "facebook", "reddit", "substack", "medium"
+    "whatsapp", "hackernews", "youtube", "tiktok", "pinterest", "instagram"
+]
+
+pub fn is_place(platform: str) -> bool { PLACES.any({ p => p == platform }) }
+pub fn is_keeper(adapter: str) -> bool { KEEPERS.any({ k => k == adapter }) }
+
+/// "linkedin" as a person writes it.
+pub fn called(id: str) -> str {
+    match id {
+        "direct" => "this computer"
+        _ => { let name = core.places.name(id); if name == id { first_big(id) } else { name } }
+    }
+}
+
+priv fn first_big(s: str) -> str {
+    let cut = std.text.floor_char_boundary(s, 1)
+    if cut == 0 { s.clone() } else { "${s[0..cut].upper()}${s[cut..s.len()]}" }
+}
+
+/// `Sat, Jan 31 at 4:00 AM`, in this computer's time zone.
+pub fn date_text(iso: str) -> str needs { std.sys.Clock } {
+    let at = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return iso.clone() }
+    let t = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+    let hour = std.num.parse_u64(std.time.format_civil(t, "%H")) ?? 0
+    let twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let day = std.num.parse_u64(std.time.format_civil(t, "%d")) ?? 0
+    "${std.time.format_civil(t, "%a, %b")} $day at $twelve:${std.time.format_civil(t, "%M")} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+pub fn in_the_past(iso: str) -> bool needs { std.sys.Clock } {
+    let at = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return false }
+    at.ns / 1_000_000 <= std.sys.Clock.wall().ns / 1_000_000
+}
+
+/// An agent may not sign as the person or as Studio: the history would lie.
+pub fn signs(agent: str) needs { ground.text.Icu } fails { core.Refusal } {
+    let name = ground.text.lower(ground.rx.of("[^\\p{L}\\p{N}]", "gu").replace_all(ground.text.normal(agent, .Nfkc), { _ => "" }))
+    if name.is_empty() || name == YOU || name == "studio" {
+        fail core.invalid("\"$agent\" cannot be used as an agent's name", ["Send the agent's own name, for example codex"])
+    }
+}
+
+const NUMBER: str = "\\p{Nd}[\\p{Nd}.,٫٬]*"
+const NUMBER_SAID: str = "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?|hundred|thousand|million)"
+// These mean money on their own, so "fifty bucks" counts without a digit.
+const MONEY_ALONE: str = "dollars?|euros?|cents|bucks|quid|rupees?"
+// These mean something else too, so they need a number beside them.
+const MONEY_WITH_NUMBER: str = "pounds?|rs\\.?|yen|kr|usd|eur|gbp|cad|aud|nzd|sgd|hkd|inr|pkr|bdt|jpy|cny|chf|sek|nok|dkk|pln|czk|huf|brl|mxn|zar|aed|sar|qar|egp"
+
+/// Whether the words name a price or a percentage, as `src/core/yes/price.ts`, which misses "50cents", "Rs 300" and
+/// the sign of the rupee. Only used to ask the person once more, so a false alarm costs one look and a miss costs a
+/// wrong price.
+pub fn names_a_price(text: str) -> bool needs { ground.text.Icu } {
+    let price = std.text.join([
+        "\\p{Sc}", "[%٪]", "(?:\\b|\\p{Nd})(?:per ?cent|pct|$MONEY_ALONE)\\b", "\\b(?:$MONEY_WITH_NUMBER)\\s*$NUMBER"
+        "$NUMBER\\s*[kKmM]?\\s*(?:$MONEY_WITH_NUMBER)\\b", "$NUMBER_SAID\\s+(?:$MONEY_WITH_NUMBER)\\b"
+        "\\b(?:half|full|reduced)[ -]price\\b", "\\b(?:half|third|quarter)[ -]off\\b", "$NUMBER\\s*off\\b"
+    ], "|")
+    // The signs of the rupee and the rial become letters there, so a sign is looked for before that too.
+    ground.rx.of("\\p{Sc}", "u").test(text) || ground.rx.of(price, "iu").test(ground.text.normal(text, .Nfkc))
+}

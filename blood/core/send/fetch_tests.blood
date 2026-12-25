@@ -1,0 +1,95 @@
+namespace core.fetch
+
+/// What was asked, and with what.
+shareable service Heard {
+    fn note(line: str)
+    fn all() -> Vec<str>
+}
+layer Heard.Kept: Heard {
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn note(line: str) { std.sync.Mutex.with(lines, { mut l => l.push(line.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(lines, { l => l.clone() }) }
+}
+
+/// A small internet.
+layer Pages: core.calls.Line needs { Heard } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        Heard.note("${r.method} ${r.url} [${r.leads ?? ""}] ${std.text.join(r.headers, "|")}")
+        match r.url {
+            "https://harbor.example/" => core.calls.made(200, [("content-type", "text/html")], "<title>Harbor</title>")
+            "https://harbor.example/old" => core.calls.made(301, [("location", "/")], "")
+            "https://harbor.example/away" => core.calls.made(302, [("location", "https://tide.example/x")], "")
+            "https://tide.example/x" => core.calls.made(200, [], "tide")
+            "https://harbor.example/in" => core.calls.made(302, [("location", "http://127.0.0.1:4870/api/token")], "")
+            "https://harbor.example/inside" => core.calls.made(302, [("location", "https://intra.example/")], "")
+            "https://harbor.example/loop" => core.calls.made(302, [("location", "/loop")], "")
+            "https://harbor.example/nowhere" => core.calls.made(302, [], "")
+            "https://harbor.example/wall" => core.calls.made(403, [("cf-mitigated", "challenge")], "")
+            "https://harbor.example/head" => core.calls.made(if r.method == "HEAD" { 405 } else { 204 }, [], "")
+            "https://harbor.example/long" => fail .TooLarge
+            _ => core.calls.made(404, [], "")
+        }
+    }
+}
+
+/// `intra` is a public name that leads into the network around this computer, and `half` is one of whose two addresses does.
+layer Names: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        match host {
+            "harbor.example" => ["203.0.113.7", "2606:4700::7"]
+            "tide.example" => ["198.51.100.4"]
+            "intra.example" => ["192.168.1.1"]
+            "half.example" => ["203.0.113.7", "::1"]
+            "empty.example" => []
+            _ => fail .NotFound { host: host.clone() }
+        }
+    }
+}
+
+bundle Net = { ground.text.Icu, Heard, core.calls.Line, std.sys.Dns }
+priv fn read(url: str) -> str needs { Net } { let g = get(url, .{}) catch { Missed { why, .. } => return why }; "${g.url}: ${g.text()}" }
+
+test "every step of the way is looked at, the name too, and the request goes to the address that was looked at" {
+    provide { std.os.Libc, core.Mac, Heard.Kept, Names } { provide { Pages } {
+        let wrong: Vec<str> = []
+        for (url, says) in [
+            ("https://harbor.example/", "https://harbor.example/: <title>Harbor</title>"), ("https://harbor.example/old", "https://harbor.example/: <title>Harbor</title>"), ("https://harbor.example/away", "https://tide.example/x: tide")
+            ("https://harbor.example/in", "Redirect rejected: Blocked"), ("https://harbor.example/inside", "After a redirect: Blocked host: intra.example points into a private network"), ("https://harbor.example/loop", "Redirect chain longer than one hop (HTTP 302)")
+            ("https://harbor.example/nowhere", "Redirect without Location header (302)"), ("https://harbor.example/long", "Response body exceeds 10485760 byte cap"), ("https://harbor.example/none", "HTTP 404")
+            ("https://intra.example/", "Blocked host: intra.example points into a private network"), ("https://half.example/", "Blocked host: half.example points into a private network"), ("https://nobody.example/", "Fetch failed: nobody knows where nobody.example is")
+            ("https://empty.example/", "Fetch failed: nobody knows where empty.example is"), ("http://127.0.0.1:4870/", "Blocked"), ("file:///etc/hosts", "")
+        ] { let got = read(url); if !got.starts_with(says) || (says == "" && got.contains("localhost")) { wrong.push("$url: $got") } }
+        assert wrong == []
+        let asked = Heard.all()
+        assert asked[0] == "GET https://harbor.example/ [harbor.example:443:203.0.113.7,[2606:4700::7]] "
+        // Nothing went to a place that is closed.
+        assert !asked.view_of().any({ l => ["intra.example", "half.example", "127.0.0.1", "etc/hosts"].any({ bad => l.contains(bad) }) })
+    } }
+}
+
+test "a key goes to the place it is for, and to no other that a redirect names" {
+    provide { std.os.Libc, core.Mac, Heard.Kept, Names } { provide { Pages } {
+        let key: Option<std.Redacted<str>> = .Some(std.Redacted.new<str>("made-up"))
+        for url in ["https://harbor.example/old", "https://harbor.example/away"] { let _ = get(url, .{ key: key.clone() })? }
+        let with_key: Vec<str> = [l.split(" ")[1].clone() for l in Heard.all() if l.contains("Bearer made-up")]
+        assert with_key == ["https://harbor.example/old", "https://harbor.example/", "https://harbor.example/away"]
+    } }
+}
+
+test "a site that wants to see a person says so, and one that knows no HEAD is asked once more" {
+    provide { std.os.Libc, core.Mac, Heard.Kept, Names } { provide { Pages } {
+        let asks = try { let _ = get("https://harbor.example/wall", .{})?; false } catch { Missed { asks_for_a_person, .. } => asks_for_a_person }
+        assert asks
+        assert status("https://harbor.example/head", .{})? == 204
+        // It is told where it leads, and not followed.
+        assert status("https://harbor.example/away", .{})? == 302
+    } }
+}
+
+test "a stand-in is only for a name that can never exist, and only on this computer" {
+    let tide = std.url.parse("https://tide.example/menu?a=1")?
+    assert stand_in(tide, "https://harbor.example=http://127.0.0.1:1 https://tide.example=http://127.0.0.1:4310") == .Some("http://127.0.0.1:4310/menu?a=1")
+    for given in ["", "https://tide.example=http://10.0.0.1:4310", "https://tide.example=https://tide.example", "http://tide.example=http://127.0.0.1:4310", "https://other.example=http://127.0.0.1:4310"] { assert stand_in(tide, given) is .None }
+    let real = std.url.parse("https://api.github.com/repos")?
+    assert stand_in(real, "https://api.github.com=http://127.0.0.1:4310") is .None
+}

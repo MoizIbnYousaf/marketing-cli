@@ -1,0 +1,360 @@
+/// For each platform: ask the person or not, and what sends. And what came of the posts.
+namespace core.rules
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Mode { Ask, Auto }
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+/// `per_day`: so many go out there in a day without asking. 0: the person wants to be asked each time. `.None`: they were
+/// not asked yet. `connects`: an account can be connected there.
+pub struct Rule { pub platform: str, pub mode: Mode, pub per_day: Option<i64>, pub adapter: Option<str>, pub connects: bool, pub clean_approvals: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Reading { pub post_id: i64, pub platform: str, pub metric: str, pub value: f64, pub measured_at: str }
+
+/// One observation for a profile. It creates neither a post nor an authorized account.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Audience { pub platform: str, pub handle: str, pub value: i64, pub measured_at: str }
+
+/// Keep the most recent observation for each UTC day. A replay is a no-op.
+pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.World } fails { core.Refusal } {
+    core.change<Audience, core.Refusal>(dry) { mut told =>
+        core.agents.may_sign(agent)?
+        core.agents.for_the_cmo(agent)?
+        let fix = "Check the profile, count and observation time before recording the audience"
+        if core.places.of(r.platform) is .None || r.value < 0 || r.value > 100_000_000_000 || !ground.rx.of(r"^@[A-Za-z0-9_.-]{1,100}$", "").test(r.handle) {
+            fail core.invalid("Give a known platform, an @handle and a whole number of followers", [fix.clone()])
+        }
+        let when = std.time.parse_rfc3339(r.measured_at) catch { std.Malformed { .. } => fail core.invalid("Give the time the count was observed", [fix.clone()]) }
+        if when.ns > std.sys.Clock.wall().ns { fail core.invalid("A follower count cannot be from the future", [fix.clone()]) }
+        let at = ground.dates.iso(when)
+        let name = std.text.ascii_lower_str(r.handle)
+        let profiles = core.native.connected(core.Place.root())
+        if profiles.providers_state == .Unreadable { fail core.conflict("Studio cannot read the local profiles", fix) }
+        for p in profiles.integrations {
+            if p.identifier != r.platform || p.disabled { continue }
+            let profile = std.text.ascii_lower_str(p.profile)
+            if profile != name && "@$profile" != name {
+                fail core.conflict("The handle does not match the active profile for ${core.places.name(r.platform)}", fix)
+            }
+        }
+        let prior = core.sql.rows("SELECT DISTINCT group_name FROM metric_baselines WHERE platform = ? AND metric = 'followers' AND group_name LIKE '@%'", [.Text(r.platform.clone())])?
+        for i in 0..prior.rows.len() {
+            if std.text.ascii_lower_str(prior.text(i, "group_name")) != name { fail core.conflict("This platform already tracks a different profile", fix) }
+        }
+        let same = core.sql.rows("SELECT id, group_name, baseline_value, computed_at FROM metric_baselines WHERE platform = ? AND LOWER(metric) = 'followers' AND substr(computed_at, 1, 10) = ?", [.Text(r.platform.clone()), .Text(at[0..10].clone())])?
+        if same.rows.len() == 0 {
+            let _ = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES (?, ?, 'followers', ?, 1, ?)", [.Text(name.clone()), .Text(r.platform.clone()), .Int(r.value), .Text(at.clone())])?
+            told.tell(.ResultsChanged)
+        } else {
+            if same.rows.len() != 1 || std.text.ascii_lower_str(same.text(0, "group_name")) != name { fail core.conflict("This day already has another source for that platform", fix) }
+            let old = same.text(0, "computed_at")
+            let .Some(before) = core.days.moment(old) else { fail core.conflict("The saved count has an unreadable date", fix) }
+            if before.ns > when.ns || (before.ns == when.ns && same.real(0, "baseline_value") != r.value.to_f64()) { fail core.conflict("There is already a count at this time or later", fix) }
+            if before.ns < when.ns {
+                let _ = core.sql.run("UPDATE metric_baselines SET baseline_value = ?, computed_at = ? WHERE id = ?", [.Int(r.value), .Text(at.clone()), .Int(same.int(0, "id"))])?
+                told.tell(.ResultsChanged)
+            }
+        }
+        Audience { platform: r.platform.clone(), handle: name, value: r.value, measured_at: at }
+    }?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Learning { pub id: i64, pub headline: str, pub changes: Vec<str>, pub created_at: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Row { pub post_id: i64, pub title: str, pub value: f64 }
+/// `metric`: the one most posts have.
+@derive(std.Json)
+pub struct Results { pub metric: Option<str>, pub rows: Vec<Row>, pub learned: Option<Learning> }
+
+/// In the table: the person chose that nothing sends. An empty one was never chosen, so connecting an
+/// account may fill it.
+const NOBODY: str = "none"
+/// What Typefully can post to.
+const BY_TYPEFULLY: [str; 5] = ["x", "linkedin", "mastodon", "threads", "bluesky"]
+
+/// What counts for a platform now.
+pub struct Standing { pub mode: Mode, pub per_day: Option<i64>, pub adapter: Option<str> }
+/// What the table has, when it was set on this computer.
+priv struct Chosen { per_day: Option<i64>, adapter: Option<str> }
+priv fn mode_for(per_day: Option<i64>) -> Mode { if (per_day ?? 0) > 0 { .Auto } else { .Ask } }
+
+/// The number is left out where there is none, so who sends to a place still holds from before there were numbers.
+priv fn parts(platform: str, mode: str, adapter: Option<str>, per_day: Option<i64>) -> str {
+    let most = if per_day is .Some(n) { ",$n" } else { "" }
+    "[\"studio-post-seal\",\"rule\",${std.json.encode(platform)},${std.json.encode(mode)},${std.json.encode(adapter)}$most]"
+}
+
+/// A rule without a seal of this computer does not count: a database can arrive with a project.
+priv fn chosen(platform: str) -> Option<Chosen> needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT mode, per_day, adapter, seal FROM post_rules WHERE platform = ?", [.Text(platform.clone())])?
+    if r.rows.len() == 0 { return .None }
+    let per_day = r.maybe_int(0, "per_day")
+    if !core.Seal.holds(r.maybe(0, "seal"), parts(platform, r.text(0, "mode"), r.maybe(0, "adapter"), per_day)) { return .None }
+    .Some(Chosen { per_day, adapter: r.maybe(0, "adapter") })
+}
+
+/// Where nobody chose, it goes through this computer, which has every post ready for the person when it
+/// cannot send there itself. And it asks.
+pub fn standing(platform: str) -> Standing needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    let own = chosen(platform)?
+    let per_day: Option<i64> = if own is .Some(c) { c.per_day } else { .None }
+    let adapter: Option<str> = if own is .Some(c) && c.adapter is .Some(a) { if a == NOBODY { .None } else { .Some(a.clone()) } }
+        else if core.posts.is_place(platform) { .Some("direct") } else { .None }
+    Standing { mode: mode_for(per_day), per_day, adapter }
+}
+
+pub fn all() -> Vec<Rule> needs { core.World } fails { core.Refusal } {
+    let clean = clean_approvals()?
+    let r = core.sql.rows("SELECT platform FROM post_rules UNION SELECT platform FROM post_versions ORDER BY platform", [])?
+    let out: Vec<Rule> = []
+    for i in 0..r.rows.len() { out.push(shown(r.text(i, "platform"), clean)?) }
+    out
+}
+
+priv fn shown(platform: str, clean: std.Map<str, i64>) -> Rule needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    let s = standing(platform)?
+    let connects = if core.places.of(platform) is .Some(p) { p.roads().any({ w => w.road == .Direct }) } else { false }
+    Rule { platform: platform.clone(), mode: s.mode, per_day: s.per_day, adapter: s.adapter.clone(), connects, clean_approvals: clean.lookup(platform) ?? 0 }
+}
+
+/// Only the person, and an agent with their yes to another sender: how many go out by themselves is for them alone.
+/// A rule that was not set on this computer does not count, which its seal shows.
+/// Whether this computer can send to `platform` at all is asked before, where the accounts are known.
+pub fn set(platform: str, per_day: Option<i64>, adapter: core.posts.Field<str>, ask: core.Ask) -> Rule needs { core.World } fails { core.Refusal } {
+    let is_their_yes = ask.who is .PassedOn { .. } && per_day is .None
+    if ask.who != .Person && !is_their_yes { fail core.only_the_person("change what may go out without asking", "Ask them to open Rules in Studio") }
+    if per_day is .None && adapter is .Same { fail core.invalid("Nothing to change", ["Send perDay, adapter or both"]) }
+    if adapter is .To(a) {
+        if !core.posts.SENDERS.any({ s => s == a }) && !core.posts.is_keeper(a) {
+            fail core.invalid("\"$a\" cannot send posts", ["Use one of direct, typefully, postiz, mktg-native, file, or null for none"])
+        }
+        if a == "typefully" && !BY_TYPEFULLY.any({ p => p == platform }) {
+            fail core.invalid("Typefully cannot post to ${core.posts.called(platform)}", ["Typefully posts to X, LinkedIn, Mastodon, Threads, Bluesky"])
+        }
+    }
+    core.change<Rule, core.Refusal>(ask.dry) { mut told =>
+        let own = chosen(platform)?
+        let now: Option<i64> = if own is .Some(c) { c.per_day } else { .None }
+        let sender: Option<str> = match adapter {
+            .To(a) => .Some(a.clone())
+            .Gone => .Some(NOBODY)
+            .Same => if own is .Some(c) { c.adapter.clone() } else { .None }
+        }
+        save(platform, if per_day is .Some(_) { per_day } else { now }, sender, mut told)?
+        shown(platform, clean_approvals()?)?
+    }?
+}
+
+priv fn save(platform: str, per_day: Option<i64>, adapter: Option<str>, mut told: core.Told) needs { ground.db.Db, core.Seal, std.sys.Clock } fails { core.Refusal } {
+    let word = core.posts.name_of(mode_for(per_day))
+    let _ = core.sql.run("INSERT INTO post_rules (platform, mode, per_day, adapter, seal, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (platform) DO UPDATE SET mode = excluded.mode, per_day = excluded.per_day, adapter = excluded.adapter, seal = excluded.seal, updated_at = excluded.updated_at",
+        [.Text(platform.clone()), .Text(word.clone()), core.sql.maybe_int(per_day), core.sql.maybe(adapter), .Text(core.Seal.make(parts(platform, word, adapter, per_day))), .Text(core.now())])?
+    told.tell(.RulesChanged)
+}
+
+/// What sends to a platform now, for the page with the rules. "not-connected": nothing, until an account is there.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Sends { ByItself, ByHand, NotConnected }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Now { pub platform: str, pub mode: Mode, pub per_day: Option<i64>, pub adapter: Option<str>, pub connects: bool, pub clean_approvals: i64, pub sends: Sends }
+pub fn now() -> Vec<Now> needs { core.World } fails { core.Refusal } {
+    [Now { platform: r.platform.clone(), mode: r.mode, per_day: r.per_day, adapter: r.adapter.clone(), connects: r.connects, clean_approvals: r.clean_approvals, sends: r.sends() } for r in all()?]
+}
+/// Email and a blog go out through the CMO. A place without a sender is for the person.
+priv fn Rule.sends(r: Rule) -> Sends needs { core.Ways } {
+    if r.adapter is .None || (r.adapter is .Some(a) && core.posts.is_keeper(a)) { return if core.posts.is_place(r.platform) { .ByHand } else { .ByItself } }
+    if r.adapter != .Some("direct") { return .ByItself }
+    match core.Ways.way(r.platform, .None) { .ThePersonSends => .ByHand, .OnceConnected => .NotConnected, _ => .ByItself }
+}
+
+/// The platforms that have an account now. This computer sends there, unless the person has already chosen who does.
+/// A rule goes with the account it was made for, so another one there starts with asking again.
+pub fn follow_accounts(platforms: Vec<str>) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told =>
+        let r = core.sql.rows("SELECT platform FROM post_rules WHERE adapter = 'direct'", [])?
+        for i in 0..r.rows.len() {
+            let platform = r.text(i, "platform")
+            if platforms.contains(platform) { continue }
+            let _ = core.sql.run("DELETE FROM post_rules WHERE platform = ?", [.Text(platform)])?
+            told.tell(.RulesChanged)
+        }
+        for p in platforms {
+            let own = chosen(p)?
+            if own is .Some(c) && c.adapter is .Some(_) { continue }
+            save(p, if own is .Some(c) { c.per_day } else { .None }, .Some("direct"), mut told)?
+        }
+    }?
+}
+
+// --- So many in a day
+
+/// This place has as many posts on the day of `due_at` as the person lets go out by themselves. One that was deleted
+/// still counts, and one that the person took back does not.
+pub fn is_full(platform: str, post: i64, due_at: str) -> bool needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    let on_that_day = core.sql.rows("SELECT COUNT(*) AS n FROM post_rule_uses u LEFT JOIN posts p ON p.id = u.post_id WHERE u.platform = ? AND u.post_id <> ? AND (p.id IS NULL OR p.approved_at IS NOT NULL) AND date(COALESCE(p.due_at, u.due_at), 'localtime') = date(?, 'localtime')",
+        [.Text(platform.clone()), .Int(post), .Text(due_at.clone())])?.int(0, "n")
+    on_that_day >= (standing(platform)?.per_day ?? 0)
+}
+pub fn went_by_itself(platform: str, post: i64, due_at: str) needs { ground.db.Db } fails { core.Refusal } {
+    let _ = core.sql.run("INSERT OR REPLACE INTO post_rule_uses (platform, post_id, due_at) VALUES (?, ?, ?)", [.Text(platform.clone()), .Int(post), .Text(due_at.clone())])?
+}
+
+// --- Approvals in a row
+
+/// One yes to one platform. `counts`: it was not taken back.
+priv struct Yes { at: i64, platform: str, clean: bool, counts: bool }
+/// How one post came to where it is.
+priv struct Trail { post: i64, changed: Vec<str>, asked: bool, latest: Vec<u64>, back: Back }
+/// What an undo would put back.
+priv enum Back {
+    Nothing
+    Words { platform: str, had: bool, were_clean: Vec<u64> }
+    Message { asked: bool }
+    Approval { given: Vec<u64>, changed: Vec<str>, asked: bool, latest: Vec<u64> }
+}
+
+/// Approvals in a row, newest first, that the person gave on a platform without anyone changing the
+/// words after seeing them. A yes that was taken back does not count, nor does one that an agent passed
+/// on or a rule gave.
+fn clean_approvals() -> std.Map<str, i64> needs { ground.db.Db } fails { core.Refusal } {
+    let platforms = core.sql.rows("SELECT post_id, platform FROM post_versions", [])?
+    let lines = core.sql.rows("SELECT * FROM (SELECT id, post_id, who, kind, json_extract(change, '$$.platform') AS platform FROM post_events WHERE kind IN ('approved', 'edited', 'message', 'moved', 'skipped', 'undone') ORDER BY id DESC LIMIT 5000) ORDER BY id", [])?
+    let all: Vec<Yes> = []
+    let trails: Vec<Trail> = []
+    let where: std.Map<i64, u64> = std.Map.new<i64, u64>()
+    for i in 0..lines.rows.len() {
+        let post = lines.int(i, "post_id")
+        let n = where.lookup(post) ?? trails.len()
+        if n == trails.len() {
+            trails.push(Trail { post, changed: [], asked: false, latest: [], back: .Nothing })
+            where.insert(post, n)
+        }
+        let here: Vec<str> = []
+        if lines.text(i, "kind") == "approved" {
+            for v in 0..platforms.rows.len() { if platforms.int(v, "post_id") == post { here.push(platforms.text(v, "platform")) } }
+        }
+        step(mut trails[n], mut all, lines.int(i, "id"), lines.text(i, "who") == core.posts.YOU, lines.text(i, "kind"), lines.maybe(i, "platform"), here)
+    }
+    let out: std.Map<str, i64> = std.Map.new<str, i64>()
+    let ended: Vec<str> = []
+    // They were found in the order they were given.
+    for i in 0..all.len() {
+        let a = all[all.len() - 1 - i]
+        if !a.counts || ended.any({ p => p == a.platform }) { continue }
+        if a.clean { out.insert(a.platform.clone(), (out.lookup(a.platform) ?? 0) + 1) } else { ended.push(a.platform.clone()) }
+    }
+    out
+}
+
+priv fn step(mut t: Trail, mut all: Vec<Yes>, id: i64, by_you: bool, kind: str, platform: Option<str>, here: Vec<str>) {
+    match kind {
+        "undone" => take_back(mut t, mut all)
+        "edited" => {
+            let .Some(p) = platform else { if by_you { t.back = .Nothing }; return }
+            let had = t.changed.any({ c => c == p })
+            if by_you {
+                let were: Vec<u64> = []
+                for i in t.latest { if all[i].platform == p && all[i].clean { were.push(i); all[i].clean = false } }
+                if !had { t.changed.push(p.clone()) }
+                t.back = .Words { platform: p.clone(), had, were_clean: were }
+            } else if t.asked && !had { t.changed.push(p.clone()) }
+        }
+        "message" => if by_you { t.back = .Message { asked: t.asked }; t.asked = true }
+        "approved" => {
+            let given: Vec<u64> = []
+            if by_you {
+                for p in here { given.push(all.len()); all.push(Yes { at: id, platform: p.clone(), clean: !t.changed.any({ c => c == p }), counts: true }) }
+            }
+            t.back = .Approval { given: given.clone(), changed: t.changed.clone(), asked: t.asked, latest: t.latest.clone() }
+            t.latest = given
+            t.changed = []
+            t.asked = false
+        }
+        _ => if by_you || kind == "skipped" { t.back = .Nothing }
+    }
+}
+
+priv fn take_back(mut t: Trail, mut all: Vec<Yes>) {
+    match t.back.clone() {
+        .Nothing => {}
+        .Words { platform, had, were_clean } => {
+            if !had { t.changed.retain({ c => c != platform }) }
+            for i in were_clean { all[i].clean = true }
+        }
+        .Message { asked } => t.asked = asked
+        .Approval { given, changed, asked, latest } => {
+            for i in given { all[i].counts = false }
+            t.changed = changed.clone()
+            t.asked = asked
+            t.latest = latest.clone()
+        }
+    }
+    t.back = .Nothing
+}
+
+// --- What came of the posts
+
+/// Replies on two platforms add up. A rate on two platforms does not, so the better one is shown.
+priv fn is_a_rate(metric: str) -> bool { ground.rx.of("(^|_)(rate|ctr|percent|pct|avg|average)(_|$)", "").test(metric) }
+
+/// What an agent measured. It goes before what a platform counts by itself.
+pub fn measured(reading: Reading, agent: str, dry: bool) -> Reading needs { core.World } fails { core.Refusal } {
+    core.change<Reading, core.Refusal>(dry) { mut told => write_down(reading, agent, mut told)? }?
+}
+
+priv fn write_down(reading: Reading, agent: str, mut told: core.Told) -> Reading needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let post = core.posts.load(reading.post_id)?
+    if !post.versions.any({ v => v.platform == reading.platform }) {
+        let has: Vec<str> = []
+        for v in post.versions { has.push(v.platform.clone()) }
+        fail core.invalid("This post has no ${core.posts.called(reading.platform)} version", ["It has ${std.text.join(has, ", ")}"])
+    }
+    let at = if reading.measured_at.is_empty() { core.now() } else { reading.measured_at.clone() }
+    let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (post_id, platform, metric) DO UPDATE SET value = excluded.value, measured_at = excluded.measured_at, auto = 0",
+        [.Int(reading.post_id), .Text(reading.platform.clone()), .Text(reading.metric.clone()), .Real(reading.value), .Text(at.clone())])?
+    core.agents.works(agent, "Measured \"${post.title}\"", .Some(reading.post_id), mut told)?
+    told.tell(.ResultsChanged)
+    told.tell(.PostChanged { id: reading.post_id })
+    Reading { post_id: reading.post_id, platform: reading.platform.clone(), metric: reading.metric.clone(), value: reading.value, measured_at: at }
+}
+
+pub fn results() -> Results needs { core.World } fails { core.Refusal } {
+    let learned = learnings(1)?.get_cloned(0)
+    let m = core.sql.rows("SELECT metric FROM post_results GROUP BY metric ORDER BY MIN(auto), COUNT(DISTINCT post_id) DESC, MAX(measured_at) DESC, metric LIMIT 1", [])?
+    if m.rows.len() == 0 { return Results { metric: .None, rows: [], learned } }
+    let metric = m.text(0, "metric")
+    let how = if is_a_rate(metric) { "MAX" } else { "SUM" }
+    let r = core.sql.rows("SELECT p.id AS id, p.title AS title, $how(r.value) AS value FROM post_results r JOIN posts p ON p.id = r.post_id WHERE r.metric = ? GROUP BY p.id ORDER BY 3 DESC, p.id", [.Text(metric.clone())])?
+    let rows: Vec<Row> = []
+    for i in 0..r.rows.len() {
+        rows.push(Row { post_id: r.int(i, "id"), title: r.text(i, "title"), value: match r.rows[i][2] { .Real(x) => x, .Int(n) => n.to_f64(), _ => 0.0 } })
+    }
+    Results { metric: .Some(metric), rows, learned }
+}
+
+/// The newest first.
+pub fn learnings(most: i64) -> Vec<Learning> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM learnings ORDER BY id DESC LIMIT ?", [.Int(most)])?
+    [Learning { id: r.int(i, "id"), headline: r.text(i, "headline"), changes: ground.js.decoded<Vec<str>>(r.text(i, "changes")) ?? [], created_at: r.text(i, "created_at") } for i in 0..r.rows.len()]
+}
+
+pub fn learned(agent: str, headline: str, changes: Vec<str>, dry: bool) -> Learning needs { core.World } fails { core.Refusal } {
+    core.change<Learning, core.Refusal>(dry) { mut told =>
+        core.agents.may_sign(agent)?
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO learnings (headline, changes, created_at) VALUES (?, ?, ?) RETURNING id", [.Text(headline.clone()), .Text(std.json.encode(changes)), .Text(at.clone())])?
+        core.agents.works(agent, "Wrote down what it learned", .None, mut told)?
+        told.tell(.ResultsChanged)
+        Learning { id: r.int(0, "id"), headline: headline.clone(), changes: changes.clone(), created_at: at }
+    }?
+}

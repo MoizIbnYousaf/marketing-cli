@@ -1,0 +1,96 @@
+/// `mktg schema [command] [subcommand]`: what every command takes and answers.
+namespace mktg.schema
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { ground.cmem.CMemory, mktg.inside.Files, server.table.Inside } fails { core.Refusal } {
+    let p = mktg.inside.files()
+    let names = mktg.inside.commands(p)
+    let .Some(name) = c.words.get_cloned(0) else { return .{ json: index(p, names, c.has("--full")) } }
+    let .Some(command) = mktg.inside.command(p, name) else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No schema for command: '$name'", fixes: ["Available: ${std.text.join(names, ", ")}"] }
+    }
+    let subs = core.shape.list(command, "subcommands")
+    if c.words.get_cloned(1) is .Some(word) && word != "" && subs.len() > 0 {
+        let .Some(sub) = mktg.inside.subcommand(command, word) else {
+            let there: Vec<str> = []
+            for s in subs { there.push(core.shape.said(s, "name")) }
+            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No subcommand '$word' in '$name'", fixes: ["Available: ${std.text.join(there, ", ")}"] }
+        }
+        let whole = full(sub)
+        if name == "studio" && word == "do" { whole = core.shape.with(whole, "actions", ground.js.of(mktg.do.rows())) }
+        return .{ json: ground.js.compact(whole) }
+    }
+    .{ json: ground.js.compact(full(command)) }
+}
+
+priv fn index(p: ground.pack.Pack, names: Vec<str>, whole: bool) -> str needs { ground.cmem.CMemory } {
+    let all: Vec<std.json.Value> = []
+    for n in names { if mktg.inside.command(p, n) is .Some(c) { all.push(if whole { full(c) } else { short(c) }) } }
+    let help: Vec<str> = if whole { ["mktg schema <command> --json \u{2014} single command schema"] } else {
+        [
+            "mktg schema <command> --json \u{2014} full schema (output map, examples, subcommands) for one command"
+            "mktg schema <command> <subcommand> --json \u{2014} subcommand schema"
+            "mktg schema --full --json \u{2014} full schemas for every command"
+        ]
+    }
+    std.json.encode(Index {
+        version: mktg.inside.version(p), commands: ground.js.compact(ground.js.list(all)), global_flags: p.text("globals.json") ?? "[]", exit_codes: p.text("exits.json") ?? "{}"
+        full: whole, help
+    })
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Index {
+    version: str, @std.Json(raw: true) commands: str, @std.Json(raw: true) global_flags: str, @std.Json(raw: true) exit_codes: str, full: bool, help: Vec<str>
+}
+
+/// The description with its answer in parts, for a program to read.
+priv fn full(c: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if c is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "subcommands" {
+                let subs: Vec<std.json.Value> = []
+                for s in core.shape.list(c, "subcommands") { subs.push(full(s)) }
+                out.push(keys[i], ground.js.list(subs))
+            } else { out.push(keys[i], values[i]) }
+        }
+    }
+    out.push("responseSchema", answer_of(c))
+    out.finish()
+}
+
+priv fn short(c: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for key in ["name", "description", "flags", "positional"] { if c.get_view(key) is .Some(v) { out.push(key, v) } }
+    out.push("responseSchema", answer_of(c))
+    if c.get_view("subcommands") is .Some(_) { out.push("subcommands", mktg.help.in_brief(core.shape.list(c, "subcommands"))) }
+    out.finish()
+}
+
+/// `"issues": "Issue[] \u{2014} what was found"` in its parts. A type of several words in quotes also
+/// comes as a list of them.
+priv fn answer_of(c: std.json.Value) -> std.json.Value {
+    let quoted = ground.rx.of("'([^']+)'", "g")
+    let out: Vec<std.json.Value> = []
+    if c.get_view("output") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let said = values[i].as_str() ?? ""
+            let nested = keys[i].contains(".")
+            let parts: Option<u64> = if ground.text.place(said, "\u{2014}") is .Some(at) && at > 0 { .Some(at) } else { .None }
+            let one = std.json.object()
+            one.push("field", .Str { value: keys[i].clone() })
+            let kind = match parts {
+                .Some(at) => ground.text.trim(said[0..at])
+                .None => if nested { said.split(" ").get_cloned(0) ?? "unknown" } else { "unknown" }
+            }
+            let words: Vec<std.json.Value> = []
+            if parts is .Some(_) || nested { for f in quoted.all(kind) { words.push(.Str { value: f.text(kind, 1) }) } }
+            one.push("type", .Str { value: kind })
+            one.push("description", .Str { value: match parts { .Some(at) => ground.text.trim(said[at + 3..said.len()]), .None => said } })
+            one.push(if nested { "nested" } else { "required" }, .Bool { value: true })
+            if words.len() > 1 { one.push("enumValues", ground.js.list(words)) }
+            out.push(one.finish())
+        }
+    }
+    ground.js.list(out)
+}

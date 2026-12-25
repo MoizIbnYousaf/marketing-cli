@@ -1,0 +1,107 @@
+/// Finished work may claim only what the owner agreed is proven. What a rule can judge is refused. The rest is listed,
+/// for a person to judge.
+namespace core.growth
+
+const MOST_FAULTS: u64 = 8
+const MOST_CLAIMS: u64 = 12
+const LONGEST_LINE: u64 = 160
+
+/// What is wrong with a piece of copy, its lines that a reader could ask "is that true?" about, and phrases that people
+/// know from AI, which nothing has to wait for.
+pub struct Judged { pub wrong: Vec<str> = [], pub claims: Vec<str> = [], pub stock: Vec<str> = [] }
+
+/// The patterns, made once for all the files.
+pub struct Judge {
+    priv rules: core.lint.Rules, priv counts: core.claims.Patterns, priv forbidden: core.lint.Forbidden, priv proof: str
+    priv no_count: ground.rx.Pattern, priv claim: ground.rx.Pattern, priv customer: ground.rx.Pattern, priv code: ground.rx.Pattern
+    priv link: ground.rx.Pattern, priv spelled: ground.rx.Pattern, priv digits: ground.rx.Pattern
+}
+
+pub fn judge(proof: str, move forbidden: core.lint.Forbidden) -> Judge {
+    Judge {
+        rules: core.lint.rules(), counts: core.claims.patterns(), forbidden, proof: proof.clone()
+        // Prices and lengths of time stand beside a number of customers without being one.
+        no_count: ground.rx.of("[$\u{20ac}\u{a3}]\\s?\\d[\\d,.]*|\\b\\d+(?:\\.\\d+)?[- ](?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)\\b", "gi")
+        claim: ground.rx.of("\\d|\\b(?:best|fastest|cheapest|easiest|leading|number one|the only|guarantee\\w*|promis\\w+|sav(?:e|es|ing)|never|always|in half|half the|twice|doubles?|triples?)\\b|[\"\u{201c}][^\"\u{201d}]{15,}[\"\u{201d}]", "i")
+        // "Acme Corp uses it": a customer with a name, which is true or it is not.
+        customer: ground.rx.of(r"(?:^|[.!?]\s+)(?:[A-Z][\w&.-]*\s+){1,4}(?:uses?|trusts?|chose|switched to|relies on|loves?)\b", "")
+        // A line of a program: the numbers in it are no claims.
+        code: ground.rx.of(r"[{};=]|^(?:import|export|const|let|return|function|type)\b", "")
+        link: ground.rx.of(r"https?:\/\/", ""), spelled: core.numbers.spelled()
+        digits: ground.rx.of(r"(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|hundred|thousand|million|billion)\b)?", "gi")
+    }
+}
+
+/// Every number in the text, however it is written.
+priv fn Judge.numbers(j: Judge, text: str) -> Vec<f64> {
+    let plain = core.numbers.with_digits(text, 2, j.spelled)
+    let out: Vec<f64> = []
+    for f in j.digits.all(plain) {
+        let times = match std.text.ascii_lower_str(f.text(plain, 2)) { "hundred" => 100.0, "k" | "thousand" => 1_000.0, "m" | "million" => 1_000_000.0, "billion" => 1_000_000_000.0, _ => 1.0 }
+        if ground.text.number(f.text(plain, 1).replace(",", "")) is .Some(n) { out.push(n * times) }
+    }
+    out
+}
+
+/// Every number of customers in the line stands in the proof too.
+priv fn Judge.is_agreed(j: Judge, line: str) -> bool {
+    let (claimed, proven) = (j.numbers(j.no_count.replace_all(line, { _ => " " })), j.numbers(j.proof))
+    claimed.len() > 0 && claimed.view_of().all({ n => proven.view_of().any({ p => p == n }) })
+}
+
+pub fn Judge.look(j: Judge, file: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } {
+    let out = Judged {}
+    for issue in j.rules.check(file, text, j.forbidden, .{ strict: true }) {
+        if issue.rule == .StockPhrase { out.stock.push(issue.message.clone()) }
+        if issue.severity == .Error && issue.rule != .UnsupportedClaim { out.wrong.push("$file:${issue.line} ${issue.message}") }
+    }
+    let code = ground.rx.of(r"\.(?:tsx|jsx|vue|svelte|astro)$", "i").test(file)
+    let n: u64 = 0
+    for raw in core.readable.text(file, text).split("\n") {
+        n += 1
+        let line = ground.text.trim(raw)
+        // A link proves a result. It does not prove a number of customers that the owner never gave.
+        let unproven = j.counts.counts_customers(line) || (j.counts.needs_proof(line) && !j.link.test(line))
+        let short = ground.text.first_units(line, LONGEST_LINE)
+        if unproven && !j.is_agreed(line) {
+            out.wrong.push("$file:$n \"$short\" is not in the agreed proof (\"${j.proof}\"). Take it out, or agree the message again with its proof")
+        } else if (j.claim.test(line) || j.customer.test(line)) && !(code && j.code.test(line)) { out.claims.push(short) }
+    }
+    out
+}
+
+/// Refuses files that are not there, faults in the copy, and numbers of customers outside the proof. The answer: the
+/// lines that still make a claim.
+pub fn Growth.check_finished(g: Growth, root: str, files: [str], proof: str) -> Vec<str> needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let missing: Vec<str> = []
+    for file in files {
+        let path = core.project.inside(root, file) catch { r => { missing.push("'$file': ${r.message}"); continue } }
+        if !core.disk.exists(path) { missing.push("'$file': file does not exist") }
+    }
+    if missing.len() > 0 { fail core.invalid(std.text.join(missing, "; "), []) }
+    for file in files {
+        let path = core.project.inside(root, file)?
+        if core.disk.is_folder(path) { fail core.invalid("$file is a folder; list the files in it", []) }
+        if (core.disk.size(path) ?? 0) == 0 { fail core.invalid("$file is empty", []) }
+        if ground.rx.of(r"(?:^|\/)marketing\/growth\.(?:json|md)$", "i").test(file) { fail core.invalid("$file is the record of the work, not the work", []) }
+    }
+    let claims: Vec<str> = [row[0].clone() for row in core.lint.blacklist(core.project.read_text(root, "brand/landscape.md")? ?? "")]
+    let words: Vec<str> = if g.business is .Some(b) { b.never_say.clone() } else { [] }
+    let j = judge(proof, move core.lint.forbid(claims, words))
+    let (wrong, said): (Vec<str>, Vec<str>) = ([], [])
+    for file in files {
+        if !core.readable.can_read(file) { continue }
+        let judged = j.look(file, core.project.read_text(root, file)? ?? "")
+        for w in judged.wrong { if wrong.len() < MOST_FAULTS { wrong.push(w.clone()) } }
+        for c in judged.claims { if !said.contains(c) && said.len() < MOST_CLAIMS { said.push(c.clone()) } }
+    }
+    if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, "; "), []) }
+    said
+}
+
+/// Of each file as it is now, leaving out those that are gone.
+pub fn hashes(root: str, files: [str]) -> ground.by_name.ByName<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let out: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+    for file in files { if hash_of(root, file) is .Some(h) { out.insert(file.clone(), h) } }
+    out
+}

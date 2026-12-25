@@ -1,0 +1,47 @@
+/// The goal, how far it is, and the next step toward it. The plan is part of it: a person says yes or no to it, move by
+/// move.
+namespace core.areas
+
+/// Steps that ask, before anything is made.
+const ASKS: [str; 3] = ["goal", "numbers", "focus"]
+
+pub fn plan(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+    let more = "mktg grow --json"
+    let g = core.growth.load(root) catch { r => return .{
+        area: "plan", state: .Broken, now: core.say.sentence(core.project.reason(r)), more: more.clone(), skill: "cmo"
+        next: [for_cmo(more, "Shall I repair the file that holds the goal and the results?", "Nothing can be measured until it can be read")]
+    } }
+    let today = core.days.today()
+    let step = g.next(today)
+    // Something has to be known first, and what they said yes to is named all the same.
+    let begun = g.begun(today)
+    let steps: Vec<(core.growth.Next, bool)> = []
+    if step.step != "wait" && (begun is .None || ASKS.any({ id => id == step.step })) { steps.push((step.clone(), false)) }
+    if step.step != "wait" && begun is .Some(b) { steps.push((b.clone(), true)) }
+    let next: Vec<AreaStep> = []
+    for (s, is_begun) in steps {
+        let why = if s.step == "gap" { "You said yes to it" } else if g.goal is .Some(goal) { "The next step toward: ${goal.outcome}" } else { "Everything else follows from the goal" }
+        next.push(AreaStep { how: more.clone(), ask: s.say.clone(), why, who: if s.who == "owner" { "person" } else { "cmo" }, begun: if is_begun { .Some(true) } else { .None } })
+    }
+    let ticked = core.tasks.ticked(root) catch { core.Refusal { .. } => [] }
+    for t in core.tasks.all(root, core.assess.project(root)?, core.start.step(root, home), false)? {
+        if t.category is .Execute | .Distribute && !ticked.contains(t.id) { next.push(for_cmo(t.command, "${t.action}?", t.reason)) }
+    }
+
+    let numbers: Vec<AreaNumber> = []
+    let now = "No goal yet."
+    if g.goal is .Some(goal) && g.pace(today) is .Some(p) {
+        let line = g.line()
+        let before: std.json.Value = if line.len() > 1 { ground.js.number(line[line.len() - 2].value) } else { .Null }
+        numbers.push(.{ id: "plan.goal", name: goal.metric.clone(), value: ground.js.number(p.now), before, at: p.counted_on.clone(), line: .Some(line) })
+        now = "Goal: ${goal.aim(today)}. Now ${core.say.commas(p.now)} of ${core.say.commas(p.target)}.${goal.needs(p)}"
+    }
+    if g.plan is .Some(plan) {
+        let agreed: u64 = 0
+        for m in plan.moves { if m.answer is .Some(a) && a.said == .Yes { agreed += 1 } }
+        now.push(" The plan has ${core.say.count(plan.moves.len(), "move", "moves")}, $agreed agreed.")
+    }
+    if step.step == "wait" { now.push(" ${step.say}") }
+    let state: State = if next.view_of().any({ s => s.who == "person" }) { .NeedsPerson } else if g.goal is .None { .Empty } else if next.len() > 0 { .Work } else { .Good }
+    .{ area: "plan", state, now, numbers, next: first_three(next), more, skill: "cmo" }
+}

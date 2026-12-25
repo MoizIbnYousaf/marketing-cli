@@ -1,0 +1,172 @@
+/// A film as X, LinkedIn and phones take it: H.264, yuv420p, BT.709, at most 1080p and 60 pictures a second, and it
+/// starts before all of it is there. FFmpeg does the work.
+namespace core.encode
+
+pub const PRESETS: [str; 4] = ["x", "linkedin", "vertical", "master"]
+
+/// What was asked for. Paths are whole. `max_mib`: how large it may become.
+pub struct Order {
+    pub source: str, pub out: str, pub preset: str = "x", pub fps: Option<f64> = .None, pub crf: Option<f64> = .None, pub max_mib: f64 = 50.0
+    /// Only the first seconds, to look at.
+    pub preview: Option<f64> = .None
+    /// A track that takes the place of the film's own sound.
+    pub audio: Option<str> = .None
+    pub mute: bool = false, pub two_pass: bool = false, pub tonemap: bool = false, pub loudnorm: bool = false
+}
+
+/// What of it can be wrong without a look at the files, all at once.
+pub fn Order.faults(o: Order) -> Vec<str> {
+    let out: Vec<str> = []
+    if !PRESETS.any({ p => p == o.preset }) { out.push("Use --preset x, linkedin, vertical or master.") }
+    if o.fps is .Some(n) && n != 30.0 && n != 60.0 { out.push("Use --fps 30 or 60.") }
+    if o.crf is .Some(n) && (n != std.f64.floor(n) || !(n >= 1.0 && n <= 51.0)) { out.push("Use --crf from 1 to 51.") }
+    if o.two_pass && o.crf is .Some(_) { out.push("Choose either --two-pass or --crf.") }
+    if !(o.max_bytes() >= 1.0 && o.max_bytes() <= 9_007_199_254_740_991.0) { out.push("Use a positive --max-mib.") }
+    if o.preview is .Some(n) && !(n > 0.0 && std.f64.is_finite(n)) { out.push("Use a positive --preview-sec.") }
+    if o.mute && (o.audio is .Some(_) || o.loudnorm) { out.push("Choose --mute or a soundtrack.") }
+    if o.out == o.source || (o.audio is .Some(a) && a == o.out) { out.push("Choose an output different from both inputs.") }
+    if !o.out.lower().ends_with(".mp4") { out.push("Use an .mp4 output path.") }
+    out
+}
+priv fn Order.max_bytes(o: Order) -> f64 { std.f64.floor(o.max_mib * 1_048_576.0) }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Sound { None, Replacement, Source }
+
+/// How it will be made. `steps`: one call of FFmpeg, or two when the size is what counts.
+pub struct Plan { priv order: Order, priv input: core.media.Probe, pub sound: Sound, pub video_kbps: Option<f64>, priv duration: Option<f64> }
+
+/// Below this a film of 1080 lines falls to pieces.
+const LEAST_KBPS: f64 = 600.0
+/// How far a track may be off before lips and words part.
+const APART: f64 = 0.05
+
+pub fn planned(o: Order) -> Plan needs { core.media.Tools } fails { core.Refusal } {
+    let faults = o.faults()
+    if faults.len() > 0 { fail core.invalid(std.text.join(faults, " "), []) }
+    let input = looked_at(o.source)?
+    let track: Option<core.media.Probe> = if o.audio is .Some(a) { .Some(looked_at(a)?) } else { .None }
+    let .Some(video) = input.video.clone() else { fail core.invalid("The input has no video stream.", []) }
+    if track is .Some(t) && !t.has_audio { fail core.invalid("The replacement file has no audio stream.", []) }
+    if input.is_hdr {
+        if !o.tonemap { fail core.Refusal { code: "HDR_TONEMAP_REQUIRED", exit: 2, message: "This input needs conversion to SDR.", fixes: ["Use --tonemap with zscale and tonemap available."] } }
+        let known = ground.programs.run("ffmpeg", ["-hide_banner", "-filters"], 10_000, .None).out
+        if !ground.rx.of(r"\bzscale\b", "").test(known) || !ground.rx.of(r"\btonemap\b", "").test(known) { fail core.missing("FFmpeg with zscale and tonemap", ["Install an FFmpeg build with libzimg."]) }
+    }
+    let whole = if video.duration_sec is .Some(_) { video.duration_sec } else { input.duration_sec }
+    let duration: Option<f64> = if o.preview is .Some(p) { .Some(std.f64.min(p, whole ?? p)) } else { whole }
+    if track is .Some(t) {
+        let has = if t.audio is .Some(core.media.Sound { duration_sec: .Some(n), .. }) { n } else { t.duration_sec ?? 0.0 }
+        let needs = duration ?? 0.0
+        if has == 0.0 || needs == 0.0 || has < needs - APART || (o.preview is .None && std.f64.abs(has - needs) > APART) {
+            fail core.invalid("Align the replacement track to the picture within 50 ms. For a preview, supply enough audio for the requested duration.", [])
+        }
+    }
+    let sound = if o.mute { Sound.None } else if o.audio is .Some(_) { Sound.Replacement } else if input.has_audio { Sound.Source } else { Sound.None }
+    if sound == .None && o.loudnorm { fail core.invalid("Loudness normalization needs audio.", []) }
+    let plan = Plan { order: o.clone(), input, sound, video_kbps: .None, duration }
+    if o.two_pass {
+        let seconds = duration ?? 0.0
+        if seconds == 0.0 { fail core.invalid("Two-pass encoding needs a known duration.", []) }
+        let rate = std.f64.floor(o.max_bytes() * 0.94 * 8.0 / seconds / 1000.0) - (if sound == .None { 0.0 } else { plan.sound_kbps() })
+        if rate < LEAST_KBPS { fail core.invalid("Insufficient bitrate for this duration. Increase --max-mib or shorten the video.", []) }
+        plan.video_kbps = .Some(rate)
+    }
+    plan
+}
+
+priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } {
+    core.media.probe(path) catch { core.media.Unread { why } => fail core.io("media input", "Error: $why") }
+}
+
+priv fn Plan.sound_kbps(p: Plan) -> f64 { if p.order.preset == "master" || p.order.audio is .Some(_) { 256.0 } else { 160.0 } }
+
+/// Never larger than it was, even sides, the colours of a screen.
+priv fn Plan.filter(p: Plan) -> str {
+    let all: Vec<str> = []
+    if p.input.is_hdr { for f in ["zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709", "tonemap=tonemap=mobius:desat=1", "zscale=t=bt709:m=bt709:r=tv"] { all.push(f.clone()) } }
+    if p.order.preset != "master" {
+        let (w, h) = if p.order.preset == "vertical" { (1080u64, 1920u64) } else { (1920u64, 1080u64) }
+        all.push("scale='min($w,iw)':'min($h,ih)':force_original_aspect_ratio=decrease:flags=lanczos:out_color_matrix=bt709")
+    }
+    all.push("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+    // A master keeps the pace that it has.
+    let fps = p.order.fps ?? (if p.order.preset == "master" { 0.0 } else { 60.0 })
+    if fps > 0.0 { all.push("fps=${ground.js.float_text(fps)}") }
+    all.push("format=yuv420p")
+    all.push("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+    std.text.join(all, ",")
+}
+
+/// The calls of FFmpeg, one after the other. `folder`: for its notes between two passes. `to`: what it writes.
+pub fn Plan.steps(p: Plan, folder: str, to: str) -> Vec<Vec<str>> {
+    let is_master = p.order.preset == "master"
+    let notes: Vec<str> = ["-passlogfile", std.path.join(folder, "video")]
+    let start: Vec<str> = ["-nostdin", "-v", "error", "-y", "-i", p.order.source.clone()]
+    let picture: Vec<str> = []
+    if p.order.preview is .Some(_) { add(mut picture, ["-t", ground.js.float_text(p.duration ?? 0.0)]) }
+    add(mut picture, ["-map", "0:v:0", "-vf", p.filter(), "-c:v", "libx264", "-profile:v", "high", "-preset", "fast"])
+    // x264 chooses the level that fits the size, the pace and the rate.
+    if p.video_kbps is .Some(k) { add(mut picture, ["-b:v", "${ground.js.float_text(k)}k"]) } else {
+        add(mut picture, ["-crf", ground.js.float_text(p.order.crf ?? (if is_master { 18.0 } else { 20.0 }))])
+        if !is_master { add(mut picture, ["-maxrate", "14000k", "-bufsize", "28000k"]) }
+    }
+    add(mut picture, ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
+    let steps: Vec<Vec<str>> = []
+    if p.order.two_pass {
+        let one = start.clone()
+        add(mut one, picture)
+        add(mut one, ["-an", "-pass", "1"])
+        add(mut one, notes)
+        add(mut one, ["-f", "null", "-"])
+        steps.push(one)
+    }
+    let last = start
+    if p.order.audio is .Some(a) { add(mut last, ["-i", a.clone()]) }
+    add(mut last, picture)
+    if p.order.two_pass { add(mut last, ["-pass", "2"]); add(mut last, notes) }
+    if p.sound == .None { last.push("-an") } else {
+        add(mut last, ["-map", if p.sound == .Replacement { "1:a:0" } else { "0:a:0" }, "-c:a", "aac", "-b:a", "${ground.js.float_text(p.sound_kbps())}k", "-ar", "48000", "-ac", "2"])
+        if p.order.loudnorm { add(mut last, ["-af", "loudnorm=I=-14:TP=-1.0:LRA=11"]) }
+    }
+    add(mut last, ["-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart+write_colr", to.clone()])
+    steps.push(last)
+    steps
+}
+priv fn add(mut to: Vec<str>, more: [str]) { for m in more { to.push(m.clone()) } }
+
+/// What came out, and how its size stands to the old one.
+pub struct Made { pub passes: u64, pub ratio: Option<f64>, pub report: core.media.Report }
+
+/// Makes it beside its place and puts it there when it is whole and right. A name that is taken stays as it is.
+pub fn Plan.made(p: Plan) -> Made needs { core.media.Tools } fails { core.Refusal } {
+    let out = p.order.out.clone()
+    if core.disk.exists(out) { fail taken() }
+    ground.files.folder_for(std.path.parent(out) ?? "/", ".mktg-encode-", { folder =>
+        let file = std.path.join(folder, "result.mp4")
+        let steps = p.steps(folder, file)
+        for i in 0..steps.len() {
+            let ran = ground.programs.heard("ffmpeg", steps[i], core.media.PASS_MS, { _ => () })
+            if ran.code == .Some(0) { continue }
+            let why = if ran.timed_out { "it took longer than ${core.media.PASS_MS / 60_000} minutes" } else { ground.programs.last_of(ran.err, 350) }
+            fail failed("Encode pass ${i + 1} failed. $why", "Verify the input and FFmpeg build.")
+        }
+        let probe = core.media.probe(file) catch { core.media.Unread { why } => fail core.io(out, "Error: $why") }
+        if probe.has_audio != (p.sound != .None) { fail failed("Unexpected output audio streams.", "Check input streams.") }
+        let new_track = p.sound == .Replacement
+        let sound = if new_track { core.loudness.heard(file) } else { core.loudness.Heard.NotAsked }
+        let report = core.media.checked(probe, p.order.preset, p.order.max_bytes(), sound, new_track)
+        if new_track && !report.checks.any({ c => c.name == "audible-track" && c.pass }) { fail failed("Replacement audio was silent or unmeasurable.", "Provide a non-silent effects or voice track.") }
+        std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(out))?
+        report.probe.file = out.clone()
+        Made { passes: steps.len(), ratio: if p.input.bytes > 0 { .Some(core.media.cents(probe.bytes.to_f64() / p.input.bytes.to_f64())) } else { .None }, report }
+    }) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail taken()
+        std.sys.IoError { kind, .. } => fail core.io(out, core.disk.why(kind))
+        _ => ?
+    }
+}
+
+priv fn taken() -> core.Refusal { core.conflict("Output already exists.", "Choose a new output path.") }
+priv fn failed(message: str, fix: str) -> core.Refusal { core.Refusal { code: "FFMPEG_ERROR", exit: 4, message: message.clone(), fixes: [fix.clone()] } }

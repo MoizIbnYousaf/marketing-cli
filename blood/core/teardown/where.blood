@@ -1,0 +1,67 @@
+/// `mktg teardown`, with no step: how far each brand is, and the one thing to do next.
+namespace core.teardown
+
+/// New: nothing asked. Asked: answers are here. Built: counted, and nobody has looked at the pictures. Ready: a plan can
+/// use it.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Far { New, Asked, Built, Ready }
+
+/// `place`: `.None` for a brand that is not one of the kept ones. `open`: calls this computer could still make.
+@derive(std.Json)
+pub struct BrandAt { pub brand: str, pub domain: str, pub place: Option<str>, pub state: Far, pub open: u64, pub credits: f64, pub findings: u64, pub plays: u64, pub board: Option<str> }
+@derive(std.Json)
+pub struct Next { pub say: str, pub command: str }
+@derive(std.Json)
+pub struct Now { pub you: Option<str>, pub brands: Vec<BrandAt>, pub spent: f64, pub connection: core.firecrawl.Connection, pub next: Next }
+
+priv fn where_is(domain: str, place: Option<str>, connection: core.firecrawl.Connection) -> BrandAt needs { Reads } fails { core.Refusal } {
+    let (f, ledger, b) = (facts(domain, Known {})?, core.folder.read(folder_of(domain))?, findings(domain)?)
+    let open: u64 = 0
+    for c in plan_calls(f, connection)? { if c.here && (c.state == .Open || c.state == .Waits) { open += 1 } }
+    let state: Far = if b is .Some(x) { if x.looked { .Ready } else { .Built } } else if ledger.calls.len() > 0 { .Asked } else { .New }
+    let (found, plays, at): (u64, u64, Option<str>) = if b is .Some(x) { (x.findings.len(), x.plays.len(), .Some(x.board.clone())) } else { (0, 0, .None) }
+    .{ brand: f.brand.clone(), domain: domain.clone(), place: place.clone(), state, open, credits: ledger.spent(), findings: found, plays, board: at }
+}
+priv fn next_for(brands: [BrandAt], has_plan: bool) -> Next {
+    let has_kept = false
+    for b in brands {
+        if b.place is .None { continue }
+        has_kept = true
+        match b.state {
+            .New => return .{ say: "See what taking ${b.brand} apart costs", command: "mktg teardown plan ${b.domain} --json" }
+            .Asked => return .{ say: "Count what came back about ${b.brand}", command: "mktg teardown build ${b.domain} --json" }
+            .Built => return .{ say: "Look at ${b.brand}'s pictures and choose the ones that matter", command: look_command(b.domain) }
+            .Ready => {}
+        }
+    }
+    if !has_kept { .{ say: "Find brands like yours", command: "mktg teardown like-yours --json" } }
+    else if has_plan { .{ say: "The plan is written. Go on with it", command: "mktg grow --json" } }
+    else { .{ say: "Write the plan from what they do", command: "mktg teardown propose --json" } }
+}
+
+pub fn now(connection: core.firecrawl.Connection) -> Now needs { Reads } fails { core.Refusal } {
+    let (like, cost, growth) = (like_yours()?, spent()?, core.growth.load(core.Place.root())?)
+    let keep: Vec<Kept> = if like is .Some(l) { l.keep.clone() } else { [] }
+    let brands: Vec<BrandAt> = []
+    for k in keep { brands.push(where_is(k.domain, .Some(k.place.clone()), connection)?) }
+    for d in domains() { if !keep.any({ k => k.domain == d }) { brands.push(where_is(d, .None, connection)?) } }
+    .{ you: if like is .Some(l) { .Some(l.you.brand.clone()) } else { .None }, next: next_for(brands, growth.plan is .Some(_)), brands, spent: cost, connection: connection.clone() }
+}
+
+/// What a person sees in a terminal.
+pub fn Now.said(n: Now) -> str {
+    let lines: Vec<str> = ["", if n.you is .Some(y) { "Brands like $y" } else { "Brands like yours" }, ""]
+    for b in n.brands {
+        let name = b.brand.clone()
+        while ground.text.units(name) < 22 { name.push(" ") }
+        let state = match b.state { .New => "not started", .Asked => "answers are here", .Built => "counted, pictures not chosen", .Ready => "ready" }
+        lines.push("  $name $state${if b.findings > 0 { ", ${b.findings} findings" } else { "" }}${if b.board is .Some(at) { "  $at" } else { "" }}")
+    }
+    if n.brands.len() > 0 { lines.push(""); lines.push("  ${ground.js.float_text(n.spent)} Firecrawl credits so far") }
+    lines.push("")
+    lines.push("Next: ${n.next.say}")
+    lines.push("  ${if n.next.command.starts_with("mktg teardown build") { "Your agent does this one" } else { n.next.command.clone() }}")
+    lines.push("")
+    std.text.join(lines, "\n")
+}

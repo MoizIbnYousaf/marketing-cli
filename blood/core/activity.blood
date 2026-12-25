@@ -1,0 +1,110 @@
+/// What happened in the project, line by line.
+namespace core.activity
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Line {
+    pub id: i64 = 0
+    pub kind: str
+    pub skill: Option<str> = .None
+    pub summary: str
+    pub detail: Option<str> = .None
+    pub files_changed: std.json.Value
+    pub meta: std.json.Value
+    /// An agent passed on their yes to something, and this computer wrote it down.
+    pub yes: Option<Passed> = .None
+    pub created_at: str = ""
+}
+/// `back`: what takes it back with one press, where something does.
+@derive(std.Json)
+pub struct Passed { pub agent: str, pub who: str, pub said: str, pub back: Option<Back> }
+@derive(std.Json)
+pub struct Back { pub action: str, pub input: std.json.Value }
+
+/// The mark on it that only this computer can make: whatever a caller logs as a yes has none.
+priv fn Passed.parts(p: Passed) -> std.json.Value { ground.js.ours("[\"a yes in the activity\",${std.json.encode(p.agent)},${std.json.encode(p.who)},${std.json.encode(p.said)},${std.json.encode(p.back)}]") }
+
+/// The line as a reader gets it: a yes that this computer wrote stands beside `meta`, and any other is left out.
+priv fn Line.opened(l: Line) -> Line needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } {
+    let .Some(given) = l.meta.get_view("yes") else { return l.clone() }
+    let yes = given.to_owned()
+    let rest: Vec<str> = [n.clone() for n in core.shape.names(l.meta) if n != "yes"]
+    let out = l.clone()
+    out.meta = core.shape.picked(l.meta, rest)
+    if ground.js.decoded<Passed>(ground.js.compact(yes)) is .Some(p) && core.yes.is_marked_here(core.Place.home(), core.shape.said(yes, "mark"), p.parts()) { out.yes = .Some(p.clone()) }
+    out
+}
+
+/// `shown`: all that they said yes to. What is done stays done when this line cannot be written.
+pub fn passed_on(p: Passed, shown: Vec<core.yes.Leaving>, post: Option<i64>) needs { core.World, ground.files.Turns } {
+    let all: Vec<str> = []
+    for l in shown {
+        let lines: Vec<str> = [l.what.clone()]
+        for (name, value) in l.parts.entries() { lines.push("$name: $value") }
+        all.push(std.text.join(lines, "\n"))
+    }
+    let yes = std.json.object()
+    let made = ground.js.of(p.clone())
+    for n in core.shape.names(made) { yes.push(n, core.shape.child(made, n)) }
+    // Without its mark the line still tells it, and nobody takes it for a yes.
+    if (try core.yes.mark_here(core.Place.home(), p.parts())) is .Ok(mark) { yes.push("mark", .Str { value: mark }) }
+    let meta = std.json.object()
+    meta.push("yes", yes.finish())
+    if post is .Some(id) { meta.push("postId", ground.js.of(id)) }
+    note(.{
+        kind: "custom", summary: ground.text.first_units("${p.agent} passed on a yes from ${p.who}: \"${p.said}\"", 500), detail: .Some(ground.text.first_units(std.text.join(all, "\n\n"), 8_000))
+        files_changed: ground.js.list([]), meta: meta.finish()
+    })
+}
+
+/// The newest first. An empty word asks for all.
+pub fn list(kind: str, skill: str, limit: i64, offset: i64) -> Vec<Line> needs { core.Place, ground.db.Db, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let sql = "SELECT id, kind, skill, summary, detail, files_changed, meta, created_at FROM activity"
+    let values: Vec<ground.db.Value> = []
+    let rules: Vec<str> = []
+    if kind != "" { rules.push("kind = ?"); values.push(core.sql.text(kind)) }
+    if skill != "" { rules.push("skill = ?"); values.push(core.sql.text(skill)) }
+    if rules.len() > 0 { sql.push(" WHERE ${std.text.join(rules, " AND ")}") }
+    values.push(.Int(limit))
+    values.push(.Int(offset))
+    let r = core.sql.rows("$sql ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", values)?
+    let out: Vec<Line> = []
+    for i in 0..r.rows.len() {
+        out.push((Line {
+            id: r.int(i, "id"), kind: r.text(i, "kind"), skill: r.maybe(i, "skill"), summary: r.text(i, "summary"), detail: r.maybe(i, "detail")
+            files_changed: ground.js.or_none(r.maybe(i, "files_changed") ?? "[]") ?? ground.js.list([]), meta: ground.js.or_null(r.maybe(i, "meta") ?? "null"), created_at: r.text(i, "created_at")
+        }).opened())
+    }
+    out
+}
+
+/// `line`: its number and its time are given here.
+pub fn log(line: Line, dry: bool) -> Line needs { core.World } fails { core.Refusal } {
+    let one = line.opened()
+    one.created_at = core.now()
+    if dry { return one }
+    core.change<(), core.Refusal>(false) { mut told =>
+        let r = core.sql.rows("INSERT INTO activity (kind, skill, summary, detail, files_changed, meta) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", [
+            .Text(one.kind.clone()), core.sql.maybe(one.skill), .Text(one.summary.clone()), core.sql.maybe(one.detail), given(one.files_changed), given(line.meta)
+        ])?
+        one.id = r.int(0, "id")
+        told.tell(.ActivityNew { line: std.json.encode(one) })
+    }?
+    one
+}
+
+/// The line for something that is done, such as a file that is written. That it is done stays true when nobody can write
+/// this down: then only the Activity page misses a line.
+pub fn note(line: Line) needs { core.World } { let _ = (try log(line, false)).ok() }
+
+pub fn remove(id: i64, dry: bool) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(dry) { mut told =>
+        if core.sql.rows("SELECT id FROM activity WHERE id = ?", [.Int(id)])?.rows.len() == 0 {
+            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "activity row $id does not exist", fixes: ["GET /api/activity to list valid ids"] }
+        }
+        let _ = core.sql.run("DELETE FROM activity WHERE id = ?", [.Int(id)])?
+        told.tell(.ActivityDeleted { id })
+    }?
+}
+
+priv fn given(v: std.json.Value) -> ground.db.Value { if v is .Null { .Null } else { .Text(ground.js.compact(v)) } }

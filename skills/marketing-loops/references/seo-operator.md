@@ -16,9 +16,9 @@ Settle five things with the owner and write them at the top of the operator brie
 | **Ship mode** | "Open a PR for review" (default) or "merge when checks pass." Auto-merge needs the owner's explicit say-so; see `loop-guardrails.md` |
 | **Data access** | Which of Search Console, analytics, a rank or backlink tool, and an AI-visibility tool the agent can read |
 
-Then confirm the foundation: tracking works (the tracking-QA loop via `conversion-tracking`), and `brand/` memory exists (`brand/positioning.md`, `brand/keyword-plan.md`, `brand/competitors.md`, `brand/landscape.md`). If missing, run `mktg init` and `/cmo` foundation first. The operator reads product facts from `brand/`; it doesn't keep a second copy.
+Then confirm the foundation: tracking works (the tracking-QA loop via `conversion-tracking`), and `brand/` memory exists (`brand/positioning.md`, `brand/keyword-plan.md`, `brand/competitors.md`, `brand/landscape.md`). If missing, hand back to `/cmo` for the foundation first. The operator reads product facts from `brand/`; it doesn't keep a second copy.
 
-## Shared memory
+## Where the loops write things down
 
 Agents start every run with no memory, so everything the operator knows lives in files. Use the loop-state convention (`.mktg/loops/`) for run logs, plus one folder for SEO working files:
 
@@ -33,6 +33,8 @@ Agents start every run with no memory, so everything the operator knows lives in
   reports/          # one file per weekly report
 .mktg/loops/seo-operator.log   # one line per run, acted or not
 ```
+
+`mktg seo` and `mktg aeo` keep their own results (faults, places, answers of the AI engines). Read those with `mktg seo overview --json` and `mktg aeo compare --json` instead of copying them into these files. Use `queries.csv` and `prompts.md` only where the commands are missing.
 
 Two rules make the query map work. **Every page owns one primary query**, and **every query has at most one page.** Two pages chasing the same query is a defect: merge them and redirect the weaker one. A query with no page is a gap and goes in the queue.
 
@@ -52,11 +54,13 @@ Every fact in `claims.md` cites where it came from (a file in the product repo, 
 
 Each cell is a catalog loop or a step defined below; run it with that loop's self-check, state, and stop rules. Skip any loop whose data isn't connected and say so in the report.
 
-**Site health crawl.** Fetch the sitemap and request every URL. Flag non-200s, redirect chains, wrong canonicals, stray `noindex`, robots blocks, broken internal links, orphan pages, duplicate or missing titles and descriptions, and pages whose main content isn't in the server-rendered HTML. The `seo-audit` skill covers each check.
+**Site health crawl.** `mktg seo health <site> --json` reads the site and names each fault with its page and the repair. It is free and needs no key. Without `mktg`, fetch the sitemap and request every URL. Flag non-200s, redirect chains, wrong canonicals, stray `noindex`, robots blocks, broken internal links, orphan pages, duplicate or missing titles and descriptions, and pages whose main content isn't in the server-rendered HTML. The `seo-audit` skill covers each check.
 
 **Indexing check.** Compare the sitemap to what Search Console reports as indexed. For each unindexed URL, find the cause (thin, duplicate, orphaned, blocked, canonicalized elsewhere) and fix that, not the symptom. If indexing can't be verified, report "not verified." Never report a page as indexed without checking.
 
-**Competitor watch.** Diff each competitor's sitemap against last week's snapshot to see what they published, then check which of those pages rank. Queue a response only where you can build a better page, not for every page they ship.
+**The queue.** `mktg seo fixes --json` and `mktg aeo fixes --json` each give a list with the most useful repair first, ready for the plan. Begin the queue with those. What costs money, such as `mktg seo places` or `mktg aeo ask`, is asked with `--dry-run` first, and the owner says yes to the price.
+
+**Competitor watch.** `mktg compete scan --json` shows which followed pages changed. For what is new on their site, diff each competitor's sitemap against last week's snapshot, then check which of those pages rank. Queue a response only where you can build a better page, not for every page they ship.
 
 ## The first run
 

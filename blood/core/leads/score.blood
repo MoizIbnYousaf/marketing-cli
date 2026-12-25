@@ -1,0 +1,134 @@
+/// What is worked out from a row each time it is read: columns made from others, the checks of who fits, and whether its
+/// own site agrees. The same row always gets the same score, and the reason is in words. As `src/core/leads/score.ts`.
+namespace core.leads
+
+const OWN: [str; 4] = ["name", "site", "list", "signal"]
+pub fn is_column(columns: [Column], id: str) -> bool { OWN.any({ o => o == id }) || columns.any({ c => c.id == id }) }
+/// What a table can be asked for, for whoever named something else.
+pub fn all_columns(columns: [Column]) -> str {
+    let all = [o.clone() for o in OWN]
+    for c in columns { all.push(c.id.clone()) }
+    std.text.join(all, ", ")
+}
+
+/// What a column holds for a row: one value, or several words.
+pub enum Holds { One { value: std.json.Value }, Several { words: Vec<str> } }
+
+/// A column worked out from others asks for them in turn, three deep at most.
+const DEEP: u64 = 3
+
+/// `.None` when nobody knows.
+pub fn Row.holds(r: Row, id: str, columns: [Column]) -> Option<Holds> { r.held(id, columns, DEEP) }
+priv fn Row.held(r: Row, id: str, columns: [Column], deep: u64) -> Option<Holds> {
+    match id {
+        "name" => return .Some(.One { value: ground.js.of(r.name) })
+        "site" => return if r.site is .Some(s) { .Some(.One { value: ground.js.of(s) }) } else { .None }
+        "list" => return .Some(.Several { words: r.lists.clone() })
+        "signal" => return .Some(.Several { words: [s.kind.clone() for s in r.signals] })
+        _ => ()
+    }
+    for c in columns {
+        if c.id != id { continue }
+        match c.how {
+            .Test { when, yes, no } => {
+                if deep == 0 { return .None }
+                let .Some(passed) = r.passed(when, columns, deep - 1) else { return .None }
+                return .Some(.One { value: if passed { yes.clone() } else { no.clone() } })
+            }
+            .Words { text } => return if deep > 0 && r.words_in(text, columns, deep - 1) is .Some(t) { .Some(.One { value: ground.js.of(t) }) } else { .None }
+            _ => ()
+        }
+    }
+    if r.cells.get_view(id) is .Some(.Found { value, .. }) { .Some(.One { value: value.clone() }) } else { .None }
+}
+
+/// Puts a row's own answers into words with {gaps}. `.None` when one of them is not known.
+pub fn Row.fill_in(r: Row, text: str, columns: [Column]) -> Option<str> { r.words_in(text, columns, DEEP) }
+priv fn Row.words_in(r: Row, text: str, columns: [Column], deep: u64) -> Option<str> {
+    let out = ""
+    let from: u64 = 0
+    for f in ground.rx.of(r"\{([^{}]+)\}", "g").all(text) {
+        let .Some(at) = f.at(0) else { continue }
+        out.push(text[from..at.lo])
+        from = at.hi
+        match r.held(ground.text.trim(f.text(text, 1)), columns, deep) {
+            .Some(.One { value }) => out.push(say(value))
+            .Some(.Several { words }) if !words.is_empty() => out.push(std.text.join(words, ", "))
+            _ => return .None
+        }
+    }
+    out.push(text[from..text.len()])
+    .Some(out)
+}
+
+priv fn low(text: str) -> str { std.text.lower(ground.text.trim(text)) }
+/// `String(v)`.
+priv fn typed(v: std.json.Value) -> str { match v { .Str { value } => value.clone(), .Bool { value } => if value { "true" } else { "false" }, .Number { .. } => ground.js.float_text(v.as_f64() ?? 0.0), _ => "" } }
+
+/// `.None` when the answer is not known.
+pub fn Row.passes(r: Row, t: Test, columns: [Column]) -> Option<bool> { r.passed(t, columns, DEEP) }
+priv fn Row.passed(r: Row, t: Test, columns: [Column], deep: u64) -> Option<bool> {
+    let wanted: Vec<std.json.Value> = match t.than { .List { items } => items.view_of().to_vec(), .Null => [], one => [one.clone()] }
+    let .Some(held) = r.held(t.column, columns, deep) else { return if t.is == "known" { .Some(false) } else { .None } }
+    let value = match held {
+        .Several { words } => return .Some(if t.is == "known" { !words.is_empty() } else { wanted.any({ w => words.any({ v => low(v) == low(typed(w)) }) }) })
+        .One { value } => value
+    }
+    match t.is {
+        "known" => .Some(true)
+        "yes" | "no" => if value.as_bool() is .Some(b) { .Some(b == (t.is == "yes")) } else { .None }
+        "same as" | "one of" => .Some(wanted.any({ w => low(typed(w)) == low(typed(value)) }))
+        "has" => .Some(wanted.any({ w => low(typed(value)).contains(low(typed(w))) }))
+        _ => {
+            // Sizes come as "11-50". That is under 50, "50-200" is not, and "11-200" may be either.
+            let .Some((least, most)) = range_of(value) else { return .None }
+            if wanted.is_empty() { return .None }
+            let .Some((line, _)) = range_of(wanted[0]) else { return .None }
+            if t.is == "less than" { if least >= line { .Some(false) } else if most <= line { .Some(true) } else { .None } }
+            else if most <= line { .Some(false) } else if least >= line { .Some(true) } else { .None }
+        }
+    }
+}
+
+/// `score`: 0 to 100, or none when there are no checks, or none could be answered. `out`: it fails something it must have.
+pub struct Score { pub score: Option<f64>, pub out: Option<str>, pub fits: Vec<str>, pub not: Vec<str>, pub unknown: Vec<str> }
+pub fn Row.score(r: Row, fit: Option<Fit>, columns: [Column]) -> Score {
+    let s = Score { score: .None, out: .None, fits: [], not: [], unknown: [] }
+    let .Some(f) = fit else { return s }
+    let all: f64 = 0.0
+    let points: f64 = 0.0
+    for c in f.checks {
+        all += c.points()
+        match r.passes(c.when, columns) {
+            .Some(true) => { points += c.points(); s.fits.push(c.say.clone()) }
+            .Some(false) => { if c.is_must() && s.out is .None { s.out = .Some(c.say.clone()) }; s.not.push(c.say.clone()) }
+            .None => s.unknown.push(c.say.clone())
+        }
+    }
+    // What is not known earns nothing, so a company with gaps never stands above one that is known to fit.
+    if !s.fits.is_empty() || !s.not.is_empty() { s.score = .Some(std.f64.round(points / all * 100.0)) }
+    s
+}
+pub fn Score.reason(s: Score) -> str {
+    let out: Vec<str> = []
+    if !s.fits.is_empty() { out.push("Fits: ${std.text.join(s.fits, ", ")}") }
+    if !s.not.is_empty() { out.push("Does not: ${std.text.join(s.not, ", ")}") }
+    if !s.unknown.is_empty() { out.push("Not known yet: ${std.text.join(s.unknown, ", ")}") }
+    std.text.join(out, ". ")
+}
+
+/// Whether its own site was read, names it, and says nothing else than the table.
+@derive(std.Json)
+pub struct Checked { pub is: str, pub say: str }
+pub fn Row.checked(r: Row, columns: [Column]) -> Checked {
+    let .Some(_) = r.site else { return .{ is: "no answer", say: "It has no site to check it against" } }
+    let .Some(seen) = r.seen else { return .{ is: "not yet", say: "Its own site was not read yet" } }
+    if seen.url is .None { return .{ is: "no answer", say: "Its own site could not be read" } }
+    let other: Vec<str> = []
+    for (id, cell) in r.cells.entries() {
+        if !(cell is .Found { others, .. } && !others.is_empty()) { continue }
+        other.push(for c in columns { if c.id == id { break ground.text.without_end(c.ask, "?") } } else { id.clone() })
+    }
+    if !other.is_empty() { return .{ is: "not the same", say: "Sources disagree on: ${std.text.join(other, ", ")}" } }
+    if seen.named { .{ is: "checked", say: "Its own site agrees" } } else { .{ is: "not the same", say: "Its own site does not say this name" } }
+}

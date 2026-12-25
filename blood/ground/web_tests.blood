@@ -1,0 +1,132 @@
+namespace ground.web
+
+/// Asks our own server on a free port, so no test needs the internet.
+test "status, headers and body come back, a slow answer ends at the limit, and what libcurl refuses is not sent" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, Curl, MemoryFile, ground.cmem.CMemory,
+        learn.server.News.Kept, http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
+    } {
+        start()
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(50), drain_ms: 100 })?
+        defer handle.release()
+        let base = "http://127.0.0.1:${server.port()}"
+        let told = handle.share()
+        defer told.release()
+        scope {
+            let asking = fork {
+                provide { std.mem.Arena } {
+                    let sent = (try ask(Request { method: "POST", url: "$base/api/news", headers: ["Content-Type: application/json"], body: .Bytes { data: std.bytes.of_str("[1,2]") } })).ok()
+                    let missing = (try ask(Request { url: "$base/nope" })).ok()
+                    let late = try ask(Request { url: "$base/api/wait/9/5000", timeout_ms: 300 })
+                    let large = try ask(Request { url: "$base/api/health", max_bytes: 3 })
+                    let cut = (try ask(Request { url: "$base/api/health", max_bytes: 3, cut: true })).ok()
+                    let short = (try ask(Request { url: "$base/api/health", max_bytes: 3_000, cut: true })).ok()
+                    // libcurl takes no word this long. Sent all the same, it would be a GET.
+                    let refused = try ask(Request { method: "P".repeat(8_000_001), url: "$base/api/health" })
+                    told.shutdown()
+                    (sent, missing, cut, short, late is .Err(.NoAnswer { timeout: true, .. }), large is .Err(.TooLarge), refused is .Err(.NotSent { .. }))
+                }
+            }
+            provide { learn.server.Routes("/nowhere") } { server.run() ?? () }
+            let (sent, missing, cut, short, late, large, refused) = asking.join_ok()
+            assert sent is .Some(a) && a.status == 201 && std.text.from_utf8_lossy(a.body) == "{\"count\":1,\"told\":0}"
+            assert sent is .Some(a) && a.header("content-type") == Option.Some("application/json; charset=utf-8")
+            assert missing is .Some(a) && a.status == 404
+            assert late
+            assert large
+            assert short is .Some(all) && cut is .Some(a) && a.status == 200 && all.body.len() > 3 && a.body == all.body.slice(0, 3)
+            assert refused
+        }
+    }
+}
+
+test "words, a part of a file and a form go out as they are, and a file that got shorter does not" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, Curl, MemoryFile, ground.cmem.CMemory,
+        learn.server.News.Kept, http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
+    } {
+        start()
+        let tmp = std.r#test.TempDir.with_prefix("ground-web")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let film = tmp.join("film.mp4")?
+        // Longer than a buffer, and no two places in it look alike.
+        let numbers: Vec<str> = ["$n" for n in 0..40_000]
+        let all = std.text.join(numbers, ",")
+        ground.files.write_whole(film, all)?
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(50), drain_ms: 100 })?
+        defer handle.release()
+        let to = "http://127.0.0.1:${server.port()}/api/echo"
+        let told = handle.share()
+        defer told.release()
+        scope {
+            let asking = fork {
+                let put = came("PUT", to, ["Content-Type: video/mp4"], .File { path: film.clone(), at: 100_000, len: 70_000 })
+                let last = came("PUT", to, [], .File { path: film.clone(), at: all.len() - 5, len: 5 })
+                let short = came("PUT", to, [], .File { path: film.clone(), at: all.len() - 5, len: 6 })
+                let gone = came("PUT", to, [], .File { path: "$film.gone", at: 0, len: 1 })
+                let empty = came("POST", to, [], .Empty)
+                let form = came("POST", to, ["Authorization: Bearer x"], .Form { parts: [.Text { name: "text", value: "Two \"new\" teas\nand a cake" }, .File { name: "file", path: film.clone(), called: "autumn.mp4", mime: "video/mp4" }, .Bytes { name: "piece", data: [0, 13, 10, 255], called: "autumn.mp4", mime: "video/mp4" }] })
+                let lost = came("POST", to, [], .Form { parts: [.File { name: "file", path: "$film.gone", called: "a", mime: "b/c" }] })
+                told.shutdown()
+                (put, last, short, gone, empty, form, lost)
+            }
+            provide { learn.server.Routes("/nowhere") } { server.run() ?? () }
+            let (put, last, short, gone, empty, form, lost) = asking.join_ok()
+            assert put == "type=video/mp4 length=70000 expect=none\n${all[100_000..170_000]}"
+            assert last == "type=none length=5 expect=none\n${all[all.len() - 5..all.len()]}"
+            assert short.starts_with("refused: The file is gone, or shorter") && gone.starts_with("refused: The file is gone")
+            assert empty == "type=none length=0 expect=none\n"
+            assert form.starts_with("type=multipart/form-data; boundary=") && form.contains(all)
+            assert form.contains("name=\"text\"\r\n\r\nTwo \"new\" teas\nand a cake\r\n") && form.contains("name=\"file\"; filename=\"autumn.mp4\"\r\nContent-Type: video/mp4\r\n")
+            assert form.contains("name=\"piece\"; filename=\"autumn.mp4\"\r\nContent-Type: video/mp4\r\n\r\n\0\r\n")
+            // Nothing went out.
+            assert lost.starts_with("not sent: ")
+        }
+    }
+}
+/// What came to our own server, or what happened in its place.
+fn came(method: str, url: str, headers: Vec<str>, body: Body) -> str needs { Curl, MemoryFile, ground.cmem.CMemory } {
+    let a = provide { std.mem.Arena } { ask(Request { method: method.clone(), url: url.clone(), headers: headers.clone(), body: body.clone() })? } catch {
+        Error.Refused { why } => return "refused: $why"
+        Error.NotSent { why } => return "not sent: $why"
+        Error.NoAnswer { why, .. } => return "no answer: $why"
+        Error.TooLarge => return "too large"
+    }
+    std.text.from_utf8_lossy(a.body)
+}
+
+test "a request that never left is told apart from one that got no answer" {
+    provide { Curl, MemoryFile, ground.cmem.CMemory, std.mem.Arena } {
+        assert (try ask(Request { method: "POST", url: "http://127.0.0.1:1/post", body: .Bytes { data: std.bytes.of_str("{}") } })) is .Err(.NotSent { .. })
+        assert (try ask(Request { method: "POST", url: "https://harbor.invalid/post", body: .Bytes { data: std.bytes.of_str("{}") } })) is .Err(.NotSent { .. })
+    }
+}
+
+test "what is no web address or would forge a header is refused before anything is sent" {
+    provide { Curl, MemoryFile, ground.cmem.CMemory, std.mem.Arena } {
+        assert (try ask(Request { url: "file:///etc/passwd" })) is .Err(.Refused { .. })
+        assert (try ask(Request { url: "http://127.0.0.1:1", headers: ["A: b\r\nC: d"] })) is .Err(.Refused { .. })
+    }
+}
+
+test "local_http and https_url reject wrong schemes, bad ports, userinfo, control chars and host confusion" {
+    for ok in ["http://127.0.0.1:3000/accounts", "http://localhost:7210/sign-in", "http://[::1]:7210/", "http://127.0.0.1:1/", "http://LOCALHOST:4900"] {
+        assert local_http(ok)
+    }
+    for bad in [
+        "", "http://", "http://evil.example/", "http://localhost.example/", "http://127.0.0.1.example/", "http://127.0.0.1:0/"
+        "http://127.0.0.1:0080/", "http://127.0.0.1:65536/", "http://127.0.0.1:123@sign.example/", "http://127.0.0.1/\n", "http://127.0.0.1\\evil"
+        "http://127.0.0.1/a b", "https://127.0.0.1:3000/", "file:///etc/passwd", "javascript:alert(1)"
+    ] {
+        assert !local_http(bad)
+    }
+    for ok in ["https://x.com/i/oauth2/authorize?state=abc", "https://harbor.example:8443/faq#brew"] {
+        assert https_url(ok)
+    }
+    for bad in [
+        "", "https://", "https:///", "http://x.com/", "https://user@x.com/", "https://x.com:0/", "https://x.com:99999/"
+        "https://x.com/\n", "https://x.com\\evil", "https://x.com/a b", "javascript:alert(1)", "file:///a", "--help"
+    ] {
+        assert !https_url(bad)
+    }
+}

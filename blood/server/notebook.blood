@@ -1,0 +1,65 @@
+/// The CMO's Notebook: `GET /api/notebook`, and the steps that change it. The page is kept in `marketing/notebook.json`,
+/// the file that `mktg notebook` works on in a terminal. The rules are [[core.notebook]].
+namespace server.notebook
+
+const READ: str = "GET /api/notebook has the page as it stands"
+/// What a yes asks of the CMO, who may be waiting to hear it.
+const BEGIN: str = "I said yes to this in the Notebook. Begin with it now"
+const STOP: str = "I took my yes to this back. Stop with it"
+
+bundle Keeps = { core.World, core.notebook.Changes, server.live.Shows }
+
+/// Reading changes no file.
+pub fn show(a: server.asked.Asked) -> http.Response needs { core.Place, core.notebook.Changes } fails { core.Refusal } {
+    a.shown(std.json.encode(core.notebook.read_now(core.Place.root(), core.Place.home(), false)))?
+}
+
+priv fn changed() needs { server.live.Shows } { server.live.show("notebook-changed", server.live.Nothing {}) }
+priv fn kept<T: std.Json>(a: server.asked.Asked, now: T) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
+    if !a.dry { changed() }
+    a.changed(200, std.json.encode(now))?
+}
+
+@derive(std.Json, Copy)
+struct Written { rev: f64 }
+
+pub fn write(a: server.asked.Asked) -> http.Response needs { Keeps, core.fetch.Web } fails { core.Refusal } {
+    let page = core.notebook.write(core.Place.root(), core.Place.home(), a.input(), a.signer() ?? "an agent", a.dry) catch { r => fail server.answer.of_core(r, READ) }
+    kept(a, Written { rev: page.rev })?
+}
+
+pub fn finish(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    kept(a, core.notebook.finish_part(core.Place.root(), core.Place.home(), a.must("part"), a.input("part"), a.dry) catch { r => fail server.answer.of_core(r, READ) })?
+}
+
+/// What can be seen of them from outside. It takes up to fifteen seconds, and the page says so while it goes on.
+pub fn look(a: server.asked.Asked) -> http.Response needs { core.notebook.Looks, core.Place, server.live.Shows } fails { core.Refusal } {
+    let (root, home) = (core.Place.root(), core.Place.home())
+    if a.dry { let _ = core.notebook.would_look(root) catch { r => fail server.answer.of_core(r, READ) }; return server.answer.dry() }
+    kept(a, core.notebook.look_around(root, home, core.shape.yes(a.body, "again"), { => changed() }) catch { r => { changed(); fail server.answer.of_core(r, READ) } })?
+}
+
+/// The person's own button, or their words passed on. A yes covers the words they read, and gives the CMO the work: an
+/// agent that passes it on has it already. `name`: how the person is called.
+pub fn answer(a: server.asked.Asked, name: Option<str>) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let (root, home, part) = (core.Place.root(), core.Place.home(), a.must("part"))
+    let input = core.shape.picked(a.body, ["choice", "until"])
+    let who = core.notebook.Speaker { by: name.clone(), read: a.maybe("shown") }
+    if a.theirs is .Some(y) {
+        input = core.shape.with(input, "said", .Str { value: y.said.clone() })
+        who = .{ by: .Some(y.by.clone()), via: a.signer(), read: a.maybe("shown") }
+    }
+    let did = try {
+        if part == "customers" { return kept(a, core.notebook.note_customers(root, home, input, who, a.dry)?)? }
+        core.notebook.answer_gap(root, home, part, input, who, a.dry)?
+    } catch {
+        core.growth.NotNow { why } => fail core.conflict(why, READ)
+        core.Refusal { code, exit, message, fixes } => fail server.answer.of_core(.{ code, exit, message, fixes }, READ)
+    }
+    if !a.dry && !a.is_passed_on() && did.gap is .Some(gap) {
+        // The offer is in the words of an agent, so it goes along as what this is about.
+        let about = core.requests.About { page: "notebook", label: gap.title.clone(), words: .Some(gap.ours.clone()), post: .None }
+        try { if did.said.choice == "yes" { core.requests.press(BEGIN, .Some(about))? } else { core.requests.press_back(BEGIN, about, STOP)? } } catch { r => { changed(); fail server.answer.not_told(r) } }
+    }
+    kept(a, did.said)?
+}

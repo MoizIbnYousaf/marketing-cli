@@ -1,0 +1,21 @@
+/// The posts of a project that Studio does not know: what `mktg publish` gave to Postiz or Typefully, as the notes of
+/// what was sent tell it.
+namespace core.book
+
+/// `at`: when the service took it. It may have gone out later, or wait there.
+pub struct HandedOver { pub service: str, pub at: str }
+
+/// A note that nobody can read counts as nothing here. The next publish of its campaign says what is wrong with it.
+pub fn handed_over(root: str) -> Vec<HandedOver> needs { std.sys.Fs } {
+    let out: Vec<HandedOver> = []
+    for name in core.disk.names_or_none("$root/.mktg/publish") {
+        // What Studio itself hands over stands among its posts.
+        if name.starts_with("studio-post-") { continue }
+        let service = if name.ends_with("-postiz.json") { "Postiz" } else if name.ends_with("-typefully.json") { "Typefully" } else { continue }
+        let sent = core.shape.child(core.disk.json_or_null("$root/.mktg/publish/$name"), "sent")
+        for key in core.shape.names(sent) {
+            if entry_in(sent, key) is .Some(e) && !(e.state is .Some(_)) && e.cancelled_at is .None { out.push(HandedOver { service: service.clone(), at: e.posted_at }) }
+        }
+    }
+    out
+}

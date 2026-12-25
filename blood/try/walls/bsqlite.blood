@@ -1,0 +1,37 @@
+/// `pkg/bsqlite` on the Studio's own database: `walls <db> < cases.json` answers like `learn sql`.
+namespace walls.bsqlite
+
+pub fn answer(mut db: bsqlite.Database, sql: str, values: [bsqlite.OwnedVal]) -> str needs { std.sys.Clock, std.sys.Fs } {
+    // Its clock stands at 2026-12-15T16:00:00Z until it is told the time, and `datetime('now')` with it.
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let small = std.text.ascii_lower_str(sql.trim().clone())
+    try {
+        if small.starts_with("select") || small.starts_with("with") { json(db.query_params(sql, values)?) }
+        else if small.contains(" returning ") { json(db.returning_params(sql, values)?) }
+        // The way with values takes no `CREATE`, `BEGIN` or `PRAGMA`.
+        else if values.len() == 0 { let _ = db.exec(sql)?; "[]" }
+        else { let _ = db.exec_params(sql, values)?; "[]" }
+    } catch { bsqlite.Error.Constraint => "Error.Constraint", e => "Error: ${bsqlite.error_text(e)}" }
+}
+
+priv fn json(r: bsqlite.RowSet) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..r.len() {
+        out.push_str(if i > 0 { ",{" } else { "{" })
+        for c in 0..r.columns.len() {
+            if c > 0 { out.push_byte(',') }
+            std.json.push_str(mut out, r.columns[c].name)
+            out.push_byte(':')
+            match r.cell(i, c) {
+                .Some(.Int(n)) => out.push_i64(n)
+                .Some(.Real(x)) => out.push_str("$x")
+                .Some(.Text(t)) => std.json.push_str(mut out, std.text.from_utf8_lossy(t))
+                _ => out.push_str("null")
+            }
+        }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    out.to_str() ?? ""
+}

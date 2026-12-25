@@ -1,351 +1,161 @@
 ---
 name: keyword-research
-description: "Discover, validate, cluster, and prioritize SEO topics and search intent into brand/keyword-plan.md. Answers: what should we write about next and which keywords actually deserve a page? Prefer openseo for measured volume and KD when connected. For building a batch page roadmap, see seo-machine. For writing one article, see seo-content."
----
-## On Activation
-
-1. Check if `brand/` directory exists in the project root.
-2. If it does, read available files: `voice-profile.md`, `positioning.md`, `audience.md`, `creative-kit.md`, `stack.md`, `learnings.md`.
-3. Apply any loaded brand context to enhance output quality.
-4. If `brand/` does not exist, proceed without it — this skill works standalone.
-
-> **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
-
-## Backend Selection
-
-Prefer measured KD/volume/CPC/intent/SERP/GSC via `openseo` when OpenSEO is configured; otherwise Exa-stack validation with metrics marked `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
-
-# /keyword-research -- Data-Backed Keyword Strategy
-
-Most keyword research is backwards. People start with tools, get overwhelmed by
-data, and end up with a spreadsheet they never use.
-
-This skill starts with strategy. What does your business need? Who are you trying
-to reach? What would make them find you? Then it validates with live search data
-and builds a content plan that actually makes sense.
-
-No expensive tools required. Systematic thinking plus web search.
-
-**Reads:** `positioning.md`, `audience.md`, `competitors.md`, `learnings.md`
-**Writes:** `brand/keyword-plan.md`, `campaigns/content-plan/*.md`
-
+description: "Find out what people type into Google when they need what we sell, and pick the few searches a page of ours can win. Writes brand/keyword-plan.md and a brief for the first page. Use for: what should we write about, what do people search for, which keywords, what should the blog be about, blog topics, which searches are worth a page, content plan for Google. For writing the page, see seo-content. For many pages at once, see seo-machine. For why a site does not rank, see seo-audit."
 ---
 
-## Iteration Detection
+# Keyword research
 
-Before starting, check whether `./brand/keyword-plan.md` has been filled in. `mktg init` writes `brand/keyword-plan.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment.
-
-### If keyword-plan.md IS FILLED IN --> Refresh Mode
-
-Do not start from scratch. Instead:
-
-1. Read the existing plan.
-2. Present a summary of the current keyword strategy:
-   ```
-   EXISTING KEYWORD PLAN (last updated {date})
-   Pillars: {Pillar 1} {N} clusters {priority} · {Pillar 2} {N} {priority} · {Pillar 3} {N} {priority}
-   Top keywords: {kw1} {priority} · {kw2} {priority} · {kw3} {priority}
-   Content briefs: {N} created, {N} published
-
-   What would you like to do?
-   ① Refresh with new SERP data  ② Add a new topic area  ③ Re-prioritize clusters
-   ④ Full rebuild from scratch   ⑤ Generate briefs for top keywords
-   ```
-
-3. Process the user's choice:
-   - Option ① --> Re-run web search for existing keywords, update priorities based on fresh data
-   - Option ② --> Gather new seed keywords, run full expansion, merge into existing plan
-   - Option ③ --> Re-score all clusters with updated business context
-   - Option ④ --> Full process from scratch
-   - Option ⑤ --> Skip to content brief generation for highest-priority unfilled clusters
-
-4. Before overwriting, show a compact diff of what changed (new clusters, priority changes, removals) and ask: "Save these changes? (y/n)"
-
-5. Only overwrite after explicit confirmation.
-
-### If keyword-plan.md IS MISSING OR BLANK --> Full Research Mode
-
-Proceed to the full process below.
-
----
+Five to ten searches in order, each with the page that should answer it, why we can win it, and a brief for the first one. A small team writes one page a week at best, so the order is the work.
 
 ## The Core Job
 
-Transform a business context into a **prioritized content plan** with:
-- Keyword clusters organized by topic
-- Priority ranking based on opportunity and live SERP data
-- Content type recommendations
-- Individual content briefs for top keywords
-- A clear "start here" action
+For each search that goes into the plan, three questions have a yes:
 
-**Output format:** Clustered keywords mapped to content pieces, prioritized by
-business value, competitive opportunity, and search demand. Saved to disk as
-a keyword plan and individual content briefs.
+1. **Does it bring buyers?** Whoever types this could need us, now or soon.
+2. **Can we get onto the first page?** Seen from who stands there today, not hoped.
+3. **Do we have something to say?** Experience, numbers, pictures or an answer that the ten others do not have.
 
----
+Two yes out of three goes on the list for later.
+
+## Start
+
+Read `brand/positioning.md`, `audience.md`, `competitors.md` and `learnings.md` if they are there. Missing the offer or the buyer? Ask for both in one message.
+
+**Blank form.** `mktg init` writes `brand/keyword-plan.md` as a blank form, so a file that is there may still be empty. `mktg brand freshness --json` says `template` for it: that is a first run. Without the CLI, it is blank when every value is still a hint in an HTML comment. When it is filled in, keep what is there: say which pages are out and how they do (`mktg seo places`), then change only the lines that changed. The section `OpenSEO Sync` belongs to a program, so leave it as it is.
+
+**Numbers, the free ones first:**
+
+1. `mktg seo overview --json` has everything measured so far, with source and day. No site yet? `mktg seo set --site harborcoffee.example --country US --json`.
+2. `found` is empty? Ask for the export from Search Console (Performance, Export, Download ZIP), then `mktg seo found --file <zip> --json`. Free, and the only numbers that Google itself counted.
+3. `mktg seo ideas "coffee subscription" --dry-run --json` says what it costs to ask. After their yes, the same without `--dry-run` gives volume, difficulty from 0 to 100, and intent.
+4. They have Ahrefs, Semrush or OpenSEO? Keep those numbers with the rest: `mktg seo save ideas --source ahrefs --input '{"rows":[{"words":"office coffee subscription","volume":320,"difficulty":18}]}' --json`.
+
+**None of these?** The work can still be done. Look at real results with `firecrawl_search` or your own web search. Write `unknown` for volume and difficulty. A number out of your memory is an invented one, also with a `~` in front.
 
 ## The Process
 
-```
-SEED --> EXPAND --> SEARCH --> CLUSTER --> VALIDATE --> PRIORITIZE --> MAP --> BRIEF
-```
-
-1. **Seed** -- Generate initial keywords from business context and brand memory
-2. **Expand** -- Use the 6 Circles Method to build the full list
-3. **Search** -- Pull live SERP data: autocomplete, People Also Ask, competitor rankings
-4. **Cluster** -- Group related keywords into content pillars
-5. **Validate** -- Run 4-check pillar validation with live competitive data
-6. **Prioritize** -- Score by opportunity, business value, and search evidence
-7. **Map** -- Assign clusters to specific content pieces
-8. **Brief** -- Generate individual content briefs for top priorities
-
----
-
-## Before Starting: Gather Context
-
-Get these inputs before generating anything. If brand memory files exist, pre-fill
-what you can and confirm with the user.
-
-1. **What do you sell/offer?** (1-2 sentences)
-   - Pre-fill from: ./brand/positioning.md
-2. **Who are you trying to reach?** (Be specific)
-   - Pre-fill from: ./brand/audience.md
-3. **What is your website?** (To understand current content)
-4. **Who are 2-3 competitors?** (Or help identify them)
-   - Pre-fill from: ./brand/competitors.md
-5. **What is the goal?** (Traffic? Leads? Sales? Authority?)
-6. **Timeline?** (Quick wins or long-term plays?)
-
-If brand memory supplies 3+ of these, present what you found and ask for
-confirmation rather than re-asking:
-
-```
-  From your brand profile:
-
-  ├── Offer       "{from positioning.md}"
-  ├── Audience    "{from audience.md}"
-  ├── Competitors {list from competitors.md}
-  └── Positioning "{angle from positioning.md}"
-
-  Does this still look right? And two more
-  questions:
-
-  1. What is the goal -- traffic, leads, sales,
-     or authority?
-  2. Timeline -- quick wins or long-term plays?
-```
-
----
+Six phases, then the plan and the first brief. Phase 3 decides most: do not skip it because you have numbers.
 
 ## Phase 1: Seed Generation
 
-From the business context (and brand memory if loaded), generate 20-30 seed
-keywords covering:
+**Trigger:** "what should we write about", "what should the blog be about", "what do i write about", "is the blog dead"
 
-**Direct terms** -- What you actually sell
-> "AI marketing automation", "fractional CMO", "marketing workflows"
-
-**Problem terms** -- What pain you solve
-> "can't keep up with content", "marketing team too small", "don't understand AI"
-
-**Outcome terms** -- What results you deliver
-> "faster campaign execution", "10x content production", "marketing ROI"
-
-**Category terms** -- Broader industry terms
-> "marketing automation", "AI marketing", "growth marketing"
-
-**Brand-aligned terms** -- From positioning if loaded
-> If positioning is "The Anti-Agency" → seed "agency alternatives", "in-house marketing",
-> "DIY marketing strategy"
-> If positioning is "AI-First Marketing" → seed "AI marketing tools", "automated campaigns",
-> "machine learning marketing"
-
----
+Ten to twenty starting points in the words of the customer. Good places: the language in `audience.md`, questions in their inbox, what people ask at the counter or on calls, the names of what they buy instead. The company's own words for its product come last, because nobody else types them.
 
 ## Phase 2: Expand (The 6 Circles Method)
 
-> See references/keyword-examples.md for detailed expansion techniques.
+**Trigger:** "what do people search for", "what do people type into google"
 
-1. **What You Sell** -- Direct product/service terms
-2. **Problems You Solve** -- Pain points and challenges
-3. **Outcomes You Deliver** -- Results and benefits
-4. **Your Unique Positioning** -- Differentiators
-5. **Adjacent Topics** -- Related audience interests
-6. **Entities to Associate With** -- People, brands, tools
+| Circle | For a coffee shop that delivers |
+|---|---|
+| What you sell | coffee subscription, coffee beans delivered |
+| The problem | coffee tastes bitter, how long do coffee beans keep |
+| The result | best coffee at home without a machine |
+| What makes you different | freshly roasted coffee same week |
+| What lies next to it | coffee grinder for beginners, how much coffee per cup |
+| Names people know | [big rival] alternative, [rival] vs [rival] |
 
----
+Add what makes a search exact: for whom, where, how much, "vs", "without", "for offices". The exact ones have fewer searches and more buyers. `mktg seo ideas "<seed>"`, or `seo.find-ideas` when Studio is open, adds what people really type. Say the price first. Forty to eighty lines are plenty.
 
-## Phase 3: Web Search Validation
+A shop with a door: searches with a town or "near me" are mostly answered by the map. The business entry on Google comes before a page.
 
-Use `openseo` when connected for measured volume/KD; otherwise validate SERPs and search intent using the web-search workflow in [references/validation-and-output.md](references/validation-and-output.md) (which also contains a full worked example).
+## Phase 3: Look at who stands there
 
-## Phase 4: Cluster
+For the twenty best candidates, open the results and read the first ones.
 
-Group expanded keywords (including web search discoveries) into content pillars
-using the hub-and-spoke model:
+| You see | It means |
+|---|---|
+| Forums, old answers, pages that miss the question | Nobody has written the good page yet. Go |
+| Small sites like ours among big ones | Can be won with a better page |
+| Only big brands and well known magazines | Not now. Take a more exact version |
+| Shops and product pages | People want to buy. An article will not come up |
+| Guides and how-to pages | People want to learn. A product page will not come up |
+| Google answers it right on the page | Few clicks. Take it only when being named is enough |
 
-```
-                    [PILLAR]
-                 Main Topic Area
-                      |
-        +-------------+-------------+
-        |             |             |
-   [CLUSTER 1]   [CLUSTER 2]   [CLUSTER 3]
-    Subtopic       Subtopic       Subtopic
-        |             |             |
-    Keywords      Keywords      Keywords
-```
+What stands there says which kind of page Google wants for this search. Build that kind. Note the questions the results answer, and the one they leave open: it becomes the angle of our page.
 
-### Identifying Pillars (5-10 per business)
+## Phase 4: One page for each need
 
-A pillar is a major topic area that could support:
-- One comprehensive guide (3,000-8,000 words)
-- 3-7 supporting articles
-- Ongoing content expansion
+Two searches go on one page when mostly the same pages come up for both. Different pages, different need: two pages. This is safer than judging by the words. Three or more pages on one subject get a main page that links to them.
 
-Ask: "Could this be a complete guide that thoroughly covers the topic?"
+## Phase 5: What do we have already?
 
-### Clustering Process
-
-1. **Group by semantic similarity** -- Keywords that mean similar things
-2. **Group by search intent** -- Keywords with same user goal
-3. **Identify the pillar keyword** -- The broadest term in each group
-4. **Identify supporting keywords** -- More specific variations
-5. **Attach PAA questions** -- Map People Also Ask questions to the cluster they belong to
-6. **Note competitor coverage** -- Mark which competitors cover this cluster
-
-> See references/keyword-examples.md for example cluster with search data.
-
----
-
-## Phase 5: Pillar Validation
-
-> See references/keyword-examples.md for validation criteria.
-
-Validate: search volume, competition, content-market fit, business alignment.
-
----
+Search `site:<our domain> <search>`, or read the sitemap. A page about it is there? Improve that one. Two of our own pages for one search get in each other's way.
 
 ## Phase 6: Prioritize
 
-Not all keywords are equal. Score each cluster using both strategic assessment
-AND live search evidence from Phase 3.
+**Trigger:** "which searches should we go after", "which google searches matter most"
 
-Score each cluster on three dimensions:
+Volume and difficulty come from `mktg seo ideas` (`seo.find-ideas` when Studio is open), the rest from the results you opened.
 
-- **Business Value** (High/Medium/Low): How directly does this connect to revenue? Commercial intent keywords close to purchase = High. Educational/authority content = Medium. Top-of-funnel brand awareness = Low.
-- **Opportunity** (High/Medium/Low): What does the SERP data show? Forums ranking, outdated content, thin results = High opportunity. DR 80+ sites with comprehensive content = Low.
-- **Speed to Win** (Fast/Medium/Long): Low competition with unique expertise = Fast (3 months). Moderate competition = Medium (6 months). High competition needing authority = Long (9-12 months).
+1. **Nearly there.** `near` in the overview: we stand at place 4 to 20. Improving that page is the shortest way.
+2. **Ready to buy, and can be won.** Price, "for offices", "alternative", "vs", delivery.
+3. **Questions on the way to buying** where we know something the others do not.
+4. **Later:** everything out of reach, and what brings readers who never buy.
 
-**Priority:** High Value + High Opportunity + Fast = DO FIRST. High + High + Medium = DO SECOND. Medium + High + Fast = QUICK WIN. High + Low = LONG PLAY. Low value = BACKLOG.
+Is a search out of reach for a site as young as ours? [The table and how sure a number is](references/dr-cap-and-confidence.md): read it before you put a search in the first ten.
 
-### DR-Cap + Confidence Labels (mandatory filters)
-Apply **DR-cap** (`KD > DR + buffer` → `out_of_reach` → BACKLOG) and tag every keyword with a 3-tier `confidence` label (`high`/`medium`/`estimated`). Table + output schema: `references/dr-cap-and-confidence.md`.
+Give a time only as an experience: a new page often needs two to six months. Never promise a place.
 
----
+## Write the plan
 
-## Phase 7: Map to Content
+`brand/keyword-plan.md`:
 
-For each priority cluster, assign a content type (Pillar Guide, How-To, Comparison, Listicle, Use Case, or Definition), match to search intent (Informational, Commercial, Transactional), and place in the content calendar (Tier 1-4 over 12 weeks).
+```markdown
+# Keyword Plan
+Checked <YYYY-MM-DD>, <country>. Numbers from <source>, or unknown.
 
-Use PAA questions to build article outlines — each PAA question becomes an H2, aligning content structure with what Google knows people are asking.
+## Primary
+| Keyword | Intent | Volume | Difficulty | Priority | Confidence | Page | Why we can win it |
+|---|---|---|---|---|---|---|---|
+| <coffee subscription for offices> | <buy> | <320> | <18> | <1> | <medium> | <new: /offices> | <three forum threads on page one, no price anywhere> |
 
-> See references/keyword-examples.md for content type tables, intent matching rules, calendar tiers, and PAA-driven outline examples.
+## Secondary
+<the same table: worth a page after the first ones>
 
----
+## Long-tail
+- <exact search>: goes into <which page above>
 
-## Phase 8: Content Brief Generation
-
-> See references/keyword-examples.md for brief template and keyword plan format.
-
-Generate briefs for top-priority keywords: target keyword, search intent, content type, SERP snapshot, PAA questions, outline, angle.
-
----
-
-## Output Format
-
-See `references/keyword-examples.md` for the full terminal output template and keyword plan file format. Use the premium formatting system for terminal output (box-drawing characters, section headers) and standard markdown for files saved to disk.
-
----
-
-## Chain to /seo-content
-
-After presenting the keyword plan, actively offer to chain into content
-creation for the top-priority keyword:
-
-```
-  ──────────────────────────────────────────────
-
-  READY TO WRITE?
-
-  Your top-priority keyword is "{keyword}" with
-  a content brief ready at
-  ./campaigns/content-plan/{slug}.md
-
-  I can write this article now using /seo-content.
-  It will use your brand voice, the content brief,
-  and the SERP data I just gathered.
-
-  → "Write it" to start /seo-content now
-  → "Not yet" to save the plan and stop here
-
-  ──────────────────────────────────────────────
+## Left out
+- <search>: <why, so that nobody starts it again>
 ```
 
-If the user says "write it" or similar, hand off to /seo-content with:
-- The content brief file path
-- The keyword plan context
-- The SERP analysis from Phase 3
-- Brand memory context already loaded
+Five to ten lines under Primary. For the first one to three, a brief in `marketing/content-plan/<slug>.md`, which `seo-content` takes up:
 
----
+```markdown
+# <Working title>
+- **Search:** <main one>, also <those on the same page>
+- **They want:** <what the reader wants to have done after reading>
+- **Kind of page:** <guide, comparison, product page>, because <that is what stands there>
+- **Stands there now:** <three results: address, and what is missing in each>
+- **Ours has:** <the thing only we can say, and what proves it>
+- **Questions to answer:** <in the order the reader has them>
+- **What to do next:** <one thing, on which page>
+```
 
-> See references/keyword-examples.md for a complete worked example.
+## Check
 
----
+- Every number has a source and a day, or says `unknown`.
+- You opened the results for each Primary search yourself.
+- No two lines want the same page.
+- A stranger could start on the first brief without asking you.
 
-## What This Skill Does NOT Do
+## Hand back
 
-This skill provides **strategic direction backed by search data**, not:
-- Exact search volume numbers (use paid tools like exa MCP or web search for precision)
-- Automated rank tracking (different tool category)
-- Content writing (use /seo-content skill after brief generation)
-- Technical SEO audits (different skill set)
-- Link building strategy (separate from content strategy)
+Show the first three with one reason each, say where to start, and ask for a yes. Then:
 
-The output is a validated, prioritized plan with content briefs. Execution
-is handled by /seo-content and other downstream skills.
+```bash
+mktg seo set --follow "coffee subscription for offices, coffee beans delivered" --json
+mktg seo fixes --json
+```
 
----
+The first follows the chosen searches, and `mktg seo places` later shows whether the pages work. The second has each search as a ready move for `mktg grow propose`: one goes into the plan at a time, and they agree to it there.
 
-> See references/keyword-examples.md for free tools.
+Back to `/cmo` with the first search, its brief and the date. Next is `seo-content`, or `competitor-alternatives` for a "vs" or "alternative" page. What people ask an assistant instead of Google is `ai-seo`. With an OpenSEO account, `openseo` checks places on a schedule. Save what surprised you with `mktg brand append-learning`.
 
----
+## Anti-Patterns
 
-## How This Skill Connects to Others
-
-**keyword-research** creates the content strategy. Then: /seo-content writes articles from briefs, /positioning-angles finds the angle for each piece, /direct-response-copy handles commercial-intent landing pages, /content-atomizer repurposes pillar content, and /lead-magnet creates assets for top-of-funnel keywords.
-
----
-
-## The Test
-
-A good keyword research output is data-backed (SERP evidence, not intuition), actionable (clear "start here" with a brief ready), prioritized (ranked by opportunity), realistic (acknowledges competition), strategic (connects to business goals), specific (content types and outlines, not just keywords), and executable (briefs ready for /seo-content). If the output is "here's 500 keywords, good luck" — it failed.
-
----
-
-## Progressive Enhancement Levels
-
-| Level | Context Available | Output Quality |
-|-------|------------------|---------------|
-| L0 | Product name only, no web search | Basic seed keywords, strategic clusters, estimated priorities |
-| L1 | + brand files (positioning, audience) | Brand-aligned keywords, audience-informed clusters |
-| L2 | + competitors.md | Competitor gap analysis, differentiated content strategy |
-| L3 | + web search available | Live SERP data, validated priorities, PAA-driven outlines |
-| L4 | + existing keyword-plan.md (refresh) | Evolved plan with trend tracking, updated priorities |
-
----
-
-## Feedback
-
-After delivering the keyword plan, append learnings to `brand/learnings.md` when the user provides feedback on what worked or what they changed.
+- **Go for the biggest number.** "Coffee" has millions of searches and no buyer for a small shop.
+- **Write about what the company likes to talk about.** Nobody searches for "our method". It can be the angle of a page, never its search.
+- **Fill a calendar for twelve weeks.** After the third page you know more than now. Plan three, then look.
+- **Copy the plan of a rival.** They may come up because of their name. Look at what they leave open.

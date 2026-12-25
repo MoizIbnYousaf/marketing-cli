@@ -1,0 +1,134 @@
+/// Who to write to today and why now, at most five. The rest of the table stands behind it. As `src/core/leads/today.ts`.
+namespace core.leads
+
+const MOST_TODAY: u64 = 5
+const FRESH_DAYS: i64 = 60
+/// What tells most that now is the moment, first.
+priv fn weight(kind: str) -> f64 { match kind { "asked" | "complained" => 5.0, "raised" | "changed tools" => 4.0, "hiring" => 3.0, _ => 2.0 } }
+
+priv fn Signal.happened(s: Signal) -> str needs { std.sys.Clock } { if s.on is .Some(on) { on.clone() } else { core.days.of(s.seen) } }
+pub fn Row.newest_signal(r: Row) -> Option<Signal> needs { std.sys.Clock } { r.best_signal("", { _ => 0.0 }) }
+/// The one that weighs most since that day, and of those the newest.
+priv fn Row.best_signal(r: Row, since: str, weighs: |str| -> f64) -> Option<Signal> needs { std.sys.Clock } {
+    let best: Option<(Signal, str, f64)> = .None
+    for s in r.signals {
+        let (on, much) = (s.happened(), weighs(s.kind))
+        if on < since { continue }
+        if best is .Some((_, had, most)) && (most > much || (most == much && had >= on)) { continue }
+        best = .Some((s.clone(), on, much))
+    }
+    if best is .Some((s, _, _)) { .Some(s.clone()) } else { .None }
+}
+
+@derive(std.Json)
+pub struct Letter { pub to: Option<str>, pub subject: str, pub text: str }
+/// Somebody to write to today. `kind`: "first" was never written to, "again" is the one follow-up, "back" said "not now"
+/// and that time is over. `message`: as it would go out, with who writes and how to say no.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Pick {
+    pub kind: str
+    pub checked: Checked
+    pub why: str
+    pub signal: Option<Signal>
+    pub message: Option<Letter>
+    pub in_the_way: Option<str>
+    pub id: str
+    pub name: str
+    pub site: Option<str>
+    pub score: Option<u64>
+    pub reason: str
+    pub contact: Option<Contact>
+}
+/// `waiting`: how many could be written to in all.
+pub struct Today { pub picks: Vec<Pick>, pub waiting: u64 }
+
+priv fn Row.kind_on(r: Row, today: str) -> Option<str> {
+    if r.is_follow_up_due(today) { return .Some("again") }
+    match r.state {
+        .New => .Some("first")
+        .NotNow if r.until is .Some(until) && until <= today => .Some("back")
+        _ => .None
+    }
+}
+priv fn Row.why_now(r: Row, kind: str, s: Score, signal: Option<Signal>) -> str {
+    if kind == "again" { return "No answer since ${r.sent[r.sent.len() - 1].on}. One more, and then it is enough" }
+    if r.draft is .Some(d) { return d.why.clone() }
+    if kind == "back" { return "They said not now, until ${r.until ?? ""}" }
+    if signal is .Some(one) { return one.say.clone() }
+    let reason = s.reason()
+    if reason == "" { "It is in your list" } else { reason }
+}
+
+/// The best first: a message that is ready, a reason why now, then how well it fits. The same table always gives the same
+/// five.
+pub fn Leads.today(l: Leads, on: str) -> Today needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } {
+    let fresh = core.days.add(on, -FRESH_DAYS)
+    let able: Vec<(u64, f64)> = []
+    for i in 0..l.rows.len() {
+        let r = l.rows[i]
+        let .Some(kind) = r.kind_on(on) else { continue }
+        let s = r.score(l.fit, l.columns)
+        if s.out is .Some(_) { continue }
+        let signal: f64 = if r.best_signal(fresh, { k => weight(k) }) is .Some(one) { 40.0 * weight(one.kind) } else { 0.0 }
+        able.push((i, (if r.draft is .Some(_) { 1000.0 } else { 0.0 }) + (if kind == "first" { 0.0 } else { 300.0 }) + signal + (s.score ?? 0.0)))
+    }
+    let names: Vec<str> = [l.rows[a.0].name.clone() for a in able]
+    let places = ground.text.name_places(names)
+    let order: Vec<u64> = [i for i in 0..able.len()]
+    order.sort_by({ a, b => if able[a].1 == able[b].1 { places[a].cmp(places[b]) } else { core.rank.falling(able[a].1, able[b].1) } })
+    let picks: Vec<Pick> = []
+    for at in order {
+        if picks.len() == MOST_TODAY { break }
+        let r = l.rows[able[at].0]
+        // An older version let some back in who had asked to be left alone.
+        if l.forgotten.knows(r.named()) { continue }
+        picks.push(l.pick(r, r.kind_on(on) ?? "first", fresh))
+    }
+    Today { picks, waiting: able.len() }
+}
+priv fn Leads.pick(l: Leads, r: Row, kind: str, fresh: str) -> Pick needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } {
+    let s = r.score(l.fit, l.columns)
+    let signal = r.best_signal(fresh, { k => weight(k) })
+    let message: Option<Letter> = if r.draft is .Some(d) { .Some(Letter { to: if r.contact is .Some(c) { c.address.clone() } else { .None }, subject: d.subject.clone(), text: if l.sender is .Some(from) { d.whole(from) } else { d.text.clone() } }) } else { .None }
+    Pick {
+        kind: kind.clone(), checked: r.checked(l.columns), why: r.why_now(kind, s, signal), signal: if signal is .Some(_) { signal } else { r.newest_signal() }, message, in_the_way: l.in_the_way(r)
+        id: r.id.clone(), name: r.name.clone(), site: r.site.clone(), score: s.whole(), reason: s.reason(), contact: r.contact.clone()
+    }
+}
+
+/// What the messages so far taught, for who to look for next.
+@derive(std.Json)
+pub struct Learned { pub written: u64, pub answered: u64, pub customers: u64, pub best: Option<str> }
+/// A check says something once there are a few on both sides of it.
+const ENOUGH: u64 = 5
+/// `.None` before anybody was written to.
+pub fn Leads.learned(l: Leads) -> Option<Learned> {
+    let out = Learned { written: 0, answered: 0, customers: 0, best: .None }
+    let checks: Vec<Check> = if l.fit is .Some(fit) { fit.checks.clone() } else { [] }
+    // Of those that pass a check and of those that do not: how many there are, and how many answered.
+    let told: Vec<(u64, u64, u64, u64)> = Vec.filled(checks.len(), (0u64, 0u64, 0u64, 0u64))
+    for r in l.rows {
+        if r.state is .Customer { out.customers += 1 }
+        if r.sent.is_empty() { continue }
+        let good: u64 = if r.state is .Answered | .Customer { 1 } else { 0 }
+        out.written += 1
+        out.answered += good
+        for i in 0..checks.len() {
+            match r.passes(checks[i].when, l.columns) {
+                .Some(true) => told[i] = (told[i].0 + 1, told[i].1 + good, told[i].2, told[i].3)
+                .Some(false) => told[i] = (told[i].0, told[i].1, told[i].2 + 1, told[i].3 + good)
+                .None => ()
+            }
+        }
+    }
+    if out.written == 0 { return .None }
+    let widest: f64 = -1.0
+    for i in 0..checks.len() {
+        let (yes, a, no, b) = told[i]
+        if yes < ENOUGH || no < ENOUGH { continue }
+        let gap = std.f64.abs(a.to_f64() / yes.to_f64() - b.to_f64() / no.to_f64())
+        if gap > widest { widest = gap; out.best = .Some("${checks[i].say}: $a of $yes answered, and $b of $no of the others") }
+    }
+    .Some(out)
+}

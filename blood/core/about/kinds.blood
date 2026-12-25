@@ -1,0 +1,108 @@
+/// What a file is by its first bytes, never by its name, and what a drawing or an icon says about a brand.
+namespace core.kinds
+
+/// "svg", "png", "jpg", "webp", "gif", "ico", "woff2", "woff", "ttf" or "otf".
+pub fn of(b: [u8]) -> Option<str> {
+    if starts(b, 0, [0x89, 'P', 'N', 'G']) { return .Some("png") }
+    if starts(b, 0, [0xff, 0xd8, 0xff]) { return .Some("jpg") }
+    if starts(b, 0, [0, 0, 1, 0]) { return .Some("ico") }
+    if starts(b, 0, [0, 1, 0, 0]) { return .Some("ttf") }
+    for (mark, kind) in [("GIF8", "gif"), ("wOF2", "woff2"), ("wOFF", "woff"), ("OTTO", "otf"), ("true", "ttf")] { if starts(b, 0, std.bytes.of_str(mark)) { return .Some(kind.clone()) } }
+    if starts(b, 0, std.bytes.of_str("RIFF")) && starts(b, 8, std.bytes.of_str("WEBP")) { return .Some("webp") }
+    let head = std.text.from_utf8_lossy(b[0..std.num.min(b.len(), 2_000)])
+    if ground.rx.of(r"^\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*|<!DOCTYPE svg[^>]*>\s*)*<svg[\s>]", "i").test(ground.text.without_start(head, "\u{feff}")) { .Some("svg") } else { .None }
+}
+priv fn starts(b: [u8], at: u64, mark: [u8]) -> bool { at + mark.len() <= b.len() && b[at..at + mark.len()] == mark }
+pub fn is_letters(kind: str) -> bool { kind is "woff2" | "woff" | "ttf" | "otf" }
+
+/// A drawing that runs something, or fetches something, is not kept.
+pub fn is_plain_svg(text: str) -> bool {
+    let inside = r#"["']?\s*(?!#|data:image\/(?:png|jpe?g|webp);)"#
+    !ground.rx.of("<script|<foreignObject|<!ENTITY|\\son[a-z]+\\s*=|javascript:|(?:href|src)\\s*=\\s*[\"']\\s*(?!#|data:image\\/(?:png|jpe?g|webp);)[^\"'\\s]|url\\(\\s*$inside|@import", "i").test(text)
+}
+
+/// A drawing says how large it is with its box, or with its sides.
+pub fn has_size(svg: str) -> bool { size(svg) is .Some(_) }
+/// How wide and how high.
+pub fn size(svg: str) -> Option<(f64, f64)> {
+    let tag = if ground.rx.of(r"<svg\b[^<>]*>", "i").first(svg, 0) is .Some(f) { f.text(svg, 0) } else { return .None }
+    let box = ground.rx.of(r#"viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)"#, "i").first(tag, 0)
+    let (wide, high) = if box is .Some(f) { (f.text(tag, 1), f.text(tag, 2)) } else { (side(tag, "width"), side(tag, "height")) }
+    let (w, h) = (ground.text.number(wide) ?? 0.0, ground.text.number(high) ?? 0.0)
+    if w > 0.0 && h > 0.0 { .Some((w, h)) } else { .None }
+}
+priv fn side(tag: str, name: str) -> str { if ground.rx.of("\\s$name\\s*=\\s*[\"']([\\d.]+)(?:px)?[\"']", "i").first(tag, 0) is .Some(f) { f.text(tag, 1) } else { "" } }
+
+/// The colours a drawing is painted with, as it writes them.
+pub fn paints(svg: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in ground.rx.of(r#"(?:fill|stroke|stop-color)\s*[=:]\s*["']?\s*(#[\da-f]{3,8}|rgb\([^()]*\))"#, "gi").all(svg) {
+        let one = std.text.ascii_lower_str(f.text(svg, 1))
+        if out.len() < 12 && !out.contains(one) { out.push(one) }
+    }
+    out
+}
+
+/// The strongest colour an icon is mostly made of. Reads plain 8-bit PNG files, which nearly every icon is (w3.org/TR/png).
+pub fn colour_of_png(b: [u8]) -> Option<str> {
+    if of(b) != .Some("png") || b.len() < 33 { return .None }
+    let (width, height) = (big(b, 16), big(b, 20))
+    let channels: u64 = match b[25] { 6 => 4, 2 => 3, 3 => 1, _ => return .None }
+    if b[24] != 8 || b[28] != 0 || width == 0 || height == 0 || width > 4_200_000 / height { return .None }
+    let (packed, palette): (Vec<u8>, Vec<u8>) = ([], [])
+    let at: u64 = 8
+    while at + 12 <= b.len() {
+        let len = big(b, at)
+        if at + 12 + len > b.len() { break }
+        let body = b[at + 8..at + 8 + len]
+        if starts(b, at + 4, std.bytes.of_str("IDAT")) { packed.push_bytes(body) }
+        if starts(b, at + 4, std.bytes.of_str("PLTE")) { palette = body.to_vec() }
+        at += 12 + len
+    }
+    let row = width * channels
+    let .Ok(raw) = try std.compress.deflate.inflate_zlib(packed, .{ max_out: (row + 1) * height + 64 }) else { return .None }
+    if raw.len() < (row + 1) * height { return .None }
+    main_of(mut raw, .{ width, height, channels }, palette)
+}
+@derive(Copy)
+struct Grid { width: u64, height: u64, channels: u64 }
+
+priv fn main_of(mut raw: Vec<u8>, g: Grid, palette: [u8]) -> Option<str> {
+    let row = g.width * g.channels
+    let counts: std.BTreeMap<u64, u64> = std.BTreeMap.new<u64, u64>()
+    let total: u64 = 0
+    for y in 0..g.height {
+        let from = y * (row + 1) + 1
+        let filter = raw[from - 1]
+        for x in 0..row {
+            let left = if x >= g.channels { raw[from + x - g.channels].to_i64() } else { 0i64 }
+            let up = if y > 0 { raw[from + x - row - 1].to_i64() } else { 0i64 }
+            let corner = if y > 0 && x >= g.channels { raw[from + x - row - 1 - g.channels].to_i64() } else { 0i64 }
+            let add = match filter { 1 => left, 2 => up, 3 => (left + up) / 2, 4 => nearest(left, up, corner), _ => 0i64 }
+            raw[from + x] = ((raw[from + x].to_i64() + add) & 255).to_u8()
+        }
+        let x: u64 = 0
+        while x < g.width {
+            let at = from + x * g.channels
+            x += std.num.max(1, g.width >> 7)
+            if g.channels == 4 && raw[at + 3] < 200 { continue }
+            let (r, green, b) = if g.channels == 1 { let i = raw[at].to_u64() * 3; (lit(palette, i), lit(palette, i + 1), lit(palette, i + 2)) } else { (raw[at].to_u64(), raw[at + 1].to_u64(), raw[at + 2].to_u64()) }
+            let key = ((r >> 3) << 10) | ((green >> 3) << 5) | (b >> 3)
+            counts.insert(key, (counts.get_cloned(key) ?? 0) + 1)
+            total += 1
+        }
+    }
+    let best: Option<(str, u64)> = .None
+    for (key, n) in counts.entries_cloned() {
+        let hex = core.colour.of_parts([key >> 10, (key >> 5) & 31, key & 31], 31)
+        if n.to_f64() > total.to_f64() * 0.03 && core.colour.strength(hex) > 0.2 && !(best is .Some((_, most)) && most >= n) { best = .Some((hex, n)) }
+    }
+    if best is .Some((hex, _)) { .Some(hex) } else { .None }
+}
+priv fn lit(palette: [u8], i: u64) -> u64 { if i < palette.len() { palette[i].to_u64() } else { 0 } }
+priv fn nearest(left: i64, up: i64, corner: i64) -> i64 {
+    let guess = left + up - corner
+    let (a, b, c) = (std.i64.abs(guess - left), std.i64.abs(guess - up), std.i64.abs(guess - corner))
+    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+}
+priv fn big(b: [u8], at: u64) -> u64 { let n: u64 = 0; for i in 0..4 { n = n << 8 | b[at + i].to_u64() }; n }

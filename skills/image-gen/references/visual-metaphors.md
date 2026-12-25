@@ -43,8 +43,8 @@ These metaphors appear in every AI-generated marketing image. Avoid them:
 - Human silhouette with glowing brain (for "AI")
 - Gears meshing (for "integration" or "process")
 - Puzzle pieces connecting (for "teamwork" or "solutions")
-- Rocket ship (for "launch" — unless the product literally launches rockets)
-- Handshake (for "partnership" — unless the visual is genuinely distinctive)
+- Rocket ship (for "launch", unless the product literally launches rockets)
+- Handshake (for "partnership", unless the visual is genuinely distinctive)
 - Light at the end of a tunnel (for "solutions")
 - Iceberg (for "hidden complexity")
 

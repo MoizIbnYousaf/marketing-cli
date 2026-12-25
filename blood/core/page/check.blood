@@ -1,0 +1,319 @@
+/// Looks at a page the way people will meet it, on a phone and on a computer, before anybody is shown it.
+///
+/// While it is looked at, the page gets its own files from Studio and what stands on the web. Nothing else, least of all
+/// something on this computer. What the page did to its own functions changes nothing: the script that looks
+/// (core/page/look.js) runs in a world of its own.
+namespace core.page_check
+
+/// The script that looks, and the one that listens from the start. They lie in this program.
+pub shareable extern service Scripts {
+    fn listen() -> u64 = "core_page_listen"
+    fn look() -> u64 = "core_page_look"
+    /// For a picture ([[core.picture]]): what measures it, and what draws it without a browser.
+    fn measure() -> u64 = "core_page_measure"
+    fn mac() -> u64 = "core_page_mac"
+}
+pub bundle Looking = { ground.cmem.CMemory, ground.hash.CommonCrypto, Scripts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+
+/// What Studio has at an address of the page. Nothing larger than [[LARGEST]] fits through the pipe to the browser, so
+/// whoever answers says `TooLarge` without reading it.
+pub enum Got { Served { status: u16, headers: Vec<(str, str)>, body: Vec<u8> }, TooLarge, Nothing }
+pub const LARGEST: u64 = 33_554_432
+
+/// How wide and how high.
+pub const PHONE: (u64, u64) = (390, 844)
+pub const COMPUTER: (u64, u64) = (1440, 900)
+const WORLD: str = "mktg"
+/// The body arrives here unpacked, so these say something that is not true any more.
+const OF_THE_WIRE: [str; 3] = ["content-encoding", "content-length", "transfer-encoding"]
+
+/// It never fails. After `ms` it says that the page was not checked. `address`: where Studio has the page,
+/// `<origin>/shut/<token>/<path in the project>`. `get` is asked for all that lies under that token.
+pub fn look(address: str, ms: u64, get: |str| -> Got from { get }) -> core.page_says.Look needs { Looking } {
+    let .Some(bin) = core.browser.find() else { return unchecked("that takes Chrome, Edge, Brave or Chromium, and there is none on this computer") }
+    let seen = sights(bin, address, [PHONE, COMPUTER], ms, get) catch { b => return unchecked(b.why) }
+    core.page_says.look(seen[0], seen[1])
+}
+pub fn unchecked(why: str) -> core.page_says.Look { .{ state: .Unchecked, why: .Some("The page was not checked: $why."), faults: [], more: 0 } }
+
+/// The page at each of these sizes, all at the same time. It fails when one of them did not get to its end.
+pub fn sights(bin: str, address: str, sizes: [(u64, u64)], ms: u64, get: |str| -> Got from { get }) -> Vec<core.page_says.Sight> needs { Looking } fails { core.browser.Broken } {
+    let top = top_of(address) ?? fail core.browser.Broken { why: "it has no address in Studio" }
+    let b = core.browser.open(bin, ms)?
+    let seen = try seen_by(mut b, address, top, sizes, get)
+    b.close()
+    seen?
+}
+
+/// Everything of the project has an address that begins like this.
+priv fn top_of(address: str) -> Option<str> { .Some(ground.rx.of("^https?://[^/]+/shut/[^/]+/", "").first(address, 0)?.text(address, 0)) }
+
+/// A name on the web that leads to this computer gets nowhere either: nothing here has its certificate.
+priv fn permitted(address: str, local_only: bool) -> bool {
+    (!local_only || !address.starts_with("https:")) && may_go_on(address)
+}
+
+priv fn may_go_on(address: str) -> bool { ["data:", "blob:", "about:"].any({ s => address.starts_with(s) }) || (address.starts_with("https://") && (try core.public.url(address)) is .Ok(_)) }
+
+/// What an address means to somebody who writes the page: a file of the project, "/..." for one at the top of a site, or a
+/// host on the web.
+priv fn name_of(address: str, top: str) -> Option<str> {
+    let (u, home) = (std.url.parse(address) ?? return .None, std.url.parse(top) ?? return .None)
+    if u.scheme != home.scheme || u.host != home.host || u.port != home.port { return .Some(if u.host == "" { "${u.scheme}:" } else if u.port is .Some(p) { "${u.host}:$p" } else { u.host.clone() }) }
+    let .Some(path) = ground.text.after(u.path, home.path) else { return .Some(u.path.clone()) }
+    let plain = ""
+    .Some(if (try std.url.decode_component(path, mut plain)) is .Ok(_) { plain } else { path })
+}
+
+// --- The tabs
+
+struct Tab {
+    id: str
+    session: str
+    local_only: bool = false
+    /// Its first document is the page, and it stays that.
+    has_page: bool = false
+    /// Why it did not get the page itself.
+    trouble: Option<str> = .None
+    missing: Vec<str> = []
+    /// Where the page went by itself. It did not get there.
+    away: Vec<str> = []
+}
+priv fn note(mut all: Vec<str>, what: str) { if !all.contains(what) { all.push(what.clone()) } }
+
+@derive(std.Copy, std.Json)
+struct Plain {}
+@derive(std.Json)
+struct Behavior { behavior: str }
+@derive(std.Json)
+struct Pattern { @std.Json(rename: "urlPattern") url: str }
+@derive(std.Json)
+struct Patterns { patterns: Vec<Pattern> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct NewTab { url: str, browser_context_id: str, new_window: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Attach { target_id: str, flatten: bool }
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Metrics { width: u64, height: u64, device_scale_factor: u64, mobile: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Script { source: str, world_name: str }
+@derive(std.Json)
+struct Go { url: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct World { frame_id: str, world_name: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Run { expression: str, context_id: f64, await_promise: bool, return_by_value: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Heard { rule: str, address: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Seen { found: Vec<core.page_says.Found> = [], refused: Vec<Heard> = [], too_long: bool = false }
+
+priv fn seen_by(mut b: core.browser.Browser, address: str, top: str, sizes: [(u64, u64)], get: |str| -> Got from { get }) -> Vec<core.page_says.Sight> needs { ground.cmem.CMemory, Scripts } fails { core.browser.Broken } {
+    let (tabs, all) = inspect(mut b, address, top, sizes, false, get)?
+    [sight(all[i], tabs[i], top)? for i in 0..tabs.len()]
+}
+
+/// Both callers get a new browser context for each page and only the files
+/// admitted by the same project frame. A local preview never visits the web.
+priv fn inspect(mut b: core.browser.Browser, address: str, top: str, sizes: [(u64, u64)], local_only: bool, get: |str| -> Got from { get }) -> (Vec<Tab>, Vec<std.json.Value>) needs { ground.cmem.CMemory, Scripts } fails { core.browser.Broken } {
+    // These setup calls return no data. Protocol errors still abort the operation.
+    let _ = b.ask("Browser.setDownloadBehavior", Behavior { behavior: "deny" }, "")?
+    // Asked for once for the whole browser, so frames, workers and new windows are in it.
+    let _ = b.ask("Fetch.enable", Patterns { patterns: [Pattern { url: "*" }] }, "")?
+    let listen = ground.cmem.text_at(Scripts.listen())
+    let look = if local_only { PLATE.clone() } else { ground.cmem.text_at(Scripts.look()) }
+    let tabs: Vec<Tab> = []
+    for (width, height) in sizes {
+        // A window of its own each: the browser draws nothing in a tab that lies behind another.
+        let context = core.shape.said(b.ask("Target.createBrowserContext", Plain {}, "")?, "browserContextId")
+        let id = core.shape.said(b.ask("Target.createTarget", NewTab { url: "about:blank", browser_context_id: context, new_window: true }, "")?, "targetId")
+        let session = core.shape.said(b.ask("Target.attachToTarget", Attach { target_id: id.clone(), flatten: true }, "")?, "sessionId")
+        let _ = b.ask("Page.enable", Plain {}, session)?
+        // Without this the listener is left out of a page that has no script of its own.
+        let _ = b.ask("Runtime.enable", Plain {}, session)?
+        let _ = b.ask("Emulation.setDeviceMetricsOverride", Metrics { width, height, device_scale_factor: 1, mobile: false }, session)?
+        let _ = b.ask("Page.addScriptToEvaluateOnNewDocument", Script { source: listen.clone(), world_name: WORLD.clone() }, session)?
+        tabs.push(Tab { id, session, local_only })
+    }
+    let asked: Vec<u64> = []
+    for t in tabs { asked.push(b.send("Page.navigate", Go { url: address.clone() }, t.session)?) }
+    let went = answers(mut b, mut tabs, top, asked, get)?
+    asked.clear()
+    for i in 0..tabs.len() {
+        if core.shape.text(went[i], "errorText") is .Some(_) { fail core.browser.Broken { why: tabs[i].trouble.clone() ?? "the browser could not open it" } }
+        // In this world the page has no say: what it did to its own functions is not there.
+        asked.push(b.send("Page.createIsolatedWorld", World { frame_id: core.shape.said(went[i], "frameId"), world_name: WORLD.clone() }, tabs[i].session)?)
+    }
+    let worlds = answers(mut b, mut tabs, top, asked, get)?
+    asked.clear()
+    for i in 0..tabs.len() { asked.push(b.send("Runtime.evaluate", Run { expression: look.clone(), context_id: core.shape.number(worlds[i], "executionContextId") ?? 0.0, await_promise: true, return_by_value: true }, tabs[i].session)?) }
+    let all = answers(mut b, mut tabs, top, asked, get)?
+    (tabs, all)
+}
+
+/// An immutable, local proof of a page. A missing browser or unsupported
+/// document leaves the caller free to use its static HTML reader.
+pub struct Plate { pub png: Vec<u8>, pub layout: str }
+
+@derive(std.Copy, std.Json)
+struct Clip { x: u64 = 0, y: u64 = 0, width: u64, height: u64, scale: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shot { format: str = "png", capture_beyond_viewport: bool = true, clip: Clip }
+
+/// Bound the backing store by actual decoded pixels, including high density displays.
+priv fn backing_size(width: u64, minimum: u64, tall: f64) -> Option<Clip> {
+    if width == 0 || !(tall >= minimum.to_f64() && tall <= 15_000.0) || tall * width.to_f64() > 14_000_000.0 { return .None }
+    let height = tall.to_u64()
+    if height.to_f64() != tall { return .None }
+    let scale: u64 = if height * width <= 3_500_000 && height <= 7_500 { 2 } else { 1 }
+    .Some(Clip { width, height, scale })
+}
+
+pub fn plate(address: str, phone: bool, get: |str| -> Got from { get }) -> Option<Plate> needs { Looking } {
+    let bin = core.browser.find()?
+    let top = top_of(address)?
+    // The static reader remains available if Chromium is missing or closes early.
+    let .Ok(b) = (try core.browser.open(bin, 6_000)) else { return .None }
+    let got = try photograph(mut b, address, top, if phone { PHONE } else { COMPUTER }, get)
+    b.close()
+    // No image replaces the local layout on a failed or incomplete capture.
+    match got { .Ok(p) => .Some(p), .Err(_) => .None }
+}
+
+priv fn photograph(mut b: core.browser.Browser, address: str, top: str, size: (u64, u64), get: |str| -> Got from { get }) -> Plate needs { ground.cmem.CMemory, Scripts } fails { core.browser.Broken } {
+    let (tabs, all) = inspect(mut b, address, top, [size], true, get)?
+    let page = core.shape.child(core.shape.child(all[0], "result"), "value")
+    let (width, high) = size
+    if !tabs[0].away.is_empty() || core.shape.number(page, "width") != .Some(width.to_f64()) {
+        fail core.browser.Broken { why: "the page did not settle at the requested size" }
+    }
+    let tall = core.shape.number(page, "height") ?? 0.0
+    // Do not show a truncated picture. Keep an upper bound on decoded memory.
+    let .Some(clip) = backing_size(width, high, tall) else { fail core.browser.Broken { why: "the page does not fit in a single picture" } }
+    let asked = b.send("Page.captureScreenshot", Shot { clip }, tabs[0].session)?
+    let shots = answers(mut b, mut tabs, top, [asked], get)?
+    let data = core.shape.said(shots[0], "data")
+    if data.is_empty() || data.len() > LARGEST { fail core.browser.Broken { why: "the picture did not fit" } }
+    let png = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { _ => fail core.browser.Broken { why: "the picture was not complete" } }
+    Plate { png, layout: ground.js.compact(page) }
+}
+
+priv fn sight(answer: std.json.Value, t: Tab, top: str) -> core.page_says.Sight fails { core.browser.Broken } {
+    let wrong = core.shape.child(answer, "exceptionDetails")
+    let seen = if wrong is .Null { ground.js.decoded<Seen>(ground.js.compact(core.shape.child(core.shape.child(answer, "result"), "value"))) } else { Option<Seen>.None }
+    if seen is .None && t.away.is_empty() {
+        let said = core.shape.said(core.shape.child(wrong, "exception"), "description").split("\n")[0]
+        fail core.browser.Broken { why: "something in the page stopped it (${if said == "" { "no answer" } else { said }})" }
+    }
+    // One that goes away before it has a body stays empty, and there is nothing more to say about it.
+    let s = seen ?? Seen {}
+    let out = core.page_says.Sight { found: s.found, too_long: s.too_long, refused: [], missing: t.missing.clone() }
+    let heard = s.refused
+    for a in t.away { heard.push(Heard { rule: "away", address: a.clone() }) }
+    for h in heard {
+        let from = if h.address == "eval" { h.address.clone() } else { name_of(h.address, top) ?? "" }
+        if from == "" { continue }
+        // Nothing at the top of the site belongs to the page, so that is a wrong address and not a matter of the policy.
+        if from.starts_with("/") { note(mut out.missing, from) } else { out.refused.push(.{ rule: h.rule.clone(), from }) }
+    }
+    out
+}
+
+// --- What the browser asks for
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Paused { request_id: str, request: Request, resource_type: str, frame_id: str }
+@derive(std.Json)
+struct Request { url: str, method: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Navigation { frame_id: str, url: str, disposition: str }
+
+@derive(std.Json)
+struct Header { name: str, value: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Fulfil { request_id: str, response_code: u16, response_headers: Vec<Header>, body: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Fails { request_id: str, error_reason: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Goes { request_id: str }
+@derive(std.Copy, std.Json)
+struct Dialog { accept: bool }
+
+/// The answers to these questions, in their order. Until they are all there, the browser gets what it asks for.
+priv fn answers(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, asked: [u64], get: |str| -> Got from { get }) -> Vec<std.json.Value> fails { core.browser.Broken } {
+    let out: Vec<Option<std.json.Value>> = [.None for _ in asked]
+    let left = asked.len()
+    while left > 0 {
+        let s = b.next()?
+        if s.id is .Some(id) {
+            // The other ones answer to what nobody waits for.
+            for i in 0..asked.len() { if asked[i] == id {
+                if s.error is .Some(e) { fail core.browser.Broken { why: e.message.clone() } }
+                out[i] = .Some(s.result.clone())
+                left -= 1
+            } }
+            continue
+        }
+        let params = ground.js.compact(s.params)
+        match s.method ?? "" {
+            "Fetch.requestPaused" => { if ground.js.decoded<Paused>(params) is .Some(p) { settle(mut b, mut tabs, top, p, get)? } }
+            // The page's own process says this, before its answer to the look. Its request may be heard of after that.
+            "Page.frameRequestedNavigation" => {
+                if ground.js.decoded<Navigation>(params) is .Some(n) && n.disposition == "currentTab" { for i in 0..tabs.len() { if tabs[i].id == n.frame_id { note(mut tabs[i].away, n.url) } } }
+            }
+            "Page.javascriptDialogOpening" => { let _ = b.send("Page.handleJavaScriptDialog", Dialog { accept: false }, s.session_id ?? "")? }
+            _ => {}
+        }
+    }
+    [a.clone() ?? .Null for a in out]
+}
+
+priv fn settle(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, p: Paused, get: |str| -> Got from { get }) fails { core.browser.Broken } {
+    let url = p.request.url
+    let tab: Option<u64> = .None
+    for i in 0..tabs.len() { if tabs[i].id == p.frame_id { tab = .Some(i) } }
+    let is_page = p.resource_type == "Document" && tab is .Some(_)
+    // A page that opens another one, or itself again, would take the check away with it.
+    let is_other = if tab is .Some(i) { is_page && tabs[i].has_page } else { false }
+    if !is_other && url.starts_with(top) {
+        if is_page && tab is .Some(i) { tabs[i].has_page = true }
+        let got = if p.request.method == "GET" { get(url) } else { Got.Nothing }
+        let trouble: Option<str> = .None
+        match got {
+            .Served { status, headers, body } => {
+                if !is_page || status == 200 {
+                    if status == 404 && tab is .Some(i) { note(mut tabs[i].missing, name_of(url, top) ?? url) }
+                    let response_headers: Vec<Header> = []
+                    for (name, value) in headers { if !OF_THE_WIRE.any({ w => w == std.text.ascii_lower_str(name) }) { response_headers.push(Header { name: name.clone(), value: value.clone() }) } }
+                    let _ = b.send("Fetch.fulfillRequest", Fulfil { request_id: p.request_id.clone(), response_code: status, response_headers, body: std.enc.base64_str(body, .Standard) }, "")?
+                    return
+                }
+                trouble = .Some("Studio answered $status")
+            }
+            .TooLarge => { trouble = .Some("the file is larger than 32 MB") }
+            .Nothing => {}
+        }
+        if is_page && tab is .Some(i) { tabs[i].trouble = trouble }
+    } else if !is_other && permitted(url, tabs.any({ t => t.local_only })) {
+        let _ = b.send("Fetch.continueRequest", Goes { request_id: p.request_id.clone() }, "")?
+        return
+    } else if !is_other && tab is .Some(i) && (name_of(url, top) ?? "").starts_with("/") && name_of(url, top) != .Some("/favicon.ico") {
+        note(mut tabs[i].missing, name_of(url, top) ?? url)
+    }
+    let _ = b.send("Fetch.failRequest", Fails { request_id: p.request_id.clone(), error_reason: "Aborted" }, "")?
+}

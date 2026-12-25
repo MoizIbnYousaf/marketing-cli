@@ -1,0 +1,70 @@
+/// Which workers do what, so that a slow answer to one never holds up another.
+///
+/// The thread that answers everybody does what stands in [[server.addresses.here]] by itself. What takes a
+/// post back begins there too: nothing of it goes out any more, whatever the workers are busy with. Each kind
+/// of the rest has workers of its own, so the most that a slow program can hold is the workers of its kind. A call for
+/// which none is free waits for one. Only past a thousand of them is one refused, with a 503.
+namespace server.lanes
+
+pub struct Pools { pub yes: http.WorkerPool, pub stops: http.WorkerPool, pub folders: http.WorkerPool, pub outside: http.WorkerPool }
+
+/// A body that a worker reads.
+const LARGE: u64 = 262_144
+
+pub fn pools() -> Pools needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
+    Pools { yes: some(2)?, stops: some(4)?, folders: some(3)?, outside: some(8)? }
+}
+priv fn some(workers: u64) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
+    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1_024 }, workers })?
+}
+
+pub fn Pools.close(all: Pools) { all.each { p => p.close() } }
+pub fn Pools.release(move all: Pools) {
+    let Pools { yes, stops, folders, outside } = move all
+    yes.release(); stops.release(); folders.release(); outside.release()
+}
+priv fn Pools.each(all: Pools, what: http.WorkerPool -> ()) { what(all.yes); what(all.stops); what(all.folders); what(all.outside) }
+
+/// What is answered here at once goes out through [[server.wait.Room]], so [[server.wait.Lane]] stands in front.
+pub layer Lanes(app: server.routes.App, of: Pools): http.WorkerLane needs { server.routes.Here, server.wait.Room } {
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { provide { http.WorkerLane.FromPool(of.outside) } { http.WorkerLane.is_closed() } }
+    fn max_response_bytes() -> u64 { http.DEFAULT_WORKER_MAX_RESPONSE_BYTES }
+
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        let all = claim(of.yes, reactor_id, wake.share()) && claim(of.stops, reactor_id, wake.share()) && claim(of.folders, reactor_id, wake.share())
+        if !all { wake.release(); return false }
+        claim(of.outside, reactor_id, move wake)
+    }
+    fn release_reactor(reactor_id: u64) {
+        of.each { p => provide { http.WorkerLane.FromPool(p) } { http.WorkerLane.release_reactor(reactor_id) } }
+    }
+    fn in_flight() -> u64 { of.yes.in_flight() + of.stops.in_flight() + of.folders.in_flight() + of.outside.in_flight() }
+
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        match app.runs(meta, req) {
+            .Yes => submit(of.yes, reactor_id, conn, meta, move req, move body)
+            .Folders => submit(of.folders, reactor_id, conn, meta, move req, move body)
+            .Outside => submit(of.outside, reactor_id, conn, meta, move req, move body)
+            .Stops => {
+                // Reading four pictures takes a moment, in which nobody else would be answered.
+                if req.body_bytes().len() < LARGE && server.routes.first(app, meta, req) is .Some(r) { server.wait.Room.answer(conn, r); return .Ok(()) }
+                submit(of.stops, reactor_id, conn, meta, move req, move body)
+            }
+            _ => { server.wait.Room.answer(conn, server.routes.here(app, meta, req)); .Ok(()) }
+        }
+    }
+
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let n: u64 = 0
+        of.each { p => provide { http.WorkerLane.FromPool(p) } { n += http.WorkerLane.drain_into(reactor_id, mut out) } }
+        n
+    }
+}
+
+priv fn claim(pool: http.WorkerPool, reactor_id: u64, move wake: http.OffloadWake) -> bool needs { http.SseHub } {
+    provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.claim_reactor(reactor_id, move wake) }
+}
+priv fn submit(pool: http.WorkerPool, reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> needs { http.SseHub } {
+    provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) }
+}

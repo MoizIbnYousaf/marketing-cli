@@ -1,0 +1,116 @@
+/// The actions that are the person's and that an agent may pass their yes on for: what to ask them, what they see first,
+/// and what takes it back. What stays in the window alone has no line here. The road is [[server.their_yes]].
+namespace server.theirs
+
+/// `everywhere`: it is for the whole computer, and not only for this project. `talk_counts`: words from the talk count
+/// too, which is only right for an answer that sends, spends and deletes nothing.
+pub struct Theirs { pub kind: core.gate.Kind = .Changes, pub say: str, pub everywhere: bool = false, pub talk_counts: bool = false }
+
+/// `.None`: an agent may do this with this input by itself, or not at all.
+pub fn needs_yes(name: str, a: server.asked.Asked) -> Option<Theirs> needs { core.World } fails { core.Refusal } {
+    if of_post(name, a) is .Some(q) {
+        let kind: core.gate.Kind = if q is .Again { .. } { .Sends } else { .Changes }
+        return .Some(Theirs { kind, say: core.posts.question_of(a.id()?, q)? })
+    }
+    let is_on = core.shape.yes(a.body, "on")
+    match name {
+        "rule.sender" => .Some(Theirs { say: "Shall ${sender(a.maybe("adapter"))} post to ${core.posts.called(a.must("platform"))} from now on?" })
+        "account.remove" => .Some(Theirs { say: core.removal.ASKS, everywhere: true })
+        "timer.set" if is_on => .Some(Theirs { say: core.timer.ASKS, everywhere: true })
+        "seo.weekly" if is_on => .Some(Theirs { say: "Shall I look at your site and your places again each week?" })
+        "aeo.weekly" if is_on => .Some(Theirs { say: "Shall I ask the AI engines the same questions again each week?" })
+        "plan.answer" => .Some(Theirs { talk_counts: true, say: match a.must("answer") { "yes" => "Shall we do this?", "skip" => "Shall we leave this out?", _ => "What should be different about this?" } })
+        "notebook.answer" => .Some(Theirs {
+            talk_counts: true
+            say: if a.must("part") == "customers" { "Where did your last customers come from?" } else {
+                match a.maybe("choice") ?? "yes" { "later" => "Shall I ask you again later?", "not-for-us" => "Shall I leave this alone?", "take-back" => "Shall this be open again?", _ => "Shall I do this?" }
+            }
+        })
+        _ => if name.starts_with(LEADS) && core.leads.theirs(name[LEADS.len()..]) is .Some(t) { .Some(Theirs { say: t.ask.clone() }) } else { .None }
+    }
+}
+const LEADS: str = "leads."
+
+/// Of a post. Leaving one out needs a yes only where it may be out: they are the only one who can look.
+priv fn of_post(name: str, a: server.asked.Asked) -> Option<core.posts.Question> {
+    let platform = a.must("platform")
+    match name {
+        "post.approve" => .Some(.Approve)
+        "post.retry" => .Some(.Again { platform, looked: a.maybe("notOut") is .Some(_) })
+        "post.found" => .Some(.Found { platform, url: a.maybe("url") })
+        "post.skip" => if a.body.get_view("notOut") is .Some(looked) { .Some(.NotThere { platforms: core.shape.names(looked) }) } else { .None }
+        _ => .None
+    }
+}
+priv fn sender(adapter: Option<str>) -> str { if adapter is .Some(a) { core.posts.called(a) } else { "nothing" } }
+
+pub bundle Shows = { core.World, core.seo.Buying, core.sources.Asks, server.command.Mktg }
+
+/// All of it, as it is now. It reads and changes nothing.
+pub fn shows(name: str, a: server.asked.Asked) -> Vec<core.yes.Leaving> needs { Shows } fails { core.Refusal } {
+    if of_post(name, a) is .Some(q) { return core.posts.shown_for(a.id()?, q)? }
+    let root = core.Place.root()
+    match name {
+        "rule.sender" => {
+            let platform = a.must("platform")
+            let parts: Map<str, str> = Map.new()
+            parts.insert("now", sender(core.rules.standing(platform)?.adapter))
+            parts.insert("from now on", sender(a.maybe("adapter")))
+            [.{ what: "What posts to ${core.posts.called(platform)}", parts }]
+        }
+        "account.remove" => {
+            let would = server.command.Mktg.run(["accounts", "remove", a.name.clone(), "--dry-run"], .None, server.send.ASK).data()?
+            let gone = core.shape.child(would, "removed")
+            [core.removal.shown(core.shape.said(gone, "name"), core.shape.said(gone, "platform"), (core.shape.child(would, "waitingPosts").as_f64() ?? 0.0).to_u64())]
+        }
+        "timer.set" => {
+            let would = server.command.Mktg.run(["outbox", "timer", "on", "--dry-run"], .None, server.send.ASK).data()?
+            [core.timer.shown([w.as_str() ?? "" for w in core.shape.list(would, "command")])]
+        }
+        "seo.weekly" => [core.seo.weekly_leaves(root)?]
+        "aeo.weekly" => [core.aeo.weekly_leaves(root)?]
+        "plan.answer" => {
+            let out: Vec<core.yes.Leaving> = []
+            if core.growth.load(root)?.plan_view() is .Some(plan) {
+                for m in plan.moves {
+                    if m.id != a.name { continue }
+                    let parts: Map<str, str> = Map.new()
+                    for (part, value) in [("how", m.ours.clone()), ("takes", m.takes.clone()), ("it works when", m.sign.clone()), ("it ends when", m.stop.clone()), ("week", core.growth.said_number(m.week))] { parts.insert(part.clone(), value.clone()) }
+                    out.push(.{ what: m.title.clone(), parts })
+                }
+            }
+            out
+        }
+        "notebook.answer" => [core.notebook.shown_for(root, a.must("part"), a.maybe("choice"))?]
+        _ => if name.starts_with(LEADS) { core.leads.load(root)?.shows(name[LEADS.len()..], a.input()) } else { [] }
+    }
+}
+
+/// What the person presses to take it back, read before it is done. `.None`: nothing does.
+pub fn back(name: str, a: server.asked.Asked) -> Option<core.activity.Back> needs { core.World } fails { core.Refusal } {
+    let input = std.json.object()
+    match name {
+        "timer.set" | "seo.weekly" | "aeo.weekly" => input.push("on", .Bool { value: false })
+        "rule.sender" => {
+            let platform = a.must("platform")
+            input.push("adapter", ground.js.of(core.rules.standing(platform)?.adapter))
+            input.push("platform", .Str { value: platform })
+        }
+        "notebook.answer" => {
+            if a.must("part") == "customers" || a.maybe("choice") == .Some("take-back") { return .None }
+            input.push("part", .Str { value: a.must("part") })
+            input.push("choice", .Str { value: "take-back" })
+        }
+        "leads.sender" => {
+            let .Some(was) = core.leads.load(core.Place.root())?.sender else { return .None }
+            return .Some(.{ action: name.clone(), input: core.shape.picked(ground.js.of(was), ["name", "business", "address", "reason"]) })
+        }
+        "leads.sent" => {
+            input.push("id", .Str { value: a.must("id") })
+            input.push("state", .Str { value: "new" })
+            return .Some(.{ action: "leads.mark", input: input.finish() })
+        }
+        _ => return .None
+    }
+    .Some(.{ action: name.clone(), input: input.finish() })
+}

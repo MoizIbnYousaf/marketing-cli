@@ -1,0 +1,255 @@
+/// Reading the business, and saving what the agent wrote about it. Each step reads where things stand from the files, does
+/// its own part and saves.
+namespace core.start
+
+/// What reading a site takes.
+pub bundle Web = { core.about.Sites, core.site.walk.Reads, std.tasks.Tasks }
+pub bundle Reading = { Walks, Web }
+
+/// Somebody waits, so these few pages are asked for twice as fast as a whole site.
+const MOST_PAGES: u64 = 9
+const WALK_MS: u64 = 6_000
+const BETWEEN_MS: u64 = 500
+const MOST_LETTERS: u64 = 4_000
+const SITE_MS: i64 = 12_000
+
+/// What a stranger finds there, for the rules of the Notebook and for whoever writes. `pages`: each as it came.
+struct Walked { walk: core.site.walk.Walk, pages: Vec<core.site.visit.Visit> }
+priv fn walk_through(address: str) -> Walked needs { core.site.walk.Reads } {
+    let pages: Vec<core.site.visit.Visit> = []
+    let v = core.site.visit.visitor_quick(WALK_MS, BETWEEN_MS)
+    let walk = core.site.walk.walk_reading(address, MOST_PAGES, mut v, { _, _ => () }, { got => pages.push(got.clone()) })
+    let read: Vec<core.site.visit.Visit> = [p.clone() for p in pages if walk.seen.view_of().any({ s => s.page is .Some(_) && s.address == p.address })]
+    Walked { walk, pages: read }
+}
+/// What the other pages say on top of the front page: opening hours, prices, their story.
+priv fn Walked.others(w: Walked, front: str) -> str needs { ground.cmem.CMemory, ground.text.Icu } {
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for l in front.split("\n") { seen.insert(l.clone(), true) }
+    let out: Vec<str> = []
+    for p in w.pages {
+        let u = core.site.address.read(p.address) ?? continue
+        let text = core.html.words_after(p.body, MOST_LETTERS, mut seen)
+        if text != "" { out.push("[${core.site.address.place(u)}${u.path}]\n$text") }
+    }
+    if w.walk.stopped is .Some(why) { out.push("[Not every page was read. $why]") }
+    std.text.join(out, "\n\n")
+}
+
+/// `folder`: the one that was read. `walked`: `.None` when no address of theirs is known, and in a dry run.
+struct Read { facts: core.about.Facts, words: str, missed: Vec<str>, folder: Option<str>, walked: Option<Walked> }
+struct ReadAll { got: Option<Read> = .None, site_problem: Option<str> = .None, closed: Vec<str> = [] }
+
+/// What they told us counts like a page of theirs.
+priv fn facts_of(s: Source) -> core.about.Facts {
+    let f = core.about.Facts {}
+    if s.said is .Some(said) { f.description = core.about.found(ground.text.first_units(said.split("\n")[0], 240), "what you told me") }
+    if s.url is .Some(url) { f.profiles = core.about.profiles_in([url.clone()], "the address you gave") }
+    f
+}
+
+priv fn read_all(s: Source, dry: bool) -> ReadAll needs { Reading } {
+    let root = core.Place.root()
+    let keep = core.about.Keep { root: root.clone(), dry }
+    let out = ReadAll {}
+    let folder: Option<core.about.Reading> = try { .Some(core.about.read_folder(keep, s.folder ?? ".")?) } catch { core.about.Closed { folders, .. } => { out.closed = folders.clone(); .None } }
+    if folder is .Some(f) { out.closed = f.closed.clone() }
+    out.closed = ["${if path == "." { "The folder" } else { "The folder $path" }} could not be opened, so nothing in it was read" for path in out.closed]
+    let given: Option<str> = if s.url is .Some(u) && profile_place(u) is .None { .Some(u.clone()) } else { .None }
+    let named: Option<str> = if given is .Some(_) { given.clone() } else if s.url is .None && folder is .Some(f) && f.site is .Some(one) { .Some(one.value.clone()) } else { .None }
+    let address: Option<str> = if named is .Some(n) && core.site.address.read(n) is .Some(_) { .Some(core.address.href(n)) } else { .None }
+    let invented = core.fetch.invented()
+    let (site, walked) = scope {
+        let site = fork {
+            if given is .Some(url) { let r = core.about.reader(SITE_MS, invented); Option<Result<core.about.Reading, core.about.No>>.Some(try core.about.read_site(keep, url, mut r)) } else { Option<Result<core.about.Reading, core.about.No>>.None }
+        }
+        let walked = fork { if address is .Some(url) && !dry { Option<Walked>.Some(walk_through(url)) } else { Option<Walked>.None } }
+        (site.join_ok(), walked.join_ok())
+    }
+    let front: Option<core.about.Reading> = if site is .Some(.Ok(r)) { .Some(r.clone()) } else { .None }
+    if site is .Some(.Err(no)) { out.site_problem = .Some(no.why.clone()) }
+    if front is .None && folder is .None && s.said is .None { return out }
+
+    let facts: Option<core.about.Facts> = .None
+    if front is .Some(r) { let f = r.facts.clone(); f.best_line = core.about.best_line(r.words, f.headline, "your site", true); facts = .Some(f) }
+    let told = facts_of(Source { url: s.url.clone(), folder: .None, said: s.said.clone() })
+    facts = .Some(if facts is .Some(f) { core.about.joined(f, told) } else { told })
+    if folder is .Some(r) {
+        let f = r.facts.clone()
+        let from = if f.headline is .Some(h) && ground.rx.of("readme", "i").test(h.from) { "README.md" } else { "the project's page" }
+        f.best_line = core.about.best_line(r.words, f.headline, from, false)
+        facts = .Some(core.about.joined(facts ?? core.about.Facts {}, f))
+    }
+    let all = facts ?? core.about.Facts {}
+    if s.url is .None && all.address is .None && folder is .Some(f) { all.address = f.site.clone() }
+
+    let words: Vec<str> = []
+    let first = if front is .Some(r) { r.words.clone() } else { "" }
+    words.push(first.clone())
+    if walked is .Some(w) { words.push(w.others(first)) }
+    if s.said is .Some(said) { words.push("[What they told me]\n$said") }
+    if folder is .Some(f) { words.push(f.words.clone()) }
+    let missed: Vec<str> = []
+    for r in [front.clone(), folder.clone()] { if r is .Some(one) { for m in one.missed { if !missed.contains(m) { missed.push(m.clone()) } } } }
+    let named = s.folder.clone()
+    out.got = .Some(Read { facts: all, words: std.text.join([w.clone() for w in words if w != ""], "\n\n"), missed, folder: if folder is .Some(_) { .Some(named ?? ".") } else { .None }, walked })
+    out
+}
+
+@derive(Copy)
+pub struct GoMode { pub again: bool = false, pub dry: bool = false }
+
+/// Bare, or with something to read: what a program can do by itself, up to the one next step.
+pub fn go_on(asked: Asked, mode: GoMode) -> Done needs { Reading } fails { core.Refusal } {
+    let (again, dry) = (mode.again, mode.dry)
+    step_with(dry, { loaded =>
+        let root = core.Place.root()
+        let before = loaded.state()
+        let is_lost = loaded is .Lost { .. }
+        let is_asked = again || !asked.is_empty()
+        // Whoever only looks gets where things stand, and nothing is read anew.
+        if dry && !is_asked { return look_only([], Talk {}) }
+        // Whoever worked with mktg before the set-up came has nothing to set up, so nothing is read or written down.
+        if before is .None && !is_lost && !is_asked && known(root, core.Place.home()).before { return finish(.None, Talk {}, [])? }
+        if is_lost && !dry { put_aside(root)? }
+        let known = if before is .Some(b) { b.source.clone() } else if loaded is .Lost { url } { Source { url: url.clone() } } else { Source {} }
+        let read: Option<Seen> = if before is .Some(b) { b.read.clone() } else { .None }
+        let had_trouble = read is .Some(r) && r.site_problem is .Some(_)
+        if !again && read is .Some(_) && !had_trouble && asked.source.url is .Some(new) && known.url is .Some(old) && new != old {
+            fail core.invalid("This project was set up from $old", ["To read the other one instead: mktg start $new --again --json", "Another business needs its own folder"])
+        }
+        let source = Source {
+            url: either(asked.source.url, known.url), folder: either(asked.source.folder, known.folder)
+            said: if again && asked.source.said is .Some(_) { asked.source.said.clone() } else { also_said(known.said, asked.source.said) }
+        }
+        let added: Vec<str> = if known.said is .Some(_) && !again && source.said != known.said { ["Added to what they told you before: \"${core.say.one_line(asked.source.said ?? "", 160)}\". Is it an answer, or a change to a line? Pass it on there as well"] } else { [] }
+        let is_new = source.url != known.url || source.said != known.said || (asked.source.folder is .Some(_) && asked.source.folder != known.folder)
+        let words_gone = read is .Some(_) && !core.disk.exists("$root/$WORDS_FILE")
+        let once_more = had_trouble && before is .Some(b) && b.was_away()
+        if read is .Some(_) && !again && !is_new && !words_gone && !once_more { return if dry { look_only([], Talk {}) } else { finish(before, Talk { greet: true }, [])? } }
+
+        let all = read_all(source, dry)
+        let first: Option<str> = if is_lost { .Some(LOST.clone()) } else if asked.local { .Some(if all.got is .Some(_) { ONLY_HERE.clone() } else { "That address only works on your computer." }) } else { .None }
+        if dry {
+            let notes: Vec<str> = [if all.got is .Some(_) { "It could be read. Nothing was written" } else { "Nothing could be read here" }]
+            notes.append_cloned(all.closed)
+            return look_only(notes, Talk { first })
+        }
+        let problem: Option<str> = if all.site_problem is .Some(why) { .Some("${source.url ?? ""} could not be read: $why") } else { .None }
+        // What was read before outlives a site that is down for a moment. Where its words are gone, the next talk tries again.
+        if read is .Some(_) && !is_new && (all.got is .None || (problem is .Some(_) && !had_trouble)) {
+            let notes: Vec<str> = if problem is .Some(p) { ["$p. What was read before still counts"] } else { [] }
+            notes.append_cloned(all.closed)
+            return finish(before, Talk { greet: true }, notes)?
+        }
+        let .Some(got) = all.got else {
+            // An address that cannot be read is kept: the next talk tries it again.
+            let kept: Option<State> = if before is .Some(_) || is_lost || source.url is .Some(_) { .Some(State { source, read: .None, ..before ?? new_state() }) } else { .None }
+            return finish(kept, Talk { first: if asked.local { first } else { .None } }, all.closed)?
+        }
+        core.project.write_all(root, [(WORDS_FILE.clone(), "${got.words}\n")])?
+        let state = before ?? new_state()
+        if kit_text(got.facts) is .Some(kit) { state.write_own(root, KIT, kit)? }
+        // Without a first page there is one thing less to say. A damaged one is told by the brief.
+        let at = if got.folder is .Some(f) { core.project.resolve(root, f) } else { root.clone() }
+        let name = core.about.said(got.facts.name)
+        let site = core.notebook.SiteSeen { walk: if got.walked is .Some(w) { .Some(w.walk.clone()) } else { .None }, name: if name == "" { "your business" } else { name }, can_change: core.notebook.is_made_in(at) }
+        core.notebook.save_first_page(root, core.Place.home(), site) ?? ()
+        state.source = Source { folder: got.folder.clone(), ..source }
+        state.read = .Some(Seen { at: core.now(), facts: got.facts.clone(), missed: got.missed.clone(), site_problem: all.site_problem.clone() })
+        let notes = added
+        if problem is .Some(p) { notes.push(p.clone()) }
+        notes.append_cloned(all.closed)
+        let done = finish(.Some(state), Talk { first, greet: true }, notes)?
+        // Its page comes up once, the first time something was read.
+        if read is .None && !done.studio.open && Beside.show() is .Some(about) { done.notes.push(about.clone()) }
+        done
+    })?
+}
+fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(_) { a.clone() } else { b.clone() } }
+
+// --- The brand
+
+/// Their own words win over what the agent wrote for the same line. What is missing comes from their own page.
+priv fn Lines.with_yours(l: Lines, s: State) -> Lines needs { std.sys.Clock } {
+    let mark = core.lines.whose(.None, core.days.today())
+    let out = l.clone()
+    if out.one_line == "" && s.read is .Some(r) && r.facts.description is .Some(d) { out.one_line = core.lines.with_mark(d.value, .From { place: d.from.clone() }) }
+    if s.yours.name is .Some(w) { out.name = core.lines.with_mark(w, mark) }
+    if s.yours.one_line is .Some(w) { out.one_line = core.lines.with_mark(w, mark) }
+    if s.yours.whom is .Some(w) { out.whom = core.lines.with_mark(w, mark) }
+    if s.yours.sounds is .Some(w) { out.sounds = core.lines.with_mark(w, mark) }
+    out
+}
+
+/// When the agent's words are refused again and again: theirs, as they stand on their own page.
+priv fn own_post(f: core.about.Facts) -> Option<FirstWords> {
+    let words = core.about.said(core.about.either(f.best_line, f.description))
+    if words == "" { return .None }
+    let address = ground.rx.of(r"^https?:\/\/|\/$", "g").replace_all(core.about.said(f.address), { _ => "" })
+    .Some(FirstWords { text: if address == "" { words } else { "$words\n$address" }, why: "These are your own words, and nobody can say it better" })
+}
+
+const TRIES: i64 = 2
+fn to_put_right(n: u64) -> str { "${core.say.count(n, "line", "lines")} to put right" }
+
+/// What the agent wrote: who it is for, how they sound, the goal and the first post.
+pub fn save_brand(raw: std.json.Value, dry: bool) -> Done needs { Walks } fails { core.Refusal } {
+    step_with(dry, { loaded =>
+        let root = core.Place.root()
+        let state = loaded.state() ?? fail stop(NOT_READ)
+        let read = state.read.clone() ?? fail stop(NOT_READ)
+        if state.live is .Some(_) { fail core.invalid("The first post is out already, so the set-up has nothing to write", ["The brand is in brand/. Change it there"]) }
+        let words = texts(root)
+        let k = known(root, core.Place.home())
+        let own: Vec<str> = []
+        for a in [state.source.url.clone() ?? "", core.about.said(read.facts.address)] {
+            if core.site.address.read(a) is .Some(u) { own.push(ground.text.without_start(core.site.address.place(u), "www.")) }
+        }
+        let checked = check_brand(raw, context(root, .Some(state.clone()), words, ""), own, core.days.today(), .{ described: k.described, has_posts: k.has_posts })
+        let long: Option<str> = if checked.post is .Some(p) { does_not_fit(k.place, p.text, .None) } else { .None }
+        let faults = checked.faults.clone()
+        if long is .Some(why) { faults.push("post.text: $why") }
+        if !faults.is_empty() && (dry || state.refused < TRIES) {
+            if !dry { state.refused += 1; save(root, state)? }
+            fail core.invalid("Not saved yet: ${to_put_right(faults.len())}", faults)
+        }
+        if dry { return look_only(["Everything fits. Nothing was written"], Talk {}) }
+
+        let post: Option<FirstWords> = if long is .None { checked.post.clone() } else { .None }
+        if post is .None && state.first_post is .Some(f) { post = .Some(FirstWords { text: f.text.clone(), why: f.why.clone() }) }
+        if post is .None && !k.has_posts { post = own_post(read.facts) }
+        if post is .None && !k.has_posts { fail core.invalid("There is no first post in it yet", faults) }
+        if let_go(state.first_post, false) is .Some(why) { fail core.invalid("The post was not changed", [why]) }
+        if !k.theirs && "${checked.lines.one_line}${checked.lines.whom}${checked.lines.sounds}" != "" {
+            for (file, text) in checked.lines.with_yours(state).texts() { state.write_own(root, file, text)? }
+        }
+        if checked.goal is .Some(g) { state.goal = .Some(g.clone()) }
+        state.yours = Yours {}
+        state.refused = 0
+        state.first_post = if post is .Some(p) {
+            let (place, not): (Option<str>, Option<str>) = if state.first_post.clone() is .Some(f) { (f.place.clone(), f.not.clone()) } else { (.None, .None) }
+            .Some(First { text: p.text.clone(), why: p.why.clone(), place, not })
+        } else { .None }
+        let notes: Vec<str> = ["Left out, because it was wrong three times. $f" for f in faults]
+        notes.append_cloned(checked.notes)
+        let done = finish(.Some(state), Talk { mid: true }, notes)?
+        // It takes fifteen seconds, and nobody waits for it.
+        if std.sys.Env.var("MKTG_LOOK_BEHIND") != .Some("none") { Beside.behind(["notebook", "look", "--json"]) }
+        done
+    })?
+}
+
+/// `mktg init --from`: reads the page the way `mktg start` does, which goes on from there. The refusal says why it could not.
+pub fn read_page(url: str) -> core.from.Page needs { Reading } fails { core.Refusal } {
+    let root = core.Place.root()
+    let _ = go_on(read_source(root, [url.clone()])?, .{})?
+    let state = load(root).state() ?? fail stop("the page could not be read")
+    let seen = state.read.clone() ?? fail stop("the page could not be read")
+    if seen.site_problem is .Some(why) { fail stop(why) }
+    let is_ours = if core.disk.text("$root/brand/$KIT")? is .Some(kit) { state.wrote.lookup(KIT) == .Some(hash_of(kit)) } else { false }
+    core.from.Page {
+        url: url.clone(), title: core.about.said(seen.facts.name), description: core.about.said(seen.facts.description), headings_found: seen.facts.headings.len()
+        files_populated: if is_ours { [KIT.clone()] } else { [] }
+    }
+}

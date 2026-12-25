@@ -1,0 +1,300 @@
+/// Search: is it getting better, what is the next best thing to do, and below it the searches, the
+/// site, the links and the others.
+namespace studio
+
+const SEO_PARTS: [(str, str); 5] = [("", "Searches"), ("site", "Site"), ("links", "Links"), ("others", "Others"), ("setup", "Setup")]
+const EXPORT_PAGE: str = "https://search.google.com/search-console/performance/search-analytics"
+
+/// The section an address names, or the first.
+priv fn seo_part(at: str) -> str { if SEO_PARTS.any({ p => p.0 == at }) { at.clone() } else { "" } }
+
+pub fn search_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side: bool) {
+    let here = seo_part(at)
+    let has_sections = s.has_sections()
+    v.col("seo", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if has_sections {
+            bar(s, mut v, has_side) { mut v =>
+                let stops = if s.seo is .Some(now) { now.stops() } else { 0 }
+                sections(mut v, s.look, [Section { name: name.clone(), to: if to.is_empty() { "/seo" } else { "/seo/$to" }, is_here: here == to, count: if to == "site" && stops > 0 { "$stops" } else { "" }, is_wrong: true } for (to, name) in SEO_PARTS])
+                v.space()
+            }
+        }
+        page(mut v, "search-$here", room, has_sections) { mut v, column =>
+            unread(s, mut v)
+            if s.seo is .Some(now) {
+                if now.site is .None { seo_welcome(s, mut v, column) } else {
+                    match here {
+                        "site" => site_part(s, mut v, now, column)
+                        "links" => links_part(s, mut v, now, column)
+                        "others" => others_part(s, mut v, now, column)
+                        "setup" => seo_setup(s, mut v, now, column)
+                        _ => searches_part(s, mut v, now, column)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Before the first site, and before the first yes to the questions, there is one thing to do and nothing to choose between.
+pub fn Studio.has_sections(s: Studio) -> bool {
+    match s.here() {
+        .Seo { .. } => if s.seo is .Some(now) { now.site is .Some(_) } else { true }
+        .Aeo { .. } => if s.aeo is .Some(now) { now.program.agreed is .Some(_) } else { true }
+        _ => false
+    }
+}
+
+/// The lists of a section that can have thousands of rows.
+pub fn Studio.seo_lists(s: Studio, at: str) -> Vec<Tall> {
+    let here = seo_part(at)
+    let way = ["seo", "search-$here", "middle", "column"]
+    match here {
+        "" => [tall(way, ["places"], "seo-places", TWO_LINES), tall(way, ["places"], "seo-waiting", TWO_LINES), tall(way, ["near"], "seo-near", TWO_LINES), tall(way, ["found"], "seo-found", TWO_LINES), tall(way, ["ideas"], "seo-ideas-list", TWO_LINES)]
+        "site" => {
+            let .Some(now) = s.seo else { return [] }
+            let .Some(health) = now.health else { return [] }
+            let out: Vec<Tall> = []
+            for f in health.faults { if f.pages.len() > MANY && s.opened.contains("fault-${f.id}") { out.push(tall(way, ["faults", f.level.clone(), "fault-${f.id}", "in"], "pages-${f.id}", PAGE_LINE)) } }
+            out
+        }
+        "links" => [tall(way, ["from"], "seo-links", TWO_LINES)]
+        "others" => [tall(way, ["beside"], "seo-others", ONE_LINE)]
+        _ => []
+    }
+}
+
+/// Before the first site: the one line that starts it all.
+priv fn seo_welcome(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    in_column(mut v, "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        title(mut v, "name", "Can people find you?", look.ink)
+        paragraph(mut v, "says", "Type your site. Studio reads it the way Google does, and says what to fix first. It is free and takes about a minute.", look.ink_3)
+        v.spacer("before-line", .Fill, .Fixed(4.0))
+        let is_busy = s.is_doing({ d => d is .Seo { what } && (what is .Site { .. } || what == .CheckSite) })
+        line_to_send(s, mut v, Typing { what: SITE_FIELD, hint: "example.com" }, while_busy(is_busy, "Check my site"), true)
+    }
+}
+
+/// What goes on, or went wrong, whichever section is open.
+pub fn seo_goes_on(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    if now.checking is .Some(far) {
+        standing_out(mut v, look, "next") { mut v =>
+            strong(mut v, "name", "Reading your site", look.ink)
+            paragraph(mut v, "note", "One page a second, so your site does not notice. You can go on with something else.", look.ink_3)
+            progress(mut v, look, "Pages read", far.read, std.f64.max(std.f64.max(far.of, far.read), 1.0), room - 38.0)
+        }
+    } else if now.trouble is .Some(why) { notice(mut v, "trouble", [Bit { text: "The site was not checked. ${ended(why)}", ink: look.bad }], room) }
+}
+
+priv fn searches_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    top_with(mut v, look, [quiet(look, now.about())], now.better.say, if now.better.why.is_empty() { [] } else { [quiet(look, ended(now.better.why))] }, .Nothing, room)
+    clicks(s, mut v, now, room)
+    seo_goes_on(s, mut v, now, room)
+    if now.checking is .None { seo_next(s, mut v, now, room - 38.0) }
+    where_you_come_up(s, mut v, now, room)
+    if now.near.len() > 0 { almost_there(s, mut v, now, room) }
+    found_for(s, mut v, now, room)
+    worth_going_after(s, mut v, now, room)
+}
+
+/// The days it compares: grey before, black now.
+priv fn clicks(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let Option.Some(found) = now.found else { return }
+    let Option.Some(far) = now.better.days else { return }
+    if found.days.len() == 0 { return }
+    let n = std.f64.clamp(far, 0.0, 10_000.0).to_u64()
+    let days = found.days.slice(found.days.len() - std.num.min(2 * n, found.days.len()), found.days.len())
+    if days.len() == 0 { return }
+    in_column(mut v, "clicks", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let says = "Clicks from Google each day, from ${days[0].on} to ${days[days.len() - 1].on}"
+        line_of(mut v, look, "days", Graph { values: [Option.Some(d.clicks) for d in days], from: n, says }, room, 72.0)
+        in_row(mut v, "names", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            in_row(mut v, "before", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "$n days before", TEXT, 13.0, look.ink_3) }
+            in_row(mut v, "now", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "Last $n days", TEXT, 13.0, look.ink_3) }
+        }
+    }
+}
+
+/// Google has no key for this that is quick to get. Its export takes a minute and says the same.
+priv fn how_to_export(look: Look) -> Vec<Bit> {
+    [quiet(look, "In "), Bit { text: "Search Console", ink: look.ink_2, msg: .Some(.Browse { url: EXPORT_PAGE }) }, quiet(look, ", open Performance, press Export, then Download ZIP.")]
+}
+
+priv fn add_export(name: str, is_go: bool) -> Act { Act { key: "export", name: name.clone(), msg: .AskFile { what: .SearchExport }, is_go } }
+pub fn Studio.check_site(s: Studio, name: str, is_go: bool) -> Act { Act { key: "check", name: while_busy(s.is_seo(.CheckSite), name), msg: .Seo { what: .CheckSite }, is_go } }
+
+/// The one next step.
+priv fn seo_next(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let next = now.next
+    let does: Option<str> = if next is .Some(step) { step.does.clone() } else { .None }
+    standing_out(mut v, look, "next") { mut v =>
+        let Option.Some(step) = next else {
+            strong(mut v, "name", "Nothing to do right now", look.ink)
+            paragraph(mut v, "note", "Look again in a week.", look.ink_3)
+            return
+        }
+        strong(mut v, "name", step.say, look.ink)
+        let why: Vec<Bit> = [quiet(look, ended(step.why))]
+        if does is .Some("seo.add-export") { why[0].text.push(" "); for bit in how_to_export(look) { why.push(bit.clone()) } }
+        flow(mut v, "note", why, room, 14.0, LINE)
+        let Option.Some(action) = does else {
+            if now.planned is .Some(planned) { below(mut v) { mut v => open_plan(mut v, look, planned) } }
+            return
+        }
+        below(mut v) { mut v =>
+            match action {
+                "plan.propose" => ask_cmo(s, mut v, "Ask your CMO to plan it", plan_text(step.say, "seo"), true)
+                "seo.add-export" => button(mut v, look, add_export("Choose the file", true))
+                "seo.check-places" => button(mut v, look, Act { key: "places", name: while_busy(s.is_seo(.CheckPlaces), "Look now. ${step.cost ?? ""}".trim()), msg: .Seo { what: .CheckPlaces }, is_go: true })
+                _ => button(mut v, look, s.check_site("Check it now", true))
+            }
+        }
+    }
+}
+
+/// The plan has it, so it goes on there. It stands out while the plan waits for the person.
+pub fn open_plan(mut v: ui.View<Msg>, look: Look, planned: Planned) { button(mut v, look, Act { key: "plan", name: "Open the plan", msg: .Go { to: "/plan" }, is_go: planned.state == "shown" }) }
+
+/// The CMO puts it forward. Once it is in the plan, the answer is given there. `is_short`: in a row with little room.
+pub fn plan_it(s: Studio, mut v: ui.View<Msg>, ask: ToAsk, in_plan: Option<str>, is_short: bool) {
+    if in_plan is .Some(state) { link_of(mut v, "plan", if is_short { state_says(state) } else { "See it in the plan" }, TEXT, 14.0, s.look.ink_2, .Go { to: "/plan" }) }
+        else { ask_cmo(s, mut v, if is_short { "Plan it" } else { "Ask your CMO to plan it" }, ask, false) }
+}
+/// So wide is that in a row.
+priv fn plan_width(s: Studio, mut v: ui.View<Msg>, ask: ToAsk, in_plan: Option<str>) -> f32 {
+    if in_plan is .Some(state) { return v.measure_text(state_says(state), ui.Font.sized(14.0, TEXT)) + 1.0 }
+    if s.is_asked(ask) { v.measure_text("On your CMO's list", ui.Font.sized(13.0, TEXT)) + 1.0 } else { button_width(mut v, Act { key: "ask", name: "Plan it", msg: .Wake }) }
+}
+
+/// A row of a list with what can be done about it behind its last button. `aside` is how wide the rest of it is.
+pub fn more_button(mut v: ui.View<Msg>, look: Look, of: str, name: str) {
+    let button_id = v.scope_id().child("More for $name")
+    tool(mut v, look, "More for $name", studio.signs.MORE, 16.0, .Some(.More { of: "$of/$name", at: button_id }))
+}
+
+/// What else can be done with a row, by what `more_button` said.
+pub fn Studio.seo_choices(s: Studio, of: str) -> Vec<Choice> {
+    if of == "country" {
+        let .Some(now) = s.seo else { return [] }
+        // The one that holds now comes first, then all by their names.
+        let all = [Choice { name: country_name(code), msg: .Seo { what: .Country { code: code.clone() } }, is_now: code == now.country } for code in now.countries]
+        all.sort_by { a, b => if a.is_now != b.is_now { if a.is_now { .Less } else { .Greater } } else { a.name.cmp(b.name) } }
+        return all
+    }
+    let halves = of.splitn("/", 2)
+    if halves.len() < 2 { return [] }
+    let words = halves[1].clone()
+    let follow = Choice { name: "Follow it", msg: .Seo { what: .Follow { words: words.clone() } } }
+    match halves[0] {
+        "place" => [Choice { name: "Stop following", msg: .Seo { what: .Unfollow { words } } }]
+        "found" => [follow]
+        "idea" => [follow, Choice { name: "Not for us", msg: .Seo { what: .DropIdea { words } } }]
+        "beside" => [Choice { name: "Leave out", msg: .Seo { what: .NotBeside { site: words } } }]
+        _ => []
+    }
+}
+
+priv fn where_you_come_up(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let note: Vec<Bit> = if now.places.len() > 0 { [quiet(look, "Looked up on ${s.clock.said_day(now.places[0].at)}.")] }
+        else if now.searches.len() > 0 { [] } else { [quiet(look, "Follow the searches your customers type, and see your place in Google over time.")] }
+    let side: Side = if now.searches.len() > 0 { .Buy { price: now.prices.places.clone(), act: Act { key: "look", name: while_busy(s.is_seo(.CheckPlaces), "Look now"), msg: .Seo { what: .CheckPlaces } } } } else { .Nothing }
+    part(mut v, look, "places", "Where you come up", note, side, room) { mut v =>
+        if now.places.len() > 0 { many_rows(s, mut v, "seo-places", now.places.len(), FIRST, TWO_LINES) { mut v, i => a_place(s, mut v, now.places[i], room) } }
+        if now.waiting.len() > 0 {
+            many_rows(s, mut v, "seo-waiting", now.waiting.len(), FIRST, TWO_LINES) { mut v, i =>
+                row(mut v, look, now.waiting[i]) { mut v =>
+                    named(mut v, look, now.waiting[i], "Not looked up yet", room - 32.0 - row_gap(v))
+                    more_button(mut v, look, "place", now.waiting[i])
+                }
+            }
+        }
+        line_to_send(s, mut v, Typing { what: FOLLOW_FIELD, hint: "Such as fresh coffee beans" }, "Follow", false)
+    }
+}
+
+priv fn a_place(s: Studio, mut v: ui.View<Msg>, p: Followed, room: f32) {
+    let look = s.look
+    let place = if p.place is .Some(n) { much(n) } else { "None" }
+    let moved = p.moved()
+    let number_wide = std.f32.max(64.0, std.f32.max(v.measure_text(place, ui.Font.sized(14.0, STRONG)), v.measure_text(moved, ui.Font.sized(13.0, TEXT)) + 1.0))
+    let line_wide: f32 = if p.line.len() < 2 { 0.0 } else if v.vp().w <= SMALL { 44.0 } else { 64.0 }
+    row(mut v, look, p.words) { mut v =>
+        named(mut v, look, p.words, p.where_to(), room - number_wide - 32.0 - 2.0 * row_gap(v) - (if line_wide > 0.0 { line_wide + row_gap(v) } else { 0.0 }))
+        if line_wide > 0.0 {
+            let says = "Places so far: ${std.text.join([if l.place is .Some(n) { much(n) } else { "none" } for l in p.line], ", ")}"
+            line_of(mut v, look, "line", Graph { values: [l.place for l in p.line], is_low: true, says }, line_wide, 20.0)
+        }
+        in_column(mut v, "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
+            words(mut v, "is", place, STRONG, 14.0, look.ink)
+            in_row(mut v, "moved", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", moved, TEXT, 13.0, match p.change { "up" | "in" => look.up, "down" | "out" => look.bad, _ => look.ink_3 }) }
+        }
+        more_button(mut v, look, "place", p.words)
+    }
+}
+
+priv fn almost_there(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    part(mut v, look, "near", "Almost there", [quiet(look, "You are close to the first places, where most of the clicks go. A better page can move you up.")], .Nothing, room) { mut v =>
+        many_rows(s, mut v, "seo-near", now.near.len(), 3, TWO_LINES) { mut v, i =>
+            let one = now.near[i]
+            let ask = plan_text(fix_near(one.words), "seo")
+            let state = now.in_plan.lookup("near/${one.words}")
+            row(mut v, look, one.words) { mut v =>
+                named(mut v, look, one.words, one.seen(), room - row_gap(v) - plan_width(s, mut v, ask, state))
+                plan_it(s, mut v, ask, state, true)
+            }
+        }
+    }
+}
+
+priv fn found_for(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let is_next = if now.next is .Some(step) { step.does is .Some("seo.add-export") } else { false }
+    let is_counted = if now.found is .Some(found) { found.counted } else { false }
+    let note: Vec<Bit> = if now.found is .Some(found) {
+        [quiet(look, "${if found.counted { "Counted by Google" } else { "An estimate from ${found.source}" }}, ${s.clock.said_day(found.at)}. ${of_many(found.total, "search", "searches")} in all.")]
+    } else if is_next { [] } else {
+        let all = [quiet(look, "Add your numbers from Google, for free. ")]
+        for bit in how_to_export(look) { all.push(bit.clone()) }
+        all
+    }
+    let side: Side = if is_next { .Nothing } else { .Do { act: add_export(if is_counted { "Add newer numbers" } else { "Choose the file" }, false) } }
+    part(mut v, look, "found", "What you are found for", note, side, room) { mut v =>
+        if now.found is .Some(found) && found.rows.len() > 0 {
+            many_rows(s, mut v, "seo-found", found.rows.len(), FIRST, TWO_LINES) { mut v, i =>
+                let one = found.rows[i]
+                row(mut v, look, one.words) { mut v =>
+                    named(mut v, look, one.words, one.seen(), room - 32.0 - row_gap(v))
+                    more_button(mut v, look, "found", one.words)
+                }
+            }
+        }
+        if !is_counted { buy(mut v, look, now.prices.found, Act { key: "estimate", name: while_busy(s.is_seo(.CheckFound), "Get an estimate"), msg: .Seo { what: .CheckFound } }, room) }
+    }
+}
+
+priv fn worth_going_after(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    part(mut v, look, "ideas", "Worth going after", [quiet(look, "Type a word or two from your business to find what people search for around it.")], .Nothing, room) { mut v =>
+        if now.ideas.len() > 0 {
+            many_rows(s, mut v, "seo-ideas-list", now.ideas.len(), FIRST, TWO_LINES) { mut v, i =>
+                let one = now.ideas[i]
+                let ask = plan_text(fix_idea(one.words), "seo")
+                let state = now.in_plan.lookup("idea/${one.words}")
+                row(mut v, look, one.words) { mut v =>
+                    named(mut v, look, one.words, one.worth(), room - 32.0 - 2.0 * row_gap(v) - plan_width(s, mut v, ask, state))
+                    plan_it(s, mut v, ask, state, true)
+                    more_button(mut v, look, "idea", one.words)
+                }
+            }
+        }
+        if now.prices.ideas.can { line_to_send(s, mut v, Typing { what: IDEAS_FIELD, hint: "Such as coffee beans" }, "Find", false) }
+        flow(mut v, "price", now.prices.ideas.bits(look), room, 13.0, LINE)
+    }
+}

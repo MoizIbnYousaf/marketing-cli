@@ -1,0 +1,321 @@
+/// Every address and every action, each in one line with the one function that does it.
+///
+/// Which list of this file a line stands in says who does it, and what it may use: see [[Runs]]. One that starts
+/// `mktg`, asks the outbox, a platform or a service does not compile in the lists that only have [[Here]], so
+/// nothing that waits for others can get onto the thread that answers everybody. [[runs]] reads the lists, and
+/// [[server.table]] keeps the answer in the row of the address. There is no second list to forget.
+namespace server.addresses
+
+/// The store, and files of a known size. Nothing in it waits for another program or the network.
+pub bundle Here = {
+    core.World, server.guard.Door, server.limit.Limit, server.live.Audience, server.command.Callers, server.posts.Stopping, http.SseHub, server.bell.Bell, server.accounts.SigningIn, server.connect.Shown, server.setup.Last, server.ways.Ways,
+    server.jobs.Jobs, server.brand_start.Blanks, server.brand_start.Wishes, server.awake.Reads, server.films.Films, server.seo.Check, server.leads.Jobs, server.aeo.Round, server.made.Desk
+}
+/// The same, and what [[ground.files.change]] needs to wait for its turn.
+pub bundle OnFiles = { Here, server.made.Eye, std.sys.Env, std.sys.Stdio }
+/// The same, and others that may take a minute or never answer.
+pub bundle Others = { OnFiles, core.Sender, server.command.Mktg, server.turns.Turns, ground.web.Curl, ground.web.MemoryFile, core.sources.Asks, ground.db.Sqlite, ground.names.Names, std.sys.Dns, std.tasks.Tasks }
+
+/// One call. Without `asked` it is only the question whether the name stands in a list.
+pub struct Call { pub name: str, pub asked: Option<server.asked.Asked> = .None }
+/// `GoesOn`: it stands here, and a worker does the rest, see [[first]].
+pub enum Did { NotHere, Done(http.Response), GoesOn }
+
+fn Call.does(c: Call, f: server.asked.Asked -> http.Response fails E) -> Did fails E { if c.asked is .Some(a) { .Done(f(a)?) } else { .GoesOn } }
+fn Call.may(c: Call, f: server.asked.Asked -> Option<http.Response> fails E) -> Did fails E {
+    let .Some(a) = c.asked else { return .GoesOn }
+    match f(a)? { .Some(r) => .Done(r), .None => .GoesOn }
+}
+
+/// Who does it.
+@derive(Copy, std.Eq, std.Show)
+pub enum Runs {
+    /// The thread that answers everybody, at once: [[here]].
+    Here
+    /// Two workers that do nothing else: [[yes]].
+    Yes
+    /// That thread does what needs nobody else, and mostly that is all: [[first]]. The rest is for workers that
+    /// only do this.
+    Stops
+    /// Workers for what goes through folders of any size, or changes a file of the project: [[folders]].
+    Folders
+    /// Workers for what asks others: [[outside]]. Slow answers hold these, and nobody else.
+    Outside
+    /// Nobody: it is kept in a list until there is an answer, see [[server.wait]].
+    Waits
+    /// It stays open and tells what happens, see [[server.live]].
+    Stream
+}
+
+pub const WAITS: str = "GET /api/agent-requests"
+/// The stream of one job.
+pub const JOB: str = "GET /api/jobs/:id/stream"
+/// Any action. What it is stands in the path, and the action has its own line below.
+pub const ACTIONS: str = "POST /api/actions/:name"
+
+pub fn runs(name: str, app: server.routes.App) -> Runs needs { Others } {
+    let c = Call { name: name.clone() }
+    try {
+        match name {
+            n if n == WAITS => .Waits
+            // The two older ones are the same as the first.
+            n if n == JOB => .Stream
+            "GET /api/events" | "GET /api/cmo/content/events/stream" | "GET /api/onboarding/stream" => .Stream
+            _ => {
+                if first(c)? is .GoesOn { .Stops } else if yes(c)? is .GoesOn { .Yes } else if folders(c, app)? is .GoesOn { .Folders }
+                else if outside(c, app)? is .GoesOn { .Outside } else { .Here }
+            }
+        }
+    } catch { core.Refusal { .. } => .Here }
+}
+
+/// On the thread that answers everybody.
+pub fn here(c: Call, app: server.routes.App) -> Did needs { Here } fails { core.Refusal } {
+    match c.name {
+        "GET /api/health" => c.does { _ => server.meta.health(app) }
+        "GET /api/schema" => c.does { a => server.meta.schema(a, app)? }?
+        "GET /api/help" => c.does { _ => server.meta.help(app) }
+        "GET /api/auth/bootstrap" => c.does { _ => server.meta.login() }
+        "GET /api/actions" => c.does { a => server.actions.list(a, app.table)? }?
+        "GET /api/actions/:name" => c.does { a => server.actions.one(a, app.table)? }?
+
+        "GET /api/posts" => c.does { a => server.posts.list(a)? }?
+        "GET /api/posts/:id" => c.does { a => server.posts.read(a)? }?
+        "queue.take-over" => c.does { a => server.posts.take_over(a)? }?
+        "POST /api/posts" | "post.create" => c.does { a => server.posts.create(a)? }?
+        "POST /api/posts/own" => c.does { a => server.posts.create_by_person(a)? }?
+        "DELETE /api/posts/:id" | "post.delete" => c.does { a => server.posts.remove(a)? }?
+        "POST /api/posts/:id/ask" | "post.ask" => c.does { a => server.posts.question(a)? }?
+        "POST /api/posts/:id/note" | "post.note" => c.does { a => server.posts.note(a)? }?
+        "POST /api/posts/:id/delivered" | "post.delivered" => c.does { a => server.posts.delivered(a)? }?
+        "POST /api/posts/:id/undo" | "post.undo" => c.does { a => server.posts.undo(a)? }?
+
+        "GET /api/post-rules" => c.does { a => server.rules.list(a)? }?
+        "rule.ask" => c.does { a => server.rules.ask_first(a)? }?
+        "rule.auto" => c.does { a => server.rules.let_go(a)? }?
+        "GET /api/post-results" => c.does { a => server.rules.results(a)? }?
+        "POST /api/posts/:id/result" | "result.add" => c.does { a => server.rules.measured(a)? }?
+        "result.followers" => c.does { a => server.rules.followers(a)? }?
+        "POST /api/post-results/learned" | "result.learned" => c.does { a => server.rules.learned(a)? }?
+
+        "POST /api/agent-requests" | "request.create" => c.does { a => server.agents.request(a)? }?
+        "PATCH /api/agent-requests/:id" => c.does { a => server.agents.answer(a)? }?
+        "request.take" => c.does { a => server.agents.say(a, .Taken)? }?
+        "request.finish" => c.does { a => server.agents.say(a, .Done)? }?
+        "GET /api/agent-requests" => c.does { a => server.agents.requests(a)? }?
+        "GET /api/talk/pictures/:name" => c.does { a => server.talk.picture(a)? }?
+        "doubt.answer" => c.does { a => server.agents.settled(a)? }?
+        "talk.answer" => c.does { a => server.talk.answer(a)? }?
+        "GET /api/agents" => c.does { a => server.agents.all(a)? }?
+        "GET /api/cmo" => c.does { a => server.cmo.now(a)? }?
+        "POST /api/cmo/take" | "cmo.take" => c.does { a => server.cmo.take(a)? }?
+        "POST /api/cmo/give" | "cmo.give" => c.does { a => server.cmo.give(a)? }?
+        "POST /api/cmo/leave" | "cmo.leave" => c.does { a => server.cmo.leave(a)? }?
+
+        "GET /api/start/fonts/:name" => c.does { a => server.files.font(a)? }?
+        "GET /api/cmo/content/file" => c.does { a => server.files.read(a)? }?
+        "GET /api/brand" => c.does { a => server.brand.show(a)? }?
+        "GET /api/changes" => c.does { a => server.changes.show(a)? }?
+        "POST /api/onboarding/foundation" | "brand.research" => c.does { a => server.brand_start.begin(a)? }?
+        "POST /api/brand/refresh" => c.does { a => server.brand_start.begin(a, "Brand-file refresh queued; subscribe to /api/events for foundation:* events")? }?
+        "GET /api/brand/files" => c.does { a => server.brand_files.list(a)? }?
+        "GET /api/brand/read" => c.does { a => server.brand_files.read(a)? }?
+        "POST /api/brand/regenerate" | "brand.rewrite" => c.does { a => server.brand_files.again(a)? }?
+        "POST /api/brand/note" | "brand.note" => c.does { a => server.work.note(a)? }?
+
+        "GET /api/signals" => c.does { a => server.signals.list(a)? }?
+        "GET /api/signals/baseline" => c.does { a => server.signals.baseline(a)? }?
+        "GET /api/signals/:id" => c.does { a => server.signals.read(a)? }?
+        "POST /api/signals/dismiss" => c.does { a => server.signals.review(a, "dismissed")? }?
+        "POST /api/signals/approve" => c.does { a => server.signals.review(a, "approved")? }?
+        "POST /api/signals/flag" => c.does { a => server.signals.review(a, "flagged")? }?
+        "signal.review" => c.does { a => server.signals.review(a, a.must("feedback"))? }?
+
+        "GET /api/jobs/:id" => c.does { a => server.jobs.read(a)? }?
+        "POST /api/skill/run" | "skill.run" => c.does { a => server.work.skill(a)? }?
+        "POST /api/cmo/playbook" | "playbook.run" => c.does { a => server.work.playbook(a)? }?
+        "POST /api/opportunities/push" | "next.suggest" => c.does { a => server.work.suggest(a)? }?
+        "GET /api/publish/history" => c.does { a => server.publish.history(a)? }?
+
+        "GET /api/pulse/snapshot" => c.does { a => server.older.snapshot(a)? }?
+        "GET /api/opportunities" => c.does { _ => server.older.opportunities()? }?
+
+        "GET /api/activity" => c.does { a => server.activity.list(a)? }?
+        "POST /api/activity/log" | "activity.log" => c.does { a => server.activity.log(a)? }?
+        "DELETE /api/activity/:id" | "activity.delete" => c.does { a => server.activity.remove(a)? }?
+        "POST /api/navigate" => c.does { a => server.screen.navigate(a)? }?
+        "POST /api/toast" => c.does { a => server.screen.toast(a) }
+        "POST /api/highlight" => c.does { a => server.screen.point(a)? }?
+        "screen.open" => c.does { a => a.changed(200, server.screen.open(a)?)? }?
+        "screen.highlight" => c.does { a => a.changed(200, server.screen.highlight(a)?)? }?
+        "screen.say" => c.does { a => a.changed(200, server.screen.say(a))? }?
+        _ => .NotHere
+    }
+}
+
+/// The yes. It has workers of its own, so whatever else goes on, a post is said yes to at once.
+pub fn yes(c: Call) -> Did needs { Here } fails { core.Refusal } {
+    match c.name {
+        "POST /api/posts/:id/approve" | "post.approve" => c.does { a => server.posts.approve(a)? }?
+        _ => .NotHere
+    }
+}
+
+/// What takes a post back, and may need the outbox or a service for it. Here, on the thread that answers
+/// everybody, all is done that needs nobody else, so that nothing of it goes out any more. `GoesOn`: somebody
+/// else has a part in it, and the line of the same name in [[outside]] asks them.
+pub fn first(c: Call) -> Did needs { Here } fails { core.Refusal } {
+    match c.name {
+        "POST /api/posts/:id/skip" | "post.skip" => c.may { a => server.posts.skip_here(a)? }?
+        "POST /api/posts/:id/reply" | "post.reply" => c.may { a => server.posts.reply_here(a)? }?
+        "POST /api/posts/:id/move" | "post.move" => c.may { a => server.posts.move_here(a)? }?
+        "post.hold" => c.may { a => server.posts.hold_here(a)? }?
+        "talk.say" => c.may { a => server.talk.say_here(a)? }?
+        "POST /api/posts/:id/edit" => c.may { a => server.posts.edit_here(a)? }?
+        "post.words" => c.may { a => server.posts.words_here(a)? }?
+        _ => .NotHere
+    }
+}
+
+/// What reads or copies as many files as there are, and what changes one of them: that waits for its turn.
+pub fn folders(c: Call, app: server.routes.App) -> Did needs { OnFiles } fails { core.Refusal } {
+    match c.name {
+        "GET /api/cmo/content/manifest" => c.does { a => server.files.library(a)? }?
+        "POST /api/cmo/content/reindex" | "content.refresh" => c.does { a => server.files.again(a) }
+        "GET /api/cmo/content/media" | "GET /api/assets/file" => c.does { a => server.files.hand_out(a)? }?
+        "PUT /api/cmo/content/file" => c.does { a => server.files.save(a)? }?
+        "content.save" => c.does { a => server.files.save_over(a)? }?
+        "PATCH /api/cmo/content/meta" | "content.mark" => c.does { a => server.files.mark(a)? }?
+        "POST /api/brand/write" => c.does { a => server.brand_files.save(a)? }?
+        "brand.save" => c.does { a => server.brand_files.save_over(a)? }?
+        "brand.line" => c.does { a => server.brand_files.line(a)? }?
+        "changes.seen" => c.does { a => server.changes.seen(a)? }?
+        "GET /api/marketing-plan" => c.does { a => server.plan.show(a)? }?
+        "POST /api/marketing-plan/moves/:id" => c.does { a => server.plan.press(a, app.first)? }?
+        "plan.answer" => c.does { a => server.plan.answer(a, app.first)? }?
+        "plan.write" => c.does { a => server.plan.write(a, .Plan)? }?
+        "plan.propose" => c.does { a => server.plan.write(a, .Propose)? }?
+        "GET /api/notebook" => c.does { a => server.notebook.show(a)? }?
+        "notebook.answer" => c.does { a => server.notebook.answer(a, app.first)? }?
+        "notebook.done" => c.does { a => server.notebook.finish(a)? }?
+        "GET /api/results" => c.does { a => server.brought.show(a)? }?
+        "GET /api/made" => c.does { a => server.made.list(a)? }?
+        "GET /api/made/:id" => c.does { a => server.made.read(a)? }?
+        "made.seen" => c.does { a => server.made.seen(a)? }?
+        // A line of it says that a page has changed, and that may have to be read.
+        "GET /api/doubts" => c.does { a => server.agents.doubts(a)? }?
+        "GET /api/talk" => c.does { a => server.talk.read(a)? }?
+        "source.limit" => c.does { a => server.sources.limit(a)? }?
+        "seo.set" => c.does { a => server.seo.set(a)? }?
+        "seo.weekly" => c.does { a => server.seo.weekly_look(a)? }?
+        "seo.check-site" => c.does { a => server.seo.check_site(a)? }?
+        "seo.add-export" => c.does { a => server.seo.add_export(a)? }?
+        "seo.drop-idea" => c.does { a => server.seo.drop_idea(a)? }?
+        "seo.save" => c.does { a => server.seo.save(a)? }?
+        "GET /api/leads" => c.does { a => server.leads.show(a)? }?
+        "GET /api/leads/rows" => c.does { a => server.leads.rows(a)? }?
+        "GET /api/leads/rows/:id" => c.does { a => server.leads.row(a)? }?
+        "leads.who" | "leads.agree" | "leads.bring" | "leads.keep" | "leads.add" | "leads.column" | "leads.remove-column" | "leads.stop"
+        | "leads.write" | "leads.sender" | "leads.sent" | "leads.mark" | "leads.no" | "leads.forget" | "leads.delete" | "leads.export" => c.does { a => server.leads.keep(a, server.leads.step(c.name))? }?
+        "GET /api/aeo" => c.does { a => server.aeo.show(a)? }?
+        "GET /api/aeo/answers/:question" => c.does { a => server.aeo.answers(a)? }?
+        "GET /api/teardowns" => c.does { a => server.teardowns.list(a)? }?
+        "GET /api/teardowns/:domain" => c.does { a => server.teardowns.canvas(a)? }?
+        "aeo.questions" => c.does { a => server.aeo.questions(a)? }?
+        "aeo.agree" => c.does { a => server.aeo.agree(a, app.first)? }?
+        "aeo.follow" => c.does { a => server.aeo.follow(a)? }?
+        "aeo.save" => c.does { a => server.aeo.save(a)? }?
+        "aeo.read" => c.does { a => server.aeo.read(a)? }?
+        "aeo.weekly" => c.does { a => server.aeo.weekly_ask(a)? }?
+        "aeo.look" => c.does { a => server.aeo.look(a)? }?
+        "POST /api/brand/reset" | "brand.reset" => c.does { a => server.brand_start.reset(a)? }?
+        _ => .NotHere
+    }
+}
+
+/// What starts `mktg`, asks the network, or may do so.
+pub fn outside(c: Call, app: server.routes.App) -> Did needs { Others } fails { core.Refusal } {
+    match c.name {
+        "POST /api/posts/:id/skip" | "post.skip" => c.does { a => server.posts.skip(a)? }?
+        "POST /api/posts/:id/reply" | "post.reply" => c.does { a => server.posts.reply(a)? }?
+        "POST /api/posts/:id/move" | "post.move" => c.does { a => server.posts.move_to(a)? }?
+        "post.hold" => c.does { a => server.posts.hold(a)? }?
+        "talk.say" => c.does { a => server.talk.say(a)? }?
+        "POST /api/posts/:id/edit" => c.does { a => server.posts.edit(a)? }?
+        "post.words" => c.does { a => server.posts.words(a)? }?
+        "POST /api/posts/:id/retry" | "post.retry" => c.does { a => server.posts.again(a)? }?
+        "POST /api/posts/:id/found" | "post.found" => c.does { a => server.posts.found(a)? }?
+
+        "PATCH /api/posts/:id" | "post.update" => c.does { a => server.posts.update(a)? }?
+        "POST /api/posts/:id/ready" | "post.ready" => c.does { a => server.posts.ready(a)? }?
+        "PUT /api/post-rules" => c.does { a => server.rules.set(a)? }?
+        "rule.sender" => c.does { a => server.rules.sender(a)? }?
+        // A browser looks at the page first.
+        "made.show" => c.does { a => server.made.put_up(a)? }?
+        "GET /api/boot" => c.does { a => server.screens.boot(a, app)? }?
+        "GET /api/project/current" => c.does { a => server.project.current(a, app)? }?
+        "GET /api/cmo/brief" => c.does { a => server.cmo.brief(a)? }?
+
+        "POST /api/outbox/:id/open" | "outbox.open" => c.does { a => server.outbox.open(a)? }?
+        "outbox.browser" => c.does { a => server.outbox.browser(a)? }?
+        "outbox.receipt" => c.does { a => server.outbox.receipt(a)? }?
+        "PUT /api/outbox/timer" | "timer.set" => c.does { a => server.accounts.timer(a)? }?
+        "GET /api/accounts" => c.does { a => server.accounts.list(a)? }?
+        "POST /api/accounts/connect" | "place.connect" => c.does { a => server.connect.start(a)? }?
+        "GET /api/accounts/connect/:id" => c.does { a => server.connect.wait(a)? }?
+        "POST /api/accounts/connect/:id/answer" | "place.answer" => c.does { a => server.connect.answer(a, a.name)? }?
+        "POST /api/accounts/:platform" => c.does { a => server.accounts.connect(a, a.name)? }?
+        "account.connect" => c.does { a => server.accounts.connect(a, a.must("platform"))? }?
+        "DELETE /api/accounts/:id" | "account.remove" => c.does { a => server.accounts.remove(a, a.name)? }?
+
+        "GET /api/start" | "setup.show" => c.does { a => server.setup.show(a)? }?
+        "POST /api/start" | "setup.begin" => c.does { a => server.setup.begin(a)? }?
+        "POST /api/start/answer/:id" => c.does { a => server.setup.answer(a, a.name)? }?
+        "setup.answer" => c.does { a => server.setup.answer(a, a.must("step"))? }?
+        "POST /api/start/change" | "setup.change" | "brand.change" => c.does { a => server.setup.change(a)? }?
+        "brand.agree" => c.does { a => server.setup.agree(a)? }?
+        "POST /api/init" | "project.setup" => c.does { a => server.work.init(a)? }?
+
+        "GET /api/settings/env/status" => c.does { a => server.settings.status(a)? }?
+        "POST /api/settings/env" => c.does { a => server.settings.save(a)? }?
+
+        "GET /api/skills" => c.does { a => server.tools.read(a, ["list", "--routing"], "skills")? }?
+        "GET /api/skills/:name" => c.does { a => server.tools.skill(a)? }?
+        "GET /api/catalog/list" => c.does { a => server.tools.read(a, ["catalog", "list"], "catalogs")? }?
+        "GET /api/catalog/status" => c.does { a => server.tools.read(a, ["catalog", "status"], "catalogs")? }?
+        "GET /api/catalog/info/:name" => c.does { a => server.tools.one(a, "catalog", ["catalog", "info"])? }?
+        // Whether a page says what the CMO quotes from it is looked up there.
+        "notebook.write" => c.does { a => server.notebook.write(a)? }?
+        "notebook.look" => c.does { a => server.notebook.look(a)? }?
+        // Whether a source is connected may have to be asked there, and that is free.
+        "GET /api/sources" => c.does { a => server.sources.list(a)? }?
+        "GET /api/seo" => c.does { a => server.seo.show(a)? }?
+        "seo.check-found" => c.does { a => server.seo.check_found(a)? }?
+        "seo.check-places" => c.does { a => server.seo.check_places(a)? }?
+        "seo.find-ideas" => c.does { a => server.seo.find_ideas(a)? }?
+        "seo.check-links" => c.does { a => server.seo.check_links(a)? }?
+        "seo.check-others" => c.does { a => server.seo.check_others(a)? }?
+        "leads.find" => c.does { a => server.leads.find(a)? }?
+        "leads.fill" => c.does { a => server.leads.fill(a)? }?
+        // The page they name is read, to see whether it says so.
+        "leads.answer" | "leads.contact" => c.does { a => server.leads.look_up(a, server.leads.step(c.name))? }?
+        "GET /api/teardowns/:domain/pictures/:id" => c.does { a => server.teardowns.picture(a) }
+        "aeo.ask" => c.does { a => server.aeo.ask(a)? }?
+        "GET /api/seo/status" => c.does { a => server.tools.read(a, ["seo", "status"])? }?
+        "GET /api/plan" => c.does { a => server.tools.read(a, ["plan"])? }?
+        "GET /api/plan/next" => c.does { a => server.tools.read(a, ["plan", "next"])? }?
+        "plan.complete" => c.does { a => server.tools.complete(a)? }?
+        "GET /api/compete" => c.does { a => server.tools.read(a, ["compete", "list"])? }?
+        "GET /api/compete/scan" => c.does { a => server.tools.read(a, ["compete", "scan"])? }?
+        "compete.scan" => c.does { a => server.tools.scan(a)? }?
+
+        "GET /api/publish/adapters" => c.does { a => server.publish.adapters(a)? }?
+        "GET /api/publish/integrations" => c.does { a => server.publish.accounts(a)? }?
+        "GET /api/publish/postiz/diagnostics" => c.does { a => a.shown(server.postiz.checked())? }?
+        "GET /api/publish/scheduled" => c.does { a => server.publish.scheduled(a)? }?
+        "GET /api/publish/native/account" => c.does { a => server.publish.queue(a)? }?
+        "POST /api/publish/native/providers" | "queue.channel" => c.does { a => server.publish.channel(a)? }?
+        "POST /api/publish" | "publish.check" => c.does { a => server.publish.send(a)? }?
+        _ => .NotHere
+    }
+}

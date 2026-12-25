@@ -1,0 +1,82 @@
+/// The flags, and the note that says where a Studio listens.
+namespace server.opening
+
+test "the flags, and words that are not known" {
+    assert asked([]).open == .None && !asked(["marketing"]).help
+    assert asked(["--no-open"]).open == .Some(false) && asked(["--no-open", "--open"]).open == .Some(true) && asked(["--open", "--no-open"]).open == .Some(true)
+    assert asked(["--browser", "Safari"]).browser == .Some("Safari") && asked(["--browser=/opt/b"]).browser == .Some("/opt/b") && asked(["--browser"]).browser == .None
+    assert asked(["-v"]).version && asked(["-h"]).help && asked(["--behind", "--intent", "posts"]).behind
+}
+
+test "a page may come up unless somebody said no, in the browser they named" {
+    provide { std.sys.Env.Empty } {
+        let def = if std.os.macos() { "open http://localhost:4900" } else { "xdg-open http://localhost:4900" }
+        let named = if std.os.macos() { "open -a Safari http://localhost:4900" } else { "Safari http://localhost:4900" }
+        assert words(Asked {}) == def && words(Asked { open: .Some(false) }) == ""
+        assert words(Asked { browser: .Some("Safari") }) == named && words(Asked { browser: .Some("/opt/b") }) == "/opt/b http://localhost:4900"
+        // Non-loopback, malformed or flag-like opener inputs are refused.
+        for bad_url in [
+            "https://evil.example/", "http://evil.example:4900", "javascript:alert(1)", "file:///etc/passwd"
+            "http://localhost:0/", "http://localhost:99999/", "http://user@localhost:4900/", "http://localhost:4900/\n", "--help"
+        ] {
+            assert (Asked {}).way(bad_url).is_empty()
+        }
+        for bad_browser in ["-a", "--args", "Safari\nopen"] {
+            assert (Asked { browser: .Some(bad_browser.clone()) }).way("http://localhost:4900").is_empty()
+        }
+    }
+}
+
+fn words(a: Asked) -> str needs { std.sys.Env } { std.text.join(a.way("http://localhost:4900"), " ") }
+
+test "a page that was open when Studio stopped is told of once, and only at its port" {
+    provide { std.sys.Host, std.sys.FsSys, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("page")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let notes = "${tmp.path()}/notes"
+        assert !server.place.take_page(notes, "/harbor", 4_901)
+        server.place.leave_page(notes, "/harbor", 4_901)?
+        assert !server.place.take_page(notes, "/tea", 4_901)
+        assert server.place.take_page(notes, "/harbor", 4_901) && !server.place.take_page(notes, "/harbor", 4_901)
+        // On another port that page does not find this Studio.
+        server.place.leave_page(notes, "/harbor", 4_901)?
+        assert !server.place.take_page(notes, "/harbor", 4_902)
+    }
+}
+
+test "one note for one project, however it is written, and only its own is taken away" {
+    provide { std.sys.Host, std.sys.FsSys, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("place")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = server.place.real(tmp.path())
+        std.sys.Fs.make_dir_all("$here/harbor/deep")?
+        std.sys.Fs.make_dir_all("$here/notes")?
+        assert ground.programs.run("/bin/ln", ["-s", "$here/harbor", "$here/link"], 5_000, .None).code == .Some(0)
+        assert server.place.real("$here/link") == "$here/harbor" && server.place.real("$here/link/../harbor/./deep/..//") == "$here/harbor"
+        server.place.write("$here/notes", "$here/harbor", 4_901)?
+        server.place.write("$here/notes", "$here/link/", 4_902)?
+        let all = std.sys.Fs.list("$here/notes")?
+        assert all.len() == 1
+        let file = "$here/notes/${all[0].name}"
+        assert ground.files.read(file)? == .Some("{\"port\":4902,\"pid\":${std.sys.Process.pid()}}")
+        // Another Studio of this project was opened since.
+        ground.files.write_whole(file, "{\"port\":4903,\"pid\":1}")?
+        server.place.forget("$here/notes", "$here/harbor")
+        assert std.sys.Fs.exists(file)?
+        server.place.write("$here/notes", "$here/harbor", 4_901)?
+        server.place.forget("$here/notes", "$here/harbor")
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
+test "the page worker reaps a short-lived opener while Studio stays up" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("opener")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/pid"
+        open(["/bin/sh", "-c", "echo $$$$ > \"$$1\"", "test", path.clone()], [], true)
+        let pid = ground.text.trim(std.sys.Fs.read_text(path)?)
+        assert !pid.is_empty()
+        if std.os.linux() { assert !std.sys.Fs.exists("/proc/$pid")? }
+    }
+}

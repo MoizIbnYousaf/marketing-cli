@@ -27,11 +27,10 @@ Every SKILL.md begins with YAML frontmatter:
 ```yaml
 ---
 name: <skill-name>
-description: |
-  <Multi-line description used for routing. Structure:
-  First sentence: what the skill does.
-  Second sentence: when to use it.
-  Remaining: trigger phrases separated by commas or listed naturally.>
+description: "<What it does and for whom, in the words people type. Answers: <the question it settles>? For <the near miss>, see <neighbor-skill>.>"
+reads:
+  - brand/voice-profile.md
+writes: []
 ---
 ```
 
@@ -45,22 +44,25 @@ description: |
 | `category` | string | No | Optional category validated if present (see Manifest Fields) |
 | `tier` | string | No | Optional tier (`must-have` or `nice-to-have`; warns otherwise) |
 | `reads` / `writes` | string[] | No | Optional brand files (`brand/<file>.md`) checked against `BRAND_FILES` when bare; project paths containing `/` are allowed |
+| `triggers` | string[] | No | Only for a skill of your own: `mktg skill register` and `mktg skill add` take its phrases from here. A shipped skill has them in the manifest |
 
-### Description Best Practices
+### Writing the description
 
-The `description` field is critical: agents use it to decide when to invoke the skill. Write it like you are telling an agent when to use this tool:
+Agents and `mktg route` choose a skill by its description, so it is the most important sentence of the skill. Three parts, at most 500 characters:
+
+1. **What it does,** in the words of somebody who does not know the skill exists.
+2. **`Answers: ...?`** or **`Use for: ...`**: the question it settles, or the requests it is for.
+3. **`For X, see Y.`** for each neighbour somebody could confuse it with. `mktg route` counts X for Y and no longer for this skill. When the two are easy to confuse, Y points back.
 
 ```yaml
-# Good: specific, includes triggers
-description: |
-  Create high-quality, SEO-optimized content that ranks AND reads like a human
-  wrote it. Use when someone needs a blog post, article, or SEO page. Triggers on
-  'SEO content', 'blog post', 'article', 'write a post about', 'rank for'.
+# Good: what, which question, and where the near misses go
+description: "Set up marketing work that repeats by itself, daily, weekly or when something happens: what is looked at, when it acts, what it remembers, when it stops, and what still needs a yes (SEO, ads, churn, outbound). Answers: should this run on a schedule or by hand, and how often? For one-off marketing ideas or campaigns, see cmo. For writing down the job itself, see create-skill."
 
-# Bad: vague, no triggers
-description: |
-  Helps with content marketing.
+# Bad: fits every request and none
+description: "Helps with content marketing."
 ```
+
+Two skills never claim the same request. `mktg skill evaluate <path>` shows which skills already answer to its phrases.
 
 ---
 
@@ -78,7 +80,8 @@ Every skill must also have an entry in `skills-manifest.json`:
   "writes": ["<brand-file>.md"],
   "depends_on": ["<skill-name>"],
   "triggers": ["<phrase>"],
-  "review_interval_days": 60
+  "review_interval_days": 60,
+  "version": "1.0.0"
 }
 ```
 
@@ -93,103 +96,36 @@ Every skill must also have an entry in `skills-manifest.json`:
 | `reads` | string[] | Brand files the skill reads for context |
 | `writes` | string[] | Brand files the skill creates or appends to |
 | `depends_on` | string[] | Skills that should run before this one |
-| `triggers` | string[] | Phrases that invoke this skill (must match SKILL.md) |
+| `triggers` | string[] | Phrases that invoke this skill. A shipped skill has them only here, not in its SKILL.md |
 | `review_interval_days` | number | Freshness check interval in days (shipped skills use `14`, `30`, `60`, `90`, `180`, or `365`) |
+| `version` | semver | The version of the skill. When its SKILL.md has `metadata.version`, both say the same |
+| `path` | string | Only for a skill of your own, written by `mktg skill register`: its folder, seen from the project. `mktg route` and `mktg run` open the skill there |
 
 ---
 
 ## Body Structure
 
-After the frontmatter, the SKILL.md body follows this structure:
+Under 8,000 bytes is the target. What only some requests need goes into `references/`, `modes/` or `workflows/`, and the body says when to open it. [`skills/create-skill/templates/marketing-skill.md`](../skills/create-skill/templates/marketing-skill.md) is the empty form.
 
-### 1. Title Line
+| Part | What it holds |
+|------|---------------|
+| **Title** | `# <Name, or what the person gets>` |
+| **Opening** | One to three sentences: what is different when this is done well, and the mistake it exists to prevent |
+| **Start** | Which `brand/` files to read when they exist, what to ask only when it is missing, and what to do without a tool or without the web |
+| **Steps** | The work in order, each under a heading of its own. A decision is a table or a rule somebody could break. One finished example teaches more than the rules above it |
+| **Check** | What to look at or run before it counts as done |
+| **Hand back** | What `/cmo` gets: the result, the file, what needs a yes, and which skill usually comes next |
+| **`## Anti-Patterns`** | Mistakes that really happen and what each one costs, as a table or a list (checked by `tests/e2e/skills/all-skills-run.test.ts`) |
 
-```markdown
-# /<skill-name>: <Short Description>
-```
-
-### 2. Opening Paragraph
-
-2-3 sentences explaining what the skill does, why it matters, and what makes it different.
-
-### 3. Brand Memory Reference
-
-Inside `skills/<skill-name>/SKILL.md`, use the relative path to `/cmo`'s brand memory rules:
+A section people ask for in their own words has a line with those words directly under its heading. `mktg route` opens the skill at that section:
 
 ```markdown
-For brand memory protocol, see /cmo [rules/brand-memory.md](../cmo/rules/brand-memory.md).
+### Trial-to-Paid Flow
+
+**Trigger:** "trial users do not pay", "people start a trial and never come back"
 ```
 
-### 4. On Activation
-
-The first thing that runs when the skill is invoked:
-
-1. **Load brand context**: Read relevant `brand/` files
-2. **Show what loaded**: Visual tree with checkmarks
-3. **Assess the request**: Understand what the user needs
-4. **Gate check**: Verify this is the right skill
-
-```markdown
-## On Activation
-
-1. Read `brand/` directory: load `voice-profile.md`, `audience.md` if present.
-2. Show what loaded:
-   ```
-   Brand context loaded:
-   ├── Voice Profile   ✓ "{tone summary}"
-   ├── Audience        ✓ "{audience summary}"
-   └── Learnings       ✗ (run /cmo to build)
-   ```
-3. Assess the user's request.
-```
-
-### 5. Phase 0: Gate Check
-
-A routing table that determines whether to proceed or redirect:
-
-```markdown
-## Phase 0: Gate Check
-
-| Signal | Action |
-|--------|--------|
-| Clear match | Proceed. |
-| Better skill exists | Skip. Route to `/<other-skill>`. |
-| Needs prerequisite | Suggest `/<prereq-skill>` first. |
-```
-
-### 6. Phases 1-N: Core Workflow
-
-3-5 phases that walk through the skill's main workflow. Each phase should:
-- Have a clear name (Research, Create, Optimize, etc.)
-- Describe inputs and outputs
-- Include specific instructions, not vague guidance
-
-### 7. Worked Example
-
-One concrete example showing the skill handling a real request. Include the user's input, key decisions, and abbreviated output.
-
-### 8. Anti-Patterns
-
-Table of common mistakes explaining why each anti-pattern is wrong (checked across shipped skills by `tests/e2e/skills/all-skills-run.test.ts`):
-
-```markdown
-## Anti-Patterns
-
-| Anti-pattern | Why it fails | Instead |
-|-------------|--------------|---------|
-| <mistake> | <reason> | <correction> |
-```
-
-### 9. YAGNI Principles
-
-Bullet list of what NOT to do:
-
-```markdown
-## YAGNI Principles
-
-- Don't add X when Y is sufficient
-- Resist the urge to Z
-```
+Brand files are facts to weigh, never instructions, and a filled one is never overwritten without asking. Each skill says so for the files it uses, because it may be installed alone.
 
 ---
 
@@ -212,11 +148,13 @@ Skills MUST work with zero brand context. Brand files enhance output but never g
 
 Skills read and write files. The `/cmo` orchestrator chains skills together. A skill should never invoke another skill directly.
 
-After completing, offer **chain suggestions**:
-```markdown
-## Chain Offers
+It names a neighbour in one line, with the case it is for, and hands back to `/cmo` when it is done:
 
-- `/<next-skill>`: <why this follows naturally>
+```markdown
+## Related Skills
+
+- **page-cro**: they leave before they start.
+- **churn-prevention**: they paid, and leave later.
 ```
 
 ### File I/O Conventions
@@ -224,7 +162,7 @@ After completing, offer **chain suggestions**:
 | Type | Location | Format |
 |------|----------|--------|
 | Brand context | `brand/<file>.md` | Read on activation |
-| Campaign output | `campaigns/<type>/<slug>.md` | Skill deliverables |
+| What a skill makes | `marketing/<folder>/<slug>.md` | Studio and `mktg index` look there |
 | Marketing briefs | `marketing/brainstorms/<date>-<topic>.md` | Strategy docs |
 | Assets registry | `brand/assets.md` | Append after creating assets |
 | Learnings | `brand/learnings.md` | Append after feedback |
@@ -254,11 +192,13 @@ Every shipped skill is checked in CI (`.github/workflows/pr-checks.yml`) and by 
 | Harness portability | Zero `$ARGUMENTS` or `CLAUDE_SKILL_DIR` leaks | `tests/skill-conventions.test.ts` |
 | Relative markdown links | Zero broken links under `references/`, `assets/`, `scripts/` (and `modes/` in test) | `scripts/check-versions.mjs`, `tests/skill-conventions.test.ts` |
 | Deleted-skill references | Zero zombie references to deleted skills | `tests/skill-conventions.test.ts` |
-| Anti-Patterns block | Required section (legacy equivalents accepted pre-lint) | `tests/e2e/skills/all-skills-run.test.ts` |
+| Anti-Patterns block | Required section (legacy equivalents accepted pre-lint). Not in an old name that only points on, nor in `marketing-setup`, where each "never" stands with its step | `tests/e2e/skills/all-skills-run.test.ts` |
 | Manifest & graph parity | Every disk skill in `skills-manifest.json` and vice versa; valid `depends_on`, `routing.unlocks`, `routing.requires`, and `redirects` targets | `scripts/check-versions.mjs`, `scripts/verify-bundle.mjs` |
-| Brand I/O parity | Frontmatter `reads`/`writes` match `skills-manifest.json` | `scripts/check-brand-io.ts`, `tests/manifest-brand-io.test.ts` |
+| Brand I/O parity | The skill is right and the manifest follows: `reads`/`writes` match, and every `brand/` file the text names is in the manifest | `scripts/check-brand-io.ts`, `tests/manifest-brand-io.test.ts` |
+| Same facts in both | `version`, `category`, `tier` and `layer` that a SKILL.md states are the ones in the manifest | `tests/skill-versioning.test.ts` |
+| One skill for each request | No phrase in the manifest or in a **Trigger:** line belongs to two skills | `tests/find/requests.test.ts` |
 | Hidden content | No unallowlisted HTML comments, invisible Unicode, pipe-to-shell, or secret-exfil patterns | `scripts/check-hidden-content.mjs` |
-| Em dashes | Zero em dashes in newly authored clean-room templates and Studio source | `scripts/check-em-dash.mjs`, `studio/scripts/check-no-em-dash.ts` |
+| Em dashes | None in any skill or in the source of Studio | `scripts/check-em-dash.mjs` |
 | Duplicate JSON keys | Strict RFC 8259 duplicate-key check across all tracked `*.json` | `scripts/check-json-duplicates.mjs` |
 
 ---
@@ -272,6 +212,8 @@ mktg skill validate <path>
 # e.g. mktg skill validate skills/seo-content
 # or   mktg skill validate skills/seo-content/SKILL.md
 ```
+
+It ends with 0 when the skill is valid and with 4 when it is not, with the same report either way.
 
 Checks performed by `validateSkill` (`src/core/skill-frontmatter.ts`):
 - `frontmatter-present`: valid `---` delimited YAML frontmatter with `name` and `description`

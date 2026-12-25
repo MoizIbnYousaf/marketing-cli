@@ -1,0 +1,42 @@
+/// The walk as an agent types it, from an empty folder to a post in the outbox.
+namespace mktg.start
+
+const CARD: str = "{\"oneLine\":\"Harbor books a berth for a small boat (from: README.md)\",\"for\":\"Weekend sailors (guess: small boats)\",\"sounds\":\"Plain and short (from: README.md)\",\"never\":[\"seamless\"],\"goal\":{\"outcome\":\"25 boats book a berth (guess: a first number)\"},\"post\":{\"text\":\"Free berths on a map, before you sail.\",\"why\":\"Nobody likes arriving to a full harbour\"}}"
+
+priv fn next_of(s: mktg.shell.Said) -> str { core.shape.said(core.shape.child(s.v, "next"), "id") }
+priv fn state_of(at: str) -> str needs { std.sys.Fs } { core.disk.text_or_none("$at/shop/marketing/start.json") ?? "" }
+
+test "the walk goes on only with their own words, and a yes counts for the very post they read" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("start")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.write_whole("$at/shop/README.md", "# Harbor\n\nHarbor books a berth for a small boat. It shows free berths on a map.\n")?
+        assert next_of(mktg.shell.said(at, ["start", "--dry-run", "--json"])?) == "begin" && state_of(at) == ""
+        assert next_of(mktg.shell.said(at, ["start", ".", "--json"])?) == "brand"
+
+        // Every line that is wrong is named at once, and nothing is kept of them.
+        let wrong = mktg.shell.said(at, ["start", "brand", "--input", "{\"oneLine\":\"Harbor\"}", "--dry-run", "--json"])?
+        assert wrong.exit == 2 && core.shape.texts(core.shape.child(wrong.v, "error"), "suggestions").len() > 2
+        assert next_of(mktg.shell.said(at, ["start", "brand", "--input", CARD, "--json"])?) == "is-this-you"
+
+        for silent in ["{\"choice\":\"yes\"}", "{\"choice\":\"yes\",\"said\":\"<their words>\"}", "{\"choice\":\"perhaps\",\"said\":\"hm\"}"] {
+            assert mktg.shell.said(at, ["start", "answer", "is-this-you", "--input", silent.clone(), "--json"])?.exit == 2
+        }
+        assert next_of(mktg.shell.said(at, ["start", "answer", "is-this-you", "--input", "{\"choice\":\"yes\",\"said\":\"yes, that is us\"}", "--json"])?) == "first-post"
+
+        // Words they have not seen are not said yes to.
+        let old = mktg.shell.said(at, ["start", "answer", "first-post", "--input", "{\"choice\":\"yes\",\"shown\":\"00000000\",\"said\":\"yes\"}", "--json"])?
+        assert old.exit != 0 && !state_of(at).contains("\"yes\":{") && core.disk.names_or_none("$at/home/.mktg/send/outbox").is_empty()
+    }
+}
+
+test "the week is refused with every fault in one answer, and before its time" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("week")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.make_folder("${tmp.path()}/shop", 0o755)?
+        let s = mktg.shell.said(tmp.path(), ["start", "week", "--input", "{\"posts\":[]}", "--json"])?
+        assert s.exit != 0 && s.code() != "NOT_IMPLEMENTED" && next_of(s) == "begin"
+    }
+}

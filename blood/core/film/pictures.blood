@@ -1,0 +1,47 @@
+/// How large a picture is, from its own first lines. PNG (w3.org/TR/png, IHDR), GIF (its screen descriptor), JPEG (ITU
+/// T.81, B.2.2) and WebP (RFC 9649).
+namespace core.pictures
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct Size { pub width: u64, pub height: u64 }
+
+/// So much is read at a time.
+const PIECE: u64 = 64
+
+/// `.None` when it is not there, or does not say. A large picture is not read whole.
+pub fn size_of(path: str) -> Option<Size> needs { std.os.Libc, std.sys.Fs } {
+    let .Some(o) = (ground.files.open(path) ?? .None) else { return .None }
+    defer o.close()
+    found(o) ?? .None
+}
+
+priv fn found(o: ground.files.Open) -> Option<Size> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = o.part(0, PIECE)?
+    if b.len() >= 24 && is(b, 1, "PNG") && is(b, 12, "IHDR") { return .Some(Size { width: big(b, 16, 4), height: big(b, 20, 4) }) }
+    if b.len() >= 10 && is(b, 0, "GIF8") { return .Some(Size { width: small(b, 6, 2), height: small(b, 8, 2) }) }
+    if b.len() >= 30 && is(b, 0, "RIFF") && is(b, 8, "WEBP") { return webp(b) }
+    if b.len() < 2 || b[0] != 0xff || b[1] != 0xd8 { return .None }
+    // In a JPEG the frame comes after other parts, a few hundred of them in a large photo.
+    let at: u64 = 2
+    for _ in 0..4096 {
+        let p = o.part(at, 9)?
+        if p.len() < 9 || p[0] != 0xff { return .None }
+        let marker = p[1]
+        if marker == 0xff { at += 1; continue }
+        if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc { return .Some(Size { height: big(p, 5, 2), width: big(p, 7, 2) }) }
+        at += 2 + big(p, 2, 2)
+    }
+    .None
+}
+
+priv fn webp(b: [u8]) -> Option<Size> {
+    if is(b, 12, "VP8X") { return .Some(Size { width: 1 + small(b, 24, 3), height: 1 + small(b, 27, 3) }) }
+    if is(b, 12, "VP8 ") { return .Some(Size { width: small(b, 26, 2) & 0x3fff, height: small(b, 28, 2) & 0x3fff }) }
+    if !is(b, 12, "VP8L") { return .None }
+    let bits = small(b, 21, 4)
+    .Some(Size { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 })
+}
+
+priv fn is(b: [u8], at: u64, word: str) -> bool { at + word.len() <= b.len() && b[at..at + word.len()] == std.bytes.of_str(word) }
+priv fn big(b: [u8], at: u64, len: u64) -> u64 { let n: u64 = 0; for i in 0..len { n = n << 8 | b[at + i].to_u64() }; n }
+priv fn small(b: [u8], at: u64, len: u64) -> u64 { let n: u64 = 0; for i in 0..len { n = n << 8 | b[at + len - 1 - i].to_u64() }; n }

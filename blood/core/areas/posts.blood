@@ -1,0 +1,145 @@
+/// What went out, what is planned, and what is stuck: Studio's posts, the ones sent from the terminal (this project's part
+/// of the outbox), and what lies with a service or in the old queue.
+namespace core.areas
+
+const PLAN_AHEAD_DAYS: i64 = 7
+const LINE_WEEKS: i64 = 12
+
+priv struct Post { id: i64, title: str, due: str, question: str, doing: str }
+priv fn Post.named(p: Post) -> str { "post ${p.id}, \"${p.title}\"" }
+
+/// What stands in `marketing.db`, and nothing where Studio was never used. `out`: a day for each post that went out.
+priv struct Kept { working: Vec<Post> = [], waiting: Vec<Post> = [], planned: Vec<str> = [], stuck: Vec<AreaStep> = [], out: Vec<str> = [], refs: Vec<str> = [] }
+priv fn Kept.count(k: Kept) -> u64 { k.working.len() + k.waiting.len() + k.planned.len() + k.stuck.len() + k.out.len() }
+
+priv fn kept(root: str) -> Option<Kept> needs { Reads } fails { core.Refusal } {
+    let .Some(all) = core.studio.ask(root, [
+        "SELECT * FROM posts WHERE status IN ('working', 'needs_you', 'scheduled') ORDER BY due_at IS NULL, due_at, id"
+        "SELECT v.*, p.title, p.status, p.due_at, p.updated_at AS changed FROM post_versions v JOIN posts p ON p.id = v.post_id"
+    ])? else { return .None }
+    let k = Kept {}
+    let (posts, versions) = (all[0].clone(), all[1].clone())
+    for i in 0..posts.rows.len() {
+        let p = Post { id: posts.int(i, "id"), title: core.say.one_line(posts.text(i, "title"), 80), due: posts.text(i, "due_at"), question: core.say.one_line(posts.text(i, "question"), 160), doing: core.say.one_line(posts.text(i, "doing"), 80) }
+        match posts.text(i, "status") { "working" => k.working.push(p), "needs_you" => k.waiting.push(p), _ => k.planned.push(core.days.of(p.due)) }
+    }
+    let seen: Map<i64, str> = Map.new()
+    for i in 0..versions.rows.len() {
+        let ref = versions.text(i, "delivery_ref")
+        if ref != "" { k.refs.push(ref) }
+        let state = versions.text(i, "delivery_state")
+        if state == "sent" {
+            let at = versions.text(i, "delivery_at")
+            if at == "" { at = versions.text(i, "due_at") }
+            seen.insert(versions.int(i, "post_id"), core.days.of(if at == "" { versions.text(i, "updated_at") } else { at }))
+        }
+        if state is "failed" | "no_account" && versions.text(i, "status") != "idea" { k.stuck.push(stuck_step(versions, i, state)) }
+    }
+    for (_, day) in seen.entries() { k.out.push(day.clone()) }
+    .Some(k)
+}
+
+priv fn stuck_step(v: ground.db.Rows, i: u64, state: str) -> AreaStep needs { std.sys.Clock } {
+    let (name, place) = ("post ${v.int(i, "post_id")}, \"${core.say.one_line(v.text(i, "title"), 80)}\"", core.places.name(core.say.one_line(v.text(i, "platform"), 20)))
+    let (how, ask, usual) = if state == "no_account" { ("account.connect", "Connect $place, so $name, can go out?", "No account can send it") }
+        else if v.text(i, "delivery_needs") == "look" { ("post.found", "Is $name, on $place? Please look there.", "It may be out already") }
+        else { ("post.retry", "Send $name, to $place again?", "It did not go out") }
+    let (at, detail) = (v.text(i, "due_at"), core.say.one_line(v.text(i, "delivery_detail"), 160))
+    for_person(how, ask, "${if at == "" { "" } else { "It was due on ${on_day(at)}. " }}${if detail == "" { usual } else { detail }}")
+}
+
+priv fn waiting_step(p: Post, all: u64) -> AreaStep needs { std.sys.Clock } {
+    // A yes for a time that has passed is refused.
+    let late = core.days.moment(p.due) is .Some(at) && at < std.sys.Clock.wall()
+    let when = if p.due == "" { "It has no date yet" } else if late { "Its time was ${at_time(p.due)}, and it had no yes" } else { "It is planned for ${on_day(p.due)}" }
+    let why = if all > 1 { "$when. $all posts wait" } else { when }
+    if p.question != "" { return for_person("post.reply", "About ${p.named()}: ${p.question}", why) }
+    if late { for_person("post.move", "Pick a new time for ${p.named()}?", why) } else { for_person("post.approve", "Yes to ${p.named()}?", why) }
+}
+
+priv fn queue_step(n: u64) -> AreaStep {
+    let ask = "${core.say.count(n, "post", "posts")} from the old queue never went out. Shall I put ${if n == 1 { "it" } else { "them" }} into your posts, where you say yes or no to each?"
+    for_person("queue.take-over", ask, "That queue only kept them on this computer, and nothing ever sends them")
+}
+
+/// Left for later in the set-up: that holds for a week.
+priv fn rests(root: str, today: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    core.shape.list(core.disk.json_or_null("$root/${core.start.FILE}"), "answers").any({ a =>
+        core.shape.said(a, "id") == "week" && core.shape.said(a, "choice") == "later" && core.days.between(core.days.of(core.shape.said(a, "at")), today) < PLAN_AHEAD_DAYS
+    })
+}
+
+pub fn posts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+    let today = core.days.today()
+    let studio = kept(root)?
+    let has_studio = studio is .Some(_)
+    let k = studio ?? Kept {}
+    let sending = core.sending.posting(home, root)?
+    // One of Studio's is told of by Studio.
+    let own_stuck: Vec<(core.sending.Post, str)> = [(p.clone(), says.clone()) for (p, says) in sending.stuck if !k.refs.contains(p.id)]
+    let theirs = sending.theirs.clone()
+    let (given, queue) = (core.book.handed_over(root), core.posts.old_queue(root)?.len())
+    let (planned, out, all): (Vec<str>, Vec<str>, u64) = (k.planned.clone(), k.out.clone(), k.count() + given.len() + queue)
+    for p in sending.mine {
+        if k.refs.contains(p.id) { continue }
+        all += 1
+        if p.state is .Scheduled | .Yours | .SignIn { planned.push(core.days.of(p.send_at)) }
+        if p.state == .Sent { out.push(core.days.of(p.send_at)) }
+    }
+    planned.sort()
+    out.sort()
+    let last: Option<str> = if planned.len() > 0 { .Some(planned[planned.len() - 1].clone()) } else { .None }
+    let ahead = if last is .Some(day) { core.days.between(today, day) >= PLAN_AHEAD_DAYS } else { false }
+
+    let next: Vec<AreaStep> = []
+    let stuck = k.stuck.len() + own_stuck.len()
+    if k.stuck.get_cloned(0) is .Some(first) {
+        next.push(AreaStep { why: if stuck > 1 { "${first.why} ($stuck are stuck)" } else { first.why.clone() }, ..first })
+    } else if own_stuck.get_cloned(0) is .Some((p, says)) {
+        next.push(for_person("mktg outbox --json", "What should happen with the ${core.places.name(p.platform)} post \"${core.say.one_line(p.draft.text, 50)}\"?", "It ${core.say.one_line(says, 160)}"))
+    }
+    if theirs.get_cloned(0) is .Some(p) {
+        let place = core.places.name(p.platform)
+        next.push(for_person(p.leads_on(), if p.state == .Yours { "Shall I open $place with the post for today?" } else { "Shall I open $place? One press there, and the post for today goes out." }, "It is the day of \"${core.say.one_line(p.draft.text, 50)}\""))
+    }
+    if k.waiting.get_cloned(0) is .Some(p) { next.push(waiting_step(p, k.waiting.len())) }
+    if queue > 0 { next.push(queue_step(queue)) }
+    if k.working.get_view(0) is .Some(p) { next.push(for_cmo("post.ready", "Finish ${p.named()}?", if p.doing == "" { "It is begun and not finished" } else { p.doing.clone() })) }
+    if all > 0 && k.waiting.len() == 0 && k.working.len() == 0 && !ahead && !rests(root, today) {
+        next.push(for_cmo("post.create", "Write the posts for the next week?", if last is .Some(day) { "Nothing is planned after ${on_day(day)}" } else { "Nothing is planned" }))
+    }
+
+    let said: Vec<str> = []
+    if stuck > 0 { said.push("$stuck ${if stuck == 1 { "is" } else { "are" }} stuck") }
+    if k.waiting.len() > 0 { said.push("${k.waiting.len()} ${if k.waiting.len() == 1 { "waits" } else { "wait" }} for the person") }
+    if theirs.len() > 0 { said.push("${theirs.len()} for today ${if theirs.len() == 1 { "waits" } else { "wait" }} for a press") }
+    if k.working.len() > 0 { said.push("${k.working.len()} being written") }
+    if last is .Some(day) { said.push("${planned.len()} planned, the last for ${on_day(day)}") }
+    if queue > 0 { said.push("$queue in the old queue, which nothing sends") }
+    if given.len() > 0 {
+        let services: Vec<str> = []
+        for g in given { if !services.contains(g.service) { services.push(g.service.clone()) } }
+        services.sort()
+        said.push("${given.len()} went to ${std.text.join(services, " and ")}")
+    }
+    let state: State = if stuck > 0 { .Broken } else if k.waiting.len() + theirs.len() + queue > 0 { .NeedsPerson } else if all == 0 { .Empty } else if next.len() > 0 { .Work } else { .Good }
+    .{
+        area: "posts", state, now: if said.len() > 0 { "Posts: ${std.text.join(said, ", ")}." } else if all == 0 { "No posts yet." } else { "Nothing is planned." }
+        numbers: weeks_out(out, today), next: first_three(next), more: if has_studio { "mktg studio read posts --json" } else { "mktg outbox --json" }, skill: "social-campaign"
+    }
+}
+
+/// How many of these days are in the week that ends on `until`.
+priv fn week_to(out: [str], until: str) -> u64 {
+    let n: u64 = 0
+    for day in out { if core.days.is_after(day, core.days.add(until, -7)) && !core.days.is_after(day, until) { n += 1 } }
+    n
+}
+/// How many went out in each week that ends on this weekday, for at most twelve weeks. `out`: sorted days.
+pub fn weeks_out(out: [str], today: str) -> Vec<AreaNumber> {
+    if out.len() == 0 { return [] }
+    let weeks = std.num.max(0, std.num.min(LINE_WEEKS, std.i64.div_floor(core.days.between(out[0], today), 7) + 1))
+    let line: Vec<core.growth.Point> = []
+    for i in 0..weeks { let on = core.days.add(today, 7 * (i + 1 - weeks)); line.push(.{ on: on.clone(), value: week_to(out, on).to_f64() }) }
+    [.{ id: "posts.out", name: "Posts out in 7 days", value: ground.js.of(week_to(out, today)), before: ground.js.of(week_to(out, core.days.add(today, -7))), at: today.clone(), line: .Some(line) }]
+}

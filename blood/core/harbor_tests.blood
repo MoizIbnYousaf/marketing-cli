@@ -1,0 +1,95 @@
+/// What an agent and the person of Harbor Coffee do in these tests, in short.
+namespace core
+
+const YOU: Ask = Ask { who: .Person }
+fn by(agent: str) -> Ask { Ask { who: .Agent { name: .Some(agent.clone()) } } }
+/// An agent that passes on their yes.
+fn passed_by(agent: str, said: str) -> Ask { Ask { who: .PassedOn { agent: agent.clone(), who: "Sam", said: said.clone() } } }
+
+/// How it was refused: `CONFLICT There is nothing to take back`.
+fn no<T>(r: Result<T, Refusal>) -> str {
+    match r { .Ok(_) => "it went through", .Err(e) => "${e.code} ${e.message}" }
+}
+
+/// What a query finds, a line for each row. The tests ask the tables and not what a function answered.
+fn stored(sql: str) -> str needs { ground.db.Db } fails { Refusal } {
+    let r = core.sql.rows(sql, [])?
+    let lines: Vec<str> = []
+    for i in 0..r.rows.len() {
+        let cells: Vec<str> = []
+        for n in 0..r.rows[i].len() {
+            cells.push(match r.rows[i][n] { .Null => "-", .Int(x) => "$x", .Real(x) => "$x", .Text(t) => t.clone(), .Blob(_) => "blob" })
+        }
+        lines.push(std.text.join(cells, " "))
+    }
+    std.text.join(lines, "; ")
+}
+
+/// Everything there is, to see that nothing changed.
+fn everything_stored() -> str needs { ground.db.Db } fails { Refusal } {
+    let all: Vec<str> = []
+    for t in ["posts", "post_versions", "post_events", "activity", "agent_requests", "agent_presence", "cmo_terms", "post_rules", "post_results", "learnings"] {
+        all.push("$t: ${stored("SELECT * FROM $t")?}")
+    }
+    std.text.join(all, "\n")
+}
+
+const LATER: str = "1970-01-02T09:00:00.000Z"
+
+/// A post with one version for each platform, still being written.
+fn draft(platforms: [str]) -> core.posts.New {
+    let versions: Vec<core.posts.Draft> = []
+    for p in platforms { versions.push(core.posts.Draft { platform: p.clone(), text: "New teas on $p" }) }
+    core.posts.New { agent: "cmo", title: "New teas", due_at: .Some(LATER), versions }
+}
+
+/// One that waits for the person.
+fn ready(platforms: [str]) -> core.posts.Post needs { Asks } fails { Refusal } {
+    let made = core.posts.create(draft(platforms), false)?
+    core.posts.ready(made.id, "cmo", .None, .None, false)?
+}
+fn approved(platforms: [str]) -> core.posts.Post needs { Asks } fails { Refusal } {
+    let post = ready(platforms)?
+    core.posts.approve(post.id, core.posts.Yes { rev: post.rev }, YOU)?
+}
+
+/// The undo time is over, and Studio hands over what is due. Answers how many.
+fn hand_over() -> u64 needs { Asks, std.sys.Clock.TestControl } fails { Refusal } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(11))
+    let n: u64 = 0
+    loop {
+        let .Some(c) = core.outbox.claim(now())? else { return n }
+        core.outbox.answered(c, Sender.send(c.job))?
+        n += 1
+    }
+}
+
+/// Studio looks at the outbox. No other one is open, so a claim without an answer has nobody any more.
+fn look_at_outbox() needs { Asks } fails { Refusal } {
+    let gone = core.outbox.claims()?
+    core.outbox.cut_off(gone)?
+    core.outbox.follow(core.outbox.Listed { posts: Sender.outbox()?, since: THE_END, gone })?
+}
+/// After everything that a test does.
+const THE_END: str = "9999"
+
+/// `who kind` of every line in a post's history.
+fn history_of(id: i64) -> str needs { ground.db.Db } fails { Refusal } { stored("SELECT who, kind FROM post_events WHERE post_id = $id ORDER BY id")? }
+
+/// The same text after one thing went wrong with it: a letter is another one, gone, or one too many, or it ends too
+/// early, or a piece of it stands there twice.
+fn bent(mut t: std.Tape, text: str) -> str {
+    let was: [u8] = text
+    let (at, to) = (t.pick(was.len + 1), t.pick(was.len + 1))
+    let one = t.pick(256).to_u8()
+    let out: Vec<u8> = []
+    for i in 0..at { out.push(was[i]) }
+    match t.pick(5) {
+        0 => { out.push(one); for i in at + 1..was.len { out.push(was[i]) } }
+        1 => for i in at + 1..was.len { out.push(was[i]) }
+        2 => { out.push(one); for i in at..was.len { out.push(was[i]) } }
+        3 => {}
+        _ => for i in std.num.min(at, to)..was.len { out.push(was[i]) }
+    }
+    std.text.from_utf8_lossy(out)
+}

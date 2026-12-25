@@ -1,0 +1,149 @@
+/// When buyers ask AI, does it recommend this business? What `.aeo/` keeps about it, in files that the TypeScript
+/// program reads and writes too.
+namespace core.aeo
+
+/// Where the buyer is. A question about the business by name is asked to check facts, and is never counted.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Stage { Learn, Find, Compare, Check }
+pub const STAGES: [str; 4] = ["learn", "find", "compare", "check"]
+priv fn stage(i: u64) -> Stage { match i { 0 => .Learn, 1 => .Find, 2 => .Compare, _ => .Check } }
+pub fn Stage.name(s: Stage) -> str { match s { .Learn => "learn", .Find => "find", .Compare => "compare", .Check => "check" } }
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct Brand {
+    pub name: str
+    /// Empty for a business without a site.
+    pub domain: str = ""
+    /// Other ways it is written.
+    pub aliases: Vec<str> = []
+    /// Words that show the name means something else, such as "linear regression" for Linear.
+    pub not_confused_with: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Question {
+    /// Never used again for other words, so two checks can be compared.
+    pub id: str
+    pub text: str
+    pub stage: Stage
+    pub buyer: str
+    /// One that matters most. It is asked more than once, to see how much answers vary.
+    pub top: bool = false
+}
+
+/// What the person says yes to. `by` and `on` stand there once they did.
+@derive(std.Json, Eq)
+pub struct Setup {
+    pub brand: Brand
+    pub competitors: Vec<Brand>
+    /// Two letters, such as US. Answers depend on where they are asked from.
+    pub country: str
+    pub engines: Vec<core.sources.Engine>
+    pub questions: Vec<Question>
+    @std.Json(omit_empty) pub by: Option<str> = .None
+    @std.Json(omit_empty) pub on: Option<str> = .None
+}
+/// The business and those it is weighed against.
+pub fn Setup.everyone(s: Setup) -> Vec<Brand> { let out: Vec<Brand> = [s.brand.clone()]; for c in s.competitors { out.push(c.clone()) } ; out }
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct Program {
+    pub schema_version: i64 = 2
+    /// Goes up by one with every yes. 0: nobody has checked the questions yet.
+    pub version: i64
+    pub agreed: Option<Setup>
+    /// Waits for the person's yes. The agreed one stays in force until then.
+    pub proposed: Option<Setup>
+    /// The number of the newest question id.
+    pub last_id: i64
+    /// Off until the person says yes to it.
+    pub weekly: bool
+}
+
+/// `at`: where the name first stands in the text, so names can be put in order. Counted as JavaScript counts letters.
+@derive(std.Json, Eq)
+pub struct Seen { pub name: str, pub at: u64 }
+
+/// `says`: the words of the answer. `from`: the cited page it came from, when that is known.
+@derive(std.Json, Eq)
+pub struct WrongFact { pub says: str, pub truth: str, pub from: Option<str> }
+
+/// What a reader found that no rule can count.
+@derive(std.Json, Eq)
+pub struct Judged { pub on: str, pub recommended: Vec<Seen>, pub wrong: Vec<WrongFact> }
+
+/// A failed or empty answer is a gap. It never counts as "not named".
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum AnswerState { Answered, None, Failed }
+
+@derive(std.Json)
+pub struct Answer {
+    pub at: str
+    /// The source that was asked, or how it came by hand.
+    pub way: str
+    pub state: AnswerState
+    /// Why there is no answer.
+    pub say: Option<str>
+    /// Whether the engine looked on the web. `.None` when it does not say.
+    pub searched: Option<bool>
+    pub sources: Vec<core.ai_answers.Page>
+    /// The business and those it follows, as the text names them.
+    pub names: Vec<Seen>
+    /// `.None` until somebody has read the answer.
+    pub judged: Option<Judged>
+}
+
+/// What a reader that AI sends can do with the site. Closed: robots.txt says no. Refused: something in front of the
+/// site does. Unsure: a request in its name says nothing.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Door { Open, Closed, Refused, Unsure }
+/// Readers that fetch pages for an answer, and those that collect text. Closing the second ones is a choice.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Does { Answers, Training }
+
+@derive(std.Json)
+pub struct Reader {
+    pub agent: str
+    pub of: str
+    /// Whose answers it reads for, of the ones that are asked here.
+    pub engines: Vec<core.sources.Engine>
+    pub does: Does
+    pub state: Door
+    pub say: str
+}
+/// A page the answers cite that is not theirs. Not `read`: it could not be, and `names` says nothing.
+@derive(std.Json)
+pub struct CitedPage {
+    pub url: str
+    pub read: bool
+    pub names: Vec<str>
+    /// The date it gives for its last change.
+    pub updated: Option<str>
+}
+@derive(std.Json)
+pub struct Look { pub at: str, pub readers: Vec<Reader>, pub pages: Vec<CitedPage> }
+
+/// One check.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Run {
+    pub schema_version: i64 = 2
+    /// The day it began, with -2 for a second one that day.
+    pub id: str
+    pub country: str = ""
+    /// Which yes the questions are from.
+    pub version: i64 = 0
+    /// The words that were asked, by id. Only the same words are ever compared.
+    pub questions: Map<str, str>
+    /// Everything to ask, in order, as engine/question-sample.
+    pub asks: Vec<str>
+    pub answers: Map<str, Answer>
+    /// What the pages behind the answers say. `.None` until somebody looked.
+    pub look: Option<Look> = .None
+}

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>One message</title>
+<style>
+  :root { --page: #fff; --ink: #16181a; --soft: #5b6167; --line: #dcdfe2; --mark: #dbe9ff; --button: #16181a; --on: #fff }
+  @media (prefers-color-scheme: dark) { :root { --page: #0e0f10; --ink: #eceeef; --soft: #9aa1a7; --line: #2c3034; --mark: #1f3a63; --button: #eceeef; --on: #0e0f10 } }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.55 system-ui, sans-serif }
+  main { max-width: 60rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem }
+  h1 { font-size: clamp(1.6rem, 4vw, 2.1rem); line-height: 1.2; margin: 0 0 .3rem; text-wrap: balance }
+  p { margin: 0 0 .8rem }
+  .soft, small { color: var(--soft) }
+  .two { display: grid; grid-template-columns: minmax(0, 18rem) minmax(0, 1fr); gap: 1.5rem 2.5rem; margin: 1.8rem 0 }
+  @media (max-width: 45rem) { .two { grid-template-columns: minmax(0, 1fr) } }
+  label { display: block; font-weight: 600; margin-bottom: 1rem }
+  label small { display: block; font-weight: 400; line-height: 1.4; margin-bottom: .3rem }
+  input { width: 100%; font: inherit; color: inherit; background: none; border: 1px solid var(--soft); border-radius: 6px; padding: .5rem .6rem }
+  #letter { border: 1px solid var(--line); border-radius: 8px; padding: 1.2rem 1.4rem }
+  #subject { font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: .8rem; margin-bottom: 1rem }
+  #text { white-space: pre-wrap; overflow-wrap: anywhere }
+  mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 .2em }
+  button { font: inherit; font-weight: 600; color: inherit; background: none; border: 1px solid var(--soft); border-radius: 6px; padding: .55rem 1rem; margin: 1rem .5rem 0 0; cursor: pointer }
+  button.first { background: var(--button); color: var(--on); border-color: var(--button) }
+  button:disabled { opacity: .4; cursor: default }
+  #weeks button { display: block; width: 100%; text-align: left; font-weight: 400; border: 0; border-top: 1px solid var(--line); border-radius: 0; margin: 0; padding: .5rem 0 }
+  #weeks button[aria-current=true] { font-weight: 600 }
+  summary { cursor: pointer; font-weight: 600; padding: .6rem 0 }
+  #due div { border-top: 1px solid var(--line); padding: .9rem 0 }
+  #due p { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 40rem; margin: .2rem 0 0 }
+  #due button { margin-top: .6rem }
+  h2 { font-size: 1.2rem; margin: 2rem 0 .8rem }
+  #said { min-height: 1.6em; margin-top: .6rem; font-weight: 600 }
+</style>
+<main>
+  <h1 id="title"></h1>
+  <p id="when" class="soft"></p>
+  <section id="due"></section>
+  <h2 id="also"></h2>
+  <div class="two" id="message">
+    <div><div id="true"></div><div id="blanks"></div></div>
+    <div>
+      <div id="letter"><div id="subject"></div><div id="text"></div></div>
+      <button class="first" id="mail">Open it in my email</button><button id="copy">Copy the text</button><button id="copy-subject">Copy the subject</button><button id="copy-emails"></button>
+      <p id="said" role="status"></p>
+    </div>
+  </div>
+  <p><strong>Nothing goes out by itself.</strong> You press Send yourself, and you can change every word before that. It then counts as sent. It did not go out? Tell your assistant, and it can come back.</p>
+  <details id="weeks"><summary></summary></details>
+</main>
+<script>
+const weeks = /*WEEKS*/[];
+const $ = (id) => document.getElementById(id);
+const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+const dayOf = (text) => new Date(`${text}T12:00`);
+const own = document.documentElement.lang, language = navigator.languages.find((one) => one.startsWith(own)) ?? own;
+const inWords = (text) => dayOf(text).toLocaleDateString(language, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const now = new Date();
+const current = Math.max(0, weeks.filter(({ week }) => dayOf(week) - 43_200_000 <= now).length - 1);
+const over = !weeks.length || now - dayOf(weeks.at(-1).week) >= 6.5 * 86_400_000;
+const put = (text) => {
+  const box = make("textarea", text);
+  document.body.append(box); box.select();
+  const done = document.execCommand("copy");
+  box.remove();
+  return done;
+};
+const refused = "Your browser did not allow it. Select the text and copy it by hand.";
+const ways = (w) => w.phone ? "Open it as a text message" : "Open it in my email";
+const compose = (w, text) => {
+  location.href = w.phone ? `sms:${w.phone.replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(text)}`
+    : `mailto:${w.whole ? "" : w.emails.map(encodeURIComponent).join().replaceAll("%40", "@")}?subject=${encodeURIComponent(w.subject)}&body=${encodeURIComponent(text.replaceAll("\n", "\r\n"))}`;
+};
+const receiver = (w) => w.person || `${w.whole ? "everybody" : "somebody"} under “${w.group}”`;
+
+function show(at) {
+  const w = weeks[at], filled = {};
+  const ended = !w || (over && at === current), due = ended ? [] : w.due ?? [];
+  $("title").textContent = ended ? "The messages are used up" : due.length ? (due.length === 1 ? `It is ${due[0].person}'s turn again` : `${due.length} people whose turn it is again`) : !w.name ? "Nobody is due this week" : `One message for ${receiver(w)}`;
+  const left = weeks.length - 1 - current;
+  $("when").textContent = ended ? "Ask your assistant for new ones, and say which of these brought an answer."
+    : `Week of ${inWords(w.week)}.${due.length ? " Who came or booked already? Leave them out, and tell your assistant the new day." : w.name ? `${w.person ? ` From your list “${w.group}”.` : ""} About five minutes.` : " Whom did you talk to lately? A new name in people.txt gives you a message."}${at === current && left < 5 ? ` ${left ? `${left} more to come.` : "This is the last one."} Ask your assistant for new messages.` : ""}`;
+  $("due").replaceChildren(...due.map((one) => {
+    const row = document.createElement("div"), send = make("button", ways(one)), copy = make("button", "Copy the text");
+    send.onclick = () => { compose(one, one.text); send.textContent = "Nothing opened? Copy the text"; };
+    copy.onclick = () => { copy.textContent = put(one.text) ? "Copied" : refused; };
+    row.append(make("strong", [one.person, one.phone, ...one.emails].filter(Boolean).join(", ")), make("p", one.text), send, copy);
+    return row;
+  }));
+  $("message").hidden = !w?.name || ended;
+  $("also").hidden = $("message").hidden || !due.length;
+  $("also").textContent = `And one message for ${w ? receiver(w) : ""}`;
+  for (const [n, button] of [...$("weeks").querySelectorAll("button")].entries()) button.setAttribute("aria-current", n === at);
+  if ($("message").hidden) return;
+
+  // {curly} has to be filled in, [square] is a line of the owner's own and may stay empty.
+  const big = (words) => words[0].toUpperCase() + words.slice(1);
+  const holes = [...new Set(w.text.match(/\{[^}]+\}|\[[^\]]+\]/g) ?? [])];
+  const parts = () => w.text.split(/(\{[^}]+\}|\[[^\]]+\])/).map((part) => holes.includes(part) ? { hole: part, text: filled[part] ?? "" } : { text: part });
+  const text = () => parts().map((part) => part.text).join("").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+  const draw = () => {
+    $("text").replaceChildren(...parts().map((part) => part.hole ? make("mark", part.text || part.hole.slice(1, -1)) : document.createTextNode(part.text)));
+    const missing = holes.filter((hole) => hole[0] === "{" && !filled[hole]);
+    $("mail").disabled = $("copy").disabled = missing.length > 0;
+    $("said").textContent = missing.length ? `Still to fill in: ${missing.map((hole) => hole.slice(1, -1)).join(", ")}.` : "";
+  };
+  $("true").replaceChildren(...(w.claim ? [Object.assign(make("p", ""), { innerHTML: "<strong>Is this true?</strong> " })] : []));
+  if (w.claim) $("true").firstChild.append(`${w.claim} If not, change the message or leave it out.`);
+  if (w.whole) $("true").append(make("p", "Put the email addresses under Bcc, so that nobody sees who else gets it. Leave out whoever asked you to stop."));
+  if (w.without.length) $("true").append(make("p", `No email in your list: ${w.without.join(", ")}.`));
+  $("blanks").replaceChildren(...holes.map((hole) => {
+    const label = make("label", hole[0] === "{" ? big(hole.slice(1, -1)) : "Your own line");
+    const box = document.createElement("input");
+    box.oninput = () => { filled[hole] = box.value.trim(); draw(); };
+    label.append(make("small", hole[0] === "[" ? `${big(hole.slice(1, -1))}. Empty is fine too.` : hole === "{name}" ? "Who comes to mind first?" : "Write it into my-details.txt once, tell your assistant, and this box is gone. A minus sign there leaves it out."), box);
+    return label;
+  }));
+  $("subject").textContent = w.subject;
+  $("subject").hidden = $("copy-subject").hidden = Boolean(w.phone);
+  $("mail").textContent = ways(w);
+  $("copy-emails").hidden = !w.emails.length;
+  $("copy-emails").textContent = w.whole ? "Copy the email addresses" : "Copy their email address";
+  const copy = (what, done) => () => { $("said").textContent = put(what()) ? done : refused; };
+  $("copy").onclick = copy(text, "Copied. Paste it into a new message.");
+  $("copy-subject").onclick = copy(() => w.subject, "The subject is copied.");
+  $("copy-emails").onclick = copy(() => w.emails.join(", "), "Copied.");
+  $("mail").onclick = () => {
+    compose(w, text());
+    $("said").textContent = "Nothing opened? Use the copy buttons.";
+  };
+  draw();
+}
+
+$("weeks").firstElementChild.textContent = `All ${weeks.length} weeks`;
+$("weeks").append(...weeks.map((w, at) => {
+  const button = make("button", `${dayOf(w.week).toLocaleDateString(language, { day: "numeric", month: "long" })}: ${[w.due && `${w.due.length} whose turn it is`, w.name && `${receiver(w)}, “${w.subject}”`].filter(Boolean).join(", and ") || "nobody is due"}`);
+  button.onclick = () => { show(at); scrollTo(0, 0); };
+  return button;
+}));
+show(current);
+</script>

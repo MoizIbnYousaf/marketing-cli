@@ -1,0 +1,46 @@
+namespace core.requests
+
+test "the talk has what the person wrote and every line of the CMO, and buttons only under the question that is open" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let first = core.asks("Shorter, please", .Some(post.id))?
+        let _ = say(Said { text: "They like tea", passed_on_by: .Some("codex") }, false)?
+        let seen = talk(.None, 8)?
+        assert seen.lines.len() == 1 && !seen.more && seen.lines[0].place == .Some("/posts/${post.id}") && seen.lines[0].state == .Some(.Sent)
+        let _ = answer(first.id, "cmo", .Taken, .Some("Which part?"), ["The start", "The end"], false)?
+        let asked = talk(.None, 8)?
+        assert asked.lines.len() == 2 && asked.lines[0].state == .Some(.Working) && asked.lines[0].choices.is_empty()
+        assert asked.lines[1].who == "cmo" && asked.lines[1].agent == .Some("cmo") && asked.lines[1].choices == ["The start", "The end"] && asked.lines[1].state is .None && asked.lines[1].place == .Some("/posts/${post.id}")
+        let _ = say(Said { text: "The end", answers: .Some(asked.lines[1].id) }, false)?
+        let closed = talk(.None, 8)?
+        assert closed.lines[1].choices.is_empty() && closed.lines[2].place == .Some("/posts/${post.id}")
+        // The newest ones, oldest first, and the older ones on asking.
+        let two = talk(.None, 2)?
+        assert two.more && two.lines[0].id == asked.lines[1].id
+        let before = talk(.Some(two.lines[0].id), 2)?
+        assert !before.more && before.lines.len() == 1 && before.lines[0].id == first.id
+    } }
+}
+
+test "one agent takes a request, says when it is done, and does not take it from another" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let r = core.asks("Where are we?", .Some(post.id))?
+        assert core.no((try core.asks("x", .Some(999)))).starts_with("NOT_FOUND")
+        assert core.no((try answer(999, "cmo", .Taken, .None, [], false))).starts_with("NOT_FOUND")
+        let _ = answer(r.id, "cmo", .Taken, .None, [], false)?
+        assert core.no((try answer(r.id, "other", .Taken, .None, [], false))) == "CONFLICT cmo already has this request"
+        assert core.no((try answer(r.id, "cmo", .Open, .None, [], false))).starts_with("INVALID_ARGS")
+        let _ = answer(r.id, "cmo", .Done, .Some("Two posts wait for you."), [], false)?
+        assert core.stored("SELECT state, agent, text, answers FROM agent_requests ORDER BY id")? == "done cmo Where are we? -; done cmo Two posts wait for you. ${r.id}"
+        assert core.stored("SELECT text FROM post_events WHERE kind = 'message'")?.ends_with("Two posts wait for you.")
+        assert core.no((try answer(r.id, "cmo", .Taken, .None, [], false))) == "CONFLICT This request is already done"
+        // One that went quiet does not keep a request from the others.
+        let left = core.asks("Another one", .None)?
+        let _ = answer(left.id, "cmo", .Taken, .None, [], false)?
+        std.sys.Clock.TestControl.advance(std.time.seconds(31 * 60))
+        assert answer(left.id, "other", .Taken, .None, [], false)?.agent == .Some("other")
+    } }
+}

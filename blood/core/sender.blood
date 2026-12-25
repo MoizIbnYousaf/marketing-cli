@@ -1,0 +1,132 @@
+/// Everything that leaves this computer goes through this one service. The store decides that a post
+/// may go and writes down what came of it; it never sends, and it never repeats.
+namespace core
+
+/// One platform's version, on its way under one yes.
+@derive(std.Eq, std.Show)
+pub struct Job {
+    /// One name for each yes: `studio-post-<id>-<approved at, base 36>-<rev>`. The guard against sending
+    /// twice goes by it, in the outbox and at a service.
+    pub campaign: str
+    pub platform: str
+    /// `direct`, `typefully` or `postiz`.
+    pub adapter: str
+    pub title: Option<str>
+    pub text: str
+    pub due_at: str
+    /// JSON, as in [[core.posts.Media]] and `versions[].options`.
+    pub media: str
+    pub options: str
+    pub account: Account
+    /// A post of this version that is still in the outbox and did not go out.
+    pub replaces: Option<str>
+    /// Who said yes, and how.
+    pub yes: str
+}
+
+@derive(std.Eq, std.Show)
+pub enum Account { Id(str), ThePersonSends, Asked(Option<str>) }
+
+/// How one hand-over ended. There is no other end: what is unclear is `Unsure`, and only the person
+/// can say more.
+@derive(std.Eq, std.Show)
+pub enum Answer {
+    /// The service or the outbox has it and sends it when it is time.
+    Kept { reference: str, detail: str, url: Option<str>, needs: Option<core.posts.Needs> }
+    Out { reference: Option<str>, detail: str, url: Option<str> }
+    /// For certain not sent: it was refused before anything left, or the service said no. `reference`: the outbox
+    /// keeps it under this name, for another try.
+    NotSent { detail: str, reference: Option<str> = .None }
+    /// It may have arrived. It is never sent again by itself.
+    Unsure { reference: Option<str>, detail: str }
+    NoAccount { detail: str }
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Verb { Retry, Cancel, MarkSent }
+
+/// How far a post in the outbox is, in the words of `mktg outbox`. A word that this version does not know is read as
+/// `Unclear`: the post may be out.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Stage { Scheduled, Yours, SignIn, Sending, Sent, Failed, Late, Unclear, Cancelled }
+
+/// One post in the outbox of this computer.
+@derive(std.Eq, std.Show)
+pub struct Waiting {
+    pub id: str, pub campaign: str, pub platform: str, pub account: Option<str>, pub state: Stage
+    pub detail: Option<str>, pub url: Option<str>, pub changed_at: str
+}
+
+/// Where a post in the outbox stands. It decides what may be sent again, so this is the only table of it. `.None` for
+/// a cancelled one: nobody will send it.
+pub fn Waiting.stands(w: Waiting) -> Option<Answer> {
+    let place = core.posts.called(w.platform)
+    let account = w.account ?? "your account"
+    let reference = w.id.clone()
+    match w.state {
+        .Scheduled => .Some(.Kept { reference, detail: w.detail.clone() ?? "Goes out as $account.", url: .None, needs: .None })
+        .Yours => .Some(.Kept { reference, detail: "You send this one on $place yourself.", url: .None, needs: .Some(.Post) })
+        .SignIn => .Some(.Kept {
+            reference, url: .None, needs: .Some(.Connect)
+            detail: "It goes out once ${if w.account is .Some(a) && !a.is_empty() { "you have signed in to $place again as $a" } else { "$place is connected" }}."
+        })
+        .Sending => .Some(.Kept { reference, detail: "On its way as $account.", url: .None, needs: .None })
+        .Sent => .Some(.Out { reference: .Some(reference), detail: w.detail.clone() ?? "Posted as $account.", url: w.url.clone() })
+        .Failed | .Late => .Some(.NotSent { reference: .Some(reference), detail: w.detail.clone() ?? "It did not go out." })
+        .Unclear => .Some(.Unsure { reference: .Some(reference), detail: w.detail.clone() ?? core.posts.LOOK_FIRST })
+        .Cancelled => .None
+    }
+}
+
+/// What the outbox has after it was told something: true now, whatever was asked.
+@derive(std.Eq, std.Show)
+pub enum OutboxSays { Done(Waiting), Refused { detail: str, now: Option<Waiting> }, Gone { detail: str }, Unknown { detail: str } }
+
+/// `Look` changes nothing. `Theirs`: the person did it in Studio. `PassedOn`: an agent passed on their yes to this, and it
+/// is written down already.
+@derive(std.Eq, Copy)
+pub enum How { Look, Theirs, PassedOn }
+
+/// In whose name something would leave now.
+@derive(std.Eq, std.Show)
+pub enum Way { Unknown, ThePersonSends, OnceConnected, As { id: str, name: str, ended: bool } }
+
+/// Who posts where, as it is known now. It asks nobody and takes no time.
+pub shareable service Ways {
+    fn way(platform: str, account: Option<str>) -> Way
+    /// The name that an account had when it was last seen, also after it is gone.
+    fn last_name(id: str) -> Option<str>
+}
+pub layer Ways.None: Ways {
+    fn way(platform: str, account: Option<str>) -> Way { .Unknown }
+    fn last_name(id: str) -> Option<str> { .None }
+}
+
+/// Each of these starts a program or asks a service, and waits for it.
+pub shareable service Sender {
+    /// Hands one over, once. The caller has claimed it in the store before.
+    fn send(job: Job) -> Answer
+    /// Why these could not go out, in the platform's words. Nothing is sent.
+    fn problems(jobs: Vec<Job>) -> Vec<str> fails { Refusal }
+    fn outbox() -> Vec<Waiting> fails { Refusal }
+    /// `not_out`: when the store wrote down what the person looked at, and it is not there.
+    fn tell(verb: Verb, id: str, not_out: Option<str>, url: Option<str>, how: How) -> OutboxSays
+    /// Takes back what a service has not sent yet.
+    /// `yes`: who decided it, for the record of the service.
+    fn cancel(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str>
+}
+
+/// What the outbox still has of a version that will not be tried again. Whoever looks after the outbox lets go
+/// of it a moment later: nobody waits for that, and one that stays is only told about once more.
+pub shareable service Leftovers { fn forget(reference: str) }
+pub layer Leftovers.None: Leftovers { fn forget(reference: str) {} }
+
+/// Sends nothing and knows nobody: for the command, for reading, and for tests that do not send.
+pub layer Sender.None: Sender {
+    fn send(job: Job) -> Answer { .NotSent { detail: "Nothing here sends the ${job.platform} version. Nothing was sent." } }
+    fn problems(jobs: Vec<Job>) -> Vec<str> fails { Refusal } { [] }
+    fn outbox() -> Vec<Waiting> fails { Refusal } { [] }
+    fn tell(verb: Verb, id: str, not_out: Option<str>, url: Option<str>, how: How) -> OutboxSays { .Unknown { detail: "The outbox did not answer." } }
+    fn cancel(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str> { .Err("$adapter was not asked.") }
+}

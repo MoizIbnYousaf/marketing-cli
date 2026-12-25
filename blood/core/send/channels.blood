@@ -1,0 +1,92 @@
+/// Which places a project uses, and how its posts get there: `marketing/channels.json`, for every agent and screen that
+/// works on it. It names accounts and never holds a key. A project that is not set up gets none.
+namespace core.channels
+
+const FILE: str = "marketing/channels.json"
+
+@derive(std.Json)
+struct Line {
+    road: core.places.Road
+    /// What a person calls the account, and its id. Only when one is connected.
+    @std.Json(omit_empty)
+    name: Option<str> = .None
+    @std.Json(omit_empty)
+    account: Option<str> = .None
+    since: str
+}
+
+priv fn lines(root: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let all = core.project.read_json(root, FILE)? ?? std.json.object().finish()
+    if !core.shape.is_object(all) { fail core.project.damaged(FILE) }
+    all
+}
+priv fn road_in(line: std.json.Value) -> Option<core.places.Road> { core.places.road(core.shape.said(line, "road")) }
+
+/// The road that the project takes to a place. A line that makes no sense is passed over, and so is a file that cannot
+/// be read: it may come from somebody else, and nothing here gives a right.
+pub fn used(root: str, place: str) -> Option<core.places.Road> needs { std.sys.Fs } {
+    road_in(core.shape.child(lines(root) catch { core.Refusal { .. } => return .None }, place))
+}
+
+/// The other lines stay as they are. A file that cannot be read is reported, never replaced.
+pub fn note(root: str, place: str, road: core.places.Road, account: Option<core.sending.Name>) needs { ground.files.Turns } fails { core.Refusal } {
+    if !["marketing", "brand"].any({ f => core.disk.exists("$root/$f") }) { return }
+    write_line(root, place, road, account)?
+}
+
+/// An explicit `--road` choice for this project, written even before `brand/` or `marketing/` exists.
+pub fn choose(root: str, place: str, road: core.places.Road, account: Option<core.sending.Name>) needs { ground.files.Turns } fails { core.Refusal } {
+    if ground.files.real(root) == "/" { return }
+    write_line(root, place, road, account)?
+}
+
+priv fn write_line(root: str, place: str, road: core.places.Road, account: Option<core.sending.Name>) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, FILE, false, { =>
+        let all = lines(root)?
+        let was = core.shape.child(all, place)
+        let next = Line { road, name: if account is .Some(a) { .Some(a.name.clone()) } else { .None }, account: if account is .Some(a) { .Some(a.id.clone()) } else { .None }, since: core.days.today() }
+        if road_in(was) == .Some(road) && core.shape.text(was, "name") == next.name && core.shape.text(was, "account") == next.account { return }
+        core.project.write_json(root, FILE, ground.js.compact(core.shape.with(all, place, ground.js.of(next))))?
+    })?
+}
+
+/// The road to a place, or the easiest. `used`: the one the project takes. `None`: the one that was asked for is not there.
+pub fn road_for(at: core.places.Place, used: Option<core.places.Road>, connected: bool, asked: Option<core.places.Road>) -> Option<core.places.Road> {
+    let open: Vec<core.places.Road> = [w.road for w in at.roads()]
+    let by_person: Option<core.places.Road> = .None
+    for r in open { if r != .Direct && by_person is .None { by_person = .Some(r) } }
+    let has_direct = connected || open.any({ r => r == .Direct })
+    match asked {
+        .Some(.Direct) => return if has_direct { .Some(.Direct) } else { .None }
+        .Some(_) => return by_person
+        .None => {}
+    }
+    if used is .Some(r) && (if r == .Direct { has_direct } else { open.any({ o => o == r }) }) { return .Some(r) }
+    if connected { .Some(.Direct) } else { .Some(open[0]) }
+}
+
+/// Who sends a post to a place.
+pub enum WayOut {
+    /// This program, as the account, whose sign-in may have ended.
+    Goes { account: core.accounts.Account }
+    /// This program, once somebody has connected the place.
+    SignIn
+    /// The person.
+    Theirs { road: core.places.Road }
+    /// It names no account although there are several, or one that is gone.
+    Unclear { why: str }
+}
+
+/// `asked`: an account by its name or id, `false` for none, so that the person sends it, or null when nobody said.
+pub fn way_out(at: core.places.Place, used: Option<core.places.Road>, accounts: [core.accounts.Account], asked: std.json.Value) -> WayOut {
+    let has = accounts.any({ a => a.platform == at.id })
+    let by_person = asked is .Bool { value: false }
+    if by_person || asked is .Null {
+        let road = road_for(at, used, has, if by_person { .Some(.ByHand) } else { .None }) ?? .ByHand
+        if road != .Direct { return .Theirs { road } }
+        if !has { return .SignIn }
+    }
+    let name: Option<str> = match asked { .Null => .None, .Str { value } => .Some(value.clone()), v => .Some(ground.js.compact(v)) }
+    let account = core.accounts.choose(accounts, at.id, at.name, name) catch { no => return .Unclear { why: no.why.clone() } }
+    .Goes { account }
+}

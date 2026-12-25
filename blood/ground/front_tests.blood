@@ -1,0 +1,19 @@
+namespace ground.front
+
+test "every value is text, folded and quoted as YAML says" {
+    let .Some(h) = read("\u{feff}---\r\nname: brand-voice\r\ndescription: >\r\n  One line\r\n  and more.\r\n\r\nversion: 1.0\r\nquoted: 'it''s'\r\nplain: a b # a word\r\nnone: ~\r\nreads: [a.md, \"b.md\"]\r\nwrites:\r\n  - x\r\n  - \"y: z\"\r\n---\r\nBody\r\n") else { assert false; return }
+    assert h.text("name") == Option.Some("brand-voice")
+    assert h.text("description") == Option.Some("One line and more.\n")
+    assert h.text("version") == Option.Some("1.0")
+    assert h.text("quoted") == Option.Some("it's")
+    assert h.text("plain") == Option.Some("a b")
+    assert h.text("none") == Option.Some("")
+    assert h.texts("reads") == Option.Some(["a.md", "b.md"])
+    assert h.texts("writes") == Option.Some(["x", "y: z"])
+}
+
+test "no head, no answer" {
+    assert read("# Title\n") is .None
+    assert read("---\nname: x\n") is .None
+    assert read("---\n---\n") is .None
+}

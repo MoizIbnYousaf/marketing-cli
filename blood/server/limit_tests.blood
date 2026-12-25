@@ -1,0 +1,14 @@
+namespace server.limit
+
+test "sixty in any minute, for each caller, and whoever is quiet is forgotten" {
+    let all: Vec<Caller> = []
+    for i in 0..60 { assert counted(mut all, "local:POST", 1_000_000 + i) is .None }
+    assert counted(mut all, "local:POST", 1_000_060) == .Some(60)
+    assert counted(mut all, "local:DELETE", 1_000_060) is .None
+    assert counted(mut all, "local:POST", 1_059_500) == .Some(1)
+    // The first of them is a minute old now, and what was refused did not count.
+    assert counted(mut all, "local:POST", 1_060_000) is .None
+    assert counted(mut all, "local:POST", 1_060_000) is .Some(_)
+    assert counted(mut all, "other", 1_200_000) is .None
+    assert all.len() == 1
+}

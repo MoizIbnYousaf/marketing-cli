@@ -1,0 +1,27 @@
+namespace server.cmo
+
+test "a feedback listener belongs to the current CMO and lasts only as long as its call or line" {
+    provide { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.live.Screens, server.bell.Bell.Silent
+            ground.db.Db.Open(":memory:"), core.Place.At("/shop", "/home/shop"), core.Seal.With(std.Redacted.new<str>("made up"))
+            core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+        } {
+            core.tables.bring_up()?
+            server.live.Audience.on_the_line(["other"])
+            assert status()?.get_view("listenerConnected") is .Some(.Bool { value: false })
+            let _ = core.agents.take("codex", .None, .None, false)?
+            assert status()?.get_view("listenerConnected") is .Some(.Bool { value: false })
+            server.live.Audience.sits("CODEX")
+            assert status()?.get_view("listenerConnected") is .Some(.Bool { value: true })
+            server.live.Audience.leaves("codex")
+            assert status()?.get_view("listenerConnected") is .Some(.Bool { value: false })
+            server.live.Audience.on_the_line(["other", "Codex"])
+            let now = status()?
+            assert core.shape.said(core.shape.child(now, "cmo"), "state") == "working"
+            assert now.get_view("listenerConnected") is .Some(.Bool { value: true })
+            server.live.Audience.on_the_line([])
+            assert status()?.get_view("listenerConnected") is .Some(.Bool { value: false })
+        }
+    }
+}

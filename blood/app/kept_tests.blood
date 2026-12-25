@@ -1,0 +1,70 @@
+/// Words that were begun, or sent in the moment of a crash.
+namespace studio
+
+priv fn on_disk(s: Studio) -> str { std.json.encode(s.unsent(AllUnsent {})) }
+priv fn talk_with(text: str, at: str) -> Spoken { Spoken { lines: [SpokenLine { id: 7, who: "you", text: text.clone(), at: at.clone() }], more: false } }
+priv fn said_in_talk(mut s: Studio, text: str) {
+    let _ = s.typed.insert(TALK.clone(), text.clone())
+    let cmds = ui.Cmds.new<Msg>()
+    s.on_talk(.Say { at: TALK.clone() }, mut cmds)
+}
+
+test "a message leaves the field at once, and stands there again before the next one when it is not kept" {
+    let s = studio()
+    said_in_talk(mut s, "First")
+    assert s.typed.lookup(TALK) is .None
+    said_in_talk(mut s, "Second")
+    assert s.decided.len() == 2
+    let _ = s.typed.insert(TALK.clone(), "Third")
+    s.not_said(ToSay { at: TALK.clone(), text: "Second" })
+    assert s.typed.lookup(TALK) == .Some("Second\nThird")
+}
+
+test "after a crash all that was not kept is in the field, in its order, and what was kept is not" {
+    let s = studio()
+    said_in_talk(mut s, "First")
+    said_in_talk(mut s, "Second")
+    let _ = s.typed.insert(TALK.clone(), "Half a thou")
+    let disk = on_disk(s)
+    // The talk has the first one.
+    let later = studio()
+    later.recalled_words(disk)
+    assert later.typed.lookup(TALK) == .Some("First\nSecond\nHalf a thou")
+    later.take_lines(talk_with("First", "2026-12-23T14:30:00.000Z"))
+    assert later.typed.lookup(TALK) == .Some("Second\nHalf a thou")
+    // The same words of the day before are another message.
+    let other = studio()
+    other.recalled_words(disk)
+    other.take_lines(talk_with("First", "2026-12-22T14:30:00.000Z"))
+    assert other.typed.lookup(TALK) == .Some("First\nSecond\nHalf a thou")
+}
+
+test "what they typed since is not touched by what comes back" {
+    let s = studio()
+    said_in_talk(mut s, "First")
+    let disk = on_disk(s)
+    let later = studio()
+    let _ = later.typed.insert(TALK.clone(), "Newer")
+    later.recalled_words(disk)
+    later.take_lines(talk_with("First", "2026-12-23T14:30:00.000Z"))
+    assert later.typed.lookup(TALK) == .Some("Newer")
+}
+
+test "recalled words survive an empty talk field and keep their sent moment across a second crash" {
+    let s = studio()
+    said_in_talk(mut s, "First")
+    let before = s.unsent(AllUnsent {})
+    let disk = std.json.encode(before)
+    let later = studio()
+    later.clock.now = std.time.Timestamp { ns: later.clock.now.ns + 5_000_000_000 }
+    // An empty entry in typed must not block recalling unsent words.
+    let _ = later.typed.insert(TALK.clone(), "")
+    later.recalled_words(disk)
+    assert later.typed.lookup(TALK) == .Some("First")
+    // Saving before the talk arrives preserves the original moment so a second crash still sifts it out if sent.
+    let again = later.unsent(before)
+    assert again.words.len() == 1 && again.words[0].at == before.words[0].at
+    // An empty talk response settles recalled state too.
+    later.take_lines(Spoken {})
+    assert later.recalled.len() == 0 && later.typed.lookup(TALK) == .Some("First")
+}

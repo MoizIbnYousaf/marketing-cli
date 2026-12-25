@@ -1,0 +1,171 @@
+/// `mktg teardown`: from a brand, to brands like it, to how they market, to a plan. This keeps the state and does the
+/// sums, an agent does the looking. The rules are in [[core.teardown]].
+namespace mktg.teardown
+
+const STEPS: [str; 6] = ["like-yours", "plan", "run", "save", "build", "propose"]
+const LEVELS: [str; 3] = ["all", "free", "pasted"]
+
+bundle Outside = { mktg.seo.Outside, core.teardown.Tells }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+    let level = level_in(c)?
+    let step = c.words.get_cloned(0)
+    // How many words come after the name of the step: a website, and for save the call it answers.
+    let n: u64 = match step { .None => 0, .Some("save") => 3, .Some("plan" | "run" | "build") => 2, _ => 1 }
+    if step is .Some(name) && !STEPS.any({ s => s == name }) { fail core.invalid("mktg teardown has no step \"$name\". Steps: ${std.text.join(STEPS.to_vec(), ", ")}", ["mktg teardown --json"]) }
+    c.no_more_than(n)?
+    let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    provide {
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here, Aside
+    } { go(c, step ?? "", level)? }
+}
+priv layer Aside: core.teardown.Tells needs { std.sys.Stdio } { fn done(line: str) { mktg.output.aside(line) } }
+
+priv fn level_in(c: mktg.call.Call) -> Option<core.firecrawl.Level> fails { core.Refusal } {
+    if !c.has("--level") { return .None }
+    match c.text("--level") ?? "" { "all" => .Some(.All), "free" => .Some(.Free), "pasted" => .Some(.Pasted), _ => fail core.invalid("--level is one of ${std.text.join(LEVELS.to_vec(), ", ")}", []) }
+}
+
+/// An answer, with the command after it. Whoever said which level to use said it for the steps after this one too.
+@derive(Copy)
+struct Onward { level: Option<core.firecrawl.Level> }
+priv fn Onward.command(o: Onward, command: str) -> str {
+    let .Some(l) = o.level else { return command.clone() }
+    if !command.starts_with("mktg teardown ") || !command.ends_with(" --json") { return command.clone() }
+    "${command[0..command.len() - 7]} --level ${match l { .All => "all", .Free => "free", .Pasted => "pasted" }} --json"
+}
+priv fn done<T: std.Json>(t: T) -> mktg.output.Done { .{ json: ground.js.compact(ground.js.of(t)) } }
+
+priv fn go(c: mktg.call.Call, step: str, level: Option<core.firecrawl.Level>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let on = Onward { level }
+    match step {
+        "" => {
+            let now = core.teardown.now(core.teardown.connected(level)?)?
+            now.next.command = on.command(now.next.command)
+            let shown = done(now)
+            shown.display = .Some(now.said())
+            shown
+        }
+        "like-yours" => { let v = like_yours(c, core.teardown.connected(level)?)?; v.command = on.command(v.command); done(v) }
+        "build" => { let v = build(c)?; v.command = on.command(v.command); done(v) }
+        "propose" => { let v = core.teardown.proposal()?; v.command = on.command(v.command); done(v) }
+        "save" => save(c, on)?
+        _ => {
+            let (domain, known) = named(c)?
+            let connection = core.teardown.connected(level)?
+            if step == "run" { run_all(c, on, domain, known, connection)? } else { plan(on, domain, known, connection)? }
+        }
+    }
+}
+
+priv fn like_yours(c: mktg.call.Call, connection: core.firecrawl.Connection) -> core.teardown.LikeYoursView needs { Outside } fails { core.Refusal } {
+    let .Some(given) = c.any_input("", [core.teardown.LIKE_YOURS_SAVE.clone()])? else { return core.teardown.show_like_yours(core.teardown.like_yours()?, connection)? }
+    let like = core.teardown.read_like_yours(given, core.seo.read(c.shared.cwd)?.country)?
+    if !c.shared.dry { core.teardown.save_like_yours(like)? }
+    core.teardown.show_like_yours(.Some(like), connection)?
+}
+
+/// The website that was named, and what the person who asks knows about the brand.
+priv fn named(c: mktg.call.Call) -> (str, core.teardown.Known) needs { ground.text.Icu } fails { core.Refusal } {
+    let .Some(typed) = c.words.get_cloned(1) else { fail core.invalid("Name the brand's website, such as example.com", ["mktg teardown plan example.com --json"]) }
+    let domain = core.teardown.domain_of(typed)?
+    let known = core.teardown.Known { name: c.text("--name") }
+    for account in c.each("--account") {
+        let .Some((network, url)) = core.teardown.account_in(account) else { fail core.invalid("--account \"${ground.text.first_units(account, 80)}\" is not an Instagram, TikTok, YouTube or LinkedIn account's address", []) }
+        known.accounts.insert(network.id(), url.clone())
+    }
+    (domain, known)
+}
+
+priv fn whole_number(c: mktg.call.Call, flag: str) -> Option<f64> {
+    let typed = c.text(flag) ?? ""
+    if ground.rx.of(r"^\d{1,6}$", "").test(typed) { ground.text.number(typed) } else { .None }
+}
+
+/// `limit`: what to give run as --max-credits once the person said yes.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+struct Price { this_brand: f64, brands_together: f64, spent: f64, limit: f64 }
+@derive(std.Json)
+struct Plan { brand: str, domain: str, say: str, price: Price, calls: Vec<core.teardown.Planned>, connection: core.firecrawl.Connection, command: str }
+
+priv fn plan(on: Onward, domain: str, known: core.teardown.Known, connection: core.firecrawl.Connection) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let f = core.teardown.facts(domain, known)?
+    let calls = core.teardown.plan_calls(f, connection)?
+    let spent = core.teardown.spent()?
+    let most = 0.0
+    for p in calls { if p.here { most += p.credits } }
+    let month = core.teardown.left_this_month(most)?
+    let limit = core.money.clean(spent + most)
+    let (cost, before) = (ground.js.float_text(most), ground.js.float_text(spent))
+    let say = if connection.level != .All { "What can be read here is free. ${connection.say}. Ads, search numbers, links and AI answers need a Firecrawl account, or an agent that has Firecrawl's own tools, makes the same calls and saves each answer" }
+        else if most == 0.0 { "Everything that can be asked about ${f.brand} is here already" }
+        else { "Taking ${f.brand} apart costs at most $cost Firecrawl credits. Teardowns in this project cost $before so far${if month == "" { "" } else { ". $month" }}" }
+    done(Plan {
+        brand: f.brand.clone(), domain: domain.clone(), say, calls, connection: connection.clone()
+        price: .{ this_brand: most, brands_together: if connection.level == .All { core.teardown.price_for_all(f.together.len()).all } else { 0.0 }, spent, limit }
+        command: on.command("mktg teardown run $domain --max-credits ${ground.js.float_text(limit)} --json")
+    })
+}
+
+/// It spends the person's credits, so they say yes to exactly these questions and this price.
+priv fn run_all(c: mktg.call.Call, on: Onward, domain: str, known: core.teardown.Known, connection: core.firecrawl.Connection) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let typed = whole_number(c, "--max-credits")
+    if typed is .None && connection.level == .All { fail core.invalid("Say the most teardowns may cost in this project, as a whole number. Tell the person the price first and wait for their yes", ["mktg teardown plan $domain --json"]) }
+    let max = typed ?? 0.0
+    if c.shared.dry { return plan(on, domain, known, connection)? }
+    let only: Option<Vec<str>> = if c.text("--only") is .Some(_) { .Some(c.names("--only")) } else { .None }
+    let unknown: Vec<str> = [id.clone() for id in only ?? [] if core.teardown.call_named(id) is .None]
+    if unknown.len() > 0 { fail core.invalid("There is no call named ${std.text.join(unknown, ", ")}. Calls: ${core.teardown.names_of_calls()}", []) }
+    let yes = core.gate.Ask {
+        place: .Project { root: c.shared.cwd.clone() }, subject: "teardown run $domain", kind: .Spends, say: "Shall I ask all this about $domain? It takes Firecrawl credits, at most as many as it says here."
+        about: ["Take $domain apart, at most ${ground.js.float_text(max)} Firecrawl credits for all teardowns here"]
+    }.granted(c.yes(), { => try { core.gate.Seen { leaves: what_it_takes(domain, known, connection, only, max)? } } })?
+    let ran = try core.teardown.run(domain, .{ max, connection: connection.clone(), known: known.clone(), only: only.clone(), package: mktg.place.Package.root() })
+    yes.came(match ran { .Ok(r) => "${ground.js.float_text(r.spent.now)} credits, ${ground.js.float_text(r.spent.in_all)} in all", .Err(r) => r.message.clone() })
+    let answer = core.shape.with(ground.js.of(ran?), "connection", ground.js.of(connection))
+    done(core.shape.with(answer, "command", ground.js.of(on.command("mktg teardown build $domain --json"))))
+}
+/// Nothing, when all that is left to ask is free.
+priv fn what_it_takes(domain: str, known: core.teardown.Known, connection: core.firecrawl.Connection, only: Option<Vec<str>>, max: f64) -> Vec<core.yes.Leaving> needs { Outside } fails { core.Refusal } {
+    let spent = core.teardown.spent()?
+    let paid: Vec<str> = []
+    for p in core.teardown.plan_calls(core.teardown.facts(domain, known)?, connection)? { if p.here && p.credits > 0.0 && (p.id == .Home || only is .None || (only ?? []).contains(p.id.id())) { paid.push(p.what.clone()) } }
+    if paid.is_empty() { return [] }
+    let parts: Map<str, str> = Map.new()
+    parts.insert("asks", std.text.join(paid, ", "))
+    parts.insert("costs", "At most ${ground.js.float_text(std.num.max(0.0, core.money.clean(max - spent)))} Firecrawl credits. All teardowns in this project have cost ${ground.js.float_text(spent)}, and may cost ${ground.js.float_text(max)}")
+    [.{ what: "teardown of $domain", parts }]
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Saved { saved: str, state: core.folder.State, dry_run: bool, command: str }
+
+/// Exactly one of the four ways to say what came of a call.
+priv fn brought(c: mktg.call.Call) -> Option<core.teardown.Brought> {
+    let all: Vec<core.teardown.Brought> = []
+    if c.text("--file") is .Some(path) { all.push(.File { path: c.at(path) }) }
+    if c.text("--failed") is .Some(why) { all.push(.Failed { why: why.clone() }) }
+    if c.text("--terms") is .Some(link) { all.push(.Terms { link: link.clone() }) }
+    if c.has("--empty") { all.push(.Empty) }
+    if all.len() == 1 { all.get_cloned(0) } else { .None }
+}
+priv fn save(c: mktg.call.Call, on: Onward) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (domain, known) = named(c)?
+    let example: Vec<str> = ["mktg teardown save $domain meta-ads --file answer.json --credits 5 --json"]
+    let .Some(b) = brought(c) else { fail core.invalid("Say what came of it with one of --file, --empty, --failed or --terms", example) }
+    let cost = whole_number(c, "--credits")
+    if cost is .None && c.has("--credits") { fail core.invalid("--credits must be a whole number", example) }
+    let call = c.words.get_cloned(2) ?? ""
+    let state = core.teardown.save(domain, call, b, cost ?? 0.0, if c.has("--pasted") { .Pasted } else { .Agent }, known, c.shared.dry) catch { r => fail core.invalid(core.project.reason(r), example) }
+    done(Saved { saved: call, state, dry_run: c.shared.dry, command: on.command("mktg teardown build $domain --json") })
+}
+
+priv fn build(c: mktg.call.Call) -> core.teardown.BuildView needs { Outside } fails { core.Refusal } {
+    let domain: Option<str> = if c.words.get_cloned(1) is .Some(typed) { .Some(core.teardown.domain_of(typed)?) } else { .None }
+    let look = c.any_input("", [])?
+    try {
+        if domain is .Some(d) { core.teardown.build(d, look, c.shared.dry)? } else { core.teardown.build_all(look, c.shared.dry)? }
+    } catch { r => fail core.invalid(core.project.reason(r), []) }
+}

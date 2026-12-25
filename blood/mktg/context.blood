@@ -1,0 +1,60 @@
+/// `mktg context`: the brand files as one answer for an agent. The rules are [[core.context]].
+namespace mktg.context
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    compiled_at: str, project: str, token_estimate: u64, @std.Json(omit_empty) layer: Option<str>
+    files: Map<str, core.context.Entry>, budget_dropped: Vec<str>, summary: core.context.Summary
+}
+
+@derive(std.Json)
+struct Compiled { file: str, status: core.brand.Freshness, tokens: u64 }
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Whole { total_tokens: u64, files_included: u64 }
+
+const FILE: str = ".mktg/context.json"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let valid = "Valid layers: ${mktg.brand.listed(core.context.LAYERS)}"
+    let layer = c.text("--layer")
+    if layer is .Some(l) {
+        core.resource_id(l, "layer") catch { r => fail core.invalid(r.message, [valid]) }
+        if core.context.of_layer(l) is .None { fail core.invalid("Unknown layer: '$l'", [valid]) }
+    }
+    let budget = mktg.call.budget(c) catch { mktg.call.NoNumber => fail core.invalid("Budget must be a positive integer", ["Example: mktg context --budget 2000"]) }
+    let made = core.context.compile(root, if layer is .Some(l) { core.context.of_layer(l) } else { .None }, budget, true)?
+    if c.has("--ndjson") { for name in made.files.keys_view() { if made.files.lookup(name) is .Some(e) {
+        mktg.output.event("brand-file", Compiled { file: name.clone(), status: e.freshness, tokens: e.tokens })
+    } } }
+    let a = Answer {
+        compiled_at: core.now(), project: core.start.name(root), token_estimate: made.tokens, layer, files: made.files, budget_dropped: made.dropped, summary: made.summary
+    }
+    if c.has("--ndjson") { mktg.output.event("complete", Whole { total_tokens: a.token_estimate, files_included: a.files.len() }) }
+    let json = std.json.encode(a)
+    if c.has("--save") {
+        if !c.shared.dry { core.project.write_json(root, FILE, json)? }
+        mktg.output.aside(if c.shared.dry { "dry-run: would write $FILE" } else { "Saved to $FILE" })
+    }
+    .{ json, display: if c.shared.json { .None } else { .Some(a.shown(c.shared, budget)) } }
+}
+
+priv fn Answer.shown(a: Answer, s: mktg.call.Shared, budget: Option<u64>) -> str {
+    let most = if budget is .Some(n) { " (budget: $n)" } else { "" }
+    let out: Vec<str> = [s.bold("mktg context \u{2014} ${a.project}"), "", "  Token estimate: ${a.token_estimate}$most"]
+    if a.layer is .Some(l) { out.push("  Layer: $l") }
+    out.push("")
+    out.push(s.bold("  Files"))
+    for name in a.files.keys_view() {
+        let .Some(e) = a.files.lookup(name) else { continue }
+        let how = std.json.encode(e.freshness).replace("\"", "")
+        let icon = match e.freshness { .Current => s.green("\u{25cf}"), .Template => s.yellow("\u{25cf}"), _ => s.red("\u{25cf}") }
+        out.push("    $icon $name ${s.dim("(${e.tokens} tokens, $how)")}${if e.truncated { s.yellow(" [truncated]") } else { "" }}")
+    }
+    out.push("")
+    out.push(s.dim("  ${a.summary.populated_files} populated, ${a.summary.template_files} template, ${a.summary.stale_files} stale"))
+    out.push("")
+    std.text.join(out, "\n")
+}

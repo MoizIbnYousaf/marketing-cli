@@ -1,0 +1,106 @@
+/// Ten thousand posts: only what can be seen is drawn, and whatever the keyboard or the CMO goes to is there.
+namespace studio
+
+const TEN_THOUSAND: u64 = 10_000
+
+/// Every state, on every day of two months, with the same hour twice.
+priv fn crammed(n: u64) -> Studio {
+    let posts: Vec<Post> = []
+    let first = studio().clock.today()
+    for i in 0..n {
+        let p = post(i + 1, STATES[i % 6], [version("x", "Words $i"), version("linkedin", "Words $i")])
+        p.title = "Post $i"
+        if i % 7 != 0 { p.due_at = .Some("${day_key(std.time.add_days(first, (i % 61).to_i64() - 30))}T0${i % 10}:00:00Z") }
+        p.updated_at = "${day_key(std.time.add_days(first, -((i * 13) % 300).to_i64()))}T09:00:00Z"
+        posts.push(p)
+    }
+    answered(posts)
+}
+
+/// So many things stand in the window.
+priv fn things(s: Studio, wide: f32) -> u64 {
+    let scene = ui.Scene.open<Msg>(20_000, wide, 860.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.slab.v.decl.len()
+}
+
+test "every page draws ten thousand posts with as much as it takes for a few dozen" {
+    let s = crammed(TEN_THOUSAND)
+    for at in ["/", "/posts", "/posts/closed", "/posts/9000", "/calendar", "/calendar/2026-12"] {
+        s.path = at.clone()
+        s.arrive()
+        for wide in [1280u64, 540] { assert things(s, wide.to_f32()) < 4_000 }
+    }
+}
+
+test "a post is found by its number, also when the list changed since" {
+    verify.property(seed: 61, trials: 200) { mut t =>
+        let s = crammed(1 + t.pick(40))
+        // Another list without a word to the desk, as in the middle of an answer.
+        if t.pick(2) == 0 { s.home.posts = [p.clone() for p in s.home.posts if t.pick(3) != 0] }
+        let id = t.pick(45)
+        let there = [p.title.clone() for p in s.home.posts if p.id == id].get_cloned(0)
+        let found: Option<str> = if s.post(id) is .Some(p) { .Some(p.title) } else { .None }
+        found == there
+    }
+}
+
+test "whatever the keyboard goes to has its card" {
+    verify.property(seed: 67, trials: 150) { mut t =>
+        let s = crammed(1 + t.pick(700))
+        let all = s.feed_order()
+        let cmds = ui.Cmds.new<Msg>()
+        for _ in 0..t.pick(12) {
+            match t.pick(4) {
+                0 => s.step(1)
+                1 => s.step(-1)
+                2 => if all.len() > 0 { let id = all[t.pick(all.len())]; s.turn_to_card(id); s.desk.has_keys = .Some(id) }
+                _ => on(mut s, .From { list: FEED.clone(), row: t.pick(12) * MANY }, mut cmds)
+            }
+            if s.reveal is .Some(to) { if !s.drawn_cards().any({ id => card_id(id) == to }) { return false }; s.reveal = .None }
+        }
+        s.drawn_cards().len() <= MANY && s.drawn_cards().all({ id => all.contains(id) })
+    }
+}
+
+test "the cards come as the end of them comes near, and not before" {
+    let s = crammed(300)
+    let scene = ui.Scene.open<Msg>(20_000, 1280.0, 860.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    s.look_at_cards(scene)
+    assert s.drawn_cards().len() == 20
+    let sheet = scene.scroll_range(900.0, 400.0)
+    if sheet is .Some(range) { let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, 1.0e6, range.most, scene.now_ns) } else { assert false }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    s.look_at_cards(scene)
+    assert s.drawn_cards().len() == 40
+}
+
+test "the list of posts is the same as one that is put in order whole" {
+    verify.property(seed: 71, trials: 100) { mut t =>
+        let s = crammed(1 + t.pick(200))
+        let also: Option<u64> = if t.pick(2) == 0 { .None } else { .Some(1 + t.pick(200)) }
+        for g in GROUPS {
+            let now = s.clock.now
+            let whole = [p.clone() for p in s.home.posts if p.group(now) == g || also == .Some(p.id)]
+            whole.sort_by { a, b => if g == .Closed { match b.updated_at.cmp(a.updated_at) { .Equal => b.id.cmp(a.id), other => other } } else { by_due(a, b) } }
+            if in_group(s.home.posts, g, also, now) != [p.id for p in whole] { return false }
+            if count_in(s.home.posts, g, now) != in_group(s.home.posts, g, .None, now).len() { return false }
+        }
+        true
+    }
+}
+
+test "long answers are read beside the window, and what nobody can read changes nothing" {
+    let s = crammed(3)
+    provide { std.os.Libc, std.sys.Host, Sizes, Disk.AtOnce } {
+        Disk.want(.Read { ask: .Posts, body: "{\"data\":[" })
+        s.unpack()
+        assert s.home.posts.len() == 3 && s.misread.contains("posts")
+        Disk.want(.Read { ask: .Posts, body: POSTS })
+        s.unpack()
+        assert s.home.posts.len() == 1 && s.post(7) is .Some(_) && s.desk.cards.contains(7) && !s.misread.contains("posts")
+    }
+}

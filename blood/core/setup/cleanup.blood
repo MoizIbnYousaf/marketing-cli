@@ -1,0 +1,128 @@
+/// Which old files of marketing-cli can go from the folders of the agent apps, and taking them away.
+///
+/// A copied skill can go when marketing-cli wrote it, nobody changed it, and this version has no such skill any more, or
+/// every app that reads the folder gets it from the plugin now, or the person asked to uninstall. All else stays, with
+/// the reason. Links are never followed.
+namespace core.cleanup
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Why { Retired, Duplicate, OldAgent, Uninstall }
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Item { pub why: Why, pub name: str, pub path: str }
+/// `twice_in`: the apps that show this skill twice, from the plugin and from this copy.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Kept { pub name: str, pub path: str, pub reason: str, @std.Json(omit_empty) pub twice_in: Vec<str> = [] }
+/// Copies that stay because an app has nothing else. `commands` adds the plugin to those apps; an app that copies has none.
+@derive(std.Json)
+pub struct InUse { pub folder: str, pub count: u64, pub apps: Vec<str>, pub commands: Vec<str> }
+
+pub struct Plan { pub remove: Vec<Item>, pub kept: Vec<Kept>, pub in_use: Vec<InUse> }
+
+pub bundle Looking = { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs }
+
+/// Whether something has this name, also a link that leads nowhere.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { let st: Option<std.sys.Stat> = (try std.sys.Fs.lstat(path)).ok(); st is .Some(_) }
+
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } { let st: Option<std.sys.Stat> = (try std.sys.Fs.lstat(path)).ok(); st is .Some(s) && s.kind is .Symlink }
+
+/// Where a folder of the home folder really is, when a link leads elsewhere.
+priv fn link_of(home: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let there = ground.files.real("$home/$rel")
+    if there == "${ground.files.real(home)}/$rel" { .None } else { .Some(there) }
+}
+
+const LOCK: str = ".agents/.skill-lock.json"
+/// Why a copy belongs to another program that manages skills, or may.
+struct Others { names: Vec<str>, is_broken: bool }
+priv fn others(home: str) -> Others needs { std.sys.Fs } {
+    if !is_there("$home/$LOCK") { return .{ names: [], is_broken: false } }
+    let v = core.disk.json_or_null("$home/$LOCK")
+    .{ names: core.shape.names(core.shape.child(v, "skills")), is_broken: !core.shape.is_object(v) }
+}
+priv fn Others.why(o: Others, name: str) -> Option<str> {
+    if o.is_broken { .Some("$LOCK cannot be read, so another tool may have installed it") } else if o.names.contains(name) { .Some("the skills tool (npx skills) installed it") } else { .None }
+}
+
+/// `hosts`: in whose folders to look.
+pub fn plan(ours: core.published.Ours, home: str, hosts: [core.hosts.Host], uninstall: bool) -> Plan needs { Looking } {
+    let out = Plan { remove: [], kept: [], in_use: [] }
+    let here = core.hosts.here(home)
+    // The usual folders only: those read these copies.
+    let plugins = [core.plugins.of(h.id, home, false) for h in here]
+    let others = others(home)
+    // Copies of an older version, which may still call the agents of that time.
+    let old: Vec<str> = []
+    let seen: Vec<str> = []
+    for h in hosts {
+        let folder = "$home/${h.copies}"
+        if seen.contains(h.copies) || !is_there(folder) { continue }
+        seen.push(h.copies.clone())
+        if link_of(home, h.copies) is .Some(link) {
+            let is_ours = core.plugins.apps().view_of().any({ a => "${ground.files.real(home)}/${a.copies}" == link })
+            if !is_ours { out.kept.push(.{ name: h.copies.clone(), path: folder, reason: "it is a link to $link" }) }
+            continue
+        }
+        let (count, waiting): (u64, Vec<core.hosts.Host>) = (0, [])
+        for name in ours.skills_ever() {
+            let path = "$folder/$name"
+            if !is_there(path) { continue }
+            // Every app on this computer that reads this very folder, through a link or not.
+            let real = ground.files.real(path)
+            let (readers, without): (Vec<str>, Vec<core.hosts.Host>) = ([], [])
+            for i in 0..here.len() {
+                if ground.files.real("$home/${here[i].copies}/$name") != real { continue }
+                readers.push(here[i].name.clone())
+                if !plugins[i].has(name) { without.push(here[i].clone()) }
+            }
+            let is_old = !ours.has(name)
+            let is_covered = readers.len() > 0 && without.is_empty()
+            let may_go = is_old || is_covered || (uninstall && without.view_of().all({ w => hosts.any({ x => x.id == w.id }) }))
+            let found = ours.skill(path, name)
+            let stays: Option<str> = if found is .Not { why } { .Some(why.clone()) } else { others.why(name) }
+            if stays is .Some(reason) {
+                let is_twice = is_covered && !is_old && core.disk.exists("$path/SKILL.md")
+                if may_go { out.kept.push(.{ name: name.clone(), path, reason, twice_in: if is_twice { readers } else { [] } }) }
+            } else if may_go {
+                out.remove.push(.{ why: if is_old { .Retired } else if is_covered { .Duplicate } else { .Uninstall }, name: name.clone(), path })
+            } else {
+                count += 1
+                if found is .Ours { current: false } && !old.contains(h.copies) { old.push(h.copies.clone()) }
+                for w in without { if !waiting.view_of().any({ x => x.id == w.id }) { waiting.push(w.clone()) } }
+            }
+        }
+        if count > 0 {
+            let commands: Vec<str> = []
+            for w in waiting { if w.route == .Plugin { for c in w.install { commands.push(c.clone()) } } }
+            out.in_use.push(.{ folder, count, apps: [w.name.clone() for w in waiting], commands })
+        }
+    }
+    for h in hosts {
+        let .Some(agents) = h.agents else { continue }
+        if !is_there("$home/$agents") { continue }
+        let link = link_of(home, agents)
+        for name in ours.agents_ever() {
+            let path = "$home/$agents/$name"
+            if !is_there(path) { continue }
+            let reason: Option<str> = if link is .Some(to) { .Some("its folder is a link to $to") } else if ours.agent(path, name) is .Not { why } { .Some(why.clone()) } else if old.contains(h.copies) { .Some("the older copied skills in ${h.name} still call it") } else { .None }
+            if reason is .Some(why) { out.kept.push(.{ name: name.clone(), path, reason: why }) } else { out.remove.push(.{ why: .OldAgent, name: name.clone(), path }) }
+        }
+    }
+    out
+}
+
+/// Takes them away. Each is looked at once more right before that, so what somebody changed since the plan stays.
+pub fn apply(ours: core.published.Ours, items: [Item]) -> (Vec<Item>, Vec<Kept>) needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let (removed, kept): (Vec<Item>, Vec<Kept>) = ([], [])
+    for i in items {
+        let now = if i.why == .OldAgent { ours.agent(i.path, i.name) } else { ours.skill(i.path, i.name) }
+        let reason: Option<str> = match now {
+            .Not { why } => .Some(why.clone())
+            .Ours { .. } => try { std.sys.Fs.remove_tree(i.path)?; .None } catch { std.sys.IoError { kind, .. } => .Some("it could not be removed (${core.disk.why(kind)})") }
+        }
+        if reason is .Some(why) { kept.push(.{ name: i.name.clone(), path: i.path.clone(), reason: why }) } else { removed.push(i.clone()) }
+    }
+    (removed, kept)
+}

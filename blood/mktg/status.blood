@@ -1,0 +1,191 @@
+/// `mktg status`: where the project stands and what comes next. An agent reads it first.
+namespace mktg.status
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct File {
+    exists: bool
+    freshness: core.brand.Freshness
+    @std.Json(omit_empty) age_days: Option<i64> = .None
+    @std.Json(omit_empty) is_template: Option<bool> = .None
+    @std.Json(omit_empty) lines: Option<u64> = .None
+}
+@derive(std.Copy, std.Json)
+struct Files { populated: u64, template: u64, missing: u64, stale: u64 }
+@derive(std.Copy, std.Json)
+pub struct Skills { pub installed: u64, pub total: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Key { configured: bool, env_var: str, skills: Vec<str> }
+@derive(std.Json)
+struct Keys { configured: Vec<str> = [], missing: Vec<str> = [] }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Content { total_files: u64, by_dir: Map<str, u64> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Activity { last_run: str, result: Option<str>, event: str, run_count: u64, days_since: Option<i64> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    project: str
+    brand: Map<str, File>
+    brand_summary: Files
+    skills: Skills
+    integrations: Map<str, Key>
+    integrations_summary: Keys
+    brand_attention: Vec<str>
+    content: Content
+    recent_activity: ground.by_name.ByName<Activity>
+    recent_activity_count: u64
+    next_actions: Vec<str>
+    growth: core.growth.Summary
+    setup: core.start.Step
+    health: core.assess.Health
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process } fails { core.Refusal } {
+    let (root, home) = (c.shared.cwd.clone(), mktg.place.home())
+    let r = core.skills.of_package(mktg.place.Package.root())?
+    let p = core.assess.project(root)?
+    let growth = core.growth.summary(root)
+    let setup = core.start.step(root, home)
+    let runs = core.runs.summary(root, { _ => true })?
+
+    let a = Answer {
+        project: core.start.name(root), brand: Map.new(), skills: installed(r, home)
+        brand_summary: Files { populated: p.count({ f => f.filled() }), template: p.count({ f => f.blank }), missing: p.count({ f => !f.exists }), stale: p.count({ f => f.freshness() == .Stale }) }
+        integrations: Map.new(), integrations_summary: Keys {}, brand_attention: []
+        content: content(core.assess.content(root)), recent_activity: ground.by_name.ByName.new(), recent_activity_count: runs.len()
+        next_actions: core.sending.needs(home, root) catch { core.Refusal { .. } => ["The outbox could not be read, so a post may be stuck: mktg outbox --json"] }
+        growth, setup, health: p.health
+    }
+    for f in p.files {
+        a.brand.insert(f.file.name.clone(), if f.exists {
+            File { exists: true, freshness: f.freshness(), age_days: .Some(f.age), is_template: .Some(f.blank), lines: .Some(f.lines()) }
+        } else { File { exists: false, freshness: .Missing } })
+        if f.freshness() != .Current { a.brand_attention.push(f.file.name.clone()) }
+    }
+    for k in core.assess.keys(r) {
+        if k.set { a.integrations_summary.configured.push(k.name.clone()) } else { a.integrations_summary.missing.push(k.name.clone()) }
+        a.integrations.insert(k.name.clone(), Key { configured: k.set, env_var: k.name.clone(), skills: k.skills.clone() })
+    }
+    for s in runs {
+        a.recent_activity.insert(s.skill.clone(), Activity {
+            last_run: s.last.at.clone(), result: s.last.result.clone(), event: if s.last.completed { "completed" } else { "loaded" }, run_count: s.count, days_since: s.last.days()
+        })
+    }
+    a.next(p)
+    // JavaScript writes 20 for 20.0.
+    .{ json: ground.js.compact(ground.js.of(a)), display: .Some(shown(a, p, c.shared)), help: a.help() }
+}
+
+pub fn installed(r: core.skills.Registry, home: str) -> Skills needs { mktg.place.Package, std.sys.Env, std.sys.Fs } {
+    let finder = core.skills.finder(home, mktg.place.Package.root())
+    let n: u64 = 0
+    for name in r.names { if finder.find(name).installed { n += 1 } }
+    Skills { installed: n, total: r.names.len() }
+}
+
+priv fn content(move by_dir: Map<str, u64>) -> Content {
+    let total: u64 = 0
+    for dir in by_dir.keys_view() { total += by_dir.lookup(dir) ?? 0 }
+    Content { total_files: total, by_dir }
+}
+
+/// What to do now, the most important first. What waits in the outbox is there already.
+priv fn Answer.next(mut a: Answer, p: core.assess.Project) {
+    // While the set-up goes on it comes first, and it asks for the goal itself.
+    a.next_actions.push(if a.setup.open { "Go on with the set-up. Next: ${a.setup.short} (mktg start --json)" }
+        else if a.setup.id == .Week { "Next: ${a.setup.short} (mktg start --json)" }
+        else { "${a.growth.say} (mktg grow --json)" })
+    if p.health == .NeedsSetup { return }
+
+    // With a goal, a move decides which blank file to fill, and when.
+    let led = a.growth.goal is .Some(_)
+    if !led {
+        for name in core.assess.FOUNDATION {
+            if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Run /${core.assess.skill_for(name)} to populate $name (still template)") }
+        }
+    }
+    if !p.as_needed { for f in p.files { if !f.exists { a.next_actions.push("Create brand/${f.file.name} \u{2014} run 'mktg init' to scaffold it") } } }
+    for f in p.files { if f.freshness() == .Stale { a.next_actions.push("Refresh brand/${f.file.name} \u{2014} last updated ${f.age} days ago") } }
+    if !led {
+        for name in core.assess.THEN { if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Populate brand/$name (still template)") } }
+    }
+    if a.recent_activity_count == 0 && p.health == .Ready { a.next_actions.push("Brand is ready \u{2014} run /cmo to start marketing execution") }
+}
+
+priv fn Answer.help(a: Answer) -> Vec<str> {
+    if a.setup.open { return ["mktg start --json", "mktg doctor --json", "mktg list --json"] }
+    let out: Vec<str> = ["mktg grow --json", "mktg plan --json", "mktg run <skill> --json", "mktg brand freshness --json"]
+    if a.brand_attention.len() > 0 { out.push("mktg context --json") }
+    out
+}
+
+const DOT: str = "\u{25cf}"
+/// So many skills that ran, and so many next steps, are shown on a screen.
+const RUNS: u64 = 5
+const STEPS: u64 = 3
+
+priv fn shown(a: Answer, p: core.assess.Project, s: mktg.call.Shared) -> str {
+    let out: Vec<str> = [s.bold("mktg status \u{2014} ${a.project}"), ""]
+    let health = match a.health { .Ready => s.green("$DOT Ready"), .Incomplete => s.yellow("$DOT Incomplete"), .NeedsSetup => s.red("$DOT Needs setup") }
+    out.push("  Health: $health")
+    if a.growth.goal is .Some(goal) {
+        let reached = "(${ground.js.float_text(a.growth.now ?? 0.0)} of ${ground.js.float_text(a.growth.target ?? 0.0)})"
+        out.push("  Goal:   $goal ${s.dim(reached)}")
+    }
+    out.push("")
+
+    let n = a.brand_summary
+    out.push("${s.bold("  Brand Files")}${s.dim(" (${n.populated} populated, ${n.template} template, ${n.missing} missing)")}")
+    for f in p.files {
+        let line = "    ${if f.exists { s.green(DOT) } else { s.red(DOT) }} ${f.file.name}"
+        if f.exists { line.push(s.dim(" (${f.age}d ago)")) }
+        if f.freshness() == .Stale { line.push(s.yellow(" [stale]")) }
+        if f.blank { line.push(s.yellow(" [template]")) }
+        out.push(line)
+    }
+    out.push("")
+
+    out.push("${s.bold("  Skills")}${s.dim(" ${a.skills.installed}/${a.skills.total} installed")}")
+    if a.integrations.len() > 0 {
+        out.push(s.bold("  Integrations"))
+        for name in a.integrations.keys_view() {
+            let .Some(k) = a.integrations.lookup(name) else { continue }
+            let about = "(${if k.configured { "configured" } else { "not configured" }} \u{2014} ${std.text.join(k.skills, ", ")})"
+            out.push("    ${if k.configured { s.green(DOT) } else { s.yellow(DOT) }} $name ${s.dim(about)}")
+        }
+        out.push("")
+    }
+    if a.content.total_files > 0 {
+        let all: Vec<str> = []
+        for dir in a.content.by_dir.keys_view() { all.push("$dir: ${a.content.by_dir.lookup(dir) ?? 0}") }
+        out.push("${s.bold("  Content")}${s.dim(" ${a.content.total_files} files (${std.text.join(all, ", ")})")}")
+    }
+    if a.recent_activity_count > 0 {
+        out.push("${s.bold("  Recent Activity")}${s.dim(" ${a.recent_activity_count} skills run")}")
+        let i: u64 = 0
+        for skill in a.recent_activity.keys_view() {
+            i += 1
+            if i > RUNS { break }
+            let .Some(r) = a.recent_activity.lookup(skill) else { continue }
+            let went = r.result ?? "null"
+            let icon = if r.event == "loaded" { s.dim("\u{25cb}") } else if went == "success" { s.green(DOT) } else if went == "partial" { s.yellow(DOT) } else { s.red(DOT) }
+            let days = if r.days_since is .Some(d) { "$d" } else { "NaN" }
+            out.push("    $icon $skill ${s.dim("(${days}d ago, ${if r.event == "loaded" { "loaded" } else { went }})")}")
+        }
+        if a.recent_activity_count > RUNS { out.push(s.dim("    ... and ${a.recent_activity_count - RUNS} more")) }
+    }
+    out.push("")
+    out.push(s.bold("  Next Actions"))
+    for i in 0..std.num.min(a.next_actions.len(), STEPS) { out.push("    \u{2192} ${a.next_actions[i]}") }
+    out.push("")
+    if a.health == .NeedsSetup {
+        out.push(s.dim("  Run 'mktg start <your site>' to get started."))
+        out.push("")
+    }
+    std.text.join(out, "\n")
+}

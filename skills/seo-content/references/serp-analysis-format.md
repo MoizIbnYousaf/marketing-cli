@@ -1,151 +1,52 @@
-# SERP Analysis Format
+# Who covers what
 
-Use Exa MCP or firecrawl for live SERP research. Present findings in this format.
+One small table that shows what a page has to say, made before anybody writes. It replaces reading five pages and hoping an angle comes up.
 
----
+## Make it in this order
 
-## SERP Analysis Output
+1. **Read the sources.** The first five results in full, the questions people also ask, and the AI answer above the results when there is one. Skip results that are another kind of thing, such as a shop page among guides, and say so.
+2. **Write 8 to 10 rows.** One row is one thing a person who types this search needs to know, do or decide. Take them from the sources and from what a buyer has to settle before they can act. Do this before you open our own draft or the old page: whoever reads their own text first finds that it covers everything.
+3. **Word each row so that yes or no can be read off the page.** "Good on storage" cannot be checked. "Says how many days it keeps, with a number" can.
+4. **Fill in yes or no**, one column for each source, by the same test for all of them. Half an answer is a no. Write nothing else in the cells.
+5. **Open the pages again for every row that nobody has**, and search them for other words for the same thing. A gap that is only a word you did not think of is the most common mistake here.
 
-```
-──────────────────────────────────────────────
+Then choose, in this order:
 
-SERP ANALYSIS: "{target keyword}"
+| Which rows | Why they come first |
+|---|---|
+| Nobody has it | The reader cannot get it anywhere else |
+| One or two have it | Say it more exactly: a number, a date, a test, a price seen today |
+| Everybody has it, and it is out of date | Say what is true now, with the page and the day you looked |
+| Everybody has it, and it is right | The page needs it too, briefly. It wins nothing |
 
-Top 5 results:
-├── 1. {Title} -- {domain}
-│      {content type}, ~{N} words, {date}
-│      Angle: {their angle}
-│      Gap: {what they miss}
-│
-├── 2. {Title} -- {domain}
-│      {content type}, ~{N} words, {date}
-│      Angle: {their angle}
-│      Gap: {what they miss}
-│
-├── 3. {Title} -- {domain}
-│      {content type}, ~{N} words, {date}
-│      Angle: {their angle}
-│      Gap: {what they miss}
-│
-├── 4. {Title} -- {domain}
-│      {content type}, ~{N} words, {date}
-│      Angle: {their angle}
-│      Gap: {what they miss}
-│
-└── 5. {Title} -- {domain}
-       {content type}, ~{N} words, {date}
-       Angle: {their angle}
-       Gap: {what they miss}
+Go down that list and take the first two or three rows the owner has real proof for: their own numbers, a test they did, photos, what customers ask them. **Those rows are the reason this page exists.** Say them in one sentence.
 
-──────────────────────────────────────────────
+A row that needs a number or a story only the owner has is one question to them. No answer yet: leave `[NEED: ...]` in the draft, or leave the row out. A made-up answer is worse than a gap, because it is the one part of the page readers came for.
 
-SERP FEATURES
+No points and no total. A score hides which row mattered.
 
-├── Featured Snippet    {format or "none"}
-├── People Also Ask     {N} questions captured
-└── AI Overview         {present/absent, summary}
+## Example: Harbor Coffee, "cold brew ratio"
 
-──────────────────────────────────────────────
+Harbor Coffee is a made-up roastery with a shop. A to E are the first five results and `AI` the answer above them. `Asked` is the questions people also ask: a yes there says that people want it, and nobody has answered it yet.
 
-OPPORTUNITY ASSESSMENT
+| What this person needs | A | B | C | D | E | Asked | AI |
+|---|---|---|---|---|---|---|---|
+| A ratio in grams and litres | yes | yes | yes | yes | yes | yes | yes |
+| The same ratio in cups and spoons | yes | no | yes | yes | no | yes | no |
+| Says if the ratio is to drink or to thin out | no | yes | no | yes | no | yes | no |
+| Hours in the fridge and hours on the counter | yes | yes | yes | yes | yes | yes | yes |
+| How many days it keeps, with a number | yes | no | no | yes | no | yes | yes |
+| What to change when it tastes sour or bitter | no | no | yes | no | no | no | no |
+| How the ratio changes with a light or dark roast | no | no | no | no | no | no | no |
+| What one litre costs to make at home | no | no | no | no | no | yes | no |
 
-{1-3 sentence summary of the gap your content
-will fill and why it can win}
+How it is read:
 
-──────────────────────────────────────────────
-```
+- **Nobody:** the roast, and the cost, which people even ask for. Opened all five again: B says "adjust to taste" under a photo of dark beans, which is no answer. Both stand.
+- **One or two:** what to change when it tastes wrong. To drink or to thin out.
+- **Out of date:** none.
+- **What the owner has:** they brew cold brew for the shop and know what their beans cost. So the cost of a litre can be worked out from their price list. The roast needs one question: "Do you use another ratio for your light roast? If you have weighed it, what were the numbers?"
 
----
+The reason this page exists: *it is the only one that gives a ratio for each roast, from the bar of a roastery, and says what a litre costs.*
 
-## People Also Ask Capture
-
-Pull ALL PAA questions for the target keyword.
-
-**How to capture:**
-1. Search the target keyword
-2. Record every PAA question shown
-3. Click/expand each PAA to get second-level questions
-4. Record those too
-5. Search 2-3 keyword variations to find additional PAA questions
-
-**How PAA shapes the content:**
-- Each PAA question becomes an H2 or FAQ entry
-- Answer PAA questions directly (Featured Snippet format)
-- PAA phrasing is used in headers (matches how people search)
-- Questions that deserve depth become full sections
-- Questions that need brief answers go in the FAQ section
-
-**PAA output:**
-
-```
-PEOPLE ALSO ASK
-
-Full sections (answer as H2):
-├── "{question 1}" -- high search signal
-├── "{question 2}" -- aligns with content type
-└── "{question 3}" -- competitive gap
-
-FAQ entries (answer briefly):
-├── "{question 4}"
-├── "{question 5}"
-├── "{question 6}"
-└── "{question 7}"
-```
-
----
-
-## Gap Analysis
-
-After reviewing competitors and PAA, identify:
-
-1. **What is missing?** -- Questions unanswered, angles unexplored
-2. **What is outdated?** -- Old information, deprecated methods
-3. **What is generic?** -- Surface-level advice anyone could give
-4. **What is your edge?** -- Unique data, experience, perspective (from positioning.md)
-
-Your content should fill these gaps.
-
----
-
-## Content Refresh SERP Comparison
-
-When refreshing existing content, compare current SERP against the article:
-
-```
-CONTENT REFRESH ANALYSIS
-
-Article: "{title}"
-Published: {date}
-Days since: {N}
-
-SERP changes detected:
-
-New competitors (not in original SERP):
-├── {new URL 1} -- {what they cover that you do not}
-└── {new URL 2} -- {what they cover that you do not}
-
-New PAA questions:
-├── "{new question 1}" -- not in your FAQ
-└── "{new question 2}" -- not in your FAQ
-
-Content gaps opened:
-├── {topic/section competitors now cover}
-├── {outdated stat or claim in your article}
-└── {new angle that is gaining traction}
-
-Recommended updates:
-├── 1. Add section: "{new H2}"
-│      Reason: {why}
-│      Placement: after "{existing H2}"
-├── 2. Update section: "{existing H2}"
-│      Reason: {what changed}
-│      Specific: {what to update}
-├── 3. Add FAQ: "{new PAA question}"
-│      Answer: {brief answer to add}
-├── 4. Update stats: {specific claim}
-│      Old: {old stat}
-│      New: {updated stat}
-└── 5. Update schema: add {N} new FAQ entries
-
-Apply these updates? (y/n)
-```
+When the owner has not weighed anything, the page says how to test it at home with two jars, and claims nothing.

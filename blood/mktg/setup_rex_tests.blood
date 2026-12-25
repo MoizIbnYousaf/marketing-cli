@@ -1,0 +1,126 @@
+namespace mktg.shell
+
+test "mktg setup --rex links Rex blocks without mutating a symlinked init.lua" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("setup-rex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let dotfiles = "$root/dotfiles/init.lua"
+        ground.files.write_whole(dotfiles, "-- managed by dotfiles\n")?
+        ground.files.make_folder("$root/shop", 0o755)?
+        ground.files.make_folder("$root/home/.config/rex", 0o755)?
+        std.sys.Fs.symlink(dotfiles, "$root/home/.config/rex/init.lua")?
+
+        let dry = said_with(root, package, ["setup", "--rex", "--dry-run"])?
+        assert dry.exit == 0
+        assert core.shape.yes(dry.v, "dryRun")
+        assert core.shape.yes(dry.v, "changed")
+        assert core.shape.yes(dry.v, "initSymlink")
+        assert !core.shape.yes(dry.v, "initLoaded")
+        assert !core.disk.is_file("$root/home/.config/rex/mktg.lua")
+
+        let first = said_with(root, package, ["setup", "--rex"])?
+        assert first.exit == 0
+        assert core.shape.yes(first.v, "changed")
+        assert core.shape.yes(first.v, "initSymlink")
+        assert std.sys.Fs.read_link("$root/home/.config/rex/init.lua")? == dotfiles
+        assert core.disk.text_or_none(dotfiles) == .Some("-- managed by dotfiles\n")
+        assert std.sys.Fs.read_link("$root/home/.config/rex/mktg.lua")? == "$package/rex/mktg.lua"
+        assert std.sys.Fs.read_link("$root/home/.config/rex/mktg_radar.lua")? == "$package/rex/mktg_radar.lua"
+        assert std.sys.Fs.read_link("$root/home/.local/bin/mktg-radar")? == "$package/rex/mktg-radar"
+        assert std.sys.Fs.read_link("$root/home/.local/bin/mktg-radar-open")? == "$package/rex/mktg-radar-open"
+
+        let second = said_with(root, package, ["setup", "--rex"])?
+        assert second.exit == 0
+        assert !core.shape.yes(second.v, "changed")
+    }
+}
+
+test "a fourth or earlier conflict leaves every Rex destination intact" {
+    provide { Machine } {
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        for occupied in 0..4 {
+            let tmp = std.r#test.TempDir.with_prefix("keep-rex")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let bin = "$root/home/.local/bin"
+            let config = "$root/home/.config/rex"
+            ground.files.make_folder("$root/shop", 0o755)?
+            ground.files.make_folder(config, 0o755)?
+            ground.files.make_folder(bin, 0o755)?
+            let paths: Vec<str> = ["$config/mktg.lua", "$config/mktg_radar.lua", "$bin/mktg-radar", "$bin/mktg-radar-open"]
+            let mine = paths[occupied]
+            let original = "managed locally\n"
+            ground.files.write_whole(mine, original)?
+            let dry = said_with(root, package, ["setup-rex", "--dry-run", "--fields", "blocked,changed,links"])?
+            assert dry.exit == 0 && core.shape.yes(dry.v, "blocked") && !core.shape.yes(dry.v, "changed")
+            assert core.shape.list(dry.v, "links").len() == 4
+            assert dry.v.get_view("snippet") is .None
+            let calls: [[str]; 2] = [["setup-rex"], ["setup", "--rex"]]
+            for call in calls {
+                let result = said_with(root, package, call)?
+                assert result.exit == 2 && result.code() == "REX_INSTALL_CONFLICT"
+                for i in 0..paths.len() {
+                    if i == occupied { assert core.disk.text_or_none(mine) == .Some(original.clone()) }
+                    else { assert !core.disk.is_file(paths[i]) }
+                }
+            }
+        }
+    }
+}
+
+test "an existing Rex module registering com.moiz.mktg keeps its radar and suppresses duplicate snippet" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("host-rex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let config = "$root/home/.config/rex"
+        let contents = "-- require(\"mktg\")\nrequire ('existing_marketing')\n"
+        let custom_plugin = "if rex.plugin then\n  rex.plugin{ name = \"com.moiz.mktg\", module = \"custom_radar\" }\nend\nreturn {}\n"
+        ground.files.make_folder("$root/shop", 0o755)?
+        ground.files.write_whole("$config/init.lua", contents)?
+        ground.files.write_whole("$config/existing_marketing.lua", custom_plugin)?
+        let answer = said_with(root, package, ["setup-rex", "--json"])?
+        assert answer.exit == 0
+        assert !core.shape.yes(answer.v, "initLoaded")
+        assert core.shape.text(answer.v, "snippet") == .Some("")
+        assert core.disk.text_or_none("$config/init.lua") == .Some(contents)
+        let replay = said_with(root, package, ["setup-rex", "--json"])?
+        assert replay.exit == 0 && !core.shape.yes(replay.v, "changed")
+    }
+}
+
+test "any Rex config file defining com.moiz.mktg.radar suppresses duplicate snippet regardless of filename" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("block-rex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let config = "$root/home/.config/rex"
+        let custom_block = "rex.block_type{\n  name = 'com.moiz.mktg.radar',\n  title = 'Custom Radar',\n}\n"
+        ground.files.make_folder("$root/shop", 0o755)?
+        ground.files.write_whole("$config/custom_radar.lua", custom_block)?
+        let dry = said_with(root, package, ["setup-rex", "--dry-run", "--json"])?
+        assert dry.exit == 0
+        assert !core.shape.yes(dry.v, "initLoaded")
+        assert core.shape.text(dry.v, "snippet") == .Some("")
+    }
+}
+
+test "a commented-out registration in another Rex file does not suppress setup snippet" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("comment-rex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let config = "$root/home/.config/rex"
+        let commented = "-- rex.plugin{ name = \"com.moiz.mktg\", module = \"custom_radar\" }\n--[[ rex.block_type{ name = \"com.moiz.mktg.radar\" } ]]\nreturn {}\n"
+        ground.files.make_folder("$root/shop", 0o755)?
+        ground.files.write_whole("$config/notes.lua", commented)?
+        let dry = said_with(root, package, ["setup-rex", "--dry-run", "--json"])?
+        assert dry.exit == 0
+        assert core.shape.text(dry.v, "snippet") == .Some("require(\"mktg\")")
+    }
+}

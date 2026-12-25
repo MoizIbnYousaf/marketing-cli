@@ -225,6 +225,12 @@ function requireApiKey() {
   return result.key;
 }
 
+// What Typefully answers is printed and saved, and it may repeat the key it was asked with.
+function withoutKey(text, apiKey) {
+  const forms = [apiKey, JSON.stringify(apiKey).slice(1, -1), encodeURIComponent(apiKey), Buffer.from(apiKey).toString('base64'), Buffer.from(apiKey).toString('base64url')];
+  return forms.sort((a, b) => b.length - a.length).reduce((said, form) => said.replaceAll(form, '[hidden]'), text);
+}
+
 async function apiRequest(method, endpoint, body = null, opts = {}) {
   const { exitOnError = true } = opts;
   const apiKey = requireApiKey();
@@ -244,7 +250,7 @@ async function apiRequest(method, endpoint, body = null, opts = {}) {
   const response = await fetch(`${API_BASE}${endpoint}`, { ...options, signal: AbortSignal.timeout(30000) });
 
   let data;
-  const text = await response.text();
+  const text = withoutKey(await response.text(), apiKey);
   try {
     data = text ? JSON.parse(text) : {};
   } catch {

@@ -1,0 +1,65 @@
+/// Files that go along with a post on Typefully: https://typefully.com/docs/api
+///
+/// It is asked for an address, the bytes go there without the key, and then it is asked until it has worked through them.
+/// Nothing of this publishes anything.
+namespace core.typefully_media
+
+const MOST: u64 = 50 * 1024 * 1024
+const KINDS: [str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov"]
+const LOOK_MS: i64 = 1_500
+const LOOKS: u64 = 40
+
+/// One that may go. `name`: what Typefully hears. `sum`: what the person said yes to, and what leaves.
+pub struct Ready { pub path: str, pub name: str, pub sum: str }
+pub struct No { pub why: str }
+
+/// Looks at a file without asking anybody. A path in the project may not lead out of it. A whole path is taken as it is.
+pub fn ready(root: str, given: str) -> Ready needs { ground.files.Turns } fails { No } {
+    let path = if given.starts_with("/") { std.path.normalize(given) } else { ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail No { why: "Invalid media path '$given': $why" } } }
+    let found = ground.files.open(path) catch { std.sys.IoError { kind, .. } => fail No { why: "Media file not readable '$given': ${core.disk.why(kind)}" } }
+    let .Some(o) = move found else { fail No { why: "Media file not readable '$given': there is no such file" } }
+    defer o.close()
+    if !(o.there.kind is .File) { fail No { why: "Media path is not a regular file: $given" } }
+    if o.there.len == 0 { fail No { why: "Media file is empty: $given" } }
+    if o.there.len > MOST { fail No { why: "Media file exceeds 50 MiB limit (${o.there.len} bytes): $given" } }
+    let name = ground.rx.of("[^a-zA-Z0-9_.()-]", "g").replace_all(std.path.file_name(path) ?? "", { _ => "_" })
+    let kind = std.path.extension(name) ?? ""
+    if !KINDS.any({ k => k == ".${std.text.ascii_lower_str(kind)}" }) { fail No { why: "Unsupported media extension '${if kind == "" { "" } else { ".$kind" }}' (supported: .png, .jpg, .jpeg, .gif, .webp, .mp4, .mov)" } }
+    Ready { path, name, sum: o.sum() catch { std.sys.IoError { kind, .. } => fail No { why: "Media file not readable '$given': ${core.disk.why(kind)}" } } }
+}
+
+/// Its name there. `set`: where its social set is, `https://.../social-sets/<id>`.
+pub fn upload(f: Ready, set: str, key: str) -> str needs { core.calls.Calls, ground.files.Turns } fails { No } {
+    let sign = ("Authorization", "Bearer $key")
+    let asked = answer(core.calls.Ask { url: "$set/media/upload", headers: [sign.clone()], send: .Json { value: named("file_name", f.name) } }, "Typefully media upload init failed")?
+    let id = core.calls.field(asked.json, ["media_id"]) ?? ""
+    let to = core.calls.field(asked.json, ["upload_url"]) ?? ""
+    if id == "" || !core.calls.is_safe(to) { fail No { why: "Typefully media upload init response missing media_id or valid upload_url" } }
+    if !ground.rx.of("^[A-Za-z0-9_-]+$", "").test(id) { fail No { why: "Typefully media_id contains invalid characters" } }
+
+    // One file at a time lies in memory, and it is the one that was looked at.
+    let data = (ground.files.look(f.path) catch { std.sys.IoError { .. } => .None })
+    let .Some(now) = data else { fail No { why: "The attachment is gone. Nothing was sent." } }
+    if ground.hash.sha256(now.bytes) != f.sum { fail No { why: "The attachment changed while reading. Recheck it before uploading." } }
+    // Two megabits a second, and never longer than four minutes: Studio gives up on a hand-over after five.
+    let time = std.num.min(30_000 + now.bytes.len() / 250, 240_000)
+    let _ = answer(core.calls.Ask { method: "PUT", url: to, send: .Bytes { data: now.bytes.clone() }, timeout_ms: time }, "Typefully media PUT failed")?
+
+    for n in 0..LOOKS {
+        if n > 0 { std.time.sleep(std.time.millis(LOOK_MS)) }
+        let state = answer(core.calls.Ask { method: "GET", url: "$set/media/$id", headers: [sign.clone()] }, "Typefully media status check failed")?.json
+        match core.shape.said(state, "status") {
+            "ready" => return id
+            "failed" | "error" => fail No { why: "Typefully media processing failed ($id)${if core.shape.text(state, "error") is .Some(why) { ": $why" } else { "" }}" }
+            _ => ()
+        }
+    }
+    fail No { why: "Typefully media processing timed out for $id" }
+}
+
+priv fn named(name: str, value: str) -> std.json.Value { core.shape.with(std.json.object().finish(), name, ground.js.of(value.clone())) }
+priv fn answer(a: core.calls.Ask, wrong: str) -> core.calls.Reply needs { core.calls.Calls } fails { No } {
+    let came = a.go()
+    if came.done() is .Some(reply) { return reply }
+    fail No { why: "$wrong (${match came { .Reply { reply } => "HTTP ${reply.status}", .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => ground.text.without_end(detail, ".") }})" }
+}

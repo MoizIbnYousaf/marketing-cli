@@ -1,0 +1,105 @@
+namespace core.typefully
+
+const LATER: str = "2031-03-01T09:00:00Z"
+
+test "an item becomes one draft with its thread, its places and its time" {
+    provide { std.sys.Env.Fixed(core.roads.keys()?) } {
+        for (content, metadata, body) in [
+            ("One\n---\n\nTwo\n\n\n\nThree\n", "{\"publish_at\":\"now\",\"draft_title\":\"Hours\",\"share\":true}"
+                "{\"platforms\":{\"x\":{\"enabled\":true,\"posts\":[{\"text\":\"One\",\"media_ids\":[\"m\"]},{\"text\":\"Two\"},{\"text\":\"Three\"}]}},\"publish_at\":\"now\",\"draft_title\":\"Hours\",\"share\":true}")
+            ("One", "{\"platforms\":\"x, linkedin\",\"plan_at\":\"next-free-slot\",\"share\":\"yes\"}"
+                "{\"platforms\":{\"x\":{\"enabled\":true,\"posts\":[{\"text\":\"One\",\"media_ids\":[\"m\"]}]},\"linkedin\":{\"enabled\":true,\"posts\":[{\"text\":\"One\",\"media_ids\":[\"m\"]}]}},\"plan_at\":\"next-free-slot\"}")
+        ] {
+            let item = core.roads.an_item(content, metadata)
+            assert problem(item) is .None && ground.js.compact(draft(item, ["m"])) == body
+        }
+    }
+}
+
+test "an item that cannot go says why, before anybody is asked" {
+    provide { std.sys.Env.Fixed(core.roads.keys()?) } {
+        for (content, metadata, why) in [
+            ("One", "{\"platforms\":\"\"}", "Explicit platforms"), ("One", "{\"platforms\":[\"x\",\" \"]}", "Explicit platforms"), ("One", "{\"platforms\":null}", "Explicit platforms")
+            (" \n---\n ", "{}", "Supply non-empty post text."), ("One", "{\"platforms\":[\"x\",\"tiktok\"]}", "Unsupported Typefully platform(s): tiktok.")
+            ("One", "{\"media_ids\":\"m1\"}", "Invalid metadata.media_ids."), ("One", "{\"media_paths\":[1]}", "Invalid metadata.media_paths.")
+            ("One", "{\"social_set_id\":\"7/../8\"}", "social_set_id must"), ("One", "{\"social_set_id\":-7}", "social_set_id must"), ("One", "{\"social_set_id\":null}", "social_set_id must")
+            ("One", "{\"expected_profile_url\":\"http://x.com/harbor\"}", "metadata.expected_profile_url"), ("One", "{\"expected_profile_url\":\"https://x.com/harbor?a=1\"}", "metadata.expected_profile_url")
+            ("One", "{\"platforms\":\"x,threads\",\"expected_profile_url\":\"https://x.com/harbor\"}", "metadata.expected_profile_url")
+            ("One", "{\"plan_at\":\"now\"}", "metadata.plan_at must be"), ("One", "{\"plan_at\":\"$LATER\",\"publish_at\":\"now\"}", "Use either")
+            ("One", "{\"publish_at\":\"2031-02-30T09:00:00Z\"}", "metadata.publish_at must be \"now\", \"next-free-slot\" or an ISO 8601 time (got \"2031-02-30T09:00:00Z\")")
+            ("One", "{\"publish_at\":\"2031-03-01\"}", "metadata.publish_at must be"), ("One", "{\"publish_at\":7}", "metadata.publish_at must be")
+        ] { assert (problem(core.roads.an_item(content, metadata)) ?? "").starts_with(why) }
+    }
+}
+
+test "what is told comes from Typefully's answer" {
+    for (metadata, answer, status, says) in [
+        ("{\"publish_at\":\"now\"}", "{\"status\":\"published\"}", core.roads.Status.Sent, "Published on Typefully (draft 9)")
+        ("{\"publish_at\":\"now\"}", "{\"status\":\"draft\",\"publish_state\":\"in_progress\"}", .Sent, "Typefully accepted it and is publishing it now")
+        ("{\"publish_at\":\"$LATER\"}", "{\"status\":\"scheduled\"}", .Sent, "Scheduled on Typefully for $LATER (draft 9)")
+        ("{\"publish_at\":\"next-free-slot\"}", "{\"status\":\"scheduled\",\"scheduled_date\":\"2031-01-01T08:00:00Z\"}", .Sent, "Scheduled on Typefully for 2031-01-01T08:00:00Z (draft 9)")
+        ("{\"publish_at\":\"now\"}", "{\"status\":\"draft\"}", .DraftExternal, "Draft 9 created on Typefully but NOT scheduled")
+        ("{\"publish_at\":\"now\"}", "{}", .Failed, "Typefully created draft 9 but its answer does not say it was scheduled or published (status missing)")
+        ("{\"publish_at\":\"now\"}", "{\"status\":\"error\"}", .Failed, "Typefully reported status \"error\" for draft 9.")
+        ("{\"plan_at\":\"$LATER\"}", "{\"status\":\"planned\"}", .DraftExternal, "Planned on Typefully without automatic publishing (draft 9)")
+        ("{}", "{}", .DraftExternal, "Draft created on Typefully (not scheduled, not sent; draft 9)")
+    ] {
+        let (is, words) = outcome(core.roads.an_item("One", metadata), ground.js.or_null(answer), "9")
+        assert is == status && words.starts_with(says)
+    }
+}
+
+test "a post goes to Typefully once, and another time for it is said and not sent" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("typefully")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-typefully.json"
+        std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
+        std.sys.Fs.write("${tmp.path()}/notes.txt", std.bytes.of_str("words"))?
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            // What goes wrong, whether it is a dry run, what is said, how many posts there are then, and how many calls it took.
+            for (content, metadata, wrong, dry, says, there, calls) in [
+                ("one", "{\"publish_at\":\"now\"}", "", true, "skipped: Would publish now on x", 0u64, 0u64)
+                ("one", "{\"publish_at\":\"$LATER\"}", "", false, "sent: Scheduled on Typefully for $LATER (draft id-1)", 1, 2)
+                ("one", "{\"publish_at\":\"$LATER\"}", "", false, "skipped: already-sent on ", 1, 1)
+                ("one", "{\"publish_at\":\"$LATER\"}", "", true, "skipped: already-sent on ", 1, 1)
+                ("one, once more", "{\"publish_at\":\"$LATER\"}", "", true, "skipped: Would schedule on x", 0, 1)
+                ("one", "{\"social_set_id\":\"7\",\"publish_at\":\"$LATER\"}", "", true, "skipped: already-sent on ", 1, 0)
+                ("one", "{\"publish_at\":\"now\"}", "", false, "failed: This item is already with Typefully for $LATER (draft id-1), and asking again would post it twice.", 1, 1)
+                ("two", "{\"social_set_id\":7}", "refused", false, "failed: HTTP 403: {\"name\":\"validation_error\",\"message\":\"Not with [hidden].\"}", 0, 1)
+                ("two", "{\"social_set_id\":7}", "not sent", false, "failed: This computer could not reach it. Nothing was sent.", 0, 1)
+                ("two", "{\"social_set_id\":7}", "broken", false, "failed: Unconfirmed: check Typefully before retrying. HTTP 503: {\"message\":\"Oops [hidden]\"}", 1, 1)
+                ("two", "{\"social_set_id\":7}", "", false, "failed: Unconfirmed: a request at ", 1, 0)
+                ("three", "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}", "", false, "sent: Typefully accepted it and is publishing it now", 1, 5)
+                ("four", "{\"media_paths\":[\"notes.txt\"]}", "", true, "failed: Unsupported media extension '.txt'", 0, 0)
+                ("four", "{\"media_paths\":[\"../cup.png\"]}", "", true, "failed: Invalid media path '../cup.png':", 0, 0)
+                ("four", "{\"media_paths\":[\"gone.png\"]}", "", false, "failed: Media file not readable 'gone.png':", 0, 0)
+                ("five", "{\"social_set_id\":7,\"expected_profile_url\":\"https://x.com/harborcoffee\"}", "", false, "draft-external: Draft created on Typefully", 1, 2)
+                ("six", "{\"social_set_id\":7,\"expected_profile_url\":\"https://x.com/somebody\"}", "", false, "failed: Typefully profile mismatch for x.", 0, 1)
+            ] {
+                core.roads.goes_wrong([wrong.clone()], 0, file)
+                let told = core.roads.go("typefully", core.roads.a_run(tmp.path(), [core.roads.an_item(content, metadata)], !dry))
+                assert core.roads.lines(told).starts_with(says) && core.roads.times("\"$content\"") == there && core.roads.Away.see().lines.len() == calls
+                assert told.results[0].is_there() == says.starts_with("skipped: already-sent")
+            }
+        }
+    } }
+}
+
+test "posts that older versions sent stay sent, whatever their key was made of" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { std.sys.Env.Fixed(core.roads.keys()?) } {
+        let tmp = std.r#test.TempDir.with_prefix("typefully")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = core.roads.a_run(tmp.path(), [], true)
+        for (metadata, old, time) in [("{\"publish_at\":\"$LATER\"}", LATER, LATER), ("{\"publish_at\":\"now\"}", "next-free-slot", "next-free-slot"), ("{\"plan_at\":\"$LATER\"}", "plan:$LATER", LATER), ("{}", "draft", "")] {
+            let item = core.roads.an_item("One", metadata)
+            for key in [mark_of(r, item, "7", [], old), core.book.key("winter-hours", "One||publish_at:$old", ["x"], [])] {
+                let book = core.book.open(tmp.path(), "winter-hours", "typefully") catch { core.book.Broken { .. } => { assert false; return } }
+                book.put(key, core.book.Entry { posted_at: "2026-01-01T00:00:00.000Z", providers: ["x"] })?
+                let .Some(e) = known(r, item, "7", [], book) else { assert false; return }
+                assert (e.publish_at ?? "") == time && (known(r, item, "8", [], book) is .None) == (key == mark_of(r, item, "7", [], old))
+                book.drop(key)?
+            }
+        }
+    } }
+}

@@ -1,0 +1,249 @@
+/// The version the person sees: when a newer one takes its place, what they are told of it, and what the CMO hears.
+namespace server.made
+
+const PAGE: str = "content/a.html"
+const TOKEN: str = "0123456789abcdef0123456789abcdef"
+
+priv fn fault() -> core.page_says.Look { .{ state: .Faults, why: .None, faults: [core.page_says.Fault { rule: .CutOff, width: .Phone, says: "The button is cut off", place: .None, words: .Some("Order"), px: .Some(12) }], more: 0 } }
+
+/// A page that says "bad" has faults, one that says "break" breaks the check, and while one that says "slow" is looked at,
+/// the picture that it names arrives.
+priv layer Reads: Eye needs { Desk, core.Place, std.sys.Fs } {
+    fn plate(_frame: str, _phone: bool) -> Option<core.page_check.Plate> { .None }
+    fn look(frame: str) -> core.page_says.Look {
+        let parts = frame.split("/")
+        let token = parts.get_cloned(2) ?? ""
+        let text = if under(token, PAGE) is .Some(p) { p.html ?? "" } else { "" }
+        if text.contains("slow") { std.sys.Fs.write("${core.Place.root()}/content/a.png", std.bytes.of_str("1")) catch { std.sys.IoError { .. } => return core.page_check.unchecked("the picture could not arrive") } }
+        if text.contains("break") { core.page_check.unchecked("no browser") } else if text.contains("bad") { fault() } else { .{ state: .Clean, why: .None, faults: [], more: 0 } }
+    }
+}
+
+bundle Room = { Works, core.Place, server.live.Audience, std.sys.Fs }
+
+priv fn page(words: str) -> str { "<!doctype html><title>A</title><p>$words</p>" }
+priv fn put_file(path: str, text: str) needs { core.Place, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } { ground.files.write_whole("${core.Place.root()}/$path", text)? }
+/// A file is another one by its size and its time, so each text here has another length than the one before.
+priv fn save(words: str) needs { Room } fails { std.sys.IoError } { put_file(PAGE, page(words))?; renew(id()) }
+priv fn id() -> str needs { ground.hash.CommonCrypto, ground.text.Icu } { core.content.id_of(PAGE) }
+priv fn now() -> One needs { Room } fails { std.NotFound } { one(id()) ?? fail std.NotFound {} }
+priv fn got<T: std.Clone>(v: Option<T>) -> T fails { std.NotFound } { v.clone() ?? fail std.NotFound {} }
+priv fn text_of(frame: str) -> str needs { Desk } { if under(frame.split("/").get_cloned(2) ?? "", PAGE) is .Some(p) { p.html ?? "" } else { "" } }
+priv fn style_of(frame: str) -> str needs { Desk } { if under(frame.split("/").get_cloned(2) ?? "", "content/a.css") is .Some(p) { p.text ?? "" } else { "" } }
+
+test "a new version takes the place of the one they see, with what changed since they last looked" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let first = now()?
+            assert first.path == PAGE && first.name == "A" && first.seen is .None && first.before is .None && first.changes.is_empty() && !first.coming && !first.needs_more && first.look == .Unchecked
+            assert saw(id(), first.version, false) && !saw(id(), "0000000000000000", false) && !saw("asset_0000000000000000", first.version, false)
+            save("three")?
+            let next = now()?
+            assert next.seen == .Some(first.version.clone()) && next.look == .Clean && !next.coming
+            assert next.changes == [core.seen.Shift { name: "Text", before: .Some("one"), after: .Some("three") }]
+            assert text_of(next.frame) == page("three") && text_of(got(next.before)?.frame) == page("one") && text_of(first.frame) == page("one")
+            // A dry run keeps nothing. Then they have seen it.
+            assert saw(id(), next.version, true) && now()?.before is .Some(_)
+            assert saw(id(), next.version, false) && now()?.before is .None && now()?.changes.is_empty()
+        }
+    }
+}
+
+test "only the look changed" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let _ = saw(id(), now()?.version, false)
+            put_file(PAGE, page("one").replace("<p>", "<p class=big>"))?
+            renew(id())
+            assert now()?.changes == [core.seen.Shift { name: "Look", before: .None, after: .None }]
+        }
+    }
+}
+
+test "with faults the earlier one stays until a better one comes, but not for good" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let first = now()?
+            let told = server.live.Audience.said()
+            save("bad")?
+            assert now()?.version == first.version && now()?.coming && now()?.frame == first.frame && server.live.Audience.said() == told + 1
+            // The same again is nothing new.
+            renew(id())
+            assert server.live.Audience.said() == told + 1
+            save("better")?
+            assert !now()?.coming && text_of(now()?.frame) == page("better")
+            // The wait counts from the first one with faults.
+            save("bad again")?
+            let until = followed()[0].2
+            assert until > std.sys.Clock.now() && until <= std.sys.Clock.now() + HOLDS
+            save("bad once more")?
+            assert followed()[0].2 == until && now()?.coming
+            end_wait(id())
+            assert !now()?.coming && now()?.look == .Faults && text_of(now()?.frame) == page("bad once more")
+        }
+    }
+}
+
+test "the one that stays keeps its own styles, and so has the one before" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            put_file("content/a.css", "p { color: green }")?
+            put_file(PAGE, "<link rel=stylesheet href=a.css><p>one</p>")?
+            let first = now()?
+            let _ = saw(id(), first.version, false)
+            put_file("content/a.css", "p { color: red }")?
+            put_file(PAGE, "<link rel=stylesheet href=a.css><p>bad</p>")?
+            renew(id())
+            assert now()?.version == first.version && now()?.coming && style_of(now()?.frame) == "p { color: green }"
+            put_file(PAGE, "<link rel=stylesheet href=a.css><p>better</p>")?
+            renew(id())
+            assert style_of(now()?.frame) == "p { color: red }" && style_of(got(now()?.before)?.frame) == "p { color: green }"
+        }
+    }
+}
+
+test "an agent is told of faults once, and by itself only when the person sees them" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let _ = now()?
+            save("bad")?
+            assert faults(true).is_empty()
+            end_wait(id())
+            let heard = faults(true)
+            assert heard.len() == 1 && heard[0].path == PAGE && heard[0].faults.len() == 1 && faults(true).is_empty() && faults(false).is_empty()
+            save("bad again")?
+            assert faults(false).len() == 1 && faults(false).is_empty()
+            save("good")?
+            assert faults(false).is_empty()
+            // Whoever shows it has the list from there.
+            put_file(PAGE, page("bad once more"))?
+            assert check(got(core.made.now(core.Place.root(), PAGE))?).state == .Faults
+            renew(id())
+            assert faults(false).is_empty()
+        }
+    }
+}
+
+test "a check that breaks off holds nothing back, and what one says while a file arrives is kept for neither version" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let _ = now()?
+            save("break")?
+            assert !now()?.coming && now()?.look == .Unchecked
+            put_file(PAGE, "<img src=a.png>slow")?
+            let without = got(core.made.now(core.Place.root(), PAGE))?
+            let _ = look_once(without)
+            let with = got(core.made.now(core.Place.root(), PAGE))?
+            assert with.version != without.version && known_look(without) is .None && known_look(with) is .None
+            let _ = look_once(with)
+            assert known_look(with) is .Some(_)
+        }
+    }
+}
+
+test "a file that goes is said once, its last version is still there, and it may come back" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let first = now()?
+            let told = server.live.Audience.said()
+            std.sys.Fs.remove("${core.Place.root()}/$PAGE")?
+            renew(id()); renew(id())
+            assert server.live.Audience.said() == told + 1 && one(id()) is .None && text_of(first.frame) == page("one") && new_since(id(), true) is .None
+            put_file(PAGE, page("one"))?
+            renew(id())
+            assert server.live.Audience.said() == told + 2 && now()?.version == first.version
+        }
+    }
+}
+
+test "three are watched, and forty addresses are known: the oldest go first" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            let first = now()?
+            for n in 0..3 { put_file("content/$n.html", page("$n"))?; let _ = one(core.content.id_of("content/$n.html")) }
+            assert followed().len() == 3 && !followed().any({ f => f.0 == id() })
+            for n in 0..36 { put_file("content/0.html", page("n".repeat(n + 2)))?; renew(core.content.id_of("content/0.html")); let _ = one(core.content.id_of("content/0.html")) }
+            assert text_of(first.frame) == page("one")
+            put_file("content/0.html", page("last of all"))?
+            renew(core.content.id_of("content/0.html"))
+            let _ = one(core.content.id_of("content/0.html"))
+            assert text_of(first.frame) == ""
+        }
+    }
+}
+
+test "it says since when there is another one than they saw, also of a page that nobody has open" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        provide { core.Place.At(root.clone(), root.clone()), server.turns.Turns.Kept, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, Desk.Kept("ours"), Reads } {
+            put_file(PAGE, page("one"))?
+            assert new_since(id(), true) is .None
+            let first = now()?
+            assert new_since(id(), true) is .None && saw(id(), first.version, false) && new_since(id(), true) is .None
+            let asked = core.now()
+            save("three")?
+            let since = got(new_since(id(), true))?
+            assert since >= asked && new_since(id(), true) == .Some(since.clone())
+            assert saw(id(), now()?.version, false) && new_since(id(), true) is .None
+            for n in 0..3 { put_file("content/$n.html", page("$n"))?; let _ = one(core.content.id_of("content/$n.html")) }
+            put_file(PAGE, page("later"))?
+            // Without reading only what was found the last time counts.
+            assert new_since(id(), false) is .None && new_since(id(), true) is .Some(_) && new_since(id(), false) is .Some(_)
+        }
+    }
+}
+
+test "what changes all the time still counts, and what is quiet counts once" {
+    verify.property(seed: 41, trials: 400) { mut t =>
+        let e = Eyed { id: "x" }
+        let time: u64 = 1_000_000_000
+        // The first look always counts.
+        let is_right = !e.is_due("0", time) && e.is_due("0", time + QUIET)
+        time += QUIET
+        let (since, last, n): (u64, u64, u64) = (0, 0, 0)
+        for _i in 0..60 {
+            time += 50_000_000 + t.pick(300) * 1_000_000
+            if t.pick(2) == 0 { n += 1; last = time; if since == 0 { since = time } }
+            let due = e.is_due("$n", time)
+            // Never before it is quiet or has waited long enough, always then, and never without a change.
+            let should = since > 0 && (time >= last + QUIET || time >= since + MOST_WAIT)
+            is_right = is_right && due == should
+            if due { since = 0 }
+        }
+        is_right
+    }
+}

@@ -1,0 +1,122 @@
+/// A pack of research under `brand/research/`: the sources, the evidence, the findings and what is open. Everything in
+/// it is a JSON value that people and agents fill in, so only what the checks read has a shape here.
+namespace core.research
+
+const CATEGORIES: [str; 13] = [
+    "general-discovery", "brand-messaging", "customer-buyer", "market-demand", "competitive", "channel-performance", "social-listening"
+    "media-coverage", "user-research", "product-research", "product-analytics", "industry-regulatory", "financial-commercial"
+]
+const TABLES: [(str, str); 4] = [
+    ("## 1. Source list", "sourceId name category linkOrPath questionAnswered populationAndWindow accessLimits status reason")
+    ("## 2. Evidence by source", "evidenceId sourceId originalLink locator recordDate question observation supportsOrContradicts limitations canonicalFactKey")
+    ("## 3. Questions and findings", "findingId question finding basis evidenceIds formulaAndAssumptions caveats status")
+    ("## 4. Gaps and checks", "gapId affectedFindingId issueType whatChecked effectOnAnswer stakeholderToAsk nextStep")
+]
+
+pub fn folder(slug: str) -> str { "brand/research/$slug" }
+
+@derive(std.Json)
+struct Category { category: str, status: str, notes: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Inventory { schema_version: u64, slug: str, categories: Vec<Category> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct New {
+    pub slug: str, pub question: str, pub depth: str, pub window: str
+    completion_criteria: Vec<str> = ["Every finding cites valid evidenceIds", "Duplicate canonicalFactKey rows deduplicated"]
+    sources: Vec<str> = [], evidence: Vec<str> = [], findings: Vec<str> = [], gaps: Vec<str> = []
+}
+
+pub const FILES: [str; 3] = ["sources-inventory.json", "evidence-pack.json", "evidence-pack.md"]
+
+/// One that is there is never replaced.
+pub fn start(root: str, pack: New, dry: bool) needs { std.sys.Fs } fails { core.Refusal } {
+    let dir = folder(pack.slug)
+    if core.disk.is_file("$root/$dir/evidence-pack.json") {
+        fail core.Refusal {
+            code: "CONFLICT", exit: 2, message: "The research pack '${pack.slug}' is there already, and a new one would replace it"
+            fixes: ["mktg brand research check ${pack.slug} --json", "Give the new research another name"]
+        }
+    }
+    core.say.refuse_control(pack.question, "question")?
+    if dry { return }
+    let inventory = Inventory { schema_version: 1, slug: pack.slug.clone(), categories: [Category { category: c.clone(), status: "out-of-scope", notes: "" } for c in CATEGORIES] }
+    let page = "# Research Evidence Pack: ${pack.slug}\n\n- **Question:** ${pack.question}\n- **Depth:** ${pack.depth}\n- **Window:** ${pack.window}\n"
+    for (heading, columns) in TABLES {
+        let names = columns.replace(" ", " | ")
+        let rule = ground.rx.of("[^ |]+", "g").replace_all(names, { _ => "---" })
+        page.push("\n$heading\n\n| $names |\n| $rule |\n")
+    }
+    core.project.write_all(root, [("$dir/sources-inventory.json", core.project.pretty(std.json.encode(inventory))), ("$dir/evidence-pack.md", page), ("$dir/evidence-pack.json", core.project.pretty(std.json.encode(pack)))])?
+}
+
+priv fn odd(file: str, r: core.Refusal) -> core.Refusal {
+    core.io(file, "${core.project.reason(r)}. It has the lists sources, evidence, findings and gaps. Each row of evidence has an evidenceId, each finding has evidenceIds and formulaAndAssumptions")
+}
+
+pub fn read(root: str, slug: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let file = "${folder(slug)}/evidence-pack.json"
+    let found = core.project.read_json(root, file) catch { r => fail odd(file, r) }
+    let .Some(v) = found else { fail core.not_found("research pack: $slug", []) }
+    let fits = ["sources", "evidence", "findings", "gaps"].all({ l => v.get_view(l) is .Some(.List { .. }) })
+        && !core.shape.list(v, "evidence").view_of().any({ e => core.shape.text(e, "evidenceId") is .None })
+        && !core.shape.list(v, "findings").view_of().any({ f => !(f.get_view("evidenceIds") is .Some(.List { .. })) || core.shape.text(f, "formulaAndAssumptions") is .None })
+    if !fits { fail odd(file, core.project.damaged(file)) }
+    v
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Twice { pub canonical_fact_key: str, pub count: u64 }
+
+pub struct Checked { pub errors: Vec<str>, pub warnings: Vec<str>, pub twice: Vec<Twice>, pub reviewed: bool }
+
+pub fn check(root: str, slug: str, needs_review: bool) -> Checked needs { std.sys.Fs } fails { core.Refusal } {
+    let pack = read(root, slug)?
+    let dir = "$root/${folder(slug)}"
+    let c = Checked { errors: [], warnings: [], twice: [], reviewed: core.disk.is_file("$dir/blind-review.md") }
+    if core.disk.text("$dir/evidence-pack.md")? is .Some(page) {
+        for (heading, _columns) in TABLES { if !page.contains(heading) { c.errors.push("Missing table section: $heading") } }
+        if page.contains("\u{2014}") { c.errors.push("evidence-pack.md contains literal em dash (U+2014)") }
+    } else { c.errors.push("evidence-pack.md is missing") }
+
+    let known: Vec<str> = []
+    let facts: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
+    for e in core.shape.list(pack, "evidence") {
+        known.push(core.shape.said(e, "evidenceId"))
+        let key = core.shape.said(e, "canonicalFactKey")
+        if key != "" { facts.insert(key.clone(), (facts.lookup(key) ?? 0) + 1) }
+    }
+    for key in facts.keys_view() { let n = facts.lookup(key) ?? 0; if n > 1 { c.twice.push(.{ canonical_fact_key: key.clone(), count: n }) } }
+    if c.twice.len() > 0 {
+        c.warnings.push("Duplicate canonicalFactKey(s) detected (count each fact once): ${std.text.join(["${t.canonical_fact_key}(x${t.count})" for t in c.twice], ", ")}")
+    }
+    for f in core.shape.list(pack, "findings") {
+        let id = core.shape.text(f, "findingId") ?? "undefined"
+        for e in core.shape.texts(f, "evidenceIds") { if !known.contains(e) { c.errors.push("Finding $id references unknown evidenceId '$e'") } }
+        let basis = core.shape.said(f, "basis")
+        if basis is "Calculated" | "Modeled" && ground.text.trim(core.shape.said(f, "formulaAndAssumptions")) == "" {
+            c.errors.push("Finding $id ($basis) requires non-empty formulaAndAssumptions")
+        }
+    }
+    if !c.reviewed && needs_review { c.errors.push("blind-review.md is missing") }
+    else if !c.reviewed && core.shape.text(pack, "depth") == .Some("full") { c.warnings.push("blind-review.md is missing, and a full research pack needs one") }
+    c
+}
+
+/// The bare evidence, of one finding or of all, for somebody who shall judge it without knowing what we made of it.
+pub fn evidence(pack: std.json.Value, slug: str, finding: Option<str>) -> Vec<std.json.Value> fails { core.Refusal } {
+    let only: Option<Vec<str>> = if finding is .Some(id) && id != "" {
+        let found = for f in core.shape.list(pack, "findings") { if core.shape.text(f, "findingId") is .Some(own) && own == id { break core.shape.texts(f, "evidenceIds") } }
+            else { fail core.not_found("finding '$id' in research pack '$slug'", []) }
+        .Some(found)
+    } else { .None }
+    let out: Vec<std.json.Value> = []
+    for e in core.shape.list(pack, "evidence") {
+        if only is .Some(ids) && !ids.contains(core.shape.said(e, "evidenceId")) { continue }
+        out.push(core.shape.picked(e, ["evidenceId", "sourceId", "originalLink", "locator", "recordDate", "observation", "limitations"]))
+    }
+    out
+}

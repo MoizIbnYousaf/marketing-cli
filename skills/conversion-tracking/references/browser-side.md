@@ -1,6 +1,6 @@
 # Browser-side tracking: the complete free path
 
-Load this to install pixels and tags directly, or via Google Tag Manager with this skill's recipe system. This path is free, self-serve, and complete; for analytics-only destinations it's a sound default, though server-side still recovers the conversions ad blockers stop and gives more accurate numbers. When the destination is an ad platform, state its ceiling honestly, and the ceiling is two things. Some conversions, typically 10–30% depending on audience, never get credited to the ad (ad blockers, Safari's cookie limits, and cross-device journeys where the ad is clicked on one device and the conversion happens on another; magnitudes in `discrepancies.md`), and a default tag carries only the click ID, IP address, and user agent. Browser tags can also send hashed email and phone (Google Enhanced Conversions for web, Meta advanced matching, TikTok `ttq.identify`); turn those on first, knowing they share the tag's losses. Say both, so the user's choice is informed.
+Load this to install pixels and tags directly, or via Google Tag Manager with this skill's recipe system. This path is free, self-serve, and complete; for analytics-only destinations it's a sound default, though server-side still recovers the conversions ad blockers stop and gives more accurate numbers. When the destination is an ad platform, state its ceiling honestly, and the ceiling is two things. Some conversions never get credited to the ad (ad blockers, Safari's cookie limits, and cross-device journeys where the ad is clicked on one device and the conversion happens on another; magnitudes in `discrepancies.md`), and a default tag carries only the click ID, IP address, and user agent. Browser tags can also send hashed email and phone (Google Enhanced Conversions for web, Meta advanced matching, TikTok `ttq.identify`); turn those on first, knowing they share the tag's losses. Say both, so the user's choice is informed.
 
 Division of labour with the neighbouring references: this file is the on-page code. Account-side configuration (creating conversion actions, datasets, and goals) and per-platform diagnostics live in `google-ads.md`, `meta.md`, and `other-platforms.md`. The moment detection that should trigger everything here lives in `conversion-moments.md`. Generic GTM craft (naming, workspaces, consent mode, debugging) is not covered here; use Google's Tag Manager documentation.
 
@@ -153,9 +153,9 @@ fbq('track', 'AddToCart', {
 Server-side tracking that works alongside the pixel. Recommended alongside the pixel since iOS 14 and browser cookie restrictions.
 
 Set up via:
-- **Direct integration** — send events from your server to Meta's API
-- **Partner integrations** — Shopify, WooCommerce, Segment, etc. have built-in CAPI support
-- **Conversions API Gateway** — Meta's own server, hosted on AWS (EKS or ECS) or GCP, or by a partner host such as Stape or TAGGRS
+- **Direct integration**: send events from your server to Meta's API
+- **Partner integrations**: Shopify, WooCommerce, Segment, etc. have built-in CAPI support
+- **Conversions API Gateway**: Meta's own server, hosted on AWS (EKS or ECS) or GCP, or by a partner host such as Stape or TAGGRS
 
 Key: send the same events from both pixel (browser) AND CAPI (server), with a shared `event_id` for deduplication.
 
@@ -271,7 +271,7 @@ ttq.track('AddToCart', {
 
 ### Events API (server-side)
 
-TikTok's Events API works like Meta's CAPI — send the same events from your server for better attribution. Use `event_id` for deduplication with browser pixel events.
+TikTok's Events API works like Meta's CAPI: send the same events from your server for better attribution. Use `event_id` for deduplication with browser pixel events.
 
 ### Advanced Matching
 
@@ -403,7 +403,7 @@ Observable checks only:
 1. **DebugView.** `generate_lead` appears within seconds of a test submission (Step 8).
 2. **Realtime.** Reports, Realtime shows the event within a few minutes without debug mode.
 3. **Next day.** The event shows counts in Admin, Data display, Key events, and in Reports, Engagement, Events. GA4 processing takes 24 to 48 hours, so never judge same-day numbers.
-4. **Set expectations.** Even a perfect browser-side setup misses typically 10–30% (depending on audience) of conversions to ad blockers, Safari cookie limits, and cross-device journeys the browser can't connect back to the ad click. And GA4 will never exactly match Google Ads, that is normal. Both are covered in `discrepancies.md`.
+4. **Set expectations.** Even a perfect browser-side setup misses a part of the conversions, to ad blockers, Safari cookie limits, and cross-device journeys the browser can't connect back to the ad click. And GA4 will never exactly match Google Ads, that is normal. Both are covered in `discrepancies.md`.
 
 ### Common failures
 

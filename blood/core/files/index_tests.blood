@@ -1,0 +1,41 @@
+namespace core.index
+
+priv fn item(kind: str, path: str, title: str, summary: str) -> Item { .{ id: "$kind:$path", kind: kind.clone(), category: "c-$kind", title: title.clone(), path: path.clone(), summary: summary.clone(), sha256: "", tags: [kind.clone()] } }
+
+test "what fits best stands first, and what fits as well in the order of its path" {
+    provide { core.Mac } {
+        let i = Index { built_at: "", summary: .{ by_type: .Null }, items: [item("marketing", "marketing/b.md", "Rye bread", ""), item("marketing", "marketing/a.md", "Rye", "bread"), item("seo", "z.md", "Rolls", "rye"), item("brand", "brand/x.md", "X", "")] }
+        let of = i.find("Rye bread", "", "", [], 10)
+        assert [f.path.clone() for f in of] == ["marketing/b.md", "marketing/a.md", "z.md"]
+        assert [f.path.clone() for f in i.find("rye", "", "", [], 2)] == ["marketing/a.md", "marketing/b.md"]
+        assert [f.path.clone() for f in i.find("rye", "seo", "", [], 10)] == ["z.md"] && i.find("rye", "", "c-brand", [], 10).is_empty() && i.find("rye", "", "", [], 0).is_empty()
+        // One that says it inside counts too.
+        assert [f.path.clone() for f in i.find("oven", "", "", ["brand/x.md"], 10)] == ["brand/x.md"]
+    }
+}
+
+test "a file that cannot be read is told, every other one is listed, and the same project gives the same hash" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("index")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for (file, text) in [
+            ("brand/voice-profile.md", "# How we sound\n\nPlain. [Documented] [inferred]\n"), ("brand/email-templates/hello/manifest.json", r#"{"latestVersion":2,"versions":[{"sha256":"aa"},{"sha256":"bb"}]}"#), ("brand/email-templates/broken/manifest.json", "{ half")
+            ("brand/research/cafes/evidence-pack.json", r#"{"question":"Why did they leave?","depth":"full"}"#), ("brand/campaigns/spring.md", "## Spring\n"), ("marketing/plan/week.md", "# The week\n"), (".seo/odd.json", "{}")
+        ] { ground.files.make_folder(std.path.parent("$root/$file") ?? ".", 0o777)?; ground.files.write_whole("$root/$file", text)? }
+        let none = core.skills.Registry { names: [], entries: [], redirects: [], external: [] }
+        let b = build(root, none)
+        let ids: Vec<str> = [i.id.clone() for i in b.index.items]
+        ground.text.sort_names(mut ids)
+        assert ids == ["brand:voice-profile.md", "campaign:spring.md", "email:hello", "marketing:marketing/plan/week.md", "research:cafes", "seo:.seo/odd.json"]
+        assert b.unreadable.len() == 1 && b.unreadable[0].contains("broken/manifest.json") && b.index.summary.total == 6 && core.shape.count(b.index.summary.by_type, "email") == 1 && core.shape.count(b.index.summary.by_type, "aeo") == 0
+        assert b.index.items[0].summary == "How we sound" && b.index.items[1].sha256 == "bb" && b.index.items[2].summary == "Why did they leave?" && b.index.items[3].summary == "Spring"
+        b.index.save(root)?
+        assert saved(root) == .Some((b.index.root_hash.clone(), b.index.built_at.clone())) && build(root, none).index.root_hash == b.index.root_hash
+        ground.files.write_whole("$root/marketing/plan/week.md", "# The week.\n")?
+        assert build(root, none).index.root_hash != b.index.root_hash
+        // One that is broken counts as none: it is made again from the project.
+        ground.files.write_whole("$root/$FILE", "{ half")?
+        assert saved(root) is .None
+    }
+}

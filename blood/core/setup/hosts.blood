@@ -1,0 +1,108 @@
+/// The agent apps that marketing-cli knows: how each one gets the skills, and which of them are on this computer.
+/// The first half of what is known about them is in [[core.plugins]].
+namespace core.hosts
+
+/// `Plugin`: the app adds the plugin with its own installer. `Copy`: it has none for skills, so `mktg update --host` copies them.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Route { Plugin, Copy }
+
+/// As `src/data/hosts.json`. Folders are named from the home folder on.
+pub struct Host {
+    pub id: str = "", pub name: str, pub route: Route = .Plugin
+    /// The app is on this computer when one of these is.
+    pub detect: Vec<str>
+    /// Where the skills were copied to: up to 0.10 for every app, now only for one that copies.
+    pub copies: str = ""
+    /// Where the files of agents were copied to up to 0.10.
+    pub agents: Option<str> = .None
+    /// Where somebody gets the program that `install` begins with.
+    pub get_program: Option<str> = .None
+    /// Commands to run in order.
+    pub install: Vec<str>, pub update: Vec<str>
+}
+
+pub fn all() -> Vec<Host> {
+    let out: Vec<Host> = []
+    for a in core.plugins.apps() { out.push(about(a.id, a.copies)) }
+    out
+}
+
+const REPO: str = "MoizIbnYousaf/marketing-cli"
+const CURSOR: str = "~/.cursor/plugins/local/marketing-cli"
+const AGY: str = "agy plugin install https://github.com/$REPO"
+
+pub fn find(id: str) -> Host { for a in core.plugins.apps() { if a.id == id { return about(id, a.copies) } }; about(id, "") }
+
+priv fn about(id: str, copies: str) -> Host {
+    let h = match id {
+        "claude" => Host {
+            name: "Claude Code", detect: [".claude"], agents: .Some(".claude/agents"), get_program: .Some("https://code.claude.com/docs/en/setup")
+            install: ["claude plugin marketplace add $REPO --sparse .claude-plugin skills hooks assets", "claude plugin install marketing-cli@marketing-cli"]
+            update: ["claude plugin marketplace update marketing-cli", "claude plugin update marketing-cli@marketing-cli"]
+        }
+        "codex" => Host {
+            name: "Codex", detect: [".codex"], agents: .Some(".codex/agents"), get_program: .Some("https://developers.openai.com/codex/cli")
+            install: ["codex plugin marketplace add $REPO --sparse .agents --sparse .codex-plugin --sparse skills --sparse assets", "codex plugin add marketing-cli@marketing-cli"]
+            update: ["codex plugin marketplace upgrade marketing-cli", "codex plugin add marketing-cli@marketing-cli"]
+        }
+        "antigravity" => Host {
+            name: "Antigravity", detect: [".gemini/config/plugins", ".gemini/antigravity"], install: [AGY], update: [AGY]
+        }
+        "cursor" => Host {
+            name: "Cursor", detect: [".cursor"], agents: .Some(".cursor/agents")
+            install: ["git clone --depth 1 https://github.com/$REPO $CURSOR"], update: ["git -C $CURSOR pull --depth 1"]
+        }
+        "opencode" => Host {
+            name: "OpenCode", detect: [".config/opencode"], agents: .Some(".config/opencode/agents")
+            install: ["opencode plugin add marketing-cli@latest"], update: ["opencode plugin update marketing-cli"]
+        }
+        "pi" => Host { name: "Pi", detect: [".pi"], agents: .Some(".pi/agent/agents"), install: ["pi install npm:marketing-cli"], update: ["pi update npm:marketing-cli"] }
+        "windsurf" => copied(id, "Windsurf", ".codeium/windsurf")
+        _ => copied(id, "Cline", ".cline")
+    }
+    h.id = id.clone()
+    h.copies = copies.clone()
+    h
+}
+priv fn copied(id: str, name: str, at: str) -> Host {
+    .{ name: name.clone(), route: .Copy, detect: [at.clone()], agents: .Some("$at/agents"), install: ["mktg update --host $id"], update: ["mktg update --host $id"] }
+}
+
+// --- Which ones are meant
+
+/// `--host`: one app, `auto` for those on this computer, or `all`. `.None` when it is none of them.
+pub fn asked(typed: str) -> Option<str> needs { ground.text.Icu } {
+    let word = ground.text.lower(ground.text.trim(typed))
+    if words().contains(word) { .Some(word) } else { .None }
+}
+pub fn words() -> Vec<str> {
+    let out: Vec<str> = [a.id.clone() for a in core.plugins.apps()]
+    out.push("all")
+    out.push("auto")
+    out
+}
+/// What to say when it is none of them.
+pub fn wrong() -> str { "Invalid --host value. Use one of: ${std.text.join(words(), ", ")}." }
+
+/// Those that `asked` stands for. `MKTG_HOSTS` narrows `auto`. One that was never opened has no folder yet, only its
+/// program. When no app is found it is Claude Code.
+pub fn of(asked: str, home: str) -> Vec<Host> needs { ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    if asked != "all" && asked != "auto" { return [find(asked)] }
+    let wanted = if asked == "all" { "all" } else { ground.text.lower(ground.text.trim(std.sys.Env.var("MKTG_HOSTS") ?? "")) }
+    if wanted == "all" { return all() }
+    let out: Vec<Host> = []
+    for typed in wanted.split(",") {
+        let id = ground.text.trim(typed)
+        if core.plugins.apps().view_of().any({ a => a.id == id }) && !out.view_of().any({ h => h.id == id }) { out.push(find(id)) }
+    }
+    if out.is_empty() { out = here(home) }
+    if out.is_empty() { out = [h.clone() for h in all() if h.get_program is .Some(_) && core.ready.has_program(h.program())] }
+    if out.is_empty() { [find("claude")] } else { out }
+}
+
+/// The one that adds the plugin.
+pub fn Host.program(h: Host) -> str { h.install[0].split(" ")[0].clone() }
+
+/// Those that seem to be on this computer.
+pub fn here(home: str) -> Vec<Host> needs { std.sys.Fs } { [h.clone() for h in all() if h.detect.view_of().any({ dir => core.disk.exists("$home/$dir") })] }

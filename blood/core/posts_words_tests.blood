@@ -1,0 +1,33 @@
+namespace core.posts
+
+test "places, prices and names are read as the other program reads them" {
+    provide { std.sys.Host, ground.text.Icu } {
+        for (id, name) in [("x", "X"), ("linkedin", "LinkedIn"), ("bluesky", "Bluesky"), ("direct", "this computer"), ("", "")] { assert called(id) == name }
+        for priced in ["Now 20% off", "12 dollars", "fifty bucks", "£4", "USD 30", "30k eur", "half price", "٪٢٠", "５％", "50cents", "15dollars", "20percent", "3bucks", "Rs 300", "300 kr", "kr 300", "twelve pounds", "Twenty-five pounds", "half off", "A third off", "10 off"] { assert names_a_price(priced) }
+        for plain in ["Two new teas", "20 beans", "I pound the drum", "Yen to travel", "A percentile", "We are off on Monday", "Twelve poundcakes", "12 krill"] { assert !names_a_price(plain) }
+        for fine in ["codex", "Claude Code", "your friend", "studio-bot"] { signs(fine)? }
+        for no in ["you", " You ", "Studio", "...", "ｙｏｕ", "", "S t u d i o"] { assert (try signs(no)) is .Err(core.Refusal { code: "INVALID_ARGS", .. }) }
+    }
+}
+
+test "a price is seen in the digits of any script, on either side of its money, in small and in capital letters" {
+    provide { std.sys.Host, ground.text.Icu } {
+        // Each is the first of ten digits: Latin, Arabic, Persian, Hindi, Bengali, Thai, and the wide ones of Japan.
+        let scripts: [u32; 7] = [0x30, 0x660, 0x6F0, 0x966, 0x9E6, 0xE50, 0xFF10]
+        let money = ["$", "\u{20AC}", "\u{A3}", "\u{A5}", "\u{20B9}", "\u{20A8}", "\u{FDFC}", "\u{20BF}", "%", "eur", "usd", "pkr", "rs", "rs.", "yen", "pounds", "dollars", "cents", "per cent", "percent"]
+        let around = ["Two new teas", "", "from Monday", "\u{1F375}", "for", "caf\u{e9}", "\u{65B0}\u{8336}"]
+        verify.property(seed: 91, trials: 1_500) { mut t =>
+            let first = scripts[t.pick(scripts.len())]
+            let number = ""
+            for i in 0..1 + t.pick(5) { if i == 2 && t.draw<bool>() { number.push(".") }; number.push(std.text.from_scalar(first + t.pick(10).to_u32())) }
+            let sign = money[t.pick(money.len())].clone()
+            if t.draw<bool>() { sign = std.text.upper(sign) }
+            let gap = ["", " ", "\u{A0}"][t.pick(3)]
+            let (is_sign, before) = (sign.len() < 5 && !std.text.is_ascii(sign) || sign == "$", t.draw<bool>())
+            let price = if before && (is_sign || sign.len() <= 3 || sign.ends_with(".")) { "$sign$gap$number" } else { "$number$gap$sign" }
+            let words = "${around[t.pick(around.len())]} $price ${around[t.pick(around.len())]}"
+            names_a_price(words)
+        }
+        for plain in ["Seven teas", "Hours 7 to 9", "7 yearlings", "Doors at 7", "The 3rd shop"] { assert !names_a_price(plain) }
+    }
+}

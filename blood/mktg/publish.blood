@@ -1,0 +1,142 @@
+/// `mktg publish`: hands a campaign to its roads. Without --confirm it only says what would happen, and whatever leaves
+/// this computer needs the person's yes ([[core.publishing]]).
+namespace mktg.publish
+
+pub bundle Way = { core.Place, core.gate.Asking, core.publishing.Sends }
+
+const CANCEL: str = "Try: mktg publish --adapter postiz --cancel <post-id> --json"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let by = adapter(c)?
+    let root = c.shared.cwd.clone()
+    if c.has("--native-account") { return done(core.native.account(root, c.shared.dry)?) }
+    if c.has("--native-list-posts") { return done(core.native.queue(root)?) }
+    if c.has("--native-upsert-provider") {
+        let given = c.input()? ?? fail core.invalid("--native-upsert-provider requires --input JSON", ["Example: mktg publish --native-upsert-provider --input '{\"identifier\":\"linkedin\",\"name\":\"Acme LinkedIn\",\"profile\":\"acme\"}' --json"])
+        return done(core.native.put(root, given, c.shared.dry)?)
+    }
+    if c.has("--list-adapters") {
+        let all: Vec<Adapter> = []
+        for r in core.publishing.ROADS { all.push(.{ name: r.id.clone(), env_var: r.key.clone(), configured: if r.key is .Some(k) { std.sys.Env.var_non_empty(k) is .Some(_) } else { true } }) }
+        return done(Adapters { adapters: all })
+    }
+    if c.has("--cancel") { return cancel(c, by)? }
+    if c.has("--diagnose") {
+        if by is .Some(name) && name != "postiz" { fail unsupported(.{ flag: "--diagnose", by: name.clone(), which: "postiz", attempt: "Try: mktg publish --adapter postiz --diagnose --json" }) }
+        let d = core.postiz_client.ours()
+        return done(core.postiz_client.checked(mut d, core.postiz_client.base(), { no => no.words() }))
+    }
+    if c.has("--list-integrations") {
+        return match by {
+            .Some("mktg-native") => done(core.native.connected(root))
+            .Some("postiz") => done(Channels { adapter: "postiz", integrations: core.postiz_client.listed()? })
+            .Some(name) => fail unsupported(.{ flag: "--list-integrations", by: name.clone(), which: "mktg-native, postiz", attempt: "Try: mktg publish --adapter mktg-native --list-integrations --json (or --adapter postiz)" })
+            .None => fail core.invalid("--list-integrations requires --adapter <name>", ["Try: mktg publish --adapter mktg-native --list-integrations --json", "Or:  mktg publish --adapter postiz --list-integrations --json"])
+        }
+    }
+    campaign(c, by)?
+}
+priv fn done<T: std.Json>(move answer: T) -> mktg.output.Done { .{ json: std.json.encode(answer) } }
+@derive(std.Json)
+struct Adapters { adapters: Vec<Adapter> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Adapter { name: str, env_var: Option<str>, configured: bool }
+@derive(std.Json)
+struct Channels { adapter: str, integrations: Vec<std.json.Value> }
+
+/// A name nobody knows is refused before anything else: every item would be passed over, and the run would look well.
+priv fn adapter(c: mktg.call.Call) -> Option<str> fails { core.Refusal } {
+    let all = c.each("--adapter")
+    let valid = "Valid adapters: ${core.publishing.names()}"
+    if all.len() > 1 { fail core.invalid("--adapter was given more than once", ["Pass one --adapter per run, or omit it to run every adapter in the manifest", valid]) }
+    if all.get_cloned(0) is .Some(name) && core.publishing.road(name) is .None { fail core.invalid("Unknown adapter '$name'", [valid, "List them: mktg publish --list-adapters --json"]) }
+    all.get_cloned(0)
+}
+priv struct Unsupported { flag: str, by: str, which: str, attempt: str }
+priv fn unsupported(u: Unsupported) -> core.Refusal {
+    .{ code: "UNSUPPORTED_FLAG", exit: 2, message: "${u.flag} is not supported by adapter '${u.by}'", fixes: ["Supported adapters for ${u.flag}: ${u.which}", u.attempt.clone()] }
+}
+priv fn is_dry(c: mktg.call.Call) -> bool { c.shared.dry || !(c.has("--confirm") || c.yes().passed is .Some(_)) }
+
+// --- Taking one back
+
+priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let name = by ?? fail core.invalid("--cancel requires --adapter postiz", [CANCEL])
+    if name != "postiz" { fail unsupported(.{ flag: "--cancel", by: name.clone(), which: "postiz", attempt: CANCEL.clone() }) }
+    let ids = c.each("--cancel")
+    if ids.len() != 1 || ids[0] == "" { fail core.invalid("--cancel needs exactly one Postiz post id", ["The id is adapters[].results[].remoteId in the publish result"]) }
+    let (id, root) = (ids[0].clone(), c.shared.cwd.clone())
+    if is_dry(c) { return ended(core.postiz_posts.cancel(root, id, false)) }
+
+    let stopped: Option<core.postiz_posts.Back> = .None
+    let given = core.gate.Ask { place: .Project { root: root.clone() }, subject: "cancel $id", kind: .Changes, say: "Shall I take this post off the Postiz schedule?", about: ["Post $id off the Postiz schedule"] }.granted(c.yes(), { =>
+        let plan = core.postiz_posts.cancel(root, id, false)
+        if plan.status == .Failed {
+            stopped = .Some(plan.clone())
+            return .Err(core.invalid(plan.detail, []))
+        }
+        let parts: Map<str, str> = Map.new()
+        parts.insert("plan", plan.detail.clone())
+        .Ok(core.gate.Seen { leaves: [.{ what: "post $id", parts }] })
+    }) catch { r => { if stopped is .Some(plan) { return ended(plan) }; fail r } }
+    let back = core.postiz_posts.cancel(root, id, true)
+    given.came(back.detail)
+    ended(back)
+}
+/// As for an item that failed: the whole answer, and exit 4.
+priv fn ended(b: core.postiz_posts.Back) -> mktg.output.Done { .{ json: std.json.encode(b.clone()), exit: if b.status == .Failed { 4 } else { 0 } } }
+
+// --- A campaign
+
+priv fn campaign(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let path = c.words.get_cloned(0) ?? "."
+    let _ = core.project.inside(c.shared.cwd, path)?
+    let file = std.path.normalize(if path.ends_with(".json") { path } else { "$path/publish.json" })
+    let given = c.input()?
+    let from = core.publishing.From { root: c.shared.cwd.clone(), home: core.Place.home(), file: file.clone(), inline: given is .Some(_), only: by.clone() }
+    // One that comes with the call is the one to send, also when there is a file: Studio hands an approved post over so.
+    let all = from.read(given ?? written(c.shared.cwd, file)?)?
+    let (reads_along, dry) = (c.has("--ndjson"), is_dry(c))
+    let r = if dry { all.dry({ road, t => if reads_along { mktg.output.ahead(line(road, t)) } }) } else { all.send(c.yes(), { road, t => if reads_along { mktg.output.ahead(line(road, t)) } })? }
+    // It could not go, and this is the look that says why.
+    if !dry && r.dry_run && reads_along { for a in r.adapters { for t in a.results { mktg.output.ahead(line(a.adapter, t)) } } }
+    let next: Vec<str> = if given is .Some(_) || r.failed > 0 { [] } else if r.dry_run { ["mktg publish ${core.say.shell_word(file)}${if from.only is .Some(o) { " --adapter $o" } else { "" }} --confirm --json"] } else if r.adapters.any({ a => a.adapter == "direct" }) { ["mktg outbox --json"] } else { [] }
+    .{ json: std.json.encode(r.clone()), display: .Some(shown(r, c.shared)), help: next, exit: if r.failed > 0 { 4 } else { 0 } }
+}
+
+priv fn written(root: str, file: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let name = std.path.file_name(file) ?? "publish.json"
+    let text = core.project.read_text(root, file)? ?? fail core.Refusal {
+        code: "NOT_FOUND", exit: 1, message: "No $name found"
+        fixes: ["Create $root/$file with {name, items: [{type, adapter, content}]}. content is the text itself, not a file path", "Or pass inline: mktg publish --input '{...}'"]
+    }
+    ground.js.parse(text) catch { std.json.Bad { .. } => fail core.invalid("$name is not valid JSON", ["Check $root/$file"]) }
+}
+
+@derive(std.Json)
+struct Line { adapter: str, item: u64, status: core.roads.Status, detail: str }
+priv fn line(road: str, t: core.roads.Told) -> str { std.json.encode(Line { adapter: road.clone(), item: t.item, status: t.status, detail: t.detail.clone() }) }
+
+priv fn shown(r: core.publishing.Report, s: mktg.call.Shared) -> str {
+    let out: Vec<str> = ["", "  ${s.bold("mktg publish")} ${s.dim("${r.campaign}, ${core.say.count(r.total_items, "item", "items")}")}", "  ${if r.dry_run { s.yellow("DRY RUN") } else { s.green("LIVE") }}", ""]
+    for a in r.adapters {
+        let done = a.published + a.drafts + a.queued_local + a.written_files
+        let sign = if a.failed > 0 { s.red("x") } else if done > 0 { s.green("\u{2713}") } else { s.yellow("~") }
+        out.push("  $sign ${s.bold(a.adapter)}: ${a.published} sent, ${a.drafts} drafts, ${a.queued_local} queued here, ${a.written_files} files, ${a.failed} failed, ${a.items - done - a.failed} skipped")
+        let there: Vec<str> = ["${t.item}" for t in a.results if t.is_there()]
+        if !there.is_empty() { out.push("    ${s.dim("Sent before, and not sent again: item ${std.text.join(there, ", ")}")}") }
+        for t in a.results { out.push("    ${if t.status == .Failed { s.red("!") } else { " " }} ${core.person.flat(t.detail)}") }
+    }
+    for p in r.preview ?? [] {
+        out.push("")
+        out.push("  ${s.bold("${p.adapter} item ${p.item}")} to ${core.person.flat(p.destination ?? "(none)")}")
+        if p.subject is .Some(subject) { out.push("    Subject: ${core.person.flat(subject)}") }
+        out.push("    ${core.person.flat(p.text)} ${s.dim("(${core.say.count(p.text_length, "letter", "letters")})")}")
+    }
+    for w in r.warnings { out.push("  ${s.yellow("!")} ${core.person.flat(w)}") }
+    if r.dry_run && r.failed == 0 { out.push(""); out.push(s.dim("  Add --confirm to send it. What leaves this computer also needs the person's yes.")) }
+    out.push("")
+    std.text.join(out, "\n")
+}

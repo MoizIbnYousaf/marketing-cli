@@ -1,0 +1,53 @@
+/// Sources: where data comes from, how each is connected, and what it may cost in a month.
+namespace studio
+
+const WHAT: str = "Where Studio gets its data. Nothing that costs money is asked until you set a limit, and nothing goes over it."
+
+priv fn gives(id: str) -> str {
+    match id {
+        "firecrawl-open" => "Reads pages and searches the web, for free."
+        "firecrawl" => "Reads whole sites and more of the web, with your account."
+        "treg" => "How many people search for something and where you come up. For leads: companies, what they do, and whom to write to."
+        "dataforseo" => "The same search numbers, if you have an account there already."
+        _ => ""
+    }
+}
+priv fn key_of(id: str) -> Option<KeyOf> { if SOURCE_KEYS.find_index({ k => k.source == id }) is .Some(at) { .Some(SOURCE_KEYS[at].clone()) } else { .None } }
+
+/// What the CMO is asked when no key is all it takes.
+pub fn Source.set_up(s: Source) -> str { "Set up ${s.name} on this computer. ${s.ready.say}. ${s.ready.fix ?? ""}".trim().clone() }
+
+pub fn sources_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    page(mut v, "sources", room, false) { mut v, _column =>
+        title(mut v, "name", "Sources", look.ink)
+        in_column(mut v, "what", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", WHAT, look.ink_3) }
+        unread(s, mut v)
+        // One that is free and does not work now is nothing to show.
+        if s.sources is .Some(all) { for source in all { if source.costs() || source.ready.ok { a_source(s, mut v, source) } } }
+    }
+}
+
+priv fn a_source(s: Studio, mut v: ui.View<Msg>, source: Source) {
+    let look = s.look
+    let id = source.id
+    let key = key_of(id)
+    let state = if source.ready.ok { "Connected" } else if key is .Some(_) { source.ready.say.clone() } else { "Not set up on this computer" }
+    v.spacer("over-$id", .Fill, .Fixed(16.0))
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 20.0 })
+    in_column(mut v, id, ui.Box { style: shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 18.0 } }) { mut v =>
+        v.describe(0u8, source.name)
+        in_column(mut v, "head", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            strong(mut v, "name", source.name, look.ink)
+            one_line(mut v, "state") { mut v => words(mut v, "is", state, TEXT, 13.0, if source.ready.ok { look.ink } else { look.ink_3 }) }
+        }
+        paragraph(mut v, "gives", gives(id), look.ink_3)
+        if !source.ready.ok {
+            if key is .Some(k) { key_entry(s, mut v, .{ name: source.name.clone(), env: k.env.clone(), hint: k.hint.clone(), from: k.from.clone() }) }
+                else { ask_cmo(s, mut v, "Ask your CMO to set it up", ToAsk { text: source.set_up() }, false) }
+        } else if source.costs() {
+            limit_entry(s, mut v, source)
+            small(mut v, "spent", if source.limit is .Some(_) { "${source.spent()}." } else { "No limit yet, so ${if id == "firecrawl" { "only a teardown you said yes to costs money" } else { "nothing that costs money is asked" }}." }, look.ink_3)
+        }
+    }
+}

@@ -67,6 +67,8 @@ Source keywords from how **buyers describe the problem** (sales-call language, y
 
 ## Negative keywords
 
+**Trigger:** "people click our ad for the wrong thing"
+
 Starter lists to apply at build time:
 
 - **Universal junk:** free, cheap, jobs, salary, hiring, career, intern, student, course, tutorial, training, certification, pdf, template, reddit, wiki, login (except in brand campaigns)

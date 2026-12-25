@@ -1,0 +1,91 @@
+/// Which pictures the window reads, and which it forgets.
+namespace studio
+
+priv fn with_picture(id: u64, status: Status, platform: str) -> Post {
+    let p = post(id, status, [version(platform, "Hello")])
+    p.media = [Media { path: "$id.svg", kind: "image", alt: "" }]
+    p
+}
+
+priv fn files(s: Studio, is_near: bool) -> str { std.text.join([one.file.clone() for one in s.wanted(is_near)], " ") }
+
+test "a page takes the pictures of the posts it shows, and Home those in sight" {
+    let posts = [with_picture(id, .NeedsYou, if id == 3 { "threads" } else { "x" }) for id in 1u64..7]
+    posts.push(with_picture(7, .Posted, "x"))
+    posts.push(with_picture(8, .Working, "x"))
+    let s = answered(posts)
+    assert files(s, false) == "1.svg 2.svg 3.svg 4.svg 5.svg 6.svg 8.svg"
+    assert files(s, true) == "1.svg 2.svg 3.svg 4.svg"
+    let _ = s.near.insert(6)
+    let _ = s.near.insert(8)
+    assert files(s, true) == "6.svg 8.svg"
+    s.only = .Some("threads")
+    assert files(s, false) == "3.svg"
+    s.path = "/posts/7"
+    assert files(s, true) == "7.svg"
+    s.path = "/calendar"
+    assert files(s, false) == ""
+}
+
+priv fn numbered(n: u64) -> Wanted { Wanted { name: "$n", file: "$n", wide: 1, high: 1 } }
+
+test "the window keeps the last pictures that were in sight, and all that are" {
+    let s = answered([])
+    let gone: u64 = 0
+    for n in 0u64..40 {
+        let _ = s.pictures.insert("$n", Picture { w: 1.0, h: 1.0, id: ui.ImageId { raw: n.to_u32() + 1 }, is: .Held })
+        for id in s.keep_near([numbered(n), numbered(n)]) { gone += 1; assert id.raw.to_u64() == gone }
+    }
+    assert gone == 28 && s.kept_pictures.len() == 12
+    assert s.pictures.lookup("27") is .Some(p) && p.is == .Not && p.w == 1.0
+    assert s.pictures.lookup("28") is .Some(p) && p.is == .Held
+    assert s.keep_near([numbered(n) for n in 0u64..30]).len() == 10
+    assert s.kept_pictures.len() == 30
+}
+
+const DRAWING: str = "<svg xmlns='http://www.w3.org/2000/svg' width='WIDE' height='30' viewBox='0 0 40 30'><rect width='40' height='30'/></svg>"
+
+test "the size of a picture is known before it is drawn, and read again when its file has changed" {
+    provide { std.os.Libc, std.sys.Host, Views, Sizes, Disk.AtOnce } {
+        let folder = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/studio-pictures-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer { let _ = (try std.sys.Fs.remove_tree(folder)).ok() }
+        let s = answered([with_picture(id, .NeedsYou, "x") for id in 1u64..4])
+        s.home.posts[2].media[0].path = "../1.svg"
+        s.measure_pictures()
+        s.unpack()
+        assert s.pictures.len() == 0
+        s.home.project.root = .Some(folder.clone())
+        std.sys.write_text("$folder/1.svg", DRAWING.replace("WIDE", "40"))?
+        s.measure_pictures()
+        s.unpack()
+        assert s.picture(s.home.posts[0]) is .Some(p) && p.w == 40.0 && p.h == 30.0
+        assert s.picture(s.home.posts[1]) is .None && s.picture(s.home.posts[2]) is .None
+        let news = s.news
+        s.measure_pictures()
+        s.unpack()
+        assert s.news == news
+        std.sys.write_text("$folder/1.svg", DRAWING.replace("WIDE", "120"))?
+        std.sys.write_text("$folder/2.svg", "no drawing")?
+        s.measure_pictures()
+        s.unpack()
+        assert s.picture(s.home.posts[0]) is .Some(p) && p.w == 120.0 && p.is == .Not
+        assert s.picture(s.home.posts[1]) is .None && s.news == news + 2
+        let bell = std.sys.Poll.open()?
+        defer { let _ = (try std.sys.Poll.close(mut bell)).ok() }
+        std.sys.Poll.register(mut bell, Views.open(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        // The drawing keeps its shape, so it stands in the middle.
+        let first = Views.ask_picture(std.bytes.of_str("$folder/1.svg").view_of(), 3, 1)
+        let second = Views.ask_picture(std.bytes.of_str("$folder/2.svg").view_of(), 3, 1)
+        let said: Vec<str> = []
+        while said.len() < 2 {
+            let rung: Vec<std.sys.PollEvent> = []
+            assert std.sys.Poll.wait(mut bell, mut rung, .Some(20_000_000_000))? == 1
+            for line in heard_views() { said.push(line.clone()) }
+        }
+        assert said == ["picture $first 3 1", "picture $second 0 0"]
+        let pixels = Vec.filled<u8>(3 * 4, 0)
+        assert Views.take_picture(first, mut pixels) && !Views.take_picture(first, mut pixels) && !Views.take_picture(second, mut pixels)
+        assert pixels[3] == 0 && pixels[4] == 0 && pixels[7] == 255 && pixels[11] == 0
+    }
+}

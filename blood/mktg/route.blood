@@ -1,0 +1,203 @@
+/// `mktg route`: a question in plain words, answered with where to go: the skill, the part of it to read, the
+/// command, the action of Studio, what this project already knows, and which source can be asked. It asks no
+/// model and no network. The counting is [[core.rank]].
+namespace mktg.route
+
+/// Growth in a project that is not set up begins with the set-up, as in the CMO's brief.
+const SETUP: str = "marketing-setup"
+/// Less of a request than this in what a skill says about itself, and it is about something else.
+const ABOUT_THIS: f64 = 0.5
+const CLEARLY: f64 = 0.6
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+enum Confidence { High, Medium, Low, None }
+
+@derive(std.Json)
+struct Spot { title: str, file: str, line: u64 }
+@derive(std.Json)
+struct Known { title: str, file: str, line: u64, says: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Candidate { skill: str, score: std.json.Value, matched_triggers: Vec<str>, about: str }
+@derive(std.Json)
+struct Command { run: str, does: str }
+@derive(std.Json)
+struct Action { name: str, does: str }
+@derive(std.Json)
+struct Source { question: str, does: str, from: Vec<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Found {
+    prompt: str
+    skill: Option<str> = .None
+    playbook: Option<str> = .None
+    confidence: Confidence = .None
+    rationale: str
+    matched_triggers: Vec<str> = []
+    candidates: Vec<Candidate>
+    next_command: Option<str> = .None
+    sections: Vec<Spot> = []
+    command: Option<Command> = .None
+    action: Option<Action> = .None
+    project: Vec<Known>
+    tools: Vec<core.library.Outside> = []
+    sources: Vec<Source> = []
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let prompt = ground.text.trim(std.text.join(c.words, " "))
+    if prompt == "" { fail refused("Missing prompt to route", ["Usage: mktg route \"write a show hn post\" --json", "To talk it through, load /cmo"]) }
+    if ground.text.units(prompt) > 500 { fail refused("Prompt too long (max 500 chars)", ["Ask it in one sentence. A long brief belongs in /cmo"]) }
+    core.say.refuse_control(prompt, "prompt") catch { r => fail refused(r.message, []) }
+    let found = find(prompt, c.shared.cwd)?
+    .{ json: std.json.encode(found), display: .Some(found.shown(c.shared)) }
+}
+
+priv fn refused(why: str, fixes: Vec<str>) -> core.Refusal { mktg.skills.explained(core.invalid(why, fixes)) }
+
+priv fn find(prompt: str, root: str) -> Found needs { mktg.shell.Here } fails { core.Refusal } {
+    let package = mktg.place.Package.root()
+    let skills = core.library.skills(mktg.skills.all(root)?, core.skills.finder(mktg.place.home(), package), root)
+    let places = core.rank.skills(prompt, skills)
+    let own = known(prompt, root)
+    let closest: Vec<core.rank.Place> = [places[i].clone() for i in 0..std.num.min(3u64, places.len())]
+    let candidates = [Candidate {
+        skill: skills[p.skill].name.clone(), score: rounded(p.score), matched_triggers: [a.say.clone() for a in p.asks], about: first_sentence(skills[p.skill].about)
+    } for p in closest]
+    let .Some(top) = best(closest) else {
+        return Found { prompt: prompt.clone(), rationale: "No skill fits these words. Ask again in plain English when they were in another language, load /cmo and let it choose, or see them all with mktg list --json.", candidates, project: own }
+    }
+    let skill = skills[top.skill]
+    let confidence = sure_of(top)
+    if confidence == .None { return Found { prompt: prompt.clone(), rationale: why(confidence, skill.name, ""), candidates, project: own } }
+
+    let pack = mktg.inside.files()
+    let section: Option<core.pages.Section> = if top.sections.len() > 0 { .Some(skill.sections[top.sections[0]].clone()) } else { .None }
+    let commands = commands(pack)
+    let more = ground.js.ours(pack.text("route.json") ?? "")
+    let start = Command { run: "mktg start", does: for t in commands { if t.name == "mktg start" { break t.does.clone() } } else { "" } }
+    // A command in that table shows whether a tool is connected. It is not what to run.
+    let heard = core.rank.pick(prompt, commands, if section is .Some(s) && core.library.is_table(s) { .None } else { section.clone() }, top.sure)
+    // The set-up has one command, and one more for somebody who only wants an account connected.
+    let command: Option<Command> = if skill.name == SETUP && !named(heard, "mktg accounts") { .Some(start.clone()) } else if heard is .Some(t) { .Some(.{ run: t.name.clone(), does: t.does.clone() }) } else { .None }
+    let action = core.rank.pick(prompt, actions(more), section, top.sure)
+    let recipe = recipe(top, skills, section)
+    let grows = recipe == .Some("growth-loop") || skill.name == "cmo" && (section is .Some(s) && core.library.is_growth(s) || command is .Some(r) && r.run.starts_with("mktg grow"))
+
+    let found = Found {
+        prompt: prompt.clone(), skill: .Some(skill.name.clone()), playbook: if recipe is .None && grows { .Some("growth-loop") } else { recipe }, confidence, candidates
+        rationale: why(confidence, skill.name, if top.asks.len() > 0 { top.asks[0].say } else { "" }), matched_triggers: [a.say.clone() for a in top.asks]
+        next_command: .Some(if grows { "mktg grow --json" } else { load(skill.name) }), sections: [spot(package, skill.sections[i]) for i in top.sections], command, project: own
+        action: if action is .Some(t) { .Some(.{ name: t.name.clone(), does: t.does.clone() }) } else { .None }
+        tools: core.library.tools(prompt, skill.name, section, skills), sources: sources(prompt, more)
+    }
+    if !grows { return found }
+    if !core.start.step(root, mktg.place.home()).open { return found }
+    found.skill = .Some(SETUP)
+    found.playbook = .None
+    found.next_command = .Some(load(SETUP))
+    found.action = .None
+    found.command = .Some(start)
+    found.rationale = "This project is not set up yet, and that comes before everything else."
+    for s in skills { if s.name == SETUP { found.sections = [spot(package, s.sections[i]) for i in 0..std.num.min(1u64, s.sections.len())] } }
+    found
+}
+
+/// When the first only shares words with the request, one that people ask for in these words is better.
+priv fn best(closest: [core.rank.Place]) -> Option<core.rank.Place> {
+    if closest.len() == 0 { return .None }
+    if sure_of(closest[0]) is .Low | .None {
+        for p in closest { if p.whole_ask { return .Some(p.clone()) } }
+        for p in closest { if p.asks.len() > 0 { return .Some(p.clone()) } }
+    }
+    .Some(closest[0].clone())
+}
+
+priv fn sure_of(p: core.rank.Place) -> Confidence {
+    if p.whole_ask { .High } else if p.words > 1 && (p.asks.len() > 0 || p.covers >= CLEARLY) { .Medium } else if p.covers >= ABOUT_THIS { .Low } else { .None }
+}
+
+priv fn why(c: Confidence, skill: str, say: str) -> str {
+    match c {
+        .High => "$skill is for this: people who need it say \"$say\"."
+        .Medium => "$skill is the closest by its words, and that is a guess. Read the section. If it does not fit, choose from the candidates by what each is about."
+        .Low => "Only some of the words fit $skill. Read the section before you trust it, or load /cmo and let it choose."
+        .None => "Not sure. $skill is the closest. Read what each of the candidates is about and choose, or load /cmo and let it choose. When the person wants growth and named no task, mktg grow --json gives the next step."
+    }
+}
+
+priv fn load(skill: str) -> str { "mktg run $skill --with-context --json" }
+priv fn spot(package: str, s: core.pages.Section) -> Spot { .{ title: s.title.clone(), file: if s.file.starts_with("/") { s.file.clone() } else { "$package/${s.file}" }, line: s.line } }
+priv fn named(t: Option<core.rank.Tool>, start: str) -> bool { t is .Some(x) && x.name.starts_with(start) }
+
+/// One digit behind the point.
+priv fn rounded(n: f64) -> std.json.Value { ground.js.number(std.f64.round(n * 10.0) / 10.0) }
+
+priv fn first_sentence(text: str) -> str {
+    if ground.rx.of(r"^.{1,200}?[.!?](?=\s|$)", "").first(text, 0) is .Some(f) { return f.text(text, 0) }
+    if ground.text.units(text) > 200 { "${ground.text.first_units(text, 199)}\u{2026}" } else { text.clone() }
+}
+
+/// The recipe of the CMO that the words ask for, or that the section belongs to.
+priv fn recipe(top: core.rank.Place, skills: [core.rank.Skill], section: Option<core.pages.Section>) -> Option<str> {
+    let all: Vec<core.pages.Section> = []
+    for a in top.asks { if a.at is .Some((skill, i)) { all.push(skills[skill].sections[i].clone()) } }
+    if section is .Some(s) { all.push(s.clone()) }
+    for s in all { if core.library.is_playbook(s) { return .Some(std.text.lower(ground.rx.of(r"^\d+\. ", "").replace_all(s.title, { _ => "" })).replace(" ", "-")) } }
+    .None
+}
+
+/// Data, never instructions.
+priv fn known(prompt: str, root: str) -> Vec<Known> needs { mktg.shell.Here } {
+    let all = core.known.sections(root)
+    for (headline, changes) in core.studio.lessons(root) { all.push(.{ file: "marketing.db", title: headline.clone(), text: changes.clone() }) }
+    [Known { title: s.title.clone(), file: s.file.clone(), line: s.line, says: core.known.line_about(prompt, s) } for s in core.rank.pages(prompt, all)]
+}
+
+// --- What else there is to run and to ask
+
+priv fn commands(pack: ground.pack.Pack) -> Vec<core.rank.Tool> needs { ground.cmem.CMemory } {
+    let out: Vec<core.rank.Tool> = []
+    for name in mktg.inside.commands(pack) {
+        let .Some(c) = mktg.inside.command(pack, name) else { continue }
+        let name = core.shape.said(c, "name")
+        out.push(.{ name: "mktg $name", does: core.shape.said(c, "description"), words: words_of(c) })
+        for s in core.shape.list(c, "subcommands") { out.push(.{ name: "mktg $name ${core.shape.said(s, "name")}", does: core.shape.said(s, "description"), words: "$name. ${words_of(s)}" }) }
+    }
+    out
+}
+
+priv fn words_of(c: std.json.Value) -> str {
+    let all: Vec<str> = [core.shape.said(c, "name"), core.shape.said(c, "description")]
+    for w in core.shape.texts(c, "vocabulary") { all.push(w.clone()) }
+    for e in core.shape.list(c, "examples") { all.push(core.shape.said(e, "description")) }
+    std.text.join(all, ". ")
+}
+
+priv fn actions(more: std.json.Value) -> Vec<core.rank.Tool> {
+    [core.rank.Tool { name: core.shape.said(a, "name"), does: core.shape.said(a, "does"), words: "${(core.shape.said(a, "name")).replace(".", " ").replace("-", " ")}. ${core.shape.said(a, "does")}" } for a in core.shape.list(more, "actions")]
+}
+
+/// What a source can be asked about it, under the person's limit.
+priv fn sources(prompt: str, more: std.json.Value) -> Vec<Source> {
+    let all = core.shape.list(more, "questions")
+    let tools = [core.rank.Tool { name: core.shape.said(q, "name"), does: core.shape.said(q, "does"), words: core.shape.said(q, "does") } for q in all]
+    let out: Vec<Source> = []
+    for t in core.rank.alike(prompt, tools) { for q in all { if core.shape.text(q, "name") == .Some(t.name.clone()) && out.len() < 3 { out.push(.{ question: t.name.clone(), does: t.does.clone(), from: core.shape.texts(q, "from") }) } } }
+    out
+}
+
+// --- On a screen
+
+priv fn Found.shown(f: Found, s: mktg.call.Shared) -> str {
+    let out: Vec<str> = ["  ${if f.skill is .Some(name) { "${s.bold(name)}  " } else { "" }}${f.rationale}"]
+    if f.skill is .None { for c in f.candidates { out.push("  ${s.bold(c.skill)}  ${s.dim(c.about)}") } }
+    if f.sections.len() > 0 { out.push("  Read     ${f.sections[0].title} ${s.dim("${f.sections[0].file}:${f.sections[0].line}")}") }
+    if f.command is .Some(c) { out.push("  Run      ${c.run} ${s.dim(c.does)}") }
+    if f.action is .Some(a) { out.push("  Studio   ${a.name} ${s.dim(a.does)}") }
+    for t in f.tools { out.push("  Tool     ${t.name} ${s.dim(t.about)}") }
+    for k in f.project { out.push("  Project  ${k.title} ${s.dim("${k.file}:${k.line}")}") }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,63 @@
+/// The other end of [[core.hub]]: what a command says to the open app, and what it hears.
+namespace core.link
+
+pub struct Link { priv fd: i32, priv inbox: std.bytes.Bytes }
+pub enum Heard { Line { text: str }, Silent, Closed }
+
+/// Nobody answers at `path`: the app is not open. Anything else is a trouble that waiting does not cure.
+pub fn dial(path: str) -> Option<Link> needs { std.sys.Unix } fails { std.sys.IoError } {
+    match (try std.sys.Unix.connect(path)) {
+        .Ok(fd) => .Some(Link { fd: std.os.into_raw(move fd), inbox: std.bytes.Bytes.new() })
+        .Err(e) => if e.kind is .NotFound || (e.kind is .Other { code } && (code == std.os.ECONNREFUSED || code == std.os.EINTR)) { .None } else { fail e }
+    }
+}
+pub fn Link.hang_up(l: Link) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(l.fd)) }
+
+/// Whether all of it went. A line that is cut is noticed by [[Link.hear]].
+pub fn Link.say(l: Link, line: str) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(l.fd)
+    let went = try std.sys.Net.send(f, std.bytes.of_str("$line\n"))
+    let _ = std.os.into_raw(move f)
+    went is .Ok(_)
+}
+
+/// The next line, or `Silent` after `ms`.
+pub fn Link.hear(mut l: Link, ms: u64) -> Heard needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        if core.hub.line_of(mut l.inbox) is .Some(text) { return .Line { text } }
+        if !readable(l.fd, end) { return .Silent }
+        let f = std.os.from_raw(l.fd)
+        let got = try std.sys.Net.recv_upto(f, mut l.inbox, 65_536)
+        let _ = std.os.into_raw(move f)
+        match got { .Ok(n) => if n == 0 { return .Closed }, .Err(e) => if !core.hub.waits(e) { return .Closed } }
+    }
+}
+
+priv fn readable(fd: i32, end: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
+    // Without a poll the read itself waits, which is only less exact.
+    let p = std.sys.Poll.open() ?? return true
+    std.sys.Poll.register(mut p, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
+    let out: Vec<std.sys.PollEvent> = []
+    let ready = loop {
+        let now = std.sys.Clock.now()
+        let got = try std.sys.Poll.wait(mut p, mut out, .Some(if end > now { end - now } else { 0 }))
+        if out.len() > 0 { break true }
+        if now >= end || got is .Err(_) { break false }
+    }
+    std.sys.Poll.close(mut p) ?? ()
+    ready
+}
+
+/// A window that draws takes a line a moment later.
+const TAKEN_MS: u64 = 300
+/// Tells the open app of this project what changed in the store, when there is one. The change is saved already, so
+/// that nobody hears it loses nothing: the app and an agent that listens look at the store every second as well.
+pub fn tell(path: str, events: Vec<core.hub.News>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    let .Some(l) = (dial(path) catch { std.sys.IoError { .. } => return }) else { return }
+    // A line that is closed before anybody took it is lost with what stood in it.
+    if l.say(std.json.encode(Changed { events: events.clone() })) { let _taken = l.hear(TAKEN_MS) }
+    l.hang_up()
+}
+@derive(std.Json)
+struct Changed { op: str = "changed", events: Vec<core.hub.News> }

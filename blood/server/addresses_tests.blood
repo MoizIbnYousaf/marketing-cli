@@ -1,0 +1,40 @@
+/// Each address and each action stands in one list, and the ones that go on with a worker stand there too.
+namespace server
+
+/// Those in no list say with a 501 that they are not built. Whoever builds one makes this smaller. When it is
+/// larger, the table got a new one and its line was forgotten.
+const NOT_BUILT: u64 = 0
+
+test "each address and each action has one place, and what begins on the thread that answers goes on with a worker" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(":memory:"), server.live.Screens, core.Place.At("/harbor", "/home/harbor")
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            let app = server.routes.App { table: server.table.read(), screens: "" }
+            let names = app.table.rows.map({ r => r.name.clone() })
+            for x in app.table.actions { names.push(x.name.clone()) }
+            assert names.len() > 150
+            let missing: Vec<str> = []
+            for name in names {
+                let c = server.addresses.Call { name: name.clone() }
+                let is_first = server.addresses.first(c)? is .GoesOn
+                let is_outside = server.addresses.outside(c, app)? is .GoesOn
+                let places: u64 = 0
+                for is_there in [server.addresses.here(c, app)? is .GoesOn, server.addresses.yes(c)? is .GoesOn, server.addresses.folders(c, app)? is .GoesOn, is_outside] { if is_there { places += 1 } }
+                let is_stream = server.addresses.runs(name, app) is .Stream
+                if places == 0 && !is_stream && name != server.addresses.ACTIONS { missing.push(name.clone()); continue }
+                std.test.assert_eq("lists with $name", places, if is_stream || name == server.addresses.ACTIONS { 0 } else { 1 })
+                assert !is_first || is_outside
+            }
+            std.test.assert_eq("${missing.len()} not built: ${std.text.join(missing, ", ")}", missing.len(), NOT_BUILT)
+        }
+    }
+}
+
+test "what is not built says so, and not that the caller made a mistake" {
+    let said = server.answer.refused(core.not_built("This part of Studio"))
+    assert said.status == 501 && "${said.body}".contains("\"code\":\"NOT_IMPLEMENTED\"")
+}

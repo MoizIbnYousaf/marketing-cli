@@ -1,0 +1,67 @@
+/// A picture or a video on its way to X. Nothing here can publish: a post with the file in it is made in `post.blood`.
+///
+/// Facts, all under docs.x.com: x-api/media/{introduction, upload-media, initialize-media-upload, append-media-upload,
+/// finalize-media-upload, get-media-upload-status, create-media-metadata} and
+/// x-api/media/quickstart/{media-upload-chunked, best-practices}.
+namespace core.x
+
+/// X takes up to 8 MB in one piece, and uses this in its own examples.
+const PIECE: u64 = 4_194_304
+const PIECE_MS: u64 = 120_000
+
+/// Asked again while the answer is unclear.
+priv fn often(mut s: Session, a: core.calls.Ask) -> core.calls.Reply needs { core.steps.Sends } fails { core.steps.Stopped } { done(core.steps.try_again({ || s.ask(a)? })?)? }
+priv fn id_in(r: core.calls.Reply) -> str needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } fails { core.steps.Stopped } {
+    core.calls.field(r.json, ["data", "id"]) ?? fail core.steps.Stopped { sent: failed(.Reply { reply: r.clone() }, true) }
+}
+
+/// X works on a video or a GIF before a post can show it, and says when to ask again.
+priv fn wait(mut s: Session, id: str, what: str, first: std.json.Value, most_ms: i64, hint: str) needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (json, until) = (first.clone(), core.steps.now_ms() + most_ms)
+    while core.steps.now_ms() < until {
+        let work = core.shape.child(core.shape.child(json, "data"), "processing_info")
+        let state = core.shape.said(work, "state")
+        if state == "" || state == "succeeded" { return }
+        if state == "failed" { fail core.steps.no("$NAME could not read $what.$hint") }
+        core.steps.pause(1000 * std.num.min(std.num.max(core.shape.count(work, "check_after_secs"), 1), 300))
+        json = often(mut s, core.calls.Ask { method: "GET", url: core.steps.with_query("${api()}/2/media/upload", [("command", "STATUS"), ("media_id", id.clone())]) })?.json.clone()
+    }
+    fail core.steps.no_yet("$NAME is still working on $what. Nothing was posted.", most_ms)
+}
+
+@derive(std.Json)
+struct Words { text: str }
+@derive(std.Json)
+struct About { alt_text: Words }
+@derive(std.Json)
+struct Described { id: str, metadata: About }
+
+fn picture(mut s: Session, m: core.sending.Media) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let category = if m.mime == "image/gif" { "tweet_gif" } else { "tweet_image" }
+    let r = done(s.ask(core.calls.Ask { url: "${api()}/2/media/upload", send: .Form { parts: [.Text { name: "media_category", value: category }, core.parts.part("media", m)] }, timeout_ms: PIECE_MS })?)?
+    let id = id_in(r)?
+    wait(mut s, id, "one of the pictures", r.json, 300_000, "")?
+    if m.alt != "" { done(s.ask(core.calls.Ask { url: "${api()}/2/media/metadata", send: .Json { value: ground.js.of(Described { id: id.clone(), metadata: About { alt_text: Words { text: m.alt.clone() } } }) } })?)? }
+    id
+}
+
+@derive(std.Json)
+struct Room { media_type: str, total_bytes: u64, media_category: str = "tweet_video" }
+
+/// A place for the video, its pieces in order, the end, and then X's own work on it.
+fn video(mut s: Session, m: core.sending.Media) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let id = id_in(often(mut s, core.calls.Ask { url: "${api()}/2/media/upload/initialize", send: .Json { value: ground.js.of(Room { media_type: m.mime.clone(), total_bytes: m.bytes }) } })?)?
+    let there = "${api()}/2/media/upload/${core.calls.escaped(id)}"
+    let (from, n): (u64, u64) = (0, 0)
+    while from < m.bytes {
+        let len = std.num.min(PIECE, m.bytes - from)
+        let .Some(data) = core.steps.piece(m, from, len) else { fail core.steps.no("$NAME: the file ${core.parts.file_name(m.path)} could not be read to its end, so nothing was sent.") }
+        let parts: Vec<ground.web.Part> = [.Text { name: "segment_index", value: "$n" }, .Bytes { name: "media", data, called: core.parts.file_name(m.path), mime: m.mime.clone() }]
+        often(mut s, core.calls.Ask { url: "$there/append", send: .Form { parts }, timeout_ms: PIECE_MS })?
+        from += len
+        n += 1
+    }
+    let whole = often(mut s, core.calls.Ask { url: "$there/finalize" })?
+    wait(mut s, id, "this video", whole.json, 1_800_000, " Save it again as MP4, with H.264 for the picture and AAC for the sound.")?
+    id
+}

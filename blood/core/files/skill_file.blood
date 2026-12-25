@@ -1,0 +1,141 @@
+/// One `SKILL.md`: its head, and what is wrong with it.
+namespace core.skill_file
+
+pub struct Head {
+    pub name: str
+    pub description: str
+    pub category: Option<str>
+    pub tier: Option<str>
+    pub reads: Option<Vec<str>>
+    pub writes: Option<Vec<str>>
+    pub triggers: Option<Vec<str>>
+}
+
+/// `.None` when there is no head, or one without a name or a description.
+pub fn head(content: str) -> Option<Head> {
+    let read = ground.front.read(content)
+    let .Some(h) = if read is .None { ground.front.read(quoted(content)) } else { read } else { return .None }
+    let name = h.text("name") ?? ""
+    let description = h.text("description") ?? ""
+    if name == "" || description == "" { return .None }
+    .Some(Head { name, description, category: h.text("category"), tier: h.text("tier"), reads: h.texts("reads"), writes: h.texts("writes"), triggers: h.texts("triggers") })
+}
+
+/// What a line of a head belongs to.
+@derive(std.Copy, std.Eq)
+enum Part { Words, Items, Other }
+
+/// `description: Use when: you roast` is no YAML, and still what people write. Here every value without quotes
+/// gets them.
+priv fn quoted(content: str) -> str {
+    let out: Vec<str> = []
+    let part: Part = .Other
+    let of_key = ground.rx.of(r"^(\w[\w-]*)\s*:(?:\s+(.*))?$", "")
+    let of_item = ground.rx.of(r"^(\s*)-\s+([^\s\x22'].*)$", "")
+    let lines = content.replace("\r\n", "\n").split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let end = i > 0 && line.starts_with("---")
+        let key = of_key.first(line, 0)
+        if (end || key is .Some(_)) && part == .Words {
+            while out.len() > 0 && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+            out[out.len() - 1] = "${out[out.len() - 1]}'"
+        }
+        if end { return "${std.text.join(out, "\n")}\n---\n" }
+        if key is .Some(k) {
+            let value = k.text(line, 2).trim().clone()
+            let opens = ["\"", "'", "[", "|", ">"].any({ c => value.starts_with(c) })
+            part = if value == "" { .Items } else if opens { .Other } else { .Words }
+            out.push(if part == .Words { "${k.text(line, 1)}: '${plain(value)}" } else { line.clone() })
+        } else if part == .Words {
+            if line.trim().is_empty() { out.push("") } else if line.starts_with(" ") && !line.trim().starts_with("#") { out.push("  ${plain(line)}") }
+        } else if part == .Items && of_item.first(line, 0) is .Some(item) {
+            out.push("${item.text(line, 1)}- '${plain(item.text(line, 2))}'")
+        } else if i == 0 || part == .Other || line.trim().is_empty() || line.starts_with(" ") { out.push(line.clone()) }
+    }
+    content.clone()
+}
+
+/// Without its comment, and ready to stand between quotes.
+priv fn plain(text: str) -> str { ground.rx.of(r"(^|\s)#.*$", "").replace_all(text, { _ => "" }).trim().replace("'", "''") }
+
+/// The names of brand files as the manifest has them, without the folder.
+pub fn bare(files: Option<Vec<str>>) -> Vec<str> { [ground.text.without_start(f, "brand/") for f in files ?? []] }
+
+const CATEGORIES: [str; 9] = ["foundation", "strategy", "copy-content", "distribution", "creative", "conversion", "seo", "growth", "knowledge"]
+
+/// Where a skill of this category stands in the order of work.
+pub fn layer(category: Option<str>) -> str {
+    match category ?? "" { "foundation" | "knowledge" => "foundation", "strategy" => "strategy", "distribution" => "distribution", _ => "execution" }
+}
+
+@derive(std.Json)
+pub struct Check { pub rule: str, pub pass: bool, pub detail: str }
+
+@derive(std.Json)
+pub struct Validation { pub valid: bool = false, pub checks: Vec<Check> = [], pub errors: Vec<str> = [], pub warnings: Vec<str> = [] }
+
+priv fn Validation.checked(mut v: Validation, rule: str, pass: bool, good: str, bad: str) { v.checks.push(.{ rule: rule.clone(), pass, detail: if pass { good.clone() } else { bad.clone() } }) }
+
+const MOST_LINES: u64 = 500
+
+pub fn validate(content: str) -> Validation {
+    let v = Validation {}
+    let .Some(h) = head(content) else {
+        v.checked("frontmatter-present", false, "", "Missing --- delimited frontmatter")
+        v.errors.push("No valid frontmatter found")
+        return v
+    }
+    v.checked("frontmatter-present", true, "YAML frontmatter found", "")
+
+    let named = ground.rx.of("^[a-z][a-z0-9-]{0,63}$", "").test(h.name)
+    let reserved = h.name.starts_with("anthropic-") || h.name.starts_with("claude-")
+    v.checked("name-format", named && !reserved, "Name '${h.name}' is valid"
+        if named { "Reserved prefix: anthropic-* and claude-* are not allowed" } else { "Name must be lowercase alphanumeric + hyphens, 1-64 chars" })
+    if !named { v.errors.push("Invalid skill name format") }
+    if reserved { v.errors.push("Name uses reserved prefix") }
+
+    let long = ground.text.units(h.description)
+    v.checked("description-present", long <= 1024, "Description present and within limits", "Description is $long chars (max 1024)")
+    if long > 1024 { v.errors.push("Description exceeds 1024 chars") }
+
+    let lines = content.split("\n").len()
+    v.checked("line-count", lines <= MOST_LINES, "$lines lines", "$lines lines (recommended max: $MOST_LINES)")
+    if lines > MOST_LINES { v.warnings.push("Skill file is $lines lines (recommended max: $MOST_LINES)") }
+
+    if h.category is .Some(c) {
+        let known = CATEGORIES.any({ k => k == c })
+        v.checked("category-valid", known, "Category '$c' is valid", "Unknown category '$c'")
+        if !known { v.errors.push("Invalid category: $c") }
+    }
+    if h.tier is .Some(t) {
+        let known = t == "must-have" || t == "nice-to-have"
+        v.checked("tier-valid", known, "Tier '$t' is valid", "Non-standard tier '$t' (expected: must-have, nice-to-have)")
+        if !known { v.warnings.push("Non-standard tier: $t") }
+    }
+    if h.reads is .Some(files) { v.brand_files("reads", files) }
+    if h.writes is .Some(files) { v.brand_files("writes", files) }
+    v.valid = v.errors.len() == 0
+    v
+}
+
+/// A name with a folder is a file of the project, and may be anything.
+priv fn Validation.brand_files(mut v: Validation, what: str, files: Vec<str>) {
+    let strange: Vec<str> = [f.clone() for f in bare(.Some(files.clone())) if !f.contains("/") && core.brand.find(f) is .None]
+    let wrong = "Unknown brand files in $what: ${std.text.join(strange, ", ")}"
+    v.checked("$what-valid", strange.len() == 0, "All ${files.len()} $what are valid", wrong)
+    if strange.len() > 0 { v.errors.push(wrong) }
+}
+
+/// The `SKILL.md` that a path means: the file itself, or the one in that folder.
+pub fn at(path: str) -> str { if path.ends_with("SKILL.md") { path.clone() } else { std.path.join(path, "SKILL.md") } }
+
+const LARGEST: u64 = 256 * 1024
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => fail core.not_found("File '$path'", ["Provide a path to a SKILL.md file or its parent directory"])
+    }
+    if st.len > LARGEST { fail core.invalid("SKILL.md exceeds 256KB size limit", []) }
+    ground.files.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) } ?? ""
+}

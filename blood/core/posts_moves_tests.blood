@@ -1,0 +1,387 @@
+namespace core.posts
+
+const FACTS: str = "SELECT status, rev, due_at, approved_at IS NOT NULL, leaves_at IS NOT NULL, undo IS NOT NULL FROM posts ORDER BY id"
+
+test "an agent writes a post, changes it and marks it ready" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let made = create(New { status: .Idea, ..core.draft(["linkedin", "x"]) }, false)?
+        assert core.stored(FACTS)? == "idea 1 ${core.LATER} 0 0 0"
+        // Another agent sets what it is doing. That is no change to the words.
+        let _ = update(made.id, Update { agent: "Reviewer", status: .Some(.Working), doing: .To("Checking facts") }, false)?
+        assert core.stored("SELECT status, doing, agent, rev FROM posts")? == "working Checking facts Reviewer 1"
+        let _ = update(made.id, Update { agent: "cmo", versions: .Some([Draft { platform: "linkedin", text: "New words" }]) }, false)?
+        assert core.stored("SELECT p.rev, v.platform, v.text, v.edited_by FROM posts p JOIN post_versions v")? == "2 linkedin New words agent"
+        let _ = ready(made.id, "cmo", .Some("Shorter, as you like them."), .None, false)?
+        assert core.stored("SELECT status, say, question, doing FROM posts")? == "needs_you Shorter, as you like them. - -"
+        assert core.history_of(made.id)? == "cmo created; Reviewer action; cmo edited; cmo action; cmo message"
+        let _ = question(made.id, "cmo", "Are you open on Boxing Day?", ["Closed", "Open 9 to 2"], false)?
+        assert core.stored("SELECT status, question, say, choices FROM posts")? == "needs_you Are you open on Boxing Day? Are you open on Boxing Day? [\"Closed\",\"Open 9 to 2\"]"
+        // The same words and the same date once more are no change.
+        let same = update(made.id, Update { agent: "cmo", versions: .Some([Draft { platform: "linkedin", text: "New words" }]), due_at: .To(core.LATER) }, false)?
+        assert same.rev == 2 && same.status == .NeedsYou
+        // A note says what it is doing and never touches the words.
+        let _ = update(made.id, Update { agent: "cmo", status: .Some(.Working) }, false)?
+        let line = note(made.id, "cmo", "thought", "Question posts do well", .Some("Writing"), false)?
+        assert line.who == "cmo" && line.kind == "thought" && line.change is .None
+        assert core.stored("SELECT doing, rev FROM posts")? == "Writing 2"
+        assert core.no((try ready(999, "cmo", .None, .None, false))).starts_with("NOT_FOUND")
+    } }
+}
+
+test "a yes covers exact words, and only the person gives one" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["linkedin", "x"])?
+        // Nobody else, and no agent by itself.
+        for ask in [core.Ask { who: .Agent { name: .None } }, core.by("cmo")] { assert core.no((try approve(post.id, Yes { rev: 1 }, ask))).starts_with("ONLY_THE_PERSON") }
+        // An older one is about other words.
+        let _ = update(post.id, Update { agent: "cmo", versions: .Some([Draft { platform: "linkedin", text: "Other words" }, Draft { platform: "x", text: "Short" }]) }, false)?
+        assert core.no((try approve(post.id, Yes { rev: post.rev }, core.YOU))).starts_with("CONFLICT")
+        assert core.no((try edit(post.id, "linkedin", "Mine", post.rev, core.YOU))).starts_with("CONFLICT")
+        assert core.stored(FACTS)? == "needs_you 2 ${core.LATER} 0 0 0"
+        assert core.outbox.next()? is .None
+
+        let _ = ready(post.id, "cmo", .None, .None, false)?
+        let first = approve(post.id, Yes { rev: 2 }, core.YOU)?
+        assert core.stored(FACTS)? == "scheduled 2 ${core.LATER} 1 1 1"
+        assert core.stored("SELECT delivery_state, delivery_adapter FROM post_versions")? == "waiting direct; waiting direct"
+        // A second tap is the same yes, and does not start the time to undo again.
+        std.sys.Clock.TestControl.advance(std.time.seconds(3))
+        assert approve(post.id, Yes { rev: 2 }, core.YOU)?.leaves_at == first.leaves_at
+        assert core.stored("SELECT COUNT(*) FROM post_events WHERE kind = 'approved'")? == "1"
+
+        let passed = core.ready(["x"])?
+        let _ = approve(passed.id, Yes { rev: 1 }, core.passed_by("cmo", "yes, send the grinder one"))?
+        assert core.stored("SELECT who, text FROM post_events WHERE kind = 'approved' AND post_id = ${passed.id}")? == "cmo passed on a yes from Sam: \"yes, send the grinder one\""
+
+        // One that has no date, or one that is over.
+        let undated = create(New { due_at: .None, ..core.draft(["x"]) }, false)?
+        assert core.no((try approve(undated.id, Yes { rev: 1 }, core.YOU))).starts_with("CONFLICT")
+        let past = create(New { due_at: .Some("1969-12-31T00:00:00Z"), ..core.draft(["x"]) }, false)?
+        assert core.no((try approve(past.id, Yes { rev: 1 }, core.YOU))).starts_with("CONFLICT")
+        assert core.no((try moved_to(past.id, "1969-12-31T10:00:00Z", core.YOU))).starts_with("INVALID_ARGS")
+        assert core.stored("SELECT COUNT(*) FROM posts WHERE approved_at IS NOT NULL")? == "2"
+    } }
+}
+
+test "what an agent changes after the yes takes the yes away, and what the person changes keeps it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-moves")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.create_dir(tmp.join("pictures")?)?
+        let roast = tmp.join("pictures/roast.png")?
+        ground.files.write_whole(roast, "one")?
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(tmp.path(), tmp.path()), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk } {
+        core.tables.bring_up()?
+        let changes: Vec<Update> = [
+            Update { agent: "cmo", versions: .Some([Draft { platform: "linkedin", text: "After the yes" }]) }
+            Update { agent: "cmo", versions: .Some([Draft { platform: "linkedin", text: "New teas on linkedin", options: .Some(std.json.decode<std.json.Value>("{\"visibility\":\"connections\"}")?) }]) }
+            Update { agent: "cmo", due_at: .To("1970-01-03T09:00:00Z") }
+            Update { agent: "cmo", media: .Some([Media { path: "pictures/roast.png", kind: "image", alt: "" }]) }
+        ]
+        for c in changes {
+            let post = core.approved(["linkedin"])?
+            let after = update(post.id, c, false)?
+            assert after.status == .NeedsYou && after.rev == 2
+            assert core.stored("SELECT p.approved_at, p.approved_rev, p.seal, p.leaves_at, p.undo, v.delivery_state FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${post.id}")? == "- - - - - none"
+        }
+        let moved = core.approved(["linkedin"])?
+        assert core.no((try moved_to(moved.id, "1970-01-03T09:00:00Z", core.Ask { who: .Agent { name: .None } }))).starts_with("INVALID_ARGS")
+        assert moved_to(moved.id, "1970-01-03T09:00:00Z", core.by("cmo"))?.status == .NeedsYou
+        // A check beside the words is no change to them.
+        let noted = core.approved(["linkedin"])?
+        let _ = update(noted.id, Update { agent: "cmo", checks: .Some(["Read it aloud"]) }, false)?
+        assert core.stored("SELECT status, rev, checks, approved_at IS NOT NULL FROM posts WHERE id = ${noted.id}")? == "scheduled 1 [\"Read it aloud\"] 1"
+        assert core.outbox.next()? is .Some(_)
+
+        let mine = core.approved(["linkedin", "x"])?
+        let _ = edit(mine.id, "x", "My words", mine.rev, core.YOU)?
+        let _ = moved_to(mine.id, "1970-01-04T09:00:00Z", core.YOU)?
+        assert core.stored("SELECT status, rev, approved_rev, due_at, undo IS NOT NULL FROM posts WHERE id = ${mine.id}")? == "scheduled 3 3 1970-01-04T09:00:00.000Z 1"
+        assert core.stored("SELECT text, edited_by, delivery_state FROM post_versions WHERE post_id = ${mine.id} AND platform = 'x'")? == "My words you waiting"
+        assert core.stored("SELECT who, change FROM post_events WHERE post_id = ${mine.id} AND kind = 'edited'")? == "you {\"platform\":\"x\",\"before\":\"New teas on x\",\"after\":\"My words\"}"
+        assert load(mine.id)?.holds()
+    } }
+}
+
+test "a yes that was written past Studio does not count, and neither does one from another computer" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-moves")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.create_dir(tmp.join("pictures")?)?
+        let roast = tmp.join("pictures/roast.png")?
+        ground.files.write_whole(roast, "one")?
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(tmp.path(), tmp.path()), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk } {
+        core.tables.bring_up()?
+        for past in [
+            "UPDATE post_versions SET text = 'Buy now' WHERE post_id = ?", "UPDATE post_versions SET options = '{\"reply\":\"nobody\"}' WHERE post_id = ?", "UPDATE posts SET due_at = '1970-01-02T08:00:00.000Z' WHERE id = ?"
+            "UPDATE posts SET rev = 2, approved_rev = 2 WHERE id = ?", "UPDATE posts SET seal = NULL WHERE id = ?", "UPDATE post_versions SET leaves_as = 'x:2' WHERE post_id = ?"
+            "UPDATE posts SET approved_at = '1970-01-01T00:00:01.000Z' WHERE id = ?", "UPDATE posts SET media = '[]' WHERE id = ?"
+        ] {
+            let post = create(New { media: [Media { path: "pictures/roast.png", kind: "image", alt: "" }], ..core.draft(["x"]) }, false)?
+            let _ = approve(post.id, Yes { rev: 1 }, core.YOU)?
+            let _ = core.sql.run(past, [.Int(post.id)])?
+            assert core.hand_over()? == 0
+            assert core.stored("SELECT status, approved_at, say FROM posts WHERE id = ${post.id}")? == "needs_you - ${core.outbox.CANNOT_MATCH}"
+        }
+        // A picture that was replaced after the yes.
+        let post = create(New { media: [Media { path: "pictures/roast.png", kind: "image", alt: "" }], ..core.draft(["x"]) }, false)?
+        let _ = approve(post.id, Yes { rev: 1 }, core.YOU)?
+        ground.files.write_whole(roast, "another")?
+        assert core.hand_over()? == 0
+        assert core.stored("SELECT status FROM posts WHERE id = ${post.id}")? == "needs_you"
+        // The rest of the database came from another computer.
+        let theirs = core.approved(["x"])?
+        provide { core.Seal.With(std.Redacted.new<str>("another computer")) } { assert core.hand_over()? == 0 }
+        assert core.stored("SELECT status FROM posts WHERE id = ${theirs.id}")? == "needs_you"
+        assert core.Street.see().sent.len() == 0
+    } }
+}
+
+test "edit, skip, undo, found and the rules belong to the person" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let before = core.everything_stored()?
+        let someone = core.Ask { who: .Agent { name: .None } }
+        assert core.no((try edit(post.id, "x", "Mine", 1, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try skip(post.id, [], someone))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try skip(post.id, [NotOut { platform: "x", at: "" }], core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try undo(post.id, someone))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try again(post.id, "x", .None, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try found(post.id, "x", .None, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try core.rules.set("x", .Some(3), .Same, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.everything_stored()? == before
+        // Nor does an agent sign with the person's name.
+        for name in ["you", " You ", "Studio", "...", "ｙｏｕ"] { assert core.no((try create(New { agent: name.clone(), ..core.draft(["x"]) }, false))).starts_with("INVALID_ARGS") }
+        assert core.everything_stored()? == before
+    } }
+}
+
+/// One move of the person, by its name.
+priv fn moves(name: str, p: Post) -> Post needs { core.Asks } fails { core.Refusal } {
+    match name {
+        "approve" => approve(p.id, Yes { rev: p.rev }, core.YOU)?
+        "skip" => skip(p.id, [], core.YOU)?
+        "reply" => end(p.id, .Message { text: "Make it shorter" }, core.YOU)?.post
+        "edit" => edit(p.id, "x", "Mine", p.rev, core.YOU)?
+        _ => moved_to(p.id, "1970-01-05T09:00:00Z", core.YOU)?
+    }
+}
+
+test "undo puts back the status, the date and the words, once" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for m in ["approve", "skip", "reply", "edit", "move"] {
+            let made = create(core.draft(["linkedin", "x"]), false)?
+            let asked = question(made.id, "cmo", "This one?", ["Yes"], false)?
+            let facts = "SELECT status, due_at, say, question, choices, (SELECT group_concat(text) FROM post_versions WHERE post_id = p.id) FROM posts p WHERE id = ${made.id}"
+            let before = core.stored(facts)?
+            assert !asked.can_undo && moves(m, asked)?.can_undo
+            assert core.stored(facts)? != before
+            let _ = undo(made.id, core.YOU)?
+            assert core.stored(facts)? == before
+            assert core.stored("SELECT approved_at, leaves_at, undo FROM posts WHERE id = ${made.id}")? == "- - -"
+            assert core.stored("SELECT DISTINCT delivery_state FROM post_versions WHERE post_id = ${made.id}")? == "none"
+            assert core.no((try undo(made.id, core.YOU))) == "CONFLICT There is nothing to take back"
+
+            // An agent's change ends it.
+            let other = core.ready(["x"])?
+            let _ = moves(m, other)?
+            let _ = update(other.id, Update { agent: "cmo", versions: .Some([Draft { platform: "x", text: "Agent words" }]) }, false)?
+            assert core.no((try undo(other.id, core.YOU))).starts_with("CONFLICT")
+        }
+        // Taking back an edit of an approved post keeps the yes, for the words it was given to.
+        let post = core.approved(["x"])?
+        let _ = moves("edit", post)?
+        let _ = undo(post.id, core.YOU)?
+        assert core.stored("SELECT p.status, p.rev, p.approved_rev, v.text, v.edited_by, p.leaves_at IS NOT NULL FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${post.id}")? == "scheduled 3 3 New teas on x agent 1"
+        assert core.hand_over()? == 1 && core.Street.see().sent[0].text == "New teas on x"
+        // Nothing is taken back once it left.
+        assert core.no((try undo(post.id, core.YOU))).starts_with("CONFLICT")
+    } }
+}
+
+test "undoing a message closes the request, unless an agent has it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let _ = question(post.id, "cmo", "Open?", ["Yes"], false)?
+        let _ = end(post.id, .Message { text: "Shorter" }, core.YOU)?
+        assert core.stored("SELECT status, question, choices, say FROM posts")? == "working - [] Open?"
+        assert core.stored("SELECT state, text, post_id FROM agent_requests")? == "open Shorter ${post.id}"
+        let _ = undo(post.id, core.YOU)?
+        assert core.stored("SELECT COUNT(*) FROM agent_requests WHERE state = 'open'")? == "0"
+
+        let _ = end(post.id, .Message { text: "Shorter please" }, core.YOU)?
+        let open = core.requests.list(.Some(.Open))?
+        let _ = core.requests.answer(open[0].id, "cmo", .Taken, .None, [], false)?
+        assert core.stored("SELECT undo FROM posts")? == "-"
+        assert core.no((try undo(post.id, core.YOU))).starts_with("CONFLICT")
+        assert core.stored("SELECT state, agent FROM agent_requests ORDER BY id DESC LIMIT 1")? == "taken cmo"
+        // A program with no name is not the person.
+        let _ = end(post.id, .Message { text: "From a script" }, core.Ask { who: .Agent { name: .None } })?
+        assert core.stored("SELECT who, text FROM post_events ORDER BY id DESC LIMIT 1")? == "agent From a script"
+    } }
+}
+
+test "what stands in the history reads on from the name" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.approved(["x"])?
+        let _ = edit(post.id, "x", "Mine", post.rev, core.YOU)?
+        let _ = undo(post.id, core.YOU)?
+        let left = skip(post.id, [], core.YOU)?
+        assert left.status == .Idea && left.due_at is .None && left.can_undo
+        assert core.stored("SELECT who || ' ' || text FROM post_events ORDER BY id")? == "cmo wrote the post; cmo marked it ready for you; you approved it for ${date_text(core.LATER)}; you changed the X words; you took back your change to the X words; you left it out and kept it as an idea"
+        // Activity has what others did. What the person did is not news to them.
+        assert core.stored("SELECT kind, summary FROM activity ORDER BY id")? == "publish New teas: your CMO wrote the post"
+        // What the agent said stays until it speaks again.
+        let _ = ready(post.id, "cmo", .Some("Ready to go."), .None, false)?
+        let _ = end(post.id, .Message { text: "Shorter" }, core.YOU)?
+        assert core.stored("SELECT say FROM posts")? == "Ready to go."
+        remove(post.id, core.YOU)?
+        assert core.stored("SELECT (SELECT COUNT(*) FROM posts), (SELECT COUNT(*) FROM post_versions), (SELECT COUNT(*) FROM post_events)")? == "0 0 0"
+        assert core.no((try read(post.id))).starts_with("NOT_FOUND")
+    } }
+}
+
+test "auto sends without asking only when nothing speaks against it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for p in ["mastodon", "bluesky"] { let _ = core.rules.set(p, .Some(3), .Same, core.YOU)? }
+        let both = core.draft(["mastodon", "bluesky"])
+        let goes = create(both, false)?
+        let out = ready(goes.id, "cmo", .None, .None, false)?
+        assert out.status == .Scheduled && !out.can_undo
+        assert core.stored("SELECT COUNT(*) FROM post_events WHERE kind = 'approved'")? == "0"
+
+        let priced = both.clone()
+        priced.versions[1].text = "Now 12 dollars"
+        let asks: Vec<(New, Option<str>)> = [
+            (core.draft(["mastodon", "bluesky", "x"]), .None), (both.clone(), .Some("It names a customer")), (priced, .None)
+            (New { due_at: .None, ..both.clone() }, .None), (New { due_at: .Some("1969-12-31T00:00:00Z"), ..both.clone() }, .None)
+        ]
+        for (draft, because) in asks {
+            let post = create(draft, false)?
+            assert ready(post.id, "cmo", .None, because, false)?.status == .NeedsYou
+            assert core.stored("SELECT approved_at, leaves_at FROM posts WHERE id = ${post.id}")? == "- -"
+        }
+        // The rule itself is sealed. One that was written past Studio asks.
+        let _ = core.sql.run("UPDATE post_rules SET adapter = 'typefully' WHERE platform = 'bluesky'", [])?
+        assert core.stored("SELECT mode FROM post_rules WHERE platform = 'bluesky'")? == "auto"
+        assert core.rules.standing("bluesky")?.mode == .Ask
+        let post = create(both, false)?
+        assert ready(post.id, "cmo", .None, .None, false)?.status == .NeedsYou
+    } }
+}
+
+/// What became of one more post for `at`.
+priv fn one_more(at: str, platforms: Vec<str>) -> Post needs { core.Asks } fails { core.Refusal } {
+    let p = create(New { due_at: .Some(at.clone()), ..core.draft(platforms) }, false)?
+    ready(p.id, "cmo", .None, .None, false)?
+}
+
+test "a day takes as many by themselves as the person allows, and the next one waits for their yes" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("bluesky", .Some(2), .Same, core.YOU)?
+        let _ = core.rules.set("mastodon", .Some(5), .Same, core.YOU)?
+        let monday = "1970-01-05T12:00:00.000Z"
+        let first = one_more(monday, ["bluesky"])?
+        let second = one_more(monday, ["bluesky", "mastodon"])?
+        assert first.status == .Scheduled && second.status == .Scheduled
+        assert core.stored("SELECT text FROM post_events WHERE post_id = ${second.id} AND text LIKE 'scheduled%'")?.ends_with(" without asking, as you allow on Bluesky (up to 2 a day), Mastodon (up to 5 a day)")
+        let third = one_more(monday, ["bluesky", "mastodon"])?
+        assert third.status == .NeedsYou && core.stored("SELECT approved_at, leaves_at FROM posts WHERE id = ${third.id}")? == "- -"
+        assert core.stored("SELECT text FROM post_events WHERE post_id = ${third.id} ORDER BY id DESC LIMIT 1")? == "needs your yes: $FULL"
+        // Another day has its own places, and so has another platform.
+        assert one_more("1970-01-06T12:00:00.000Z", ["bluesky"])?.status == .Scheduled && one_more(monday, ["mastodon"])?.status == .Scheduled
+        // One that the person took back gives its place back. One that was deleted does not.
+        let _ = skip(first.id, [], core.YOU)?
+        assert one_more(monday, ["bluesky"])?.status == .Scheduled
+        assert one_more(monday, ["bluesky"])?.status == .NeedsYou
+        let _ = core.sql.run("DELETE FROM posts WHERE id = ?", [.Int(second.id)])?
+        assert one_more(monday, ["bluesky"])?.status == .NeedsYou
+        // The person says less, and nothing more goes by itself.
+        let _ = core.rules.set("mastodon", .Some(0), .Same, core.YOU)?
+        assert one_more("1970-01-07T12:00:00.000Z", ["mastodon"])?.status == .NeedsYou
+    } }
+}
+
+test "a post that is still the same is not handed in as changed" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let _ = end(post.id, .Message { text: "Shorter" }, core.YOU)?
+        assert core.no((try ready(post.id, "cmo", .None, .None, false))) == "CHANGE_OPEN Nothing in this post has changed since they asked for a change"
+        let _ = update(post.id, Update { agent: "cmo", versions: .Some([Draft { platform: "x", text: "Open now" }]) }, false)?
+        assert ready(post.id, "cmo", .None, .None, false)?.status == .NeedsYou
+        // Whoever answered them may leave it as it is.
+        let _ = end(post.id, .Message { text: "Longer again" }, core.YOU)?
+        assert core.no((try ready(post.id, "cmo", .None, .None, false))).starts_with("CHANGE_OPEN")
+        let _ = core.sql.run("UPDATE agent_requests SET state = 'done' WHERE id = (SELECT MAX(id) FROM agent_requests)", [])?
+        assert ready(post.id, "cmo", .None, .None, false)?.status == .NeedsYou
+    } }
+}
+
+test "a dry run changes nothing, tells nobody, and refuses what the real one would refuse" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let before = core.everything_stored()?
+        let dry = core.Ask { who: .Person, dry: true }
+        let _ = create(core.draft(["x"]), true)?
+        let _ = update(post.id, Update { agent: "new-agent", title: .Some("Other") }, true)?
+        let _ = ready(post.id, "cmo", .None, .None, true)?
+        let _ = question(post.id, "cmo", "?", [], true)?
+        let _ = note(post.id, "cmo", "action", "x", .None, true)?
+        for m in ["approve", "edit", "reply", "move", "skip"] {
+            let _ = match m {
+                "approve" => approve(post.id, Yes { rev: 1 }, dry)?
+                "edit" => edit(post.id, "x", "Mine", 1, dry)?
+                "reply" => end(post.id, .Message { text: "Shorter" }, dry)?.post
+                "move" => moved_to(post.id, "1970-01-05T09:00:00Z", dry)?
+                _ => skip(post.id, [], dry)?
+            }
+        }
+        let _ = delivered(post.id, Report { agent: "cmo", platform: "x", state: .Sent }, true)?
+        let _ = core.rules.measured(core.rules.Reading { post_id: post.id, platform: "x", metric: "replies", value: 3.0, measured_at: "" }, "cmo", true)?
+        let _ = core.requests.say(core.requests.Said { text: "Write one about mugs" }, true)?
+        let _ = core.rules.set("x", .Some(3), .Same, dry)?
+        let _ = core.rules.learned("cmo", "h", [], true)?
+        let _ = core.agents.take("codex", .None, .None, true)?
+        remove(post.id, dry)?
+        assert core.everything_stored()? == before
+        assert core.no((try approve(post.id, Yes { rev: 99 }, dry))).starts_with("CONFLICT")
+        assert core.no((try approve(post.id, Yes { rev: 1 }, core.Ask { who: .Agent { name: .None }, dry: true }))).starts_with("ONLY_THE_PERSON")
+
+        // The same for what is out there: it is asked, and nothing is sent, cancelled or written.
+        let _ = approve(post.id, Yes { rev: 1 }, core.YOU)?
+        assert core.hand_over()? == 1
+        let out = core.everything_stored()?
+        let _ = skip(post.id, [], dry)?
+        assert core.everything_stored()? == out && core.Street.see().posts[0].state == .Scheduled
+    } }
+}
+
+test "posts are filtered by status and date, and those without a date come last" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for (title, due) in [("none", Option<str>.None), ("second", .Some("2031-03-02T09:00:00+02:00")), ("first", .Some("2031-03-01T09:00:00Z"))] {
+            let _ = create(New { title: title.clone(), due_at: due.clone(), status: .Idea, ..core.draft(["x"]) }, false)?
+        }
+        let march: Vec<str> = []
+        for p in list(Filter { statuses: [.Idea, .Working], from: .Some("2031-03-01"), to: .Some("2031-03-03") })? { march.push("${p.title} ${p.due_at ?? "-"}") }
+        assert std.text.join(march, ", ") == "first 2031-03-01T09:00:00.000Z, second 2031-03-02T07:00:00.000Z"
+        assert list(Filter {})?[2].title == "none"
+        assert list(Filter { statuses: [.Posted] })?.len() == 0
+    } }
+}
+
+/// Where nobody else has a part of the post.
+fn moved_to(id: i64, due_at: str, ask: core.Ask) -> Post needs { core.World } fails { core.Refusal } {
+    let .Some(e) = end_here(id, .Moved { to: due_at.clone() }, ask)? else { fail core.invalid("somebody else has a part of post $id", []) }
+    e.post
+}

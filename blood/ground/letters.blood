@@ -1,0 +1,29 @@
+/// Text in the letters it was written with. Older pages are not in UTF-8; the system's ICU knows their alphabets.
+namespace ground.letters
+
+/// What a page calls it, and what every browser reads it as (the Encoding Standard, "names and labels").
+const READ_AS: [(str, str); 6] = [
+    ("iso-8859-1 iso8859-1 iso88591 latin1 l1 ascii us-ascii", "windows-1252"), ("iso-8859-9 iso8859-9 latin5 l5", "windows-1254"), ("iso-8859-11 tis-620", "windows-874")
+    ("gb2312 gb_2312-80 gbk x-gbk chinese", "gb18030"), ("shift_jis shift-jis sjis x-sjis ms_kanji", "windows-31j"), ("euc-kr ks_c_5601-1987 korean", "windows-949")
+]
+
+/// `name`: as a page or its server says it, such as "windows-1251". `.None` for one that nobody knows.
+pub fn read(bytes: [u8], name: str) -> Option<str> needs { ground.text.Icu } {
+    let called = std.text.ascii_lower_str(ground.text.trim(name))
+    if ["utf-8", "utf8", "unicode-1-1-utf-8"].any({ n => n == called }) { return .Some(std.text.from_utf8_lossy(bytes)) }
+    for (names, one) in READ_AS { if names.split(" ").any({ n => n == called }) { called = one.clone(); break } }
+    if ground.text.after(called, "x-cp") is .Some(page) { called = "windows-$page" }
+    if called == "" || called.contains("\0") { return .None }
+    let failed: [i32; 1] = [0]
+    let letters: u64 = 0
+    provide { std.mem.Arena } {
+        letters = ground.text.Icu.open_letters(std.ffi.CStr.from_str(called) catch { std.Malformed { .. } => return .None }, mut failed)
+    }
+    if letters == 0 || failed[0] > 0 { return .None }
+    defer ground.text.Icu.close_letters(letters)
+    let most = bytes.len() * 2 + 1
+    let out: Vec<u16> = Vec.filled(most, 0)
+    let n = ground.text.Icu.read_letters(letters, mut out.slice_mut(0, most), most.to_i32(), bytes, bytes.len().to_i32(), mut failed)
+    if failed[0] > 0 || n < 0 { return .None }
+    .Some(std.utf16.utf16_to_utf8_lossy(out[0..n.to_u64()]))
+}

@@ -1,0 +1,88 @@
+/// The web screens of today, as `studio/dist/ui` has them. This only hands out files, and writes into the
+/// page what its first picture needs.
+namespace server.screens
+
+pub bundle Knows = { core.World, server.awake.Reads, server.company.Reads, server.live.Audience, server.made.Desk, server.setup.Last }
+
+pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { Knows } {
+    match req.method() { .Get => (), .Head => (), _ => return with_headers(http.Response.status(405)) }
+    let path = std.text.from_utf8_lossy(req.path())
+    let query = server.asked.query_of(req) ?? []
+    let host = req.header("host") ?? ""
+    // A policy cannot name [::1], so there no page that was made could stand in its frame.
+    if host.starts_with("[::1]") {
+        let asked = std.text.from_utf8_lossy(req.query())
+        return with_headers(http.Response.status(302)).with_header("Location", "http://localhost${host[5..host.len()]}$path${if asked == "" { "" } else { "?$asked" }}")
+    }
+    if moved_to(path, query) is .Some(there) { return with_headers(http.Response.status(302)).with_header("Location", there) }
+
+    let is_file = path.starts_with("/ui/")
+    let name = if is_file { path[4..path.len()].clone() } else { "index.html" }
+    // One name in one folder: no way down, up or through a link leads out of it.
+    let kind = kind_of(name)
+    if name.contains("/") || kind == "" { return with_headers(http.Response.text(404, "Not found")) }
+    let bytes: Option<Vec<u8>> = if name.starts_with("slop-sans-") { .Some(core.Stock.font()) } else if app.screens == "" { .None } else { core.disk.bytes_or_none(std.path.join(app.screens, name)) }
+    let .Some(bytes) = bytes else {
+        return with_headers(if is_file { http.Response.text(404, "Not found") } else { http.Response.text(503, NO_SCREENS.clone()) })
+    }
+    if is_file { return with_headers(http.Response.bytes(200, move bytes)).with_content_type(kind).with_header("Cache-Control", "public, max-age=31536000, immutable") }
+    let facts = facts(app) catch { core.Refusal { message, .. } => return with_headers(http.Response.text(500, message)) }
+    let html = std.text.from_utf8_lossy(bytes).replace("<!--boot-->", "<script id=\"boot\" type=\"application/json\">${facts.replace("<", "\\u003c")}</script>")
+    // The one frame Studio has is for what was made, and it goes nowhere else.
+    with_policy(http.Response.text(200, html), "$POLICY; frame-src http://$host/shut/").with_content_type(kind).with_header("Cache-Control", "no-store")
+}
+
+const NO_SCREENS: str = "This program came without the web screens. Set MKTG_CLI_ROOT to a marketing-cli folder that has them. They are built there with: bun run build:ui, in its studio folder"
+
+/// So many lines of the talk stand on Home from the start.
+const LINES: i64 = 8
+
+/// What the first picture shows and cannot wait for. `said` comes first: whatever is told from here on, this
+/// page has not seen.
+pub fn facts(app: server.routes.App) -> str needs { Knows } fails { core.Refusal } {
+    let said = server.live.Audience.said()
+    let company = server.company.read()
+    let open = server.awake.now()
+    std.json.encode(Facts { first: app.first.clone(), project: company.name, logo: company.logo, setup: server.setup.Last.now(), cmo: core.agents.cmo()?, talk: server.talk.now(LINES, false)?, awake: open.awake, moves: open.moves, said })
+}
+@derive(std.Json)
+struct Facts { first: Option<str>, project: str, logo: std.json.Value, @std.Json(raw: true) setup: str, cmo: core.agents.CmoNow, talk: core.requests.Talk, awake: Vec<str>, moves: u64, said: u64 }
+
+/// The same for a window that has no page to read it from, with the project's folder and where the browser opens Studio.
+pub fn boot(a: server.asked.Asked, app: server.routes.App) -> http.Response needs { Knows, server.guard.Door } fails { core.Refusal } {
+    let known = facts(app)?
+    let more = std.json.encode(Place { root: core.Place.root(), page: "http://localhost:${server.guard.Door.at().port}" })
+    a.shown("${known[0..known.len() - 1]},${more[1..more.len()]}")?
+}
+@derive(std.Json)
+struct Place { root: str, page: str }
+
+/// Where the pages of 0.10.0 are now.
+const MOVED: [(str, str); 14] = [
+    ("/dashboard?tab=signals", "/made"), ("/dashboard?tab=content", "/made"), ("/dashboard?tab=trends", "/made")
+    ("/dashboard?tab=publish", "/posts"), ("/dashboard?tab=brand", "/brand"), ("/settings?panel=accounts", "/accounts")
+    ("/for-you", "/"), ("/skills", "/"), ("/onboarding", "/"), ("/dashboard", "/activity"), ("/pulse", "/activity")
+    ("/signals", "/made"), ("/activity/pictures", "/made"), ("/publish", "/posts")
+]
+priv fn moved_to(path: str, query: Vec<(str, str)>) -> Option<str> {
+    let asked = path.clone()
+    for (k, v) in query { if k == "tab" || (k == "panel" && asked == path) { asked = "$path?$k=$v" } }
+    for (from, to) in MOVED { if from == asked || from == path { return .Some(to.clone()) } }
+    if path.starts_with("/skills/") { .Some("/") } else { .None }
+}
+
+priv fn kind_of(name: str) -> str {
+    if name.ends_with(".html") { "text/html; charset=utf-8" }
+    else if name.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if name.ends_with(".css") { "text/css; charset=utf-8" }
+    else if name.ends_with(".woff2") { "font/woff2" }
+    else { "" }
+}
+
+const POLICY: str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+priv fn with_headers(move r: http.Response) -> http.Response { with_policy(move r, POLICY) }
+priv fn with_policy(move r: http.Response, policy: str) -> http.Response {
+    r.with_header("Content-Security-Policy", policy)
+        .with_header("Referrer-Policy", "no-referrer").with_header("X-Content-Type-Options", "nosniff").with_header("X-Frame-Options", "DENY")
+        .with_header("Origin-Agent-Cluster", "?1").with_header("Permissions-Policy", "tools=(self)")
+}

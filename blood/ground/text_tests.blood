@@ -1,0 +1,83 @@
+namespace ground.text
+
+test "normal forms and small letters are the ones JavaScript gives" {
+    provide { Icu } {
+        assert normal("e\u{301}", .Nfc) == "\u{e9}"
+        assert normal("\u{e9}", .Nfd) == "e\u{301}"
+        assert normal("\u{fb01}\u{ff21}", .Nfkc) == "fiA"
+        assert lower("\u{c9}COLE \u{130}") == "\u{e9}cole i\u{307}"
+        // A sigma at the end of a word has a form of its own.
+        assert lower("\u{39f}\u{394}\u{39f}\u{3a3}") == "\u{3bf}\u{3b4}\u{3bf}\u{3c2}"
+    }
+}
+
+test "X counts an address as 23 and a picture as 2" {
+    provide { Icu } {
+        assert x_size("Harbor Coffee") == 13
+        assert x_size("See https://harbor.example/a/very/long/address?x=1 now") == 4 + 23 + 4
+        assert x_size("\u{2615}") == 2
+        assert x_size("e\u{301}") == 1
+        assert x_size("http:// x") == 9
+    }
+}
+
+test "names in the order JavaScript puts them, and countries by name" {
+    provide { Icu } {
+        let names: Vec<str> = ["zebra", "\u{c9}cole", "Zoo", "apple", "eclair", "a-b", "Apple", "10", "9", "_x"]
+        sort_names(mut names)
+        assert std.text.join(names, " ") == "_x 10 9 a-b apple Apple eclair \u{c9}cole zebra Zoo"
+        assert country("GB") == "United Kingdom"
+        assert country("CI") == "C\u{f4}te d\u{2019}Ivoire"
+    }
+}
+
+test "a letter as the eye sees it, which is what Bluesky counts" {
+    // A family of three, a flag, and an e with its accent beside it.
+    assert std.text.grapheme_count("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{1f1ec}\u{1f1e7}e\u{301}") == 3
+}
+
+test "sentences and words as Intl.Segmenter cuts them" {
+    provide { Icu, ground.cmem.CMemory } {
+        assert sentences("Open at 7.30 a.m. on Mondays. Coffee? Yes!") == ["Open at 7.30 a.m. on Mondays. ", "Coffee? ", "Yes!"]
+        assert words("Don't pay 3.50, it's caf\u{e9} time \u{2615}") == ["Don't", "pay", "3.50", "it's", "caf\u{e9}", "time"]
+        assert sentences("").len() == 0
+    }
+}
+
+test "trim, length and slice count as JavaScript does" {
+    assert trim("\u{feff}\u{a0} a b\t\n") == "a b"
+    assert trim(" \n") == ""
+    assert units("a\u{e9}\u{1f600}") == 4
+    assert first_units("a\u{e9}\u{1f600}b", 4) == "a\u{e9}\u{1f600}"
+    assert first_units("a\u{e9}\u{1f600}b", 3) == "a\u{e9}"
+    assert first_units("ab", 120) == "ab"
+}
+
+test "a text is cut where it is said, never inside a letter, and never one letter earlier than it has to" {
+    provide { Icu, ground.cmem.CMemory } {
+        verify.property(seed: 61, trials: 2_000) { mut t =>
+            let s = t.draw<str>()
+            for _ in 0..t.pick(4) { s.push(["\u{1F468}\u{200D}\u{1F469}", "caf\u{e9}", " \u{A0}", "tea. ", "\u{65B0}", "\u{FEFF}"][t.pick(6)]) }
+            let most = t.pick(units(s) + 3)
+            let head = first_units(s, most)
+            let n = units(head)
+            assert units(s) == std.utf16.utf8_to_utf16(s).len() && s.starts_with(head) && n <= most
+            assert head == s || n + (if std.text.scalar_at(s, head.len()) >= 0x10000 { 2 } else { 1 }) > most
+            let bare = trim(s)
+            assert trim(bare) == bare && trim(" \t$s\n") == bare
+            // Nothing between two sentences is lost.
+            std.text.join(sentences(s), "") == s
+        }
+    }
+}
+
+test "X counts each address as 23, however long, and the words between them as they are" {
+    provide { Icu } {
+        let words: [(str, u64); 6] = [("Two new teas", 12), ("caf\u{e9}", 4), ("\u{2615}", 2), ("\u{65B0}\u{8336}", 4), ("https://harbor.example", 23), ("https://harbor.example/teas/mint?from=a-very-long-letter&to=everybody", 23)]
+        verify.property(seed: 62, trials: 500) { mut t =>
+            let (text, n) = ("", 0u64)
+            for _ in 0..t.pick(12) { let (word, size) = words[t.pick(words.len())]; text.push("$word "); n += size + 1 }
+            x_size(text) == n
+        }
+    }
+}

@@ -1,0 +1,250 @@
+/// Approved posts on their way out. The queue is the database: a version in state `Waiting` without
+/// `delivery_at`. Setting that claims it, in one transaction, and only who claimed it sends, once.
+///
+///     Waiting -> claimed -> HandedOver | Sent | NoAccount | Failed (needs: Retry or Look)
+///
+/// Whoever runs this, one thread of the server, does it whenever [[next]] says so or a post changed: `claim`,
+/// `core.Sender.send`, `answered`. Outside a transaction it only ever holds a claimed job, so a stop at any
+/// point loses nothing and repeats nothing.
+///
+/// Several Studios of one project share the queue. Each holds a file for the time of its claim
+/// ([[server.claims]]), so the others know which claims have nobody any more: only those are cut off.
+namespace core.outbox
+
+pub struct Claimed { pub post: i64, pub at: str, pub job: core.Job }
+
+/// A post that is due already would be sent by the hand-over itself, and a long video would hold up all
+/// the others. With this much time the outbox takes it in first, and sends it next to everything else.
+const LEAD_MS: i64 = 3_000
+const CANNOT_MATCH: str = "This post or a file in it changed after your yes, or the yes was given on another computer. Is it right to go out?"
+const GONE: str = "It is no longer in the outbox, so it may be out. Look there before anything is sent again."
+
+priv struct Next { post: i64, platform: str, leaves_at: Option<str> }
+
+priv fn next_in_queue() -> Option<Next> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT v.post_id AS post, v.platform AS platform, p.leaves_at AS leaves_at FROM post_versions v JOIN posts p ON p.id = v.post_id WHERE v.delivery_state = 'waiting' AND v.delivery_at IS NULL AND ${core.posts.KNOWN} ORDER BY p.leaves_at IS NOT NULL, p.leaves_at, p.id, v.position LIMIT 1", [])?
+    if r.rows.len() == 0 { return .None }
+    .Some(Next { post: r.int(0, "post"), platform: r.text(0, "platform"), leaves_at: r.maybe(0, "leaves_at") })
+}
+
+/// `.None`: at once. So is a time that nobody can read: the last look decides, and it asks the seal.
+priv fn leaves(at: Option<str>) -> Option<std.time.Timestamp> {
+    match at { .Some(iso) => ground.dates.moment(iso), .None => .None }
+}
+
+/// When the next one may leave: its undo time is over then. `.None` when nothing waits.
+pub fn next() -> Option<std.time.Timestamp> needs { core.World } fails { core.Refusal } {
+    let .Some(n) = next_in_queue()? else { return .None }
+    .Some(leaves(n.leaves_at) ?? std.sys.Clock.wall())
+}
+
+/// No time to undo is that long, so the clock went back since the yes. It starts again, but not past the time of the
+/// post. False when the next one waits as it should.
+pub fn starts_again() -> bool needs { core.World } fails { core.Refusal } {
+    let .Some(n) = next_in_queue()? else { return false }
+    let end = core.posts.window_end()?
+    if (n.leaves_at ?? "") <= end { return false }
+    core.change<bool, core.Refusal>(false) { mut told => window_again(n.post, end, mut told)? }?
+}
+
+priv fn window_again(id: i64, end: str, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
+    let p = core.posts.load(id) catch { core.Refusal { code: "NOT_FOUND", .. } => return true, r => fail r.clone() }
+    if (p.leaves_at ?? "") <= end { return true }
+    p.leaves_at = .Some(if p.due_at is .Some(due) && due < end { due.clone() } else { end.clone() })
+    p.keep(mut told)?
+    true
+}
+
+/// Takes the next one that is due, after the last look at it: the yes still holds, the files are the
+/// same, the time has not passed, the account is the one the yes named. One that fails this look goes
+/// back to the person. `.None` when nothing is left to take. `at`: the time of the claim, and its name.
+pub fn claim(at: str) -> Option<Claimed> needs { core.World } fails { core.Refusal } {
+    loop {
+        let .Some(n) = next_in_queue()? else { return .None }
+        if leaves(n.leaves_at) is .Some(end) && end.ns > std.sys.Clock.wall().ns { return .None }
+        let (looked, claimed) = core.change<(bool, Option<Claimed>), core.Refusal>(false) { mut told => take(n, at, mut told)? }?
+        if claimed is .Some(_) || !looked { return claimed }
+    }
+}
+
+/// `false`: nothing was there to look at, because somebody else was faster.
+priv fn take(n: Next, at: str, mut told: core.Told) -> (bool, Option<Claimed>) needs { core.World } fails { core.Refusal } {
+    let id = n.post
+    let platform = n.platform.clone()
+    let p = core.posts.load(id) catch { core.Refusal { code: "NOT_FOUND", .. } => return (false, .None), r => fail r.clone() }
+    let .Some(i) = p.at(platform) else { return (false, .None) }
+    let v = p.versions[i].clone()
+    if v.delivery.state != .Waiting || v.is_leaving() { return (false, .None) }
+    if leaves(p.leaves_at) is .Some(end) && end.ns > std.sys.Clock.wall().ns { return (false, .None) }
+
+    if core.posts.media_problem(p.media) is .Some(why) { end_here(p, i, .Failed, .Some("The picture or video cannot be used: $why."), mut told)?; return (true, .None) }
+    if p.status != .Scheduled || !p.holds() { back_to_person(p, CANNOT_MATCH, [], mut told)?; return (true, .None) }
+    // It did not go out before, and the person said to try again. Then its time may have passed.
+    let again = v.delivery.needs == .Some(.Retry) && v.delivery.adapter == .Some("direct")
+    let due = p.due_at ?? ""
+    if due.is_empty() || (core.posts.in_the_past(due) && !again) {
+        let when = if due.is_empty() { "This post has no date." } else { "The time for this post passed (${core.posts.date_text(due)}) before it could go out." }
+        back_to_person(p, "$when When should it go?", ["Same time tomorrow", "Leave it out"], mut told)?
+        return (true, .None)
+    }
+    let .Some(adapter) = v.delivery.adapter else { end_here(p, i, .NoAccount, .None, mut told)?; return (true, .None) }
+    let service = core.posts.called(adapter)
+    if core.posts.is_keeper(adapter) { end_here(p, i, .NoAccount, .Some("$service only keeps posts on this computer. Nothing sends them."), mut told)?; return (true, .None) }
+    // They were part of the yes, so it does not go without them.
+    if adapter != "direct" && core.posts.has_options(v) {
+        let what = std.text.join(core.posts.notes_on(platform, v.options), ". ")
+        end_here(p, i, .Failed, .Some("$service cannot do what was chosen here: $what. Let this computer send it, or ask for a version without that."), mut told)?
+        return (true, .None)
+    }
+    let account = if adapter == "direct" {
+        match v.last_look() { .Ok(a) => a.clone(), .Err(why) => { back_to_person(p, why, [], mut told)?; return (true, .None) } }
+    } else { core.Account.Asked(.None) }
+
+    p.versions[i].delivery.at = .Some(at.clone())
+    p.versions[i].delivery.detail = .None
+    p.leaves_at = .None
+    p.undo = .None
+    p.keep(mut told)?
+    let earliest = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + LEAD_MS * 1_000_000 })
+    let when = if adapter == "direct" && due < earliest { earliest } else { due.clone() }
+    (true, .Some(Claimed { post: id, at: at.clone(), job: p.job(v, adapter, when, account)? }))
+}
+
+/// Puts everything that has not left back in front of the person. Without choices, the answer is a new yes.
+priv fn back_to_person(p: core.posts.Saved, why: str, choices: Vec<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let q = p.clone()
+    q.back_to_person()
+    q.say = .Some(why.clone())
+    q.question = if choices.len() > 0 { .Some(why.clone()) } else { .None }
+    q.choices = choices.clone()
+    q.undo = .None
+    q.keep(mut told)?
+    let _ = core.posts.tell(q.id, core.posts.STUDIO, "question", why, .None, core.now(), mut told)?
+}
+
+/// This version does not leave, and the others go on.
+priv fn end_here(p: core.posts.Saved, i: u64, state: core.posts.State, detail: Option<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let q = p.clone()
+    q.versions[i].delivery.state = state
+    q.versions[i].delivery.detail = detail.clone()
+    q.versions[i].delivery.at = .Some(core.now())
+    if state == .Failed && q.versions[i].delivery.adapter == .Some("direct") { q.versions[i].delivery.needs = .Some(.Retry) }
+    q.undo = .None
+    q.settle()
+    if !q.any_waiting() { q.leaves_at = .None }
+    q.keep(mut told)?
+    if state == .Failed {
+        let _ = core.posts.tell(q.id, core.posts.STUDIO, "error", "did not send the ${core.posts.called(q.versions[i].platform)} version. ${detail ?? ""}", .None, core.now(), mut told)?
+    }
+}
+
+/// Writes down how it ended, unless the post was changed under another claim since.
+pub fn answered(c: Claimed, answer: core.Answer) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => write_answer(c.post, c.job.platform, c.at, answer, mut told)? }?
+}
+
+priv fn write_answer(id: i64, platform: str, at: str, answer: core.Answer, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let p = core.posts.load(id) catch { core.Refusal { code: "NOT_FOUND", .. } => return, e => fail e.clone() }
+    let .Some(i) = p.at(platform) else { return }
+    let d = p.versions[i].delivery.clone()
+    if !p.versions[i].is_leaving() || d.at != .Some(at.clone()) { return }
+    // An earlier post of it in the outbox counts instead, when that one could not be let go of.
+    let b = core.posts.became(answer, d.adapter == .Some("direct"), d.reference)
+    let adapter: Option<str> = if b.state != .Failed && b.reference is .Some(r) && core.posts.is_outbox_id(r) { .Some("direct") } else { d.adapter.clone() }
+    p.record(i, b, adapter, core.now(), mut told)?
+    p.keep(mut told)?
+}
+
+/// Every claim that has no answer yet, by its time.
+pub fn claims() -> Vec<str> needs { core.World } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT DISTINCT delivery_at FROM post_versions WHERE delivery_state = 'waiting' AND delivery_at IS NOT NULL", [])?
+    [r.text(i, "delivery_at") for i in 0..r.rows.len()]
+}
+
+/// `gone`: the claims whose Studio stopped before the answer came. Nobody knows if those posts arrived, so each says
+/// that and waits for the person. What went to the outbox of this computer is asked there instead, by [[follow]].
+pub fn cut_off(gone: Vec<str>) needs { core.World } fails { core.Refusal } {
+    if gone.len() > 0 { core.change<(), core.Refusal>(false) { mut told => write_cut_off(gone, mut told)? }? }
+}
+
+priv fn write_cut_off(gone: Vec<str>, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT post_id, platform, delivery_adapter, delivery_at FROM post_versions WHERE delivery_state = 'waiting' AND delivery_at IS NOT NULL AND delivery_adapter IS NOT 'direct'", [])?
+    for i in 0..r.rows.len() {
+        if !gone.contains(r.text(i, "delivery_at")) { continue }
+        let service = if r.maybe(i, "delivery_adapter") is .Some(a) { core.posts.called(a) } else { "The service" }
+        write_answer(r.int(i, "post_id"), r.text(i, "platform"), r.text(i, "delivery_at"), .Unsure {
+            reference: .None, detail: "Studio stopped while $service was answering. Check $service before you try again, it may be there already."
+        }, mut told)?
+    }
+}
+
+/// Whether a post of this project should be in the outbox of this computer. It may not be, as after a move to a new one.
+pub fn is_used() -> bool needs { core.World } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM post_versions WHERE delivery_adapter = 'direct' AND ((delivery_state = 'handed_over' AND delivery_ref IS NOT NULL) OR (delivery_state = 'waiting' AND delivery_at IS NOT NULL)) LIMIT 1", [])?.rows.len() > 0
+}
+
+/// What the outbox of this computer had. `since`: when it was asked. An older list does not know what a Studio handed
+/// over after that. `gone`, as for [[cut_off]], is from before that.
+pub struct Listed { pub posts: Vec<core.Waiting>, pub since: str, pub gone: Vec<str> = [] }
+
+/// Brings the posts in line with it.
+pub fn follow(all: Listed) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => follow_all(all, mut told)? }?
+}
+
+priv fn follow_all(all: Listed, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    core.posts.take_in(all.posts, mut told)?
+    let r = core.sql.rows("SELECT DISTINCT post_id FROM post_versions WHERE delivery_adapter = 'direct' AND (delivery_state = 'handed_over' OR delivery_state = 'failed' OR (delivery_state = 'waiting' AND delivery_at IS NOT NULL))", [])?
+    for n in 0..r.rows.len() {
+        let p = core.posts.load(r.int(n, "post_id"))?
+        let changed = false
+        for i in 0..p.versions.len() { if p.versions[i].delivery.adapter == .Some("direct") && follow_one(mut p, i, all, mut told)? { changed = true } }
+        if changed { p.keep(mut told)? }
+    }
+}
+
+/// `true` when something changed.
+priv fn follow_one(mut p: core.posts.Saved, i: u64, all: Listed, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
+    let v = p.versions[i].clone()
+    let d = v.delivery.clone()
+    if v.is_leaving() {
+        // Somebody is handing it over now.
+        if !all.gone.contains(d.at ?? "") { return false }
+        // Nobody saw how this hand-over ended. The outbox knows it by the name its yes gave it. One that
+        // did not change since the claim is from an earlier try under the same yes, and says nothing.
+        if newest(all.posts, p.campaign(), v.platform, d.reference) is .Some(w) && w.changed_at >= (d.at ?? "") {
+            let .Some(answer) = w.stands() else { return p.bring_in_line(i, w, mut told)? }
+            p.record(i, core.posts.became(answer, true, .None), .Some("direct"), w.changed_at, mut told)?
+            return true
+        }
+        // It never got there. Back in the queue, where everything is checked again.
+        p.versions[i].delivery.at = .None
+        p.versions[i].delivery.detail = .None
+        return true
+    }
+    if v.is_unsure() && d.reference is .None {
+        // The answer was lost, but it is in the outbox after all. Any other word there may be about an earlier try.
+        if newest(all.posts, p.campaign(), v.platform, .None) is .Some(w) && w.stands() is .Some(answer) && !(answer is .NotSent { .. }) {
+            p.record(i, core.posts.became(answer, true, .None), .Some("direct"), w.changed_at, mut told)?
+            return true
+        }
+        return false
+    }
+    let .Some(reference) = d.reference else { return false }
+    if (d.state != .HandedOver && d.state != .Failed) || (d.at ?? "") >= all.since { return false }
+    for w in all.posts { if w.id == reference { return p.bring_in_line(i, w, mut told)? } }
+    if d.state == .Failed && (d.needs == .Some(.Retry) || d.detail == .Some(GONE)) { return false }
+    p.record(i, core.posts.Became { state: .Failed, needs: .Some(.Look), reference: .Some(reference.clone()), detail: GONE }, .Some("direct"), core.now(), mut told)?
+    true
+}
+
+/// The newest, when an older one was let go of. `except` is one that a new post replaces.
+priv fn newest(all: Vec<core.Waiting>, campaign: str, platform: str, except: Option<str>) -> Option<core.Waiting> {
+    let out: Option<core.Waiting> = .None
+    for w in all {
+        if w.campaign != campaign || w.platform != platform || except == .Some(w.id.clone()) { continue }
+        if out is .Some(o) && o.changed_at > w.changed_at { continue }
+        out = .Some(w.clone())
+    }
+    out
+}

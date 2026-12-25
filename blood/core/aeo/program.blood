@@ -1,0 +1,25 @@
+/// `.aeo/program.json`: who the business is, whom it is compared with, and the questions the person agreed to.
+namespace core.aeo
+
+pub const DIR: str = ".aeo"
+const PROGRAM: str = ".aeo/program.json"
+
+/// `older`: what 0.10.0 left in the same folder. It is read until there is an agreed set, and never changed.
+pub struct Loaded { pub program: Program, pub older: Option<Older> }
+
+pub fn load(root: str) -> Loaded needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let empty: Program = .{ version: 0, agreed: .None, proposed: .None, last_id: 0, weekly: false }
+    let .Some(v) = core.project.read_json(root, PROGRAM)? else { return .{ program: empty, older: older(root)? } }
+    if core.shape.number(v, "schemaVersion") is .Some(n) && n > 2.0 { fail newer(PROGRAM) }
+    let program = ground.js.decoded<Program>(ground.js.compact(v)) ?? fail core.project.damaged(PROGRAM)
+    .{ older: if program.agreed is .Some(_) { .None } else { older(root)? }, program }
+}
+priv fn newer(file: str) -> core.Refusal { core.io(file, "$file was written by a newer marketing-cli. Update this one with mktg update") }
+
+priv fn save(root: str, p: Program) needs { std.sys.Fs } fails { core.Refusal } { core.project.write_json(root, PROGRAM, std.json.encode(p))? }
+
+/// Whole answers stay on this computer. What was counted from them goes into Git with everything else.
+priv fn keep_out_of_git(root: str) needs { std.sys.Fs } fails { core.Refusal } {
+    let file = "$DIR/.gitignore"
+    if !core.disk.exists("$root/$file") { core.project.write_all(root, [(file, "# Whole answers, as the engines gave them.\nruns/*/raw/\n*.lock\n")])? }
+}

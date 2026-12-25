@@ -1,0 +1,161 @@
+/// Leads at a glance: how many companies stand where, the colour of each place, and the small parts
+/// that say it in the table, on Today and over a company. Every number here is counted from what
+/// Studio said, and a place with nobody in it is left out.
+namespace studio
+
+/// One place of the pipeline. `state` is empty for all of them.
+@derive(Eq)
+pub struct LeadStage { state: str, name: str, n: u64 }
+
+/// All of them first, then each place that has somebody in it, in the order of `LEAD_STATES`. The place that
+/// is shown now stays, also when it has become empty, so it can be left again.
+pub fn Overview.pipeline(now: Overview, shown: str) -> Vec<LeadStage> {
+    let out = [LeadStage { state: "", name: "All", n: now.rows }]
+    for (id, name) in LEAD_STATES {
+        let n = now.states.lookup(id) ?? 0
+        if n > 0 || id == shown { out.push(LeadStage { state: id.clone(), name: name.clone(), n }) }
+    }
+    out
+}
+
+/// How a place feels: still open, on its way, warm, won, later, or over.
+@derive(Copy, Eq)
+pub enum Tone { Open, Going, Warm, Won, Later, Over }
+
+pub fn tone_of(state: str) -> Tone {
+    match state { "written" => .Going, "answered" => .Warm, "customer" => .Won, "not now" => .Later, "no" | "out" => .Over, _ => .Open }
+}
+
+/// The colour of its dot and of its part of the bar.
+pub fn Tone.ink(t: Tone, look: Look) -> ui.Color {
+    match t { .Open => look.off_ink, .Going => look.unread, .Warm => look.good, .Won => hex(GO), .Later => hex(WAIT), .Over => look.off }
+}
+
+/// Where a company stands, as a small round label with its colour.
+pub fn stage_badge(mut v: ui.View<Msg>, look: Look, key: str, state: str, room: f32) {
+    let tone = tone_of(state)
+    let is_won = tone == .Won
+    let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(if is_won { hex(GO) } else { look.soft }) })
+    let name = fitted(mut v, state_name(state), std.f32.max(room - 29.0, 0.0), STRONG, 12.0)
+    in_row(mut v, key, ui.Box { style: shape, w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(if is_won { hex(DAY_2) } else { tone.ink(look) }), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) })
+        words(mut v, "name", name, STRONG, 12.0, if is_won { hex(DAY) } else { look.ink_2 })
+    }
+}
+
+/// So wide a place of the strip is. A little extra room keeps two-word names on one line.
+priv fn stage_wide(mut v: ui.View<Msg>, one: LeadStage) -> f32 {
+    let dot: f32 = if one.state.is_empty() { 0.0 } else { 13.0 }
+    28.0 + dot + v.measure_text(one.name, ui.Font.sized(13.0, STRONG)) + 7.0 + v.measure_text(count(one.n), ui.Font.sized(13.0, TEXT))
+}
+
+const STAGE_HIGH: f32 = 28.0
+const STAGE_GAP: f32 = 6.0
+
+/// How high the strip over the table is in this room, with the room under it.
+pub fn pipeline_high(mut v: ui.View<Msg>, now: Overview, shown: str, room: f32) -> f32 {
+    let lines = rows_of([stage_wide(mut v, one) for one in now.pipeline(shown)], STAGE_GAP, room).len().to_f32()
+    lines * STAGE_HIGH + (lines - 1.0) * STAGE_GAP + 10.0
+}
+
+/// Where the companies of the table stand. A press shows only those, and All every one again.
+pub fn pipeline_strip(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32, side: f32) {
+    let look = s.look
+    let shown = s.leads.look.state.clone()
+    let all = now.pipeline(shown)
+    let wides = [stage_wide(mut v, one) for one in all]
+    in_column(mut v, "pipeline", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 10.0 } }) { mut v =>
+        v.describe(0u8, SHOW_ONLY)
+        wrapped(mut v, "stages", wides, STAGE_GAP, STAGE_GAP, room - 2.0 * side) { mut v, i =>
+            let one = all[i]
+            let is_on = one.state == shown
+            let shape = v.style(ui.Style { radius: 8.0, bg: if is_on { .Some(look.row_on) } else { .None }, hover_bg: .Some(if is_on { look.row_on } else { look.soft }), border: .Some(if is_on { look.line_strong } else { look.line }), border_w: 1.0 })
+            in_row(mut v, if one.state.is_empty() { "all" } else { one.state.clone() }, ui.Box { style: shape, w: .Hug, h: .Fixed(STAGE_HIGH), gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                v.on_click(.Leads { what: .Only { state: one.state.clone() } })
+                v.describe(if is_on { ui.SELECTED } else { 0u8 }, "${one.name}, ${count(one.n)}")
+                if !one.state.is_empty() { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(tone_of(one.state).ink(look)), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) }) }
+                words(mut v, "name", one.name, STRONG, 13.0, if is_on { look.ink } else { look.ink_2 })
+                words(mut v, "n", count(one.n), TEXT, 13.0, look.ink_3)
+            }
+        }
+    }
+}
+
+/// Today: the whole pipeline as one bar, each place as wide as it has companies, and under it what each
+/// colour is. A press on one opens the table with only those.
+pub fn pipeline_bar(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
+    let look = s.look
+    let stages = [one.clone() for one in now.pipeline("") if !one.state.is_empty()]
+    let all: u64 = 0
+    for one in stages { all += one.n }
+    if all == 0 { return }
+    let gaps = (stages.len() - 1).to_f32() * 2.0
+    let legend = [28.0 + v.measure_text(one.name, ui.Font.sized(13.0, TEXT)) + 6.0 + v.measure_text(count(one.n), ui.Font.sized(13.0, STRONG)) for one in stages]
+    v.spacer("over-pipeline", .Fill, .Fixed(20.0))
+    in_column(mut v, "pipeline", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.describe(0u8, "Where they stand")
+        in_row(mut v, "bar", ui.Box { w: .Fill, h: .Fixed(8.0), gap: 2.0 }) { mut v =>
+            for i in 0..stages.len() {
+                let wide = std.f32.max((room - gaps) * stages[i].n.to_f32() / all.to_f32(), 4.0)
+                let corners = ui.CornerRadii.new(if i == 0 { 4.0 } else { 1.0 }, if i + 1 == stages.len() { 4.0 } else { 1.0 }, if i + 1 == stages.len() { 4.0 } else { 1.0 }, if i == 0 { 4.0 } else { 1.0 })
+                v.rect("part-$i", ui.Box { style: v.style(ui.Style { bg: .Some(tone_of(stages[i].state).ink(look)), radii: .Some(corners) }), w: .Fixed(wide), h: .Fill })
+            }
+            v.decorative()
+        }
+        wrapped(mut v, "legend", legend, 4.0, 2.0, room) { mut v, i =>
+            let one = stages[i]
+            let shape = v.style(ui.Style { radius: 7.0, hover_bg: .Some(look.soft) })
+            in_row(mut v, one.state, ui.Box { style: shape, w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                v.on_click(.Leads { what: .Slice { state: one.state.clone() } })
+                v.describe(0u8, "${one.name}, ${count(one.n)}")
+                v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(tone_of(one.state).ink(look)), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) })
+                words(mut v, "name", one.name, TEXT, 13.0, look.ink_3)
+                words(mut v, "n", count(one.n), STRONG, 13.0, look.ink)
+            }
+        }
+    }
+}
+
+/// A small round label of words.
+pub fn tag(mut v: ui.View<Msg>, look: Look, key: str, text: str, ink: ui.Color, dot: Option<ui.Color> = .None) {
+    in_row(mut v, key, ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if dot is .Some(ink_of) { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink_of), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) }) }
+        words(mut v, "is", text, TEXT, 12.0, ink)
+    }
+}
+/// So wide that label is.
+pub fn tag_wide(mut v: ui.View<Msg>, text: str, has_dot: bool) -> f32 { 16.0 + (if has_dot { 11.0 } else { 0.0 }) + v.measure_text(text, ui.Font.sized(12.0, TEXT)) }
+
+/// What is known of one company, counted: its signals, how many questions have an answer, where sources
+/// disagree, what waits for the CMO, and whether a message is ready or went out.
+pub fn WholeLead.glance(c: WholeLead) -> Vec<(str, Tone)> {
+    let out: Vec<(str, Tone)> = []
+    if c.signals.len() > 0 { out.push((several(c.signals.len(), "signal", "signals"), .Going)) }
+    let answered = [() for k in c.columns if !(k.value is .Null)].len()
+    if c.columns.len() > 0 { out.push(("${count(answered)} of ${count(c.columns.len())} answered", .Open)) }
+    let differ = [() for k in c.columns if k.cell is .Some(cell) && cell.is == "found" && cell.others.len() > 0].len()
+    if differ > 0 { out.push(("${count(differ)} ${if differ == 1 { "disagrees" } else { "disagree" }}", .Later)) }
+    let open = [() for k in c.columns if k.cell is .Some(cell) && cell.is == "open"].len()
+    if open > 0 { out.push(("${count(open)} with your CMO", .Going)) }
+    if c.draft is .Some(_) && c.state != "no" && c.state != "out" { out.push(("Message ready", .Warm)) }
+    if c.sent.len() > 0 { out.push(("Sent ${several(c.sent.len(), "time", "times")}", .Going)) }
+    out
+}
+
+/// A message as it goes out: what was written, and under it who writes and how to say no, where that
+/// stands at its end and begins with the name of who writes.
+pub fn sign_off(text: str, sender: str) -> (str, str) {
+    let said = text.trim()
+    if sender.is_empty() { return (said.clone(), "") }
+    let mark = "\n\n$sender"
+    let at: u64 = said.len()
+    let from: u64 = 0
+    loop {
+        let found = (try said.find_from(mark, from)).ok()
+        let .Some(n) = found else { break }
+        at = n
+        from = n + 1
+    }
+    if at >= said.len() { return (said.clone(), "") }
+    (said[0..at].trim().clone(), said[at..said.len()].trim().clone())
+}

@@ -1,0 +1,20 @@
+namespace core.places
+
+test "every place takes a post up to its last letter and not one more, and a shorter one whenever it takes the longer" {
+    provide { ground.text.Icu } {
+        for p in PLACES {
+            let most = p.letters ?? 280
+            assert p.takes(std.text.repeat("a", most), .None) && !p.takes(std.text.repeat("a", most + 1), .None)
+            assert !p.sends || (!p.takes(" \n", .None) && p.takes("aaaa", .Some(4)) && !p.takes("aaaaa", .Some(4)))
+        }
+        let parts = ["Two new teas ", "caf\u{e9} ", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F1EC}\u{1F1E7}", "https://harbor.example/teas ", "@harbor@tea.example ", "<b> & ", "e\u{301}"]
+        verify.property(seed: 63, trials: 1_500) { mut t =>
+            let p = PLACES[t.pick(PLACES.len())]
+            let own: Option<u64> = .Some(1 + t.pick(120))
+            let text = "tea "
+            for _ in 0..t.pick(10) { text.push(parts[t.pick(parts.len())]) }
+            let longer = "$text${["a", " tea", "\u{1F375}", "."][t.pick(4)]}"
+            !p.takes(longer, own) || p.takes(text, own)
+        }
+    }
+}

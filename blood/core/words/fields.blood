@@ -1,0 +1,217 @@
+/// Typed fields out of JSON that somebody else wrote. Every problem is collected, so that an agent repairs its input
+/// in one go. One reader goes through the whole of it: `within` steps into an object, `item` into one of a list, and
+/// `leave` steps back.
+namespace core.fields
+
+struct Level { path: str, value: std.json.Value, asked: Vec<str> }
+pub struct Fields { levels: Vec<Level>, open: Vec<u64>, found: Vec<str> }
+
+pub fn of(input: std.json.Value) -> Fields {
+    let found: Vec<str> = if core.shape.is_object(input) { [] } else { ["the input must be a JSON object"] }
+    Fields { levels: [Level { path: "", value: input.clone(), asked: [] }], open: [0], found }
+}
+
+priv fn Fields.here(f: Fields) -> u64 { f.open.get_cloned(f.open.len() - 1) ?? 0 }
+priv fn Fields.at(f: Fields, key: str) -> str { "${f.levels[f.here()].path}$key" }
+
+/// What stands there, and `.Null` when nothing does. A key that nobody took by the end is one that does not belong.
+pub fn Fields.take(mut f: Fields, key: str) -> std.json.Value {
+    let i = f.here()
+    if !f.levels[i].asked.contains(key) { f.levels[i].asked.push(key.clone()) }
+    core.shape.child(f.levels[i].value, key)
+}
+priv fn Fields.is_there(f: Fields, key: str) -> bool { f.levels[f.here()].value.get_view(key) is .Some(_) }
+
+pub fn Fields.has(mut f: Fields, key: str) -> bool { !(f.take(key) is .Null) }
+
+/// Every name in the object that is read now, for things that are listed by name.
+pub fn Fields.names(f: Fields) -> Vec<str> { core.shape.names(f.levels[f.here()].value) }
+
+/// Something that only the rules of a part can tell, about one field of this object.
+pub fn Fields.wrong(mut f: Fields, key: str, why: str) { f.found.push("${f.at(key)} $why") }
+
+pub fn Fields.text(mut f: Fields, key: str, hint: str) -> str needs { ground.text.Icu } { f.text_within(key, hint, 600) }
+
+/// `most`: what a reader takes in at that place, counted as JavaScript counts letters.
+pub fn Fields.text_within(mut f: Fields, key: str, hint: str, most: u64) -> str needs { ground.text.Icu } {
+    let typed = f.take(key).as_str() ?? ""
+    for bad in core.person.trouble_within(f.at(key), typed, hint, most) { f.found.push(bad.clone()) }
+    core.person.flat(typed)
+}
+
+pub fn Fields.optional_text(mut f: Fields, key: str) -> Option<str> needs { ground.text.Icu } {
+    let v = f.take(key)
+    if v is .Null { return .None }
+    let typed = v.as_str() ?? ""
+    if ground.text.trim(core.person.without_unseen(typed)) == "" { f.wrong(key, "must be text"); return .None }
+    for bad in core.person.trouble(f.at(key), typed, "") { f.found.push(bad.clone()) }
+    .Some(core.person.flat(typed))
+}
+
+/// Somebody's own words, or a sentence that is judged elsewhere: "<b>" in it is no unfilled slot, and it may be long.
+pub fn Fields.words(mut f: Fields, key: str, hint: str) -> str needs { ground.text.Icu } {
+    let line = core.person.flat(f.take(key).as_str() ?? "")
+    if ground.text.trim(core.person.without_unseen(line)) == "" { f.wrong(key, "is missing: $hint") }
+    core.say.refuse_control(line, f.at(key)) catch { r => f.found.push(r.message.clone()) }
+    line
+}
+
+/// The name of whoever said yes. An agent cannot say yes for the owner.
+pub fn Fields.person(mut f: Fields, key: str, hint: str) -> str needs { ground.text.Icu } {
+    let name = f.text(key, hint)
+    if !core.person.names_a_person(name) { f.wrong(key, "must be the name of the person who said yes, not the agent. Show them and wait") }
+    name
+}
+
+priv fn number_in(v: std.json.Value) -> Option<f64> { if v is .Number { value } { ground.text.number(value.text) } else { .None } }
+
+pub fn Fields.number(mut f: Fields, key: str, hint: str) -> f64 {
+    let .Some(n) = number_in(f.take(key)) else { f.wrong(key, "must be a number: $hint"); return 0.0 }
+    n
+}
+
+pub fn Fields.number_from(mut f: Fields, key: str, hint: str, least: f64) -> f64 {
+    let .Some(n) = number_in(f.take(key)) else { f.wrong(key, "must be a number: $hint"); return least }
+    if n < least { f.wrong(key, "must be ${ground.js.float_text(least)} or more") }
+    n
+}
+
+/// `null` says "nobody knows". Leaving the key out says nothing, and is a problem.
+pub fn Fields.known(mut f: Fields, key: str, hint: str) -> Option<f64> {
+    let v = f.take(key)
+    if v is .Null && f.is_there(key) { return .None }
+    if number_in(v) is .Some(n) && n >= 0.0 { return .Some(n) }
+    f.wrong(key, "must be a number, or null when nobody knows: $hint")
+    .None
+}
+
+/// What a number is worth, which can also be text: 7, or "2 of 5".
+pub fn Fields.value(mut f: Fields, key: str, hint: str) -> std.json.Value needs { ground.text.Icu } {
+    let v = f.take(key)
+    if v.as_str() is .Some(_) { return ground.js.of(f.text(key, hint)) }
+    if number_in(v) is .Some(n) && n >= 0.0 { return v }
+    f.wrong(key, "must be a number or text: $hint")
+    .Null
+}
+
+pub fn Fields.date(mut f: Fields, key: str) -> str { f.date_or(key, .None) }
+
+pub fn Fields.date_or(mut f: Fields, key: str, left_out: Option<str>) -> str {
+    let v = f.take(key)
+    if left_out is .Some(day) && !f.is_there(key) { return day.clone() }
+    if v.as_str() is .Some(day) && core.days.is_day(day) { return day }
+    f.wrong(key, "must be a real date written YYYY-MM-DD")
+    if left_out is .Some(day) { day.clone() } else { "1970-01-01" }
+}
+
+pub fn Fields.list(mut f: Fields, key: str, hint: str) -> Vec<str> needs { ground.text.Icu } {
+    let items = core.shape.items(f.take(key))
+    let out: Vec<str> = []
+    let whole = items.len() > 0
+    for item in items {
+        let typed = item.as_str() ?? ""
+        if ground.text.trim(core.person.without_unseen(typed)) == "" { whole = false; continue }
+        for bad in core.person.trouble(f.at(key), typed, "") { f.found.push(bad.clone()) }
+        out.push(core.person.flat(typed))
+    }
+    if !whole { f.wrong(key, "must be a list of text: $hint") }
+    out
+}
+
+/// None of them is no problem.
+pub fn Fields.optional_list(mut f: Fields, key: str) -> Vec<str> needs { ground.text.Icu } {
+    match f.take(key) { .Null => [], .List { items } if items.len() == 0 => [], _ => f.list(key, "leave it out when there are none") }
+}
+
+/// The number of the one that was chosen, and 0 with a problem.
+pub fn Fields.choice(mut f: Fields, key: str, options: [str]) -> u64 {
+    let typed = f.take(key).as_str() ?? ""
+    for i in 0..options.len() { if options[i] == typed { return i } }
+    let all: Vec<str> = [o.clone() for o in options]
+    f.wrong(key, "must be one of: ${std.text.join(all, ", ")}")
+    0
+}
+
+pub fn Fields.flag(mut f: Fields, key: str, hint: str) -> bool {
+    match f.take(key).as_bool() { .Some(b) => b, .None => { f.wrong(key, "must be true or false: $hint"); false } }
+}
+
+pub fn Fields.link(mut f: Fields, key: str, hint: str) -> str needs { ground.text.Icu } {
+    let typed = f.text(key, hint)
+    if typed == "" { "" } else { f.checked(key, typed) }
+}
+pub fn Fields.optional_link(mut f: Fields, key: str) -> Option<str> needs { ground.text.Icu } {
+    let .Some(typed) = f.optional_text(key) else { return .None }
+    .Some(f.checked(key, typed))
+}
+priv fn Fields.checked(mut f: Fields, key: str, typed: str) -> str {
+    let url = if core.address.is_web(typed) { core.address.href(typed) } else { "" }
+    if url == "" { f.wrong(key, "must be a link that starts with https://") }
+    url
+}
+
+// --- Objects in it
+
+priv fn Fields.enter(mut f: Fields, path: str, v: std.json.Value) {
+    let value: std.json.Value = if core.shape.is_object(v) { v.clone() } else { std.json.object().finish() }
+    f.levels.push(Level { path: path.clone(), value, asked: [] })
+    f.open.push(f.levels.len() - 1)
+}
+
+/// Every field after this one is read out of the object under `key`, until `leave`.
+pub fn Fields.within(mut f: Fields, key: str, hint: str) {
+    let v = f.take(key)
+    if !core.shape.is_object(v) { f.wrong(key, "is missing: $hint") }
+    f.enter("${f.at(key)}.", v)
+}
+pub fn Fields.leave(mut f: Fields) { if f.open.len() > 1 { f.open.truncate(f.open.len() - 1) } }
+
+/// How many objects stand under `key`. Left out it is none, unless at least one is asked for. Each is read with `item`.
+pub fn Fields.objects(mut f: Fields, key: str, hint: str, least: u64, most: u64) -> u64 {
+    let v = f.take(key)
+    let n = core.shape.items(v).len()
+    if !(v is .Null | .List { .. }) || n < least || n > most { f.wrong(key, "must be a list of $least to $most: $hint") }
+    std.num.min(n, most)
+}
+/// Every field after this one is read out of number `i` of them, until `leave`.
+pub fn Fields.item(mut f: Fields, key: str, i: u64) {
+    let v = core.shape.items(f.take(key)).get_cloned(i) ?? .Null
+    if !core.shape.is_object(v) { f.found.push("${f.at(key)}[$i] must be an object") }
+    f.enter("${f.at(key)}[$i].", v)
+}
+
+/// Steps into the object under `key`, or answers false where it says null: "nobody could look". Left out, it is a problem.
+pub fn Fields.within_or_null(mut f: Fields, key: str, hint: str) -> bool {
+    if f.take(key) is .Null && f.is_there(key) { return false }
+    f.within(key, hint)
+    true
+}
+/// How many stand in the list under `key`, where each is an object or null.
+pub fn Fields.objects_or_null(mut f: Fields, key: str, hint: str) -> u64 {
+    let v = f.take(key)
+    if !(v is .List { .. }) { f.wrong(key, "must be a list: $hint") }
+    core.shape.items(v).len()
+}
+/// Steps into number `i` of them, or answers false where it says null.
+pub fn Fields.item_or_null(mut f: Fields, key: str, i: u64) -> bool {
+    if core.shape.items(f.take(key)).get_cloned(i) is .Some(.Null) { return false }
+    f.item(key, i)
+    true
+}
+
+/// Read this last: a key that nobody asked for by then is told too, so a slip of the hand is never dropped in silence.
+pub fn Fields.problems(f: Fields) -> Vec<str> {
+    let out = f.found.clone()
+    for level in f.levels {
+        for key in core.shape.names(level.value) {
+            if !level.asked.contains(key) { out.push("${level.path}$key is not a field here; use: ${std.text.join(level.asked, ", ")}") }
+        }
+    }
+    out
+}
+
+/// A call that works: `fixes`.
+pub fn Fields.finish(f: Fields, fixes: Vec<str>) fails { core.Refusal } {
+    let all = f.problems()
+    if all.len() > 0 { fail core.invalid(std.text.join(all, "; "), fixes) }
+}

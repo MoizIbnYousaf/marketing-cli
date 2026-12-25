@@ -1,0 +1,79 @@
+/// The words, labels and notes of the files of a project, which people and agents change at the same time.
+namespace core.content
+
+const DAMAGED: [str; 4] = ["{\"assets\":{\"a\":{\"title\":\"Kept for months\"},}}", "{\"assets\":{\"a\":{\"ti", "", "{\"assets\":[]}"]
+
+test "a damaged file of notes is refused, also by a dry run, and stays as it is" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let patch = said("title", "Autumn")
+        for text in DAMAGED {
+            ground.files.write_whole("$root/$NOTES", text)?
+            for dry in [true, false] {
+                let said = try { let _ = note(root, .Some("a"), .None, patch, dry)?; "saved" } catch { core.Refusal { code, message, .. } => "$code $message" }
+                assert said == "CONFLICT $NOTES is damaged. Repair it, or bring back an older copy. Nothing was changed"
+                assert core.disk.text("$root/$NOTES")? == .Some(text.clone())
+            }
+            // The Library shows the files all the same.
+            assert core.shape.is_object(core.shape.child(notes(root), "assets"))
+        }
+        std.sys.Fs.remove("$root/$NOTES")?
+        note(root, .Some("a"), .None, patch, true)?
+        assert !core.disk.exists("$root/$NOTES")
+        note(root, .Some("a"), .None, patch, false)?
+        note(root, .Some("b"), .None, patch, false)?
+        assert core.shape.names(core.shape.child(notes(root), "assets")) == ["a", "b"]
+    }
+}
+
+test "a page is saved over the version that was read, and never through a link" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("page")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        ground.files.write_whole("$root/page.md", "One\n")?
+        ground.files.write_whole("${tmp.path()}/theirs.md", "Theirs\n")?
+        let first = read(root, "page.md")?
+        write(root, "page.md", "Two teas\n", .Some(first.mtime.clone()))?
+        let said = try { write(root, "page.md", "Three\n", .Some(first.mtime))?; "saved" } catch { Changed { .. } => "changed", _ => ? }
+        assert said == "changed" && core.disk.text("$root/page.md")? == .Some("Two teas\n")
+        // One of an old editor: 0xe9 is a letter in Latin-1, and nothing in UTF-8.
+        std.sys.Fs.write("$root/old.md", [99, 97, 102, 0xe9])?
+        let lost = try { write(root, "old.md", "${read(root, "old.md")?.content}\n", .None)?; "saved" } catch { core.Refusal { message, .. } => message, _ => ? }
+        assert lost.starts_with("old.md is not saved as UTF-8") && std.sys.Fs.read("$root/old.md")? == [99, 97, 102, 0xe9]
+        // The way was right when it was looked at, and the name leads elsewhere now.
+        let at = editable(root, "page.md")?
+        std.sys.Fs.remove("$root/page.md")?
+        std.sys.Fs.symlink("${tmp.path()}/theirs.md", "$root/page.md")?
+        let opened = try { match core.inside.open(root, at)? { .Some(o) => { o.close(); "opened" }, .None => "not there" } } catch { core.inside.No { why, .. } => why, _ => ? }
+        assert opened == core.inside.leads_out().why
+        let written = try { write(root, "page.md", "Ours\n", .None)?; "saved" } catch { core.inside.No { .. } => "refused", _ => ? }
+        assert written == "refused" && core.disk.text("${tmp.path()}/theirs.md")? == .Some("Theirs\n")
+    }
+}
+
+test "what four do for a project at once is all kept" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ticks")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        scope {
+            let a = fork { does(root, "a") }
+            let b = fork { does(root, "b") }
+            let c = fork { does(root, "c") }
+            let d = fork { does(root, "d") }
+            a.join_ok(); b.join_ok(); c.join_ok(); d.join_ok()
+        }
+        assert core.tasks.ticked(root)?.len() == 20
+        let learned = core.disk.text("$root/brand/learnings.md")? ?? ""
+        assert learned.starts_with("# Learnings\n|") && learned.split("\n").len() == 22 && learned.split("# Learnings").len() == 2
+    }
+}
+fn does(root: str, who: str) needs { ground.files.Turns } {
+    for i in 0..5 {
+        let _ = (try core.tasks.tick(root, ["$who$i"])).ok()
+        let _ = (try core.project.add_line(root, "brand/learnings.md", .{ text: "| $who$i |", first: "# Learnings\n" })).ok()
+    }
+}

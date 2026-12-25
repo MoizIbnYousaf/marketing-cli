@@ -1,0 +1,100 @@
+/// Activity: what the CMO did, day by day, the newest first.
+namespace studio
+
+@derive(std.Json)
+pub struct ActivityAnswer { data: Vec<Did> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Did {
+    id: i64
+    summary: str
+    detail: Option<str> = .None
+    files_changed: Vec<str> = []
+    meta: Option<DidAbout> = .None
+    /// The database keeps UTC and does not say so.
+    created_at: str
+    yes: Option<DidWithYes> = .None
+}
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DidAbout { post_id: Option<u64> = .None }
+/// An agent did it with a yes of the person that it passed on, and this is the way back.
+@derive(std.Json)
+pub struct DidWithYes { back: Option<WayBack> = .None }
+@derive(std.Json)
+pub struct WayBack { action: str, input: std.json.Value }
+
+/// So many lines before "Show older".
+const FIRST_LINES: u64 = 30
+const OLDER: str = "older-activity"
+
+pub fn activity_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    page(mut v, "activity", room, false) { mut v, column =>
+        top(mut v, s.look, "What your CMO did", if s.activity is .Some(all) { done_today(all, s.clock) } else { "Activity" }, [], column)
+        unread(s, mut v)
+        if s.activity is .Some(all) { days(s, mut v, all, column) }
+    }
+}
+
+priv fn Did.at(d: Did) -> std.time.Timestamp {
+    let said = if d.created_at.contains("T") { d.created_at.clone() } else { "${d.created_at.replace(" ", "T")}Z" }
+    (try std.time.parse_rfc3339(said)).ok() ?? std.time.Timestamp { ns: 0 }
+}
+
+pub fn done_today(all: Vec<Did>, clock: Clock) -> str {
+    let today = [() for d in all if day_label(d.at(), clock) == "Today"].len()
+    if today > 0 { "${many(today, "thing")} today" } else if all.len() > 0 { "Nothing yet today" } else { "Nothing yet" }
+}
+
+priv fn days(s: Studio, mut v: ui.View<Msg>, all: Vec<Did>, room: f32) {
+    if all.len() == 0 {
+        in_column(mut v, "none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            paragraph(mut v, "says", "Every post it writes, every file it changes and everything it looks up gets a line here.", s.look.ink_3)
+        }
+        return
+    }
+    let has_all = all.len() <= FIRST_LINES || s.opened.contains(OLDER)
+    let shown = if has_all { all.len() } else { FIRST_LINES }
+    let from: u64 = 0
+    while from < shown {
+        let day = day_label(all[from].at(), s.clock)
+        let to = from + 1
+        while to < shown && day_label(all[to].at(), s.clock) == day { to += 1 }
+        let (first, end) = (from, to)
+        block(mut v, s.look, "day-$first", day, "") { mut v =>
+            in_column(mut v, "lines", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in first..end { did_line(s, mut v, all[i], room) } }
+        }
+        from = to
+    }
+    if !has_all { link_of(mut v, "older", "Show older", TEXT, 14.0, s.look.ink_2, .Toggle { what: OLDER }) }
+}
+
+priv fn did_line(s: Studio, mut v: ui.View<Msg>, did: Did, room: f32) {
+    let look = s.look
+    let time = time_label(did.at(), s.clock)
+    let post: Option<str> = if did.meta is .Some(m) && m.post_id is .Some(id) { .Some("/posts/$id") } else { .None }
+    if did.detail is .Some(_) || did.files_changed.len() > 0 {
+        fold(s, mut v, "did-${did.id}", did.summary, time, room) { mut v =>
+            if did.detail is .Some(more) { paragraph(mut v, "more", more, look.ink) }
+            if did.files_changed.len() > 0 { paragraph(mut v, "files", "Changed: ${std.text.join(did.files_changed, ", ")}", look.ink_3) }
+            if did.way_back(s) is .Some(back) { do_button(s, mut v, "back", "Take it back", false, back) }
+                else if post is .Some(to) { link_of(mut v, "post", "Open the post", TEXT, 14.0, look.ink_2, .Go { to: to.clone() }) }
+        }
+        return
+    }
+    in_column(mut v, "did-${did.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 43.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            if post is .Some(to) { v.on_click(.Go { to: to.clone() }); v.describe(0u8, "${did.summary}, $time") }
+            strong(mut v, "summary", did.summary, look.ink)
+            words(mut v, "time", time, TEXT, 13.0, look.ink_3)
+        }
+        line(mut v, "under", look)
+    }
+}
+
+/// Until it was taken.
+priv fn Did.way_back(d: Did, s: Studio) -> Option<Decision> {
+    if s.taken_back.contains(d.id) { return .None }
+    if d.yes is .Some(yes) && yes.back is .Some(back) { .Some(.TakeBack { line: d.id, action: back.action.clone(), input: ground.js.compact(back.input) }) } else { .None }
+}

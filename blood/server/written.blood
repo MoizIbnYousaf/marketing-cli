@@ -1,0 +1,96 @@
+/// What somebody writes in the folders of the project, told to the open screens: an agent uses its own tools there and
+/// tells nobody. What Studio writes itself is heard a second time, and then the screens only look again.
+namespace server.written
+
+/// An area of the marketing, as the files that say how it stands: one, or every one of the folder that ends so. The pages
+/// drawn from them also change when somebody only reads. The CMO that has read a message is at work on it when somebody
+/// else than Studio wrote one: `doing`.
+struct Area { folder: str, file: str = "", ends: Vec<str> = [".json"], doing: str, tells: Option<str> = .None }
+priv fn areas_in(folder: str) -> Vec<Area> {
+    let all: Vec<Area> = [
+        .{ folder: "marketing", file: "growth.json", doing: "Working on the marketing plan" }
+        .{ folder: "marketing", file: "notebook.json", doing: "Working on the Notebook" }
+        .{ folder: "marketing", file: "leads/leads.json", doing: "Working on the leads", tells: .Some("leads-changed") }
+        .{ folder: ".seo", doing: "Working on Search" }
+        .{ folder: ".aeo", ends: [".json", ".md"], doing: "Working on AEO" }
+        .{ folder: "teardowns", doing: "Taking a brand apart" }
+    ]
+    [a.clone() for a in all if a.folder == folder]
+}
+/// Who wrote in an area since it was looked at last.
+@derive(Copy, Eq)
+enum Writer { Nobody, Studio, Another }
+
+/// Every file of it, and when it was changed last. One that is gone in this moment is none.
+priv fn Area.stands(a: Area) -> Vec<(str, i64)> needs { core.Place, std.sys.Fs } {
+    let (dir, out): (str, Vec<(str, i64)>) = ("${core.Place.root()}/${a.folder}", [])
+    let files: Vec<str> = if a.file == "" { core.disk.below(dir) } else { [a.file.clone()] }
+    for f in files {
+        if !a.ends.any({ e => f.ends_with(e) }) { continue }
+        let there = std.sys.Fs.stat("$dir/$f") catch { std.sys.IoError { .. } => continue }
+        out.push((f.clone(), there.modified.ns))
+    }
+    out
+}
+/// Since `before`, which is now afterwards.
+fn Area.written_by(a: Area, mut before: Vec<(str, i64)>) -> Writer needs { core.Place, server.turns.Turns, std.sys.Fs } {
+    let now = a.stands()
+    let fresh = [f.1 for f in now if !before.contains(f)]
+    before = now
+    if fresh.any({ at => !server.turns.Turns.is_own(std.time.Timestamp { ns: at }) }) { return .Another }
+    if fresh.len() > 0 { .Studio } else { .Nobody }
+}
+
+/// Until Studio stops. Whoever builds a page that reads files gives their folder a line here.
+/// `database`: whoever is at work is written there, over a connection of its own.
+pub fn watch(database: str) needs { Eyes } {
+    scope {
+        let brand = fork { until_stopped(database, "brand", ["brand-file-changed"]) }
+        let marketing = fork { until_stopped(database, "marketing", ["marketing-plan-changed", "notebook-changed"]) }
+        let seo = fork { until_stopped(database, ".seo", ["seo-changed"]) }
+        let aeo = fork { until_stopped(database, ".aeo", ["aeo-changed"]) }
+        let teardowns = fork { until_stopped(database, "teardowns", ["teardowns-changed"]) }
+        let look = fork { until_stopped(database, ".mktg/look", ["notebook-changed"]) }
+        // What was made for the person may stand in these too.
+        let content = fork { until_stopped(database, "content", []) }
+        let assets = fork { until_stopped(database, "assets", []) }
+        let public = fork { until_stopped(database, "public", []) }
+        brand.join_ok(); marketing.join_ok(); seo.join_ok(); aeo.join_ok(); teardowns.join_ok(); look.join_ok(); content.join_ok(); assets.join_ok(); public.join_ok()
+    }
+}
+bundle Sees = { core.Place, server.made.Desk, server.live.Shows, server.turns.Turns, std.os.Libc, std.sys.Fs, std.sys.Stdio }
+bundle Eyes = { Sees, server.sending.Beside, std.tasks.Tasks }
+
+priv fn until_stopped(database: str, name: str, tells: Vec<str>) needs { Eyes } {
+    folder(name, tells, { => !std.tasks.scope_cancelled() }, { doing => at_work(database, doing) })
+}
+priv fn at_work(database: str, doing: str) needs { Eyes } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } {
+        core.agents.command_ran(doing) catch { r => server.sending.say("That the CMO works is not shown", r) }
+    }
+}
+
+/// `goes_on` is asked about three times a second. `at_work` hears what somebody else than Studio works on.
+priv fn folder(name: str, tells: Vec<str>, goes_on: || -> bool, at_work: str -> ()) needs { Sees } {
+    let areas = areas_in(name)
+    let before = [a.stands() for a in areas]
+    ground.watching.watch_folder("${core.Place.root()}/$name", goes_on, { =>
+        for kind in tells { server.live.show(kind, Heard {}) }
+        server.made.list_may_differ()
+        for i in 0..areas.len() {
+            let was = before[i].clone()
+            let who = areas[i].written_by(mut was)
+            before[i] = was
+            if who != .Nobody && areas[i].tells is .Some(kind) { server.live.show(kind, Heard {}) }
+            if who == .Another { at_work(areas[i].doing) }
+        }
+        true
+    }) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("What others write in $name/ is seen only when a page is opened again (${core.disk.why(kind)})")
+    }
+}
+
+/// `eventType` marks what only a folder told: nobody knows who wrote it, or that it is more than a file that was read.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Heard { event_type: str = "change" }

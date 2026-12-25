@@ -1,0 +1,90 @@
+/// One page or file of the open web, asked for the way an address of a stranger has to be: never inside this computer or
+/// the network around it, also not by a name or a redirect that leads there, and never more than fits.
+namespace core.fetch
+
+pub bundle Web = { core.calls.Line, std.sys.Dns }
+
+pub struct Limits {
+    pub headers: Vec<str> = []
+    /// Goes along as `Authorization: Bearer`, and only to the place that was asked first.
+    pub key: Option<std.Redacted<str>> = .None
+    pub timeout_ms: u64 = 30_000
+    pub max_bytes: u64 = 10_485_760
+    /// What [[invented]] says.
+    pub invented: str = ""
+}
+
+/// `url`: where it was found after a redirect. `kind`: what the server calls it, as in `text/html; charset=utf-8`.
+pub struct Got { pub url: str, pub kind: str, pub bytes: Vec<u8> }
+pub fn Got.text(g: Got) -> str needs { ground.text.Icu } { core.letters.text(g.bytes, g.kind) }
+
+/// `asks_for_a_person`: the site wants to know whether a person is there. Whoever reads it for an agent stops then.
+@derive(std.Show)
+pub struct Missed { pub why: str, pub asks_for_a_person: bool = false }
+
+pub fn get(url: str, l: Limits) -> Got needs { Web } fails { Missed } {
+    let at = open(url)?
+    let a = visit("GET", at, l)?
+    if is_elsewhere(a) {
+        // One hop at most, and it is looked at like the first one.
+        let to = a.header("location") ?? fail Missed { why: "Redirect without Location header (${a.status})" }
+        let next = std.url.resolve(at.text, to) catch { std.Malformed { .. } => fail Missed { why: "Invalid redirect target: ${ground.text.first_units(to, 200)}" } }
+        let first = at.origin()
+        at = open(next.text) catch { Missed { why, .. } => fail Missed { why: "Redirect rejected: $why" } }
+        let again = l.clone()
+        if at.origin() != first { again.key = .None }
+        a = visit("GET", at, again) catch { Missed { why, .. } => fail Missed { why: "After a redirect: $why" } }
+        if is_elsewhere(a) { fail Missed { why: "Redirect chain longer than one hop (HTTP ${a.status})" } }
+    }
+    if a.status < 200 || a.status > 299 {
+        fail Missed { why: "HTTP ${a.status}", asks_for_a_person: a.header("x-vercel-mitigated") == .Some("challenge") || a.header("cf-mitigated") == .Some("challenge") }
+    }
+    .{ url: at.text.clone(), kind: a.header("content-type") ?? "", bytes: a.body }
+}
+priv fn is_elsewhere(a: ground.web.Answer) -> bool { a.status >= 300 && a.status < 400 }
+
+/// Whether something answers there, and with what. Nothing of the page is read, and no redirect is followed.
+pub fn status(url: str, l: Limits) -> u16 needs { Web } fails { Missed } {
+    let at = open(url)?
+    let a = visit("HEAD", at, l)?
+    // Some places know no HEAD.
+    if a.status == 405 { visit("GET", at, l)?.status } else { a.status }
+}
+
+priv fn open(url: str) -> std.url.Url fails { Missed } { core.public.url(url) catch { core.public.Closed { why } => fail Missed { why } } }
+
+priv fn visit(method: str, at: std.url.Url, l: Limits) -> ground.web.Answer needs { Web } fails { Missed } {
+    let r = ground.web.Request { method: method.clone(), url: at.text.clone(), headers: l.headers.clone(), timeout_ms: l.timeout_ms, max_bytes: l.max_bytes }
+    if l.key is .Some(key) { r.headers.push("Authorization: Bearer ${key.expose()}") }
+    if stand_in(at, l.invented) is .Some(here) { r.url = here } else { r.leads = leads(at)? }
+    core.calls.Line.ask(r) catch {
+        ground.web.Error.Refused { why } => fail Missed { why: "Fetch failed: $why" }
+        ground.web.Error.NotSent { why } => fail Missed { why: "Fetch failed: $why" }
+        ground.web.Error.NoAnswer { why, .. } => fail Missed { why: "Fetch failed: $why" }
+        ground.web.Error.TooLarge => fail Missed { why: "Response body exceeds ${l.max_bytes} byte cap" }
+    }
+}
+
+/// Where the name leads by now. The request goes to these addresses and looks the name up no second time, so a name that
+/// leads elsewhere a moment later does not get in either.
+priv fn leads(at: std.url.Url) -> Option<str> needs { Web } fails { Missed } {
+    let host = at.host.replace("[", "").replace("]", "")
+    if host.contains(":") || ground.rx.of(r"^\d+(?:\.\d+){3}$", "").test(host) { return .None }
+    let found = std.sys.Dns.resolve(host) catch { _ => fail Missed { why: "Fetch failed: nobody knows where $host is" } }
+    if found.is_empty() { fail Missed { why: "Fetch failed: nobody knows where $host is" } }
+    if found.view_of().any({ a => core.public.is_private(a) }) { fail Missed { why: "Blocked host: $host points into a private network" } }
+    let port: u16 = at.port ?? (if at.scheme == "https" { 443 } else { 80 })
+    .Some("$host:$port:${std.text.join([if a.contains(":") { "[$a]" } else { a.clone() } for a in found], ",")}")
+}
+
+/// Tests serve invented sites on this computer: `MKTG_START_TEST_SITE="https://tide.example=http://127.0.0.1:4310"`, several
+/// with a space between them. Only names that can never exist on the internet, and only this computer behind them.
+pub fn invented() -> str needs { std.sys.Env } { std.sys.Env.var("MKTG_START_TEST_SITE") ?? "" }
+priv fn stand_in(at: std.url.Url, invented: str) -> Option<str> {
+    let pair = ground.rx.of(r"^(https:\/\/[a-z0-9.-]+\.(?:example|test))=(http:\/\/127\.0\.0\.1:\d+)$", "")
+    for one in invented.split(" ") {
+        let f = pair.first(one, 0) ?? continue
+        if f.text(one, 1) == at.origin() { return .Some("${f.text(one, 2)}${at.text[at.origin().len()..at.text.len()]}") }
+    }
+    .None
+}

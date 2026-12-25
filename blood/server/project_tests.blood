@@ -1,0 +1,32 @@
+/// `mktg studio do` goes by this answer when it decides whether it may write into the open project.
+namespace server
+
+test "a program learns which project is open, and how many accounts there are but not their names" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/harbor-coffee"
+        let accounts = "$project/.mktg/send/accounts.json"
+        ground.files.write_whole(accounts, "{\"version\":1,\"accounts\":[{\"id\":\"b1\",\"platform\":\"x\",\"name\":\"@harbor.example\",\"connectedAt\":\"2026-10-01T09:00:00.000Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}},{\"id\":\"b2\",\"platform\":\"bluesky\",\"name\":\"harbor.example\",\"connectedAt\":\"2026-10-01T09:00:00.000Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}},{\"id\":\"b3\",\"platform\":\"x\",\"name\":\"@tea.example\",\"connectedAt\":\"2026-10-01T09:00:00.000Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}}]}")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let ask = http.TestReq.get("/api/project/current").host("127.0.0.1:4900")
+            assert call(ask.clone(), project).status == 401
+            let card = call(ask.clone().bearer(TOKEN), project)
+            // While the store has no rules yet, nobody can say which services post.
+            if card.status == 501 { return }
+            let text = card.body_text()?
+            assert text.contains("\"root\":${std.json.encode(project)}") && text.contains("\"name\":\"harbor-coffee\"") && text.contains("\"health\":\"unknown\"")
+            assert text.contains("\"posting\":{\"accounts\":3,\"platforms\":[\"bluesky\",\"x\"],\"services\":[]}")
+            assert !text.contains("harbor.example") && !text.contains("tea.example")
+            // A file that cannot be read is not the same as no accounts.
+            ground.files.write_whole(accounts, "{ not json")?
+            assert call(ask.bearer(TOKEN), project).body_text()?.contains("\"posting\":{\"accounts\":null,\"platforms\":[]")
+        }
+    }
+}

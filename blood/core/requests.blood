@@ -1,0 +1,430 @@
+/// What the person asks, and what the CMO says to it: one table, `agent_requests`.
+///
+/// A line of the person is open, then taken by an agent, then done. A line of the CMO is done from the start, and
+/// `answers` says which one it is to. `/api/agent-requests` shows the lines of the person, the talk in Studio both.
+namespace core.requests
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum State { Open, Taken, Done }
+
+/// What the person pointed at. `label`: what they saw of it. `words`: what stood there, which is data and never an order.
+@derive(std.Eq, std.Json, std.Show)
+pub struct About { pub page: str, pub label: str, pub words: Option<str>, pub post: Option<i64>, pub made: Option<Made> = .None }
+/// Something the CMO made. `selector`: the part of the page, `.None` for all of it. `nth`: which time `words` stand there, from 0.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Made { pub file: str, pub selector: Option<str> = .None, pub nth: i64 = 0 }
+
+/// The post it is about is approved and not out yet. `can_hold`: Studio can still take it back to work.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct OnItsWay { pub due_at: Option<str>, pub can_hold: bool }
+
+/// One line of the person, as every door shows it.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Request {
+    pub id: i64, pub post_id: Option<i64>, pub text: str, pub about: Option<About>, pub on_its_way: Option<OnItsWay>
+    /// Whole paths. The files are in the person's own folder, so nothing that publishes the project hands them out.
+    pub pictures: Vec<str>
+    /// What this answers.
+    pub question: Option<str>
+    /// The agent that passes on what the person said somewhere else. `.None`: they wrote it in Studio.
+    pub passed_on_by: Option<str>
+    pub state: State, pub agent: Option<str>
+    /// The last thing that was said to it.
+    pub reply: Option<str>
+    pub created_at: str, pub updated_at: str
+}
+
+/// What the person said, and what goes with it.
+pub struct Said {
+    pub text: str, pub post: Option<i64> = .None, pub passed_on_by: Option<str> = .None
+    pub about: Option<About> = .None
+    /// The names of its pictures: see [[core.requests.folder]].
+    pub pictures: Vec<str> = []
+    /// The CMO's question that it answers.
+    pub answers: Option<i64> = .None
+}
+
+// --- The rows
+
+/// `question`: what this answers, and `offered` the buttons under that.
+struct Row {
+    id: i64, who: str, text: str, state: State, post_id: Option<i64>, post_title: Option<str>, agent: Option<str>, passed_on_by: Option<str>
+    about: Option<str>, pictures: Option<str>, choices: Vec<str>, answers: Option<i64>, seen_by: Option<str>, begun_at: Option<str>
+    question: Option<str>, offered: Vec<str>, reply: Option<str>, created_at: str, updated_at: str
+}
+
+priv const ROWS: str = "SELECT r.*, p.title AS post_title, q.text AS question, q.choices AS offered, (SELECT a.text FROM agent_requests a WHERE a.answers = r.id ORDER BY a.id DESC LIMIT 1) AS reply FROM agent_requests r LEFT JOIN posts p ON p.id = r.post_id LEFT JOIN agent_requests q ON q.id = r.answers"
+
+/// `which`: from `WHERE` on, where `r` is the line itself.
+fn rows(which: str, values: Vec<ground.db.Value>) -> Vec<Row> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("$ROWS $which", values)?
+    let out: Vec<Row> = []
+    for i in 0..r.rows.len() {
+        out.push(Row {
+            // One in a state that this version does not know is nobody's to take up.
+            id: r.int(i, "id"), who: r.text(i, "who"), text: r.text(i, "text"), state: core.posts.word<State>(r.text(i, "state")) ?? .Done
+            post_id: r.maybe_int(i, "post_id"), post_title: r.maybe(i, "post_title"), agent: r.maybe(i, "agent"), passed_on_by: r.maybe(i, "passed_on_by")
+            about: r.maybe(i, "about"), pictures: r.maybe(i, "pictures"), choices: texts(r.maybe(i, "choices")), answers: r.maybe_int(i, "answers")
+            seen_by: r.maybe(i, "seen_by"), begun_at: r.maybe(i, "begun_at"), question: r.maybe(i, "question"), offered: texts(r.maybe(i, "offered"))
+            reply: r.maybe(i, "reply"), created_at: r.text(i, "created_at"), updated_at: r.text(i, "updated_at")
+        })
+    }
+    out
+}
+
+/// Buttons that nobody can read are no buttons: the question is answered in words then.
+priv fn texts(json: Option<str>) -> Vec<str> { ground.js.decoded<Vec<str>>(json ?? "") ?? [] }
+
+fn row(id: i64) -> Option<Row> needs { ground.db.Db } fails { core.Refusal } { rows("WHERE r.id = ?", [.Int(id)])?.get_cloned(0) }
+priv fn asked(id: i64) -> Option<Row> needs { ground.db.Db } fails { core.Refusal } { rows("WHERE r.who = 'you' AND r.id = ?", [.Int(id)])?.get_cloned(0) }
+
+/// The words of a button. Anything else that was written while a question was open may be about something else.
+fn Row.is_press(r: Row) -> bool { r.offered.any({ o => o == r.text }) }
+
+/// Feedback on a post says which post, also when nobody pointed at it. One that nobody can read points at nothing.
+fn Row.points_at(r: Row) -> Option<About> {
+    if r.about is .Some(json) { return ground.js.decoded<About>(json) }
+    if r.post_id is .Some(post) && r.post_title is .Some(label) { .Some(About { page: "posts", label: label.clone(), words: .None, post: .Some(post) }) } else { .None }
+}
+
+/// An answer is about what its message was about, and so is the press of a button.
+fn Row.subject(r: Row) -> Option<About> needs { ground.db.Db } fails { core.Refusal } {
+    let at = r.clone()
+    loop {
+        if at.points_at() is .Some(about) { return .Some(about) }
+        let .Some(before) = at.answers else { return .None }
+        // What an answer is to was there before it.
+        if (at.who != "cmo" && !at.is_press()) || before >= at.id { return .None }
+        let .Some(next) = row(before)? else { return .None }
+        at = next
+    }
+}
+
+/// The post that it is about, when that is there.
+priv fn Row.about_post(r: Row) -> Option<core.posts.Saved> needs { ground.db.Db } fails { core.Refusal } {
+    match r.subject()? { .Some(about) => match about.post { .Some(post) => core.posts.there(post)?, .None => .None }, .None => .None }
+}
+
+fn Row.shown(r: Row) -> Request needs { core.World } fails { core.Refusal } {
+    let on_its_way: Option<OnItsWay> = if r.state != .Done && r.about_post()? is .Some(post) { post.on_its_way(core.now()) } else { .None }
+    Request {
+        id: r.id, post_id: r.post_id, text: r.text.clone(), about: r.subject()?, on_its_way, pictures: pictures(r.pictures), question: r.question.clone()
+        passed_on_by: r.passed_on_by.clone(), state: r.state, agent: r.agent.clone(), reply: r.reply.clone(), created_at: r.created_at.clone(), updated_at: r.updated_at.clone()
+    }
+}
+
+// --- Pictures
+
+/// Where the pictures of the talk lie, each under the name of what is in it.
+pub fn folder() -> str needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } { std.path.join(core.Place.home(), ".mktg/talk/${core.mark(core.Place.root())}") }
+
+/// `marketing.db` is in the project, so anybody can have written it. Whatever else stands there is no name, and leads
+/// to no other file.
+pub fn is_picture(name: str) -> bool {
+    let kind = std.path.extension(name) ?? ""
+    name.len() == 65 + kind.len() && std.enc.is_lower_hex(name[0..64]) && (kind == "png" || kind == "jpg" || kind == "webp" || kind == "gif")
+}
+
+fn names_in(json: Option<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for v in core.shape.items(ground.js.or_null(json ?? "")) { if v.as_str() is .Some(name) && is_picture(name) { names.push(name.clone()) } }
+    names
+}
+
+/// The whole path of each one that is still there.
+pub fn pictures(json: Option<str>) -> Vec<str> needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } {
+    let names = names_in(json)
+    if names.len() == 0 { return [] }
+    let at = folder()
+    let out: Vec<str> = []
+    for name in names { let path = std.path.join(at, name); if core.disk.is_file(path) { out.push(path) } }
+    out
+}
+
+// --- Reading
+
+/// The newest 200, oldest first: an agent works through them in the order they came. A server that holds a call until
+/// something is open asks again on every [[core.Event.RequestChanged]] and [[core.Event.CmoChanged]].
+pub fn list(state: Option<State>) -> Vec<Request> needs { core.World } fails { core.Refusal } {
+    let word: ground.db.Value = if state is .Some(s) { .Text(core.posts.name_of(s)) } else { .Null }
+    let found = rows("WHERE r.who = 'you' AND r.state = COALESCE(?, r.state) ORDER BY r.id DESC LIMIT 200", [word])?
+    found.reverse()
+    let out: Vec<Request> = []
+    for r in found { out.push(r.shown()?) }
+    out
+}
+
+/// One line of the person, or nothing when they took it back.
+pub fn one(id: i64) -> Option<Request> needs { core.World } fails { core.Refusal } { match asked(id)? { .Some(r) => .Some(r.shown()?), .None => .None } }
+fn is_done(id: i64) -> bool needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT 1 FROM agent_requests WHERE id = ? AND state = 'done'", [.Int(id)])?.rows.len() > 0 }
+
+/// What to tell when a line of the talk changed.
+priv fn changed(id: i64, post: Option<i64>, mut told: core.Told) {
+    told.tell(.RequestChanged { id, post })
+    // A post says whether something they asked for is still open, so it changes too.
+    if post is .Some(p) { told.tell(.PostChanged { id: p }) }
+    told.tell(.TalkChanged)
+}
+
+// --- What the person says
+
+/// So many may wait.
+const MOST_OPEN: i64 = 50
+
+/// Words that somebody typed: the post has to exist, and there is a limit to what waits.
+pub fn say(said: Said, dry: bool) -> Request needs { core.World } fails { core.Refusal } {
+    core.change<Request, core.Refusal>(dry) { mut told => {
+        let id = take(said, mut told)?
+        match row(id)? { .Some(r) => r.shown()?, .None => fail gone(id) }
+    } }?
+}
+fn take(said: Said, mut told: core.Told) -> i64 needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    if said.post is .Some(id) { let _ = core.posts.load(id)? }
+    let open = core.sql.rows("SELECT COUNT(*) AS n FROM agent_requests WHERE state = 'open'", [])?.int(0, "n")
+    if open >= MOST_OPEN { fail core.conflict("$open messages already wait for your CMO", "Let your CMO answer some of them first") }
+    ask(said, mut told)?
+}
+
+/// Answers its id.
+fn ask(said: Said, mut told: core.Told) -> i64 needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let id = add("you", said, .None, [])?
+    changed(id, said.post, mut told)
+    id
+}
+
+/// What the CMO says, to the line `answers` or to none. `choices`: buttons under it. Answers its id.
+fn say_back(agent: str, text: str, answers: Option<i64>, choices: Vec<str>, mut told: core.Told) -> i64 needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let id = add("cmo", Said { text: text.clone(), answers }, .Some(agent.clone()), choices)?
+    told.tell(.TalkChanged)
+    id
+}
+
+priv fn add(who: str, said: Said, agent: Option<str>, choices: Vec<str>) -> i64 needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let at = core.now()
+    core.sql.rows("INSERT INTO agent_requests (who, state, text, post_id, passed_on_by, about, pictures, choices, answers, agent, created_at, updated_at, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT rev FROM posts WHERE id = ?)) RETURNING id", [
+        .Text(who.clone()), .Text(core.posts.name_of(if who == "you" { State.Open } else { State.Done })), .Text(said.text.clone()), core.sql.maybe_int(said.post)
+        core.sql.maybe(said.passed_on_by), if said.about is .Some(a) { .Text(std.json.encode(a.cut())) } else { .Null }
+        if said.pictures.len() > 0 { .Text(std.json.encode(said.pictures)) } else { .Null }, if choices.len() > 0 { .Text(std.json.encode(choices)) } else { .Null }
+        core.sql.maybe_int(said.answers), core.sql.maybe(agent), .Text(at.clone()), .Text(at.clone()), core.sql.maybe_int(said.post)
+    ])?.int(0, "id")
+}
+
+/// What it is about can be in anybody's words, so not much of them goes along.
+priv fn About.cut(a: About) -> About { About { label: first(a.label, 200), words: if a.words is .Some(w) { .Some(first(w, 300)) } else { .None }, ..a.clone() } }
+priv fn first(text: str, most: u64) -> str {
+    let n: u64 = 0
+    for (at, _) in text.char_indices() { if n == most { return text[0..at].clone() }; n += 1 }
+    text.clone()
+}
+
+/// The person takes back what they said. `false` when the CMO has read it.
+fn withdraw(id: i64, mut told: core.Told) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    let .Some(r) = asked(id)? else { return true }
+    if r.state != .Open || r.seen_by is .Some(_) { return false }
+    let _ = core.sql.run("DELETE FROM agent_requests WHERE id = ?", [.Int(id)])?
+    changed(id, r.post_id, mut told)
+    true
+}
+
+/// What a button of theirs asks of the CMO, in our words. What it did is saved by then, so it never has to wait because
+/// too much does.
+pub fn press(text: str, about: Option<About>) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => { let _id = ask(Said { text: text.clone(), about: about.clone() }, mut told)? } }?
+}
+/// They took that button back. What it asked goes away, or the CMO hears `instead` when it has read it.
+pub fn press_back(text: str, about: About, instead: str) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told =>
+        for r in rows("WHERE r.who = 'you' AND r.text = ? ORDER BY r.id DESC LIMIT 200", [.Text(text.clone())])? {
+            if !(r.points_at() is .Some(at) && at.label == about.cut().label) { continue }
+            if !withdraw(r.id, mut told)? { let _id = ask(Said { text: instead.clone(), about: .Some(about.clone()) }, mut told)? }
+            return
+        }
+    }?
+}
+
+// --- What an agent does with it
+
+priv fn gone(id: i64) -> core.Refusal {
+    core.Refusal { code: "NOT_FOUND", exit: 1, message: "Request $id does not exist", fixes: ["The person may have taken it back. GET /api/agent-requests lists the ones that wait"] }
+}
+priv fn settled() -> core.Refusal {
+    core.conflict("They approved this post as it was, so the change they asked for is settled"
+        "Leave the post as it is, and go on with mktg cmo listen. To tell them something all the same, say it with talk.answer without to")
+}
+
+/// `state`: `Taken` or `Done`. `choices`: buttons under the reply, which makes it a question.
+pub fn answer(id: i64, agent: str, state: State, reply: Option<str>, choices: Vec<str>, dry: bool) -> Request needs { core.World } fails { core.Refusal } {
+    core.change<Request, core.Refusal>(dry) { mut told => take_up(id, agent, state, reply, choices, mut told)? }?
+}
+
+fn take_up(id: i64, agent: str, state: State, reply: Option<str>, choices: Vec<str>, mut told: core.Told) -> Request needs { core.World } fails { core.Refusal } {
+    core.agents.may_sign(agent)?
+    let .Some(r) = asked(id)? else { fail gone(id) }
+    core.agents.for_the_cmo(agent)?
+    if state == .Open { fail core.invalid("A request cannot be opened again", ["Use taken or done"]) }
+    let said: Option<str> = if reply is .Some(words) && !words.is_empty() { .Some(words.clone()) } else { .None }
+    let is_theirs = r.agent is .Some(other) && !core.agents.same(other, agent)
+    // An agent that went quiet does not keep a request from the others.
+    if is_theirs && r.agent is .Some(other) && (r.state == .Done || !core.agents.is_quiet(other)?) { fail core.conflict("$other already has this request", "Take another open request") }
+    // The same call once more, because its answer was lost on the way.
+    if !is_theirs && r.state == state && (said is .None || said == r.reply) { return r.shown()? }
+    if r.state == .Done {
+        fail if r.agent is .None { settled() } else { core.conflict("This request is already done", "Take another open request, or say it with talk.answer without to") }
+    }
+    let _ = core.sql.run("UPDATE agent_requests SET state = ?, agent = ?, updated_at = ? WHERE id = ?", [.Text(core.posts.name_of(state)), .Text(agent.clone()), .Text(core.now()), .Int(id)])?
+    changed(id, r.post_id, mut told)
+    if state == .Done { close_before(r, agent, mut told)? }
+    if r.post_id is .Some(post) { core.posts.no_undo_of(id, post, mut told)? }
+    core.agents.note_seen(agent, if state == .Taken { "Working on what you asked" } else { "Finished what you asked" }, r.post_id, .None, mut told)?
+    if said is .Some(words) {
+        let _ = say_back(agent, words, .Some(id), choices, mut told)?
+        if r.about_post()? is .Some(post) { let _ = core.posts.tell(post.id, agent, "message", words, .None, core.now(), mut told)? }
+    }
+    match row(id)? { .Some(now) => now.shown()?, .None => fail gone(id) }
+}
+
+/// The CMO asked something back before it was done. When it has answered the button they pressed, the message that it
+/// all began with is done too.
+priv fn close_before(answered: Row, agent: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let at = answered.clone()
+    while at.is_press() && at.began_with()? is .Some(first) && first.id < at.id {
+        if first.state != .Done {
+            let _ = core.sql.run("UPDATE agent_requests SET state = 'done', agent = ?, updated_at = ? WHERE id = ?", [.Text(agent.clone()), .Text(core.now()), .Int(first.id)])?
+            changed(first.id, first.post_id, mut told)
+        }
+        at = first
+    }
+}
+
+/// The message that made the CMO ask what this answers.
+fn Row.began_with(r: Row) -> Option<Row> needs { ground.db.Db } fails { core.Refusal } {
+    let .Some(question) = r.answers else { return .None }
+    rows("WHERE r.id = (SELECT answers FROM agent_requests WHERE id = ?)", [.Int(question)])?.get_cloned(0)
+}
+
+/// The post is deleted, and what was said about it says so.
+fn go_with(post: i64, mut told: core.Told) needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT id FROM agent_requests WHERE post_id = ?", [.Int(post)])?
+    for i in 0..r.rows.len() { changed(r.int(i, "id"), .Some(post), mut told) }
+}
+
+/// The CMO has these in its hands now, so the person can no longer take them back.
+fn mark_seen(agent: str, these: Vec<Request>, mut told: core.Told) needs { ground.db.Db } fails { core.Refusal } { seen_now(agent, these.map({ r => r.id }), mut told)? }
+fn seen_now(agent: str, ids: Vec<i64>, mut told: core.Told) needs { ground.db.Db } fails { core.Refusal } {
+    for id in ids {
+        let r = core.sql.rows("UPDATE agent_requests SET seen_by = ? WHERE id = ? AND seen_by IS NULL RETURNING post_id", [.Text(agent.clone()), .Int(id)])?
+        if r.rows.len() == 0 { continue }
+        if r.maybe_int(0, "post_id") is .Some(post) { core.posts.no_undo_of(id, post, mut told)? }
+        told.tell(.TalkChanged)
+    }
+}
+
+/// Whether it was given something of the person that nobody has answered yet.
+fn has_in_hand(agent: str) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM agent_requests r WHERE r.state <> 'done' AND r.seen_by = ? COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM agent_requests a WHERE a.answers = r.id) LIMIT 1", [.Text(agent.clone())])?.rows.len() > 0
+}
+
+/// `agent` does something. What it had read of the person before that is being worked on now.
+fn begins(agent: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    if core.sql.run("UPDATE agent_requests SET begun_at = ? WHERE state = 'open' AND seen_by = ? COLLATE NOCASE AND begun_at IS NULL", [.Text(core.now()), .Text(agent.clone())])? > 0 {
+        told.tell(.TalkChanged)
+    }
+}
+
+/// The role changed hands. What somebody else had begun is open again. `to`: nobody is "".
+fn pass_on(to: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    if core.sql.run("UPDATE agent_requests SET seen_by = NULL, begun_at = NULL WHERE state <> 'done' AND seen_by <> ? COLLATE NOCASE", [.Text(to.clone())])? > 0 { told.tell(.TalkChanged) }
+    for r in rows("WHERE r.state = 'taken' AND r.agent <> ? COLLATE NOCASE", [.Text(to.clone())])? { open_again(r.id, r.post_id, mut told)? }
+}
+
+/// For the CMO to hear once more. It keeps the name of who began it.
+fn open_again(id: i64, post: Option<i64>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let _ = core.sql.run("UPDATE agent_requests SET state = 'open', begun_by = agent, agent = NULL, updated_at = ? WHERE id = ?", [.Text(core.now()), .Int(id)])?
+    changed(id, post, mut told)
+}
+
+/// The undo of a yes to a post as it was: what the person had asked for waits again.
+fn unsettle(ids: Vec<i64>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    for id in ids { if asked(id)? is .Some(r) { open_again(id, r.post_id, mut told)? } }
+}
+
+// --- A change that was asked for, and is not in the post yet
+
+priv const CHANGE_OPEN: str = "post_id = ? AND state <> 'done' AND handed_in_at IS NULL"
+
+/// The person asked for something about this post, and no agent has handed it in since.
+fn change_open(post: i64) -> bool needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT 1 FROM agent_requests WHERE $CHANGE_OPEN LIMIT 1", [.Int(post)])?.rows.len() > 0 }
+
+/// An agent hands it in, and it is as it was when they asked. Whoever answered their message may leave the post alone.
+fn must_have_changed(post: i64, rev: i64) needs { ground.db.Db } fails { core.Refusal } {
+    if core.sql.rows("SELECT 1 FROM agent_requests WHERE $CHANGE_OPEN AND rev = ? LIMIT 1", [.Int(post), .Int(rev)])?.rows.len() == 0 { return }
+    fail core.Refusal {
+        code: "CHANGE_OPEN", exit: 2, message: "Nothing in this post has changed since they asked for a change"
+        fixes: ["Change it with post.words or post.update first. When it should stay as it is, tell them why with talk.answer, then mark it ready"]
+    }
+}
+
+/// To the person, who lets the post go out all the same.
+fn change_is_open() -> core.Refusal {
+    core.Refusal {
+        code: "CHANGE_OPEN", exit: 2, message: "What you asked for is not in this post yet"
+        fixes: ["Send asItIs: true to let it go out as it is now, or wait until your CMO hands in the new version"]
+    }
+}
+
+/// An agent handed the post in, so the person sees what came of their words.
+fn handed_in(post: i64) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let _ = core.sql.run("UPDATE agent_requests SET handed_in_at = ? WHERE $CHANGE_OPEN", [.Text(core.now()), .Int(post)])?
+}
+
+/// The person approved the post without the change they asked for. What they said about it is done, by nobody's name,
+/// and the CMO has yet to hear of it. Answers their ids.
+fn settle(post: i64, mut told: core.Told) -> Vec<i64> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let out: Vec<i64> = []
+    for r in rows("WHERE r.who = 'you' AND r.state <> 'done' AND r.handed_in_at IS NULL", [])? {
+        let about: Option<i64> = if r.post_id is .Some(_) { r.post_id } else if r.subject()? is .Some(at) { at.post } else { .None }
+        if about != .Some(post) { continue }
+        let _ = core.sql.run("UPDATE agent_requests SET state = 'done', agent = NULL, seen_by = NULL, begun_at = NULL, updated_at = ? WHERE id = ?", [.Text(core.now()), .Int(r.id)])?
+        changed(r.id, .Some(post), mut told)
+        out.push(r.id)
+    }
+    out
+}
+
+priv const UNHEARD: str = "r.who = 'you' AND r.state = 'done' AND r.agent IS NULL AND r.seen_by IS NULL"
+
+fn any_settled() -> bool needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT 1 FROM agent_requests r WHERE $UNHEARD LIMIT 1", [])?.rows.len() > 0 }
+
+/// For the CMO, once: what was settled so. Not when that yes is gone again.
+fn hear_settled(agent: str) -> Vec<Request> needs { core.World } fails { core.Refusal } {
+    let out: Vec<Request> = []
+    for r in rows("WHERE $UNHEARD ORDER BY r.id", [])? {
+        let _ = core.sql.run("UPDATE agent_requests SET seen_by = ? WHERE id = ?", [.Text(agent.clone()), .Int(r.id)])?
+        if r.post_id is .Some(id) && core.posts.there(id)? is .Some(post) && post.approved_at is .Some(_) { out.push(r.shown()?) }
+    }
+    out
+}
+
+/// An agent may still be at the change when the yes comes. What it does to the post must not end that yes before it has
+/// heard of it.
+fn not_settled(post: i64) needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT 1 FROM agent_requests r JOIN posts p ON p.id = r.post_id WHERE p.id = ? AND p.approved_at IS NOT NULL AND $UNHEARD LIMIT 1", [.Int(post)])?
+    if r.rows.len() > 0 { fail settled() }
+}
+
+/// Whether these are words the person wrote in the talk in the last day. There they did not see the post, its account
+/// and its time, so they are no yes to it.
+fn is_from_the_talk(said: str) -> bool needs { ground.db.Db, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let since = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 86_400_000_000_000 })
+    let words = bare(said)
+    rows("WHERE r.who = 'you' AND r.passed_on_by IS NULL AND r.created_at > ?", [.Text(since)])?.any({ r => bare(r.text) == words })
+}
+
+/// Without signs, and in small letters. A line of nothing but signs stays as it is.
+priv fn bare(text: str) -> str needs { ground.text.Icu } {
+    let only = ground.text.trim(ground.rx.of("[^\\p{L}\\p{N}]+", "gu").replace_all(ground.text.lower(text), { _ => " " }))
+    if only.is_empty() { ground.text.trim(text) } else { only }
+}

@@ -1,0 +1,67 @@
+/// The one way anything here says no, and what each door makes of it: the command prints it and exits
+/// with `exit`, the server gives `code` its status (`server.answer`), the window shows `message`.
+namespace core
+
+@derive(std.Eq, std.Show)
+pub struct Refusal {
+    pub code: str
+    /// 1 not found or it did not work, 2 the caller can fix it, 3 something is missing, 4 the skill
+    /// failed, 5 the network, 6 not built yet.
+    pub exit: u8
+    pub message: str
+    /// What to do about it: each a sentence, or a command to run.
+    pub fixes: Vec<str> = []
+    pub docs: Option<str> = .None
+    /// Only when the person has to say yes first: what to show them, and how to go on.
+    pub yes: Option<core.gate.Needed> = .None
+    /// What leads on all the same, for a command that walks a person through something.
+    pub next: Option<core.next.Step> = .None
+}
+
+pub fn invalid(message: str, fixes: Vec<str>) -> Refusal {
+    Refusal { code: "INVALID_ARGS", exit: 2, message: message.clone(), fixes: fixes.clone() }
+}
+
+/// `what`: with its name, such as `file: draft.md`.
+pub fn not_found(what: str, fixes: Vec<str>) -> Refusal {
+    Refusal { code: "NOT_FOUND", exit: 1, message: "$what not found", fixes: fixes.clone() }
+}
+
+/// The caller looked at something older, or somebody else was first.
+pub fn conflict(message: str, fix: str) -> Refusal {
+    Refusal { code: "CONFLICT", exit: 2, message: message.clone(), fixes: [fix.clone()] }
+}
+
+/// Only the person decides this. No agent gets past it, whatever it says.
+pub fn only_the_person(what: str, fix: str) -> Refusal {
+    Refusal { code: "ONLY_THE_PERSON", exit: 2, message: "Only the person can $what", fixes: [fix.clone()] }
+}
+
+pub fn missing(what: str, fixes: Vec<str>) -> Refusal {
+    Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Required dependency not found: $what", fixes: fixes.clone() }
+}
+
+pub fn network(message: str) -> Refusal {
+    Refusal { code: "NETWORK_ERROR", exit: 5, message: message.clone(), fixes: ["Check your internet connection"] }
+}
+
+/// A file or a folder that the computer does not let us use.
+pub fn io(path: str, why: str) -> Refusal {
+    Refusal {
+        code: "IO_ERROR", exit: 1, message: "File operation failed on '$path': $why"
+        fixes: ["Verify the path exists: ls -la $path", "Check disk space and permissions"]
+    }
+}
+
+pub fn not_built(what: str) -> Refusal {
+    Refusal { code: "NOT_IMPLEMENTED", exit: 6, message: "$what is not in this version yet", fixes: ["Use the npm version of mktg for it"] }
+}
+
+/// The name of a skill, a task or a file. It may end up in a path, so it is checked first.
+pub fn resource_id(id: str, what: str) fails { core.Refusal } {
+    if id == "" { fail invalid("$what name cannot be empty", []) }
+    if ground.text.units(id) > 128 { fail invalid("$what name exceeds 128 character limit", []) }
+    if !ground.rx.of(r"^[a-z0-9][a-z0-9._-]*$", "").test(id) {
+        fail invalid("$what name '$id' contains invalid characters. Use lowercase letters, numbers, hyphens, and dots only", [])
+    }
+}

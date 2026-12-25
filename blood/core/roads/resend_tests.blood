@@ -1,0 +1,127 @@
+namespace core.resend
+
+const HTML: str = "<p>We open at <b>nine</b> from Monday.</p>"
+const TO_ANA: str = "{\"from\":\"Harbor Coffee <hello@harborcoffee.example>\",\"to\":\"ana@example.com\",\"subject\":\"New hours\"}"
+
+test "an email is what the TypeScript program makes of the same item, so both know it by one key" {
+    for (content, metadata, mail) in [
+        (HTML, TO_ANA, "{\"from\":\"Harbor Coffee <hello@harborcoffee.example>\",\"to\":\"ana@example.com\",\"subject\":\"New hours\",\"html\":\"$HTML\"}")
+        ("Hi Ana, 3 < 5 & more", "{\"to\":[\"a@b.example\"],\"text\":null,\"x\":1}", "{\"from\":\"noreply@example.com\",\"to\":[\"a@b.example\"],\"subject\":\"Published via mktg\",\"text\":null,\"html\":\"Hi Ana, 3 < 5 & more\"}")
+        ("Hi Ana, 3 < 5 & more", "{\"reply_to\":\"r@b.example\",\"cc\":\"c@b.example\"}", "{\"from\":\"noreply@example.com\",\"to\":\"\",\"subject\":\"Published via mktg\",\"cc\":\"c@b.example\",\"reply_to\":\"r@b.example\",\"text\":\"Hi Ana, 3 < 5 & more\"}")
+        ("caf&eacute;", "null", "{\"from\":\"noreply@example.com\",\"to\":\"\",\"subject\":\"Published via mktg\",\"html\":\"caf&eacute;\"}")
+    ] { assert ground.js.compact(email(core.roads.an_item(content, metadata))) == mail }
+}
+
+test "an email goes out once, and every answer says what is known and what to do" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("resend")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-resend.json"
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            // What goes wrong, whether it is a dry run, the hours that go by first, what is said, and how many emails there are then.
+            for (content, wrong, dry, hours, says, there) in [
+                ("one", "", true, 0i64, "skipped: Would send: one...", 0u64)
+                ("one", "", false, 0, "sent: Resend took it (id-1)", 1)
+                ("one", "", false, 100, "skipped: already-sent on ", 1)
+                ("two", "refused", false, 0, "failed: Resend did not take it. HTTP 403: Not with [hidden]. Nothing was sent.", 0)
+                ("two", "not sent", false, 0, "failed: Resend did not take it. This computer could not reach it. Nothing was sent.", 0)
+                ("two", "broken", false, 0, "failed: No clear answer from Resend, so this may have gone out. HTTP 503: Oops [hidden]. Run the same again within a day: it has the same key, and Resend sends it only once.", 1)
+                ("two", "", true, 0, "skipped: Would try again what got no clear answer on ", 1)
+                ("two", "too many", false, 0, "failed: Resend did not take it. HTTP 429: Too many requests. Whether the first try went out is still not known.", 1)
+                ("two", "", false, 0, "sent: Resend took it (id-2)", 1)
+                ("three", "eaten", false, 0, "failed: No clear answer from Resend, so this may have gone out. It did not answer in time. Run", 0)
+                ("three", "", false, 24, "failed: Resend gave no clear answer on ", 0)
+                ("three", "", true, 0, "failed: Resend gave no clear answer on ", 0)
+            ] {
+                std.sim.ClockCtrl.advance(hours.to_u64() * 3_600_000 * 1_000_000)
+                core.roads.goes_wrong([wrong.clone()], 0, file)
+                let told = core.roads.go("resend", core.roads.a_run(tmp.path(), [core.roads.an_item(content, TO_ANA)], !dry))
+                assert core.roads.lines(told).starts_with(says) && core.roads.times("\"$content\"") == there
+                assert told.results[0].is_there() == says.contains("already-sent")
+            }
+        }
+    } }
+}
+
+test "people in one to never see each other, and somebody who has it does not get it again" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("resend")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-resend.json"
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            let THREE = "\"to\":[\"ana@example.com\",\"ben@example.com\",\"cem@example.com\",\"ana@example.com\"]"
+            for (content, more, wrong, dry, says, calls) in [
+                ("one", "", "", true, "skipped: Would send to 3 people, each in an email of their own: one...", 0u64)
+                ("one", "", "too fast||refused", false, "failed: 2 of 3 went out now. ben@example.com: Resend did not take it. HTTP 403: Not with [hidden]. Nothing was sent.", 4)
+                ("one", "", "", true, "skipped: Would send to 1 person, each in an email of their own", 0)
+                ("one", "", "", false, "sent: Resend took it (id-3)", 1)
+                ("one", "", "", false, "skipped: already-sent on ", 0)
+                ("two", ",\"cc\":\"dan@example.com\"", "", false, "failed: Each of the 3 people in metadata.to gets an email of their own, so cc and bcc would get it 3 times.", 0)
+            ] {
+                core.roads.goes_wrong([w.clone() for w in wrong.split("|")], 0, file)
+                let told = core.roads.go("resend", core.roads.a_run(tmp.path(), [core.roads.an_item(content, "{$THREE$more}")], !dry))
+                assert core.roads.lines(told).starts_with(says) && core.roads.Away.see().calls == calls
+            }
+            let got = core.roads.Away.see().got
+            assert got.len() == 3 && got.all({ g => core.shape.child(g.body, "to").as_str() is .Some(_) })
+            // What an older version sent to all of them at once is not sent again.
+            let TWO = "{\"to\":[\"ana@example.com\",\"ben@example.com\"]}"
+            let mark = core.book.key("winter-hours", ground.js.compact(email(core.roads.an_item("old", TWO))), [], [])
+            ground.files.write_whole(file, "{\"version\":1,\"campaign\":\"winter-hours\",\"catalog\":\"resend\",\"sent\":{\"$mark\":{\"postedAt\":\"2026-11-01T00:00:00.000Z\",\"providers\":[\"resend\"],\"remoteId\":\"old-1\"}}}")?
+            assert core.roads.go("resend", core.roads.a_run(tmp.path(), [core.roads.an_item("old", TWO)], true)).results[0].is_there()
+        }
+    } }
+}
+
+test "nobody gets an email who asked to be left alone, wherever they stand in it, and nobody does when that cannot be known" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("resend")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/marketing/leads")?
+        let leads = "${tmp.path()}/marketing/leads/leads.json"
+        let print = ground.hash.hmac_sha256(std.bytes.of_str("s"), std.bytes.of_str("ana@example.com"))
+        ground.files.write_whole(leads, "{\"version\":1,\"forgotten\":{\"salt\":\"s\",\"prints\":[\"$print\"]}}")?
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            for (metadata, goes) in [
+                (TO_ANA, false), ("{\"to\":\"ben@example.com\",\"cc\":[\"cem@example.com\",\"Ana <ANA@example.com>\"]}", false), ("{\"to\":\"ben@example.com\",\"bcc\":\"\\tana@example.com\"}", false)
+                ("{\"to\":\"ben@example.com\",\"reply_to\":\"ana@example.com\"}", true), ("{\"to\":[\"ben@example.com\"],\"subject\":\"About ana@example.com\"}", true)
+            ] {
+                for confirm in [false, true] {
+                    let told = core.roads.go("resend", core.roads.a_run(tmp.path(), [core.roads.an_item(HTML, metadata)], confirm))
+                    assert (told.failed == 0) == goes && (goes || core.roads.lines(told).contains("asked to be left alone, or their company did. Take them out of this email. Nothing was sent."))
+                }
+            }
+            assert core.roads.Away.see().got.len() == 2 && core.roads.times("ana@example.com") == 2
+            ground.files.write_whole(leads, "{ half")?
+            let told = core.roads.go("resend", core.roads.a_run(tmp.path(), [core.roads.an_item("Hi", "{\"to\":\"cem@example.com\"}")], true))
+            assert core.roads.lines(told).starts_with("failed: Nobody can look up who asked to be left alone: marketing/leads/leads.json is damaged") && core.roads.Away.see().got.len() == 2
+        }
+    } }
+}
+
+test "without a key, with a broken book or while another run is at it, nothing is asked" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("resend")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-resend.json"
+        let run = core.roads.a_run(tmp.path(), [core.roads.an_item("Hi", TO_ANA), core.roads.an_item("Ho", TO_ANA)], true)
+        provide { core.roads.Wire, core.calls.Kept } {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+                let told = core.roads.go("resend", run)
+                assert core.roads.lines(told) == "failed: RESEND_API_KEY not set\nfailed: RESEND_API_KEY not set" && told.errors.len() == 2
+            }
+            provide { std.sys.Env.Fixed(core.roads.keys()?) } {
+                let held = core.turns.hold_for(file, "Resend", 0)?
+                let told = core.roads.go("resend", run)
+                held.release()
+                assert told.failed == 2 && told.errors[0].starts_with("Another mktg publish run (pid ") && told.errors[0].contains("is sending this campaign to Resend (lock $file.lock). Nothing was sent.")
+                std.sys.Fs.make_dir_all("${tmp.path()}/.mktg/publish")?
+                ground.files.write_whole(file, "{ half")?
+                let broken = core.roads.go("resend", run)
+                assert broken.failed == 2 && broken.errors[0].starts_with("$file is unreadable (") && broken.errors[0].contains("). It says which emails went out already, so nothing was sent. Look at it, ")
+                assert core.disk.text_or_none(file) == .Some("{ half") && !core.disk.exists("$file.lock")
+            }
+        }
+        assert core.roads.Away.see().calls == 0
+    } }
+}

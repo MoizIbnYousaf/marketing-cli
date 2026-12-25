@@ -1,0 +1,25 @@
+/// Where a word begins and ends, in any writing.
+namespace core.edges
+
+/// The letters of writing that puts no spaces between words.
+pub const UNSPACED: str = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}"
+const HANGUL: str = r"\p{Hangul}"
+/// A run of these is one word: ライン is not in オンライン.
+const KATAKANA: str = r"[\p{Katakana}ー]"
+
+/// A pattern for words that stand on their own: "ad" is not in "made", and 廉价 is in 这是廉价咖啡.
+pub fn on_its_own(words: str) -> str { on_its_own_among(words, r"[\p{L}\p{N}]") }
+/// `letter`: what a word goes on with.
+pub fn on_its_own_among(words: str, letter: str) -> str {
+    // They stand right beside a word in other letters, such as the endings of Korean.
+    let beside = "[$UNSPACED${HANGUL}ー]"
+    let spaced = "(?!$beside)$letter"
+    let begins = "(?:(?<!$spaced)|(?=$beside))(?!(?<=$KATAKANA)$KATAKANA|(?<=$HANGUL)$HANGUL)"
+    let ends = "(?:(?!$spaced)|(?<=$beside))(?!(?<=$KATAKANA)$KATAKANA)"
+    "$begins(?:$words)$ends"
+}
+
+/// Finds a word or a name on its own, in small letters or capitals.
+pub fn finder(word: str) -> ground.rx.Pattern { ground.rx.of(on_its_own(literally(word)), "iu") }
+/// The words as a pattern that finds these letters and no others.
+pub fn literally(words: str) -> str { ground.rx.of(r"[.*+?^${}()|[\]\\]", "g").replace_all(words, { f => "\\${f.text(words, 0)}" }) }

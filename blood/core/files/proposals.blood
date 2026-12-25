@@ -1,0 +1,152 @@
+/// What Search and AI answers find, made ready for the one plan. Both go through here, so they keep to its limits and
+/// wait for the same yes.
+namespace core.proposals
+
+/// What it takes of the person: to read it, to change a setting, or to send it.
+@derive(std.Copy)
+pub enum Takes { Read, Setting, Send }
+priv fn Takes.minutes(t: Takes) -> f64 { match t { .Read => 15.0, .Setting => 45.0, .Send => 45.0 } }
+priv fn Takes.needs(t: Takes) -> str {
+    match t { .Read => "Read it before it goes out", .Setting => "Change the setting. Your CMO writes out how", .Send => "Send what your CMO writes for you" }
+}
+
+/// `seen`: false for what somebody estimates.
+@derive(std.Json)
+pub struct Proof { pub text: str, pub url: Option<str>, pub seen: bool }
+
+/// One move as `mktg grow propose` takes it.
+@derive(std.Json)
+pub struct Move {
+    pub id: str
+    pub source: str
+    pub stage: str
+    pub title: str
+    pub proof: Vec<Proof>
+    pub ours: str
+    pub needs: str
+    pub minutes: f64
+    pub cost: f64
+    pub sign: str
+    pub stop: str
+    pub week: i64
+}
+
+/// `why`: what is the matter, and `url` the page that shows it. `sign` says that it worked, `stop` when to leave it.
+pub struct Find {
+    pub id: str
+    pub source: str
+    pub title: str
+    pub why: str
+    pub url: Option<str>
+    pub estimate: bool = false
+    pub ours: str
+    pub takes: Takes
+    pub sign: str
+    pub stop: str
+}
+
+/// The same find has the same id each time, so an answer is never asked for twice.
+pub fn id_of(source: str, kind: str, of: str) -> str needs { ground.hash.CommonCrypto } { "$source-$kind-${ground.hash.sha256(std.bytes.of_str(of))[0..8]}" }
+
+/// The Notebook brings up these repairs too, in words of its own, and one yes is enough for both. The part of it that a
+/// find belongs to: what AI cannot read comes from AI answers, the others from Search.
+priv fn part_beside(id: str) -> str needs { ground.hash.CommonCrypto } {
+    for (kind, part) in [("dead-link", "page"), ("site-closed", "search"), ("home-hidden", "search"), ("same-title", "search")] { if id == id_of("seo", "fault", kind) { return part.clone() } }
+    if id == id_of("aeo", "closed", "closed/readers") { "ai" } else { "" }
+}
+/// Both rest on the same page. robots.txt speaks for the whole site, and what AI cannot read has no page of its own.
+priv fn is_same(part: str, seen: Option<str>, id: str, url: Option<str>) -> bool needs { ground.hash.CommonCrypto } {
+    if part_beside(id) != part { return false }
+    let at = seen ?? ""
+    let is_robots = at.ends_with("/robots.txt")
+    let .Some(page) = url else { return is_robots }
+    page == if is_robots { at[0..at.len() - "robots.txt".len()].clone() } else { at }
+}
+/// A move of Search or AI answers does already what the Notebook would ask about. `seen`: the page that it rests on.
+pub fn repairs_too(g: core.growth.Growth, part: str, seen: Option<str>) -> bool needs { ground.hash.CommonCrypto } {
+    let .Some(plan) = g.plan else { return false }
+    plan.moves.view_of().any({ p => !(g.state_of(p) is .Skip | .Done | .Dropped) && is_same(part, seen, p.id, first_page(p)) })
+}
+priv fn first_page(p: core.growth.Planned) -> Option<str> { if p.proof.len() > 0 { p.proof[0].url.clone() } else { .None } }
+
+/// Without the signs of a tag: `<div>`, and `<<div>>` too, would read in the plan as a slot nobody filled. No `<` is
+/// left before a `>`, and one that begins no tag stays, as in "under < 5 km".
+priv fn untagged(text: str) -> str {
+    let parts = text.split("<")
+    let last: u64 = 0
+    for i in 1..parts.len() { if parts[i].contains(">") { last = i } }
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        if i > last { out.push("<") }
+        out.push(parts[i].replace(">", ""))
+    }
+    out
+}
+
+/// Cut to what the plan takes, with its last quote closed.
+priv fn fitted(text: str, most: u64) -> str {
+    let plain = untagged(ground.rx.of(r"\p{Cc}", "gu").replace_all(text, { _ => " " }))
+    let short = core.say.one_line(plain, most - 1)
+    if short != plain && short.split("\"").len() % 2 == 0 { "$short\"" } else { short }
+}
+
+/// Longer than this, the plan does not take a link.
+const LONGEST: u64 = 600
+
+pub fn ready_for(g: core.growth.Growth, today: str, f: Find) -> Move {
+    let url: Option<str> = if f.url is .Some(u) && u.len() <= LONGEST && core.site.address.read(u) is .Some(there) { .Some(there.text.clone()) } else { .None }
+    let minutes = f.takes.minutes()
+    Move {
+        id: f.id.clone()
+        source: f.source.clone()
+        stage: "reach"
+        title: fitted(f.title, 90)
+        proof: [Proof { text: fitted(f.why, 260), url, seen: !f.estimate }]
+        ours: fitted(f.ours, 300)
+        needs: f.takes.needs()
+        minutes
+        cost: 0.0
+        sign: fitted(f.sign, 200)
+        stop: fitted(f.stop, 200)
+        week: g.week_with_room(minutes, today) ?? core.growth.WEEKS
+    }
+}
+
+/// How a find stands in the plan, in one word: as its own move, or as the gap of the Notebook that repairs the same.
+/// `.None` for one that was never put forward. `url`: the page that shows it.
+pub fn state_in(g: core.growth.Growth, id: str, url: Option<str>) -> Option<str> needs { ground.hash.CommonCrypto } {
+    let .Some(plan) = g.plan else { return .None }
+    for p in plan.moves { if p.id == id { return .Some(word(g.state_of(p))) } }
+    for gap in g.gaps() { if !gap.is_over() && is_same(gap.part, first_page(gap.planned), id, url) { return .Some(word(gap.state)) } }
+    .None
+}
+priv fn word(s: core.growth.PlannedState) -> str {
+    match s { .Shown => "shown", .Yes => "yes", .Feedback => "feedback", .Skip => "skip", .Running => "running", .Done => "done", .Dropped => "dropped" }
+}
+
+@derive(std.Json)
+pub struct Planned { pub title: str, pub state: str }
+
+/// What this source has in the plan that is not out yet. One that is out is measured on its own date, so the next one
+/// can begin.
+pub fn planned_from(g: core.growth.Growth, source: str) -> Option<Planned> {
+    let .Some(plan) = g.plan else { return .None }
+    let open: Option<str> = if g.open() is .Some(i) { g.moves[i].planned.clone() } else { .None }
+    for p in plan.moves {
+        let state = g.state_of(p)
+        if p.source != source || state is .Skip | .Done | .Dropped { continue }
+        if !(state is .Running) || open == .Some(p.id.clone()) { return .Some(.{ title: p.title.clone(), state: word(state) }) }
+    }
+    .None
+}
+pub fn Planned.say(p: Planned) -> str {
+    let how = match p.state { "shown" => "waits for your yes", "feedback" => "is being changed", "yes" => "is agreed", _ => "is being made" }
+    "One fix is in the plan and $how: ${p.title}"
+}
+pub const ONE_AT_A_TIME: str = "One fix at a time, or nobody knows which one worked. Go on with it in the plan"
+
+/// The command that puts it in. An apostrophe in the words would end the quote in a shell.
+pub fn Move.command(m: Move) -> str { "mktg grow propose --input '${ground.js.compact(ground.js.of(m)).replace("'", "\\u0027")}' --json" }
+
+/// What the person is asked about it. Nothing is made before their yes in the plan.
+pub fn ask_to_plan(name: str) -> str { "Put this in the plan: $name?" }

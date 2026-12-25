@@ -1,0 +1,31 @@
+/// What Blood 0.0.19 cannot do or does wrong for us, one small file each. The tests say what it does
+/// today, so a test that fails after an update means a wall is gone.
+namespace walls
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let given = std.bytes.Bytes.new()
+        let cases = try {
+            while std.sys.Stdio.read_in(mut given)? > 0 {}
+            std.json.Value.parse(given.to_str()?)?
+        } catch { _ => return 2 }
+        let .List { items } = cases else { return 2 }
+        let db = bsqlite.Database.open_rw(std.os.args().get_cloned(0) ?? "") catch { e => { std.sys.Stdio.eprintln("open: ${bsqlite.error_text(e)}"); return 1 } }
+        defer bsqlite.Database.close(move db)
+        let _ = try db.exec("PRAGMA foreign_keys = ON")
+        for one in items.view_of() {
+            let sql = if one.get_view("sql") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let values: Vec<bsqlite.OwnedVal> = []
+            if one.get_view("params") is .Some(.List { items }) {
+                for p in items.view_of() {
+                    values.push(if p.as_str() is .Some(t) { bsqlite.OwnedVal.text(t) }
+                        else if p.as_i64() is .Some(n) { bsqlite.OwnedVal.Int(n) }
+                        else if p.as_f64() is .Some(x) { bsqlite.OwnedVal.Real(x) }
+                        else { bsqlite.OwnedVal.Null })
+                }
+            }
+            let _ = try std.sys.Stdio.write_out("${walls.bsqlite.answer(mut db, sql, values)}\n")
+        }
+        0
+    }
+}

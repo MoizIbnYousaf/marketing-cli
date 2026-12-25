@@ -1,0 +1,103 @@
+/// The native window remains the only owner of the scene and its actions.
+/// A terminal is another display, with a bounded presentation queue.
+namespace studio
+
+pub struct RexView {
+    watch: Vec<u64> = []
+    pixels: Vec<u8> = []
+    palette: RexPalette = RexPalette {}
+    status: str = ""
+    activity: str = ""
+    count: u64 = 0
+    size: RexSize = RexSize { cols: 80, rows: 24, width: 640, height: 384, scale: 1 }
+    radar: RexRadar = RexRadar {}
+}
+
+pub fn RexView.open(mut r: RexView, host: u64, mut s: Studio, o: Opening) -> bool needs { RexSurface, HeadlessUi } {
+    for fd in RexSurface.sources() {
+        let w = HeadlessUi.watch_fd(host, fd, 98)
+        if w == 0 { r.close(); return false }
+        r.watch.push(w)
+    }
+    r.size = RexSurface.size()
+    r.palette = RexSurface.theme()
+    s.look = r.palette.studio_look(o.light)
+    s.reduce_motion = true
+    true
+}
+
+pub fn RexView.close(mut r: RexView) needs { HeadlessUi } {
+    // The host also removes all outstanding watches when it closes.
+    for w in r.watch { let _ = HeadlessUi.unwatch_fd(w) }
+    r.watch.clear()
+}
+
+pub fn RexView.report(mut r: RexView, s: Studio) -> bool needs { RexSurface } {
+    let (status, count) = s.rex_status()
+    let activity = if s.home.cmo() is .Some(cmo) { cmo.state.clone() } else { "" }
+    if status != r.status || count != r.count || activity != r.activity {
+        if !RexSurface.set_status(status, count, activity) { return false }
+        r.activity = activity
+        r.status = status
+        r.count = count
+    }
+    true
+}
+
+pub fn RexView.show(mut r: RexView, host: u64, mut sh: CairoShell, s: Studio) -> bool needs { RexSurface, HeadlessUi } {
+    if !r.report(s) { return false }
+    match RexSurface.ready() {
+        .Closed => return false
+        .Waiting => return true
+        .Text => return r.radar.draw(s, r.size)
+        .Pixels => ()
+    }
+    if !sh.dirty { return true }
+    if sh.flush() == 0 { return false }
+    let empty: [u8; 0] = []
+    let sz = ui.PixelSize.unpack(HeadlessUi.read_pixels(host, mut empty))
+    let len = sz.w.to_u64() * sz.h.to_u64() * 4
+    if len == 0 || len > 268_435_456 { return false }
+    if r.pixels.len() != len { r.pixels = Vec.zeroed_u8(len) }
+    if HeadlessUi.read_pixels(host, mut r.pixels.slice_mut(0, len)) == 0 { return false }
+    RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), r.pixels.view_of())
+}
+
+pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, mut force: bool) -> bool needs { RexSurface, HeadlessUi } {
+    let input = RexSurface.read_input(0)
+    for w in r.watch { if HeadlessUi.rearm_fd(w) == 0 { return false } }
+    if input.quit { return false }
+    if input.redraw { force = true; r.radar.invalidate() }
+    if input.resized {
+        let sz = RexSurface.size()
+        if r.size != sz {
+            if r.size.scale != sz.scale { HeadlessUi.set_scale(sz.scale.to_f32()) }
+            HeadlessUi.set_logical_size(host, sz.wide().to_u32(), sz.high().to_u32())
+            s.do_by_hand(mut scene, .Cancel)
+            s.do_by_hand(mut scene, .Resize { width: sz.wide().to_f32(), height: sz.high().to_f32() })
+            r.size = sz
+            force = true
+        }
+    }
+    let palette = RexSurface.theme()
+    if palette != r.palette {
+        r.palette = palette
+        s.look = palette.studio_look(o.light)
+        s.news += 1
+        force = true
+    }
+    let text = RexSurface.ready() == .Text
+    for e in input.events {
+        if text {
+            if !r.radar.input(e, mut s, r.size) { return false }
+            continue
+        }
+        if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None { return false }
+        if e is .Commit { .. } && scene.eph.caret is .None { continue }
+        // Static HTML consumes its own hit regions, just like the Door.
+        if e is .Down { x, y } && HeadlessUi.made_pointer(ui.engine.EV_DOWN, x, y, 0.0, 0.0) { continue }
+        if e is .Wheel { x, y, dx, dy, .. } && HeadlessUi.made_pointer(ui.engine.EV_SCROLL, x, y, -dx, -dy) { continue }
+        s.do_by_hand(mut scene, e)
+    }
+    true
+}

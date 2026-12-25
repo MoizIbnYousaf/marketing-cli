@@ -1,0 +1,44 @@
+/// The words a reader sees in a page, line for line, so a check on the copy is not fooled by the tags
+/// or the code around it.
+namespace core.readable
+
+/// Pages written as code. Their comments never reach the reader.
+priv fn is_code(file: str) -> bool { ends_in(file, [".tsx", ".jsx", ".vue", ".svelte", ".astro"]) }
+priv fn is_markup(file: str) -> bool { ends_in(file, [".html", ".htm", ".svg", ".xhtml"]) }
+priv fn ends_in(file: str, ends: [str]) -> bool {
+    let name = std.text.ascii_lower_str(file)
+    ends.any { e => name.ends_with(e) }
+}
+
+/// False for pictures, PDFs and anything else whose words only a person can read.
+pub fn can_read(file: str) -> bool { is_code(file) || is_markup(file) || ends_in(file, [".md", ".mdx", ".txt"]) }
+
+pub fn text(file: str, whole: str) -> str {
+    let code = is_code(file)
+    if !code && !is_markup(file) { return whole.clone() }
+    let unseen = if code { ground.rx.of(r#"\/\*[\s\S]*?\*\/|(?<![:"'\w])\/\/[^\n]*"#, "g") }
+        else { ground.rx.of(r"<(script|style)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->", "gi") }
+    let tag = ground.rx.of("<[^>]*>", "g")
+    // Settings for the browser. Nobody reads them.
+    let setting = ground.rx.of(r#"^<meta\b[^>]*\b(?:name|http-equiv)\s*=\s*["']?(?:viewport|theme-color|color-scheme|robots|generator|referrer|content-security-policy|x-ua-compatible)\b"#, "i")
+    // Read out or shown somewhere, or the link that gives a claim its source.
+    let spoken = ground.rx.of(r#"\b(?:alt|title|content|placeholder|aria-label|href)\s*=\s*(?:"([^"]*)"|'([^']*)')"#, "gi")
+    let entity = ground.rx.of("&(?:nbsp|amp|quot|rsquo|mdash|#39|#8212);", "g")
+    let gaps = ground.rx.of(r"[^\S\n]+", "g")
+
+    let seen = unseen.replace_all(whole, { f => line_ends(f.text(whole, 0)) })
+    let words = tag.replace_all(seen, { f =>
+        let one = f.text(seen, 0)
+        if setting.test(one) { line_ends(one) } else {
+            let said: Vec<str> = []
+            for a in spoken.all(one) { said.push("${a.text(one, 1)}${a.text(one, 2)}".replace("\n", " ")) }
+            " ${std.text.join(said, " ")} ${line_ends(one)}"
+        }
+    })
+    let plain = entity.replace_all(words, { f => match f.text(words, 0) {
+        "&nbsp;" => " ", "&amp;" => "&", "&quot;" => "\"", "&#39;" => "'", "&rsquo;" => "\u{2019}", _ => "\u{2014}"
+    } })
+    gaps.replace_all(plain, { _f => " " })
+}
+
+priv fn line_ends(s: str) -> str { "\n".repeat(s.count("\n")) }

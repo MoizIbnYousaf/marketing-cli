@@ -1,0 +1,26 @@
+/// `GET /api/results`: what the work brought, and what was learned from it. The rule is [[core.areas.brought]], and what the
+/// posts have comes from the store. What asks the places for their numbers is [[server.results]].
+namespace server.brought
+
+const MOST_LESSONS: i64 = 40
+
+@derive(std.Json)
+struct Extra { posts: Counted, dashboard: core.areas.Dashboard }
+@derive(std.Json)
+struct Counted { metric: Option<str>, rows: Vec<core.rules.Row> }
+
+fn payload() -> std.json.Value needs { core.World, core.areas.Reads } fails { core.Refusal } {
+    let taught: Vec<core.areas.Learned> = [.{ id: "post-${l.id}", text: l.headline.clone(), changes: l.changes.clone(), at: l.created_at.clone() } for l in core.rules.learnings(MOST_LESSONS)?]
+    let now = core.areas.brought(core.Place.root(), core.Place.home(), taught) catch { r => fail server.answer.broken(r, "Fix ${core.growth.FILE}, or ask your CMO to") }
+    let core.rules.Results { metric, rows, .. } = core.rules.results()?
+    let dash = core.areas.dashboard(core.Place.root(), core.Place.home())?
+    if now.say == "Nothing is measured yet" && dash.snapshot.total_followers is .Some(_) {
+        now.say = if dash.snapshot.total_followers_before is .None { "First audience count recorded" } else { "Audience counts updated" }
+        now.why = .Some(if dash.snapshot.total_followers_before is .None { "Measure the same profiles on another day to see growth" } else { "Each platform shows its latest recorded count" })
+    }
+    core.shape.merged(ground.js.of(now), ground.js.of(Extra { posts: .{ metric, rows }, dashboard: dash }))
+}
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { core.World, core.areas.Reads } fails { core.Refusal } {
+    a.shown(ground.js.compact(payload()?))?
+}

@@ -1,0 +1,116 @@
+/// Checks a site, and keeps what was found in `.seo/audits/` next to the time before. Free, and without a key.
+namespace core.seo
+
+/// Pages it reads when nobody says how many, and never more than [[MOST_PAGES]].
+pub const USUAL_PAGES: u64 = 50
+pub const MOST_PAGES: u64 = 500
+
+priv fn grouped(findings: [Finding]) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    for f in findings {
+        let place: Option<u64> = .None
+        for i in 0..out.len() { if out[i].id == f.id { place = .Some(i) } }
+        let one = At { address: f.address.clone(), more: f.more.clone(), leads_to: f.leads_to.clone() }
+        if place is .Some(i) { out[i].pages.push(one) } else {
+            let k = known(f.id)
+            out.push(Fault { id: k.id.clone(), level: k.level.name(), what: k.what.clone(), why: k.why.clone(), fix: k.fix.clone(), pages: [one] })
+        }
+    }
+    out.sort_by({ a, b =>
+        let (x, y) = (known(a.id).level.rank(), known(b.id).level.rank())
+        if x != y { by_most(y.to_f64(), x.to_f64()) } else { by_most(a.pages.len().to_f64(), b.pages.len().to_f64()) }
+    })
+    out
+}
+
+/// Faults of `a` that `b` does not have. A page that `b` did not get to says nothing.
+priv fn gone(a: Health, b: Health) -> u64 {
+    let (has, read): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for f in b.faults { for p in f.pages { let _ = has.insert("${f.id} ${p.leads_to ?? p.address}") } }
+    for p in b.pages { let _ = read.insert(p.address.clone()) }
+    let n: u64 = 0
+    for f in a.faults { for p in f.pages { if !has.contains("${f.id} ${p.leads_to ?? p.address}") && (b.stopped is .None || read.contains(p.address)) { n += 1 } } }
+    n
+}
+
+/// Reads up to `most` pages and finds the faults. Nothing is saved. `own`: the address is on the person's own computer
+/// or network, and they said so. `told` hears how many pages are read, and of how many.
+pub fn check_site(address: str, most: u64, own: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
+    check_site_with(address, most, own, false, told)?
+}
+
+/// Same as [[check_site]]; `strict` turns on the extra OpenSEO parity fault checks.
+priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
+    let host: Option<str> = if own && core.site.address.read(address) is .Some(u) { .Some(core.site.address.place(u)) } else { .None }
+    let v = core.site.visit.visitor(host)
+    let w = core.site.walk.walk(address, most, mut v, told)
+    let first: Option<core.site.walk.Seen> = .None
+    for s in w.seen { if first is .None || s.address == w.start { first = .Some(s.clone()) } }
+    if first is .Some(s) {
+        if s.moved_to is .Some(to) && !core.site.address.same_site(to, address) {
+            let there = if core.site.address.read(to) is .Some(u) { core.site.address.origin(u) } else { to.clone() }
+            fail not_read("$address sends people to $there. Check that address instead")
+        }
+        if s.status != 200 && !s.refused { fail not_read("${s.address} did not load: ${s.say.clone() ?? "it answered ${s.status}"}") }
+    }
+    let findings = find_faults_with(w, strict)
+    let harmed: Set<str> = Set.new()
+    for f in findings {
+        if known(f.id).level is .Tidy { continue }
+        if f.on.len() == 0 { let _ = harmed.insert(f.address.clone()) }
+        for a in f.on { let _ = harmed.insert(a.clone()) }
+    }
+    let (read, fine): (u64, u64) = (0, 0)
+    let pages: Vec<Page> = []
+    for s in w.seen {
+        if s.page is .Some(p) { pages.push(Page { address: s.address.clone(), title: p.title.clone(), description: p.description.clone(), words: p.words, schema: p.schema.clone(), og_image: p.og_image.clone(), hreflang: p.hreflang.clone(), out_links: p.out_links, nofollow_links: p.nofollow_links }) }
+        if !(s.page is .Some(_)) && !s.refused && s.status < 500 && s.status != 0 { continue }
+        read += 1
+        if !harmed.contains(s.address) { fine += 1 }
+    }
+    Health { site: w.start.clone(), at: core.now(), read, fine, faults: grouped(findings), stopped: w.stopped.clone(), closed: w.closed.len(), pages, before: .None }
+}
+priv fn not_read(why: str) -> core.Refusal { core.Refusal { code: "SITE_NOT_READ", exit: 5, message: why.clone(), fixes: ["Open the address in a browser to see if it works"] } }
+
+/// Compares a check with the time before on the same site, and keeps it.
+pub fn keep(root: str, mut h: Health) needs { std.sys.Fs } fails { core.Refusal } {
+    for last in HEALTH.all<Health>(root)? {
+        if !core.site.address.same_site(last.site, h.site) { continue }
+        h.before = .Some(Before { at: last.at.clone(), read: last.read, fine: last.fine, fixed: gone(last, h), fresh: gone(h, last) })
+        break
+    }
+    HEALTH.put(root, h.at, ground.js.of(h))?
+}
+
+/// `address`: what is checked. `own`: it is on their own computer, and they said so. `is_first`: no site is known yet,
+/// so this one becomes theirs. `yours`: their site, when they ask for another one, which is only shown.
+pub struct Plan { pub address: str, pub most: u64, pub own: bool, pub is_first: bool, pub yours: Option<str> }
+
+/// What a check would do. `own` has to be said for a local address, so nobody is led to one by a link.
+pub fn plan_check(root: str, typed: Option<str>, most: u64, own: bool) -> Plan needs { Knows } fails { core.Refusal } {
+    if most < 1 || most > MOST_PAGES { fail core.invalid("Pages is a number from 1 to $MOST_PAGES", ["Leave it out for $USUAL_PAGES"]) }
+    let site = read(root)?.site
+    let given: Option<str> = if typed is .Some(t) { core.site.address.typed(t) } else { site.clone() }
+    let .Some(address) = given else {
+        fail core.invalid(if typed is .Some(t) { "\"${ground.text.first_units(t, 80)}\" is not the address of a site" } else { "Which site? Nobody has named one here. Without a site, a free place on Google Maps comes first, and the skill off-page-seo says how" }, ["mktg seo health example.com"])
+    }
+    let host = if core.site.address.read(address) is .Some(u) { u.clone() } else { fail core.invalid("\"$address\" is not the address of a site", []) }
+    let place = core.site.address.place(host)
+    if core.site.address.is_local(host.host) && !own { fail core.invalid("$place is on your own computer or network", ["If it is yours and you mean it: mktg seo health $place --local"]) }
+    // Before it goes live they check it on their own computer, and that is not its address yet.
+    let is_first = if site is .Some(s) && core.site.address.read(s) is .Some(u) { core.site.address.is_local(u.host) } else { true }
+    let is_theirs = own || is_first || (site is .Some(s) && core.site.address.same_site(address, s))
+    .{ address, most, own, is_first: is_first && !own, yours: if is_theirs { .None } else { site } }
+}
+
+/// Checks as planned. Of the person's own site the result is kept, and a first one becomes their site.
+pub fn Plan.check(p: Plan, root: str, told: |u64, u64|) -> Health needs { core.site.walk.Reads, ground.files.Turns, std.sys.Env } fails { core.Refusal } {
+    p.check_with(root, false, told)?
+}
+pub fn Plan.check_with(p: Plan, root: str, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads, ground.files.Turns, std.sys.Env } fails { core.Refusal } {
+    let h = check_site_with(p.address, p.most, p.own, strict, told)?
+    if p.yours is .Some(_) { return h }
+    keep(root, mut h)?
+    if p.is_first { let _ = change(root, .{ site: .Some(h.site.clone()) }, false)? }
+    h
+}

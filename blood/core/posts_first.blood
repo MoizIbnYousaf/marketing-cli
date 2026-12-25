@@ -1,0 +1,54 @@
+/// The first post of the set-up. `mktg start` sends it, or the person does, and once it is out it is a post here like any
+/// other.
+namespace core.posts
+
+/// What the set-up says of it: `live` and `firstPost` of `mktg start --json --full`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FirstOut { pub live: Option<FirstLive> = .None, pub first_post: Option<FirstWords> = .None }
+@derive(std.Json)
+pub struct FirstLive { pub place: str = "", pub link: Option<str> = .None, pub on: str, pub said: Option<str> = .None }
+@derive(std.Json)
+pub struct FirstWords { pub text: str, pub why: str = "", pub place: Option<FirstPlace> = .None, pub id: Option<str> = .None }
+@derive(std.Json)
+pub struct FirstPlace { pub id: str, pub road: str }
+
+/// Said on Activity, so a post that was deleted here does not come back.
+priv fn first_was_kept() -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM activity WHERE meta LIKE '%\"firstPost\":true%' LIMIT 1", [])?.rows.len() > 0
+}
+
+/// Does nothing while it is not out, and nothing the second time.
+pub fn keep_first(now: FirstOut) needs { core.World } fails { core.Refusal } {
+    let (.Some(live), .Some(first)) = (now.live.clone(), now.first_post.clone()) else { return }
+    if first_was_kept()? { return }
+    let sent: Option<core.sending.Post> = if first.id is .Some(id) { core.sending.one(core.Place.home(), id) } else { .None }
+    if sent is .Some(p) && p.state != .Sent { sent = .None }
+    // Another post of theirs that is out ends the set-up too, and says nothing of this one.
+    if sent is .None && live.said is .None { return }
+    let is_direct = first.place is .Some(p) && p.road == "direct"
+    let platform = if first.place is .Some(p) { p.id.clone() } else { live.place.clone() }
+    let by_hand = sent is .None || !is_direct
+    let detail = if sent is .Some(p) && p.detail is .Some(d) { d.clone() } else if by_hand { "You posted it yourself." } else if sent is .Some(p) { "Posted as ${p.account.name}." } else { "" }
+    core.change<(), core.Refusal>(false) { mut told =>
+        // Another Studio of this project may have been faster.
+        if first_was_kept()? { return }
+        let agent = if core.agents.cmo()?.cmo is .Some(cmo) { cmo.agent } else { "cmo" }
+        let at = live.on.clone()
+        let version = SavedVersion {
+            platform: platform.clone(), text: first.text.clone(), options: std.json.object().finish(), edited_by: "agent", updated_at: at.clone(), leaves_as: .None
+            delivery: SavedDelivery { state: .HandedOver, adapter: .Some("direct"), needs: if by_hand { .Some(.Post) } else { .None }, ..NOT_SENT }
+        }
+        let id = insert(Saved {
+            id: 0, title: core.say.one_line(first.text, 80), status: .Scheduled, due_at: .Some(at.clone()), rev: 1, agent: agent.clone()
+            skill: .Some("marketing-setup"), doing: .None, why: .Some(first.why.clone()), say: .None, question: .None, choices: [], checks: [], media: []
+            approved_at: .None, approved_rev: .None, leaves_at: .None, undo: .None, seal: .None
+            created_at: at.clone(), updated_at: at.clone(), versions: [version]
+        })?
+        let _ = tell(id, agent, "created", "wrote the post", .None, at, mut told)?
+        let mine = load(id)?
+        mine.record(0, Became { state: .Sent, detail: detail.clone(), reference: if sent is .Some(p) { .Some(p.id.clone()) } else { .None }, url: live.link.clone() }, .Some("direct"), at, mut told)?
+        mine.keep(mut told)?
+        let _ = core.sql.run("UPDATE activity SET meta = json_set(meta, '$$.firstPost', json('true')) WHERE json_extract(meta, '$$.postId') = ?", [.Int(id)])?
+    }?
+}

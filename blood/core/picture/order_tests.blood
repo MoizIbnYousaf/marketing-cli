@@ -1,0 +1,39 @@
+namespace core.picture
+
+const USUAL: Usual = Usual { name: "Day 1", shape: "wide", ground: "paper" }
+priv fn asked(json: str) -> Result<Order, Faults> needs { ground.text.Icu } { try { order(ground.js.or_null(json), "picture", USUAL)? } }
+
+test "every fault of a picture is named at once" {
+    provide { ground.text.Icu } {
+        let r = asked("{\"layout\":\"poster\",\"colour\":\"red\",\"shape\":\"round\",\"kicker\":\"<your word>\"}")
+        let .Err(f) = r else { assert false; return }
+        for part in ["picture.colour is not a field", "picture.layout must be one of", "picture.shapes must be from", "picture.text is missing", "picture.kicker still holds a slot"] {
+            assert f.all.any({ line => line.starts_with(part) })
+        }
+        for (layout, lacks) in [("steps", ".steps needs"), ("compare", " compares, so"), ("fact", ".figure is missing"), ("picture", ".image is missing")] {
+            let .Err(one) = asked("{\"layout\":\"$layout\",\"text\":\"Book by noon\"}") else { assert false; return }
+            assert one.all.len() == 1 && one.all[0].starts_with("picture$lacks")
+        }
+    }
+}
+
+test "what is not said is as usual, and whoever cannot see it hears every word" {
+    provide { ground.text.Icu } {
+        let .Ok(o) = asked("{\"text\":\"Book *by noon*\",\"name\":\"T\u{f8}lv br\u{f8}d!\"}") else { assert false; return }
+        assert o.name == "t\u{f8}lv-br\u{f8}d" && o.layout == "statement" && o.shapes == ["wide"] && o.words() == "Book by noon"
+        assert o.for_the_blind("Harbor") == "Book by noon. Harbor's name stands below."
+    }
+}
+
+test "their words stand in the page as words, and the same name gives the same picture" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("picture")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = look(tmp.path(), .None, core.about.Facts {}, "Harbor & Sons")
+        let .Ok(o) = asked("{\"text\":\"2 < 3 & \\\"so\\\" *on*\"}") else { assert false; return }
+        for shape in SHAPES {
+            let html = page(l, o, shape, .None)
+            assert html.contains("2 &#60; 3 &#38;") && html.contains("<em>on</em>") && html.contains("Harbor &#38; Sons") && !html.contains("<script") && html == page(l, o, shape, .None)
+        }
+    }
+}

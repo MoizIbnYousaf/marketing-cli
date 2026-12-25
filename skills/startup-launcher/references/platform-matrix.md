@@ -1,65 +1,70 @@
-# Platform Quick Reference Matrix
+# The 56 Places
 
-Use this table during Step 3 (Platform Classification) and Step 5 (Execution Flow). Detailed submission playbooks are bundled for the **top 12 high-signal platforms** under `references/platforms/`; for the remaining 44 secondary platforms, verify live submission forms and terms before submitting (matrix row only, marked `matrix-only`).
+Collected in March 2026. Small directories come and go: open the page before you count on one. A price marked `$0/$30` means free with a wait, or paid without. Where a guide is named, read it before you write for that place.
 
-| Platform | Category | Cost | Best For | Traffic Potential | Guide |
-|----------|----------|------|----------|-------------------|-------|
-| **LAUNCH DIRECTORIES (29)** | | | | | |
-| Product Hunt | Directory | Free | SaaS, consumer apps, visual products | 5K-25K visitors | `platforms/producthunt.md` |
-| Hacker News | Directory | Free | Dev tools, OSS, technical products | 10K-30K visitors | `platforms/hackernews.md` |
-| BetaList | Directory | $0/$99 | Pre-launch validation, waitlist building | 50-500 signups | `platforms/betalist.md` |
-| Indie Hackers | Directory | Free | Bootstrapped SaaS, founder stories | High-intent, slow burn | `platforms/indiehackers.md` |
-| DevHunt | Directory | Free | Developer tools, OSS | Growing dev community | `platforms/devhunt.md` |
-| Uneed | Directory | $0/$30 | Indie tools, SaaS | 200-2K visitors | matrix-only |
-| Fazier | Directory | $0/$79 | Indie makers, founders | Low traffic, high SEO | matrix-only |
-| MicroLaunch | Directory | $0/$49 | Side projects, MVPs | Moderate | matrix-only |
-| Peerlist | Directory | Free | Dev tools, OSS, portfolios | Moderate, high quality | matrix-only |
-| TinyLaunch | Directory | $0/$39 | Indie makers, first launches | Low-moderate | matrix-only |
-| Tiny Startups | Directory | Free | Bootstrapped products | Newsletter: 20K subs | matrix-only |
-| SideProjectors | Directory | Free | Side projects, showcases | 250K pageviews/mo | matrix-only |
-| LaunchIgniter | Directory | $0/$12 | SaaS, AI tools | 50-300 clicks | matrix-only |
-| PeerPush | Directory | $0/paid | Builder tools, SaaS | 250K visitors/mo | matrix-only |
-| TrustMRR | Directory | Free | SaaS, recurring revenue | Moderate | matrix-only |
-| Startup Stash | Directory | Free | Startup resources, tools | Moderate | matrix-only |
-| Launching Next | Directory | Free | Early-stage startups | Moderate | matrix-only |
-| Firsto | Directory | Free | New product launches | Moderate | matrix-only |
-| LaunchIt | Directory | Free | Launch announcements | Moderate | matrix-only |
-| Launch Your App | Directory | Free | Mobile app launches | Moderate | matrix-only |
-| DesiFounder | Directory | Free | Indian founder community | Moderate | matrix-only |
-| Rank In Public | Directory | Free | Public building, startups | Moderate | matrix-only |
-| Launchboard | Directory | Free | Launch discovery | Moderate | matrix-only |
-| Aura++ | Directory | Free | Creator tools, SaaS | Moderate | matrix-only |
-| TryLaunch | Directory | Free | Product trials, launches | Moderate | matrix-only |
-| Selected | Directory | Free | Curated product launches | Moderate | matrix-only |
-| LaunchFast | Directory | Free | Quick launch submissions | Moderate | matrix-only |
-| Lab Startups | Directory | Free | Experimental projects | Moderate | matrix-only |
-| indie.deals | Directory | Free | Indie product deals | Moderate | matrix-only |
-| **DEAL/LTD MARKETPLACES (13)** | | | | | |
-| AppSumo | Deal | Revenue share | SaaS, productivity tools | $40K-$400K campaigns | `platforms/appsumo.md` |
-| RocketHub | Deal | Revenue share | Software deals | Moderate | matrix-only |
-| StackSocial | Deal | Revenue share | Tech products | High volume | matrix-only |
-| SaaS Mantra | Deal | Revenue share | SaaS lifetime deals | Growing | matrix-only |
-| SaaS Warrior | Deal | Revenue share | SaaS tools | Moderate | matrix-only |
-| LTD Hunt | Deal | Revenue share | Lifetime deals | Moderate | matrix-only |
-| KEN Moo | Deal | Revenue share | Software deals | Moderate | matrix-only |
-| Prime Club | Deal | Revenue share | Premium deals | Moderate | matrix-only |
-| SaaSZilla | Deal | Revenue share | SaaS deals | Moderate | matrix-only |
-| SaaS Pirate | Deal | Revenue share | SaaS lifetime deals | Moderate | matrix-only |
-| Product Canyon | Deal | Revenue share | Product deals | Moderate | matrix-only |
-| Deal Mirror | Deal | Revenue share | Software deals | Moderate | matrix-only |
-| Dealify | Deal | Revenue share | Deal marketplace | Moderate | matrix-only |
-| **SOFTWARE DIRECTORIES (14)** | | | | | |
-| SaaSHub | Directory | Free | SaaS discovery | High SEO value | `platforms/saashub.md` |
-| G2 | Directory | Free | Enterprise software | High-intent buyers | `platforms/g2.md` |
-| Capterra | Directory | Free | Business software | High commercial intent | `platforms/capterra.md` |
-| AlternativeTo | Directory | Free | Software alternatives | High traffic | `platforms/alternativeto.md` |
-| Crunchbase | Directory | Free | Startup database | High authority, investors | `platforms/crunchbase.md` |
-| There's an AI for that | Directory | Free | AI tools | AI-focused audience | `platforms/theresanaiforthat.md` |
-| OpenAlternative | Directory | Free | Open source alternatives | Developer audience | matrix-only |
-| LibHunt | Directory | Free | Libraries, frameworks | Developer tools | matrix-only |
-| Toolfolio | Directory | Free | Tool discovery | Moderate | matrix-only |
-| SaaS Genius | Directory | Free | SaaS tools | Moderate | matrix-only |
-| SourceForge | Directory | Free | Open source projects | Developer audience | matrix-only |
-| Softonic | Directory | Free | Software downloads | Consumer software | matrix-only |
-| HackerNoon | Directory | Free | Tech publishing | Developer audience | matrix-only |
-| Devpost | Directory | Free | Developer projects | Hackathon, dev showcase | matrix-only |
+## Start With What You Sell
+
+| You have | Look here first |
+|---|---|
+| A tool for developers, open source | Hacker News, DevHunt, OpenAlternative, LibHunt, SourceForge, Peerlist |
+| Software for businesses, with customers | G2 or Capterra (one of them, with reviews), SaaSHub, AlternativeTo |
+| Software that replaces a known one | AlternativeTo, SaaSHub, OpenAlternative when it is open source |
+| Something not open yet | BetaList |
+| A product with a story and real numbers | Indie Hackers |
+| Something people who love new software would try | Product Hunt, Uneed, Peerlist |
+| A product where AI does one clear job | There's an AI for That |
+| An app for phones | The app stores first. Then Launch Your App |
+| A shop, a local service, a practice | None of these. The places your buyers already look: maps, the trade association, the local paper |
+
+## Launch Directories (29)
+
+| Place | Cost | For | Guide |
+|---|---|---|---|
+| Product Hunt | Free | Software, apps, things that show well | `platforms/producthunt.md` |
+| Hacker News | Free | Tools for developers, open source, technical work | `platforms/hackernews.md` |
+| BetaList | $0/$99 | Products before they open | `platforms/betalist.md` |
+| Indie Hackers | Free | Founders without investors, and their stories | `platforms/indiehackers.md` |
+| DevHunt | Free | Tools for developers | `platforms/devhunt.md` |
+| Uneed | $0/$30 | Tools by small makers | |
+| Fazier | $0/$79 | Tools by small makers | |
+| MicroLaunch | $0/$49 | Side projects, first versions | |
+| Peerlist | Free | Tools for developers. Starts on Mondays, under the founder's own name and photo | |
+| TinyLaunch | $0/$39 | First launches. Weekly windows | |
+| Tiny Startups | Free | Products without investors. Has a newsletter | |
+| SideProjectors | Free | Side projects | |
+| LaunchIgniter | $0/$12 | Software, AI tools. Starts on Mondays | |
+| PeerPush | $0/paid | Tools for makers | |
+| TrustMRR | Free | Software with revenue it is willing to show | |
+| Startup Stash | Free | Tools for startups | |
+| Launching Next | Free | New companies | |
+| Launch Your App | Free | Phone apps | |
+| DesiFounder | Free | Founders from India | |
+| Rank In Public | Free | People who build in public | |
+| Aura++ | Free | Tools for creators | |
+| Lab Startups | Free | Experiments | |
+| indie.deals | Free | A discount on a small product | |
+| Firsto, LaunchIt, Launchboard, TryLaunch, Selected, LaunchFast | Free | General lists of new products | |
+
+## Marketplaces for One-Time Deals (13)
+
+You sell for one payment and keep serving the buyer. Read `platforms/appsumo.md` for the sum before you talk to any of them.
+
+AppSumo (guide), RocketHub, StackSocial, SaaS Mantra, SaaS Warrior, LTD Hunt, KEN Moo, Prime Club, SaaSZilla, SaaS Pirate, Product Canyon, Deal Mirror, Dealify.
+
+## Software Directories (14)
+
+| Place | Cost | For | Guide |
+|---|---|---|---|
+| SaaSHub | Free | Software in English | `platforms/saashub.md` |
+| G2 | Free, plans to pay | Business software with reviews | `platforms/g2.md` |
+| Capterra | Free, clicks to pay | Business software with reviews | `platforms/capterra.md` |
+| AlternativeTo | Free | Software that replaces a known one | `platforms/alternativeto.md` |
+| Crunchbase | Free | Registered companies that investors look up | `platforms/crunchbase.md` |
+| There's an AI for That | $49 / $347 | AI for one clear job | `platforms/theresanaiforthat.md` |
+| OpenAlternative | Free | Open source that replaces a paid product | |
+| LibHunt | Free | Libraries and frameworks | |
+| SourceForge | Free | Open source to download | |
+| Softonic | Free | Programs to download | |
+| Toolfolio, SaaS Genius | Free | Tools in general | |
+| HackerNoon | Free | Articles for a technical audience | |
+| Devpost | Free | Projects from hackathons | |

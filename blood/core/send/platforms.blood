@@ -1,0 +1,106 @@
+/// The places that this computer sends to by itself. Each knows its platform and nothing about the outbox: it looks at
+/// a draft, sends it, and says what happened. Everything else asks through here, so a test puts a made one in its
+/// place and reaches nobody.
+namespace core.platforms
+
+/// What came of a try to put something out.
+@derive(std.Eq, std.Show)
+pub enum Sent {
+    /// It is out. `id`: what the platform calls it.
+    Out { id: str, url: Option<str> }
+    /// Surely not out: it said no, or was never reached. `later`: the same may go out after as many milliseconds.
+    /// `sign_in`: the person has to sign in again.
+    No { detail: str, later: Option<i64>, sign_in: bool }
+    /// It may be out. Nobody tries again before a person has looked, unless [[Platforms.repeats]].
+    MayBeOut { detail: str }
+}
+pub fn no(detail: str) -> Sent { .No { detail: detail.clone(), later: .None, sign_in: false } }
+/// The person has to sign in again.
+pub fn signed_out(detail: str) -> Sent { .No { detail: detail.clone(), later: .None, sign_in: true } }
+pub fn no_yet(detail: str, later: i64) -> Sent { .No { detail: detail.clone(), later: .Some(later), sign_in: false } }
+
+/// `key`: the same on every try of one post, for a platform that knows a repeat by it. `created_at`: when it was put
+/// in the outbox, the same on every try too. `tried_at`: only for [[Platforms.look_up]], when the try began whose answer
+/// got lost.
+pub struct Job { pub draft: core.sending.Draft, pub account: core.accounts.Account, pub key: str, pub created_at: str, pub tried_at: str = "" }
+/// From when on, in milliseconds, a post with the same words is this one. Clocks differ a little. `None`: nobody can
+/// tell it from another one, since it has no words, or the same ones may stand there from an earlier day.
+pub fn Job.since(j: Job) -> Option<i64> {
+    if ground.text.trim(j.draft.text) == "" { return .None }
+    if ground.dates.moment(j.tried_at) is .Some(at) { .Some(at.ns / 1_000_000 - 60_000) } else { .None }
+}
+
+/// An answer, and the account with the keys that the platform renewed on the way. Whoever asked keeps them with
+/// [[core.accounts.keep]], also when the answer is no: the old ones may be used up.
+pub struct Told<T> { pub answer: T, pub renewed: Option<core.accounts.Account> = .None }
+
+/// `NobodyKnows`: it did not answer, or said something else.
+@derive(std.Eq, std.Show)
+pub enum SignIn { Works, Over { detail: str }, NobodyKnows { detail: str } }
+
+/// What a call that posts nothing says about the sign-in when it failed.
+pub fn Sent.as_sign_in(s: Sent) -> SignIn {
+    match s { .No { detail, sign_in: true, .. } => .Over { detail: detail.clone() }, .No { detail, .. } | .MayBeOut { detail } => .NobodyKnows { detail: detail.clone() }, .Out { .. } => .Works }
+}
+/// The same where only its words count.
+pub fn Sent.why(s: Sent) -> str { match s { .No { detail, .. } | .MayBeOut { detail } => detail.clone(), .Out { .. } => "" } }
+
+/// After an answer that nobody could be sure of.
+@derive(std.Eq, std.Show)
+pub enum Found { There { id: str, url: Option<str> }, NotThere, NobodyKnows { detail: str } }
+
+/// A text as the platform counts it. `None`: it has no limit that anybody knows.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Size { pub letters: u64, pub most: Option<u64> }
+
+/// What people did with a post. Only what the platform reports.
+@derive(std.Eq, std.Json)
+pub struct Reading {
+    @std.Json(omit_empty)
+    pub likes: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub replies: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub reposts: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub views: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub clicks: Option<u64> = .None
+}
+@derive(std.Eq, std.Show)
+pub struct Cannot { pub detail: str }
+
+/// `place`: the id of a [[core.places.Place]]. An account knows its own.
+pub shareable service Platforms {
+    /// Why this draft cannot go there, in words a person understands. Asks nobody. An account can have limits of its own.
+    fn problem(place: str, draft: core.sending.Draft, account: Option<core.accounts.Account>) -> Option<str>
+    fn size(place: str, text: str, account: Option<core.accounts.Account>) -> Size
+    /// A second try with the same key cannot make a second post.
+    fn repeats(place: str) -> bool
+    fn send(job: Job) -> Told<Sent>
+    /// Whether a post that may be out is. For a platform that can be asked for it.
+    fn look_up(job: Job) -> Told<Found>
+    fn take_down(account: core.accounts.Account, id: str) -> Told<Option<Cannot>>
+    fn results(account: core.accounts.Account, id: str) -> Told<Reading> fails { Cannot }
+    /// Whether this sign-in still works. Posts nothing.
+    fn check(account: core.accounts.Account) -> Told<SignIn>
+    /// Keeps a sign-in from ending while nothing is posted. `None` when it is still fresh, or when it did not work.
+    fn renew(account: core.accounts.Account) -> Option<core.accounts.Account>
+    /// Tells the platform that a sign-in is over. As good as it can, after it is forgotten here.
+    fn sign_out(account: core.accounts.Account)
+}
+
+/// For whoever sends nothing. Every answer is a sure no.
+pub layer Nowhere: Platforms {
+    fn problem(place: str, _: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { .Some(unknown(place)) }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> Size { Size { letters: std.text.char_count(text), most: .None } }
+    fn repeats(_: str) -> bool { false }
+    fn send(job: Job) -> Told<Sent> { Told { answer: no(unknown(job.account.platform)) } }
+    fn look_up(job: Job) -> Told<Found> { Told { answer: .NobodyKnows { detail: unknown(job.account.platform) } } }
+    fn take_down(account: core.accounts.Account, _: str) -> Told<Option<Cannot>> { Told { answer: .Some(Cannot { detail: unknown(account.platform) }) } }
+    fn results(account: core.accounts.Account, _: str) -> Told<Reading> fails { Cannot } { fail Cannot { detail: unknown(account.platform) } }
+    fn check(account: core.accounts.Account) -> Told<SignIn> { Told { answer: .NobodyKnows { detail: unknown(account.platform) } } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+}
+pub fn unknown(place: str) -> str { "This version of mktg cannot send to $place." }

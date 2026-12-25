@@ -1,0 +1,125 @@
+/// The services that `mktg publish` hands a campaign to: Typefully, Postiz and Resend. A road gets one campaign and says
+/// of every item what became of it. Reading the campaign and asking for the person's yes is not its work: `confirm` is
+/// only true after both.
+///
+/// A confirmed run holds the turn of its book from before it reads until it wrote the last entry, so two runs never send
+/// one item twice. A dry run waits for nobody and writes nothing.
+namespace core.roads
+
+pub bundle Goes = { core.calls.Calls, ground.files.Turns, ground.text.Icu, std.sys.Env }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Status { Sent, DraftExternal, QueuedLocal, WrittenFile, Failed, Skipped }
+
+pub struct Item { pub content: str, pub metadata: std.json.Value }
+/// A name in the item's metadata with something in it.
+pub fn Item.text(i: Item, name: str) -> Option<str> { match core.shape.text(i.metadata, name) { .Some(t) if t != "" => .Some(t.clone()), _ => .None } }
+pub struct Run { pub root: str, pub campaign: str, pub items: Vec<Item>, pub confirm: bool }
+
+/// `went_before`: the service took it on an earlier run, so nothing leaves now and nobody is asked for a yes. `detail` is
+/// for people and never decides anything: the words of an item can stand in it.
+///
+/// `post_type`: "now" or "schedule", for one that goes out by itself. `remote_id`: the service's own name for what it
+/// took, to read it back or to take it back. The last three only from this computer's own outbox ([[core.direct]]):
+/// `yours` are the places where the person presses Post themselves, `mark` changes with anything that would leave, and
+/// `posts` is what the outbox has now, one for each place.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Told {
+    pub item: u64, pub status: Status, pub detail: str
+    @std.Json(omit_empty: true) pub went_before: Option<bool> = .None
+    @std.Json(omit_empty: true) pub post_type: Option<str> = .None
+    @std.Json(omit_empty: true) pub remote_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub yours: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub mark: Option<str> = .None
+    @std.Json(omit_empty: true) pub posts: Option<Vec<InOutbox>> = .None
+}
+pub fn Told.is_there(t: Told) -> bool { t.went_before == .Some(true) }
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InOutbox { pub id: str, pub platform: str, pub account: str, pub state: core.sending.State, pub send_at: str, pub url: Option<str> }
+
+/// `published` counts only what really went out or has its time. The rest is counted apart.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Result {
+    pub adapter: str, pub items: u64
+    pub published: u64, pub drafts: u64, pub queued_local: u64, pub written_files: u64, pub failed: u64
+    pub errors: Vec<str>, pub results: Vec<Told>
+}
+pub fn result(adapter: str, results: Vec<Told>) -> Result {
+    Result {
+        adapter: adapter.clone(), items: results.len()
+        published: count(results, .Sent), drafts: count(results, .DraftExternal), queued_local: count(results, .QueuedLocal), written_files: count(results, .WrittenFile), failed: count(results, .Failed)
+        errors: [r.detail.clone() for r in results.view_of() if r.status == .Failed], results: results.clone()
+    }
+}
+priv fn count(all: Vec<Told>, s: Status) -> u64 {
+    let n: u64 = 0
+    for t in all.view_of() { if t.status == s { n += 1 } }
+    n
+}
+
+/// One service. `key`: the setting that its key stands in. `lost`: what its book says, for whoever finds it broken.
+pub struct Service { pub id: str, pub name: str, pub key: str, pub lost: str }
+
+/// The way of every road. `each` handles one item and tells what became of it, and `tell` hears of it at once.
+pub fn Run.over(
+    r: Run, s: Service, tell: |Told| from { tell }
+    each: |u64, str, mut core.book.Book| -> Told from { each }
+) -> Result needs { Goes } {
+    let key = std.sys.Env.var(s.key) ?? ""
+    if key == "" { return r.all_failed(s, tell, "${s.key} not set") }
+    core.calls.Keys.remember(key)
+    if !r.confirm { return r.each_of(s, key, tell, each) catch { core.book.Broken { why } => r.all_failed(s, tell, why) } }
+    let file = "${r.root}/${core.book.file_of(r.campaign, s.id)}"
+    let held = core.turns.hold_for(file, s.name, 0) catch { no => return r.all_failed(s, tell, no.why()) }
+    defer held.release()
+    r.each_of(s, key, tell, each) catch { core.book.Broken { why } => r.all_failed(s, tell, why) }
+}
+priv fn Run.all_failed(r: Run, s: Service, tell: |Told| from { tell }, why: str) -> Result {
+    let all: Vec<Told> = [Told { item: i, status: .Failed, detail: why.clone() } for i in 0..r.items.len()]
+    for t in all.view_of() { tell(t) }
+    result(s.id, all)
+}
+priv fn Run.each_of(
+    r: Run, s: Service, key: str, tell: |Told| from { tell }
+    each: |u64, str, mut core.book.Book| -> Told from { each }
+) -> Result needs { Goes } fails { core.book.Broken } {
+    let book = core.book.open(r.root, r.campaign, s.id) catch {
+        core.book.Broken { why } => fail core.book.Broken { why: "${r.root}/${core.book.file_of(r.campaign, s.id)} is unreadable ($why). It says ${s.lost}, so nothing was sent. Look at it, then move it aside to start over, which sends every item again." }
+    }
+    let out: Vec<Told> = []
+    for i in 0..r.items.len() {
+        let told = each(i, key, mut book)
+        tell(told)
+        out.push(told)
+    }
+    result(s.id, out)
+}
+
+pub fn failed(item: u64, detail: str) -> Told { Told { item, status: .Failed, detail: detail.clone() } }
+pub fn skipped(item: u64, detail: str) -> Told { Told { item, status: .Skipped, detail: detail.clone() } }
+/// The service has it from an earlier run.
+pub fn went_before(item: u64, detail: str) -> Told { .{ went_before: .Some(true), ..skipped(item, detail) } }
+
+// --- When a post goes out
+
+/// A full date and time with its zone, `.None` for anything else and for a day that no calendar has.
+pub fn moment(text: str) -> Option<std.time.Timestamp> {
+    let shape = ground.rx.of(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2}(?:\.\d{1,9})?)?(Z|[+-]\d{2}):?(\d{2})?$", "")
+    let .Some(f) = shape.first(text, 0) else { return .None }
+    let (seconds, zone, minutes) = (f.text(text, 2), f.text(text, 3), f.text(text, 4))
+    if (zone == "Z") != (minutes == "") { return .None }
+    ground.dates.moment("${f.text(text, 1)}${if seconds == "" { ":00" } else { seconds }}$zone${if minutes == "" { "" } else { ":$minutes" }}")
+}
+
+pub const NEXT: str = "next-free-slot"
+
+/// Why `metadata.publish_at` cannot be used. Missing, `null` and "" all mean a draft.
+pub fn time_problem(asked: std.json.Value) -> Option<str> {
+    let time = asked.as_str()
+    if asked is .Null || time == .Some("") || time == .Some("now") || time == .Some(NEXT) || (time is .Some(t) && moment(t) is .Some(_)) { return .None }
+    .Some("metadata.publish_at must be \"now\", \"next-free-slot\" or an ISO 8601 time (got ${ground.js.compact(asked)})")
+}

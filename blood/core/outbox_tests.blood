@@ -1,0 +1,301 @@
+/// Walks every order of what can happen to an approved post, up to a set number of steps: the yes, a
+/// change, an undo, the hand-over with each of its ends, a crash in the middle of it, what the outbox
+/// does by itself, and every answer of the person.
+///
+/// The walk keeps its own small idea of what the person said yes to, and of what is out there. At every
+/// hand-over it asks: is there a yes, is it to these words, has nothing left under it, and can nothing
+/// else of this post still go out? A state that was seen before is not walked again, so the walk ends.
+namespace core.outbox
+
+struct Node {
+    post: core.posts.Saved
+    outside: core.Outside
+    now: i64
+    /// Handed over, and not answered yet.
+    flight: Option<Claimed> = .None
+    /// The words the person said yes to. `fresh`: nothing has left under this yes.
+    yes: Option<str> = .None
+    fresh: bool = false
+    /// What an undo brings back.
+    before: Option<str> = .None
+    before_fresh: bool = false
+    /// A service has it, or it got lost on its way, so it may be out where nobody here can see it.
+    lost: bool = false
+    path: str = ""
+}
+
+/// Another yes, or none, from a change that can be taken back.
+priv fn Node.says(mut n: Node, yes: Option<str>, fresh: bool) {
+    n.before = n.yes.clone()
+    n.before_fresh = n.fresh
+    n.yes = yes.clone()
+    n.fresh = fresh
+}
+
+const MOVES: [str; 26] = [
+    "approve", "edit", "agent-edit", "reply", "hold", "undo", "skip", "skip-looked", "wait", "days", "claim", "kept", "out", "not-sent", "unsure", "unsure-lost", "crash"
+    "crash-arrived", "follow", "goes", "fails", "unclear", "cancelled", "retry", "retry-looked", "written-past"
+]
+
+/// Something out there can still go out, or did. `except`: one that is known and is let go of first.
+priv fn Node.may_go_out(n: Node, except: Option<str>) -> bool {
+    n.lost || n.outside.posts.any({ w => except != .Some(w.id.clone()) && w.state != .Failed && w.state != .Cancelled })
+}
+
+/// The words of the last hand-over under this yes.
+priv fn core.Outside.words(o: core.Outside, campaign: str) -> Option<str> {
+    let out: Option<str> = .None
+    for j in o.sent { if j.campaign == campaign { out = .Some(j.text.clone()) } }
+    out
+}
+
+priv fn put(n: Node) needs { core.World, core.Street, std.sys.Clock.TestControl } fails { core.Refusal } {
+    core.sql.script("DELETE FROM posts; DELETE FROM post_events; DELETE FROM activity; DELETE FROM agent_requests; DELETE FROM agent_presence")?
+    let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'New teas', 'idea', 'cmo', '', '')", [])?
+    core.posts.save(1, n.post)?
+    core.Street.set(n.outside)
+    std.sys.Clock.TestControl.reset()
+    std.sys.Clock.TestControl.advance(std.time.nanos(n.now.to_u64()))
+    std.sys.Clock.TestControl.set_step(std.time.millis(1))
+}
+
+priv const YOU: core.Ask = core.Ask { who: .Person }
+
+/// The state after `move`, or `.None` when it was refused or changes nothing.
+priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Street, std.sys.Clock.TestControl, std.test.Asserts } fails { core.Refusal } {
+    let n = from.clone()
+    n.path = "${from.path} $move_"
+    let v = from.post.versions[0].clone()
+    let direct = v.delivery.adapter != .Some("typefully")
+    put(from)?
+    match move_ {
+        "approve" => {
+            let yes = core.posts.approve(1, core.posts.Yes { rev: from.post.rev }, YOU) catch { core.Refusal { .. } => return .None }
+            if yes.approved_at == from.post.approved_at { return .None }
+            n.says(.Some(v.text.clone()), true)
+            // A service cannot be asked from here. The person was told to look there first.
+            if v.delivery.state == .Failed && !direct {
+                std.test.assert_eq("told to look${n.path}", !from.lost || (v.delivery.detail ?? "").contains("Check Typefully"), true)
+                n.lost = false
+            }
+        }
+        "edit" => {
+            let text = if v.text == "one" { "two" } else { "one" }
+            let _ = core.posts.edit(1, "bluesky", text, from.post.rev, YOU) catch { core.Refusal { .. } => return .None }
+            n.says(if from.yes is .Some(_) { .Some(text) } else { .None }, from.fresh)
+        }
+        "agent-edit" => {
+            let draft = core.posts.Draft { platform: "bluesky", text: if v.text == "three" { "four" } else { "three" } }
+            let _ = core.posts.update(1, core.posts.Update { agent: "cmo", versions: .Some([draft]) }, false) catch { core.Refusal { .. } => return .None }
+            n.yes = .None
+            n.fresh = false
+        }
+        "reply" => {
+            // Refused when the outbox does not give it back.
+            let _ = (try core.posts.end(1, .Message { text: "Shorter" }, YOU)).ok()
+            if core.posts.load(1)?.approved_at is .None {
+                n.says(.None, false)
+                // It came back, so it leaves again when the person takes the message back.
+                if v.has_left() { n.before_fresh = true }
+            }
+        }
+        "hold" => {
+            let held = core.posts.end(1, .BackToWork { why: "A new price" }, core.by("cmo")) catch { core.Refusal { .. } => return after(n)? }
+            if from.post.approved_at is .Some(_) {
+                std.test.assert_eq("an agent may always take it back${n.path}", held.post.approved_at is .None, true)
+                n.says(.None, false)
+                if v.has_left() { n.before_fresh = true }
+            }
+        }
+        "undo" => {
+            let _ = core.posts.undo(1, YOU) catch { core.Refusal { .. } => return .None }
+            n.yes = from.before.clone()
+            n.fresh = from.before_fresh
+        }
+        "skip" | "skip-looked" => {
+            let looked: Vec<core.posts.NotOut> = []
+            if move_ == "skip-looked" { looked.push(core.posts.NotOut { platform: "bluesky", at: (v.delivery.at ?? "").clone() }) }
+            // It may stop what waits here and still refuse, when the outbox keeps the rest. Then the yes
+            // to these words stands, and nothing leaves until the person sends it again.
+            let _ = (try core.posts.skip(1, looked, YOU)).ok()
+            let left = core.posts.load(1)?
+            if left.approved_at is .Some(_) { n.fresh = from.fresh && left.undo == from.post.undo } else if left.undo != from.post.undo {
+                n.says(.None, false)
+                if v.has_left() { n.before_fresh = true }
+            }
+        }
+        "wait" => std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        "days" => { if from.now > 86_400_000_000_000 { return .None }; std.sys.Clock.TestControl.advance(std.time.seconds(3 * 86_400)) }
+        "claim" => {
+            let c = claim(core.now())?
+            if from.flight is .Some(_) {
+                std.test.assert_eq("only one hands it over${n.path}", c is .None, true)
+                return .None
+            }
+            n.flight = c
+            if n.flight is .Some(c) {
+                std.test.assert_eq("a yes to these words${n.path}", from.yes, .Some(c.job.text.clone()))
+                std.test.assert_eq("the time to undo is over${n.path}", (from.post.leaves_at ?? "") <= c.at, true)
+                std.test.assert_eq("nothing left under this yes${n.path}", from.fresh, true)
+                std.test.assert_eq("nothing else can go out${n.path}", from.may_go_out(c.job.replaces), false)
+                n.fresh = false
+            }
+        }
+        "retry" | "retry-looked" => {
+            let looked: Option<str> = if move_ == "retry-looked" { v.delivery.at.clone() } else { .None }
+            let _ = core.posts.again(1, "bluesky", looked, YOU) catch { core.Refusal { .. } => return after(n)? }
+            let sent = core.Street.see().asked.len() > from.outside.asked.len() && core.Street.see().asked.any({ a => a.starts_with("retry") }) && !from.outside.asked.any({ a => a.starts_with("retry") })
+            if sent {
+                // The outbox sends the words that it was given then.
+                std.test.assert_eq("a yes to what is sent again${n.path}", from.yes, from.outside.words(from.post.campaign()))
+                std.test.assert_eq("nothing else can go out again${n.path}", from.may_go_out(v.delivery.reference), false)
+            } else if core.posts.load(1)?.versions[0].waits() { n.fresh = true }
+            if looked is .Some(_) { n.lost = false }
+        }
+        // Another program writes in the database, past every rule. Only the seal knows.
+        "written-past" => { let _ = core.sql.run("UPDATE post_versions SET text = 'five' WHERE post_id = 1", [])? }
+        "follow" => {
+            // A claim that nobody is at any more was left by a Studio that stopped. Any other Studio may look now too.
+            let gone: Vec<str> = if from.flight is .Some(_) { [] } else { claims()? }
+            cut_off(gone)?
+            follow(Listed { posts: from.outside.posts.clone(), since: core.THE_END, gone })?
+        }
+        "goes" | "fails" | "unclear" | "cancelled" => {
+            // The outbox by itself, or somebody in a terminal.
+            let at: Option<str> = .None
+            for w in from.outside.posts { if w.state == .Scheduled || (w.state == .Failed && move_ != "fails") { at = .Some(w.id.clone()) } }
+            let .Some(id) = at else { return .None }
+            core.outside_says(id, match move_ { "goes" => .Sent, "fails" => .Failed, "unclear" => .Unclear, _ => .Cancelled }, .None)
+        }
+        _ => {
+            let .Some(c) = from.flight else { return .None }
+            n.flight = .None
+            if !ends(c, move_, direct, mut n)? { return .None }
+        }
+    }
+    after(n)?
+}
+
+/// One end of a hand-over. `false`: this one cannot end so.
+priv fn ends(c: Claimed, how: str, direct: bool, mut n: Node) -> bool needs { core.Asks, core.Street } fails { core.Refusal } {
+    // It stopped before anything left.
+    if how == "crash" { cut_off(claims()?)?; n.fresh = true; return true }
+    let o = core.Street.see()
+    match how {
+        "not-sent" => o.answers = [.NotSent { detail: "It said no. Nothing was sent." }]
+        "unsure-lost" => { o.answers = [.Unsure { reference: .None, detail: "No answer. Check Typefully before you try again, it may be there already." }]; n.lost = true }
+        _ => if !direct {
+            n.lost = true
+            o.answers = [match how { "kept" => .Kept { reference: "t-1", detail: "Scheduled.", url: .None, needs: .None }, "out" => .Out { reference: .None, detail: "Published on Bluesky", url: .None }, _ => .Unsure { reference: .None, detail: "Check Typefully before you try again, it may be there already." } }]
+        }
+    }
+    core.Street.set(o)
+    let answer = core.Sender.send(c.job)
+    if how == "crash-arrived" { cut_off(claims()?)?; return true }
+    if answer is .Kept { reference, .. } && direct && how != "kept" {
+        core.outside_says(reference, if how == "out" { .Sent } else { .Unclear }, .None)
+        answer = if how == "out" { .Out { reference: .Some(reference.clone()), detail: "Posted as harbor.", url: .None } } else { .Unsure { reference: .Some(reference.clone()), detail: core.posts.LOOK_FIRST } }
+    }
+    answered(c, answer)?
+    true
+}
+
+priv fn after(n: Node) -> Option<Node> needs { core.Asks, core.Street, std.test.Asserts } fails { core.Refusal } {
+    let out = n.clone()
+    out.post = core.posts.load(1)?
+    out.outside = core.Street.see()
+    out.now = std.sys.Clock.wall().ns
+    let v = out.post.versions[0]
+    // What is shown as stopped or waiting here cannot be out there, unless it is known by its id and let go of first.
+    if out.flight is .None && (v.delivery.state == .None || v.waits()) {
+        std.test.assert_eq("nothing is out behind our back${n.path}", out.may_go_out(v.delivery.reference), false)
+    }
+    .Some(out)
+}
+
+/// The same for two states that differ only in the numbers of their times and changes.
+priv fn Node.key(n: Node) -> str {
+    let times: Vec<str> = []
+    let p = n.post
+    let v = p.versions[0]
+    for t in [p.approved_at.clone(), p.leaves_at.clone(), v.delivery.at.clone()] { if t is .Some(at) { times.push(at.clone()) } }
+    for w in n.outside.posts { if w.campaign == p.campaign() || w.state != .Cancelled { times.push(w.changed_at.clone()) } }
+    if n.flight is .Some(c) { times.push(c.at.clone()) }
+    times.sort()
+    times.dedup()
+    let order = std.text.join(times, " ")
+    let place = "${rank(p.approved_at, order)}/${rank(p.leaves_at, order)}/${rank(v.delivery.at, order)}"
+    let over = if p.leaves_at is .Some(at) { at <= ground.dates.iso(std.time.Timestamp { ns: n.now }) } else { true }
+    let out = "${p.status} ${p.approved_rev == .Some(p.rev)} $place $over ${n.now > 86_400_000_000_000} ${p.question is .Some(_)} ${p.due_at is .None}"
+    out.push(" ${v.text} ${v.delivery.state} ${v.delivery.adapter} ${v.delivery.needs} ${v.delivery.reference is .Some(_)} ${v.delivery.detail} | ${n.yes} ${n.fresh} ${n.before} ${n.before_fresh} ${n.lost}")
+    if n.flight is .Some(c) { out.push(" flight ${rank(.Some(c.at.clone()), order)} ${c.job.text} ${c.job.replaces is .Some(_)} ${c.job.campaign == p.campaign()}") }
+    // A cancelled one from under another yes is never looked at again.
+    for w in n.outside.posts {
+        let same = w.campaign == p.campaign()
+        if same || w.state != .Cancelled { out.push(" | ${v.delivery.reference == .Some(w.id.clone())} ${w.state} ${rank(.Some(w.changed_at.clone()), order)} $same") }
+    }
+    if p.last_change() is .Some(u) {
+        let b = u.before
+        out.push(" < ${u.what} ${b.status} ${b.approved_at is .Some(_)} ${b.approved_rev == .Some(b.rev)} ${b.versions[0].text} ${b.versions[0].delivery.state} ${b.versions[0].delivery.needs}")
+    }
+    out
+}
+priv fn rank(at: Option<str>, order: str) -> str {
+    let .Some(t) = at else { return "-" }
+    "${order.find(t) ?? 0}"
+}
+
+/// How many states and hand-overs `steps` steps reach, after what happened `before`.
+priv fn everything(adapter: str, before: Vec<str>, steps: u64) -> (u64, u64) needs { core.Asks, core.Street, std.sys.Clock.TestControl, std.test.Asserts } fails { core.Refusal } {
+    let _ = core.rules.set("bluesky", .None, .To(adapter.clone()), YOU)?
+    let made = core.posts.create(core.posts.New { agent: "cmo", title: "New teas", due_at: .Some("1970-01-02T09:00:00Z"), versions: [core.posts.Draft { platform: "bluesky", text: "one" }] }, false)?
+    let seen: std.Map<str, bool> = std.Map.new<str, bool>()
+    let first = Node { post: core.posts.load(made.id)?, outside: core.Street.see(), now: std.sys.Clock.wall().ns }
+    for m in before {
+        let .Some(there) = walk(first, m)? else { fail core.conflict("The walk cannot start with $m", "") }
+        first = there.clone()
+    }
+    let all: Vec<Node> = [first]
+    let (states, handed): (u64, u64) = (1, 0)
+    for _ in 0..steps {
+        let next: Vec<Node> = []
+        for n in all {
+            for m in MOVES {
+                let .Some(there) = walk(n, m)? else { continue }
+                if m == "claim" && there.flight is .Some(_) { handed += 1 }
+                let key = there.key()
+                if seen.lookup(key) is .Some(_) { continue }
+                seen.insert(key, true)
+                states += 1
+                next.push(there)
+            }
+        }
+        all = next
+    }
+    (states, handed)
+}
+
+test "in every order of what can happen, one yes sends once and nothing leaves without one: from this computer" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let (states, handed) = everything("direct", [], 8)?
+        assert states > 1_000 && handed > 50
+    } }
+}
+
+test "in every order of what can happen, one yes sends once and nothing leaves without one: from this computer, after a second try" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        // The outbox has one from before under the same yes, and nobody saw how the second one ended.
+        let (states, handed) = everything("direct", ["approve", "wait", "claim", "kept", "cancelled", "follow", "retry", "claim"], 6)?
+        assert states > 200 && handed > 10
+    } }
+}
+
+test "in every order of what can happen, one yes sends once and nothing leaves without one: through a service" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let (states, handed) = everything("typefully", [], 8)?
+        assert states > 1_000 && handed > 20
+    } }
+}

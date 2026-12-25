@@ -1,0 +1,174 @@
+/// What the person can do with a post now, and what stands in its way.
+namespace studio
+
+/// How far they are with it. Whatever may be out already is asked about before it goes out again.
+@derive(Eq)
+pub enum Stage {
+    /// Its words are being changed.
+    Writes
+    /// "Leave it out" was pressed, and is asked once more.
+    Leaves
+    /// It may be out on this platform. They have to look there first.
+    Look { platform: str }
+    /// The change they asked for is not here yet, and they want the old words out. `is_again`: they looked where it may
+    /// be out already.
+    AsItIs { is_again: bool }
+    /// They looked, and it is on none of these.
+    NotOut { platforms: Vec<str> }
+    Works
+    /// They post it on this platform themselves.
+    Theirs { platform: str }
+    /// It was opened there for them, and they say afterwards that it is out.
+    Sends { platform: str }
+    /// It waits for nobody.
+    Rests
+    Asks
+    Waits
+}
+
+pub fn Studio.stage(s: Studio, post: Post) -> Stage {
+    if s.draft_of(post) is .Some(draft) { if draft.is_changed(post) { return .Writes } }
+    if s.desk.leaving == .Some(post.id) { return .Leaves }
+    let unsure = [d.clone() for d in post.delivery if d.needs is .Some("look")]
+    for d in unsure { if !s.desk.was_not_found(post.id, d) { return .Look { platform: d.platform.clone() } } }
+    if s.desk.as_it_is == .Some(post.id) && post.change_open { return .AsItIs { is_again: unsure.len() > 0 } }
+    if unsure.len() > 0 { return .NotOut { platforms: [d.platform.clone() for d in unsure] } }
+    if post.status == .Working { return .Works }
+    for d in post.delivery { if d.needs is .Some("post") { return if s.desk.sending.lookup(post.id) is .Some(page) && page.platform == d.platform { .Sends { platform: d.platform.clone() } } else { .Theirs { platform: d.platform.clone() } } } }
+    if !post.needs_person(s.clock.now) { return .Rests }
+    if post.question is .Some(_) { .Asks } else { .Waits }
+}
+
+/// A button: `before` and `after` are signs beside its name, `hot` is the key that presses it.
+/// `about`: more of its name for whoever does not see where it stands. `is_quiet`: secondary ink (e.g. Copy).
+pub struct Act { key: str, name: str, msg: Msg, about: str = "", before: str = "", after: str = "", is_go: bool = false, is_small: bool = false, is_quiet: bool = false, hot: Option<Key> = .None }
+
+/// Single-letter label of a shortcut key, shown when the button is hovered.
+pub fn Key.letter(k: Key) -> str {
+    match k { .Approve => "A", .Feedback => "F", .Skip => "S", .Edit => "E", .Undo => "Z", .Later => "L" }
+}
+
+/// The buttons under a post, from left to right.
+pub fn Studio.acts(s: Studio, post: Post) -> Vec<Act> {
+    let id = post.id
+    let undo = Act { key: "undo", name: "Undo", hot: .Some(.Undo), msg: .Undo { post: id } }
+    let skip = Act { key: "skip", name: "Skip", before: studio.signs.ARCHIVE, hot: .Some(.Skip), msg: .Skip { post: id } }
+    let feedback = Act { key: "feedback", name: "Feedback", before: studio.signs.PEN, hot: .Some(.Feedback), msg: .Write { post: id } }
+    // Without the change they asked for it is not the button to press first, and it asks.
+    let approve = Act { key: "approve", name: "Approve", is_go: !post.change_open, hot: .Some(.Approve), msg: .Approve { post: id } }
+    let leave = Act { key: "leave", name: "Leave it out", msg: .LeaveOut { post: id } }
+    match s.stage(post) {
+        .Writes => [Act { key: "cancel", name: "Cancel", msg: .Drop }, Act { key: "save", name: "Save", msg: .Save }]
+        .Leaves => [Act { key: "keep", name: "Keep it", msg: .Keep }, leave]
+        .Look { platform } => [
+            Act { key: "not-there", name: "Not there", msg: .NotThere { post: id, platform: platform.clone() } }
+            Act { key: "there", name: "It is there", is_go: true, msg: .Found { post: id, platform } }
+        ]
+        .NotOut { .. } => [
+            Act { key: "back", name: "Back", msg: .LookAgain { post: id } }, leave
+            Act { key: "send", name: "Send it", is_go: !post.change_open, msg: .SendAgain { post: id } }
+        ]
+        .AsItIs { is_again } => [
+            Act { key: "wait", name: "Wait for it", msg: .WaitForIt { post: id } }
+            if is_again { Act { key: "send", name: "Send it as it is", is_go: true, msg: .SendAgain { post: id } } }
+                else { Act { key: "approve", name: "Approve as it is", is_go: true, hot: .Some(.Approve), msg: .Approve { post: id } } }
+        ]
+        .Works => {
+            let out = if post.can_undo { [undo, skip, feedback] } else { [skip, feedback] }
+            if post.has_old_words() { out.push(approve) }
+            out
+        }
+        .Sends { platform } => [
+            Act { key: "back", name: "Back", msg: .CloseIt { post: id } }
+            Act { key: "out", name: "It is out", is_go: true, hot: .Some(.Approve), msg: .Found { post: id, platform } }
+        ]
+        .Theirs { .. } | .Rests => {
+            let out: Vec<Act> = []
+            if post.can_undo { out.push(undo) }
+            if post.status == .Scheduled && post.delivery.any({ d => d.can_cancel }) { out.push(Act { msg: .Leave { post: id }, ..leave }) }
+            out.push(if post.question is .Some(_) { Act { name: "Answer", ..feedback } } else { feedback })
+            if s.sendable(post).len() > 0 { out.push(Act { name: "Approve again", ..approve }) }
+            if s.stage(post) is .Theirs { platform } { out.push(Act { key: "open", name: "Open in ${platform_name(platform)}", is_go: post.needs_person(s.clock.now), hot: .Some(.Approve), msg: .OpenIt { post: id, platform } }) }
+            out
+        }
+        .Asks => {
+            let out = [skip, Act { name: "Answer", ..feedback }]
+            for i in 0..post.choices.len() { out.push(Act { key: "choice-$i", name: post.choices[i].clone(), msg: .Pick { post: id, choice: post.choices[i].clone() } }) }
+            out
+        }
+        .Waits => [skip, feedback, if post.status == .Failed { Act { name: "Try again", ..approve } } else { approve }]
+    }
+}
+
+/// Their CMO is at a change they asked for. The words from before can go out all the same.
+pub fn Post.has_old_words(p: Post) -> bool { p.status == .Working && p.change_open && p.due_at is .Some(_) }
+
+/// Approved, and nothing could send it.
+priv fn Post.unsent(p: Post) -> Vec<str> { if p.status == .Scheduled { [d.platform.clone() for d in p.delivery if d.state == "no_account"] } else { [] } }
+priv fn Studio.has_account(s: Studio, platform: str) -> bool { s.home.rules.any { r => r.platform == platform && r.adapter is .Some(_) } }
+/// The platforms that got an account since. They need another yes.
+priv fn Studio.sendable(s: Studio, post: Post) -> Vec<str> { [p.clone() for p in post.unsent() if s.has_account(p)] }
+
+/// What stands in the way, and what to press about it.
+pub fn Studio.in_the_way(s: Studio, post: Post) -> (Option<str>, Vec<Press>) {
+    let stage = s.stage(post)
+    if stage == .Leaves {
+        let held: Vec<str> = []
+        for d in post.delivery { if d.can_cancel && d.adapter is .Some(by) { if by != "direct" && !held.contains(platform_name(by)) { held.push(platform_name(by)) } } }
+        return (.Some(if held.len() > 0 { "This cancels it on ${list(held)}. You can't undo it." } else { "It will not go out. You can approve it again later." }), [])
+    }
+    let ready = s.sendable(post)
+    let has_none = post.unsent().len() > ready.len()
+    let line: Option<str> = match stage {
+        .Look { platform } => .Some("This may be out. Look on ${platform_name(platform)}, then say if it is there.")
+        .AsItIs { .. } => .Some("It can go out as it is, or wait for the change you asked for.")
+        .NotOut { platforms } => .Some("It is not on ${list([platform_name(p) for p in platforms])}. Send it now?")
+        _ => if ready.len() > 0 && !has_none {
+            .Some("${list([platform_name(p) for p in ready])} ${if ready.len() == 1 { "has" } else { "have" }} an account now. Approve this again to send it.")
+        } else { post.trouble() }
+    }
+    // Each place that is not connected is one press away.
+    let closed: Vec<str> = if line is .None || stage is .Look { .. } | .AsItIs { .. } | .NotOut { .. } { [] }
+        else if has_none { [p.clone() for p in post.unsent() if !ready.contains(p)] }
+        else { [d.platform.clone() for d in post.delivery if d.needs is .Some("connect")] }
+    let links = [Press { name: "Open ${platform_name(p)} in Accounts", msg: .Go { to: "/accounts/$p" } } for p in closed]
+    if line is .Some(_) && s.can_use_browser(post) {
+        for d in post.delivery {
+            if d.can_use_browser() && d.outbox is .Some(id) {
+                links.push(Press { name: "Open ${platform_name(d.platform)} in browser", msg: .BrowserIt { post: post.id, platform: d.platform.clone(), outbox: id.clone() } })
+            }
+        }
+    }
+    (line, links)
+}
+
+/// Never offer a second route to a version that could already be out or be under review.
+fn Studio.can_use_browser(s: Studio, post: Post) -> bool {
+    !post.change_open && !post.can_undo && (post.status is .Scheduled | .Failed) && (s.stage(post) is .Waits | .Rests)
+}
+fn Delivery.can_use_browser(d: Delivery) -> bool {
+    d.adapter is .Some("direct") && d.url is .None && (d.needs is .Some("connect") | .Some("retry"))
+        && d.outbox is .Some(id) && core.sending.is_id(id) && core.by_hand.destination(d.platform) is .Some(_)
+}
+
+/// What came of the last press on this post, when it did not work, and where it does.
+pub fn Studio.trouble_of(s: Studio, post: Post) -> (Option<str>, Vec<Press>) {
+    let why = s.desk.troubles.lookup(post.id)
+    let is_for_the_page = why == .Some(PAGE_ONLY)
+    (why, if is_for_the_page { [Press { name: "Open its page", msg: .Web { to: "/posts/${post.id}" } }] } else { [] })
+}
+
+/// The buttons under a post, on as many lines as they need.
+pub fn decide(s: Studio, mut v: ui.View<Msg>, post: Post, room: f32) {
+    // On a card they stand at its right end. In the story they follow the words, and are smaller.
+    let is_card = s.here() == .Home
+    let all: Vec<Act> = [Act { name: fitted(mut v, one.name, room - 60.0, STRONG, 14.0), is_small: !is_card, ..one.clone() } for one in s.acts(post)]
+    let widths = [button_width(mut v, one) for one in all]
+    v.col("decide", ui.Box { style: v.style(ui.Style { opacity: if s.desk.busy.contains(post.id) { 0.5 } else { 1.0 } }), w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        for (from, to) in rows_of(widths, 8.0, room) {
+            v.row("row-$from", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: if is_card { .End } else { .Start } }) { mut v =>
+                for i in from..to { button(mut v, s.look, all[i]) }
+            }
+        }
+    }
+}

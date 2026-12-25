@@ -1,6 +1,6 @@
 # Photo Guide
 
-What to upload for Soul training.
+What to upload for Soul training. The person in the photos has to agree to it first.
 
 ## Quantity
 

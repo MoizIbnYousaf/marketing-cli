@@ -1,0 +1,219 @@
+namespace core.postiz
+
+const LATER: str = "2031-03-01T09:00:00Z"
+const LATER_THERE: str = "2031-03-01T09:00:00.000Z"
+
+/// `x: "publish_at":"now"` and so on. What the plan makes of it, or why not.
+fn planned(content: str, metadata: str) -> str needs { std.sys.Clock } {
+    let p = core.postiz_plan.plan(core.roads.an_item(content, metadata), core.shape.items(ground.js.or_null(core.roads.CHANNELS))) catch { core.postiz_plan.No { why } => return "no: $why" }
+    ground.js.compact(p.post(content, [], "D"))
+}
+
+test "an item says what it needs before anything leaves, and what nobody chose is asked for and not guessed" {
+    provide { std.sim.SimClockStore } { provide { std.sim.SimClock } {
+        for (metadata, says) in [
+            ("{\"providers\":[\"x\"]}", "{\"type\":\"draft\",\"shortLink\":false,\"date\":\"D\",\"tags\":[],\"posts\":[{\"integration\":{\"id\":\"x1\"},\"value\":[{\"content\":\"Hi\",\"image\":[]}]}]}")
+            // A draft goes to the account listed last. A post never does.
+            ("{\"providers\":[\"instagram\"],\"settings\":{\"ig2\":{\"a\":1}}}", "{\"type\":\"draft\",\"shortLink\":false,\"date\":\"D\",\"tags\":[],\"posts\":[{\"integration\":{\"id\":\"ig2\"},\"value\":[{\"content\":\"Hi\",\"image\":[]}],\"settings\":{\"a\":1,\"__type\":\"instagram\"}}]}")
+            ("{\"providers\":[\"instagram\"],\"publish_at\":\"now\"}", "no: Postiz has 2 accounts that fit Instagram: harbor.one (instagram), harbor.two (instagram). mktg does not choose between accounts. Name one by its id in metadata.providers (ig1 or ig2). Nothing was sent.")
+            ("{\"platforms\":[\"x\"],\"publish_at\":\"now\",\"settings\":{\"x\":{\"who_can_reply_post\":\"following\"}}}", "{\"type\":\"now\",\"shortLink\":false,\"date\":\"D\",\"tags\":[],\"posts\":[{\"integration\":{\"id\":\"x1\"},\"value\":[{\"content\":\"Hi\",\"image\":[]}],\"settings\":{\"who_can_reply_post\":\"following\",\"__type\":\"x\"}}]}")
+            ("{\"providers\":[\"ig1\"],\"publish_at\":\"now\"}", "no: Instagram needs a picture or a video, and this post has none. Nothing was sent.")
+            ("{\"providers\":[\"ig1\"],\"publish_at\":\"now\",\"mediaPaths\":[\"notes.txt\"]}", "no: Postiz takes JPG, PNG, GIF, WebP, AVIF, BMP, TIFF and MP4 files, and notes.txt is none of them. Nothing was sent.")
+            ("{\"platforms\":[\"reddit\"],\"publish_at\":\"now\"}", "no: Reddit needs to know which subreddit to post in, and the title there. Nobody chose it for this post. Set metadata.settings.reddit.subreddit. Nothing was sent.")
+            ("{\"platforms\":[\"facebook\"],\"publish_at\":\"now\"}", "no: Postiz has no channel for Facebook. Connected: instagram, linkedin-page, reddit, x. Harbor (facebook) is switched off in Postiz. Connect it again there. Nothing was sent.")
+            ("{\"platforms\":[\"threads\"],\"publish_at\":\"now\"}", "no: Postiz has no channel for Threads. Connected: instagram, linkedin-page, reddit, x. Connect it in Postiz first. Nothing was sent.")
+            ("{\"providers\":[\"facebook\",\"bluesky\"]}", "no: Unconnected provider(s): facebook, bluesky. Connected: instagram, linkedin-page, reddit, x. Connect in the postiz UI first.")
+            ("{\"providers\":[]}", "no: Missing item.metadata.providers[]"), ("null", "no: Missing item.metadata.providers[]"), ("{\"providers\":[\"x\",7]}", "no: item.metadata.providers[] must contain only strings")
+            ("{\"providers\":[\"x\"],\"platforms\":[\"x\"]}", "no: Use either"), ("{\"platforms\":[\"x\",\" \"]}", "no: metadata.platforms must list"), ("{\"platforms\":\"x\"}", "no: metadata.platforms must list")
+            ("{\"providers\":[\"x\"],\"settings\":{\"reddit\":{}}}", "no: metadata.settings names reddit, and this item does not go there."), ("{\"providers\":[\"x\"],\"settings\":[]}", "no: metadata.settings must be an object"), ("{\"providers\":[\"x\"],\"settings\":{\"x\":1}}", "no: metadata.settings.x must be an object.")
+            ("{\"providers\":[\"x\",\"x1\"],\"publish_at\":\"now\"}", "no: This item names the same Postiz channel twice: Harbor (x), Harbor (x). Nothing was sent.")
+            ("{\"platforms\":[\"x\",\"linkedin\"],\"publish_at\":\"next-free-slot\"}", "no: Each channel has its own free slots in Postiz.")
+            ("{\"platforms\":[\"x\"],\"publish_at\":\"1969-12-31T23:00:00Z\"}", "no: The time 1969-12-31T23:00:00Z has passed. Pick a later one, or \"now\". Nothing was sent."), ("{\"platforms\":[\"x\"],\"publish_at\":7}", "no: metadata.publish_at must be \"now\", \"next-free-slot\" or an ISO 8601 time (got 7). Nothing was sent.")
+            ("{\"providers\":[\"x\"],\"publish_at\":\"now\",\"settings\":{\"x1\":{\"who_can_reply_post\":\" \"}}}", "no: X needs metadata.settings.x.who_can_reply_post, and it was set to nothing. Nothing was sent.")
+        ] { assert planned("Hi", metadata).starts_with(says) }
+        assert planned(" ", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}") == "no: This post has no text and no picture. Nothing was sent."
+    } }
+}
+
+test "a title, a video and a platform that nobody here knows" {
+    provide { std.sim.SimClockStore } { provide { std.sim.SimClock } {
+        let there = core.shape.items(ground.js.or_null("[{\"id\":\"y\",\"identifier\":\"youtube\"},{\"id\":\"n\",\"identifier\":\"newplace\"}]"))
+        for (metadata, says) in [
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\"é\"}", "YouTube needs a title of 2 to 100 characters, and this one has 1. Set metadata.title or metadata.settings.youtube.title. Nothing was sent.")
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.png\",\"title\":\"Two\"}", "YouTube needs exactly one video, an MP4 file, and this post has a picture. Nothing was sent.")
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"title\":\"Two\"}", "YouTube needs exactly one video, an MP4 file, and this post has none. Nothing was sent.")
+            ("{\"platforms\":[\"newplace\"],\"publish_at\":\"now\"}", "mktg does not know what Postiz needs to schedule on newplace. Set it in metadata.settings.newplace. Nothing was sent.")
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\" Two \"}", "type \"public\" title \"Two\""), ("{\"platforms\":[\"newplace\"],\"publish_at\":\"now\",\"settings\":{\"n\":{\"a\":1}}}", "")
+        ] {
+            let got = try { std.text.join(core.postiz_plan.plan(core.roads.an_item("Hi", metadata), there)?.filled_in, " ") } catch { core.postiz_plan.No { why } => why }
+            assert got == says
+        }
+    } }
+}
+
+test "an item goes to Postiz once, and every answer says what is known and what to do" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("postiz")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-postiz.json"
+        std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            // What goes wrong with each call, whether it is a dry run, what is said, and how many there are then.
+            for (content, metadata, wrong, dry, says, there) in [
+                ("one", "{\"providers\":[\"x\"]}", "", true, "skipped: [dry-run] would draft to: x", 0u64)
+                ("one", "{\"providers\":[\"x\"]}", "", false, "draft-external: draft on postiz → x", 1)
+                ("one", "{\"providers\":[\"x\"]}", "", true, "skipped: [dry-run] already-sent (sent-marker hit); would skip", 1)
+                ("one", "{\"providers\":[\"x\"]}", "", false, "skipped: already-sent (sent-marker hit)", 1)
+                // One more draft goes out to nobody, so after a 5xx it is asked for again. After a lost answer it is not.
+                ("two", "{\"providers\":[\"x\"]}", " broken", false, "failed: Postiz server error (HTTP 503): Oops [hidden]. Retry; if persistent, check postiz health at POSTIZ_API_BASE.", 1)
+                ("two", "{\"providers\":[\"x\"]}", " lost", false, "failed: Postiz gave no clear answer (Network error contacting postiz: It did not answer in time. Verify POSTIZ_API_BASE and connectivity.) The draft is not confirmed. Check Postiz", 2)
+                ("two", "{\"providers\":[\"x\"]}", "", false, "failed: Unconfirmed: a previous run sent this item to Postiz at ", 2)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", "", true, "skipped: [dry-run] would schedule for $LATER_THERE on: harbor.one (instagram) with 1 media upload(s). Filled in: post_type \"post\"", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"gone.png\"}", "", false, "failed: Media upload failed for gone.png: Media file not found. Nothing was sent.", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", " refused", false, "failed: Media upload failed for cup.png: Postiz rejected request (HTTP 403): Not with [hidden].", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"http://192.168.1.4/cup.png\"}", "", false, "failed: Media upload failed for http://192.168.1.4/cup.png: that is no address on the open web. Nothing was sent.", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"https://harbor.example/cup.png\"}", "  refused", false, "failed: Postiz refused it (HTTP 403): Not with [hidden]. Nothing was sent.", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", "", false, "sent: Scheduled on Postiz for $LATER_THERE on harbor.one (instagram) (post ", 1)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"now\",\"mediaPath\":\"cup.png\"}", "", false, "failed: This item is already with Postiz for $LATER_THERE (post ", 1)
+                ("four", "{\"platforms\":[\"x\"],\"publish_at\":\"next-free-slot\"}", "", false, "sent: Scheduled on Postiz for 2033-05-18T03:33:20.000Z on Harbor (x) (post ", 1)
+                ("four", "{\"platforms\":[\"x\"],\"publish_at\":\"next-free-slot\"}", "", false, "skipped: already-sent (sent-marker hit)", 1)
+                // The same words in the other form: a draft beside the post, a post beside the draft.
+                ("four", "{\"platforms\":[\"x\"]}", "", false, "failed: This item is already with Postiz for 2033-05-18T03:33:20.000Z (post ", 1)
+                ("one", "{\"providers\":[\"x\"],\"publish_at\":\"$LATER\"}", "", true, "failed: Postiz has a draft with these words since 1970-01-01T00:00:00.000Z, and asking again would make a second one. Give", 1)
+                ("two", "{\"providers\":[\"x\"],\"publish_at\":\"now\"}", "", false, "failed: Unconfirmed: a previous run sent this item to Postiz at ", 2)
+                ("five", "{\"platforms\":[\"x\",\"linkedin\"],\"publish_at\":\"now\"}", "", false, "sent: Published on Postiz to Harbor (x), Harbor Coffee (linkedin-page) (post ", 1)
+                ("six", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", "  busy", false, "sent: Postiz accepted it and is publishing it now on Harbor (x) (post p-", 1)
+                ("seven", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", "refused", false, "failed: Postiz rejected request (HTTP 403): Not with [hidden]. Check CreatePostDto body shape — see docs/integration/postiz-api-reference.md §4. Nothing was sent.", 0)
+                ("seven", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", " odd", false, "failed: Postiz answered HTTP 200 with a body that is not JSON, so the post is not confirmed. Check Postiz before re-sending", 1)
+            ] {
+                core.roads.goes_wrong([w.clone() for w in wrong.split(" ")], 0, file)
+                let told = core.roads.go("postiz", core.roads.a_run(tmp.path(), [core.roads.an_item(content, metadata)], !dry))
+                assert core.roads.lines(told).starts_with(says) && core.roads.times("\"$content\"") == there
+                assert told.results[0].is_there() == says.contains("already-sent")
+                if told.published == 1 { assert told.results[0].remote_id is .Some(_) && told.results[0].post_type is .Some(_) }
+            }
+            // Too many at once: the rest is not asked for.
+            core.roads.goes_wrong(["", "too many"], 0, file)
+            let two: Vec<core.roads.Item> = [core.roads.an_item("eight", "{\"providers\":[\"x\"]}"), core.roads.an_item("nine", "{\"providers\":[\"x\"]}")]
+            assert core.roads.lines(core.roads.go("postiz", core.roads.a_run(tmp.path(), two, true))) == "failed: Postiz rate limit (posts created per hour). Retry later or raise API_LIMIT on self-host.\nskipped: Skipped — prior item failed with hard-stop error"
+            assert core.roads.Away.see().lines.len() == 2
+        }
+    } }
+}
+
+test "one's own server is found below /api, and nothing that makes a post is asked twice" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } { provide { core.roads.Wire, core.calls.Kept } {
+        let d = core.postiz_client.door("re_made_up_0000000001", "https://postiz.harbor.example/")
+        let says = try { let _ = core.postiz_client.channels(mut d)?; "" } catch { n => n.words() }
+        assert says.starts_with("Postiz rejected request (HTTP 404): Nothing here. Check")
+        let status = try { let _ = d.make("POST", "/public/v1/posts", .Nothing)?; 200u16 } catch { n => n.status }
+        assert status == 404
+        let lines = core.roads.Away.see().lines
+        assert std.json.encode(lines) == "[\"GET https://postiz.harbor.example/public/v1/integrations\",\"GET https://postiz.harbor.example/api/public/v1/integrations\",\"POST https://postiz.harbor.example/public/v1/posts\"]"
+
+        let here = core.postiz_client.door("re_made_up_0000000001", "https://api.postiz.com")
+        assert std.json.encode([c.status.clone() for c in core.postiz_client.checked(mut here, "", { n => n.words() }).checks]) == "[\"pass\",\"pass\",\"pass\"]"
+        let far = core.postiz_client.door("re_made_up_0000000001", "http://postiz.harbor.example")
+        assert core.postiz_client.checked(mut far, "", { n => n.words() }).checks[1].detail == "Network error contacting postiz: The address must start with https://. Verify POSTIZ_API_BASE and connectivity."
+    } } }
+}
+
+test "however a post is sent, taken back, moved and sent again, it is never there twice, and one that is called cancelled does not go out" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let r = std.rand.seeded(seed)
+        let tmp = std.r#test.TempDir.with_prefix("postiz")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/.mktg/publish/winter-hours-postiz.json"
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            for _ in 0..80 {
+                let plan: Vec<str> = [["", "", "", "lost", "eaten", "not sent", "busy", "broken", "late", "refused", "too many", "odd"][r.below(12)].clone() for _ in 0..if r.below(3) == 0 { r.below(7) } else { 0 }]
+                core.roads.goes_wrong(plan, if r.below(8) == 0 { 1 + r.below(5) } else { 0 }, file)
+                let posts = core.roads.Away.see().posts
+                match r.below(4) {
+                    0 | 1 => {
+                        let hours = 1 + r.below(200).to_i64()
+                        let at = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + hours * 3_600_000_000_000 })
+                        let where_ = ["\"x\"", "\"x\",\"linkedin\""][r.below(2)].clone()
+                        let _ = core.roads.go("postiz", core.roads.a_run(tmp.path(), [core.roads.an_item("words ${r.below(8)}", "{\"platforms\":[$where_],\"publish_at\":\"${if r.below(4) == 0 { "now" } else { at }}\"}")], true))
+                    }
+                    2 => if !posts.is_empty() {
+                        let id = posts[r.below(posts.len())].id.clone()
+                        let sure = r.below(4) != 0
+                        let told = core.postiz_posts.cancel(tmp.path(), id, sure)
+                        if told.status == .Cancelled {
+                            assert sure
+                            for p in core.roads.Away.see().posts.view_of() { if p.id == id { assert p.deleted_ns is .Some(_) && !p.is_out(std.sys.Clock.wall().ns) } }
+                        }
+                        if !sure { assert std.json.encode([p.deleted_ns for p in core.roads.Away.see().posts.view_of()]) == std.json.encode([p.deleted_ns for p in posts.view_of()]) }
+                    }
+                    // The person moves one in Postiz, or deletes it there. Nobody here can know of one that they moved to
+                    // sooner, that went out then, and that they deleted afterwards.
+                    _ => if !posts.is_empty() {
+                        let t = core.roads.Away.see()
+                        let i = r.below(t.posts.len())
+                        if r.below(4) == 0 { if t.posts[i].deleted_ns is .None && !t.posts[i].is_moved { t.posts[i].deleted_ns = .Some(std.sys.Clock.wall().ns) } }
+                        else if !t.posts[i].is_out(std.sys.Clock.wall().ns) { t.posts[i].is_moved = true; t.posts[i].at_ns = std.sys.Clock.wall().ns + (1 + r.below(200).to_i64()) * 3_600_000_000_000 }
+                        core.roads.Away.set(t)
+                    }
+                }
+                core.roads.starts_again()?
+                std.sim.ClockCtrl.advance(r.below(20 * 3_600_000) * 1_000_000)
+                // Of every post there is one that is out or will be, on each of the two channels at most twice: once for
+                // X alone, and once for X with LinkedIn, which is another item.
+                let now = std.sys.Clock.wall().ns
+                let all = core.roads.Away.see().posts
+                for n in 0..8 { assert [p.id.clone() for p in all.view_of() if p.words == "words $n" && (p.deleted_ns is .None || p.is_out(now))].len() <= 3 }
+            }
+        }
+    } }
+}
+
+test "a post is taken back only when it is ours, still there and not on its way out" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, core.roads.Away.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("postiz")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let file = "$root/.mktg/publish/winter-hours-postiz.json"
+        provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            // A step: "send", "refused" (the same, and Postiz says no), "move" (the person has it go out tomorrow), "wait",
+            // "gone" (the person deletes it there), "twice" (older records have the same id), "other" (another account),
+            // "try" and "take" (back). Then the post it is about, what is said, and how many calls it took.
+            for (step, id, says, calls) in [
+                ("take", "p-1", "failed: mktg has no record of scheduling post p-1 from this project, so it leaves it alone. Cancel it in Postiz.", 0u64)
+                ("take", "../posts", "failed: That is not a Postiz post id. Nothing was cancelled.", 0)
+                ("send", "", "sent: Scheduled on Postiz for $LATER_THERE on Harbor (x) (post p-2)", 3)
+                ("try", "p-2", "skipped: [dry-run] would cancel on Postiz: x (post p-2)", 1), ("take", "p-2", "cancelled: Cancelled on Postiz: x (post p-2)", 2)
+                ("take", "p-2", "cancelled: Already cancelled on Postiz (post p-2)", 0)
+                ("refused", "", "failed: Postiz refused it (HTTP 403): Not with [hidden]. Nothing was sent.", 2), ("take", "p-2", "cancelled: Already cancelled on Postiz (post p-2)", 0)
+                ("send", "", "sent: Scheduled on Postiz for $LATER_THERE on Harbor (x) (post p-4)", 3), ("move", "p-4", "", 0), ("twice", "p-4", "", 0)
+                ("try", "p-4", "skipped: [dry-run] would cancel on Postiz: x (post p-4)", 2), ("wait", "", "", 0)
+                ("take", "p-4", "failed: Post p-4 is already out. Take it down on the platform itself.", 2)
+                ("gone", "p-4", "", 0), ("other", "", "", 0)
+                ("take", "p-4", "failed: The Postiz account that is connected now does not have the channel this post was scheduled on, so it may still go out from the other one.", 3)
+            ] {
+                core.roads.goes_wrong([w.clone() for w in (if step == "refused" { " refused" } else { "" }).split(" ")], 0, file)
+                let t = core.roads.Away.see()
+                match step {
+                    "move" | "gone" => {
+                        for i in 0..t.posts.len() {
+                            if t.posts[i].id != id { continue }
+                            if step == "move" { t.posts[i].at_ns = std.sys.Clock.wall().ns + 24 * 3_600_000_000_000 } else { t.posts[i].deleted_ns = .Some(std.sys.Clock.wall().ns) }
+                        }
+                        core.roads.Away.set(t)
+                    }
+                    "wait" => std.sim.ClockCtrl.advance(48 * 3_600_000 * 1_000_000)
+                    "twice" => for campaign in ["autumn", "winter-hours", "zero"] {
+                        let old = core.book.open(root, campaign, "postiz") catch { core.book.Broken { .. } => { assert false; return } }
+                        old.put("k", core.book.Entry { posted_at: core.now(), providers: ["x"], remote_ids: .Some([id.clone()]), cancelled_at: .Some(core.now()) })?
+                    }
+                    "other" => ground.files.write_whole(file, (core.disk.text_or_none(file) ?? "").replace("\"x1\"", "\"x9\""))?
+                    "try" | "take" => { let told = core.postiz_posts.cancel(root, id, step == "take"); assert "${ground.js.of(told.status).as_str() ?? ""}: ${told.detail}" == says && told.dry_run == (step == "try") }
+                    _ => assert core.roads.lines(core.roads.go("postiz", core.roads.a_run(root, [core.roads.an_item("one", "{\"platforms\":[\"x\"],\"publish_at\":\"$LATER\"}")], true))).starts_with(says)
+                }
+                assert core.roads.Away.see().lines.len() == calls
+            }
+            ground.files.write_whole("$root/.mktg/publish/spring-postiz.json", "{not json")?
+            assert core.postiz_posts.cancel(root, "p-99", true).detail == "mktg has no record of scheduling post p-99 from this project, so it leaves it alone. It cannot read .mktg/publish/spring-postiz.json. Cancel it in Postiz."
+        }
+    } }
+}

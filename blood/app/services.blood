@@ -1,0 +1,46 @@
+/// The services a person may have already, where numbers are bought, and the key of each. A key is typed by the
+/// person alone, stays on this computer, and is never shown again.
+namespace studio
+
+@derive(std.Json)
+pub struct KeysAnswer { data: Map<str, str> }
+
+pub struct Service {
+    id: str
+    name: str
+    env: str
+    from: str
+    does: str
+    /// It sends posts: to these places, or with "all" everywhere.
+    posts: str
+}
+
+pub const SERVICES: [Service; 3] = [
+    Service { id: "typefully", name: "Typefully", env: "TYPEFULLY_API_KEY", from: "https://typefully.com/settings/integrations", does: "Sends your posts to X, LinkedIn, Threads, Bluesky and Mastodon.", posts: "x linkedin threads bluesky mastodon" }
+    Service { id: "postiz", name: "Postiz", env: "POSTIZ_API_KEY", from: "https://platform.postiz.com/settings", does: "Sends your posts to the places you connected there.", posts: "all" }
+    Service { id: "resend", name: "Resend", env: "RESEND_API_KEY", from: "https://resend.com/api-keys", does: "Sends your emails and newsletters, each one after your yes.", posts: "" }
+]
+pub fn Service.reaches(s: Service, platform: str) -> bool { s.posts == "all" || s.posts.split(" ").contains(platform) }
+
+/// What has to be typed for a source of data. The others say themselves how they are set up.
+pub struct KeyOf { source: str, env: str, hint: str, from: str }
+pub const SOURCE_KEYS: [KeyOf; 2] = [
+    KeyOf { source: "treg", env: "TREG_TOKEN", hint: "Your treg token", from: "https://treg.to" }
+    KeyOf { source: "dataforseo", env: "DATAFORSEO_API_KEY", hint: "Your login:password", from: "https://app.dataforseo.com/api-access" }
+]
+
+/// A field of this name is shown as dots, and what is in it is never written to the disk.
+pub const SECRET: str = "secret-"
+pub fn key_field(env: str) -> str { "$SECRET$env" }
+/// What a line with a key asks for.
+pub fn key_line(what: str, text: str) -> Option<Decision> {
+    if what.starts_with(SECRET) { .Some(.Key { env: what[SECRET.len()..what.len()].clone(), value: text.clone() }) } else { .None }
+}
+
+pub struct KeyEntry { pub name: str, pub env: str, pub hint: str, pub from: str }
+
+/// The field for a key, and the page where one gets it.
+pub fn key_entry(s: Studio, mut v: ui.View<Msg>, entry: KeyEntry) {
+    line_to_send(s, mut v, Typing { what: key_field(entry.env), name: "Key for ${entry.name}", hint: entry.hint.clone() }, "Connect", false)
+    in_row(mut v, "from", ui.Box { w: .Fill, h: .Fixed(LINE + 1.0), align: .Center }) { mut v => link_of(mut v, "get", "Get it at ${host_of(entry.from)}", TEXT, 13.0, s.look.ink_2, .Browse { url: entry.from.clone() }) }
+}

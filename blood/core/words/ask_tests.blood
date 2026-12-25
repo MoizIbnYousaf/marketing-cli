@@ -1,0 +1,50 @@
+namespace core.ask_tests
+
+priv fn roots(text: str) -> str { std.text.join([w.root.clone() for w in core.ask.words(text)], " ") }
+
+test "a word is found with its endings, and not inside another word" {
+    assert roots("How do I get ppl to our newsletters? Our newsletter's sign-ups dropped") == "peopl newsletter signup drop"
+    let story = core.ask.words("stories")[0].clone()
+    assert story.count("a story, two stories, storied, storyteller, history") == 3
+    let run = core.ask.words("running ads")[0].clone()
+    assert run.root == "run" && run.count("run, runs, running. rerun, runway") == 3
+}
+
+test "nobody is told to do what he said not to" {
+    assert core.ask.plain("Don't send THAT post!") == " do not send that post " && core.ask.says_no(core.ask.plain("Don't send that post"))
+    assert !core.ask.says_no(core.ask.plain("just send that post"))
+}
+
+priv fn skill(name: str, say: str, about: str) -> core.rank.Skill {
+    let page = "# $name\n\n**Trigger:** \"$say\"\n\n## How\n\n$about\n"
+    .{ name: name.clone(), about: about.clone(), asks: [.{ say: say.clone() }], sections: core.pages.sections("skills/$name/SKILL.md", page) }
+}
+
+test "the closest skill does not depend on the order they are read in" {
+    provide { ground.text.Icu } {
+        let all = [skill("newsletter", "grow the newsletter", "Issues that people open."), skill("ads", "make an ad", "Pictures for ads."), skill("email", "write an email", "One email that people open.")]
+        for (request, want) in [("nobody opens our newsletter", "newsletter"), ("make an ad for the shop", "ads"), ("write an email to people", "email")] {
+            for turn in 0..all.len() {
+                let turned: Vec<core.rank.Skill> = [all[(i + turn) % all.len()].clone() for i in 0..all.len()]
+                let places = core.rank.skills(request, turned)
+                assert places.len() > 0 && turned[places[0].skill].name == want
+            }
+        }
+    }
+}
+
+test "a heading in an example is no heading, and its words do not count" {
+    let all = core.pages.sections("a.md", "# One\r\ntext\n```\n# not one\n```\n## Two ##\n> quoted\nsaid\n# Three\n")
+    assert [s.title.clone() for s in all] == ["One", "Two", "Three"] && all[1].above == ["One"] && all[1].line == 6
+    assert all[0].own_words() == "text\n" && all[1].own_words() == "\nsaid"
+}
+
+test "somebody who types in a hurry is understood, and one word presses no button" {
+    assert core.ask.plain("wat shud u post tmrw?") == core.ask.plain("What should you post tomorrow") && roots("wat shud I post tmrw") == roots("what should I post tomorrow")
+    let tools: Vec<core.rank.Tool> = [.{ name: "mktg outbox", does: "Send it", words: "outbox send post" }]
+    let page = core.pages.sections("a.md", "# Sending\nRun `mktg outbox`.\n# Other\nNothing.\n")
+    assert core.rank.pick("outbox", tools, .Some(page[0].clone()), true) is .Some(_)
+    // Found by one word alone, and the section does not name it.
+    assert core.rank.pick("outbox", tools, .Some(page[1].clone()), true) is .None && core.rank.pick("outbox", tools, .None, false) is .None
+    assert core.rank.pick("send the post from my outbox", tools, .Some(page[1].clone()), true) is .Some(_)
+}

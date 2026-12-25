@@ -2,9 +2,9 @@
 
 Skill files that teach an AI agent how to run a full marketing operating system.
 
-`npm install -g marketing-cli` installs the CLI and syncs skills across detected
-agent hosts (or all supported hosts via `mktg update --host all`). `mktg init` or
-`mktg update` refreshes them from the package at any time.
+Each agent app installs these as one plugin, through its own installer. The `mktg`
+command they call comes from npm: `npm install -g marketing-cli`. `mktg update`
+names the command that adds or updates the skills in each app.
 
 ## How agents should use this
 
@@ -13,7 +13,6 @@ memory, and routes requests to the right skill.
 
 For direct CLI operation, read:
 
-- `../CONTEXT.md`
 - `cmo/rules/cli-runtime-index.md`
 - `cmo/rules/publish-index.md`
 - `cmo/rules/studio-api-index.md`

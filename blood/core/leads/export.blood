@@ -1,0 +1,31 @@
+/// The whole table as one CSV file, with the source of each answer beside it. As `src/core/leads/export.ts`.
+namespace core.leads
+
+const TABLE: str = "marketing/leads/table.csv"
+const HEAD: [str; 9] = ["company_name", "website", "state", "score", "checked", "contact", "role", "email", "source_url"]
+
+@derive(std.Json)
+pub struct Exported { pub file: str, pub rows: u64 }
+pub fn export(root: str, dry: bool) -> Exported needs { ground.files.Turns, ground.hash.CommonCrypto } fails { core.Refusal } {
+    let l = load(root)?
+    if !dry { core.project.write_all(root, [(TABLE.clone(), to_csv(l.lines(), 44))])? }
+    Exported { file: TABLE.clone(), rows: l.rows.len() }
+}
+fn Leads.lines(l: Leads) -> Vec<Vec<str>> {
+    let formula = ground.rx.of(r"^[=+\-@\t]", "")
+    let number = ground.rx.of(r"^-?\d[\d.,]*%?$", "")
+    let head = [h.clone() for h in HEAD]
+    for c in l.columns { head.push(c.ask.clone()); head.push("${c.ask} (source)") }
+    let out: Vec<Vec<str>> = [head]
+    for r in l.rows {
+        let who = r.contact.clone() ?? Contact { found: "", at: "" }
+        let line: Vec<str> = [r.name.clone(), (r.site ?? "").clone(), r.state.word(), if r.score(l.fit, l.columns).whole() is .Some(n) { "$n" } else { "" }, r.checked(l.columns).is, who.name ?? "", who.role ?? "", who.address ?? "", (r.found.url ?? "").clone()]
+        for c in l.columns {
+            line.push(if r.shown(c.id, l.columns) is .Some(v) { typed(v) } else { "" })
+            line.push(if r.cells.get_view(c.id) is .Some(.Found { url, from, .. }) { (url ?? from).clone() } else { "" })
+        }
+        // A cell that a spreadsheet would run as a formula goes out as words.
+        out.push([if formula.test(cell) && !number.test(cell) { "'$cell" } else { cell.clone() } for cell in line])
+    }
+    out
+}

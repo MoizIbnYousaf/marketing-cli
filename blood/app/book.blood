@@ -1,0 +1,134 @@
+/// The Notebook as it stands open: a newer one waits while the person is about to press something,
+/// and their own answers.
+namespace studio
+
+/// A gap can be answered in one of these ways.
+@derive(Copy, Eq)
+pub enum GapAnswer { Yes, Later, NotForUs, TakeBack }
+
+pub fn GapAnswer.id(a: GapAnswer) -> str { match a { .Yes => "yes", .Later => "later", .NotForUs => "not-for-us", .TakeBack => "take-back" } }
+
+/// The page as it stands open, and what the person did on it.
+pub struct Book {
+    now: Option<NotebookNow> = .None
+    /// A newer page, which waits while the person points at something in this one.
+    next: Option<NotebookNow> = .None
+    is_in_use: bool = false
+    /// The next change is their own, so it does not wait.
+    is_theirs: bool = false
+    did: Option<Answered> = .None
+}
+
+/// The last answer, what comes next because of it, and the page that woke up.
+pub struct Answered { part: str, say: str, woke: Option<str> }
+
+/// What a yes covers: the words the person read.
+pub fn Gap.shown(g: Gap) -> str { "${g.title}\n${g.would}\n${g.takes}" }
+
+/// Nothing moves under the person: while they are about to press something, what is newer waits.
+pub fn Studio.take_notebook(mut s: Studio, move said: NotebookNow) {
+    // That the CMO is looking stands beside the date and moves nothing, so it never waits.
+    let same = if s.book.now is .Some(now) { NotebookNow { looking: said.looking, ..now.clone() } == said } else { false }
+    if same { s.book.now = .Some(move said); s.book.next = .None; return }
+    if s.book.is_in_use && !s.book.is_theirs {
+        if s.book.now is .Some(now) {
+            s.book.now = .Some(NotebookNow { looking: said.looking, ..now.clone() })
+            s.book.next = .Some(move said)
+            return
+        }
+    }
+    s.book.now = .Some(move said)
+    s.book.next = .None
+    s.book.is_theirs = false
+}
+
+/// Shows the newer page, if there is one.
+pub fn Studio.turn_page(mut s: Studio) {
+    if s.book.next.clone() is .Some(next) { s.book.now = .Some(next); s.book.next = .None; s.news += 1 }
+}
+
+/// The gap card, or anything to press, is under the pointer or has the keyboard. The newer page comes
+/// as soon as nothing has.
+pub fn Studio.use_page(mut s: Studio, scene: ui.Scene<Msg>) {
+    let page = under(ui.Id.root(), SHEET).child("notebook")
+    let card = waiting_id().child("gap")
+    let is_pointed = !(scene.eph.pointer is .Away) && (is_under(scene, scene.hovered(), page) || is_at_pointer(scene, card))
+    s.book.is_in_use = s.here() == .Notebook && (is_pointed || (scene.focus_visible() && is_under(scene, scene.focused(), page)))
+    if !s.book.is_in_use { s.turn_page() }
+}
+
+/// The way to what stands on the sheet.
+pub const SHEET: [str; 4] = ["all", "window", "sheet-room", "sheet"]
+
+priv fn is_at_pointer(scene: ui.Scene<Msg>, node: ui.Id) -> bool {
+    let .Some(box) = scene.rect_of(node) else { return false }
+    let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
+    x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h
+}
+
+/// Whether a node stands somewhere in another.
+priv fn is_under(scene: ui.Scene<Msg>, node: ui.Id, of: ui.Id) -> bool { child_with(scene, node, of) is .Some(_) }
+
+/// The child of `of` in which a node stands, as it was drawn.
+pub fn child_with(scene: ui.Scene<Msg>, node: ui.Id, of: ui.Id) -> Option<ui.Id> {
+    let drawn = scene.slab.v.decl
+    let .Some(from) = drawn.find(node) else { return .None }
+    let at = from.to_u64()
+    while drawn.parent[at].to_u64() < at {
+        let over = drawn.parent[at].to_u64()
+        if drawn.id[over] == of { return .Some(drawn.id[at]) }
+        at = over
+    }
+    .None
+}
+
+priv fn Studio.written(s: Studio) -> Option<Notebook> { if s.book.now is .Some(now) { now.notebook.clone() } else { .None } }
+
+/// The gap that waits, in the words the person sees.
+pub fn Studio.open_gap(s: Studio) -> Option<Gap> { if s.written() is .Some(n) { n.offers.get_cloned(0) } else { .None } }
+
+/// So long after an answer a second press would fall on the next gap, unread.
+const HASTE: std.time.Duration = std.time.Duration { ns: 700_000_000 }
+
+pub fn Studio.answer_gap(mut s: Studio, part: str, answer: GapAnswer, mut cmds: ui.Cmds<Msg>) {
+    let gap = s.open_gap()
+    let shown = if gap is .Some(g) && g.part == part && answer == .Yes { g.shown() } else { "" }
+    if answer == .Yes && shown.is_empty() { return }
+    if !s.settles(mut cmds, HASTE) { return }
+    s.menu = .None
+    s.book.is_theirs = true
+    s.decide(.AnswerGap { part: part.clone(), answer, shown }, .None)
+}
+
+/// A letter on the page: the open gap is answered, or the last answer taken back.
+pub fn Studio.press_gap(mut s: Studio, key: Key, mut cmds: ui.Cmds<Msg>) {
+    if key == .Undo { if s.book.did is .Some(did) { s.answer_gap(did.part.clone(), .TakeBack, mut cmds) }; return }
+    let .Some(gap) = s.open_gap() else { return }
+    match key {
+        .Approve => s.answer_gap(gap.part, .Yes, mut cmds)
+        .Later => s.answer_gap(gap.part, .Later, mut cmds)
+        .Skip => s.answer_gap(gap.part, .NotForUs, mut cmds)
+        _ => ()
+    }
+}
+
+/// What was pressed is another question now, or gone, so the keyboard goes to what waits.
+pub fn Studio.gap_answered(mut s: Studio, part: str, answer: GapAnswer, say: str, woke: Option<str>) {
+    s.book.did = if answer == .TakeBack { .None } else { .Some(Answered { part: part.clone(), say: say.clone(), woke: woke.clone() }) }
+    s.takes = .Some(waiting_id())
+}
+
+priv fn waiting_id() -> ui.Id { under(ui.Id.root(), SHEET).child("notebook").child("middle").child("column").child("waiting") }
+
+/// Said over the page while a newer one waits.
+pub fn newer(s: Studio, mut v: ui.View<Msg>) {
+    if s.book.next is .None { return }
+    let look = s.look
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, corners: .Capsule, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.16 })
+    v.col("newer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 20.0 } }) { mut v =>
+        v.row("is", ui.Box { style: shape, w: .Hug, h: .Hug, pad: ui.Insets.xy(16.0, 9.0) }) { mut v =>
+            words(mut v, "says", "Your CMO changed this page. ", TEXT, 14.0, look.ink)
+            link_of(mut v, "show", "Show it", TEXT, 14.0, look.ink_2, .TurnPage)
+        }
+    }
+}

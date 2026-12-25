@@ -1,0 +1,33 @@
+/// The phrases that readers know from AI, as the font Slop Sans underlines them.
+///
+/// Studio draws the words of a post in that font, and the font holds the rules (OpenType GSUB "calt"). This reads the
+/// same rules out of the same file, so an agent is told what the person sees underlined. Of OpenType it knows what the
+/// font uses: glyphs that are swapped, and "chained contexts", which swap when the right glyphs stand around.
+namespace core
+
+pub shareable service Stock {
+    /// Each phrase once, as it is written in the text.
+    fn phrases(text: str) -> Vec<str>
+    /// The file of the font, for the pages of Studio.
+    fn font() -> Vec<u8>
+}
+
+/// The font that travels in this program, read when the first text comes.
+pub layer Stock.Own: Stock needs { core.stock.File, ground.brotli.Compression, ground.cmem.CMemory } {
+    let kept: std.sync.Mutex<Vec<core.stock.Font>> = std.sync.Mutex.new<Vec<core.stock.Font>>([])
+    let known: std.sync.Mutex<Map<str, Vec<str>>> = std.sync.Mutex.new<Map<str, Vec<str>>>(Map.new())
+    fn phrases(text: str) -> Vec<str> {
+        // The same posts are read again and again, and their words change now and then.
+        if std.sync.Mutex.with(known, { k => k.get_cloned(text) }) is .Some(found) { return found }
+        let found = std.sync.Mutex.with(kept, { mut f => {
+            if f.is_empty() { f.push(core.stock.open(core.stock.file())) }
+            f[0].phrases(text)
+        } })
+        std.sync.Mutex.with(known, { mut k => if k.len() >= 500 { k = Map.new() }; k.insert(text.clone(), found.clone()) })
+        found
+    }
+    fn font() -> Vec<u8> { core.stock.file() }
+}
+
+/// Nothing is a phrase. For a test that is about something else.
+pub layer Stock.None: Stock { fn phrases(text: str) -> Vec<str> { let _ = text; [] } fn font() -> Vec<u8> { [] } }

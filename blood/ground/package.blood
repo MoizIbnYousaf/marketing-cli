@@ -1,0 +1,20 @@
+Package {
+    name: "ground"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        // `watch` needs it, and only a line here lets it in.
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+        Dep { name: "yaml", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "calloc", "curl_*", "fclose", "fopen", "free", "fseeko", "ftello", "getppid", "ground_*", "kill", "memcpy", "open_memstream", "sqlite3_*", "strlen"
+        ]
+        common: Link { c_sources: ["sys.c"], libs: ["curl", "sqlite3"] }
+        macos: Link { libs: ["compression", "icucore", "resolv"], frameworks: ["CoreFoundation", "Security"] }
+        linux: Link { libs: ["crypto", "brotlidec", "icuuc", "icui18n", "resolv"] }
+    }
+}

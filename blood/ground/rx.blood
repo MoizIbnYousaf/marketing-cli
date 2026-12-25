@@ -1,0 +1,192 @@
+/// JavaScript's regular expressions, so that a pattern of the TypeScript program is copied as it is:
+/// `ground.rx.of("(?<=[.!?])\\s+(?=[\\p{Lu}\\d])", "gu")`.
+///
+/// `pkg/regex` has the engine (`compile_pcre`). This says each pattern the way that engine reads it:
+/// `\w`, `\d` and `\b` know only `A-Z a-z 0-9 _`, `\s` knows every space of Unicode, `$` is only the
+/// very end and `.` stops at U+2028 too. One difference stays: without the `u` flag JavaScript
+/// takes a picture (`\u{1f600}`) for two letters, here it is one.
+namespace ground.rx
+
+const SPACES: str = "\\x{9}-\\x{d}\\x{20}\\x{a0}\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}"
+const NO_SPACES: str = "\\x{0}-\\x{8}\\x{e}-\\x{1f}\\x{21}-\\x{9f}\\x{a1}-\\x{167f}\\x{1681}-\\x{1fff}\\x{200b}-\\x{2027}\\x{202a}-\\x{202e}\\x{2030}-\\x{205e}\\x{2060}-\\x{2fff}\\x{3001}-\\x{fefe}\\x{ff00}-\\x{10ffff}"
+const WORD: str = "0-9A-Za-z_"
+const NO_WORD: str = "\\x{0}-\\x{2f}\\x{3a}-\\x{40}\\x{5b}-\\x{5e}\\x{60}\\x{7b}-\\x{10ffff}"
+const NO_DIGIT: str = "\\x{0}-\\x{2f}\\x{3a}-\\x{10ffff}"
+const LINE_ENDS: str = "\\x{a}\\x{d}\\x{2028}\\x{2029}"
+
+pub struct Pattern { priv m: regex.PcreMatcher }
+
+/// Where it was found, in bytes. The first is the whole match, then each group.
+pub struct Found { pub groups: Vec<Option<regex.Span>> }
+
+/// A pattern that stands in our own source. One the engine refuses is a mistake of ours, which the first
+/// test that uses it shows, so nothing that uses it has to speak of it.
+pub fn of(source: str, flags: str) -> Pattern {
+    given(source, flags) catch {
+        regex.Refused { why, .. } => { assert why == source; of("", "") }
+    }
+}
+
+/// A pattern from somewhere else.
+pub fn given(source: str, flags: str) -> Pattern fails { regex.Refused } {
+    let options = regex.PcreOptions { case_insensitive: flags.contains("i"), dot_all: flags.contains("s") }
+    Pattern { m: regex.compile_pcre_with(translated(source, flags), options)? }
+}
+
+pub fn Pattern.test(p: Pattern, s: str) -> bool { p.m.try_is_match(std.bytes.of_str(s)) catch { regex.MatchLimitExceeded {} => gave_up(s) == "" } }
+
+/// The engine stops a search that takes too long, about a second. "Nothing found" would then be a lie, and somebody may
+/// send or let something pass because of it: the program stops here instead. A pattern that comes here on text a person
+/// could really have needs a `(?<!...)` in front, so that it does not start again at every letter.
+priv fn gave_up(s: str) -> str { assert s == ""; "" }
+
+priv fn Pattern.groups(p: Pattern, s: str, at: u64) -> Option<Vec<Option<regex.Span>>> {
+    p.m.try_captures_at(std.bytes.of_str(s), at) catch { regex.MatchLimitExceeded {} => { let _ = gave_up(s); .None } }
+}
+
+/// The first match at or after byte `at`.
+pub fn Pattern.first(p: Pattern, s: str, at: u64) -> Option<Found> {
+    let .Some(groups) = p.groups(s, at) else { return .None }
+    .Some(Found { groups })
+}
+
+/// `[...s.matchAll(p)]`.
+pub fn Pattern.all(p: Pattern, s: str) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let at: u64 = 0
+    while at <= s.len() {
+        let .Some(groups) = p.groups(s, at) else { break }
+        let .Some(.Some(whole)) = groups.get_cloned(0) else { break }
+        at = if whole.hi > whole.lo { whole.hi } else { after(s, whole.hi) }
+        out.push(Found { groups })
+    }
+    out
+}
+
+pub fn Found.text(f: Found, s: str, group: u64) -> str {
+    if f.groups.get_cloned(group) is .Some(.Some(g)) { s[g.lo..g.hi].clone() } else { "" }
+}
+
+pub fn Found.at(f: Found, group: u64) -> Option<regex.Span> { f.groups.get_cloned(group) ?? .None }
+
+/// `s.split(p)`, for a pattern without groups that never matches nothing.
+pub fn Pattern.split(p: Pattern, s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for f in p.all(s) {
+        let .Some(gap) = f.at(0) else { continue }
+        out.push(s[from..gap.lo].clone())
+        from = gap.hi
+    }
+    out.push(s[from..s.len()].clone())
+    out
+}
+
+/// `s.replace(p, by)` with the `g` flag.
+pub fn Pattern.replace_all(p: Pattern, s: str, by: |Found| -> str from { by }) -> str {
+    let out = ""
+    let from: u64 = 0
+    for f in p.all(s) {
+        let .Some(.Some(whole)) = f.groups.get_cloned(0) else { continue }
+        out.push(s[from..whole.lo])
+        out.push(by(f))
+        from = whole.hi
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The start of the next letter after byte `at`; past the end at the end.
+priv fn after(s: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    i
+}
+
+/// The same pattern in the engine's own words.
+pub fn translated(source: str, flags: str) -> str {
+    let many_lines = flags.contains("m")
+    let out = ""
+    let in_class = false
+    let i: u64 = 0
+    while i < source.len() {
+        let c = source.byte(i)
+        if c == '\\' && i + 1 < source.len() {
+            i = escaped(mut out, source, i + 1, in_class)
+            continue
+        }
+        let next = after(source, i)
+        if in_class {
+            if c == ']' { in_class = false }
+            out.push(if c == '[' { "\\[" } else { source[i..next] })
+        } else if source[i..source.len()].starts_with("[^]") {
+            out.push("[\\x{0}-\\x{10ffff}]")
+            i += 3
+            continue
+        } else {
+            in_class = c == '['
+            out.push(match c {
+                '.' => if flags.contains("s") { "." } else { "[^$LINE_ENDS]" }
+                '^' => if many_lines { "(?:\\A|(?<=[$LINE_ENDS]))" } else { "\\A" }
+                '$' => if many_lines { "(?=[$LINE_ENDS]|\\z)" } else { "\\z" }
+                _ => source[i..next].clone()
+            })
+            if in_class && next < source.len() && source.byte(next) == '^' { out.push("^"); next += 1 }
+        }
+        i = next
+    }
+    out
+}
+
+/// What stands after a backslash at `i`. Answers where the pattern goes on.
+priv fn escaped(mut out: str, source: str, i: u64, in_class: bool) -> u64 {
+    match source.byte(i) {
+        's' => out.push(if in_class { SPACES } else { "[$SPACES]" })
+        'S' => out.push(if in_class { NO_SPACES } else { "[^$SPACES]" })
+        'w' => out.push(if in_class { WORD } else { "[$WORD]" })
+        'W' => out.push(if in_class { NO_WORD } else { "[^$WORD]" })
+        'd' => out.push(if in_class { "0-9" } else { "[0-9]" })
+        'D' => out.push(if in_class { NO_DIGIT } else { "[^0-9]" })
+        'b' => out.push(if in_class { "\\x{8}" } else { "(?:(?<=[$WORD])(?![$WORD])|(?<![$WORD])(?=[$WORD]))" })
+        'B' => out.push("(?:(?<=[$WORD])(?=[$WORD])|(?<![$WORD])(?![$WORD]))")
+        'v' => out.push("\\x{b}")
+        '0' => out.push("\\x{0}")
+        '/' => out.push("/")
+        'x' => { out.push("\\x{${source[i + 1..i + 3]}}"); return i + 3 }
+        'u' => return code_point(mut out, source, i + 1)
+        _ => {
+            let next = after(source, i)
+            out.push("\\")
+            out.push(source[i..next])
+            return next
+        }
+    }
+    i + 1
+}
+
+/// `\u00e9`, `\u{1f600}`, and the two halves `\ud83d\ude00` as the one letter they are.
+priv fn code_point(mut out: str, source: str, i: u64) -> u64 {
+    if source.byte(i) == '{' {
+        let end = source.find_from("}", i) catch { NotFound { .. } => source.len() - 1 }
+        out.push("\\x{${source[i + 1..end]}}")
+        return end + 1
+    }
+    let one = hex(source, i)
+    if one >= 0xd800 && one < 0xdc00 && i + 10 <= source.len() && source[i + 4..i + 6] == "\\u" {
+        let c = 0x10000 + ((one - 0xd800) << 10) + hex(source, i + 6) - 0xdc00
+        let bytes: [u8; 3] = [(c >> 16).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8()]
+        out.push("\\x{${std.enc.hex_str(bytes)}}")
+        return i + 10
+    }
+    out.push("\\x{${source[i..i + 4]}}")
+    i + 4
+}
+
+priv fn hex(source: str, i: u64) -> u64 {
+    let n: u64 = 0
+    for k in i..std.num.min(i + 4, source.len()) {
+        let c = source.byte(k)
+        n = n * 16 + (if c <= '9' { c - '0' } else { (c | 0x20) - 'a' + 10 }).to_u64()
+    }
+    n
+}

@@ -1,0 +1,60 @@
+namespace core.teardown
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+priv fn piece_json(id: str, title: str, picture: str) -> str {
+    "{\"id\":\"$id\",\"kind\":\"ads\",\"label\":\"Facebook ad\",\"title\":${std.json.encode(title)},\"words\":null,\"url\":\"https://$id.example/ad\",\"picture\":$picture,\"at\":\"2026-12-01\",\"facts\":[],\"call\":\"meta-ads\"}"
+}
+/// A brand that was built, with one ad whose title is no plain word.
+priv fn one_brand(root: str) needs { Computer } fails { std.sys.IoError } {
+    let found = "{\"version\":1,\"brand\":\"Breadbox\",\"domain\":\"breadbox.example\",\"place\":\"step ahead\",\"why\":\"Sells to bakeries\",\"level\":\"all\",\"levelSays\":\"Everything was read\",\"at\":\"2026-12-01\",\"credits\":18,\"in\":null,\"findings\":[{\"id\":\"meta-ads-1\",\"kind\":\"ads\",\"text\":\"One ad has run for 400 days\",\"seen\":true,\"url\":\"https://ads.example/1\",\"at\":\"2026-12-01\",\"call\":\"meta-ads\"}],\"plays\":[],\"gaps\":[],\"pieces\":[${piece_json("ad-1", "</script><script>alert(1)</script>", "null")},${piece_json("ad-2", "Orders, not work", "\"https://pictures.example/ad.png\"")}],\"looked\":true,\"board\":\"teardowns/breadbox.example/index.html\"}"
+    let look = "{\"in\":\"One plain ad for years\",\"findings\":[],\"pieces\":[],\"columns\":[{\"title\":\"Ads that stay\",\"note\":\"For years\",\"pieces\":[{\"id\":\"ad-1\",\"why\":\"400 days\"},{\"id\":\"ad-2\",\"why\":\"The work\"}]}],\"plays\":[{\"title\":\"Leave it alone\",\"what\":\"One ad runs on\",\"proof\":[\"meta-ads-1\"],\"copy\":\"The patience\",\"change\":\"The words\",\"leave\":null}]}"
+    ground.files.write_whole("$root/teardowns/breadbox.example/findings.json", found)?
+    ground.files.write_whole("$root/teardowns/breadbox.example/look.json", look)?
+}
+
+test "one price: what each brand costs, and what is paid once for all of them" {
+    let three = price_for_all(3)
+    let one = price_for_all(1)
+    assert one.all == one.each + one.shared && three.all == 3.0 * three.each + three.shared && one.each == three.each && one.shared == three.shared
+    // It is the sum of the calls themselves, so a call that is added is in the price.
+    let sum: f64 = 0.0
+    for c in CALLS { sum += c.credits }
+    assert one.all == sum
+}
+
+test "a canvas shows what was found with its proof, and nobody's words run on the board" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("teardown")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        provide { core.Place.At(root.clone(), "$root/home") } {
+            assert canvas(ALL)? is .None && canvas("breadbox.example")? is .None
+            one_brand(root)?
+            let .Some(c) = canvas("breadbox.example")? else { assert false; return }
+            assert c.title == "Breadbox" && c.sells == .Some("Sells to bakeries") && c.you is .None
+            assert [s.id.clone() for s in c.columns[0].shown] == ["ad-1", "ad-2"] && c.columns[0].shown[0].why == .Some("400 days")
+            assert c.plays[0].proof[0].text == "One ad has run for 400 days" && c.plays[0].proof[0].site == .Some("ads.example")
+            let page = board(c)
+            assert page.split("<script").len() == 2 && page.contains("&lt;/script&gt;") && !page.contains("<script>alert")
+            // The page names the one script that may run by its hash.
+            let script = page.split("<script>")[1].split("</script>")[0].clone()
+            assert page.contains("script-src 'sha256-${ground.hash.sha256_base64(std.bytes.of_str(script))}'")
+            // The best of all of them is there once one of them is, and every piece says whose it is.
+            assert canvas(ALL)? is .Some(all) && all.brands.len() == 1 && all.brands[0].domain == "breadbox.example"
+            // A file that is broken is named, and is not nothing.
+            ground.files.write_whole("$root/teardowns/breadbox.example/findings.json", "{ not json")?
+            assert (try canvas("breadbox.example")) is .Err(r) && r.message.contains("teardowns/breadbox.example/findings.json")
+        }
+    }
+}
+
+test "a website in any writing is one brand, and nothing leads out of the folder" {
+    provide { ground.text.Icu } {
+        for typed in ["breadbox.example", "https://www.breadbox.example/ads?x=1", " BREADBOX.example "] { assert domain_in(typed) == .Some("breadbox.example") }
+        for bad in ["", "..", "../../brand", "a.b/../..", "localhost", "together"] {
+            // What it makes of an address with a path is its site alone.
+            assert domain_in(bad) is .None || !((domain_in(bad) ?? "").contains("/") || (domain_in(bad) ?? "").contains(".."))
+        }
+    }
+}

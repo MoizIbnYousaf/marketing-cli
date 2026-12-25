@@ -1,0 +1,154 @@
+/// Calls the Studio that is open on this computer. Studio and this command share one token file. The token
+/// only goes to this computer, and only after something on Studio's port has answered the way Studio does.
+namespace mktg.local
+
+pub bundle Near = { mktg.shell.Here, ground.web.Curl, ground.web.MemoryFile, std.sys.FsSys }
+
+pub struct Ask {
+    pub method: str = "GET"
+    pub path: str
+    pub body: Option<std.json.Value> = .None
+    pub dry: bool = false
+    pub confirm: bool = false
+    /// It says the same in every project, so it does not matter which one Studio has open.
+    pub any_project: bool = false
+}
+
+const USUAL: u16 = 3_001
+
+/// The port somebody named, or the one that this project's Studio wrote down, and then the usual one.
+priv fn ports(cwd: str) -> Vec<str> needs { Near } {
+    if std.sys.Env.var_non_empty("STUDIO_PORT") is .Some(named) { return [named] }
+    if server.place.find(server.place.folder(mktg.place.home()), cwd) is .Some(at) && at.port != USUAL { return ["${at.port}", "$USUAL"] }
+    ["$USUAL"]
+}
+
+/// `.None` when Studio never ran here. One that cannot be read is a refusal: without it Studio would only say "no".
+priv fn token() -> Option<std.Redacted<str>> needs { Near } fails { core.Refusal } {
+    if std.sys.Env.var("MKTG_STUDIO_TOKEN") is .Some(t) && t.len() >= 32 { return .Some(std.Redacted.new<str>(t)) }
+    let kept = ground.text.trim(core.disk.text(server.guard.token_file(mktg.place.home()))? ?? "")
+    if kept == "" { .None } else { .Some(std.Redacted.new<str>(kept)) }
+}
+
+/// A Studio that answers. `pages`: how many of them are open.
+struct There { port: str, version: str, pages: i64 }
+priv fn at(port: str) -> Option<There> needs { Near } {
+    let a = provide { std.mem.Arena } { try ground.web.ask(ground.web.Request { url: "http://127.0.0.1:$port/api/health", timeout_ms: 5_000 }) }
+    let .Ok(answer) = a else { return .None }
+    let v = ground.js.parse(std.text.from_utf8_lossy(answer.body)) ?? return .None
+    if v.get_view("ok") is .Some(.Bool { value: true }) && v.get_view("version") is .Some(.Str { value }) && v.get_view("subscribers") is .Some(n) { .Some(There { port: port.clone(), version: value.clone(), pages: n.as_i64() ?? return .None }) } else { .None }
+}
+
+priv fn there(cwd: str) -> Option<There> needs { Near } {
+    for p in ports(cwd) { if at(p) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// A project record can outlive its server. A shell without access to localhost also
+/// sees no answer, so neither case proves that Studio is closed.
+fn unanswered(cwd: str) -> Option<core.Refusal> needs { Near } {
+    let .Some(saved) = server.place.find(server.place.folder(mktg.place.home()), cwd) else { return .None }
+    if std.sys.Env.var_non_empty("STUDIO_PORT") is .Some(named) && named != "${saved.port}" { return .None }
+    .Some(core.Refusal {
+        code: "STUDIO_FAILED", exit: 4
+        message: "Studio did not answer on port ${saved.port}, the port recorded for this project."
+        fixes: ["Check that this shell can reach localhost on port ${saved.port}.", "If Studio stopped, reopen it in the project folder with mktg studio."]
+    })
+}
+/// The port Studio is open on, for this folder.
+pub fn port(cwd: str) -> Option<str> needs { Near } { if there(cwd) is .Some(t) { .Some(t.port.clone()) } else { .None } }
+
+/// The code of a Studio from before 0.11.0 that is still open after an update. It knows nothing that is asked here, and did
+/// not write down where it runs.
+const OLDER: str = "OLDER_STUDIO"
+priv fn There.refused(t: There) -> Option<core.Refusal> {
+    if core.semver.compare(t.version, "0.11.0") != .Less { return .None }
+    .Some(core.Refusal { code: OLDER, exit: 3, message: "Marketing Studio ${t.version} is still open on port ${t.port}, from before the update", fixes: ["Close it: mktg studio --close", "Then open the new one: mktg studio"] })
+}
+/// That one, when it is open for this project. It and today's would write into the same database.
+pub fn older(cwd: str) -> Option<core.Refusal> needs { Near } {
+    let _ = envelope(.{ path: "/api/project/current" }, cwd) catch { r => return if r.code == OLDER { .Some(r.clone()) } else { .None } }
+    .None
+}
+
+/// Whether somebody has a page of it open.
+pub fn is_looked_at(cwd: str) -> bool needs { Near } { there(cwd) is .Some(t) && t.pages > 0 }
+
+/// Whether the Studio that is open works on this very folder. One that does not say so to us is taken for another one,
+/// so nothing is asked of it and nobody stops it.
+pub fn is_open_here(cwd: str) -> bool needs { Near } {
+    let .Some(t) = there(cwd) else { return false }
+    if t.refused() is .Some(_) { return false }
+    try { project(t.port, token()?)? == server.place.real(cwd) } catch { core.Refusal { .. } => false }
+}
+
+/// One call to Studio, and the data it answers. A dry run that has nothing more to say answers `{"dryRun":true}`.
+pub fn call(a: Ask, cwd: str) -> std.json.Value needs { Near } fails { core.Refusal } {
+    let whole = envelope(a, cwd)?
+    if whole.get_view("data") is .Some(d) { return d.to_owned() }
+    let dry = std.json.object()
+    dry.push("dryRun", .Bool { value: true })
+    dry.finish()
+}
+
+/// The same with what stands beside the data, such as `meta`.
+pub fn envelope(a: Ask, cwd: str) -> std.json.Value needs { Near } fails { core.Refusal } {
+    let .Some(t) = there(cwd) else {
+        if unanswered(cwd) is .Some(r) { fail r }
+        fail core.Refusal {
+            code: "STUDIO_NOT_OPEN", exit: 3, message: "Studio is not open on port ${ports(cwd)[0]}."
+            fixes: ["Open it in the project folder: mktg studio", "On another port: STUDIO_PORT=<port> mktg ..."]
+        }
+    }
+    let (p, token) = (t.port.clone(), token()?)
+    if !a.any_project {
+        // Before anything is written, Studio has said that it works on this project.
+        let there = project(p, token)?
+        let here = server.place.real(cwd)
+        if !(here == there || here.starts_with(if there.ends_with("/") { there.clone() } else { "$there/" })) {
+            fail core.Refusal { code: "OTHER_PROJECT", exit: 2, message: "Studio is open for $there, not for this folder.", fixes: ["Run it there, or add --cwd ${std.json.encode(there)}"] }
+        }
+    }
+    if t.refused() is .Some(r) { fail r }
+    let query: Vec<str> = []
+    if a.dry { query.push("dryRun=true") }
+    if a.confirm { query.push("confirm=true") }
+    let more = std.text.join(query, "&")
+    asked(p, token, a.method, if more == "" { a.path.clone() } else { "${a.path}${if a.path.contains("?") { "&" } else { "?" }}$more" }, a.body)?
+}
+
+/// The folder that Studio works on, without a link in it.
+priv fn project(p: str, token: Option<std.Redacted<str>>) -> str needs { Near } fails { core.Refusal } {
+    let data = core.shape.child(asked(p, token, "GET", "/api/project/current", .None)?, "data")
+    let .Some(.Str { value }) = data.get_view("root") else { fail silent("it does not say which project it has open") }
+    server.place.real(value)
+}
+
+priv fn asked(p: str, token: Option<std.Redacted<str>>, method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { Near } fails { core.Refusal } {
+    let r = ground.web.Request { method: method.clone(), url: "http://127.0.0.1:$p$path", timeout_ms: 300_000, max_bytes: 64_000_000 }
+    if token is .Some(t) { r.headers.push("Authorization: Bearer ${t.expose()}") }
+    if body is .Some(b) {
+        r.headers.push("Content-Type: application/json")
+        r.body = .Bytes { data: std.bytes.of_str(ground.js.compact(b)) }
+    }
+    let a = provide { std.mem.Arena } { ground.web.ask(r)? } catch {
+        ground.web.Error.Refused { why } => fail silent(why)
+        ground.web.Error.NotSent { why } => fail silent(why)
+        ground.web.Error.NoAnswer { why, .. } => fail silent(why)
+        ground.web.Error.TooLarge => fail silent("the answer is too large")
+    }
+    let v = ground.js.parse(std.text.from_utf8_lossy(a.body)) catch { std.json.Bad { .. } => fail silent("status ${a.status} without JSON") }
+    if v.get_view("ok") is .Some(.Bool { value: true }) { return v }
+    // It knows another token, which lies in another home folder.
+    if a.status == 401 { fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 3, message: "The Studio that is open on this computer belongs to somebody else", fixes: ["Open your own in the project folder: mktg studio"] } }
+    let e = if v.get_view("error") is .Some(e) { e.to_owned() } else { std.json.Value.Null }
+    let yes: Option<core.gate.Needed> = if e.get_view("yes") is .Some(y) { ground.js.decoded(ground.js.compact(y)) } else { .None }
+    fail core.Refusal {
+        code: core.shape.text(e, "code") ?? "STUDIO_FAILED", yes, exit: if a.status == 400 || core.shape.text(e, "code") == .Some("NEEDS_YES") { 2 } else if a.status >= 500 { 4 } else { 1 }
+        message: core.shape.text(e, "message") ?? "Studio answered ${a.status}", fixes: if core.shape.text(e, "fix") is .Some(f) { [f] } else { [] }
+    }
+}
+
+fn silent(why: str) -> core.Refusal {
+    core.Refusal { code: "STUDIO_FAILED", exit: 4, message: "Studio did not answer: $why", fixes: ["Look at what it is doing: mktg studio prints its log"] }
+}

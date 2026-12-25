@@ -1,0 +1,127 @@
+/// What a page that was made says to the window. The page is a program that Studio did not write. Our script in it
+/// speaks in a world of its own, but it reads what the page put there, so everything is looked at here before it is used.
+namespace studio
+
+/// In points of the page.
+@derive(Copy, Eq, std.Json, std.Show)
+pub struct SpotBox { x: f64, y: f64, width: f64, height: f64 }
+
+/// A part of a page, or words that stand in it. `nth`: which time they stand in that part, from 0.
+@derive(Eq, std.Json, std.Show)
+pub struct PageSpot { selector: str, kind: str, words: Option<str>, nth: i64, @std.Json(rename: "box") around: SpotBox, part: str }
+
+@derive(Eq)
+pub enum PageSays {
+    /// It can be spoken to.
+    Ready
+    /// The person picked this part.
+    Picked { spot: PageSpot }
+    /// Where that part is now, if it can be seen.
+    Moved { to: Option<SpotBox> }
+    Scrolled { x: f64, y: f64 }
+    /// The numbers of the changes that have a place on it.
+    Marked { found: Vec<u64> }
+    /// They followed a link while they tried it. The page stayed.
+    Link { to: str }
+    Escape
+    /// Where the keys stand on it.
+    At { spot: Option<PageSpot> }
+    /// It asks for a file that its policy keeps from it.
+    Lacks { address: str }
+    /// A hand is on it.
+    Hand
+    /// The page tried to navigate somewhere else or open a new window.
+    Tried
+    /// There is nothing at this address any more, or its process ended.
+    Gone
+    Ended
+}
+
+@derive(std.Json)
+priv struct FromPage {
+    say: str
+    spot: Option<PageSpot> = .None
+    @std.Json(rename: "box") around: Option<SpotBox> = .None
+    x: f64 = 0.0
+    y: f64 = 0.0
+    found: Vec<i64> = []
+    to: str = ""
+    address: str = ""
+}
+
+/// The number of the loading, and what it said. Nothing when that is not what our script says.
+pub fn page_says(line: str) -> Option<(u32, PageSays)> {
+    let parts = line.splitn(" ", 2)
+    if parts.len() < 2 { return .None }
+    let load = (try std.num.parse_u64(parts[0])).ok() ?? return .None
+    let said = (try std.json.decode<FromPage>(parts[1])).ok() ?? return .None
+    let what: PageSays = match said.say {
+        "ready" => .Ready
+        "pressed" => .Picked { spot: fair(said.spot ?? return .None) ?? return .None }
+        "moved" => .Moved { to: said.around }
+        "scrolled" => .Scrolled { x: said.x, y: said.y }
+        "marked" => .Marked { found: [n.to_u64() for n in said.found if n > 0] }
+        "link" => .Link { to: said.to.clone() }
+        "lacks" => .Lacks { address: said.address.clone() }
+        "key" => .Escape
+        "at" => .At { spot: if said.spot is .Some(spot) { fair(spot) } else { .None } }
+        "hand" => .Hand
+        "tried" => .Tried
+        "gone" => .Gone
+        "ended" => .Ended
+        _ => return .None
+    }
+    .Some((load.to_u32(), what))
+}
+
+const SPOT_KINDS: [str; 8] = ["Button", "Field", "Link", "Heading", "Video", "Picture", "Text", "Part of the page"]
+const LONGEST_WAY: u64 = 1_000
+const LONGEST_WORDS: u64 = 300
+
+/// The spot with its words as one line of plain text, or nothing when its way through the page could be a sentence.
+fn fair(spot: PageSpot) -> Option<PageSpot> {
+    if !SPOT_KINDS.any({ k => k == spot.kind }) || (spot.part != "words" && spot.part != "part") || spot.nth < 0 || !is_a_way(spot.selector) { return .None }
+    let words = if spot.words is .Some(text) { page_line(text, LONGEST_WORDS) } else { "" }
+    .Some(PageSpot { words: if words.is_empty() { .None } else { .Some(words) }, ..spot.clone() })
+}
+
+/// Names of elements with an id or a number each, as our script writes them.
+fn is_a_way(way: str) -> bool {
+    if way.is_empty() || way.len() > LONGEST_WAY { return false }
+    way.split(" > ").all({ step => ground.rx.of("^(?:[^\\s\\\\>#:]|\\\\\\S)+(?:#[\\w-]{1,60})?(?::nth-of-type\\(\\d{1,6}\\))?$$", "").test(step) })
+}
+
+/// Signs that nobody sees: those that steer, copies of the alphabet that draw nothing, and those that turn the order around.
+const NOT_SEEN: str = r"[\p{Cc}\u{E0000}-\u{E01EF}\u202A-\u202E\u2066-\u2069]"
+
+/// One line of what can be seen, at most so many letters of it.
+pub fn page_line(text: str, most: u64) -> str {
+    let line = ground.rx.of("\\s+", "g").replace_all(ground.text.first_units(text, most * 4), { _ => " " })
+    core.html.clip(ground.text.trim(ground.rx.of(NOT_SEEN, "gu").replace_all(line, { _ => "" })), most)
+}
+
+/// What a part is called: Button "Book a table". Put together here from the words the CMO gets, so the person sees all of them.
+pub fn PageSpot.label(s: PageSpot) -> str { if s.words is .Some(words) { "${s.kind} \"${words.replace("\"", "'")}\"" } else { s.kind.clone() } }
+
+/// The page chose these words, so they stand as a quotation: Heading "Fresh beans" is “Heading ‘Fresh beans’”.
+pub fn in_quotes(label: str) -> str {
+    let parts = label.splitn("\"", 2)
+    if parts.len() == 2 && parts[1].ends_with("\"") { "\u{201C}${parts[0]}\u{2018}${parts[1][0..parts[1].len() - 1]}\u{2019}\u{201D}" } else { "\u{201C}$label\u{201D}" }
+}
+
+// --- What the window says to our script in it
+
+/// What a press in the page does: it points, or it works as for a visitor.
+pub fn ask_mode(change: bool) -> str { "{\"do\":\"mode\",\"change\":$change}" }
+/// Where it stands as it comes up, and the part that a field is open about.
+pub fn ask_start(x: f64, y: f64, spot: Option<PageSpot>) -> str {
+    "{\"do\":\"start\",\"scroll\":{\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)}},\"spot\":${if spot is .Some(s) { std.json.encode(s) } else { "null" }}}"
+}
+/// Puts a number at each place that changed. Without any the numbers go.
+pub fn ask_mark(changes: Vec<core.seen.Shift>) -> str { "{\"do\":\"mark\",\"changes\":${std.json.encode(changes)}}" }
+pub fn ask_number(name: str, of: str, n: i64) -> str { "{\"do\":\"$name\",\"$of\":$n}" }
+pub fn ask_word(by: i64, more: bool) -> str { "{\"do\":\"word\",\"by\":$by,\"more\":$more}" }
+pub const LET_GO: str = "{\"do\":\"let-go\"}"
+pub const HOLD: str = "{\"do\":\"hold\"}"
+/// What the page asks of Studio and does not get: nothing in this window is lent.
+pub fn ask_take(address: str) -> str { "{\"do\":\"take\",\"address\":${std.json.encode(address)},\"file\":null}" }

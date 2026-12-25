@@ -1,0 +1,38 @@
+/// What a source says about a company, and what an AI engine answered, in the shapes they come in.
+namespace core.companies
+
+fn of(text: str) -> std.json.Value { ground.js.parse(text) ?? .Null }
+
+test "facts are found wherever the provider put them, and what nobody said is nothing" {
+    provide { std.os.Libc, ground.text.Icu } {
+        let .Some(f) = read_facts(of("{\"data\":{\"company\":{\"description\":\" Roasts \\n coffee \",\"employee_count\":42,\"location\":{\"city\":\"Hamburg\"},\"founded\":\"1899\"}}}")) else { assert false; return }
+        assert f.what == .Some("Roasts coffee") && f.people == .Some("42") && f.place == .Some("Hamburg") && f.founded == .Some(1_899.0) && f.country is .None
+        assert read_facts(of("{\"data\":{\"founded\":12}}")) is .None && read_facts(.Null) is .None && read_facts(of("[1,2]")) is .None
+        assert read_tools(of("{\"technologies\":[\"Shopify\",{\"name\":\"Klaviyo\"},\"Shopify\",7]}")) == .Some(["Shopify", "Klaviyo"])
+        let .Some(roles) = read_roles(of("{\"jobs\":[{\"title\":\"Roaster\",\"url\":\"javascript:alert(1)\",\"posted_at\":\"2026-12-01T09:00:00Z\"},{\"url\":\"https://harbor.example\"}]}")) else { assert false; return }
+        assert roles.len() == 1 && roles[0].url is .None && roles[0].on == .Some("2026-12-01")
+    }
+}
+
+test "an address counts only when a page says so, and somebody without a page is left out" {
+    provide { std.os.Libc, ground.text.Icu } {
+        let all = "[{\"first_name\":\"Ada\",\"last_name\":\"Example\",\"email\":\"Ada@Harbor.example\",\"sources\":[{\"uri\":\"https://harbor.example/team\"}]},{\"name\":\"Ben Example\",\"email\":\"ben@harbor.example\",\"linkedin_url\":\"https://people.example/ben\"},{\"name\":\"Cy Example\",\"email\":\"cy@harbor.example\"}]"
+        let .Some(people) = read_people(of(all)) else { assert false; return }
+        assert people.len() == 2
+        assert people[0].name == .Some("Ada Example") && people[0].address == .Some("ada@harbor.example") && people[0].page == "https://harbor.example/team"
+        assert people[1].address is .None && people[1].page == "https://people.example/ben"
+    }
+}
+
+test "the title of a source becomes its number, and a name in a sentence stays" {
+    provide { std.os.Libc, ground.text.Icu } {
+        let said = "{\"result\":{\"markdown\":\"Try [Harbor Coffee](https://harbor.example/).\\n\\nIt is fresh. [Best coffee clubs...](https://list.example/a)\",\"sources\":[{\"url\":\"https://list.example/a\",\"label\":\"Best  coffee clubs\"},{\"url\":\"https://other.example/\",\"footnote\":true}]}}"
+        let .Some(a) = core.ai_answers.read(.ChatGpt, of(said)) else { assert false; return }
+        assert a.text == "Try [Harbor Coffee](https://harbor.example/).\n\nIt is fresh. [1](https://list.example/a)"
+        assert a.sources.len() == 1 && a.sources[0].url == "https://list.example/a" && a.searched == .Some(true)
+        // Google showed none, which is an answer. A page that cannot be read is not.
+        assert core.ai_answers.read(.AiOverview, of("{\"result\":{\"organicResults\":[]}}")) is .Some(none) && none.text == ""
+        assert core.ai_answers.read(.AiOverview, of("{\"result\":{}}")) is .None && core.ai_answers.read(.ChatGpt, .Null) is .None
+        assert core.ai_answers.cloro(.Perplexity, "best coffee club", "US") is .None && core.ai_answers.cloro(.AiOverview, "best coffee club", "US") is .Some(c) && c.tool == "cloro/search/google"
+    }
+}

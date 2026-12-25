@@ -1,0 +1,111 @@
+/// What an agent chose for a platform, as short sentences.
+///
+/// The person reads these next to the words before saying yes, so everything the public will see is
+/// there in full. The choices are the platforms' own, listed by `mktg accounts`. One without a sentence
+/// here is shown as it is.
+namespace core.posts
+
+fn notes_on(platform: str, options: std.json.Value) -> Vec<str> needs { core.Ways, ground.text.Icu } {
+    let out: Vec<str> = []
+    if options is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let said = say(platform, keys[i], values[i])
+            if said.len() == 0 { said.push("${keys[i].replace("_", " ")}: ${plain(values[i])}") }
+            for line in said { if !out.any({ o => o == line }) { out.push(line.clone()) } }
+        }
+    }
+    out
+}
+
+/// Every text in the choices, to look for a price in.
+fn words_in(options: std.json.Value) -> str {
+    let out: Vec<str> = []
+    if options is .Object { keys: _, values } { for v in values.view_of() { for p in each(v) { if p is .Str { value } { out.push(value.clone()) } } } }
+    std.text.join(out, "\n")
+}
+
+priv fn each(v: std.json.Value) -> Vec<std.json.Value> {
+    if v is .List { items } { let out: Vec<std.json.Value> = []; for i in items.view_of() { out.push(i.clone()) }; out } else { [v.clone()] }
+}
+
+priv fn plain(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone()
+        .List { items } => { let all: Vec<str> = []; for i in items.view_of() { all.push(plain(i)) }; std.text.join(all, ", ") }
+        _ => ground.js.compact(v)
+    }
+}
+priv fn quoted(v: std.json.Value) -> str { "\"${plain(v)}\"" }
+
+/// A yes or no. Nothing for something else.
+priv fn either(v: std.json.Value, yes: str, no: str) -> Vec<str> {
+    if v is .Bool { value } { [if value { yes.clone() } else { no.clone() }] } else { [] }
+}
+priv fn one_of(v: std.json.Value, sentences: [(str, str)]) -> Vec<str> {
+    if v is .Str { value } { for (name, said) in sentences { if name == value { return [said.clone()] } } }
+    []
+}
+
+/// "French, German, and Italian".
+priv fn in_a_row(all: Vec<str>) -> str {
+    let n = all.len()
+    if n < 3 { return std.text.join(all, " and ") }
+    let before: Vec<str> = []
+    for i in 0..n - 1 { before.push(all[i].clone()) }
+    "${std.text.join(before, ", ")}, and ${all[n - 1]}"
+}
+
+priv fn say(platform: str, name: str, v: std.json.Value) -> Vec<str> needs { core.Ways, ground.text.Icu } {
+    match name {
+        "account" => ["Goes out as ${if account_name(platform, plain(v)) is .Some((known, _)) { known } else { plain(v) }}"]
+        "title" => ["Title: ${quoted(v)}"]
+        "description" => ["Under the title: ${quoted(v)}"]
+        // Who sees it, and who may answer.
+        "visibility" => one_of(v, [
+            ("public", "Everyone sees it"), ("connections", "Only connections see it"), ("unlisted", "Everyone can see it, but it is not in the public lists")
+            ("private", "Only followers see it"), ("direct", "Only the people it names see it")
+        ])
+        "privacy" => one_of(v, [("public", "Everyone sees it"), ("unlisted", "Only people with the link see it"), ("private", "Only you see it")])
+        "who_can_reply" => one_of(v, [
+            ("everyone", "Everyone can reply"), ("accounts_you_follow", "Only accounts you follow can reply"), ("mentioned_only", "Only accounts it names can reply")
+            ("parent_post_author_only", "Only the author of the post above can reply"), ("followers_only", "Only followers can reply")
+        ])
+        "notify_subscribers" => either(v, "Subscribers are told", "Subscribers are not told")
+        "ping_everyone" => either(v, "Everyone in the channel is pinged", "Nobody is pinged")
+        "silent" => either(v, "Arrives without a sound", "Arrives with a sound")
+        "share_to_feed" => either(v, "Also in the feed", "Only under Reels")
+        // The words, and what is around them.
+        "thread" => if v is .List { .. } { numbered(v, "Post", 2, ":") } else { ["In the thread ${plain(v)}"] }
+        "thread_name" => ["Starts a thread called ${quoted(v)}"]
+        "content_warning" => ["Behind a warning: ${quoted(v)}"]
+        "language" => ["In ${core.languages.called(plain(v))}"]
+        "languages" => { let all: Vec<str> = []; for l in each(v) { all.push(core.languages.called(plain(l))) }; ["In ${in_a_row(all)}"] }
+        "topic" => ["Topic: ${plain(v)}"]
+        "tags" => ["Tags: ${plain(v)}"]
+        "link" => ["With a preview of ${plain(v)}"]
+        "link_preview" => either(v, "With a preview of a link in it", "No preview of a link in it")
+        "codes" => either(v, "Codes such as <@name> in it work", "Codes such as <@name> in it stay as they are")
+        "formatting" => either(v, "*Stars* and _lines_ become bold and italic", "*Stars* and _lines_ stay as they are")
+        "longPosts" => either(v, "May be a long post, which needs a paid account there", "Only a post of the usual length")
+        "longVideo" => either(v, "May have a long video, which needs a paid account there", "Only a video of the usual length")
+        // Pictures and videos.
+        "picture_urls" => { let out: Vec<str> = []; let n: u64 = 1; for u in each(v) { out.push("Picture $n: ${plain(u)}"); n += 1 }; out }
+        "picture_descriptions" => numbered(v, "Picture", 1, " is described as")
+        "video_url" => ["Video: ${plain(v)}"]
+        "video_description" => ["The video is described as ${quoted(v)}"]
+        "cover_url" => ["Cover picture: ${plain(v)}"]
+        "without_descriptions" => either(v, "Without the descriptions of its pictures and videos", "With the descriptions of its pictures and videos")
+        // What the platform or the law asks.
+        "made_with_ai" => either(v, "Labelled as made with AI", "Not made with AI")
+        "made_for_kids" => either(v, "Made for kids", "Not made for kids")
+        "paid_promotion" => either(v, "Somebody paid for it", "Nobody paid for it")
+        _ => []
+    }
+}
+
+priv fn numbered(v: std.json.Value, what: str, first: u64, then: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = first
+    for one in each(v) { out.push("$what $n$then ${quoted(one)}"); n += 1 }
+    out
+}

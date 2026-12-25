@@ -1,0 +1,50 @@
+/// What `mktg` itself knows and does, for the screens: the skills and catalogs, the state of the search
+/// tools, the tasks of the project and its competitors.
+namespace server.tools
+
+bundle Here = { server.command.Mktg, server.live.Shows }
+const TIME: u64 = 120_000
+
+/// The answer of the command, or one part of it.
+pub fn read(a: server.asked.Asked, args: Vec<str>, part: str = "") -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    let v = server.command.Mktg.run(args, .None, TIME).data()?
+    a.shown(ground.js.compact(if part == "" { v } else { core.shape.child(v, part) }))?
+}
+
+/// The one that the address names.
+pub fn one(a: server.asked.Asked, what: str, args: Vec<str>) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    core.resource_id(a.name, what) catch { r => fail core.invalid(r.message, ["Use lowercase letters, numbers and hyphens"]) }
+    let all = args.clone()
+    all.push(a.name.clone())
+    read(a, all)?
+}
+
+/// A skill as the list has it, with what it is good for.
+pub fn skill(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    core.resource_id(a.name, "skill") catch { r => fail core.invalid(r.message, ["Use lowercase letters, numbers and hyphens"]) }
+    let all = server.command.Mktg.run(["list", "--routing"], .None, TIME).data()?
+    for s in core.shape.list(all, "skills") { if core.shape.text(s, "name") == .Some(a.name.clone()) { return a.shown(ground.js.compact(s))? } }
+    fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No skill found: '${a.name}'", fixes: ["mktg list --json"] }
+}
+
+@derive(std.Json)
+struct Ticked { task: str }
+
+/// A task of the plan is done.
+pub fn complete(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let id = a.must("id")
+    let args: Vec<str> = ["plan", "complete", id.clone()]
+    if a.dry { args.push("--dry-run") }
+    let done = server.command.Mktg.run(args, .None, TIME).data()?
+    if a.dry { return server.answer.dry() }
+    server.live.show("plan-changed", Ticked { task: id })
+    a.changed(200, ground.js.compact(done))?
+}
+
+/// Look at every competitor again. It reads their pages and saves what changed.
+pub fn scan(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    if a.dry { return server.answer.dry() }
+    let found = server.command.Mktg.run(["compete", "scan"], .None, TIME).data()?
+    server.live.show("competitors-changed", server.live.Nothing {})
+    a.changed(200, ground.js.compact(found))?
+}

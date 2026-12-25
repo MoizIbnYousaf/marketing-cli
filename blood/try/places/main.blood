@@ -1,0 +1,167 @@
+/// The senders of the places, asked from outside before the commands that will use them are there.
+///
+/// One question as JSON on the standard input, one answer as JSON: `{"do":"send","place":"bluesky","draft":{..},
+/// "account":{..},"key":"..","createdAt":".."}`. `bridge.ts` puts it behind the TypeScript command, so that the tests
+/// of today's program judge these senders. Keys come in here and go out again, so it is no command for anybody else.
+namespace places
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Row { id: str, platform: str, name: str, connected_at: str = "", sign_in_until: Option<str>, facts: Map<str, str>, secrets: Map<str, str> }
+priv fn plain(keys: Map<str, std.Redacted<str>>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for (name, key) in keys.entries() { out.insert(name.clone(), key.expose().to_owned()) }
+    out
+}
+priv fn hidden(keys: Map<str, str>) -> Map<str, std.Redacted<str>> {
+    let out: Map<str, std.Redacted<str>> = Map.new()
+    for (name, key) in keys.entries() { out.insert(name.clone(), std.Redacted.new<str>(key.clone())) }
+    out
+}
+priv fn row(a: core.accounts.Account) -> Row { .{ id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), connected_at: a.connected_at.clone(), sign_in_until: a.sign_in_until.clone(), facts: a.facts.clone(), secrets: plain(a.keys) } }
+priv fn account(r: Row) -> core.accounts.Account { .{ id: r.id.clone(), platform: r.platform.clone(), name: r.name.clone(), connected_at: r.connected_at.clone(), sign_in_until: r.sign_in_until.clone(), facts: r.facts.clone(), keys: hidden(r.secrets) } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Question {
+    @std.Json(rename: "do")
+    does: str
+    place: str
+    draft: Option<core.sending.Draft> = .None
+    account: Option<Row> = .None
+    key: str = ""
+    created_at: str = ""
+    id: str = ""
+    values: Map<str, str> = Map.new()
+    back: str = ""
+    state: str = ""
+    code: str = ""
+    iss: str = ""
+}
+
+/// `ok`: it did what it was asked. The rest is there when it says something.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    ok: bool = false
+    @std.Json(omit_empty)
+    detail: Option<str> = .None
+    @std.Json(omit_empty)
+    id: Option<str> = .None
+    url: Option<str> = .None
+    unclear: bool = false
+    sign_in: bool = false
+    @std.Json(omit_empty)
+    later: Option<i64> = .None
+    down: bool = false
+    @std.Json(omit_empty)
+    asks: Option<str> = .None
+    @std.Json(omit_empty)
+    renewed: Option<Row> = .None
+    @std.Json(omit_empty)
+    account: Option<Row> = .None
+    @std.Json(omit_empty)
+    kept: Option<Map<str, str>> = .None
+    @std.Json(omit_empty)
+    reading: Option<core.platforms.Reading> = .None
+    @std.Json(omit_empty)
+    about: Option<About> = .None
+}
+@derive(std.Json)
+struct Field { name: str, label: str, help: str, @std.Json(omit_empty) secret: Option<bool>, @std.Json(omit_empty) usual: Option<str>, @std.Json(rename: "withKey", omit_empty: true) with_key: Option<bool> }
+@derive(std.Json)
+struct Step { @std.Json(rename: "do") does: str, page: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct About { id: str, name: str, sign_in: core.senders.How, fields: Vec<Field>, steps: Vec<Step>, how_to: str, key_steps: Vec<Step>, takes: str, options: Map<str, str>, safe_to_repeat: bool }
+priv fn steps(all: [core.senders.Step]) -> Vec<Step> { [Step { does: s.does.clone(), page: s.page.clone() } for s in all] }
+priv fn yes(b: bool) -> Option<bool> { if b { .Some(true) } else { .None } }
+fn about(a: core.senders.About) -> About needs { core.platforms.Platforms } {
+    .{
+        id: a.id.clone(), name: a.name.clone(), sign_in: a.sign_in, how_to: core.senders.paragraph(a.steps), takes: a.takes.clone(), options: core.senders.facts(a.options)
+        fields: [Field { name: f.name.clone(), label: f.label.clone(), help: f.help.clone(), secret: yes(f.secret), usual: f.usual.clone(), with_key: yes(f.with_key) } for f in a.fields]
+        steps: steps(a.steps), key_steps: steps(a.key_steps), safe_to_repeat: core.platforms.Platforms.repeats(a.id)
+    }
+}
+priv fn no(detail: str) -> Answer { .{ detail: .Some(detail.clone()) } }
+
+priv fn made(new: core.accounts.New, place: str) -> Answer { .{ ok: true, account: .Some(row(new.account(place))) } }
+priv fn sent(s: core.platforms.Sent) -> Answer {
+    match s {
+        .Out { id, url } => .{ ok: true, id: .Some(id.clone()), url: url.clone() }
+        .No { detail, later, sign_in } => .{ detail: .Some(detail.clone()), later, sign_in }
+        .MayBeOut { detail } => .{ detail: .Some(detail.clone()), unclear: true }
+    }
+}
+
+fn answer(q: Question) -> Answer needs { core.platforms.Platforms, core.signins.SignIns, std.sys.Env } {
+    let a = if q.account is .Some(r) { account(r) } else { core.accounts.Account { id: "", platform: q.place.clone(), name: "", connected_at: "", sign_in_until: .None, facts: Map.new(), keys: Map.new() } }
+    let draft = q.draft ?? core.sending.Draft { text: "", media: [] }
+    let job = core.platforms.Job { draft: draft.clone(), account: a.clone(), key: q.key.clone(), created_at: q.created_at.clone() }
+    match q.does {
+        "about" => if core.senders.about(q.place) is .Some(told) { .{ ok: true, about: .Some(about(told)) } } else { no("Nobody knows ${q.place}.") }
+        "problem" => {
+            let why = core.platforms.Platforms.problem(q.place, draft, if q.account is .None { .None } else { .Some(a) })
+            .{ ok: why is .None, detail: why.clone() }
+        }
+        "send" => {
+            let told = core.platforms.Platforms.send(job)
+            let out = sent(told.answer)
+            out.renewed = if told.renewed is .Some(r) { .Some(row(r)) } else { .None }
+            out
+        }
+        "look_up" => match core.platforms.Platforms.look_up(job).answer {
+            .There { id, url } => .{ ok: true, id: .Some(id.clone()), url: url.clone() }
+            .NotThere => .{ detail: .Some("not there") }
+            .NobodyKnows { detail } => .{ detail: .Some(detail.clone()), unclear: true }
+        }
+        "remove" => {
+            let told = core.platforms.Platforms.take_down(a, q.id)
+            if told.answer is .Some(c) { no(c.detail) } else { .{ ok: true } }
+        }
+        "read" => {
+            let told = core.platforms.Platforms.results(a, q.id) catch { c => return no(c.detail) }
+            .{ ok: true, reading: .Some(told.answer.clone()) }
+        }
+        "check" => {
+            let told = core.platforms.Platforms.check(a)
+            let out: Answer = match told.answer {
+                .Works => .{ ok: true }
+                .Over { detail } => .{ detail: .Some(detail.clone()), sign_in: true }
+                .NobodyKnows { detail } => .{ detail: .Some(detail.clone()) }
+            }
+            out.renewed = if told.renewed is .Some(r) { .Some(row(r)) } else { .None }
+            out
+        }
+        "renew" => if core.platforms.Platforms.renew(a) is .Some(r) { .{ ok: true, renewed: .Some(row(r)) } } else { .{} }
+        "signOut" => { core.platforms.Platforms.sign_out(a); .{ ok: true } }
+        "open" => match core.signins.SignIns.open(q.place, q.values, q.back, q.state) {
+            .Open { url, kept } => .{ ok: true, url: .Some(url.clone()), kept: .Some(plain(kept)) }
+            .Shut { detail, down, asks } => .{ detail: .Some(detail.clone()), down, asks: asks.clone() }
+        }
+        "finish" => made(core.signins.SignIns.finish(q.place, hidden(q.values), core.signins.Back { code: q.code.clone(), iss: q.iss.clone(), back: q.back.clone() }) catch { n => return no(n.why) }, q.place)
+        "connect" => made(core.signins.SignIns.connect(q.place, q.values) catch { n => return no(n.why) }, q.place)
+        _ => no("I do not know ${q.does}.")
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.p256.Security, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, core.calls.Kept
+    } {
+        let asked = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut asked) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+        let .Some(q) = ground.js.decoded<Question>(std.text.from_utf8_lossy(asked.view_of())) else {
+            std.sys.Stdio.eprintln("That is no question.")
+            return 2
+        }
+        let env = std.sys.Env.snapshot()
+        provide { core.calls.Https, core.Place.At(".", std.sys.Env.var("HOME") ?? "") } {
+            provide { core.platforms.Direct(env.clone()), core.signins.Direct(env.clone()) } {
+                let said = ground.js.compact(ground.js.of(answer(q)))
+                std.sys.Stdio.write_out("$said\n") catch { std.sys.IoError { .. } => return 1 }
+            }
+        }
+        0
+    }
+}

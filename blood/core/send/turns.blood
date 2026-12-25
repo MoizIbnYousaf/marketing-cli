@@ -1,0 +1,41 @@
+/// One change at a time to what lies in `~/.mktg/send`, and to the record of a yes. The TypeScript program uses the
+/// same files with the same locks: `<file>.lock`, kept for as long as its program lives.
+namespace core.turns
+
+/// How long one waits for a change of a moment.
+pub const MOMENT_MS: u64 = 5_000
+
+/// Why somebody has no turn. `Held`: another program has it, and gives it back.
+@derive(std.Eq, std.Show)
+pub enum NoTurn { Held { why: str }, Closed { why: str } }
+pub fn NoTurn.why(n: NoTurn) -> str { match n { .Held { why } => why.clone(), .Closed { why } => why.clone() } }
+
+/// Nobody else changes `file` until it is given back.
+pub fn hold(file: str, wait_ms: u64) -> ground.lock.Held needs { ground.files.Turns } fails { NoTurn } { hold_for(file, "the outbox", wait_ms)? }
+
+/// `to`: where the campaign goes meanwhile, for whoever has to wait.
+pub fn hold_for(file: str, to: str, wait_ms: u64) -> ground.lock.Held needs { ground.files.Turns } fails { NoTurn } {
+    let lock = "$file.lock"
+    let held = ground.lock.wait(lock, ground.lock.FOR_LIFE, wait_ms) catch {
+        std.sys.IoError { kind, .. } => fail NoTurn.Closed { why: "Could not write $lock: ${core.disk.why(kind)}. Nothing was sent." }
+    }
+    move held ?? fail NoTurn.Held {
+        why: "Another mktg publish run${if ground.lock.holder(lock) is .Some(pid) { " (pid $pid)" } else { "" }} is sending this campaign to $to (lock $lock). Nothing was sent. Wait for it to finish; if no run is active, delete the lock file and re-run."
+    }
+}
+
+/// The same for a file in `~/.mktg/send`, where nobody else on this computer looks in.
+pub fn hold_in_send(home: str, name: str, wait_ms: u64) -> ground.lock.Held needs { ground.files.Turns } fails { NoTurn } {
+    let dir = "$home/.mktg/send"
+    let held = hold("$dir/$name", wait_ms)?
+    for part in [dir.clone(), std.path.parent("$dir/$name") ?? dir.clone()] { ground.files.close_to_others(part) }
+    held
+}
+
+/// Puts a file in place that only its owner may read. The caller has its turn.
+pub fn put(file: str, text: str) needs { ground.files.Turns } fails { core.Refusal } {
+    ground.files.clear_left(file)
+    ground.files.write_all_whole([ground.files.Whole { path: file.clone(), content: text.clone() }], true) catch {
+        std.sys.IoError { kind, .. } => fail core.io(file, core.disk.why(kind))
+    }
+}

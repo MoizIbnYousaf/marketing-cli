@@ -1,0 +1,219 @@
+/// The ten brand files of a project, and where each of them stands.
+namespace core.brand
+
+pub struct File {
+    pub name: str
+    /// After so many days somebody should look at it again. `.None`: it grows with the work and is never old.
+    pub days: Option<u64>
+    /// The hashes of the text it starts with, today's first. The texts are in `inside.pack`; a test in mktg holds the two together.
+    pub blank: Vec<str>
+}
+
+/// In the order people read them. A `Vec` cannot stand in a constant, so this makes it.
+pub fn files() -> Vec<File> {
+    [
+        .{ name: "voice-profile.md", days: .Some(30), blank: ["e99c32ec1cebe3210bd6b6133d1f9378e81b7ee7bb219d9d7e931ed6f3694cac"] }
+        .{ name: "positioning.md", days: .Some(30), blank: ["33f04d3c78fc9913e356a0138021bb10568d245cadac2598c3048cc2ea7d3628"] }
+        .{ name: "audience.md", days: .Some(30), blank: ["6a789fddf5df4e11996d02dde1d717cac2f68d07dd72c162721365974e75d913"] }
+        .{ name: "competitors.md", days: .Some(30), blank: ["81e3b0123114a0fa6ff98fc5ff13d275255345192a77504ed6a2e9b4a6a01730"] }
+        .{ name: "landscape.md", days: .Some(14), blank: ["2977d0a32379fdb1a8f684caedeee5fc3ecc9298840e4393e87414083738520c", "7ba39e9a04a6ff30b3593949e70d350b36e6d6cd31b1e0193dd6d2e7d2465039"] }
+        .{ name: "keyword-plan.md", days: .Some(90), blank: ["362059c59e79d850398958f4197cb79f7481ae5f4811e889b377e57e1884a433"] }
+        .{ name: "creative-kit.md", days: .Some(180), blank: ["e364e2781cd0dd94a9179eb070c19e9e9d559fd3ac8231ca2ab9e6c3aa41b4ec", "9789b087342bcc4974d8956687e76ec555a9e48533b3bd8382fc217a3753701f"] }
+        .{ name: "stack.md", days: .Some(180), blank: ["567214f2c9d93a6c6831c4930de04cf7bc8ce033b5fe78450a496b79cfbcd1d0", "bc0a57f2d7a732e32bd9036062657897e5252a60c84f5e397a6dbd9136200dba"] }
+        .{ name: "assets.md", days: .None, blank: ["3b5040b35d252f8a0448f44435a28171958b20ad993e50ee5a8bc3eccc092c80"] }
+        .{ name: "learnings.md", days: .None, blank: ["64d9e8f06f30e1dc84af605682161f11d67c465c1f00d3ab1ae8a4572b77a9bb"] }
+    ]
+}
+
+pub fn find(name: str) -> Option<File> {
+    for f in files() { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Freshness { Current, Stale, Missing, Template }
+
+/// `text` is empty for a file that is not there.
+pub struct State {
+    pub file: File
+    pub exists: bool = false
+    pub text: str = ""
+    /// Still the text it started with.
+    pub blank: bool = false
+    pub age: i64 = 0
+    /// Older than its review days.
+    pub old: bool = false
+}
+
+pub fn State.freshness(s: State) -> Freshness {
+    if !s.exists { .Missing } else if s.blank { .Template } else if s.old { .Stale } else { .Current }
+}
+
+pub fn State.lines(s: State) -> u64 {
+    let n: u64 = 1
+    for i in 0..s.text.len() { if s.text.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// The two that grow with the work are not there to be filled in, so an empty one is no fault.
+pub fn File.grows(f: File) -> bool { f.days is .None }
+
+/// Still the text that it started with.
+pub fn File.is_blank(f: File, text: str) -> bool needs { ground.hash.CommonCrypto } { f.blank.contains(ground.hash.sha256(std.bytes.of_str(text))) }
+
+/// Written, and by somebody.
+pub fn State.filled(s: State) -> bool { s.exists && !s.blank }
+
+/// A folder that cannot be opened is no missing file.
+pub fn state(root: str, file: File) -> State needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let name = "brand/${file.name}"
+    try {
+        let .Some(now) = ground.files.look("$root/$name")? else { return State { file: file.clone() } }
+        let (text, written) = (now.shown(), now.there.modified)
+        State {
+            file: file.clone(), exists: true, blank: file.is_blank(text), text, age: std.num.max(0, core.days.since(written))
+            old: if file.days is .Some(days) { std.sys.Clock.wall().ns - written.ns > days.to_i64() * 86_400_000_000_000 } else { false }
+        }
+    } catch {
+        std.sys.IoError { kind: .IsDir, .. } => State { file: file.clone() }
+        std.sys.IoError { kind, .. } => fail core.io(name, "$name cannot be read (${core.disk.why(kind)})")
+    }
+}
+
+pub fn all(root: str) -> Vec<State> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<State> = []
+    for f in files() { out.push(state(root, f)?) }
+    out
+}
+
+/// Where a brand file stands for somebody who asks how old it is. One that grows with the work is never blank.
+pub fn State.standing(s: State) -> Freshness { if s.exists && s.file.grows() { .Current } else { s.freshness() } }
+
+/// What a reset in Studio calls the old folder and the new one, beside `brand/`. The TypeScript Studio uses the same names.
+pub const PREVIOUS: str = ".brand-previous-"
+pub const REPLACEMENT: str = ".brand-reset-"
+priv fn is_left(name: str, by: str) -> bool { name.starts_with(by) && name.ends_with(".tmp") }
+
+/// A reset that was stopped between its two moves left the old files beside the project and no `brand/`. The newest of
+/// them go back, and never over a `brand/` that is there: a folder cannot be moved onto one that has files. For whoever
+/// has the turn of `brand/`; everybody else says [[whole]].
+pub fn put_back(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let beside = std.sys.Fs.list(root)?
+    if !std.sys.Fs.exists("$root/brand")? {
+        let newest: Option<(std.time.Timestamp, str)> = .None
+        for e in beside {
+            if e.kind != .Dir || !is_left(e.name, PREVIOUS) { continue }
+            let at = std.sys.Fs.stat("$root/${e.name}")?.changed
+            if newest is .Some((than, _)) && than.ns >= at.ns { continue }
+            newest = .Some((at, e.name.clone()))
+        }
+        if newest is .Some((_, name)) { std.sys.Fs.rename("$root/$name", "$root/brand")? }
+    }
+    for e in beside { if e.kind == .Dir && is_left(e.name, REPLACEMENT) { std.sys.Fs.remove_tree("$root/${e.name}")? } }
+}
+
+/// Before anybody writes to `brand/`: new files there would keep the person's own from coming back. Studio has the turn
+/// while it starts again, so nobody takes its old files away from under it.
+pub fn whole(root: str) needs { ground.files.Turns } fails { core.Refusal } {
+    if !core.disk.names_or_none(root).view_of().any({ name => is_left(name, PREVIOUS) || is_left(name, REPLACEMENT) }) { return }
+    ground.files.in_turn("$root/brand", { => put_back(root)? }) catch {
+        std.sys.IoError { kind, .. } => fail core.io("brand/", "the files of a reset that was stopped could not go back (${core.disk.why(kind)}). Nothing was changed. They are in .brand-previous-* beside it")
+    }
+}
+
+/// All of them or none. A brand file that is a link to a shared one stays a link.
+pub fn write(root: str, texts: [(str, str)]) needs { ground.files.Turns } fails { core.Refusal } {
+    whole(root)?
+    let whole: Vec<ground.files.Whole> = []
+    for (name, text) in texts {
+        let path = "$root/brand/$name"
+        if core.disk.bytes_or_none(path) is .Some(before) && core.letters.lost("brand/$name", before, text) is .Some(why) { fail core.Refusal { code: "IO_ERROR", exit: 1, message: why } }
+        // One that is not there yet is written where it belongs.
+        whole.push(.{ path: std.sys.Fs.resolve(path) ?? path, content: text.clone() })
+    }
+    ground.files.write_all_whole(whole, false) catch { std.sys.IoError { kind, .. } => fail core.io("brand/", "nothing was written (${core.disk.why(kind)})") }
+}
+
+/// `schema_created`: the page that says what belongs in each of them.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Begun { pub created: Vec<str> = [], pub skipped: Vec<str> = [], pub schema_created: bool = false }
+
+const SCHEMA: str = "SCHEMA.md"
+
+/// Puts the brand files there with the texts of `blanks`, and [[SCHEMA]] beside them. One that is there stays as it is.
+pub fn begin(root: str, blanks: [(str, str)], dry: bool) -> Begun needs { ground.files.Turns } fails { core.Refusal } {
+    if !dry { whole(root)? }
+    let out = Begun {}
+    for (name, text) in blanks {
+        let path = "$root/brand/$name"
+        let made = try { if core.disk.exists(path) { false } else { dry || ground.files.write_new(path, text, .Plain)? } } catch {
+            std.sys.IoError { kind, .. } => fail core.io("brand/$name", "it was not written (${core.disk.why(kind)})")
+        }
+        if name == SCHEMA { out.schema_created = made } else if made { out.created.push(name.clone()) } else { out.skipped.push(name.clone()) }
+    }
+    out
+}
+
+const LEARNINGS: str = "learnings.md"
+
+/// One more row in `brand/learnings.md`, and the row. Without a date it is today's. `blank`: the text that a
+/// new file starts with.
+pub fn learn(root: str, given: std.json.Value, blank: str, dry: bool) -> str needs { ground.files.Turns } fails { core.Refusal } {
+    if !core.shape.is_object(given) { fail not_learned("it must be a JSON object") }
+    let cells: Vec<str> = []
+    for name in ["date", "action", "result", "learning", "nextStep"] {
+        let value = if name == "date" && is_empty(core.shape.child(given, name)) { core.days.today() } else { core.shape.said(given, name) }
+        if ground.text.trim(value) == "" { fail not_learned("$name cannot be empty, and must be a text") }
+        core.say.refuse_control(value, name) catch { r => fail not_learned(r.message) }
+        if value.contains("|") { fail not_learned("$name contains pipe character (|) which would break table format") }
+        if value.contains("\n") || value.contains("\r") { fail not_learned("$name must be one line") }
+        cells.push(value)
+    }
+    let row = "| ${std.text.join(cells, " | ")} |"
+    if dry { return row }
+    whole(root)?
+    core.project.add_line(root, "brand/$LEARNINGS", .{ text: row.clone(), first: blank.clone() })?
+    row
+}
+
+/// What JavaScript takes for nothing.
+priv fn is_empty(v: std.json.Value) -> bool {
+    match v { .Null => true, .Bool { value } => !value, .Str { value } => value == "", .Number { .. } => v.as_f64() == .Some(0.0), _ => false }
+}
+
+priv fn not_learned(why: str) -> core.Refusal {
+    core.invalid("Learning validation failed: $why", ["All fields (action, result, learning, nextStep) are required", "Fields cannot contain pipe characters (|)"])
+}
+
+/// What went out, the accounts that send, and older copies of the person's own files. Without the first, the
+/// same post could go out again.
+const KEPT: [str; 5] = ["publish", "published", "native-publish", "send", "brand-backups"]
+
+/// What a reset clears of `.mktg/`, with `learnings` also the rows of that file, and what it keeps.
+pub fn remembered(root: str, learnings: bool) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } fails { core.Refusal } {
+    let kept: Vec<str> = []
+    let cleared: Vec<str> = []
+    for name in core.disk.names("$root/.mktg")? { if KEPT.any({ k => k == name }) { kept.push(".mktg/$name/") } else { cleared.push(".mktg/$name") } }
+    if kept.len() == 0 && cleared.len() > 0 { cleared = [".mktg/"] }
+    if learnings && core.disk.is_file("$root/brand/$LEARNINGS") { cleared.push("brand/$LEARNINGS") }
+    (cleared, kept)
+}
+
+pub fn forget(root: str, all: [str]) needs { ground.files.Turns } fails { core.Refusal } {
+    for path in all {
+        if path == "brand/$LEARNINGS" {
+            write(root, [(LEARNINGS, "# Learnings\n\n| Date | Action | Result | Learning | Next Step |\n|------|--------|--------|----------|----------|\n")])?
+            continue
+        }
+        // Without the "/" at the end a link is taken away, and what it leads to stays.
+        let bare = ground.text.without_end(path, "/")
+        std.sys.Fs.remove_tree("$root/$bare") catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) }
+    }
+}
+
+// --- A reset that was stopped
+
+/// Whether one was stopped, or is at it in this moment.
+pub fn is_halfway(root: str) -> bool needs { std.sys.Fs } { core.disk.names_or_none(root).any({ name => is_left(name, PREVIOUS) || is_left(name, REPLACEMENT) }) }

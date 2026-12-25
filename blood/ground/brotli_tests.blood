@@ -1,0 +1,13 @@
+namespace ground.brotli
+
+test "what brotli packed comes out whole, and damage is said" {
+    provide { Compression } {
+        // `printf 'Harbor Coffee opens at 7. Harbor Coffee opens at 7.' | brotli`, made with Bun.
+        let packed: Vec<u8> = [27, 50, 0, 248, 29, 7, 118, 44, 227, 238, 83, 73, 54, 143, 214, 46, 72, 114, 116, 234, 38, 172, 65, 196, 222, 230, 166, 32, 180, 240, 83, 41, 140, 20, 215, 218, 51, 215, 29, 8]
+        assert std.text.from_utf8_lossy(unpack(packed, 1_000) ?? []) == "Harbor Coffee opens at 7. Harbor Coffee opens at 7."
+        assert unpack(packed, 20) is .None
+        assert unpack(packed[0..10], 1_000) is .None
+        assert unpack([], 1_000) is .None
+        assert unpack(packed, 0) is .None
+    }
+}

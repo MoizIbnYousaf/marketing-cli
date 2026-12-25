@@ -1,0 +1,32 @@
+namespace server.brand
+
+test "each line of the brand says where it comes from, once, and a line changed by hand is the next answer" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("brand")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        ground.files.write_whole("$root/brand/positioning.md", "# Positioning\n\n- **Name:** Harbor Coffee (from: harbor.example)\n- **For:** Early risers (guess: the site opens at six)\n- **Proof points:** Roasted at the pier\n")?
+        ground.files.write_whole("$root/brand/creative-kit.md", "## Colors\n\n| Primary | The dark #0F766E | \n- Accent: warm (guess)\n")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, server.live.Screens, ground.db.Db.Open(":memory:")
+            core.Place.At(root.clone(), root.clone()), core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+        } {
+            let first = now()?
+            assert first.state == "agreed" && first.name == "Harbor Coffee" && first.guesses == 2
+            assert first.parts[0].card[0].from == .Some("harbor.example")
+            assert first.parts[1].card[0].why == .Some("the site opens at six")
+            assert [l.text.clone() for l in first.parts[0].lines] == ["Roasted at the pier"]
+            assert first.colours[0].text == .Some("#0f766e") && first.colours[1].guess && first.colours[2].text == .None
+            ground.files.write_whole("$root/brand/positioning.md", "- Name: Harbor\n")?
+            assert now()?.name == "Harbor"
+            // A folder with the name of a brand file is no such file.
+            std.sys.Fs.make_dir_all("$root/brand/audience.md")?
+            assert now()?.files.any({ f => f.file == "audience.md" && f.state == "missing" })
+            // A file in the place of the folder is told as it is.
+            std.sys.Fs.rename("$root/brand", "$root/before")?
+            std.sys.Fs.write("$root/brand", std.bytes.of_str("mine"))?
+            assert (try now()) is .Err(r) && r.code == "CONFLICT" && r.message == "brand is a file, and a folder has to be there. Give the file another name, then try again."
+            assert (try server.brand_files.short()) is .Err(list) && list.code == "CONFLICT"
+        }
+    }
+}

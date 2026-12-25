@@ -1,0 +1,52 @@
+/// Turns one sentence into a search. "20 roasters in Ontario that sell online" is up to 20, roasters that sell online,
+/// Ontario. The words it chose are shown, and the person or the CMO can change each of them. As
+/// `src/core/leads/sentence.ts`.
+namespace core.leads
+
+pub const MOST_FOUND: u64 = 50
+const USUAL_FOUND: u64 = 25
+
+const NUMBER: str = r"^\s*(?:find|get|give|show|list|me|us|please|i\s+(?:want|need)|\s)*\s*(\d{1,3})\b\s*"
+const LEAD_IN: str = r"^\s*(?:(?:find|get|give|show|list|search\s+for|look\s+for)\s+(?:me\s+|us\s+)?|i\s+(?:want|need|am looking for)\s+)"
+const NEWS: str = r"^(?:the\s+)?(?:latest\s+)?news\s+(?:on|about|of|for)\s+|^who\s+(?=raised|launched|opened|hired|moved)"
+const LIKE: str = r"^(?:other\s+)?(?:companies|businesses|ones|sites|shops)?\s*(?:like|similar to)\s+"
+const ROLE: str = r"^((?:(?:the\s+)?(?:heads?|vps?|directors?|chiefs?|leads?)\s+of\s+[\p{L} &]+?)|(?:[\p{L}]+\s+)?(?:founders?|owners?|managers?|directors?|marketers?|buyers?|ceos?|ctos?|cmos?|editors?|leads?|engineers?))\s+(?:at|of|in|from)\s+(?=\p{L})"
+/// "in" and then a name with a capital: a place. "in English" and "in 2025" are not.
+const PLACE: str = r"\s+(?:based\s+)?(?:in|near|around|from)\s+((?:the\s+)?\p{Lu}[\p{L}'’.-]+(?:[\s,]+(?:and\s+)?\p{Lu}[\p{L}'’.-]+){0,4})"
+const LANGUAGE: str = r"^(?:english|french|spanish|german|arabic|italian|dutch|january|february|march|april|may|june|july|august|september|october|november|december)$"
+
+priv fn spaced(text: str) -> str { ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(text, { _ => " " })) }
+
+pub fn read_sentence(sentence: str) -> (Way, Filters) {
+    let rest = ground.rx.of(r"[.!]$", "").replace_all(spaced(sentence), { _ => "" })
+    let f = Filters { limit: USUAL_FOUND }
+    if ground.rx.of(NUMBER, "i").first(rest, 0) is .Some(count) {
+        f.limit = std.num.clamp(ground.text.count(count.text(rest, 1)) ?? USUAL_FOUND, 1, MOST_FOUND)
+        rest = rest[count.text(rest, 0).len()..rest.len()].clone()
+    }
+    rest = ground.rx.of(LEAD_IN, "i").replace_all(rest, { _ => "" })
+
+    let like: Vec<str> = []
+    for s in ground.rx.of(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", "gi").all(rest) { if site_of(s.text(rest, 0)) is .Some(site) && !like.contains(site) { like.push(site) } }
+    if !like.is_empty() && ground.rx.of(LIKE, "i").test(rest) { f.like = like; return (.Similar, f) }
+    let news = ground.rx.of(NEWS, "i")
+    if news.test(rest) { f.words = news.replace_all(rest, { _ => "" }); return (.News, f) }
+    if ground.rx.of(ROLE, "iu").first(rest, 0) is .Some(role) {
+        f.role = ground.rx.of(r"^the\s+", "i").replace_all(role.text(rest, 1), { _ => "" })
+        rest = rest[role.text(rest, 0).len()..rest.len()].clone()
+    }
+    if ground.rx.of(PLACE, "u").first(rest, 0) is .Some(place) && place.at(0) is .Some(at) && !ground.rx.of(LANGUAGE, "i").test(place.text(rest, 1)) {
+        f.place = ground.text.trim(place.text(rest, 1))
+        rest = "${rest[0..at.lo]}${rest[at.hi..rest.len()]}"
+    }
+    f.words = spaced(rest)
+    (if f.role == "" { .Companies } else { .People }, f)
+}
+
+/// The search in words, for a list's name and a line on screen.
+pub fn say_search(way: Way, f: Filters) -> str {
+    if way is .Similar { return "Like ${std.text.join(f.like, ", ")}" }
+    if way is .News { return "News: ${f.words}" }
+    let what = if f.industry != "" && f.words != "" { "${f.industry}, ${f.words}" } else { "${f.industry}${f.words}" }
+    "${if f.role == "" { "" } else { "${f.role} at " }}${if what == "" { "Companies" } else { what }}${if f.place == "" { "" } else { " in ${f.place}" }}"
+}

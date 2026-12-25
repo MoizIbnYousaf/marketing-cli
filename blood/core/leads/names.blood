@@ -1,0 +1,62 @@
+/// Which company an address belongs to, what people call it, and what a person is called. As `src/core/leads/names.ts`.
+namespace core.leads
+
+/// Where companies are talked about. A link to one of these is not a company somebody could sell to.
+const NOT_A_LEAD: [str; 52] = [
+    "amazon.com", "angel.co", "apple.com", "bing.com", "bsky.app", "calendly.com", "capterra.com", "clutch.co", "crunchbase.com", "discord.com", "discord.gg", "dribbble.com", "facebook.com", "g2.com", "getapp.com", "github.com", "gitlab.com", "glassdoor.com"
+    "google.com", "goo.gl", "indeed.com", "indiehackers.com", "instagram.com", "linkedin.com", "linktr.ee", "medium.com", "microsoft.com", "npmjs.com", "pinterest.com", "play.google.com", "producthunt.com", "quora.com", "reddit.com", "slack.com", "softwareadvice.com"
+    "stackoverflow.com", "t.co", "t.me", "techcrunch.com", "threads.net", "tiktok.com", "trustpilot.com", "twitter.com", "wellfound.com", "whatsapp.com", "wikipedia.org", "x.com", "ycombinator.com", "yelp.com", "youtu.be", "youtube.com", "zoom.us"
+]
+
+/// The domain a company is known by: `https://www.jobs.acme.co.uk/x` is `acme.co.uk`. `.None` when it is no web address.
+pub fn site_of(address: str) -> Option<str> {
+    let text = ground.text.trim(address)
+    let whole = if ground.rx.of(r"^[a-z][a-z0-9+.-]*:", "i").test(text) { text } else { "https://$text" }
+    let .Some(url) = core.site.address.read(whole) else { return .None }
+    core.left_alone.site_of(std.text.ascii_lower_str(url.host))
+}
+
+pub fn can_be_lead(site: str) -> bool {
+    !NOT_A_LEAD.any({ n => n == site }) && !core.left_alone.is_shared(site) && ![".gov", ".mil", ".edu"].any({ e => site.ends_with(e) })
+}
+
+const LEGAL: str = r"[\s,]+(?:incorporated|inc|llc|l\.l\.c|ltd|limited|corp|corporation|company|plc|llp|gmbh|ag|s\.?a|b\.?v|oy|ab|a\/s|aps|pty(?:\s+ltd)?|pvt(?:\s+ltd)?|s\.?r\.?l|ulc)\.?$"
+
+/// "Acme Tools, Inc. (Beta) - Hammers for all" is Acme Tools: the way a message says it.
+pub fn plain_name(name: str) -> str {
+    let clean = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.rx.of(r"[®™©\u200b-\u200d\ufeff]", "g").replace_all(name, { _ => "" }), { _ => " " }))
+    let first = ground.rx.of(r"\s+[-–—|·•]\s+|:\s+", "").split(clean).get_cloned(0) ?? ""
+    let short = ground.text.trim(ground.rx.of(r"\s*\([^()]*\)$", "").replace_all(first, { _ => "" }))
+    let legal = ground.rx.of(LEGAL, "i")
+    loop {
+        let next = legal.replace_all(short, { _ => "" })
+        if next == short || next == "" { break }
+        short = ground.text.trim(next)
+    }
+    ground.text.first_units(if ground.text.units(short) >= 2 { short } else { clean }, 120)
+}
+
+/// The id of a company without a site. It never looks like a domain.
+pub fn id_of_name(name: str) -> str needs { ground.text.Icu } {
+    let words = ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(ground.text.normal(ground.text.lower(plain_name(name)), .Nfkd), { _ => "-" })
+    ground.text.first_units(ground.rx.of(r"^-+|-+$", "g").replace_all(words, { _ => "" }), 80)
+}
+pub fn id_of(site: Option<str>, name: str) -> str needs { ground.text.Icu } { if site is .Some(s) { s.clone() } else { id_of_name(name) } }
+
+/// The one address in a text. `.None` for anything that is not exactly one.
+pub fn address_of(text: str) -> Option<str> needs { ground.text.Icu } {
+    let all = core.left_alone.addresses_in(text)
+    if all.len() == 1 { .Some(all[0].clone()) } else { .None }
+}
+
+const TITLES: str = r"^(?:(?:mr|mrs|ms|miss|mx|dr|prof|professor|sir|dame|herr|frau|mme|mlle|sr|sra|dott|ing)\.?\s+)+|,?\s+(?:jr|ph\.?d|m\.?d|mba|esq)\.?$"
+/// One word can be a first name, or any word at all.
+pub fn is_full_name(name: str) -> bool { ground.rx.of(r"\S\s+\S", "").test(name) }
+/// What one person is called: as it is written, and "Paper, Robin" and "Mr. Robin Paper" as Robin Paper.
+pub fn person_names(name: str) -> Vec<str> {
+    let written = plain_name(name)
+    let titles = ground.rx.of(TITLES, "gi")
+    let parts = ground.rx.of(r"\s*,\s*", "").split(titles.replace_all(written, { _ => "" }))
+    let usual = titles.replace_all(if parts.len() == 2 && parts[1] != "" { "${parts[1]} ${parts[0]}" } else { written.clone() }, { _ => "" })
+    if is_full_name(usual) && usual != written { [written, usual] } else { [written] }
+}

@@ -1,0 +1,247 @@
+/// `--adapter direct`: posts sent from this computer with no service in between. An item becomes one post in the outbox
+/// for each place it goes to. All of it is checked before the first one is written, so an item goes to all its places or
+/// to none.
+namespace core.direct
+
+pub bundle Sends = { core.sending.Loop, std.sys.Env }
+
+const ID: str = "direct"
+/// Studio hands a post over a moment after its time. That is still on time.
+const JUST_PASSED_MS: i64 = 5 * 60_000
+/// Another run may be sending to this account for a moment. The post is safe in the outbox either way.
+const ELSEWHERE_MS: i64 = 30_000
+const NO_TIMER: str = "The timer is off, so it only goes out while Marketing Studio is open. Turn it on: mktg outbox timer on --confirm"
+
+pub struct No { pub why: str }
+priv fn no(why: str) -> No { No { why: "$why Nothing was sent." } }
+
+/// `until`: when the sign-in of its account ends.
+struct Planned { new: core.sending.New, name: str, until: Option<str> = .None }
+struct Plan { now: bool, posts: Vec<Planned> }
+
+/// `asked`: the dry run that the person was asked about. An item that would leave in another way by now is not sent.
+pub fn publish(home: str, r: core.roads.Run, asked: Option<core.roads.Result>, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { Sends } {
+    // One folder can be reached by several names. The outbox keeps the real one.
+    let project = std.sys.Fs.resolve(r.root) catch { std.sys.IoError { .. } => r.root.clone() }
+    let has_timer = r.confirm && core.timer.state(home).on
+    let out: Vec<core.roads.Told> = []
+    for i in 0..r.items.len() {
+        let was: Option<str> = if asked is .Some(a) && i < a.results.len() { a.results[i].mark.clone() } else { .None }
+        let told = one(home, project, r, i, if asked is .Some(_) { .Some(was ?? "") } else { .None }, has_timer) catch { No { why } => core.roads.failed(i, why) }
+        tell(told)
+        out.push(told)
+    }
+    core.roads.result(ID, out)
+}
+
+priv fn one(home: str, project: str, r: core.roads.Run, i: u64, asked: Option<str>, has_timer: bool) -> core.roads.Told needs { Sends } fails { No } {
+    let item = r.items[i].clone()
+    let plan = plan(home, project, r.campaign, item)?
+    let would = std.text.join([p.intent(plan.now) for p in plan.posts], " ")
+    let mark = mark_of(item, plan.posts)
+    if asked is .Some(was) && was != mark { fail no("This changed after the person was asked. By now: $would Show them that, and ask again.") }
+    if r.confirm { return deliver(home, i, plan, has_timer)? }
+    // A post that nobody can read any more may be this very one. Only the person can tell.
+    let words: Vec<str> = [would]
+    for id in (core.sending.read(home) catch { why => fail unusable(why) }).damaged { words.push(core.sending.unreadable(home, id)) }
+    core.roads.Told { item: i, status: .Skipped, detail: std.text.join(words, " "), yours: .Some([p.new.platform.clone() for p in plan.posts if p.new.state == .Yours]), mark: .Some(mark) }
+}
+priv fn unusable(r: core.Refusal) -> No { No { why: "Could not use the outbox: ${ground.text.without_end(core.project.reason(r), ".")}. Look at mktg outbox before you try again." } }
+
+// --- What it would do
+
+priv fn time_of(given: std.json.Value) -> (std.time.Timestamp, bool) needs { std.sys.Clock } fails { No } {
+    let now = std.sys.Clock.wall()
+    let text = given.as_str() ?? ""
+    if text == "now" { return (now, true) }
+    if given is .Null || given.as_str() == .Some("") { fail no("Say when it goes out: metadata.publish_at is \"now\" or a time such as \"2027-01-05T09:00:00-05:00\". This computer keeps no drafts for you.") }
+    if text == core.roads.NEXT { fail no("\"next-free-slot\" is a Typefully and Postiz idea. Give the time itself in metadata.publish_at.") }
+    let at = core.roads.moment(text) ?? fail no("metadata.publish_at must be \"now\" or a time with its time zone (got ${ground.js.compact(given)}).")
+    if at.ns < now.ns - JUST_PASSED_MS * 1_000_000 { fail no("The time $text has passed. Pick a later one, or \"now\".") }
+    (at, at.ns <= now.ns)
+}
+
+/// One text or a list of them. `.None`: something else stands there.
+priv fn texts(v: std.json.Value) -> Option<Vec<str>> {
+    match v {
+        .Null => .Some([])
+        .Str { value } => .Some([value.clone()])
+        .List { items } => {
+            let out: Vec<str> = []
+            for one in items.view_of() { if one.as_str() is .Some(t) { out.push(t.clone()) } }
+            if out.len() == items.len() { .Some(out) } else { .None }
+        }
+        _ => .None
+    }
+}
+/// `??` of JavaScript, for two names of one thing.
+priv fn either(v: std.json.Value, a: str, b: str) -> std.json.Value { let first = core.shape.child(v, a); if first is .Null { core.shape.child(v, b) } else { first } }
+
+priv fn plan(home: str, project: str, campaign: str, item: core.roads.Item) -> Plan needs { Sends } fails { No } {
+    let meta = item.metadata.clone()
+    let accounts = core.accounts.all(home) catch { r => fail no(core.say.sentence(core.project.reason(r))) }
+    let (at, now) = time_of(core.shape.child(meta, "publish_at"))?
+    let known = std.text.join([p.id.clone() for p in core.places.PLACES], ", ")
+    let places = texts(core.shape.child(meta, "platforms")) ?? []
+    if places.is_empty() { fail no("metadata.platforms must name at least one of: $known.") }
+    for i in 0..places.len() { if places[0..i].any({ p => p == places[i] }) { fail no("metadata.platforms names a platform twice.") } }
+    let settings = core.shape.child(meta, "settings")
+    if !(settings is .Null | .Object { .. }) { fail no("metadata.settings must have one entry per platform, for example {\"bluesky\": {\"languages\": [\"en\"]}}.") }
+    for name in core.shape.names(settings) { if !places.contains(name) { fail no("metadata.settings names $name, and this item does not go there.") } }
+
+    let (paths, alts) = (texts(either(meta, "mediaPaths", "media_paths")), texts(core.shape.child(meta, "mediaAlt")))
+    if paths is .None || alts is .None { fail no("metadata.mediaPaths and metadata.mediaAlt must be lists of text.") }
+    let (files, about) = (paths ?? [], alts ?? [])
+    if about.len() > files.len() { fail no("metadata.mediaAlt describes more files than metadata.mediaPaths names.") }
+    let media: Vec<core.sending.Media> = []
+    for i in 0..files.len() { media.push(core.attached.ready(project, files[i], about.get_cloned(i) ?? "") catch { core.attached.No { why } => fail no(why) }) }
+
+    let posts: Vec<Planned> = []
+    for id in places {
+        let place = core.places.of(id) ?? fail no("mktg knows no place called $id. It knows: $known. For others use --adapter postiz or typefully.")
+        let given = core.shape.child(settings, id)
+        if !(given is .Null | .Object { .. }) { fail no("metadata.settings.$id must be an object.") }
+        let draft = core.sending.Draft { text: item.content.clone(), title: core.shape.text(meta, "title"), media: media.clone(), options: if given is .Null { std.json.object().finish() } else { given } }
+        let account = core.shape.child(meta, "account")
+        let asked = if account is .Object { .. } { core.shape.child(account, id) } else { account }
+        let new = core.sending.New { project: project.clone(), campaign: campaign.clone(), platform: id.clone(), account: core.sending.nobody(id), draft, send_at: ground.dates.iso(at), state: .Scheduled }
+        posts.push(way(place, new, accounts, asked)?)
+    }
+    let marked = core.attached.marked(media) catch { core.attached.No { why } => fail no(why) }
+    for p in mut posts { p.new.draft.media = marked.clone() }
+    Plan { now, posts }
+}
+
+/// Who sends it, and whether it fits there.
+priv fn way(at: core.places.Place, new: core.sending.New, accounts: [core.accounts.Account], asked: std.json.Value) -> Planned needs { Sends } fails { No } {
+    let has_sender = core.senders.about(at.id) is .Some(_)
+    let next = new.clone()
+    let draft = new.draft.clone()
+    match core.channels.way_out(at, core.channels.used(new.project, at.id), accounts, if has_sender { asked } else { .Null }) {
+        .Theirs { road } => {
+            if core.connecting.problem_at(at, road, draft) is .Some(why) { fail no(why) }
+            let is_chosen = !(asked is .Null | .Bool { value: false }) && asked.as_str() != .Some("")
+            if is_chosen || core.shape.names(draft.options).len() > 0 { fail no("The person sends this one on ${at.name} themselves, so an account and metadata.settings.${at.id} would reach nobody. Leave them out.") }
+            next.state = .Yours
+            Planned { new: next, name: at.name.clone() }
+        }
+        .SignIn => {
+            if core.connecting.problem_at(at, .Direct, draft) is .Some(why) { fail no(why) }
+            next.state = .SignIn
+            Planned { new: next, name: at.name.clone() }
+        }
+        .Unclear { why } => {
+            if has_sender && core.platforms.Platforms.problem(at.id, draft, .None) is .Some(wrong) { fail no(wrong) }
+            fail no(why)
+        }
+        .Goes { account } => {
+            if core.platforms.Platforms.problem(at.id, draft, .Some(account.clone())) is .Some(why) { fail no(why) }
+            next.account = .{ id: account.id.clone(), name: account.name.clone() }
+            if account.has_ended() { next.state = .SignIn }
+            Planned { new: next, name: at.name.clone(), until: account.sign_in_until.clone() }
+        }
+    }
+}
+
+/// What a dry run says, and what the person reads before their yes.
+priv fn Planned.intent(p: Planned, now: bool) -> str {
+    if p.new.state == .Yours { return "The person sends it on ${p.name} themselves." }
+    let is_open = p.new.account.id == p.new.platform
+    let who = if is_open { "the account they connect" } else { p.new.account.name.clone() }
+    "Would ${if now { "send now" } else { "send at ${p.new.send_at}" }} on ${p.name} as $who${if p.new.state == .SignIn && !is_open { ", once they have signed in there again" } else { "" }}."
+}
+
+/// The time, and for each place who sends it, the account, the words, the files and the settings. A sign-in that ended
+/// meanwhile changes none of them.
+priv fn mark_of(item: core.roads.Item, posts: [Planned]) -> str needs { ground.hash.CommonCrypto } {
+    let all: Vec<std.json.Value> = [core.shape.child(item.metadata, "publish_at")]
+    for p in posts { all.push(ground.js.list([ground.js.of(p.new.platform), ground.js.of(p.new.state == .Yours), ground.js.of(p.new.account.id), ground.js.of(p.new.draft.clone())])) }
+    ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.list(all))))
+}
+
+// --- Doing it
+
+priv fn shown(p: core.sending.Post) -> core.roads.InOutbox { .{ id: p.id.clone(), platform: p.platform.clone(), account: p.account.name.clone(), state: p.state, send_at: p.send_at.clone(), url: p.url.clone() } }
+
+priv fn deliver(home: str, i: u64, plan: Plan, has_timer: bool) -> core.roads.Told needs { Sends } fails { No } {
+    let added: Vec<core.sending.Post> = match put_in(home, plan)? {
+        .In { posts } => posts.clone()
+        .There { twin, others } => {
+            let who = if twin.account.name == "" { core.places.name(twin.platform) } else { twin.account.name.clone() }
+            let more = if others.is_empty() { "" } else { " It is not in there for ${std.text.join(others, " and ")}: to send it there too, make that an item of its own." }
+            return core.roads.Told { item: i, status: .Skipped, detail: "The same post is already in the outbox for $who (${twin.state.word()}, ${twin.id}). Nothing was sent again.$more", posts: .Some([shown(twin)]) }
+        }
+    }
+    let after: Vec<core.sending.Post> = []
+    for p in added { after.push(if plan.now && p.state == .Scheduled { send_now(home, p.id)? ?? p.clone() } else { p.clone() }) }
+    let words: Vec<str> = []
+    for n in 0..after.len() { words.push(sentence(after[n], plan.posts[n], has_timer)) }
+    let is_bad = after.any({ p => !(p.state is .Sent | .Scheduled | .Sending | .Yours | .SignIn) })
+    let waits = after.view_of().all({ p => p.state is .Yours | .SignIn })
+    core.roads.Told {
+        item: i, status: if is_bad { .Failed } else if waits { .QueuedLocal } else { .Sent }, detail: std.text.join(words, " ")
+        posts: .Some([shown(p) for p in after]), remote_id: if after.len() == 1 { .Some(after[0].id.clone()) } else { .None }
+    }
+}
+
+/// `others`: the places of the item where nothing like it is waiting or out.
+enum Put { In { posts: Vec<core.sending.Post> }, There { twin: core.sending.Post, others: Vec<str> } }
+
+/// Two runs with the same item must not both find an empty outbox, so one waits for the other.
+priv fn put_in(home: str, plan: Plan) -> Put needs { Sends } fails { No } {
+    let a = core.sending.adding(home) catch { why => fail No { why: core.say.sentence(why.why()) } }
+    let done = try put_all(a, home, plan)
+    a.release()
+    done?
+}
+priv fn put_all(a: core.sending.Adding, home: str, plan: Plan) -> Put needs { Sends } fails { No } {
+    let there = a.there() catch { r => fail unusable(r) }
+    let twin: Option<core.sending.Post> = .None
+    let others: Vec<str> = []
+    for p in plan.posts {
+        let same = core.sending.already_there(there, p.new.campaign, p.new.platform, p.new.account, p.new.draft)
+        if same is .None { others.push(p.name.clone()) } else if twin is .None { twin = same.clone() }
+    }
+    if twin is .Some(t) { return .There { twin: t.clone(), others } }
+    let posts: Vec<core.sending.Post> = []
+    for p in plan.posts {
+        posts.push(a.add(p.new) catch { r => fail taken_back(home, posts, r) })
+    }
+    .In { posts }
+}
+/// All its places or none: what was in the outbox by then is cancelled again. One that was sent in that moment is named.
+priv fn taken_back(home: str, posts: [core.sending.Post], r: core.Refusal) -> No needs { Sends } {
+    let left: Vec<str> = []
+    for p in posts { if (try core.sending.cancel(home, p.id, .None, false)) is .Err(_) { left.push("${p.id} on ${core.places.name(p.platform)}") } }
+    let why = "Could not use the outbox: ${ground.text.without_end(core.project.reason(r), ".")}."
+    if left.is_empty() { no(why) } else { No { why: "$why Already on its way, and not taken back: ${std.text.join(left, ", ")}. Look at mktg outbox before you try again." } }
+}
+
+/// Sends this one now. Another run may be at it for a moment.
+pub fn send_now(home: str, id: str) -> Option<core.sending.Post> needs { Sends } fails { No } {
+    let until = core.steps.now_ms() + ELSEWHERE_MS
+    loop {
+        let ran = core.sending.run(home, .Some(id.clone()), false) catch { r => fail unusable(r) }
+        if !ran.problems.is_empty() {
+            let msg = ground.text.without_end(ran.problems[0], ".").clone()
+            fail No { why: "Could not use the outbox: $msg. Look at mktg outbox before you try again." }
+        }
+        if ran.ran || core.steps.now_ms() > until { return core.sending.one(home, id) }
+        core.steps.pause(500)
+    }
+}
+
+priv fn sentence(p: core.sending.Post, plan: Planned, has_timer: bool) -> str {
+    let who = "${plan.name} as ${p.account.name}"
+    match p.state {
+        .Yours => "Ready for the person, who sends it on ${plan.name} themselves: ${p.leads_on()}"
+        .SignIn => "Waits until ${if p.is_nobodys() { "${plan.name} is connected" } else { "they sign in to ${plan.name} again as ${p.account.name}" }}, and goes out then: ${p.leads_on()}"
+        .Sent => "Published on $who${if p.url is .Some(url) { ": $url" } else { "" }}."
+        .Sending => "On its way to $who. mktg outbox says when it is out."
+        .Scheduled => {
+            let ends = if plan.until is .Some(day) && day < p.send_at { " ${plan.name} asks for a new sign-in on ${day[0..std.num.min(10, day.len())]}, before this goes out." } else { "" }
+            "Scheduled on $who for ${p.next_try_at ?? p.send_at}, sent by this computer.${if p.detail is .Some(d) { " $d" } else { "" }}${if has_timer { "" } else { " $NO_TIMER" }}$ends"
+        }
+        _ => p.detail.clone() ?? "$who: ${p.state.word()}."
+    }
+}

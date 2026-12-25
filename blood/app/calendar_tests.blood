@@ -1,0 +1,216 @@
+/// Which days the calendar shows, what stands on them, and what a press or a drag there does.
+namespace studio
+
+test "an address is a month in whole weeks from Monday, or the week from a day" {
+    let today = std.time.parse_date("2026-12-23")?
+    let month = span_of("2026-12", today)
+    assert day_key(month.days[0]) == "2026-11-30" && day_key(month.days[month.days.len() - 1]) == "2027-01-03"
+    assert month.before == "2026-11" && month.after == "2027-01"
+    assert span_of("2027-02", today).days.len() == 28 && day_key(span_of("2026-02", today).days[0]) == "2026-01-26"
+    let week = span_of("2026-12-30", today)
+    assert week.month is .None && [day_key(d) for d in week.days][6] == "2027-01-05" && week.before == "2026-12-23"
+    for odd in ["", "today", "2026-13", "2026-02-30", "2026-1", "….…"] { assert day_key(span_of(odd, today).days[0]) == "2026-12-23" }
+}
+
+test "every month begins on a Monday, ends on a Sunday, and has all of its days" {
+    verify.property(seed: 31, trials: 200) { mut t =>
+        let year = 1 + t.pick(9_998)
+        let month = 1 + t.pick(12)
+        let at = "${"000${year}"["000${year}".len() - 4.."000${year}".len()]}-${if month < 10 { "0" } else { "" }}$month"
+        let span = span_of(at, studio().clock.today())
+        let .Some(first) = span.month else { return false }
+        let inside = [() for d in span.days if d.month == first.month && d.year == first.year].len()
+        span.days.len() % 7 == 0 && std.time.weekday_short(std.time.weekday(span.days[0])) == "Mon" && inside == std.time.days_in_month(first.year, first.month).to_u64()
+    }
+}
+
+/// A Studio with its calendar open. Now is 2026-12-23 at 14:30, in UTC.
+priv fn planned() -> Studio {
+    let s = studio()
+    let on = [(1u64, Status.NeedsYou, "2026-12-24T09:00:00Z"), (2u64, Status.Scheduled, "2026-12-24T17:00:00Z"), (3u64, Status.Posted, "2026-12-22T09:00:00Z"), (4u64, Status.NeedsYou, "2026-12-20T09:00:00Z"), (5u64, Status.Idea, "2026-12-26T09:00:00Z")]
+    for (id, status, at) in on {
+        let p = post(id, status, [version("x", "Hello")])
+        p.due_at = .Some(at.clone())
+        s.home.posts.push(p)
+    }
+    s.home.posts.push(post(6, .Working, [version("x", "Hello")]))
+    s.home.has_posts = true
+    s.path = "/calendar"
+    s.wide = 1280.0
+    s.lay_out()
+    s
+}
+
+test "a post stands on its day, an idea on none, and what has no day to come is said" {
+    let s = planned()
+    let on = by_day(s.home.posts, s.clock, span_of("", s.clock.today()).days)
+    assert [s.home.posts[at].id for at in on.lookup("2026-12-24") ?? []] == [1, 2] && on.lookup("2026-12-26") == .Some([]) && !on.contains("2026-12-22")
+    assert [s.home.posts[at].id for at in adrift(s.home.posts, s.clock)] == [4, 6]
+}
+
+test "a day is asked for by its name, and asked for once" {
+    let days: Vec<std.time.Date> = [std.time.parse_date("2026-12-27")?, std.time.parse_date("2026-12-29")?]
+    assert ask_for(days) == "Write a post for each of these days: Sunday 27 December, Tuesday 29 December"
+    let s = planned()
+    let cmds = ui.Cmds.new<Msg>()
+    let ask: Msg = .AskFor { what: ToAsk { text: ask_for([days[0]]) } }
+    on(mut s, ask.clone(), mut cmds)
+    on(mut s, ask, mut cmds)
+    assert [d.what.clone() for d in s.decided] == [.Ask { what: ToAsk { text: "Write a post for Sunday 27 December", page: "calendar" } }]
+    s.home.requests = [Request { post_id: .None, text: "Write a post for Sunday 27 December", state: "open", created_at: "" }]
+    assert asked_for(days[0], s.home.requests) && !asked_for(days[1], s.home.requests)
+    s.home.requests[0].state = "done"
+    assert !asked_for(days[0], s.home.requests)
+}
+
+/// Draws the window, and puts the pointer there.
+priv fn shows(mut scene: ui.Scene<Msg>, s: Studio) {
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+priv fn hand_to(mut scene: ui.Scene<Msg>, mut s: Studio, ev: ui.Input) {
+    scene.input_with(mut s, ev, draw) { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } }
+    s.land(scene)
+    shows(mut scene, s)
+}
+/// The middle of what stands there.
+priv fn middle(scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) fails { std.NotFound } {
+    let .Some(at) = scene.rect_of(id) else { fail std.NotFound {} }
+    (at.x + at.w * 0.5, at.y + at.h * 0.5)
+}
+
+test "a post dragged to another day goes there and keeps its hour, in the week and in the month" {
+    for path in ["/calendar", "/calendar/2026-12"] {
+        let s = planned()
+        s.path = path.clone()
+        let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+        t.prefer(.Instant)
+        shows(mut t, s)
+        let .Calendar { at } = s.here() else { assert false; return }
+        let span = span_of(at, s.clock.today())
+        let (from, to, gone) = (day_of_span(span, "2026-12-24"), day_of_span(span, "2026-12-27"), day_of_span(span, "2026-12-22"))
+        let post = if span.month is .None { under(day_id(span, from, false), ["in", "posts", "post-1"]) } else { day_id(span, from, false).child("post-1") }
+        let (x, y) = middle(t, post)?
+        hand_to(mut t, mut s, .Move { x, y })
+        hand_to(mut t, mut s, .Down { x, y })
+        let (tx, ty) = middle(t, day_id(span, to, false))?
+        hand_to(mut t, mut s, .Move { x: tx, y: ty })
+        assert (if s.dragged is .Some(d) && d.over is .Some(day) { day_key(day) == "2026-12-27" } else { false })
+        hand_to(mut t, mut s, .Up { x: tx, y: ty })
+        assert s.dragged is .None && [d.what.clone() for d in s.decided] == [.Move { post: 1, due_at: "2026-12-27T09:00:00Z" }]
+        s.decided = []
+        // A day that is over takes nothing.
+        if span.month is .Some(_) {
+            let (gx, gy) = middle(t, day_id(span, gone, false))?
+            let (px, py) = middle(t, day_id(span, to, false).child("post-1"))?
+            hand_to(mut t, mut s, .Move { x: px, y: py })
+            hand_to(mut t, mut s, .Down { x: px, y: py })
+            hand_to(mut t, mut s, .Move { x: gx, y: gy })
+            hand_to(mut t, mut s, .Up { x: gx, y: gy })
+            assert s.decided.len() == 0 && s.dragged is .None
+        }
+    }
+}
+priv fn day_of_span(span: Span, key: str) -> u64 { span.days.find_index({ d => day_key(d) == key }) ?? 0 }
+
+test "a press on a post opens it, and a press on its time picks another day" {
+    let s = planned()
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let row = under(day_id(span_of("", s.clock.today()), 1, false), ["in", "posts", "post-1"])
+    let (x, y) = middle(t, row.child("when"))?
+    hand_to(mut t, mut s, .Move { x, y })
+    hand_to(mut t, mut s, .Down { x, y })
+    hand_to(mut t, mut s, .Up { x, y })
+    assert s.picks_day == .Some(1) && s.path == "/calendar"
+    let (wx, wy) = middle(t, row.child("what"))?
+    hand_to(mut t, mut s, .Move { x: wx, y: wy })
+    hand_to(mut t, mut s, .Down { x: wx, y: wy })
+    hand_to(mut t, mut s, .Up { x: wx, y: wy })
+    assert s.path == "/posts/1"
+}
+
+test "a post that moved out of sight is said to be there, and one that did not move is back" {
+    let s = planned()
+    s.move_to(1, std.time.parse_rfc3339("2027-01-14T09:00:00Z")?)
+    let what = s.decided[0].what.clone()
+    let before = s.decided[0].before.clone()
+    s.did(what, kept(), before)
+    assert (if s.told is .Some(told) { told.text == "Moved to Thu, Jan 14, 2027 9:00\u{A0}AM." && told.press is .Some(_) } else { false })
+    let other = planned()
+    other.move_to(1, std.time.parse_rfc3339("2026-12-25T09:00:00Z")?)
+    other.did(other.decided[0].what.clone(), .OnPage, other.decided[0].before.clone())
+    assert (if other.told is .Some(told) { told.is_bad } else { false }) && [other.home.posts[at].id for at in by_day(other.home.posts, other.clock, span_of("", other.clock.today()).days).lookup("2026-12-24") ?? []] == [1, 2]
+}
+
+test "the calendar draws for any address, posts and width" {
+    verify.property(seed: 37, trials: 120) { mut t =>
+        let s = planned()
+        for id in 10..10 + t.pick(8) { s.home.posts.push(post(id, STATES[t.pick(6)], [version(PLACES[t.pick(9)], ODD[t.pick(16)])])) }
+        for p in mut s.home.posts { p.title = ODD[t.pick(16)].clone(); if t.pick(3) == 0 { p.due_at = .Some(MOMENTS[t.pick(6)].clone()) } }
+        s.path = ["/calendar", "/calendar/2026-12", "/calendar/2026-11-30", "/calendar/0001-01", "/calendar/9999-12", "/calendar/9999-12-31", "/calendar/x"][t.pick(7)].clone()
+        s.home.has_posts = t.pick(6) != 0
+        if t.pick(2) == 0 { let _ = s.misread.insert("posts", ODD[t.pick(16)].clone()) }
+        drawn(s, [320u64, 480, 899, 1181, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+test "calendar previews surface copy excerpts, platforms, media thumbnails, and multi-post compaction" {
+    let s = planned()
+    // Give post 1 multi-line copy, two platforms, and an image thumbnail.
+    s.home.posts[0].versions = [version("bluesky", "First line here.\n\nSecond line too."), version("x", "Short x version.")]
+    s.home.posts[0].media = [Media { path: "marketing/wide.svg", kind: "image", alt: "Roaster banner" }]
+    assert s.home.posts[0].preview_copy() == "First line here. Second line too."
+    assert post_platforms_short(s.home.posts[0]) == "Bluesky +1"
+    assert post_platforms_short(post(99, .NeedsYou, [])) == ""
+
+    // Month and Week views request thumbnail images for visible dated posts with media.
+    s.path = "/calendar"
+    let week_pics = [one.file.clone() for one in s.wanted(false)]
+    assert week_pics == ["marketing/wide.svg"]
+    let week_lines = spoken(s, 1280.0, 860.0)
+    assert week_lines.any({ l => l.contains("Bluesky") }) && week_lines.any({ l => l.contains("First line here. Second line too.") }) && week_lines.any({ l => l.contains("9:00") })
+
+    // Verify thumbnail node is placed in Week card.
+    let wt = ui.Scene.open<Msg>(4_000, 1280.0, 860.0)
+    wt.prefer(.Instant)
+    shows(mut wt, s)
+    let wpost = under(day_id(span_of("", s.clock.today()), 1, false), ["in", "posts", "post-1"])
+    assert wt.rect_of(under(wpost, ["what", "body", "thumb"])) is .Some(_)
+
+    // Verify Month view: 1 post with media renders thumbnail & copy; 4 posts compact to 2 + "2 more".
+    let extra = [(20u64, "2026-12-25T08:00:00Z"), (21u64, "2026-12-25T10:00:00Z"), (22u64, "2026-12-25T12:00:00Z"), (23u64, "2026-12-25T14:00:00Z")]
+    for (id, at) in extra {
+        let p = post(id, .Scheduled, [version("linkedin", "Crowded day note $id")])
+        p.due_at = .Some(at.clone())
+        s.home.posts.push(p)
+    }
+    let solo = post(30, .Scheduled, [version("threads", "Solo preview excerpt on the grid.")])
+    solo.due_at = .Some("2026-12-28T11:30:00Z")
+    solo.media = [Media { path: "marketing/solo.svg", kind: "image", alt: "Solo shot" }]
+    s.home.posts.push(solo)
+    s.path = "/calendar/2026-12"
+    let month_pics = [one.file.clone() for one in s.wanted(false)]
+    assert month_pics.contains("marketing/wide.svg") && month_pics.contains("marketing/solo.svg")
+    let month_lines = spoken(s, 1280.0, 860.0)
+    assert month_lines.any({ l => l.contains("Solo preview excerpt on the grid.") }) && month_lines.any({ l => l.contains("2 more") })
+
+    let mt = ui.Scene.open<Msg>(4_000, 1280.0, 860.0)
+    mt.prefer(.Instant)
+    shows(mut mt, s)
+    let mspan = span_of("2026-12", s.clock.today())
+    let solo_card = day_id(mspan, day_of_span(mspan, "2026-12-28"), false).child("post-30")
+    assert mt.rect_of(solo_card.child("thumb")) is .Some(_)
+    let crowded_day = day_id(mspan, day_of_span(mspan, "2026-12-25"), false)
+    assert mt.rect_of(crowded_day.child("post-20")) is .Some(_)
+    assert mt.rect_of(crowded_day.child("post-21")) is .Some(_)
+    assert mt.rect_of(crowded_day.child("post-22")) is .None
+    assert mt.rect_of(crowded_day.child("more")) is .Some(_)
+
+    // Day with exactly 2 posts (2026-12-24) renders pair layout with copy excerpt on both.
+    let pair_day = day_id(mspan, day_of_span(mspan, "2026-12-24"), false)
+    assert mt.rect_of(under(pair_day, ["post-1", "body", "thumb"])) is .Some(_)
+    assert mt.rect_of(under(pair_day, ["post-2", "body"])) is .Some(_)
+}

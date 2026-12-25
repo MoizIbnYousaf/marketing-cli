@@ -1,0 +1,53 @@
+namespace core.clips
+
+fn read(folder: str, data: Vec<u8>) -> Option<Clip> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } { of(put(folder, "a.mp4", data, "video/mp4", "")?.path) }
+fn seconds(folder: str, data: Vec<u8>) -> Option<f64> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } { if read(folder, data)? is .Some(c) { c.seconds } else { .None } }
+
+test "a video says how long it is, how large and whether it can start early, wherever that stands" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("clips")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        assert read(at, film(.{}))? == .Some(Clip { seconds: .Some(12.0), size: .Some(Size { width: 1280, height: 720 }), early: false })
+        assert read(at, film(.{ early: true, seconds: 90.0, wide: true }))? == .Some(Clip { seconds: .Some(90.0), size: .Some(Size { width: 1280, height: 720 }), early: true })
+        // A phone held upright films on its side.
+        assert read(at, film(.{ turned: true }))? is .Some(c) && c.size == .Some(Size { width: 720, height: 1280 })
+        assert read(at, film(.{ sound: true }))? == .Some(Clip { seconds: .Some(12.0), size: .None, early: false })
+        assert seconds(at, joined([start(), a_box("mdat", nothing(5000), "long"), movie(.{ seconds: 61.0, scale: 90_000 })]))? == .Some(61.0)
+        assert seconds(at, joined([start(), a_box("moov", movie(.{ seconds: 8.0 })[8..].to_vec(), "open")]))? == .Some(8.0)
+        assert seconds(at, film(.{ seconds: 60_000.0, scale: 1_000_000, wide: true }))? == .Some(60_000.0)
+    }
+}
+
+test "it says nothing rather than something wrong" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("clips-odd")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        assert of("$at/gone.mp4") is .None && of(at) is .None
+        let whole = film(.{})
+        assert read(at, whole[0..whole.len() - 100].to_vec())? is .None && read(at, nothing(500))? is .None && read(at, nothing(0))? is .None
+        // Never closed, no scale, a movie inside the pictures, a header that is cut, a length shorter than itself.
+        assert seconds(at, film(.{ seconds: 0.0 }))? is .None && seconds(at, film(.{ scale: 0 }))? is .None
+        assert seconds(at, joined([start(), a_box("mdat", movie(.{}), "open")]))? is .None && seconds(at, joined([start(), movie(.{})[0..24].to_vec()]))? is .None
+        assert read(at, joined([start(), [0, 0, 0, 3, 1, 1, 1, 1, 1, 1]]))? is .None
+    }
+}
+
+test "no file stops the program, however it is cut or changed" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("clips-any")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let r = std.rand.seeded(seed)
+        for _ in 0..60 {
+            let data = film(.{ early: r.below(2) == 1, wide: r.below(2) == 1, turned: r.below(2) == 1, bytes: 20 })
+            for _ in 0..r.below(6) { data[r.below(data.len())] = r.below(256).to_u8() }
+            let kept = data[0..r.below(data.len() + 1)].to_vec()
+            let long = kept.len()
+            // A part that is cut off is no part, so a length comes only from a header that is there to the end.
+            let said = read(at, kept)?
+            assert said is .None || long >= 100
+        }
+    }
+}

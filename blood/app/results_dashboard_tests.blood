@@ -1,0 +1,156 @@
+/// Command Center dashboard UI tests: decoding, honest empty states, light/dark rendering, and toggles.
+namespace studio
+
+const DASH_FULL: str = """
+{"ok":true,"data":{"say":"3 numbers are better than before","why":"Numbers from SQLite",
+"moved":[{"id":"r","name":"Replies","value":52,"before":30,"at":"2026-12-23","area":"results","change":"up"}],
+"unknown":[],
+"posts":{"metric":"likes","rows":[{"postId":10,"title":"Roast note","value":94}]},
+"learned":[{"id":"l","text":"Open with the price","changes":["Price first"],"at":"2026-12-23T08:00:00Z"}],
+"next":{"ask":"Count how the last 2 posts did","why":"Nobody counted them yet"},
+"dashboard":{
+  "platforms":[
+    {"platform":"bluesky","name":"Bluesky","handle":"@harbor.example","connected":true,"rule":"auto 2/day","followers":4280,"followersBefore":3910,"followersAt":"2026-12-24","posted":5,"scheduled":2,"needsYou":1,"failed":0,"likes":256,"replies":52,"reposts":43,"views":3420},
+    {"platform":"linkedin","name":"LinkedIn","handle":"Harbor Coffee","connected":true,"rule":"ask","followers":2140,"followersBefore":2090,"followersAt":"2026-12-24","posted":2,"scheduled":1,"needsYou":2,"failed":0,"likes":112,"replies":19,"reposts":11,"views":1890},
+    {"platform":"x","name":"X","handle":null,"connected":false,"rule":"by-hand","followers":null,"followersBefore":null,"followersAt":null,"posted":1,"scheduled":1,"needsYou":1,"failed":1,"likes":68,"replies":12,"reposts":9,"views":940}
+  ],
+  "activity":{
+    "total":43,"last7Days":19,"last14Days":34,"prev7Days":14,
+    "byKind":[{"kind":"posts","label":"Posts","count":18},{"kind":"approvals","label":"Approvals","count":9},{"kind":"publish","label":"Publishing","count":8},{"kind":"search","label":"Search & AI","count":5},{"kind":"leads","label":"Leads","count":3}],
+    "byKind7d":[{"kind":"posts","label":"Posts","count":8},{"kind":"search","label":"Search & AI","count":5},{"kind":"leads","label":"Leads","count":3},{"kind":"publish","label":"Publishing","count":3}],
+    "byActor":[{"actor":"claude","label":"Claude","count":18},{"actor":"cmo","label":"CMO","count":13},{"actor":"you","label":"You","count":9},{"actor":"system","label":"System","count":3}],
+    "daily":[
+      {"day":"2026-12-11","label":"Dec 11","count":1},{"day":"2026-12-12","label":"Dec 12","count":2},{"day":"2026-12-13","label":"Dec 13","count":0},{"day":"2026-12-14","label":"Dec 14","count":3},
+      {"day":"2026-12-15","label":"Dec 15","count":4},{"day":"2026-12-16","label":"Dec 16","count":1},{"day":"2026-12-17","label":"Dec 17","count":3},{"day":"2026-12-18","label":"Dec 18","count":2},
+      {"day":"2026-12-19","label":"Dec 19","count":4},{"day":"2026-12-20","label":"Dec 20","count":1},{"day":"2026-12-21","label":"Dec 21","count":3},{"day":"2026-12-22","label":"Dec 22","count":2},
+      {"day":"2026-12-23","label":"Dec 23","count":5},{"day":"2026-12-24","label":"Dec 24","count":3}
+    ]
+  },
+  "snapshot":{
+    "totalFollowers":6420,"totalFollowersBefore":6000,"trackedPlatforms":2,"connectedPlatforms":2,
+    "postsOut":6,"postsScheduled":3,"postsWaiting":4,"postsFailed":1,
+    "searchClicks":404,"searchClicksBefore":241,"aiMentioned":"5 of 8",
+    "leadsTotal":10,"leadsAnswered":3,"leadsCustomers":1,
+    "totalLikes":436,"totalReplies":83,"totalReposts":63,"totalViews":6250
+  },
+  "followerSeries":[
+    {"day":"2026-12-10","label":"Dec 10","value":5640},{"day":"2026-12-15","label":"Dec 15","value":5890},
+    {"day":"2026-12-20","label":"Dec 20","value":6180},{"day":"2026-12-24","label":"Dec 24","value":6420}
+  ],
+  "engagementSeries":[
+    {"day":"2026-12-11","label":"Dec 11","value":12},{"day":"2026-12-12","label":"Dec 12","value":28},{"day":"2026-12-13","label":"Dec 13","value":0},{"day":"2026-12-14","label":"Dec 14","value":45},
+    {"day":"2026-12-15","label":"Dec 15","value":64},{"day":"2026-12-16","label":"Dec 16","value":18},{"day":"2026-12-17","label":"Dec 17","value":52},{"day":"2026-12-18","label":"Dec 18","value":31},
+    {"day":"2026-12-19","label":"Dec 19","value":88},{"day":"2026-12-20","label":"Dec 20","value":24},{"day":"2026-12-21","label":"Dec 21","value":58},{"day":"2026-12-22","label":"Dec 22","value":42},
+    {"day":"2026-12-23","label":"Dec 23","value":76},{"day":"2026-12-24","label":"Dec 24","value":44}
+  ]
+}}}
+"""
+
+const DASH_EMPTY: str = """
+{"ok":true,"data":{"say":"Nothing is measured yet","why":"Numbers come in when a post is out","moved":[],"unknown":[{"area":"seo","now":"Nothing is measured yet"}],"posts":{"metric":null,"rows":[]},"learned":[],"next":null,
+"dashboard":{"platforms":[],"activity":{"total":0,"last7Days":0,"last14Days":0,"prev7Days":0,"byKind":[],"byKind7d":[],"byActor":[],"daily":[]},
+"snapshot":{"totalFollowers":null,"totalFollowersBefore":null,"trackedPlatforms":0,"connectedPlatforms":0,"postsOut":0,"postsScheduled":0,"postsWaiting":0,"postsFailed":0,"searchClicks":null,"searchClicksBefore":null,"aiMentioned":null,"leadsTotal":0,"leadsAnswered":0,"leadsCustomers":0,"totalLikes":0,"totalReplies":0,"totalReposts":0,"totalViews":0},
+"followerSeries":[],"engagementSeries":[]}}}
+"""
+
+priv fn dash_studio(body: str, light: Light, company: str) -> Studio {
+    let s = read_of("/results", .Results, 200, body)
+    s.look = look(light)
+    s.home.project.name = company.clone()
+    s
+}
+
+test "command center keeps every sidebar destination in the scroll area without overflow at every pane height" {
+    let s = dash_studio(DASH_EMPTY, .Day, "Harbor Coffee")
+    s.wide = 1280.0
+    for high in [400.0f32, 600.0, 789.0, 790.0, 860.0] {
+        let scene = opened(s, s.wide, high)
+        let side_root = under(ui.Id.root(), ["all", "window", "side"])
+        let rows = side_root.child("rows")
+        let foot_id = side_root.child("foot")
+        let .Some(rows_rect) = scene.rect_of(rows) else { assert false; return }
+        let .Some(foot_rect) = scene.rect_of(foot_id) else { assert false; return }
+        assert rows_rect.y + rows_rect.h <= foot_rect.y + 1.0
+        assert foot_rect.y + foot_rect.h <= high + 1.0
+        for page in PAGES { assert scene.rect_of(rows.child("/${page.id}")) is .Some(_) }
+    }
+}
+
+test "command center and reporting pages are reachable before the first post" {
+    let s = dash_studio(DASH_EMPTY, .Day, "New Brand")
+    s.home.project.awake = []
+    assert page_name("results") == .Some("Command Center")
+    for page in PAGES {
+        assert !(page_of("/${page.id}") is .Web)
+        assert page_name(page.id) == .Some(page.name.clone())
+    }
+    for light in [Light.Day, Light.Night] {
+        s.look = look(light)
+        for width in [1116.0f32, 1600.0, 2268.0] {
+            let said = all_said(s, width)
+            for name in ["Command Center", "Calendar", "Activity", "Accounts", "Brand", "Review", "Search", "AI answers", "Leads", "Rules", "Sources"] {
+                assert said.contains(name)
+            }
+        }
+    }
+}
+
+test "open command center refreshes results on activity, account, connect, and rule events" {
+    for ev in ["activity-new", "activity-deleted", "accounts-changed", "connect-changed", "post-rules-changed"] {
+        let s = dash_studio(DASH_EMPTY, .Day, "Harbor Coffee")
+        s.asks = []
+        s.take_in(Said { ask: .Hear, status: 200, body: "{\"type\":\"$ev\"}" })
+        assert s.asks.contains(.Results)
+    }
+}
+
+test "dashboard distinguishes unmeasured metrics from measured zero" {
+    let empty = Dashboard {}
+    assert empty.metric("likes", 0) == "–"
+    let measured = Dashboard { observed_metrics: ["likes"] }
+    assert measured.metric("likes", 0) == "0"
+    assert measured.metric("reposts", 0) == "–"
+}
+
+test "company command center title handles possessives cleanly" {
+    let s = studio()
+    s.home.project.name = ""
+    assert company_title(s) == "Command Center"
+    s.home.project.name = "Harbor Coffee"
+    assert company_title(s) == "Harbor Coffee's Command Center"
+    s.home.project.name = "Paper Tools"
+    assert company_title(s) == "Paper Tools' Command Center"
+}
+
+test "command center draws real dashboard metrics in light and dark modes across widths" {
+    for light in [Light.Day, Light.Night] {
+        let s = dash_studio(DASH_FULL, light, "Harbor Coffee")
+        for wide in [320.0f32, 740.0, 900.0, 1280.0, 3000.0] { assert drawn(s, wide) == 1 }
+        let said = all_said(s, 1280.0)
+        assert said.contains("Harbor Coffee's Command Center")
+        assert said.contains("6,420")
+        assert said.contains("Bluesky") && said.contains("LinkedIn")
+        assert said.contains("Activity breakdown")
+        assert said.contains("18 actions")
+        assert said.contains("404") && said.contains("5 of 8") && said.contains("10 total")
+        assert said.contains("What moved") && said.contains("What your CMO learned")
+        // Toggling card pills switches windows and modes cleanly.
+        on(mut s, .Toggle { what: "dash-tl-eng" }, mut ui.Cmds.new<Msg>())
+        on(mut s, .Toggle { what: "dash-act-7d" }, mut ui.Cmds.new<Msg>())
+        on(mut s, .Toggle { what: "dash-brk-7d" }, mut ui.Cmds.new<Msg>())
+        let toggled = all_said(s, 1280.0)
+        assert toggled.contains("Engagement") && toggled.contains("7 days") && toggled.contains("8 actions")
+    }
+}
+
+test "empty command center stays honest with zero fabricated counts" {
+    let s = dash_studio(DASH_EMPTY, .Day, "New Brand")
+    assert drawn(s, 1280.0) == 1
+    let said = all_said(s, 1280.0)
+    assert said.contains("Not tracked yet")
+    assert said.contains("No active platforms yet")
+    assert said.contains("No activity yet")
+    assert said.contains("Nothing logged yet")
+    assert said.contains("Not checked")
+    assert said.contains("No leads yet")
+}

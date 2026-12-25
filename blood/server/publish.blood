@@ -1,0 +1,145 @@
+/// The older ways to send (`/api/publish`): `mktg publish` with a manifest, the queue on this computer, and
+/// what a service has waiting. The person's own posts go through [[server.posts]] and the outbox.
+namespace server.publish
+
+const TIME: u64 = 120_000
+const DAY_NS: i64 = 86_400_000_000_000
+/// These two keep a copy on this computer. Every other adapter hands the words to somebody else.
+priv fn is_kept_here(adapter: str) -> bool { adapter == "mktg-native" || adapter == "file" }
+
+bundle Here = { core.World, server.command.Mktg, server.live.Shows }
+
+/// The address works and the service behind it does not, so this is no error.
+priv fn degraded(why: str, by: Option<str> = .None, kind: Option<str> = .None) -> http.Response {
+    server.answer.of(200, Degraded { data: [], degraded_reason: why.clone(), postiz_error_kind: kind.clone(), adapter: by.clone() })
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Degraded { ok: bool = true, data: Vec<str>, degraded: bool = true, degraded_reason: str, @std.Json(omit_empty) postiz_error_kind: Option<str>, @std.Json(omit_empty) adapter: Option<str> }
+
+pub fn adapters(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    match server.command.Mktg.run(["publish", "--list-adapters"], .None, TIME) {
+        .Data(v) => a.shown(ground.js.compact(core.shape.child(v, "adapters")))?
+        .No { message, .. } => degraded(message)
+    }
+}
+
+/// `?adapter=`, or Postiz.
+priv fn adapter(a: server.asked.Asked) -> str fails { core.Refusal } {
+    let name = a.text("adapter") ?? "postiz"
+    core.resource_id(name, "adapter") catch { r => fail core.invalid(r.message, ["Use lowercase adapter ids like postiz or mktg-native"]) }
+    name
+}
+
+pub fn accounts(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    let by = adapter(a)?
+    match server.command.Mktg.run(["publish", "--adapter", by.clone(), "--list-integrations"], .None, TIME) {
+        .Data(v) => a.shown(ground.js.compact(core.shape.child(v, "integrations")))?.with_header("X-Adapter", by)
+        .No { message, .. } => degraded(message, .Some(by))
+    }
+}
+
+/// The posts of the queue on this computer, or what Postiz has waiting.
+pub fn scheduled(a: server.asked.Asked) -> http.Response needs { Here, server.postiz.Here } fails { core.Refusal } {
+    let by = adapter(a)?
+    let now = std.sys.Clock.wall().ns
+    let from = day(a, "startDate", now - 7 * DAY_NS)?
+    let to = day(a, "endDate", now + 30 * DAY_NS)?
+    if by != "mktg-native" {
+        let v = server.postiz.read("/public/v1/posts?startDate=${core.content.encoded(from)}&endDate=${core.content.encoded(to)}") catch {
+            server.postiz.No { kind, why } => return degraded(why, .Some(by.clone()), .Some(kind))
+        }
+        let posts = if v is .List { .. } { core.shape.items(v) } else { core.shape.list(v, "posts") }
+        return a.shown(ground.js.compact(ground.js.list(posts)))?.with_header("X-Adapter", by)
+    }
+    let v = server.command.Mktg.run(["publish", "--native-list-posts"], .None, TIME).data()?
+    let kept: Vec<std.json.Value> = [p.clone() for p in core.shape.list(v, "posts") if (core.shape.said(p, "date")) >= from && (core.shape.said(p, "date")) <= to]
+    a.shown(ground.js.compact(ground.js.list(kept)))?.with_header("X-Adapter", by)
+}
+priv fn day(a: server.asked.Asked, name: str, usual: i64) -> str fails { core.Refusal } {
+    let .Some(given) = a.text(name) else { return ground.dates.iso(std.time.Timestamp { ns: usual }) }
+    if server.body.control_chars(.Str { value: given.clone() }, name) is .Some(f) { fail server.body.strange(f) }
+    let at = if given.len() == 10 { "${given}T00:00:00Z" } else { given.clone() }
+    if ground.dates.moment(at) is .None { fail core.invalid("$name must be ISO 8601", ["Use new Date().toISOString() format"]) }
+    given
+}
+
+pub fn history(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let limit = std.num.clamp(match server.activity.number(a.text("limit")) { 0 => 50, n => n }, 1, 500)
+    let r = core.sql.rows("SELECT * FROM publish_log ORDER BY created_at DESC LIMIT ? OFFSET ?", [.Int(limit), .Int(std.num.max(server.activity.number(a.text("offset")), 0))])?
+    let out: Vec<Sent> = []
+    for i in 0..r.rows.len() {
+        out.push(Sent {
+            id: r.int(i, "id"), adapter: r.text(i, "adapter"), providers: ground.js.or_none(r.maybe(i, "providers") ?? "[]") ?? ground.js.list([])
+            content_preview: r.text(i, "content_preview"), result: ground.js.or_null(r.maybe(i, "result") ?? "null")
+            items_published: r.int(i, "items_published"), items_failed: r.int(i, "items_failed"), created_at: r.text(i, "created_at")
+        })
+    }
+    a.shown(std.json.encode(out))?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Sent { id: i64, adapter: str, providers: std.json.Value, content_preview: str, result: std.json.Value, items_published: i64, items_failed: i64, created_at: str }
+
+/// The key itself is never answered. `apiKeyPreview` has its last six characters.
+pub fn queue(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } {
+    let v = server.command.Mktg.run(["publish", "--native-account"], .None, TIME).data()?
+    let account = std.json.object()
+    let whole = core.shape.child(v, "account")
+    for name in core.shape.names(whole) { if name != "apiKey" { account.push(name, core.shape.child(whole, name)) } }
+    let over = std.json.object()
+    over.push("account", account.finish())
+    a.shown(ground.js.compact(core.shape.merged(v, over.finish())))?
+}
+
+/// Add a channel to the queue on this computer, or change it.
+pub fn channel(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    if server.body.control_chars(a.body, "name") is .Some(f) { fail server.body.strange(f) }
+    let input = ground.js.compact(a.body)
+    if a.dry { return a.older_dry(Would { adapter: "mktg-native", input: .Some(a.body.clone()) }) }
+    let v = server.command.Mktg.run(["publish", "--native-upsert-provider", "--input", input], .None, TIME).data()?
+    server.live.show("queue-changed", Channel { channel: a.must("identifier") })
+    server.answer.done(ground.js.compact(v))
+}
+@derive(std.Json)
+struct Channel { channel: str }
+@derive(std.Json)
+struct Would { adapter: str, @std.Json(omit_empty) input: Option<std.json.Value> = .None }
+
+/// `mktg publish`. Without `confirm` it only says what would happen.
+pub fn send(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let by = a.must("adapter")
+    let sure = core.shape.yes(a.body, "confirm")
+    if sure && !a.dry && !is_kept_here(by) {
+        a.only_the_person("send with $by from here", "Make it a post with POST /api/posts and mark it ready, so they see the words and say yes. Leave out confirm to check a manifest")?
+    }
+    core.resource_id(by, "adapter") catch { r => fail core.invalid(r.message, ["Use an adapter from GET /api/publish/adapters"]) }
+    if a.dry { return a.older_dry(Would { adapter: by }) }
+
+    let manifest = core.shape.child(a.body, "manifest")
+    let args: Vec<str> = ["publish", "--adapter", by.clone()]
+    if sure { args.push("--confirm") }
+    args.push("--input")
+    args.push(ground.js.compact(manifest))
+    let v = server.command.Mktg.run(args, if sure && !is_kept_here(by) { .Did("you sent it from Studio") } else { .None }, TIME).data()?
+    // A check is not a line in the history.
+    if !sure { return server.answer.done(ground.js.compact(v)) }
+    let items = core.shape.list(manifest, "items")
+    let channels: Vec<str> = []
+    for item in items {
+        let about = core.shape.child(item, "metadata")
+        let named: Vec<str> = if core.shape.text(about, "integrationIdentifier") is .Some(one) { [one.clone()] } else { core.shape.texts(about, "integrationIdentifier") }
+        for c in named { if c != "" && !channels.contains(c) { channels.push(c.clone()) } }
+    }
+    let first = if items.len() > 0 { core.shape.said(items[0], "content") } else { "" }
+    let accepted = count(v, "published") + count(v, "drafts") + count(v, "queuedLocal") + count(v, "writtenFiles")
+    let _ = core.sql.run("INSERT INTO publish_log (adapter, providers, content_preview, result, items_published, items_failed) VALUES (?, ?, ?, ?, ?, ?)", [
+        .Text(by.clone()), if channels.len() > 0 { .Text(std.json.encode(channels)) } else { .Null }, .Text(ground.text.first_units(first, 280)), .Text(ground.js.compact(v)), .Int(accepted), .Int(count(v, "failed"))
+    ])?
+    server.live.show("publish-completed", Counts { adapter: by, published: count(v, "published"), drafts: count(v, "drafts"), queued_local: count(v, "queuedLocal"), written_files: count(v, "writtenFiles"), failed: count(v, "failed") })
+    server.answer.done(ground.js.compact(v))
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Counts { adapter: str, published: i64, drafts: i64, queued_local: i64, written_files: i64, failed: i64 }
+priv fn count(v: std.json.Value, key: str) -> i64 { (core.shape.number(v, key) ?? 0.0).to_i64() }

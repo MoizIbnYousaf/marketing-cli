@@ -1,0 +1,232 @@
+/// LinkedIn, the person's own profile, with an app the person made there.
+///
+/// Facts, all under learn.microsoft.com/en-us/linkedin: shared/authentication/authorization-code-flow and
+/// sample-applications (http://localhost is taken as a redirect address), consumer/integrations/self-serve/
+/// share-on-linkedin and sign-in-with-linkedin-v2, marketing/community-management/shares/{posts-api, post-api-schema,
+/// little-text-format, images-api, multiimage-post-api, documents-api, videos-api} (what fits; the uploads are in
+/// `files.blood`), and marketing/integrations/ads/advertising-targeting/version/article-ads-integrations.
+///
+/// Not here: company pages (LinkedIn has to approve the app), subtitles, and likes or comments (r_member_social, which
+/// LinkedIn gives to few apps).
+namespace core.linkedin
+
+const NAME: str = "LinkedIn"
+const LETTERS: u64 = 3000
+const ALT: u64 = 4086
+const TITLE: u64 = 400
+const PIXELS: u64 = 36_152_320
+const DOCUMENT_BYTES: u64 = 100_000_000
+
+pub fn about() -> core.senders.About needs { std.sys.Env } {
+    .{
+        id: "linkedin", name: NAME, sign_in: .App
+        takes: "3000 letters, with up to 20 pictures, or one MP4 video of 3 seconds to 30 minutes and up to 500 MB, or one document with a title, or a link card"
+        fields: [
+            .{ name: "clientId", label: "Client ID", help: "On the Auth tab of your app at linkedin.com/developers/apps" }
+            .{ name: "clientSecret", label: "Client Secret", help: "On the same tab, under the Client ID", secret: true }
+        ]
+        steps: core.senders.nothing_to_connect("The words are copied and $NAME opens. You paste them and send them")
+        key_steps: [
+            .{ does: "Press Create app. LinkedIn asks for a LinkedIn Page: pick yours or make one", page: .Some("https://www.linkedin.com/developers/apps/new") }
+            .{ does: "On the Products tab add \"Share on LinkedIn\" and \"Sign In with LinkedIn using OpenID Connect\"", page: .Some("https://www.linkedin.com/developers/apps") }
+            .{ does: "On the Auth tab add this redirect URL, exactly like this: ${as_localhost(core.signins.back())}" }
+            .{ does: "Copy the Client ID and the Client Secret from the same tab and paste them here" }
+            .{ does: "Press Sign in and allow it. LinkedIn ends a sign-in after 60 days, and signing in again then takes one click. This posts to your own profile. A company page needs LinkedIn's approval, so mktg cannot post to one" }
+        ]
+        options: [
+            ("visibility", "\"public\" or \"connections\"")
+            ("link", "a page to show as a card. It also needs a title, and can have one picture")
+            ("description", "the line under the title of that card")
+        ]
+    }
+}
+
+// --- What it takes
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: ground.text.units(text), most: .Some(LETTERS) } }
+
+priv fn escaped(text: str) -> str {
+    ground.rx.of(r"[|{}@\[\]()<>#\\*_~]", "g").replace_all(text, { f => "\\${f.text(text, 0)}" })
+}
+/// LinkedIn reads these signs as its own marks, so each one is marked as plain text. Real hashtags stay hashtags.
+fn little_text(text: str) -> str {
+    let (out, at): (str, u64) = ("", 0)
+    for f in ground.rx.of(r#"(?<![^\s(\[{"'\u2018\u201c])#([\p{L}\p{M}\p{N}_]+)"#, "gu").all(text) {
+        let word = f.text(text, 1)
+        let .Some(whole) = f.at(0) else { continue }
+        if ground.text.is_digits(word) { continue }
+        let before = escaped(text[at..whole.lo].clone())
+        out.push("$before{hashtag|\\#|${escaped(word)}}")
+        at = whole.hi
+    }
+    let rest = escaped(text[at..text.len()].clone())
+    "$out$rest"
+}
+
+const DOCUMENTS: [str; 5] = [
+    "application/pdf"
+    "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+]
+fn is_document(m: core.sending.Media) -> bool { DOCUMENTS.any({ d => d == m.mime }) }
+fn is_video(m: core.sending.Media) -> bool { m.mime.starts_with("video/") }
+priv fn title(d: core.sending.Draft) -> str { ground.text.trim(d.title ?? "") }
+
+priv fn option_problem(d: core.sending.Draft) -> Option<str> {
+    let (visibility, link, line) = (core.shape.child(d.options, "visibility"), core.shape.child(d.options, "link"), core.shape.child(d.options, "description"))
+    if !(visibility is .Null || visibility.as_str() == .Some("public") || visibility.as_str() == .Some("connections")) { return .Some("Who sees it on $NAME is \"public\" or \"connections\".") }
+    if link is .Null { return if !(line is .Null) { .Some("A description belongs to a link. Add the link, or put the words in the text.") } else { .None } }
+    let to = link.as_str() ?? ""
+    if !(to.starts_with("https://") || to.starts_with("http://")) || core.address.origin(to) == "" { return .Some("The link must be a full address that starts with https://.") }
+    if title(d) == "" { return .Some("$NAME does not read the page behind a link, so the link needs a title.") }
+    let letters = ground.text.units(d.title ?? "")
+    if letters >= TITLE { return .Some("$NAME takes fewer than $TITLE letters in the title of a link, and this has $letters.") }
+    let under = line.as_str() ?? ""
+    if !(line is .Null) && ground.text.trim(under) == "" { return .Some("The description must be text.") }
+    if ground.text.units(under) > ALT { return .Some("$NAME takes $ALT letters in the description of a link, and this has ${ground.text.units(under)}.") }
+    if d.media.len() > 1 || d.media.any({ m => is_document(m) || is_video(m) }) { return .Some("A link can show one picture, and no document or video.") }
+    .None
+}
+
+priv fn media_problem(d: core.sending.Draft) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if d.media.any({ m => is_document(m) }) {
+        if d.media.len() > 1 { return .Some("$NAME takes one document alone, without pictures or other files.") }
+        if d.media[0].bytes > DOCUMENT_BYTES { return .Some("$NAME takes documents up to 100 MB, and this one is ${core.parts.megabytes(d.media[0].bytes)}.") }
+        return if title(d) == "" { .Some("$NAME shows a title over a document, so it needs one.") } else { .None }
+    }
+    if core.parts.has_video(d.media) {
+        if d.media.len() > 1 { return .Some("$NAME takes one video alone, without pictures or other files.") }
+        return core.parts.video_problem(NAME, d.media, core.parts.Videos { types: ["video/mp4"], bytes: 500_000_000, least_bytes: 75_000, seconds: .Some(1800.0), least_seconds: 3.0, alt: .Some(ALT) })
+    }
+    let kinds: Vec<str> = ["image/jpeg", "image/png", "image/gif"]
+    for m in d.media { if !kinds.contains(m.mime) { return .Some("$NAME takes JPG, PNG and GIF pictures, or one MP4 video, or one PDF, Word or PowerPoint file, and one file is ${m.mime}.") } }
+    if core.parts.picture_problem(NAME, d.media, core.parts.Pictures { most: 20, types: kinds, bytes: 0xffff_ffff_ffff, alt: .Some(ALT) }) is .Some(wrong) { return .Some(wrong) }
+    // LinkedIn only finds this out after the post is up, and then the picture is missing.
+    for m in d.media { if core.pictures.size_of(m.path) is .Some(s) && s.width * s.height >= PIXELS { return .Some("$NAME takes pictures of up to 36 million pixels, and one is ${s.width} by ${s.height}. Make it smaller.") } }
+    .None
+}
+
+pub fn problem(d: core.sending.Draft) -> Option<str> needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    if ground.text.trim(d.text) == "" { return .Some("$NAME needs some text with a post.") }
+    let n = size(d.text).letters
+    if n > LETTERS { return .Some("$NAME takes $LETTERS letters, and this has $n.") }
+    if about().odd_option(d.options, []) is .Some(wrong) { return .Some(wrong) }
+    if option_problem(d) is .Some(wrong) { .Some(wrong) } else { media_problem(d) }
+}
+
+// --- A post
+
+@derive(std.Json)
+struct Card { source: str, title: str, @std.Json(omit_empty) description: Option<str>, @std.Json(omit_empty) thumbnail: Option<str>, @std.Json(rename: "thumbnailAltText", omit_empty: true) alt: Option<str> }
+@derive(std.Json)
+struct Shown { id: str, @std.Json(omit_empty) title: Option<str>, @std.Json(rename: "altText", omit_empty: true) alt: Option<str> }
+@derive(std.Json)
+struct Several { images: Vec<Shown> }
+@derive(std.Json)
+struct Content { @std.Json(omit_empty) article: Option<Card> = .None, @std.Json(omit_empty) media: Option<Shown> = .None, @std.Json(rename: "multiImage", omit_empty: true) several: Option<Several> = .None }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Reach { feed_distribution: str = "MAIN_FEED", target_entities: Vec<str> = [], third_party_distribution_channels: Vec<str> = [] }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Post {
+    author: str
+    commentary: str
+    visibility: str
+    distribution: Reach = .{}
+    @std.Json(omit_empty)
+    content: Option<Content>
+    lifecycle_state: str = "PUBLISHED"
+    is_reshare_disabled_by_author: bool = false
+}
+
+priv fn or_none(text: str) -> Option<str> { if ground.text.trim(text) == "" { .None } else { .Some(text.clone()) } }
+/// `urns`: what LinkedIn calls the files, in their order.
+priv fn content(d: core.sending.Draft, urns: [str]) -> Option<Content> {
+    let shown: Vec<Shown> = [Shown { id: urns[i].clone(), title: .None, alt: or_none(d.media[i].alt) } for i in 0..urns.len()]
+    let (link, title) = (core.shape.said(d.options, "link"), (d.title ?? "").clone())
+    if link != "" {
+        let card = Card { source: link, title, description: or_none(core.shape.said(d.options, "description")), thumbnail: .None, alt: .None }
+        if !shown.is_empty() { card.thumbnail = .Some(shown[0].id.clone()); card.alt = shown[0].alt.clone() }
+        return .Some(Content { article: .Some(card) })
+    }
+    if shown.is_empty() { return .None }
+    if shown.len() > 1 { return .Some(Content { several: .Some(Several { images: shown }) }) }
+    let one = shown[0].clone()
+    if is_document(d.media[0]) { one.alt = .None }
+    if is_document(d.media[0]) || is_video(d.media[0]) { one.title = or_none(title) }
+    .Some(Content { media: .Some(one) })
+}
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } { put(job) catch { stopped => stopped.sent.clone() } }
+priv fn put(job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (a, d) = (job.account.clone(), job.draft.clone())
+    if a.sign_in_until is .Some(until) && core.steps.left(until) <= 0 {
+        return core.platforms.signed_out("$NAME ended this sign-in on ${ground.text.first_units(until, 10)}. It lasts 60 days. Connect $NAME again.")
+    }
+    if core.parts.unready(NAME, d.media) is .Some(sent) { return sent.clone() }
+    let author = "urn:li:person:${a.fact("person")}"
+    let urns: Vec<str> = []
+    for m in d.media { urns.push(if is_video(m) { video(a, author, m)? } else { file(a, author, m, if is_document(m) { "document" } else { "image" })? }) }
+    let post = Post { author, commentary: little_text(d.text), visibility: if core.shape.said(d.options, "visibility") == "connections" { "CONNECTIONS" } else { "PUBLIC" }, content: content(d, urns) }
+    let came = core.calls.Ask { url: "${api()}/rest/posts", headers: headers(a), send: .Json { value: ground.js.of(post) } }.go()
+    let id = if came.done() is .Some(r) { r.header("x-restli-id") ?? "" } else { "" }
+    if id == "" { return failed(came, false) }
+    .Out { url: .Some("https://www.linkedin.com/feed/update/$id/"), id }
+}
+
+// --- A post that is out
+
+pub fn look_up(_: core.platforms.Job) -> core.platforms.Found { .NobodyKnows { detail: "$NAME does not let an app like yours read posts. Look at your profile there." } }
+
+pub fn take_down(a: core.accounts.Account, id: str) -> Option<core.platforms.Cannot> needs { core.steps.Sends } {
+    let came = core.calls.Ask { method: "DELETE", url: "${api()}/rest/posts/${core.calls.escaped(id)}", headers: headers(a) }.with([("X-RestLi-Method", "DELETE")]).go()
+    if came.done() is .Some(_) { .None } else { .Some(.{ detail: failed(came, true).why() }) }
+}
+
+// --- The sign-in
+
+fn api() -> str needs { std.sys.Env } { core.calls.base("linkedin", "https://api.linkedin.com") }
+priv fn site() -> str needs { std.sys.Env } { core.calls.base("linkedin", "https://www.linkedin.com") }
+/// LinkedIn only takes this computer's address when it is spelled localhost.
+priv fn as_localhost(back: str) -> str { back.replace("//127.0.0.1:", "//localhost:") }
+
+pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page needs { std.sys.Env } {
+    let (id, secret) = (core.signins.typed(values, "clientId"), core.signins.typed(values, "clientSecret"))
+    if !ground.rx.of(r"^[\w-]+$", "").test(id) { return core.signins.shut("That is not a Client ID. It is one word, on the Auth tab of your app.") }
+    if !ground.rx.of(r"^\S+$", "").test(secret) { return core.signins.shut("That is not a Client Secret. It is one word, on the Auth tab of your app.") }
+    .Open {
+        url: core.steps.with_query("${site()}/oauth/v2/authorization", [("response_type", "code"), ("client_id", id.clone()), ("redirect_uri", as_localhost(back)), ("state", state.clone()), ("scope", "openid profile w_member_social")]).replace("+", "%20")
+        kept: core.signins.keys([("id", id), ("secret", secret)])
+    }
+}
+
+priv fn who(token: str) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } { core.calls.Ask { method: "GET", url: "${api()}/v2/userinfo", headers: [("Authorization", "Bearer $token")] }.go() }
+
+pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (id, secret) = (core.signins.held(kept, "id"), core.signins.held_key(kept, "secret"))
+    let answer = core.calls.Ask { url: "${site()}/oauth/v2/accessToken", send: .Fields { fields: [("grant_type", "authorization_code"), ("code", came.code.clone()), ("client_id", id.clone()), ("client_secret", secret.clone()), ("redirect_uri", as_localhost(came.back))] } }.go()
+    let token = if answer.done() is .Some(r) && r.key_at(["access_token"]) is .Some(t) { t.expose().to_owned() } else { "" }
+    let .Reply { reply } = answer else { fail core.signins.no(failed(answer, true).why()) }
+    if token == "" {
+        let own = core.calls.said(words(answer))
+        if reply.status == 400 || reply.status == 401 { fail core.signins.no("$NAME did not accept this app: ${if own == "" { "no reason given" } else { ground.text.without_end(own, ".") }}. Check the Client ID, the Client Secret and the redirect URL.") }
+        fail core.signins.no(failed(answer, true).why())
+    }
+    let scope = core.shape.said(reply.json, "scope")
+    if scope != "" && !scope.contains("w_member_social") { fail core.signins.no("$NAME did not allow posting. Add \"Share on LinkedIn\" on the Products tab of your app, then try again.") }
+    let me = who(token)
+    let .Some(r) = me.done() else { fail core.signins.no(failed(me, true).why()) }
+    let person = core.shape.said(r.json, "sub")
+    if person == "" { fail core.signins.no("$NAME signed in without saying as whom.") }
+    let seconds = core.shape.count(reply.json, "expires_in").to_i64()
+    .{
+        id: "linkedin:$person", name: core.shape.text(r.json, "name") ?? person.clone(), sign_in_until: .Some(core.steps.from_now(if seconds == 0 { 60 * core.steps.DAY } else { seconds * 1000 }))
+        facts: core.senders.facts([("person", person), ("clientId", id)]), keys: core.signins.keys([("token", token), ("clientSecret", secret)])
+    }
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.SignIn needs { core.steps.Sends } {
+    let me = who(a.key("token"))
+    if me.done() is .Some(_) { .Works } else { failed(me, true).as_sign_in() }
+}

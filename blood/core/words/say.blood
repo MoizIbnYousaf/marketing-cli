@@ -1,0 +1,55 @@
+/// Small pieces of the sentences that people and agents read.
+namespace core.say
+
+/// Text that somebody typed ends with one full stop, never two. Other alphabets have signs of their own for it.
+pub fn sentence(text: str) -> str {
+    if ground.rx.of("[\\p{Sentence_Terminal}\u{2026}][\\p{Pe}\\p{Pf}\"']*$$", "u").test(text) { text.clone() } else { "$text." }
+}
+/// The same words where the sentence goes on after them.
+pub fn going_on(text: str) -> str { ground.rx.of("[.\u{3002}\u{ff0e}\u{ff61}\u{6d4}\u{964}]$$", "u").replace_all(text, { _ => "" }) }
+
+/// `n.toLocaleString("en-US")`: 1900 reads as "1,900".
+pub fn commas(n: f64) -> str {
+    let text = ground.js.float_text(std.f64.round(n * 1000.0) / 1000.0)
+    let (whole, part) = (text.clone(), "")
+    if ground.text.place(text, ".") is .Some(dot) { whole = text[0..dot].clone(); part = text[dot..text.len()].clone() }
+    let sign = if whole.starts_with("-") { whole = whole[1..whole.len()].clone(); "-" } else { "" }
+    let out = ""
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        out.push(whole[i..i + 1])
+    }
+    "$sign$out$part"
+}
+
+/// "21 of 1,900", or "21" when nobody counted what it was out of.
+pub fn of_total(n: f64, total: Option<f64>) -> str { if total is .Some(t) { "${commas(n)} of ${commas(t)}" } else { commas(n) } }
+
+/// "1 post", "2 posts".
+pub fn count(n: u64, one: str, more: str) -> str { "$n ${if n == 1 { one } else { more }}" }
+
+/// A word as a shell takes it, so that a command in an answer can be run as it stands.
+pub fn shell_word(word: str) -> str { if ground.rx.of("^[\\w@%+=:,./-]+$$", "").test(word) { word.clone() } else { "'${word.replace("'", "'\\''")}'" } }
+
+/// Titles and names come from files and the web: each is one short line.
+pub fn one_line(text: str, most: u64) -> str {
+    let line = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(text, { _ => " " }))
+    if ground.text.units(line) <= most { line } else { "${ground.text.trim(ground.text.first_units(line, most - 3))}..." }
+}
+
+/// Letters nobody types on purpose. Tabs and new lines are fine.
+pub fn refuse_control(text: str, name: str) fails { core.Refusal } {
+    // The second half of the row above 127 is written in two bytes, the first of them 0xC2.
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if (c < 32 && c != '\t' && c != '\n' && c != '\r') || c == 127 || (c == 0xC2 && text.byte(i + 1) < 0xA0) {
+            fail core.invalid("$name contains control characters. Tabs and new lines are the only ones allowed", [])
+        }
+    }
+}
+
+/// A path that hides "." or "/" behind a percent sign was not typed by a person.
+pub fn refuse_encoded(text: str, fix: str) fails { core.Refusal } {
+    if ground.rx.of("%25[0-9a-f]{2}", "i").test(text) { fail core.invalid("Double-encoded input detected. This is never valid in a path", [fix.clone()]) }
+    if ground.rx.of("%(2e|2f|5c|00|09|0a|0d)", "i").test(text) { fail core.invalid("URL-encoded path components detected. Use plain paths, not URL-encoded ones", [fix.clone()]) }
+}

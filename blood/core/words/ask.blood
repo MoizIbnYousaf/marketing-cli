@@ -1,0 +1,108 @@
+/// What a person types, as words that can be counted in a text. No index is kept: a search reads the
+/// texts as they are now, so nothing can be out of date.
+namespace core.ask
+
+/// Chat spelling, written out. Only spelling: what a word means for marketing is in the skills.
+const SHORT: [(str, str); 22] = [
+    ("ppl", "people"), ("em", "them"), ("pic", "picture"), ("pics", "pictures"), ("vid", "video"), ("vids", "videos"), ("ep", "episode"), ("eps", "episodes"), ("fb", "facebook"), ("ig", "instagram")
+    ("yt", "youtube"), ("msg", "message"), ("msgs", "messages"), ("info", "information"), ("wat", "what"), ("wut", "what"), ("shud", "should"), ("shuld", "should"), ("cud", "could"), ("u", "you")
+    ("ur", "your"), ("tmrw", "tomorrow")
+]
+priv fn spelled_out(one: str) -> str { for (short, long) in SHORT { if short == one { break long.clone() } } else { one.clone() } }
+
+const FILLER: str = " a about actually after again all already also am an and any anyone anything are as at be because been before being bunch but by build builds came can cannot cant come could couldnt create did didnt do does doesnt doing done dont each else etc even ever every everybody everyone everything few first for from get gets getting give gives go goes going gone got gonna had has hasnt have havent having he help her here him his how i id idk if ill im in instead into is isnt it its ive just keep keeps kind know lately let lets like ll lot make makes making many maybe me might more most much must my need needs never no nobody not now of off ok okay on once one only or other others our ours out over own please pls put rather re really right same say says see she should shouldnt show since so some someone something somehow still stuff such sure take tell than that thats the their them then there theres these they theyre thing things think this those though through to together too try trying until up ur us use used using very via want wanted wants was wasnt way we well went were weve what whats when where which while who why will with without write writes writing wont work working works would wouldnt yeah yet you your yours monday tuesday wednesday thursday friday saturday sunday "
+
+const ENDINGS: [str; 18] = ["", "e", "s", "es", "ed", "er", "ers", "ing", "ings", "ion", "ions", "ation", "ations", "ly", "ment", "ments", "al", "able"]
+const AFTER_Y: [str; 7] = ["y", "ys", "ies", "ied", "ying", "yer", "yers"]
+
+@derive(std.Copy, std.Eq)
+enum Kind { Short, Y, Long }
+
+/// A word without its ending. `kind` says which endings it may have in a text.
+pub struct Word { pub root: str, kind: Kind }
+
+priv fn word(said: str) -> Word {
+    if said.len() <= 3 { return Word { root: said.clone(), kind: .Short } }
+    for y in ["ies", "ied", "y"] { if ground.text.before(said, y) is .Some(root) { return Word { root: root.clone(), kind: .Y } } }
+    let ending = for e in ["ings", "ing", "ed", "es", "s", "e"] { if said.ends_with(e) { break e.clone() } } else { "" }
+    let cut = said[0..said.len() - ending.len()]
+    if cut.len() < 3 { return Word { root: said.clone(), kind: .Short } }
+    let last = cut.byte(cut.len() - 1)
+    let doubled = ending is "ing" | "ings" | "ed" && cut.byte(cut.len() - 2) == last && "bdglmnprt".contains(cut[cut.len() - 1..cut.len()])
+    Word { root: cut[0..if doubled { cut.len() - 1 } else { cut.len() }].clone(), kind: .Long }
+}
+
+/// The words of a request that carry its meaning, each once.
+pub fn words(text: str) -> Vec<Word> {
+    let t = ground.rx.of(r"['\u2019]s\b", "g").replace_all(std.text.lower(text), { _ => "" }).replace("'", "").replace("\u{2019}", "")
+    let t = ground.rx.of(r"\bsign(?:ed|ing)?[ -]ups?\b", "g").replace_all(t, { _ => "signup" })
+    let t = ground.rx.of(r"\bvoice[ -]overs?\b", "g").replace_all(t, { _ => "voiceover" })
+    let out: Vec<Word> = []
+    for one in letters(t) {
+        let said = spelled_out(one)
+        if said.len() < 2 || ground.text.is_digits(said) || FILLER.contains(" $said ") { continue }
+        let w = word(said)
+        // Said twice, the second way counts.
+        for i in 0..out.len() { if out[i].root == w.root { out[i] = w; break } } else { out.push(w) }
+    }
+    out
+}
+
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
+
+/// The runs of `a-z0-9`.
+priv fn letters(lower: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..lower.len() + 1 {
+        if i < lower.len() && is_letter(lower.byte(i)) { continue }
+        if i > from { out.push(lower[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// How often a word is in a text that is already in small letters.
+pub fn Word.count(w: Word, lower: str) -> u64 {
+    let times: u64 = 0
+    let from: u64 = 0
+    while ground.text.place_from(lower, w.root, from) is .Some(at) {
+        let start = at + w.root.len()
+        from = start
+        if at > 0 && is_letter(lower.byte(at - 1)) { continue }
+        let end = start
+        while end < lower.len() && end - start < 8 && is_letter(lower.byte(end)) { end += 1 }
+        if end - start < 8 && w.takes(lower[start..end]) { times += 1 }
+    }
+    times
+}
+
+priv fn Word.takes(w: Word, ending: str) -> bool {
+    match w.kind {
+        .Short => ending == "" || ending == "s"
+        .Y => is_one(AFTER_Y, ending)
+        .Long => is_one(ENDINGS, ending) || ending.len() > 0 && ending.byte(0) == w.root.byte(w.root.len() - 1) && is_one(ENDINGS, ending[1..ending.len()])
+    }
+}
+
+priv fn is_one(all: [str], ending: str) -> bool {
+    for e in all { if e == ending { return true } }
+    false
+}
+
+/// In small letters, one space between the words, "didn't" as "did not", so that one text can be looked for
+/// in another.
+pub fn plain(text: str) -> str {
+    let out = " "
+    for one in letters(std.text.lower(text).replace("'", "").replace("\u{2019}", "")) {
+        out.push(match one {
+            "dont" => "do not", "doesnt" => "does not", "didnt" => "did not", "isnt" => "is not", "arent" => "are not", "wasnt" => "was not", "hasnt" => "has not", "havent" => "have not"
+            "wouldnt" => "would not", "couldnt" => "could not", "shouldnt" => "should not", "cant" => "can not", "wont" => "will not", _ => spelled_out(one)
+        })
+        out.push(" ")
+    }
+    if out == " " { "  " } else { out }
+}
+
+/// "Do not send that post" is not what somebody wants who says "just send that post".
+pub fn says_no(plain: str) -> bool { [" no ", " not ", " never ", " without "].any({ n => plain.contains(n) }) }

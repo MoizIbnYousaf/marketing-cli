@@ -1,6 +1,6 @@
 # Marketing Studio Modes
 
-Canonical mode values for `marketing_studio_video` `--mode`. Mirrored from the MCP server (`fnf-mcp-server/src/provider/fnf-client/generation/marketing-studio-video.ts`). All slugs below are accepted by the API.
+Canonical mode values for `marketing_studio_video` `--mode`.
 
 | `--mode` slug | Human-readable label | Best for |
 |---|---|---|
@@ -11,7 +11,7 @@ Canonical mode values for `marketing_studio_video` `--mode`. Mirrored from the M
 | `product_review` | Product Review | Presenter giving an opinion on the product. |
 | `tv_spot` | TV Spot | Broadcast-style commercial. Higher production. |
 | `wild_card` | Wild Card | Experimental, model picks the vibe. |
-| `ugc_virtual_try_on` | UGC Virtual Try On | Person trying on clothing/accessories — UGC vibe. |
+| `ugc_virtual_try_on` | UGC Virtual Try On | Person trying on clothing/accessories: UGC vibe. |
 | `virtual_try_on` | Pro Virtual Try On | Same but more polished, model-driven. |
 
 **Default when the user doesn't specify:** `ugc`.
@@ -41,9 +41,7 @@ For `marketing_studio_video`, the API accepts:
 
 ## URL-driven Click-to-Ad shortcut
 
-For `marketing_studio_video` driven by a product URL (no manual product create / fetch), the MCP-side flow is:
+1. `higgsfield marketing-studio products fetch --url <url> --wait` reads the page once.
+2. `higgsfield generate create marketing_studio_video --url <same url> --mode ugc --duration 15 --aspect_ratio 9:16 --wait` finds that product again and makes the video.
 
-1. Call `higgsfield marketing-studio products fetch --url <url> --wait` (or use `show_marketing_studio` widget action `fetch`).
-2. Call `higgsfield generate create marketing_studio_video --url <same url>` — the backend looks up / reuses the entity and submits.
-
-Repeated fetches for the same URL dedupe — the backend reuses any existing non-failed entity.
+Repeated fetches for the same URL dedupe: the backend reuses any existing non-failed entity.

@@ -1,0 +1,175 @@
+/// Starts another program and reads what it says, as `src/core/run-program.ts`.
+namespace ground.programs
+
+const MOST: u64 = 24_000_000
+const MOST_SAID: u64 = 10_000
+
+/// `code` is `.None` when the program is not there or was stopped.
+pub struct Ran {
+    pub code: Option<u8>
+    pub out: str
+    pub err: str
+    pub timed_out: bool
+}
+
+/// On Linux glibc, `posix_spawnp` ignores `PATH` inside `cmd.env`; resolve bare names against `env`'s `PATH`.
+pub fn resolve(program: str, env: [str]) -> str needs { std.sys.Fs } {
+    if !std.os.linux() || program.is_empty() || program.contains("/") { return program.clone() }
+    for entry in env {
+        if ground.text.after(entry, "PATH=") is .Some(path) {
+            for dir in path.split(":") {
+                if dir.is_empty() { continue }
+                let full = "$dir/$program"
+                if (try std.sys.Fs.stat(full)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
+            }
+            break
+        }
+    }
+    program.clone()
+}
+
+/// No shell, so nothing in an argument is ever a command. `env` is the whole environment of the
+/// program, `.None` for this one's. One that could not start has no code.
+pub fn run(program: str, args: [str], ms: u64, env: Option<Vec<str>>) -> Ran needs { std.sys.Process } { run_in("", program, args, ms, env) }
+/// `folder`: where the program stands, "" for where this one does. Of `err` the end stays: there a program says what was wrong.
+pub fn run_in(folder: str, program: str, args: [str], ms: u64, env: Option<Vec<str>>) -> Ran needs { std.sys.Process } {
+    let ran = whole(folder, program, args, ms, env)
+    ran.err = last_of(ran.err, MOST_SAID)
+    ran
+}
+/// The same with all of `err`, for whoever keeps it.
+pub fn whole(folder: str, program: str, args: [str], ms: u64, env: Option<Vec<str>>) -> Ran needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = folder.clone()
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = env.clone()
+    // With a limit the program gets a process group of its own, and the whole group is stopped.
+    std.sys.timeout(mut cmd, ms * 1_000_000)
+    // `run_bytes` fails on the limit and drops what was said so far. The batch of one keeps it.
+    let done = try { std.sys.run_capture_batch([cmd], 1)? } catch { std.sys.IoError { .. } => [] }
+    let .Some(it) = done.get_view(0) else { return Ran { code: .None, out: "", err: "", timed_out: false } }
+    Ran {
+        code: if it.status is .Code(c) && !it.timed_out && it.spawn is .None { .Some(c) } else { .None },
+        out: std.text.from_utf8_lossy(it.stdout[0..std.num.min(it.stdout.len(), MOST)]),
+        err: std.text.from_utf8_lossy(it.stderr[0..std.num.min(it.stderr.len(), MOST)]),
+        timed_out: it.timed_out,
+    }
+}
+
+const LOOK_EVERY: u64 = 200_000_000
+
+/// Hands over each line while the program still runs. `line` answers `false` to end it, and `stop`,
+/// asked five times a second, `true`. The program is a group of its own, so Ctrl+C at our terminal
+/// does not reach it: `stop` has to look at `std.sys.Signals`, or it lives on without us. (`run`
+/// needs no such care.) Answers the exit code, `.None` when it was ended here or by the limit.
+pub fn follow(program: str, args: [str], ms: u64, line: |str| -> bool from { line }, stop: || -> bool from { stop }) -> Option<u8>
+    needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    followed(program, args, ms, options, line, stop)?
+}
+
+/// Hands over each line of what it says, on either way, while it runs. Nothing of it is held, however much that is,
+/// except its last words in `err`: there a program says why it stopped. `out` stays empty.
+pub fn heard(program: str, args: [str], ms: u64, line: |str| -> () from { line }) -> Ran needs { std.sys.Clock, std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .MergeStdout
+    let (last, from) = ("", std.sys.Clock.now())
+    let code = followed(program, args, ms, options, { l =>
+        last.push(l)
+        last.push("\n")
+        if last.len() > MOST_SAID * 2 { last = last_of(last, MOST_SAID) }
+        line(l)
+        true
+    }, { => false }) catch { std.sys.IoError { .. } => .None }
+    Ran { code, out: "", err: last_of(last, MOST_SAID), timed_out: code is .None && std.sys.Clock.now() - from >= ms * 1_000_000 }
+}
+
+/// The end of a text, at most so many bytes of it and no half letter.
+pub fn last_of(text: str, most: u64) -> str {
+    let from = if text.len() > most { text.len() - most } else { 0 }
+    while !text.is_char_boundary(from) { from += 1 }
+    text[from..text.len()].clone()
+}
+
+priv fn followed(program: str, args: [str], ms: u64, options: std.sys.SpawnOptions, line: |str| -> bool from { line }, stop: || -> bool from { stop }) -> Option<u8>
+    needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    let c = std.sys.spawn_io(cmd, options)?
+    let pending = std.bytes.Bytes.new()
+    let ended_itself = loop {
+        let more = try { std.sys.IoChild.read_stdout_within(mut c, mut pending, LOOK_EVERY)? > 0 } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            std.sys.IoError { .. } => break false,
+        }
+        if !hand_over(mut pending, line) || stop() || std.sys.Clock.now() > end { break false }
+        if !more { break true }
+    }
+    if !ended_itself {
+        std.sys.IoChild.abort(move c)
+        return .None
+    }
+    if pending.len() > 0 && !line(std.text.from_utf8_lossy(pending.view_of())) { std.sys.IoChild.abort(move c); return .None }
+    if std.sys.IoChild.close_exit(move c)? is .Code(code) { .Some(code) } else { .None }
+}
+
+/// Every whole line in `pending` goes to `line`; what is after the last line end stays.
+priv fn hand_over(mut pending: std.bytes.Bytes, line: |str| -> bool from { line }) -> bool {
+    let from: u64 = 0
+    let text = pending.view_of().to_vec()
+    for i in 0..text.len() {
+        if text[i] == '\n' {
+            if !line(std.text.from_utf8_lossy(text[from..i])) { return false }
+            from = i + 1
+        }
+    }
+    pending.clear()
+    pending.push_bytes(text[from..text.len()])
+    true
+}
+
+/// The same as `run`, with `input` as all that it reads, and `stop` as in `follow`. `err` stays empty.
+pub fn told(program: str, args: [str], input: str, ms: u64, env: Option<Vec<str>>, stop: || -> bool from { stop }) -> Ran needs { std.sys.Clock, std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = env.clone()
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = .Null
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    let out = std.bytes.Bytes.new()
+    try {
+        let c = std.sys.spawn_io(cmd, options)?
+        // One that does not read all of it may still have an answer.
+        std.sys.IoChild.write_all(mut c, std.bytes.of_str(input)) ?? ()
+        std.sys.IoChild.close_stdin(mut c)
+        let ended_itself = loop {
+            let more = try { std.sys.IoChild.read_stdout_within(mut c, mut out, LOOK_EVERY)? > 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true,
+                std.sys.IoError { .. } => break false,
+            }
+            if !more { break true }
+            if stop() || std.sys.Clock.now() > end { break false }
+        }
+        if !ended_itself {
+            std.sys.IoChild.abort(move c)
+            return Ran { code: .None, out: "", err: "", timed_out: true }
+        }
+        let status = std.sys.IoChild.close_exit(move c)?
+        Ran { code: if status is .Code(code) { .Some(code) } else { .None }, out: std.text.from_utf8_lossy(out.view_of()), err: "", timed_out: false }
+    } catch { std.sys.IoError { .. } => Ran { code: .None, out: "", err: "", timed_out: false } }
+}
+
+/// Lets a started program go on by itself. Where the computer does not allow that, it is waited for: it may be sending.
+pub fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.sys.IoChild.detach(move c) is .Err(kept) {
+        let std.sys.IoDetachError { child, error: _ } = move kept
+        let _ = std.sys.IoChild.close_exit(move child)?
+    }
+}
+
+/// The settings of a program as `env` takes them.
+pub fn env_of(all: std.sys.EnvMap) -> Vec<str> { ["${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}" for e in all.entries_bytes()] }

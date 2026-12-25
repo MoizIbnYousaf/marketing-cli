@@ -1,0 +1,94 @@
+namespace core.skills_tests
+
+priv fn put(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (name, text) in files { ground.files.write_whole("$dir/$name", text)? }
+}
+
+test "a project adds skills and cannot replace or redirect ours" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("skills")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), [
+            ("ours/skills-manifest.json", "{\"version\":1,\"skills\":{\"cmo\":{\"tier\":\"must-have\"}},\"redirects\":{\"chief\":\"cmo\"}}")
+            ("shop/skills-manifest.json", "{\"version\":1,\"skills\":{\"cmo\":{\"tier\":\"theirs\"},\"roast\":{}},\"redirects\":{\"chief\":\"roast\",\"cmo\":\"roast\"}}")
+        ])?
+        let r = core.skills.all("${tmp.path()}/ours", core.skills.of_project("${tmp.path()}/shop")?)?
+        assert r.names == ["cmo", "roast"]
+        assert core.shape.text(r.entries[0], "tier") == .Some("must-have")
+        assert r.today("chief") == "cmo"
+        assert r.today("cmo") == "cmo"
+        assert r.get("nothing") is .None
+    }
+}
+
+test "a copy counts before a plugin, and a plugin that is switched off counts for nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("skills")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let plugin = "{\"plugins\":{\"marketing-cli@m\":[{\"scope\":\"user\",\"installPath\":\"${tmp.path()}/plugin\"}]}}"
+        put(tmp.path(), [
+            (".claude/plugins/installed_plugins.json", plugin), ("plugin/skills/cmo/SKILL.md", "plugin"), ("plugin/skills/ads/SKILL.md", "plugin")
+            (".agents/skills/cmo/SKILL.md", "copy"), ("ours/skills/cmo/SKILL.md", "copy")
+        ])?
+        let nothing = std.sys.EnvMap.from([])?
+        provide { std.sys.Env.Fixed(move nothing) } {
+            let f = core.skills.finder(tmp.path(), "${tmp.path()}/ours")
+            let cmo = f.find("cmo")
+            assert cmo.path == "${tmp.path()}/.agents/skills/cmo"
+            assert f.is_ours("cmo", cmo)
+            assert f.find("ads").path == "${tmp.path()}/plugin/skills/ads"
+            assert !f.find("nothing").installed
+            put(tmp.path(), [(".claude/settings.json", "{\"enabledPlugins\":{\"marketing-cli@m\":false}}")])?
+            assert !core.skills.finder(tmp.path(), "${tmp.path()}/ours").find("ads").installed
+        }
+    }
+}
+
+/// What the manifest of a project says of a skill that lies in `path`.
+priv fn about(path: str) -> std.json.Value { ground.js.or_null("{\"path\":${std.json.encode(path)}}") }
+
+test "a skill that the project added is found where it was registered, and an older one where agent apps look" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("skills")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        put(tmp.path(), [("shop/team/stall/SKILL.md", "stall"), ("shop/.claude/skills/mugs/SKILL.md", "mugs"), ("shop/skills/cmo/SKILL.md", "theirs"), ("ours/skills/cmo/SKILL.md", "ours"), ("outside/SKILL.md", "SECRET")])?
+        std.sys.Fs.symlink("${tmp.path()}/outside", "$shop/linked")?
+        let nothing = std.sys.EnvMap.from([])?
+        provide { std.sys.Env.Fixed(move nothing) } {
+            let f = core.skills.finder(tmp.path(), "${tmp.path()}/ours")
+            assert f.found_in(shop, "stall", about("team/stall")).path == "$shop/team/stall"
+            assert f.found_in(shop, "mugs", .Null).path == "$shop/.claude/skills/mugs"
+            // No project replaces a skill of this package, and none opens a folder that is not its own.
+            assert !f.found_in(shop, "cmo", about("skills/cmo")).path.starts_with(shop)
+            for away in ["../outside", "linked", "/etc", "team/gone"] { assert !f.found_in(shop, "stray", about(away)).installed }
+        }
+    }
+}
+
+test "a path as the project sees it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("skills")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), [("shop/team/stall/SKILL.md", "stall"), ("shopping/SKILL.md", "other")])?
+        let shop = "${tmp.path()}/shop"
+        assert core.skills.in_project(shop, "$shop/team/stall") == .Some("team/stall")
+        assert core.skills.in_project(shop, shop) == .Some("")
+        assert core.skills.in_project(shop, "$shop/../shopping") is .None
+    }
+}
+
+test "names that were probably meant" {
+    provide { ground.text.Icu } {
+        let r = core.skills.Registry { names: ["seo-audit", "ads", "ai-seo", "cmo", "seo-content"], entries: [], redirects: [], external: [] }
+        assert r.near("SEO") == ["ai-seo", "seo-audit", "seo-content"]
+        assert r.near("cnmo") == ["cmo"]
+        assert r.near("something else") == []
+    }
+}
+
+test "versions go by their numbers" {
+    assert core.semver.compare("0.10.0", "v0.9.9") == .Greater
+    assert core.semver.compare("1.2", "1.2.0-beta") == .Equal
+    assert core.semver.numbers("1.x") == []
+}

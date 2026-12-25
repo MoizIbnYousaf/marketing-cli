@@ -1,0 +1,63 @@
+namespace core.platforms
+
+fn everybody() -> Vec<core.accounts.Account> {
+    let far = "2099-01-01T00:00:00.000Z"
+    [
+        core.senders.an_account("bluesky", "@harbor.example", [("server", "https://pds.example"), ("did", "did:plc:harbor"), ("handle", "harbor.example")], [("password", "abcd-efgh-ijkl-mnop")])
+        core.senders.an_account("instagram", "@harbor", [("user", "7")], [("key", "IGAAkeyOfHarborCoffee0000001")])
+        core.senders.an_account("linkedin", "Ana Harbor", [("person", "7"), ("clientId", "app")], [("token", "linkedin-token-of-harbor"), ("clientSecret", "linkedin-secret-of-harbor")])
+        core.senders.an_account("mastodon", "@harbor@social.example", [("server", "https://social.example")], [("key", "mastodon-key-of-harbor")])
+        core.senders.an_account("threads", "@harbor", [("user", "7")], [("key", "THAAkeyOfHarborCoffee0000001")])
+        core.senders.an_account("x", "@harbor", [("handle", "harbor"), ("clientId", "app"), ("tokenUntil", far)], [("token", "x-token-of-harbor"), ("refresh", "x-refresh-of-harbor"), ("clientSecret", "x-secret-of-harbor")])
+    ]
+}
+/// Everything that comes back from one place, as one text.
+fn all_said(a: core.accounts.Account) -> str needs { Platforms } {
+    let options = if a.platform == "instagram" { "{\"picture_urls\":[\"https://harbor.example/a.jpg\"]}" } else { "{}" }
+    let job = core.senders.a_job(a, core.senders.a_draft("New teas", options))
+    job.tried_at = job.created_at.clone()
+    let came = try Platforms.results(a, "5")
+    let read = match move came { .Ok(told) => ground.js.compact(ground.js.of(told.answer)), .Err(c) => c.detail.clone() }
+    "${core.calls.words(Platforms.send(job).answer)} ${core.platforms.said(Platforms.look_up(job).answer)} ${if Platforms.take_down(a, "5").answer is .Some(c) { c.detail } else { "" }} $read ${core.platforms.works(Platforms.check(a).answer)}"
+}
+fn said(f: Found) -> str { match f { .There { id, url } => "$id ${url ?? ""}", .NotThere => "", .NobodyKnows { detail } => detail.clone() } }
+fn works(s: SignIn) -> str { match s { .Works => "", .Over { detail } | .NobodyKnows { detail } => detail.clone() } }
+
+test "a place that repeats every key it knows shows none of them, whatever it answers" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // A key of somebody else on this computer is one it may not show either.
+        core.accounts.save(tmp.path(), "threads", .{ id: "threads:9", name: "@other", facts: Map.new(), keys: core.signins.keys([("key", "THAAkeyOfSomebodyElse0000009")]) })?
+        for a in everybody() {
+            let secret: Vec<str> = [k.expose().to_owned() for (_, k) in a.keys.entries()]
+            secret.push("THAAkeyOfSomebodyElse0000009")
+            let echo = "you sent ${std.text.join(secret, " and ")}"
+            for status in [200u16, 202, 302, 400, 401, 403, 404, 422, 429, 500, 503] {
+                provide { core.senders.Quiet, core.Place.At(tmp.path(), tmp.path()) } { provide { core.calls.Line.Made } { provide { Direct(std.sys.EnvMap.from([])?) } {
+                    for body in ["{\"message\":\"$echo\",\"error\":\"$echo\",\"detail\":\"$echo\",\"id\":\"$echo\",\"uri\":\"$echo\",\"permalink\":\"$echo\"}", "{\"error\":{\"message\":\"$echo\",\"code\":190},\"data\":{\"id\":\"$echo\"}}", "$echo"] {
+                        for _ in 0..12 { core.calls.Desk.says(core.calls.made(status, [("content-type", "application/json"), ("x-restli-id", echo.clone())], body)) }
+                    }
+                    let out = all_said(a)
+                    for k in secret { assert (a.platform.clone(), status, out.contains(k)) == (a.platform.clone(), status, false) }
+                } } }
+            }
+        }
+    }
+}
+
+test "somebody new who signs in is told no key of an account that is there already" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        core.accounts.save(home, "x", .{ id: "x:1", name: "@harbor", facts: Map.new(), keys: core.signins.keys([("token", "x-token-of-harbor")]) })?
+        provide { core.senders.Quiet, core.Place.At(home, home) } { provide { core.calls.Line.Made } { provide { core.signins.Direct(std.sys.EnvMap.from([])?) } {
+            for place in ["linkedin", "mastodon", "x"] {
+                core.calls.Desk.says(core.senders.json(400, "{\"error_description\":\"not x-token-of-harbor\"}"))
+                let came = try core.signins.SignIns.finish(place, core.signins.keys([("server", "https://social.example"), ("id", "app"), ("secret", "")]), .{ code: "one", back: "" })
+                assert came is .Err(no) && no.why.contains("not [hidden]")
+            }
+        } } }
+    }
+}

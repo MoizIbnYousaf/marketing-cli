@@ -1,21 +1,155 @@
 # Changelog
 
-## [0.10.1] - 2026-12-22
+## [0.11.0] - 2026-12-23
 
-If you use Studio, update. While Studio was open, a page from another server on your own computer could write files into your project's `brand/` folder.
+You say one sentence to your agent, and it sets up the marketing with you until your first post is out. Nothing goes public without your yes. Studio is new, marketing-cli can post by itself from your computer, and the skills come to your agent app as a plugin.
+
+This is the first version on npm since 0.10.0. It holds everything that GitHub called 0.10.1.
+
+### Before you upgrade
+
+1. **Close the dashboard of 0.10.** Press Ctrl+C in the terminal where it runs. An open one breaks as soon as the new program is there. When you have updated already, `mktg studio --close` closes it.
+2. `npm i -g marketing-cli@latest` updates the program. **It no longer updates the skills in your agent app.** npm 11 warns that an install script is not covered by allowScripts. You can leave it so: the script only prints how to add the plugin.
+3. `mktg update --plugins` adds the plugin to Claude Code, Codex, Antigravity and Cursor, through each app's own installer. Close the app and open it again.
+4. `mktg cleanup` lists the copies of the skills that 0.10 left, and removes nothing. `mktg cleanup --confirm` removes them. Until then the app shows every skill twice. A file you changed stays, and so does every file marketing-cli did not write.
+
+For the next version, close Studio with `mktg studio --close`, then do 2 and 3 again. Two exceptions:
+
+- Cline and Windsurf have no plugin. For them, run `mktg update --host cline` or `mktg update --host windsurf` after each upgrade.
+- In Antigravity, the old copies were in the folder its plugin now uses. If you changed one, step 3 moves that folder to `~/.gemini/marketing-cli-old`, so your version is not lost.
+
+What becomes of your work:
+
+- **Your goal, your plan and your brand files stay as they are,** and a project you used with 0.10 counts as set up. If a move was approved and nobody wrote down that it went out, you are asked whether it is out.
+- **Posts in the old queue (`mktg-native`) were never sent by anything.** Studio and the CMO's brief name them once. Say yes, and your agent puts them into your posts, where you say yes or no to each (`mktg studio do queue.take-over`).
+- The seven `mktg-*` agents are gone. What they did is now part of the skills. If you called one by name, ask `/cmo` for the same work, for example "review this page's copy".
+- Exa and `EXA_API_KEY` are gone. Skills search the web with Firecrawl, which needs no key, and then with your app's own search.
+- Studio has one port, `http://localhost:3001`. If you set `DASHBOARD_PORT`, set `STUDIO_PORT`. A page you saved, such as `/for-you` or `/publish`, leads to the page that has it now when you open it on 3001. The page for writing and scheduling by hand is gone: agents write, you decide.
+- The address of a Postiz server of your own is set as `POSTIZ_API_BASE` in `.env.local`, no longer in Studio's settings.
+
+### `--confirm` alone no longer publishes
+
+**Nothing goes public, is sent to people or costs money without a yes from you that covers exactly that.** In 0.10.0, `mktg publish --confirm` sent at once. Now it shows everything that would leave and asks. In your terminal you type yes. An agent shows it to you and passes your yes on: `--yes-by "<your name>" --said "<your words>"`. A post you approve in Studio, or a move you approve with `mktg grow` on this computer, has your yes already.
+
+**If a script or a CI job of yours publishes,** it now stops with `NEEDS_YES` (exit 2) and sends nothing. Set the yes once where it runs, for one place and with a limit:
+
+```bash
+export MKTG_STANDING_YES="Ana: typefully, 3 a day"
+mktg publish --adapter typefully --confirm --json
+```
+
+It never holds for what costs money, such as a post on X. Files, dry runs and the local queue need no yes.
+
+- A yes is good for one go. If a word, a picture, an account, the time or a price changed since you were asked, you are asked again and told what changed.
+- One item that cannot go now stops all of them, before anything is sent. In 0.10.0 the others went out.
+- `mktg publish --cancel`, `mktg release --confirm` and `mktg outbox retry`, `mark-sent`, `take-down` and `timer on` ask too. So does `mktg tool`, before a tool changes, sends or spends something.
+- **What you decide in Studio, your agent can pass on too,** once it showed you what that means and you said yes. Activity shows your words, with **Take it back** where that is possible. `mktg studio do --list` has the command for each.
+- **You alone connect an account, type a key, raise a monthly limit and let posts go out by themselves.** Your agent can always lower a limit or make a place ask again.
+- `marketing/yes.json` in your project says when, who, in which words, for what, and what came of it. [SECURITY.md](SECURITY.md#your-yes) says what this protects you from, and what not.
+
+### If a script of yours calls mktg
+
+No command and no flag was removed. These answer differently:
+
+- `mktg update` no longer copies files. Without a flag it reports what each agent app has and which command to run. In its JSON, each app in `hosts` has `state`, `pluginVersion`, `detail` and `commands`. `agents`, `totalAgents` and `versionChanges` are gone.
+- `mktg init --json` has no `agents`. `skills` now holds `copied`, `hosts` and `plugins` instead of `installed`, `skipped` and `failed`. `mktg list --json` has no `agents` or `agentTotal`, and `mktg status --json` has no `agents`.
+- `mktg init` asks nothing any more. It makes the files and names the command that adds the plugin. `--plugins` runs it.
+- `mktg publish --input` sends the manifest you give it. Before, a `publish.json` in the folder was used instead, without a word.
+- An item for Postiz with `metadata.publish_at` is scheduled now. That field was ignored, and the item stayed a draft.
+- `mktg studio`, run by an agent, opens Studio. It only showed what it would do; `--dry-run` still does. `mktg studio --dry-run --json` gives the same address for `urls.dashboard` and `urls.api`, and has no `env.DASHBOARD_PORT`.
+- Studio's API takes a change only with `Authorization: Bearer <token>` and `Content-Type: application/json`, as the examples in `studio/docs/cmo-api.md` do. In `mktg studio do screen.open`, `skill` is gone, and `library` leads to Made for you.
+- **An option or a word that would be ignored is refused, with exit code 2.** Take it out of your script, it never had an effect.
+- `mktg skill validate` ends with exit code 4 for a skill that is not valid, `mktg compete scan` when no page could be read, and `mktg media` with exit code 3 without FFmpeg.
+- `mktg cmo brief` is a command now. If you used the one word `brief` as a prompt, write `mktg cmo "/cmo brief"`. `brief` in the answer of `mktg cmo take --json` has a new form: `today`, `asked` and `areas`.
+- In a terminal, `mktg plan`, `doctor`, `compete`, `publish` and `studio` print their text only. A pipe, `--json` and `--fields` get the data as before.
 
 ### Security
 
-- Studio's file editor no longer opens or saves anything in a hidden file or folder, such as `.claude/settings.json`, or in `node_modules`. A symlink inside the project does not get around it. Before, a program or script using Studio's login could save there.
-- Studio accepts a change only from its own dashboard, or from a program that sends the token. Before, a page from another server on `localhost` could borrow the browser's Studio login, for example to write a brand file. Pages on the internet could not. Request bodies must also be JSON.
-- `GET /api/cmo/content/file` refuses the same hidden paths, and a dry run of a save gives the same refusal as the save.
+If you use Studio, update. Two things could go wrong before:
 
-If a script of yours calls the Studio API, send `Authorization: Bearer <token>` and `Content-Type: application/json`, as the examples in `studio/docs/cmo-api.md` do.
+- **While Studio was open, a page from another server on your own computer could write files into your project's `brand/` folder.** Studio now takes a change only from its own window, or from a program that sends the token. Pages on the internet could never do this.
+- **Somebody else's project could be made to do harm when you opened it in Studio.** Its `.env.local` could decide which copy of `mktg` Studio runs, and Studio gives that program your keys. It could also name the address a key you type into Settings is sent to. Neither works any more. If such an address is yours, type it into Settings too, or set it in your shell.
 
-### Changed
+Studio also opens and saves nothing in a hidden file or folder or in `node_modules`, a key is never repeated on the screen or kept with an answer, and the cookie of Studio's page is no longer the token that agents use.
 
-- The skills for working on marketing-cli itself are now in this repository, in `.claude/skills/`: changing a command, a marketing skill or Studio, choosing checks, driving the real app in a throwaway home, removing dead code and cutting a release. They do not ship in the npm package.
-- `lead-generation` and `higgsfield-generate` no longer point at a private maintainer tool.
+### Set up in one talk
+
+- **Say "set up the marketing for my-site.com" to your agent.** A project folder or one sentence works too. It shows you who it thinks buys from you and how you sound, then a first post, ready for your yes. It asks two or three questions, one at a time. "Set up" now means that something is really out.
+- Your agent reads up to nine pages of your site, with the colours, the logo, the prices and the opening hours. Every line it writes says where it came from or that it is a guess. A number, a quote or a customer that is not on your site is refused.
+- **No account anywhere is fine.** Say that you post by hand, and the first post and the week after it are made for WhatsApp, Facebook or a note on a door. The week has as many posts as you want, from 1 to 14, or none.
+- The first pictures come square, wide and tall, in your colours and type, with your logo as it is, drawn by a browser or a Mac you have already. After a change, a picture can be drawn again.
+- The skill is called `marketing-setup` now. The old name `mktg-setup` still works.
+
+### Studio is new
+
+- **Studio opens by itself the first time your agent has read something,** and downloads nothing. The first start used to fetch about 500 MB. `mktg studio --close` closes it, and `MKTG_STUDIO_OPEN=false` keeps it from opening by itself.
+- **Every post looks like it will on its platform,** with your name, your logo and the picture. You approve it, change the words right in it, pick another time or say what you want. A yes covers the exact words, pictures, date and account you saw. Phrases people know from AI are underlined, and one press asks for plainer words.
+- **You can change your mind after your yes.** An approved post can have another time: drag it in the Calendar or press its date. Your yes still counts, because the words, the pictures and the account are the same. When an agent moves it, it needs your yes again. "Leave it out" can be taken back with Undo.
+- **Each post says in whose name it goes out,** and what stands in its way. When a sign-in has ended, the post that waits for it stands first on Home, with one button that signs in again.
+- **Made for you holds every page, picture and video that your CMO made.** Press a part of a page, or mark words in it, and say what should change. When your agent has saved, what changed stands beside it, old words against new. A finished page says how it gets onto your website.
+- `mktg show <file> --as <name>` looks at a page at the width of a phone and of a computer before you see it, and gives the agent the list of what is cut off, covered or missing.
+- Plan, Calendar, Results, Search, AI answers, Leads, Brand, Accounts, Rules, Settings and Activity each have a page. Rules is short: one switch for each place, what asks you all the same, and what a month may cost.
+- **`mktg tui` opens the same Studio in the terminal,** with the same posts, keys and rules, live. `/` finds anything, `@` opens the talk, `.` points at something. `mktg tui mcp` lets an agent see and move that window. It never speaks or decides for you.
+
+### Talk to your CMO
+
+- **What you write in Studio reaches your agent, and its answer comes back there.** Every message says where it is: sent, seen, working or done. When nobody is there it waits.
+- **Point at what you mean:** press `P` on any page, choose a post, a search, a company or a day, and say what you want. Pictures can go along. A word in the talk sends, spends and publishes nothing.
+- **Any agent can be the CMO,** one at a time: Claude Code, Codex, Cursor, Gemini or another. The work stays when the agent changes. To begin, paste this into it: "Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write."
+- **`mktg cmo brief` says what matters today:** at most three things across your whole marketing, each a question you can answer with yes or no. After that it says where every part stands.
+- **Everything you can do in Studio, an agent can do with a command.** `mktg studio do --list` shows each one and who may do it, and `mktg studio read <page>` says what a page shows you.
+- **`mktg route` answers any question in plain words.** Ask "nobody opens our newsletter" and it names the skill, the command and what your own files already say about it. When it is not sure, it says so.
+
+### A plan, and a page that says how it is going
+
+- **`mktg grow` holds a plan of several moves,** and you answer each with yes, a change or no. Every command and file from before works as it did.
+- **`mktg notebook` is the page your CMO keeps about your marketing.** It names at most one gap at a time, with what was seen and what it takes from you. You answer with yes, later or not for us, and a yes starts the work. `mktg notebook look` reads for free what a stranger sees of you.
+- **`mktg teardown` takes brands like yours apart:** what each promises, the ads it runs, what search and AI answers bring it, its posts and its emails. It names the price and asks before it pays for anything, and it asks about your own country.
+
+### Post without a scheduling service
+
+- **marketing-cli can post by itself, from your computer, with your own accounts.** `mktg accounts connect <place>` gets one place ready when a post first needs it. For Bluesky and Mastodon that is one press. Postiz and Typefully still work, for when you want them.
+- **X, Threads, LinkedIn, Instagram and eight more need no connection.** The page opens with the post in it or the words copied, and you press Post. Studio reminds you when its time has come, and takes the link once it is out.
+- `mktg outbox` shows what waits, what went out and what needs you. A post never goes out twice: when an answer is unclear, mktg says so and waits for you to look.
+- **Posts go out while Studio is open.** `mktg outbox timer on` asks for your yes, and then makes a Mac check the outbox every minute. If the Mac was asleep, a post up to three hours late still goes. After that it asks you.
+- `mktg publish --adapter postiz` fills in what an ordinary post needs on X, Instagram, YouTube and TikTok, never guesses a channel, and `--cancel <post-id>` takes back a post it scheduled.
+
+### Be found, and find customers
+
+- **`mktg aeo` finds out whether AI recommends you.** It asks ChatGPT, Gemini, Perplexity, Copilot and Google's AI answers the questions your buyers ask, shows who gets picked instead of you and what AI gets wrong, and names the fix worth the most first. The price is said before anything is asked. It reads the `.aeo/` folder that the skill of 0.10.0 wrote.
+- A business without a website can use Search and AI answers too, and both look in your own country.
+- **`mktg leads` finds companies that fit, checks them, and has a message ready for the few to write to today.** Each answer has its source, and a guess is marked. Nothing is ever sent by itself. Whoever says no, or asks to be forgotten, never comes back. The CSV files that `lead-generation` wrote still work: `mktg leads bring <file>`.
+
+### Voice, clips and pictures
+
+- **`mktg voice` turns text into speech with your own ElevenLabs account,** and `mktg transcribe --with elevenlabs` is a second way to turn speech into text. whisper.cpp stays the default, because it is free and nothing leaves your computer.
+- **"Cut my talk into clips" works.** You choose passages by their words, and `video-content` cuts them from the original, with captions.
+- **`mktg transcribe` gives the right times again.** Everything after a long pause came too early. [docs/transcribe.md](docs/transcribe.md) says what can still go wrong.
+- `image-gen` changes one thing on a picture and counts whether any other pixel moved. Slides come with a check that nothing is cut off. Higgsfield jobs say what they cost and wait for your yes.
+
+### Fixed
+
+- **A broken file was taken for an empty one, and then written over.** This cost you what stood in it, such as the competitors you watch, the tasks you had ticked off or your own catalogs. Now the command names the file, says what is wrong and leaves it alone.
+- **`mktg brand reset` keeps the record of what was sent.** It used to delete it, and the same post could then go out a second time. A reset that is stopped halfway loses nothing.
+- **The same post through Typefully, or email through Resend, does not go out twice** when you run the command again after an unclear answer.
+- **`mktg catalog add` and `mktg catalog sync` wrote into the installed package, and the next update deleted it.** They now write `catalogs-manifest.json` in your project. Put it in Git with the rest.
+- `mktg update` keeps a skill you changed. 0.10.0 wrote its own version over it.
+- **Saving a key in Studio leaves the rest of `.env.local` as it is,** and a saved file keeps its file mode and its letters.
+- When several agents save at the same moment, all of it is kept. A program that is stopped while it saves leaves the old file, never half of a new one.
+- When Studio cannot start, it says why and ends with an error code. A large video no longer fills the memory.
+- **The words and names you ruled out hold for a calendar, an ad and an email too,** and are found in Chinese, Japanese, Korean and Thai.
+- `mktg seo sync-keywords` keeps what you wrote below its table. `mktg compete` and `mktg init --from` read pages in older alphabets with their own letters, and `mktg compete` notices a price that changed in the text of a page.
+- A skill of your own project works in `mktg route`, `mktg run` and `mktg skill info`.
+- `mktg ad`, `mktg brand evidence`, `mktg brand refs` and `mktg brand research` accept their own flags, and `mktg media sample --cuts` works with FFmpeg 9.
+- `mktg cmo` ends with an error when the agent program fails halfway, and `--timeout` stops all it started.
+- Numbers nobody could name a source for are gone from the skills for ads, tracking and launches.
+- Studio opens on a computer without git.
+
+For people who work on marketing-cli: the skills for that are in `.claude/skills/`, and do not ship in the npm package.
+
+## [0.10.1]
+
+Never on npm. GitHub used this number for a short time in December 2026, so a plugin installed from there may show it. Its changes are part of 0.11.0, above.
 
 ## [0.10.0] - 2026-12-21
 

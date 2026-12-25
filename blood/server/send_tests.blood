@@ -1,0 +1,148 @@
+/// A hand-over against a made-up `mktg`: it is started once, whatever it answers, and what may have arrived is
+/// never called "not sent". The truth of each answer is written beside it by hand.
+namespace server.send
+
+/// What the made-up command was asked, and what it says. `outbox`: `.None` when it cannot be read.
+struct Desk { asked: Vec<str> = [], publish: server.command.Said, outbox: Option<str> = .None, cancel: server.command.Said }
+shareable service Table {
+    fn set(d: Desk)
+    fn see() -> Desk
+    fn note(words: str)
+}
+layer Table.Made: Table {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new<Desk>(Desk { publish: no("", ""), cancel: no("", "") })
+    fn set(d: Desk) { std.sync.Mutex.with(desk, { mut kept => kept = d.clone() }) }
+    fn see() -> Desk { std.sync.Mutex.with(desk, { d => d.clone() }) }
+    fn note(words: str) { std.sync.Mutex.with(desk, { mut d => d.asked.push(words.clone()) }) }
+}
+layer MadeUp: server.command.Mktg needs { Table } {
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said {
+        Table.note(std.text.join(args[0..std.num.min(args.len(), 2)].to_vec(), " "))
+        let d = Table.see()
+        if args[0] == "publish" { return d.publish }
+        if args.len() > 1 { return d.cancel }
+        match d.outbox { .Some(text) => data(text), .None => no("CLI_ERROR", "mktg outbox exited with code 1") }
+    }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { no("SPAWN_ERROR", "Nothing is started in a test") }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { no("SPAWN_ERROR", "Nothing is started in a test") }
+}
+
+priv fn data(json: str) -> server.command.Said { .Data(ground.js.parse(json) ?? .Null) }
+priv fn no(code: str, message: str) -> server.command.Said { .No { code: code.clone(), message: message.clone(), fix: .None } }
+priv fn result(status: str, detail: str) -> server.command.Said {
+    data("{\"adapters\":[{\"results\":[{\"status\":${std.json.encode(status)},\"detail\":${std.json.encode(detail)}}]}]}")
+}
+priv fn job(adapter: str, replaces: Option<str>) -> core.Job {
+    core.Job {
+        campaign: "studio-post-1-abc-1", platform: "bluesky", adapter: adapter.clone(), title: .None, text: "Winter hours", due_at: "2027-01-05T09:00:00.000Z"
+        media: "[]", options: "{}", account: .Id("bluesky:harbor"), replaces: replaces.clone(), yes: "you approved it"
+    }
+}
+priv fn started(d: Desk) -> u64 { d.asked.filter({ a => a == "publish --adapter" }).len() }
+
+/// What today's program says when nothing left, or the service said no.
+const SURELY_NOT_SENT: [str; 9] = [
+    "HTTP 401 Unauthorized", "Typefully answered HTTP 422: too long", "http 404 not found", "The project changed, so nothing was sent.", "No social set is chosen"
+    "Invalid media path: a.png", "Media file is missing: a.png", "Postiz cannot post to reddit", "unconnected provider: x"
+]
+/// What it says when a request went out and no clear answer came back.
+const MAY_BE_THERE: [str; 12] = [
+    "HTTP 500", "HTTP 502 bad gateway", "HTTP 408 Request Timeout", "socket hang up", "ECONNRESET", "fetch failed", "The operation timed out", ""
+    "HTTP 400, delivery unconfirmed", "HTTP 409: the post is not confirmed", "unexpected end of JSON", "HTTP 503 Service Unavailable"
+]
+
+test "a service that did not clearly say no is unclear, whatever stands around its words" (seed: u64) {
+    provide { std.sys.Host, ground.text.Icu, Table.Made, MadeUp } {
+        // Words of a service's own that must not change the meaning, picked by the seed.
+        let around = ["", "Bluesky: ", "Upload 2 of 3. ", "at 09:41 ", "naïve café ", "\"quoted\" "]
+        let before = around[seed % around.len()].clone()
+        let after = around[(seed / 2 + 3) % around.len()].clone()
+        for adapter in ["typefully", "postiz"] {
+            for detail in MAY_BE_THERE {
+                let desk = Desk { publish: result("failed", "$before$detail $after"), cancel: no("NOT_FOUND", "") }
+                Table.set(desk)
+                assert hand_over(job(adapter, .None)) is .Unsure { .. }
+                assert started(Table.see()) == 1
+            }
+            for detail in SURELY_NOT_SENT {
+                // Some of them count only at the start of the line.
+                let desk = Desk { publish: result("failed", "$detail $after"), cancel: no("NOT_FOUND", "") }
+                Table.set(desk)
+                assert hand_over(job(adapter, .None)) is .NotSent { .. }
+                assert started(Table.see()) == 1
+            }
+        }
+    }
+}
+
+test "the command that broke off, was stopped or says a new word leaves it unclear" {
+    provide { std.sys.Host, ground.text.Icu, Table.Made, MadeUp } {
+        for (code, may_be_out) in [
+            ("STOPPED", true), ("CLI_ERROR", true), ("PARSE_ERROR", true), ("NETWORK_ERROR", true), ("A_LATER_CODE", true)
+            ("INVALID_ARGS", false), ("NEEDS_YES", false), ("SPAWN_ERROR", false)
+        ] {
+            for adapter in ["typefully", "postiz", "direct"] {
+                // The outbox cannot be read either.
+                Table.set(Desk { publish: no(code, "It broke off"), cancel: no("NOT_FOUND", "") })
+                let answer = hand_over(job(adapter, .None))
+                assert started(Table.see()) == 1
+                assert if may_be_out { answer is .Unsure { .. } } else { answer is .NotSent { .. } }
+            }
+        }
+        for status in ["", "a-later-word"] {
+            Table.set(Desk { publish: result(status, "Something new"), cancel: no("NOT_FOUND", "") }); assert hand_over(job("postiz", .None)) is .Unsure { .. }
+        }
+        for text in ["{}", "[]", "null", "{\"adapters\":[]}", "{\"adapters\":[{\"results\":[]}]}"] {
+            Table.set(Desk { publish: data(text), cancel: no("NOT_FOUND", "") }); assert hand_over(job("postiz", .None)) is .Unsure { .. }
+        }
+    }
+}
+
+priv fn in_outbox(campaign: str, state: str) -> str {
+    "{\"posts\":[{\"id\":\"20270105-0123456789\",\"campaign\":\"$campaign\",\"platform\":\"bluesky\",\"account\":\"@harbor\",\"state\":\"$state\",\"changedAt\":\"2027-01-05T09:00:00.000Z\"}]}"
+}
+
+test "after a hand-over that broke off the outbox says where the post is" {
+    provide { std.sys.Host, ground.text.Icu, Table.Made, MadeUp } {
+        for (state, ends) in [("scheduled", "kept"), ("sending", "kept"), ("yours", "kept"), ("sign-in", "kept"), ("sent", "out"), ("failed", "not sent"), ("late", "not sent"), ("unclear", "unsure"), ("a-later-word", "unsure")] {
+            Table.set(Desk { publish: no("CLI_ERROR", "It broke off."), outbox: .Some(in_outbox("studio-post-1-abc-1", state)), cancel: no("NOT_FOUND", "") })
+            let is_so = match hand_over(job("direct", .None)) { .Kept { .. } => ends == "kept", .Out { .. } => ends == "out", .NotSent { .. } => ends == "not sent", .Unsure { .. } => ends == "unsure", .NoAccount { .. } => false }
+            assert is_so
+            assert started(Table.see()) == 1
+        }
+        // It was read, and has nothing under this yes: then nothing left.
+        Table.set(Desk { publish: no("CLI_ERROR", "It broke off."), outbox: .Some(in_outbox("studio-post-1-abc-2", "sent")), cancel: no("NOT_FOUND", "") })
+        assert hand_over(job("direct", .None)) is .NotSent { .. }
+    }
+}
+
+test "a new one is not handed over while the old one may still go out" {
+    provide { std.sys.Host, ground.text.Icu, Table.Made, MadeUp } {
+        let again = job("direct", .Some("20270105-0123456789"))
+        let sent = result("sent", "Scheduled")
+        // It let go of the old one, or never had it: the new one goes.
+        for cancel in [data("{\"post\":{\"id\":\"20270105-0123456789\",\"state\":\"cancelled\"}}"), no("NOT_FOUND", "No such post")] {
+            Table.set(Desk { publish: sent.clone(), outbox: .Some("{\"posts\":[]}"), cancel: cancel.clone() })
+            let _ = hand_over(again)
+            assert started(Table.see()) == 1
+        }
+        // Somebody sent it meanwhile, or it did not let go, or nobody can say: nothing new goes.
+        for outbox in [Option<str>.Some(in_outbox("studio-post-1-abb-1", "sent")), .Some(in_outbox("studio-post-1-abb-1", "sending")), .Some(in_outbox("studio-post-1-abb-1", "unclear")), .None] {
+            Table.set(Desk { publish: sent.clone(), outbox: outbox.clone(), cancel: no("CONFLICT", "It is on its way.") })
+            let _ = hand_over(again)
+            assert started(Table.see()) == 0
+        }
+    }
+}
+
+test "a post goes out in the name that the yes was for" {
+    provide { std.sys.Host, ground.text.Icu, core.Place.At("/nowhere", "/nowhere") } {
+        assert std.json.encode(item(job("direct", .None), "now")).contains("\"account\":\"bluesky:harbor\"")
+        let j = job("direct", .None)
+        j.options = "{\"account\":\"@else\",\"languages\":[\"fr\"]}"
+        assert std.json.encode(item(j, "now")).contains("\"account\":\"bluesky:harbor\"") && !std.json.encode(item(j, "now")).contains("@else")
+        assert std.json.encode(item(j, "now")).contains("\"settings\":{\"bluesky\":{\"languages\":[\"fr\"]}}")
+        j.account = .ThePersonSends
+        assert std.json.encode(item(j, "now")).contains("\"account\":false")
+    }
+}

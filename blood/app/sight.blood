@@ -1,0 +1,99 @@
+/// Lists of thousands of rows. Where all rows are equally high, a list that stands open draws those
+/// in sight and some around them, and leaves empty room for the others, so ten thousand cost no more
+/// than fifty. Where they are not, it shows so many at a time and says which.
+namespace studio
+
+/// A list with no more rows is drawn whole.
+pub const MANY: u64 = 60
+/// So many rows more are drawn above and below, and the list is drawn anew when as many have passed.
+const AROUND: u64 = 16
+/// A row with a name and a smaller line under it.
+pub const TWO_LINES: f32 = 54.2
+pub const ONE_LINE: f32 = 52.0
+
+/// The first row that is drawn, when the list begins at `top` in the window.
+pub fn first_drawn(top: f32, high: f32) -> u64 {
+    if !(top < 0.0) || !(high > 0.0) { return 0 }
+    let above = (-top / high).to_u64()
+    if above < AROUND { 0 } else { (above - AROUND) / AROUND * AROUND }
+}
+
+/// The rows to draw of `n` that are all `high`: those in sight and some around them, or all when they are few.
+pub fn Studio.in_sight(s: Studio, v: ui.View<Msg>, list: str, n: u64, high: f32) -> (u64, u64) {
+    if n <= MANY { return (0, n) }
+    let from = std.num.min(s.sights.lookup(list) ?? 0, n)
+    (from, std.num.min(from + (std.f32.min(v.vp().h, 8_000.0) / high).to_u64() + 3 * AROUND, n))
+}
+
+/// Like `long_list`, for rows that are all `high`.
+pub fn many_rows(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, first: u64, high: f32, draw: |mut ui.View<Msg>, u64| -> ()) { rows_apart(s, mut v, list, n, first, high, 12.0, draw) }
+
+/// The same, with `gap` between the list and what opens the rest of it.
+pub fn rows_apart(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, first: u64, high: f32, gap: f32, draw: |mut ui.View<Msg>, u64| -> ()) {
+    let shown = s.shown_of(list, n, first)
+    let is_long = shown > MANY
+    let (from, to) = if is_long { s.in_sight(v, list, shown, high) } else { (0u64, shown) }
+    v.col(list, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            line(mut v, "over", s.look)
+            if from > 0 { v.spacer("above", .Fill, .Fixed(high * from.to_f32())) }
+            for i in from..to { v.col("at-$i", ui.Box { w: .Fill, h: if is_long { .Fixed(high) } else { .Hug } }) { mut v => draw(mut v, i) } }
+            if to < shown { v.spacer("below", .Fill, .Fixed(high * (shown - to).to_f32())) }
+        }
+        show_all(s, mut v, list, n, first)
+    }
+}
+
+/// A list that can be long: its name, its node, and how high a row in it is.
+pub struct Tall { list: str, node: ui.Id, high: f32 }
+
+/// `way` leads from the sheet to the column of the page, and `inside` from there to what holds the list.
+pub fn tall(way: [str], inside: [str], list: str, high: f32) -> Tall {
+    Tall { list: list.clone(), node: under(under(under(under(ui.Id.root(), ["all", "window", "sheet-room", "sheet"]), way), inside), [list.clone(), "rows"]), high }
+}
+
+/// Where the long lists stand now. When other rows have to be drawn, the page is drawn anew.
+pub fn Studio.look_along(mut s: Studio, scene: ui.Scene<Msg>) {
+    let lists = match s.here() {
+        .Seo { at } => s.seo_lists(at)
+        .Aeo { at } => s.aeo_lists(at)
+        .Posts { .. } => post_lists()
+        _ => return
+    }
+    for one in lists {
+        let .Some(at) = scene.rect_of(one.node) else { continue }
+        let from = if at.h > one.high * MANY.to_f32() { first_drawn(at.y, one.high) } else { 0 }
+        if from != (s.sights.lookup(one.list) ?? 0) { let _ = s.sights.insert(one.list.clone(), from); s.news += 1 }
+    }
+}
+
+/// Every column of a page has this much room.
+const COLUMN_LEAST: f32 = 280.0
+
+/// The rows of a list that are shown now: from the first of these to before the second.
+pub fn Studio.part_of(s: Studio, list: str, n: u64, most: u64 = MANY) -> (u64, u64) {
+    let from = s.starts.lookup(list) ?? 0
+    if from < n { (from, std.num.min(from + most, n)) } else { (0, std.num.min(most, n)) }
+}
+
+/// Draws the rows of a list that are shown now.
+pub fn up_to_many(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, room: f32 = COLUMN_LEAST, draw: |mut ui.View<Msg>, u64| -> ()) {
+    let (from, to) = s.part_of(list, n)
+    for i in from..to { draw(mut v, i) }
+    other_parts(s, mut v, list, n, room)
+}
+
+/// Under a list of more rows than are drawn at once: which these are, and the ones after and before them.
+pub fn other_parts(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, room: f32 = COLUMN_LEAST, most: u64 = MANY) {
+    if n <= most { return }
+    let look = s.look
+    let (from, to) = s.part_of(list, n, most)
+    let says: Vec<Bit> = [Bit { text: "${count(from + 1)} to ${count(to)} of ${count(n)}. ", ink: look.ink_3 }]
+    for (name, row, is_there) in [("Next", to, to < n), ("Back", if from > most { from - most } else { 0 }, from > 0)] {
+        if is_there { says.push(Bit { text: name.clone(), ink: look.ink_2, msg: .Some(.From { list: list.clone(), row }) }); says.push(Bit { text: " ", ink: look.ink_3 }) }
+    }
+    flow(mut v, "parts-of-it", says, room, 14.0, LINE)
+}
+
+/// Said after a list that has more, where there is no room for a press.
+pub fn and_more(n: u64, shown: u64) -> str { if n > shown { " And ${count(n - shown)} more." } else { "" } }

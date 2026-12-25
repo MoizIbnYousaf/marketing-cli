@@ -1,122 +1,46 @@
-# Send Email: Webhooks, Tags, Templates, Warm-Up & Suppression
-
-## Webhooks (Event Notifications)
-
-Track email delivery status in real-time using webhooks. Resend sends HTTP POST requests to your endpoint when events occur.
-
-| Event | When to use |
-|-------|-------------|
-| `email.delivered` | Confirm successful delivery |
-| `email.bounced` | Remove from mailing list, alert user |
-| `email.complained` | Unsubscribe user (spam complaint) |
-| `email.opened` / `email.clicked` | Track engagement (marketing only) |
-
-**CRITICAL: Always verify webhook signatures.** Without verification, attackers can send fake events to your endpoint.
-
-See [references/webhooks.md](webhooks.md) for setup, signature verification code, and all event types.
-
-## Tags
-
-Tags are key/value pairs that help you track and filter emails.
-
-```typescript
-tags: [
-  { name: 'user_id', value: 'usr_123' },
-  { name: 'email_type', value: 'welcome' },
-  { name: 'plan', value: 'enterprise' }
-]
-```
-
-**Use cases:**
-- Associate emails with customers in your system
-- Categorize by email type (welcome, receipt, password-reset)
-- Filter emails in the Resend dashboard
-- Correlate webhook events back to your application
-
-**Constraints:** Tag names and values can only contain ASCII letters, numbers, underscores, or dashes. Max 256 characters each.
-
-## Templates
-
-Use pre-built templates instead of sending HTML with each request.
-
-```typescript
-const { data, error } = await resend.emails.send({
-  from: 'Acme <hello@acme.com>',
-  to: ['delivered@resend.dev'],
-  subject: 'Welcome!',
-  template: {
-    id: 'tmpl_abc123',
-    variables: {
-      USER_NAME: 'John',      // Case-sensitive!
-      ORDER_TOTAL: '$99.00'
-    }
-  }
-});
-```
-
-**IMPORTANT:** Variable names are **case-sensitive** and must match exactly as defined in the template editor. `USER_NAME` ≠ `user_name`.
-
-| Fact | Detail |
-|------|--------|
-| **Max variables** | 20 per template |
-| **Reserved names** | `FIRST_NAME`, `LAST_NAME`, `EMAIL`, `RESEND_UNSUBSCRIBE_URL`, `contact`, `this` |
-| **Fallback values** | Optional - if not set and variable missing, send fails |
-| **Can't combine with** | `html`, `text`, or `react` parameters |
-
-Templates must be **published** in the dashboard before use. Draft templates won't work.
+# Warm-up, suppressed addresses, templates and tags
 
 ## Domain Warm-up
 
-New domains must gradually increase sending volume to establish reputation.
+A mailbox provider trusts a domain by its history. A new one that sends thousands on its first day looks like spam, so grow over a week or more, and start with the people who are most likely to open.
 
-**Why it matters:** Sudden high volume from a new domain triggers spam filters. ISPs expect gradual growth.
+| Day | New domain, at most | A domain with history, new at Resend, at most |
+|---|---|---|
+| 1 | 150 | 1,000 (100 an hour) |
+| 2 | 250 | 2,500 (300 an hour) |
+| 3 | 400 | 5,000 (600 an hour) |
+| 4 | 700 (50 an hour) | 5,000 (800 an hour) |
+| 5 | 1,000 (75 an hour) | 7,500 (1,000 an hour) |
+| 6 | 1,500 (100 an hour) | 7,500 (1,500 an hour) |
+| 7 | 2,000 (150 an hour) | 10,000 (2,000 an hour) |
 
-### Recommended Schedule
+Go slower when bounces pass 4% or complaints 0.08%. The numbers are Resend's own: https://resend.com/guides/email/deliverability/warm-up
 
-**Existing domain**
+News and receipts belong on two subdomains, such as `mail.` and `notify.`. When news gets marked as spam, the receipts still arrive.
 
-| Day | Messages per day    | Messages per hour   |
-|-----|---------------------|---------------------|
-| 1   | Up to 1,000 emails  | 100 Maximum         |
-| 2   | Up to 2,500 emails  | 300 Maximum         |
-| 3   | Up to 5,000 emails  | 600 Maximum         |
-| 4   | Up to 5,000 emails  | 800 Maximum         |
-| 5   | Up to 7,500 emails  | 1,000 Maximum       |
-| 6   | Up to 7,500 emails  | 1,500 Maximum       |
-| 7   | Up to 10,000 emails | 2,000 Maximum       |
+## Suppressed addresses
 
-**New domain**
+Resend stops writing to an address after a hard bounce or a complaint, for all domains of the team, and answers with `email.suppressed`. The person sees the list at resend.com/emails/suppressions. Take an address off only when they know that the cause is gone, such as a mailbox that was closed by mistake. Never for somebody who complained.
 
-| Day | Messages per day    | Messages per hour   |
-|-----|---------------------|---------------------|
-| 1   | Up to 150 emails    |                    |
-| 2   | Up to 250 emails    |                    |
-| 3   | Up to 400 emails    |                    |
-| 4   | Up to 700 emails    | 50 Maximum         |
-| 5   | Up to 1,000 emails  | 75 Maximum         |
-| 6   | Up to 1,500 emails  | 100 Maximum        |
-| 7   | Up to 2,000 emails  | 150 Maximum        |
+## Templates
 
-### Monitor These Metrics
+A template keeps the design at Resend, and the app sends only the values. Use one when somebody who does not write code changes the emails.
 
-| Metric | Target | Action if exceeded |
-|--------|--------|-------------------|
-| **Bounce rate** | < 4% | Slow down, clean list |
-| **Spam complaint rate** | < 0.08% | Slow down, review content |
+```typescript
+await resend.emails.send({
+  from: 'Harbor Coffee <orders@notify.harborcoffee.example>',
+  to: ['delivered@resend.dev'],
+  subject: 'Your order 1042',
+  template: { id: 'order-receipt', variables: { CUSTOMER: 'Ana', TOTAL: '$24.00' } },
+});
+```
 
-**Don't use third-party warm-up services.** Focus on sending relevant content to real, engaged recipients.
+- `id` is the id or the alias of a **published** template. A draft is refused.
+- Names are case-sensitive, at most 50 in one template. `FIRST_NAME`, `LAST_NAME`, `EMAIL` and `UNSUBSCRIBE_URL` are taken.
+- A variable without a value and without a fallback refuses the email.
+- Not together with `html`, `text` or `react`. `{{{contact.first_name}}}` works in broadcasts only.
+- `mktg tool resend templates list` shows them.
 
-## Suppression List
+## Tags
 
-Resend automatically manages a suppression list of addresses that should not receive emails.
-
-**Addresses are added when:**
-- Email hard bounces (address doesn't exist)
-- Recipient marks email as spam
-- You manually add them via dashboard
-
-**What happens:** Resend won't attempt delivery to suppressed addresses. The `email.suppressed` webhook event fires instead.
-
-**Why this matters:** Continuing to send to bounced/complained addresses destroys your reputation. The suppression list protects you automatically.
-
-**Management:** View and manage suppressed addresses in the Resend dashboard under Suppressions.
+`tags: [{ name: 'kind', value: 'receipt' }]` comes back in every webhook event, so the app knows what an email was. Letters, numbers, `_` and `-` only. No names or addresses of people in them.

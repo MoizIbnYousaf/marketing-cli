@@ -1,0 +1,29 @@
+/// The key for Instagram: whose it is, whether it may post, and keeping it alive.
+namespace core.instagram
+
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let key = core.signins.typed(values, "key")
+    if core.meta.no_key(key) { fail core.signins.no(core.meta.NO_KEY) }
+    let desk = desk(key, "")
+    let who = desk.get("/me?fields=user_id,username")
+    // The docs show the answer inside a list.
+    let username = core.meta.field(who, ["username"]) ?? core.meta.field(who, ["data", "0", "username"]) ?? ""
+    let user = core.meta.number_in(who, "user_id") ?? ""
+    if user == "" || username == "" { fail core.signins.no(core.meta.failed(NAME, who, true).why()) }
+    // Only a key that may post can read this.
+    let may = desk.get("/$user/content_publishing_limit?fields=quota_usage")
+    if core.meta.good(may) is .None { fail core.signins.no("${ground.rx.of(r"\.+$", "").replace_all(core.meta.failed(NAME, may, true).why(), { _ => "" })}. Does this key have instagram_business_content_publish?") }
+    // A key says nowhere when it ends. Renewing it does, and only a key made today cannot be renewed yet.
+    let came = core.calls.Ask { method: "GET", url: "${renewing()}${core.calls.escaped(key)}" }.go()
+    let lasting = core.meta.key_in(came) ?? {
+        if core.meta.failed(NAME, came, true) is .No { detail, later: .Some(_), .. } { fail core.signins.no(detail) }
+        core.meta.Key { key: key.clone(), until: core.steps.from_now(59 * core.steps.DAY) }
+    }
+    .{ id: "instagram:$user", name: "@$username", sign_in_until: .Some(lasting.until.clone()), facts: core.senders.facts([("user", user), ("username", username)]), keys: core.signins.keys([("key", lasting.key.clone())]) }
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> needs { core.steps.Sends } {
+    let now = core.meta.fresh(a, renewing())
+    .{ answer: core.meta.check(desk_of(now), "/me?fields=user_id"), renewed: core.steps.changed(a, now) }
+}
+pub fn renew(a: core.accounts.Account) -> Option<core.accounts.Account> needs { core.steps.Sends } { core.steps.changed(a, core.meta.fresh(a, renewing())) }

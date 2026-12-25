@@ -1,0 +1,79 @@
+namespace core.about
+
+test "what the site shows wins, the folder fills the gaps, and a guess never beats something read" {
+    let site = Facts { name: .Some(guessed("Pine", "the web address")), colours: .{ primary: found("#111111", "a.css") }, prices: [.{ value: "$9 a month", from: "site" }] }
+    let folder = Facts { name: found("Pine Notes", "package.json"), description: found("Notes for walkers", "README.md"), colours: .{ primary: found("#222222", "b.css"), accent: found("#e07a3f", "b.css") }, prices: [.{ value: "$9 A month", from: "x" }] }
+    let all = joined(site, folder)
+    assert said(all.name) == "Pine Notes" && said(all.description) == "Notes for walkers"
+    assert said(all.colours.primary) == "#111111" && all.prices.len() == 1
+}
+
+test "a price stands with its words, and money that is no price of theirs is left out" {
+    let all = prices_in("Loaf €6\nFree shipping on orders over $50\nPro is $12 per month\nNothing here", "their site")
+    assert all.len() == 2 && all[0].value == "Loaf €6" && all[1].value == "Pro is $12 per month"
+}
+
+test "a story in their own words is their best line, and code never is" {
+    provide { ground.cmem.CMemory, ground.text.Icu, std.os.Libc } {
+        let words = "# Pine\n$ We run this command for you now.\nWe lost a whole weekend because one tent was missing. More below."
+        assert said(best_line(words, .None, "README.md", false)) == "We lost a whole weekend because one tent was missing."
+        let top = found("Book a berth in a minute", "the headline")
+        assert said(best_line(words, top, "your site", true)) == "Book a berth in a minute"
+    }
+}
+
+test "the address decides which half of a title is the name" {
+    provide { ground.text.Icu, std.os.Libc } {
+        for (title, host, name) in [("Book a berth in a minute | Tidepool", "tidepool.example", "Tidepool"), ("Harbor Coffee: beans by post", "www.harborcoffee.example", "Harbor Coffee")] {
+            assert name_in_title(title, host) is .Some(f) && f.value == name && !f.is_guess()
+        }
+        assert name_in_title("Fresh bread every morning at six - Oda", "shop.example") is .Some(f) && f.value == "Oda" && f.is_guess()
+        assert name_in_title("One long title without any part to it", "x.example") is .None
+    }
+}
+
+test "a country is two letters, however it is written" {
+    provide { ground.text.Icu, std.os.Libc } {
+        for (said, code) in [("UK", "GB"), ("gb", "GB"), ("Norway", "NO")] { assert country_in(said) == .Some(code.clone()) }
+        assert country_in("Bergen") is .None && country_in("") is .None
+    }
+}
+
+test "a README says its name, what it does and its words, without its signs" {
+    provide { ground.cmem.CMemory, ground.text.Icu, std.os.Libc } {
+        let a = readme("<!-- x -->\n# ![Pine](logo.png) Pine Notes #\n\n[![ci](a)](b)\n\nNotes for **walkers** who hate [heavy](x) maps.\n\n```\ncode here\n```\n## Install ##\n- one", core.html.cleaner())
+        assert a.title == "Pine Notes" && a.about == "Notes for walkers who hate heavy maps." && a.headings.len() == 2 && a.headings[1] == "Install"
+        assert !a.words.contains("code") && a.words.contains("one")
+        assert spoken("@acme/tide-pool") == "Tide Pool" && spoken("odas_oven") == "Odas Oven"
+    }
+}
+
+test "a colour of Xcode is the same however its parts are written" {
+    for part in ["0x1A", "26", "0.102"] {
+        let v = ground.js.or_null("{\"colors\":[{\"appearances\":[{}]},{\"color\":{\"components\":{\"red\":\"$part\",\"green\":\"$part\",\"blue\":\"$part\"}}}]}")
+        assert colour_set(v) == .Some("#1a1a1a")
+    }
+    assert colour_set(.Null) is .None
+}
+
+test "a folder is read for its name, its looks and its pictures, and links in it lead nowhere" {
+    provide { ground.cmem.CMemory, ground.text.Icu, std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("about")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        for (file, text) in [
+            ("app/package.json", "{\"name\":\"@x/pine-notes\",\"homepage\":\"https://pine.example\"}"), ("app/README.md", "# Pine Notes\n\nNotes for walkers who hate heavy maps. https://bsky.app/profile/pine.example\n")
+            ("app/src/theme.css", ":root{--brand:#1f6f5b}body{background:#fff;color:#111}"), ("app/node_modules/x.css", ":root{--brand:#ff0000}")
+            ("app/public/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><path fill=\"#1f6f5b\" d=\"M0 0\"/></svg>"), ("secret/README.md", "# Secret")
+        ] { ground.files.write_whole("$at/$file", text)? }
+        std.sys.Fs.symlink("$at/secret", "$at/app/docs")?
+        let r = read_folder(.{ root: "$at/app", dry: false }, ".")?
+        assert said(r.facts.name) == "Pine Notes" && said(r.facts.colours.primary) == "#1f6f5b" && r.closed.len() == 0
+        assert said(r.site) == "https://pine.example" && r.facts.profiles.len() == 1 && !r.words.contains("Secret")
+        assert r.facts.logo is .Some(l) && l.file == "marketing/brand/logo.svg" && core.disk.is_file("$at/app/${l.file}")
+        // A dry run finds the same and leaves nothing.
+        let other = read_folder(.{ root: "$at/secret", dry: true }, "../app")?
+        assert other.facts.logo is .Some(_) && !core.disk.exists("$at/secret/marketing")
+        assert (try read_folder(.{ root: at.clone(), dry: true }, "app/src/none")) is .Err(e) && e.why == "the folder is empty"
+    }
+}

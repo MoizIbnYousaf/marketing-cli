@@ -1,0 +1,32 @@
+/// The numbers of a version, without a `v` before them and without `-beta` or `+build` behind.
+namespace core.semver
+
+/// Empty when it is no version.
+pub fn numbers(raw: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in core_of(raw).split(".") {
+        if !ground.text.is_digits(part) { return [] }
+        out.push(std.num.parse_u64(part) ?? 0)
+    }
+    out
+}
+
+priv fn core_of(raw: str) -> str {
+    let t = ground.text.trim(raw)
+    let from: u64 = if t.starts_with("v") || t.starts_with("V") { 1 } else { 0 }
+    let to = from
+    while to < t.len() && t.byte(to) != '-' && t.byte(to) != '+' { to += 1 }
+    t[from..to].clone()
+}
+
+/// Where a number is missing it counts as 0. Two that are no versions go by their letters.
+pub fn compare(a: str, b: str) -> std.Ordering {
+    let x = numbers(a)
+    let y = numbers(b)
+    if x.len() == 0 || y.len() == 0 { return core_of(a).cmp(core_of(b)) }
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let one = (x.get_cloned(i) ?? 0).cmp(y.get_cloned(i) ?? 0)
+        if one != .Equal { return one }
+    }
+    .Equal
+}

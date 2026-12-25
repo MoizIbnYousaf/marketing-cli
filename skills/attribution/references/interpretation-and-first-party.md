@@ -63,6 +63,8 @@ The most underused signal, and often the most honest for long cycles and dark so
 
 ### 5. Reconciling conflicting sources
 
+**Trigger:** "which numbers should we trust"
+
 The request behind most attribution work: **"Google says 50, Meta says 40, GA says 60, my CRM says 35 - who's right?"** Nobody is. Here's the framework.
 
 **Why each source systematically lies:**
@@ -105,7 +107,7 @@ When direct and branded search dominate, the most common explanation is a top of
 
 Defaults differ sharply. Summary here; full playbooks in `references/by-business-type.md`.
 
-- **B2B SaaS (long cycle, sales-assisted):** journeys span weeks–months and multiple people, so single-touch models mislead badly. Anchor on the **CRM as source of truth**, use **first-touch + position-based** side by side, lean hard on **self-reported at demo/signup**, and treat **pipeline/revenue** attribution (→ revops) as the real scoreboard. Offline touches (events, sales convos) make MTA weakest and self-reported strongest here.
+- **B2B SaaS (long cycle, sales-assisted):** journeys span weeks–months and multiple people, so single-touch models mislead badly. Anchor on the **CRM as source of truth**, use **first-touch + position-based** side by side, lean hard on **self-reported at demo/signup**, and treat **pipeline/revenue** attribution as the real scoreboard. Offline touches (events, sales convos) make MTA weakest and self-reported strongest here.
 - **Ecommerce / DTC (short cycle, self-serve):** fast journeys, high volume, spend concentrated in paid social + search. Anchor on **platform ROAS but distrust it** (iOS/CAPI inflation), validate with **MMM once spend is material** and **incrementality/geo-holdouts** on your biggest channels, and use a **post-purchase survey** to catch what pixels miss. Last-touch is defensible for quick-turn SKUs; MMM+incrementality is how you allocate the real budget.
 
 ---

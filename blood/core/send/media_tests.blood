@@ -1,0 +1,38 @@
+namespace core.attached
+
+test "what a file is stands in its first bytes" {
+    for (text, mime) in [
+        ("GIF89a.......", "image/gif"), ("GIF87a", "image/gif"), ("%PDF-1.7", "application/pdf"), ("RIFF....WEBPVP8 ", "image/webp"), ("RIFF....WAVE", ""), ("....ftypisom", "video/mp4")
+        ("....ftypqt  ", "video/quicktime"), ("....ftypheic", ""), ("....ftypavif", ""), ("#!/bin/sh", ""), ("GIF89", ""), ("", "")
+    ] { assert (mime_of(std.bytes.of_str(text)) ?? "") == mime }
+    let (jpg, png): (Vec<u8>, Vec<u8>) = ([0xffu8, 0xd8, 0xff, 0xe0], [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])
+    assert mime_of(jpg) == .Some("image/jpeg") && mime_of(png) == .Some("image/png")
+    for n in 0..8 { assert mime_of(png.view_of().to_vec()[0..n]) is .None }
+    verify.property(seed: 94, trials: 500) { mut t =>
+        // Any bytes, and any beginning of a real one with one byte changed.
+        let b: Vec<u8> = if t.pick(2) == 0 { [t.pick(256).to_u8() for _ in 0..t.pick(20)] } else { png.clone() }
+        if b.len() > 0 { let i = t.pick(b.len()); b[i] = t.pick(256).to_u8() }
+        let is_png = b.len() > 7 && b[0..8] == png[0..8]
+        (mime_of(b) == .Some("image/png")) == is_png
+    }
+}
+
+test "only a file of the project goes along, and it is marked by all that is in it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("attached")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, out) = ("${tmp.path()}/shop", "${tmp.path()}/secret.gif")
+        for (path, text) in [("$root/tea.jpg", "GIF89a and more"), (out.clone(), "GIF89a and more"), ("$root/empty.png", ""), ("$root/notes.png", "Only words here")] { ground.files.write_whole(path, text)? }
+        std.sys.Fs.make_dir_all("$root/folder.png")?
+        for (name, to) in [("link.gif", out.clone()), ("inside.gif", "$root/tea.jpg")] { assert ground.programs.run("/bin/ln", ["-s", to.clone(), "$root/$name"], 5_000, .None).code == .Some(0) }
+        let .Ok(m) = (try ready(root, "tea.jpg", "Tea")) else { assert false; return }
+        assert m.mime == "image/gif" && m.bytes == 15 && m.alt == "Tea" && m.sha256 == ""
+        assert (try marked([m])) is .Ok(marks) && marks[0].sha256 == ground.hash.sha256(std.bytes.of_str("GIF89a and more"))
+        for (name, says) in [
+            ("empty.png", "empty.png: the file is empty."), ("notes.png", "notes.png: only JPG, PNG, GIF, WebP, MP4, MOV and PDF files can be sent."), ("folder.png", "folder.png: there is no such file.")
+            ("none.png", "none.png: there is no such file.")
+        ] { assert why(root, name) == says }
+        for name in ["../secret.gif", out, "link.gif", "inside.gif"] { assert why(root, name).starts_with("$name: ") && !why(root, name).contains("no such file") }
+    }
+}
+fn why(root: str, name: str) -> str needs { std.os.Libc, std.sys.Fs } { if (try ready(root, name, "")) is .Err(n) { n.why.clone() } else { "" } }

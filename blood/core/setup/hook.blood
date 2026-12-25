@@ -1,0 +1,70 @@
+/// The `SessionStart` hook that starts every Claude Code session with `mktg status`. The plugin has its own, so
+/// `mktg setup` only writes one where the plugin is not.
+namespace core.hook
+
+pub const EVENT: str = "SessionStart"
+pub const COMMAND: str = "mktg status --fields health,brandSummary,nextActions --json"
+/// By this an entry that an older version wrote is known again.
+const MARK: str = "mktg status"
+
+/// Claude Code's settings for one project, or for all of them.
+pub fn file(home: str, project: str, global: bool) -> str { "${if global { home } else { project }}/.claude/settings.json" }
+
+priv fn groups(settings: std.json.Value) -> Vec<std.json.Value> { core.shape.list(core.shape.child(settings, "hooks"), EVENT) }
+pub fn is_in(settings: std.json.Value) -> bool { ground.js.compact(ground.js.list(groups(settings))).contains(MARK) }
+
+/// The same settings with the hook in them, and whether that changed anything. All else stays as it was.
+pub fn with(settings: std.json.Value) -> (std.json.Value, bool) {
+    let (out, found, changed): (Vec<std.json.Value>, bool, bool) = ([], false, false)
+    for g in groups(settings) {
+        if !(g.get_view("hooks") is .Some(.List { .. })) { out.push(g.clone()); continue }
+        let entries: Vec<std.json.Value> = []
+        for h in core.shape.list(g, "hooks") {
+            let command = core.shape.said(h, "command")
+            if !command.contains(MARK) { entries.push(h.clone()); continue }
+            found = true
+            changed = changed || command != COMMAND
+            entries.push(core.shape.with(h, "command", ground.js.of(COMMAND.clone())))
+        }
+        out.push(core.shape.with(g, "hooks", ground.js.list(entries)))
+    }
+    if !found {
+        out.push(ground.js.of(Group { hooks: [Entry { kind: "command", command: COMMAND }] }))
+        changed = true
+    }
+    let hooks = core.shape.child(settings, "hooks")
+    if !core.shape.is_object(hooks) { hooks = ground.js.ours("{}") }
+    (core.shape.with(settings, "hooks", core.shape.with(hooks, EVENT, ground.js.list(out))), changed)
+}
+@derive(std.Json)
+struct Group { hooks: Vec<Entry> }
+@derive(std.Json)
+struct Entry { @std.Json(rename: "type") kind: str, command: str }
+
+/// What stands in the file. An empty object when there is none.
+pub fn read(path: str) -> std.json.Value needs { std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    settings(path, ground.files.look(path) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) })?
+}
+priv fn settings(path: str, now: Option<ground.files.Now>) -> std.json.Value fails { core.Refusal } {
+    let .Some(n) = now else { return ground.js.ours("{}") }
+    let text = n.text() catch { std.sys.IoError { .. } => fail damaged(path, "is not saved as UTF-8") }
+    let v = ground.js.parse(text) catch { std.json.Bad { .. } => fail damaged(path, "is not valid JSON") }
+    if !core.shape.is_object(v) { fail damaged(path, "is not a JSON object") }
+    v
+}
+priv fn damaged(path: str, why: str) -> core.Refusal {
+    core.Refusal { code: "SETTINGS_PARSE_ERROR", exit: 2, message: "$path $why", fixes: ["Fix or remove $path and re-run mktg setup", "mktg setup --dry-run --json"] }
+}
+
+/// Puts the hook into the file, and answers what stands there now and whether that is new. Many keep their settings
+/// among their dotfiles behind a link: then the file there is changed, and the link stays.
+pub fn install(path: str) -> (std.json.Value, bool) needs { ground.files.Turns } fails { core.Refusal } {
+    let out = try {
+        ground.files.make_folder(std.path.parent(path) ?? ".", 0o777)?
+        ground.files.change(ground.files.real(path), false, { now =>
+            let (new, changed) = with(settings(path, now)?)
+            if changed { .Put { text: "${ground.js.pretty(new)}\n", told: (new, true) } } else { .Leave { told: (new, false) } }
+        })?
+    } catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)), _ => ? }
+    out.0
+}

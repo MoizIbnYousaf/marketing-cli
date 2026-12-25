@@ -1,0 +1,102 @@
+namespace core.mastodon
+
+const AT: str = "2026-12-22T10:00:00.000Z"
+fn harbor(more: [(str, str)]) -> core.accounts.Account {
+    let known: Vec<(str, str)> = [("server", "https://social.example")]
+    known.append_move(more.to_vec())
+    let a = core.senders.an_account("mastodon", "@harbor@social.example", known, [("key", "a-key-of-harbor-coffee")])
+    a.id = "mastodon:social.example:7"
+    a
+}
+fn give(status: u16, body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(status, body)) }
+fn words_of(text: str, more: [(str, str)]) -> u64 { size(text, .Some(harbor(more))).letters }
+
+test "every link is as long as the next, and of a name on another server only the name counts" {
+    let link = "https://harbor.example/${"a".repeat(200)}"
+    for (text, n) in [("", 0u64), ("New teas", 8), (link.clone(), 23), ("($link).", 26), ("$link $link", 47), ("Hi @ana@far.example, hi @ben", 16), ("me@far.example", 14), ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} e\u{301}", 3)] {
+        assert words_of(text, []) == n
+    }
+    // A server may count a link otherwise, and take more letters.
+    assert words_of(link, [("linkLetters", "30")]) == 30
+    let long = core.senders.a_draft("a".repeat(501), "{}")
+    assert problem(long, .Some(harbor([]))) == .Some("Your Mastodon server takes 500 letters and this has 501.") && problem(long, .Some(harbor([("letters", "5000")]))) is .None
+    assert problem(core.senders.a_draft("a".repeat(495), "{\"content_warning\":\"coffee\"}"), .None) == .Some("Mastodon takes 500 letters, with the content warning, and this has 501.")
+}
+
+test "a post says its name on every try, and any answer but a plain yes is no yes" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let job = core.senders.a_job(harbor([]), core.senders.a_draft("New teas", "{\"visibility\":\"unlisted\"}"))
+        for (status, body, means) in [
+            (200u16, "{\"id\":\"42\",\"url\":\"https://social.example/@harbor/42\"}", "out 42")
+            (202, "{\"id\":\"42\"}", "may be out: Mastodon gave an unclear answer (HTTP 202). The post may be out. Look there before you try again.")
+            (200, "{}", "may be out: Mastodon gave an unclear answer (HTTP 200). The post may be out. Look there before you try again.")
+            (422, "{\"error\":\"Validation failed for a-key-of-harbor-coffee\"}", "no: Mastodon said no: Validation failed for [hidden]")
+            (401, "{\"error\":\"The access token was revoked\"}", "no sign-in: Mastodon no longer accepts this sign-in: The access token was revoked")
+        ] {
+            give(status, body)
+            assert core.calls.words(send(job)) == means
+        }
+        for a in core.calls.Desk.asked() { assert a.contains("Idempotency-Key: 20261222-0a1b2c3d4e") && a.ends_with("{\"status\":\"New teas\",\"visibility\":\"unlisted\"}") }
+    } } }
+}
+
+/// The posts of the account as its server lists them: how many minutes after the try, and the words.
+priv fn listed(all: [(i64, str)]) -> str {
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let (minutes, html) = all[i]
+        let at = if ground.dates.moment(AT) is .Some(t) { ground.dates.iso(std.time.Timestamp { ns: t.ns + minutes * 60_000_000_000 }) } else { "" }
+        out.push("{\"id\":\"$i\",\"created_at\":\"$at\",\"content\":${ground.js.compact(ground.js.of(html))},\"spoiler_text\":\"\",\"media_attachments\":[],\"url\":\"https://social.example/$i\"}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+test "an answer that got lost is found by the words since the try, and only when there is one of them" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let job = core.senders.a_job(harbor([]), core.senders.a_draft("Tea & <boats>\n\nwith @ana@far.example https://harbor.example/a", "{}"))
+        job.tried_at = AT
+        let html = "<p>Tea &amp; &lt;boats&gt;</p><p>with <span class=\"h-card\"><a href=\"https://far.example/@ana\">@<span>ana</span></a></span> <a href=\"https://harbor.example/a\"><span class=\"invisible\">https://</span><span>harbor.example/a</span></a></p>"
+        let there: core.platforms.Found = .There { id: "1", url: .Some("https://social.example/1") }
+        for (all, is_there) in [
+            ([(2i64, "<p>Other</p>"), (1, html.clone()), (-1441, html.clone())], true), ([(2, "<p>Other</p>"), (1, html.clone()), (2, html.clone())], false)
+            ([(2, "<p>Other</p>"), (-1441, html.clone()), (-2881, html.clone())], false), ([(2, "<p>Other</p>"), (1, "<p>Tea</p>"), (1, "")], false)
+        ] {
+            give(200, listed(all))
+            let found = look_up(job)
+            assert if is_there { found == there } else { found is .NobodyKnows { .. } }
+        }
+        give(503, "{}")
+        assert look_up(job) is .NobodyKnows { .. }
+        // Nothing that could tell it from another one: nobody is asked.
+        let asked = core.calls.Desk.asked().len()
+        job.tried_at = ""
+        assert look_up(job) is .NobodyKnows { .. }
+        job.tried_at = AT
+        job.draft.text = " "
+        assert look_up(job) is .NobodyKnows { .. } && core.calls.Desk.asked().len() == asked
+    } } }
+}
+
+test "a server is known by what people type, and by nothing that leads elsewhere" {
+    for (typed, server) in [
+        ("mastodon.social", "https://mastodon.social"), (" https://Mastodon.Social/@harbor ", "https://mastodon.social"), ("@harbor@mastodon.social", "https://mastodon.social"), ("harbor@mastodon.social", "https://mastodon.social")
+        ("http://localhost:4950", "http://localhost:4950"), ("social.example:8443", "https://social.example:8443")
+    ] { assert server_from(typed) == .Some(server.clone()) }
+    for odd in ["", "mastodon", "http://mastodon.social", "https://me:pw@mastodon.social", "ftp://mastodon.social", "a b.example", "javascript:alert(1)"] { assert server_from(odd) is .None }
+}
+
+test "a key that may not post is refused while it is typed in, and an app's address goes back to where it came from" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let typed = core.senders.facts([("server", "social.example"), ("key", "a-key-of-harbor-coffee")])
+        give(200, "{\"id\":\"7\",\"username\":\"harbor\"}")
+        give(200, "{\"scopes\":[\"read\",\"write:media\"]}")
+        assert (try connect(typed)).err() is .Some(no) && no.why.contains("tick write:statuses, save")
+        give(200, "{\"id\":\"7\",\"username\":\"harbor\"}")
+        give(404, "{}")
+        give(200, "{\"domain\":\"far.example\",\"configuration\":{\"statuses\":{\"max_characters\":5000}}}")
+        let new = connect(typed)?
+        assert new.id == "mastodon:social.example:7" && new.name == "@harbor@far.example" && new.facts.lookup("letters") == .Some("5000") && new.facts.lookup("pictures") == .Some("4")
+        give(301, "")
+        assert (try connect(typed)).err() is .Some(no) && no.why.starts_with("That address leads on to another one.")
+    } } }
+}

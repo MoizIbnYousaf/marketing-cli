@@ -1,0 +1,34 @@
+/// The CMO's own page: how the marketing goes, the gaps that wait for a yes, and what each sentence rests on.
+/// `marketing/notebook.json` holds it, `marketing/NOTEBOOK.md` shows it to people.
+namespace core.notebook
+
+/// `area`: the area that measures it, and its page in Studio; "" when it has neither. `days`: after so many a
+/// judgement is old.
+pub struct Part { pub part: str, pub name: str, pub stage: core.growth.Stage, pub area: str, pub skill: str, pub days: i64 }
+
+/// The one list of what marketing is made of.
+pub const PARTS: [Part; 14] = [
+    .{ part: "search", name: "Search", stage: .Reach, area: "seo", skill: "seo-audit", days: 30 }
+    .{ part: "ai", name: "AI answers", stage: .Reach, area: "aeo", skill: "ai-seo", days: 30 }
+    .{ part: "posts", name: "Posts", stage: .Reach, area: "posts", skill: "social-campaign", days: 14 }
+    .{ part: "asks", name: "Where buyers ask", stage: .Reach, area: "", skill: "audience-research", days: 30 }
+    .{ part: "listed", name: "Maps, lists and stores", stage: .Reach, area: "", skill: "off-page-seo", days: 60 }
+    .{ part: "letters", name: "Letters", stage: .Reach, area: "leads", skill: "lead-generation", days: 30 }
+    .{ part: "ads", name: "Ads", stage: .Reach, area: "", skill: "ads", days: 60 }
+    .{ part: "page", name: "Your website", stage: .Act, area: "", skill: "page-cro", days: 30 }
+    .{ part: "count", name: "Counting", stage: .Act, area: "results", skill: "conversion-tracking", days: 60 }
+    .{ part: "price", name: "Price", stage: .Buy, area: "", skill: "pricing-strategy", days: 60 }
+    .{ part: "proof", name: "Proof and reviews", stage: .Buy, area: "", skill: "direct-response-copy", days: 60 }
+    .{ part: "email", name: "Email", stage: .Buy, area: "", skill: "email-sequences", days: 60 }
+    .{ part: "stay", name: "Keeping customers", stage: .Stay, area: "", skill: "churn-prevention", days: 30 }
+    .{ part: "friends", name: "Word of mouth", stage: .Stay, area: "", skill: "referral-program", days: 60 }
+]
+
+pub fn part_of(name: str) -> Option<Part> {
+    for p in PARTS { if p.part == name { return .Some(p.clone()) } }
+    .None
+}
+/// What the person reads for a part, such as "Your website".
+pub fn name_of(part: str) -> str { if part_of(part) is .Some(p) { p.name.clone() } else { part.clone() } }
+/// "search, ai, posts" and all the others.
+pub fn part_names() -> Vec<str> { [p.part.clone() for p in PARTS] }

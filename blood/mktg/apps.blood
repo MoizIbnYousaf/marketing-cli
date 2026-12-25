@@ -1,0 +1,35 @@
+/// What the commands share that look after the agent apps: `update`, `setup`, `cleanup`, `init` and `doctor`.
+namespace mktg.apps
+
+pub bundle Look = { core.cleanup.Looking, ground.cmem.CMemory, mktg.inside.Files, mktg.place.Package }
+
+/// What marketing-cli is on this computer. Without its skills every copied one would look like one that is no longer made.
+pub fn ours() -> core.published.Ours needs { Look } fails { core.Refusal } {
+    let p = mktg.inside.files()
+    let package = mktg.place.Package.root()
+    if !core.disk.is_file("$package/${core.skills.MANIFEST}") { fail core.skills.not_at(package) }
+    .{ package, version: mktg.inside.version(p), list: ground.js.or_null(p.text("published.json") ?? "") }
+}
+
+/// The app that `--host` names, or `usual` without it. `.None` when it names none.
+pub fn asked(c: mktg.call.Call, usual: str) -> Option<str> needs { ground.text.Icu } { if c.has("--host") { core.hosts.asked(c.text("--host") ?? "") } else { .Some(usual.clone()) } }
+
+/// One, then many.
+pub fn count(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+/// `Codex, Cursor and Pi`.
+pub fn list(names: Vec<str>) -> str {
+    if names.len() < 2 { return std.text.join(names, "") }
+    "${std.text.join([names[i].clone() for i in 0..names.len() - 1], ", ")} and ${names[names.len() - 1]}"
+}
+
+/// Runs the installers of the apps that need it, and says which one is running.
+pub fn add(look: core.host_report.Look, reports: [core.host_report.Report], s: mktg.call.Shared) -> Vec<core.host_report.Added> needs { core.cleanup.Looking, std.sys.Process, std.sys.Stdio } {
+    let out: Vec<core.host_report.Added> = []
+    for r in reports {
+        if !r.needs_plugin() { continue }
+        if !s.json { mktg.output.aside("  ${r.name}: running its plugin installer...") }
+        out.push(look.add(r))
+    }
+    out
+}

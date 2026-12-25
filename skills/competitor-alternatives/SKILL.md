@@ -1,6 +1,6 @@
 ---
 name: competitor-alternatives
-description: "Create honest 'X vs Y' and 'X alternatives' SEO pages with comparison tables and FAQPage/ItemList schema. Answers: which rival keywords are worth targeting and how do we compare fairly without sounding biased? For internal competitor research first, see competitive-intel. For general blog posts, see seo-content."
+description: "Write a fair page that compares us with a rival: 'us vs them', 'alternatives to them', or two others side by side, for people who are about to choose. With checked facts, real prices, a clear answer who should take which, and markup for search. Use for: a comparison page, a vs page, an alternatives page, people compare us with X, show how we differ from X, win customers who leave X. To find out about rivals first, see competitive-intel. For many such pages at once, see seo-machine."
 category: seo
 tier: nice-to-have
 reads:
@@ -9,325 +9,125 @@ reads:
   - brand/voice-profile.md
   - brand/audience.md
   - brand/landscape.md
+  - brand/learnings.md
 writes:
-  - campaigns/comparisons/vs/{competitor}-vs-{product}.md
-  - campaigns/comparisons/alternatives/{competitor}-alternatives.md
-triggers:
-  - alternatives page
-  - vs page
-  - comparison page
-  - competitor alternatives
-  - X vs Y
-  - compete with
-  - competitor search traffic
-  - brand comparison
-  - capture traffic
-allowed-tools: []
+  - marketing/comparisons/vs/{competitor}-vs-{product}.md
+  - marketing/comparisons/alternatives/{competitor}-alternatives.md
 ---
 
-# Competitor Alternatives Pages
+# Comparison pages
 
-## Purpose
+Whoever searches "X or Y" has decided to buy and only wants to know which. They know that you wrote the page yourself, so they look for the place where you cheat. The page wins when it helps somebody to choose, also when that is the other one.
 
-People searching "[Competitor] alternatives" or "[Product] vs [Competitor]" have high purchase intent. They already know the category — they're choosing. This skill captures that traffic with structured comparison content that ranks and converts.
+One page about one rival, finished and checked, is worth more than ten tables with ticks.
 
-## On Activation
+## Start
 
-1. Read `brand/` directory: load `competitors.md`, `positioning.md`, `voice-profile.md`, `audience.md` if present.
-2. Show what loaded:
+Read `brand/competitors.md`, `positioning.md`, `voice-profile.md`, `audience.md`, and `learnings.md` if they are there.
 
-## Backend Selection
-
-Prefer OpenSEO `find_serp_competitors` / `get_serp_results` (via `openseo`) when configured; otherwise Exa SERP scrape with overlap `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
-
-```
-Brand context loaded:
-├── Competitors    ✓/✗  ({N} competitors profiled)
-├── Positioning    ✓/✗  ("{primary angle}")
-├── Voice Profile  ✓/✗
-└── Audience       ✓/✗
-```
-3. If `competitors.md` is missing: suggest running `/competitive-intel` first, or ask user to provide competitor names, pricing, and key differentiators.
-4. If `positioning.md` is missing: ask for the product's primary value prop and target audience.
-5. Ask which competitors to create pages for (or "all" from competitors.md).
-6. Read `brand/landscape.md` if it exists — check the Claims Blacklist before making ecosystem or competitive claims. If stale (>14 days) or missing, warn that market claims may be outdated.
-
-## Reads
-
-- `brand/competitors.md` — Known competitors, their positioning, pricing, weaknesses
-- `brand/positioning.md` — Your product's unique value props, differentiators, target audience
-- `brand/voice-profile.md` — Tone for comparison copy
-- `brand/audience.md` — Who is choosing between you and competitors
-
-## Depends On
-
-- `competitive-intel` — Should have competitor research completed first (not hard-blocked — can proceed with user-provided data)
+- **No facts about the rival?** Do steps 1 to 3 of this work here for the one rival. For all of them, `competitive-intel` comes first.
+- **No positioning?** Ask one thing: "Who took you over them, and why?"
+- **Claims.** `mktg brand claims --json` lists what must not be said about the market. When `brand/landscape.md` is missing or older than 14 days, write nothing like "the only one" or "the most used".
 
 ## Workflow
 
-### Step 1: Identify Comparison Queries
+**Trigger:** "write a page about us and a competitor", "write a page comparing us with somebody", "show how we compare", "people look for something instead of a rival"
 
-Pull from `competitors.md` and generate the full keyword set:
+### 1. Choose the page
 
-- `[competitor] alternatives` (highest volume)
-- `[competitor] vs [your product]` (branded)
-- `[your product] vs [competitor]` (branded reverse)
-- `best [category] tools` (category)
-- `[competitor] review` (review intent)
-- `[competitor] pricing` (price-sensitive)
+| People search | Page | Take it when |
+|---|---|---|
+| "[rival] vs [us]", "[rival] or [us]" | **Us and them** | Buyers name this rival in talks, and our name is searched a little |
+| "[rival] alternative", "instead of [rival]" | **Alternatives to them** | They are much better known. This is the usual first page for a small company |
+| "[rival A] vs [rival B]" | **Two others** | Nobody knows us yet. We are the third option, and say so |
 
-Prioritize by: search volume estimate > purchase intent > your win rate against that competitor.
+`mktg seo ideas "[rival] alternative" --dry-run --json` says what the volume costs to ask. Without numbers, look at what comes up with `firecrawl_search` or your own search: does anybody answer the question at all? Take the rival whose customers would be happiest with us. That is not always the biggest.
 
-### If Web Search Is Unavailable
+### 2. Get the facts, today
 
-Use data from brand/competitors.md if it exists. Ask the user directly for: competitor pricing, key strengths/weaknesses, and notable reviews or complaints they've seen. Note limitation: 'Competitor data is based on provided context, not live research. Verify current pricing and features before publishing.'
+Open their front page, price page, terms and help pages, with Firecrawl (`firecrawl_scrape`) or your own page reading. For each thing the buyer decides on, write down what is there, the address and the day. Then the same for us, just as strictly. Take five to eight things that really decide, in the order the buyer asks about them.
 
-### Step 2: Research Each Competitor
+- **Price:** work out one real case for both. "Two people, two cups a day, one month: 34 against 41 dollars, delivery included." That says more than any list of plans.
+- **Not found** is written as "not stated on their site (day)". Never "no".
+- **What their customers say:** praise and complaints that several people share, with the place. No names of private people, and no quote without a source.
 
-For each competitor page, gather:
+Without the web: ask for their price page as a copy or screenshot, and put the day on it. A price from your memory does not go on the page.
 
-- **Core product** — What they actually do (one sentence)
-- **Pricing** — Free tier, paid plans, enterprise
-- **Strengths** — 3-5 genuine strengths (be honest, builds credibility)
-- **Weaknesses** — 3-5 real weaknesses (factual, not snarky)
-- **Best for** — Their ideal customer profile
-- **Not ideal for** — Where they fall short (your opportunity)
-- **Key reviews** — G2, Capterra, Reddit sentiment summary
+### 3. Where are they better?
 
-### Step 3: Write the Comparison Page
+Write this before the rest. At least one point, usually two or three, and each one real: a thing they have and we do not, a customer who is better off there. Their customers praise it, or our own lost buyers named it. A weakness that is none ("we care too much") is worse than no point.
 
-Structure for each page:
+Can you not find any? Then you do not know them well enough yet.
 
-```markdown
----
-title: "[Competitor] vs [Your Product]: Honest Comparison [Year]"
-description: "Comparing [Competitor] and [Your Product] on features, pricing, and ease of use. See which is right for your needs."
-slug: /compare/[competitor]-vs-[your-product]
-schema: ComparisonPage
----
+### 4. Write
 
-## TL;DR
-
-[2-3 sentence verdict. Be specific about WHO should pick which tool.]
-
-## Quick Comparison
-
-| Feature | [Your Product] | [Competitor] |
-|---------|---------------|--------------|
-| [Feature 1] | [Status/Detail] | [Status/Detail] |
-| [Feature 2] | [Status/Detail] | [Status/Detail] |
-| Pricing starts at | $X/mo | $Y/mo |
-| Free tier | Yes/No | Yes/No |
-| Best for | [Audience] | [Audience] |
-
-## [Your Product] Overview
-[2-3 paragraphs. Lead with your strongest differentiator against THIS specific competitor.]
-
-## [Competitor] Overview
-[2-3 paragraphs. Fair and accurate. Acknowledge their strengths.]
-
-## Feature-by-Feature Breakdown
-
-### [Category 1]
-[Detailed comparison with specifics, not vague claims]
-
-### [Category 2]
-[Same pattern]
-
-## Pricing Comparison
-[Side-by-side pricing breakdown. Include hidden costs, overage fees, feature gates.]
-
-## Verdict: Which Should You Choose?
-
-**Choose [Your Product] if:**
-- [Specific use case 1]
-- [Specific use case 2]
-- [Specific use case 3]
-
-**Choose [Competitor] if:** (**REQUIRED — 3 honest tradeoffs minimum**)
-- [Specific use case where they genuinely win — cite the feature, not a vague claim]
-- [Another honest scenario — name the situation concretely]
-- [A third where they're objectively better — pricing tier, integration, niche capability]
-
-> **Honesty section is non-negotiable.** Three concrete, verifiable scenarios where the competitor wins. This is the section that earns the reader's trust — and the section AI Overviews and ChatGPT cite when picking which comparison page to surface. Pages without it underperform measurably on both ranking AND conversion. "We're better at everything" reads as marketing copy; "they're better at X, Y, Z but we're better at A, B, C" reads as a real comparison.
-
-## Ready to try [Your Product]?
-[CTA — free trial, demo, or signup. Match to the comparison context.]
-```
-
-### Step 4: Write the Alternatives Roundup
-
-For the "[Your Product] alternatives" defensive page and "[Competitor] alternatives" offensive pages:
+Order for **us and them**. The [other two pages, and a part about moving over](references/templates.md): read it when you write one of those.
 
 ```markdown
 ---
-title: "Best [Competitor] Alternatives [Year]"
-description: "Looking for [Competitor] alternatives? Compare the top X options including pricing, features, and who each is best for."
-slug: /compare/[competitor]-alternatives
-schema: ItemList
+title: "<Harbor Coffee or Tide Roasters: which one for whom>"
+description: "<one sentence with the answer>"
+slug: /compare/<tide-roasters>-vs-<harbor-coffee>
+checked: <YYYY-MM-DD>
+status: draft
 ---
 
-## Why People Switch from [Competitor]
+# <Harbor Coffee or Tide Roasters?>
 
-[3-5 common reasons based on review mining — pricing, missing features, UX friction]
+**Short answer.** Take <Tide Roasters> if <you like to choose from forty kinds>.
+Take <Harbor Coffee> if <you want it to arrive before it runs out>.
+We are <Harbor Coffee>, so read this with that in mind. Prices and facts checked on <day>.
 
-## Best [Competitor] Alternatives
+| | <Harbor Coffee> | <Tide Roasters> |
+|---|---|---|
+| <What a month costs for two> | <$34, delivery included> | <$41, delivery $5 of it> |
+| <Roasted> | <after you order> | <not stated on their site> |
 
-### 1. [Your Product] — Best for [specific use case]
-**Pricing:** ...
-**Key difference:** ...
-**Best for:** ...
+## <The thing that decides most, as a question>
+<How each of them does it, what that means on an ordinary day, who is better off with which.>
 
-### 2. [Alternative 2] — Best for [different use case]
-[Same structure]
+## Where <Tide Roasters> is the better choice
+- <Exact case, and why>
 
-### 3-5. [More alternatives]
-[Same structure, be genuinely helpful]
+## Where we are
+- <Exact case, with the proof>
 
-## Comparison Table
-[Full matrix of all alternatives]
+## Moving over
+<What it takes, what is lost, how long.>
 
-## How to Choose
-[Decision framework based on use case, team size, budget]
+<One next step that fits: see the price for your case, or ask a question.>
 ```
 
-### Step 5: Schema Markup
+In the table stand facts and numbers, no ticks and no stars that we gave ourselves. Each row where we lose stays in.
 
-Add JSON-LD schema to each page:
+### 5. Markup
 
-- **VS pages** — Use `FAQPage` schema on the visible comparison FAQ (Google retired FAQ rich results in May 2026; the markup labels the content, it does not earn a SERP feature)
-- **Alternatives pages** — Use `ItemList` schema for the roundup
-- Both — Include `Article` schema with author, date, modified date
+`Article` with author and both days (published, changed). A list page also gets `ItemList`. `FAQPage` only when the questions stand on the page. No star ratings of our own product, and none of theirs copied over. This helps machines to read the page. It earns no place by itself.
 
-## Verdict Frameworks
+### 6. Save and link
 
-Use these to write honest, credible verdicts:
+Save as `marketing/comparisons/vs/<rival>-vs-<us>.md`, or `marketing/comparisons/alternatives/<rival>-alternatives.md`. Name two pages of the site that should link to it (prices, and the page about this use). Without a link nobody finds it, Google included.
 
-**The Acknowledger:** "While [Competitor] excels at [X], [Your Product] is purpose-built for [Y] — which matters more if you're [target use case]."
+## Check
 
-**The Segmenter:** "[Competitor] is the right choice for [persona A]. But if you're [persona B], [Your Product] will save you [specific outcome]."
-
-**The Switcher:** "If you're already using [Competitor] and frustrated by [common complaint], [Your Product] solves that with [specific feature]."
-
-## Brand Integration
-
-- **positioning.md** → Every comparison verdict ties back to the positioning angle. Don't just compare features — compare through the lens of your unique value proposition.
-- **competitors.md** → Use teardown data for accurate, specific claims. Vague comparisons destroy credibility. Cite specific features, pricing, and limitations.
-
-## CTA Templates
-
-**For clear wins:** "Start your free trial — most teams switch from [Competitor] in under an hour."
-
-**For close comparisons:** "Not sure yet? Try both free tiers and compare with your actual workflow."
-
-**For price-sensitive:** "Get [Competitor]-level features at [fraction] of the cost. See pricing."
-
-## Output
-
-Each comparison generates:
-- One markdown file per competitor (VS page)
-- One alternatives roundup page per competitor
-- One defensive "alternatives to [your product]" page
-- SEO metadata and schema markup included in frontmatter
-- Internal linking suggestions between comparison pages
-
-## File Output Format
-
-### Directory Structure
-
-```
-./campaigns/comparisons/
-├── vs/
-│   ├── {competitor-slug}-vs-{your-product-slug}.md
-│   └── ...
-├── alternatives/
-│   ├── {competitor-slug}-alternatives.md
-│   └── {your-product-slug}-alternatives.md  (defensive)
-└── index.md                                  (comparison hub page)
+```bash
+mktg lint copy marketing/comparisons/vs/<rival>-vs-<us>.md --json
 ```
 
-### Frontmatter (VS Pages)
+- Each fact about them has an address and a day in your notes, and you opened it today.
+- Read it as somebody who works for the rival. Which sentence would they object to, and would they be right?
+- Cover the names. Can you still tell who wrote it? Then it is not fair yet.
+- Their name stands in text. Their logo and their pictures do not.
 
-```yaml
----
-title: "{Competitor} vs {Your Product}: Honest Comparison {Year}"
-meta_description: "{150-160 chars}"
-slug: /compare/{competitor}-vs-{your-product}
-page_type: comparison
-competitor: "{Competitor Name}"
-date_created: "{YYYY-MM-DD}"
-last_updated: "{YYYY-MM-DD}"
-status: "draft"
-schema_faq: |
-  {FAQPage JSON-LD}
-schema_article: |
-  {Article JSON-LD}
----
-```
+## Hand back
 
-### Frontmatter (Alternatives Pages)
+Show the page, the points where they win, and what you could not check. It goes online after the person has read exactly that text and said yes: it speaks about another company by name.
 
-```yaml
----
-title: "Best {Competitor} Alternatives {Year}"
-meta_description: "{150-160 chars}"
-slug: /compare/{competitor}-alternatives
-page_type: alternatives
-competitor: "{Competitor Name}"
-alternatives_count: {number}
-date_created: "{YYYY-MM-DD}"
-last_updated: "{YYYY-MM-DD}"
-status: "draft"
-schema_itemlist: |
-  {ItemList JSON-LD}
-schema_article: |
-  {Article JSON-LD}
----
-```
-
----
-
-## Quality Checks
-
-- [ ] Every competitor strength acknowledged (credibility)
-- [ ] **Honesty section present with ≥3 concrete tradeoffs where the competitor wins** (non-negotiable — pages without this underperform)
-- [ ] Feature claims are specific, not vague ("AI-powered" means nothing)
-- [ ] Pricing is current and includes all tiers
-- [ ] Verdict is genuinely helpful, not just "pick us"
-- [ ] Schema markup validates
-- [ ] CTAs match the comparison context
-- [ ] No competitor trademark violations in meta titles
-- [ ] Files saved to correct paths with complete frontmatter
-
----
+To `/cmo`: the page, the search it is for, the day it was checked. Then `mktg seo set --follow "<the search>"`, and `mktg compete watch <their address>` for changes. That sees titles and headings, never a price inside the page, so look at the prices yourself every three months and change the day. Save which point won or lost buyers with `mktg brand append-learning`.
 
 ## Anti-Patterns
 
-- **Snark destroys credibility.** Backhanded compliments ("Competitor is fine if you don't need real features") make you look petty, not confident. Genuine respect for competitors makes your wins land harder — the reader trusts you more when you're fair.
-- **Unverifiable claims undermine everything.** "Our platform is 10x faster" without benchmarks reads as marketing fluff. Readers researching alternatives are already skeptical — every claim needs evidence (benchmark, case study, specific feature comparison).
-- **Acknowledging competitor strengths builds trust.** Readers know competitors aren't terrible — they're actively considering them. Trying to make competitors look bad makes your content look biased. Honest acknowledgment is what makes your differentiators credible.
-- **Stale pricing erodes trust instantly.** If a reader checks and your pricing is wrong, they'll question everything else on the page. When you can't verify current pricing, say "as of {date}" and note it may have changed — this is more trustworthy than confident-but-wrong numbers.
-- **Thin comparison pages are doorway pages.** A feature table with checkmarks and no analysis doesn't help anyone choose. Each page needs genuine insight about *when* to choose each option — that's what earns the ranking and the conversion.
-- **Skipping the honesty section breaks the trust contract.** Pages that claim "we win on every dimension" read as marketing copy. Readers researching alternatives are already skeptical of vendor-published comparisons — three honest tradeoffs where the competitor wins is the credibility move that lets your differentiators land. AI Overviews and ChatGPT cite honest pages over self-serving ones because they're more useful to the searcher. The honesty section isn't a generosity; it's a positioning lever.
-
----
-
-## Error States
-
-- **No competitors.md:** Ask user for competitor names and key info. Suggest running `/competitive-intel` first for thorough research. Can proceed with user-provided data.
-- **No positioning.md:** Ask user for their product's value prop, target audience, and key differentiators. Comparison quality will be lower without clear positioning.
-- **No web search available:** Use data from brand/competitors.md. Ask user directly for current pricing and recent product changes. Note: "Competitor data based on provided context — verify current pricing and features before publishing."
-- **Incomplete competitor data:** Generate pages for competitors with sufficient data, skip others. Note which competitors need more research.
-- **Can't save files:** Display content for manual copy. Suggest checking write permissions.
-
----
-
-## Chain Offers
-
-After saving, suggest:
-
-- `/competitive-intel` — deepen research on specific competitors
-- `/seo-content` — create supporting content (e.g., "[category] buyer's guide")
-- `/page-cro` — optimize comparison pages for conversion
-- `/content-atomizer` — distribute comparison insights across social channels
-- "Update" — refresh pricing and features periodically
+- **Win every row.** Nobody believes it, and the one true advantage is lost among them.
+- **Put them down.** "Fine if you do not need much" says more about us than about them.
+- **Promise what nobody measured.** "Most switch within an hour" needs somebody who counted.
+- **One page for each rival by changing the name.** Such pages say nothing, and Google's spam rules are written against them.

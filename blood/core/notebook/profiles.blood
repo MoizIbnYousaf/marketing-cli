@@ -1,0 +1,61 @@
+/// When they last posted. Some places keep a list of the newest posts for feed readers, and the program reads that. The
+/// others show a program nothing it can be sure of, so it says what somebody with a browser should take from them.
+namespace core.notebook
+
+/// `last`: the day of their newest post. `.None` when nobody could read it.
+struct ProfileSeen { platform: str, last: Option<str>, seen: Seen }
+
+const ONLY_PEOPLE: str = "It shows itself to people only. Do not try to get past that. A picture of the profile from them is enough"
+const NO_DAYS: str = "Open this once and take the number of followers and what the profile says. It shows no days, so do not judge how often they post"
+const COULD_NOT: str = "The program could not read this one. Open it once and take the day of the last post"
+/// What an agent takes from a place that the program cannot read.
+const TO_OPEN: [(str, str); 6] = [
+    ("linkedin", "Open this once and take the age of the last post"), ("instagram", NO_DAYS), ("threads", NO_DAYS)
+    ("x", ONLY_PEOPLE), ("tiktok", ONLY_PEOPLE), ("facebook", ONLY_PEOPLE)
+]
+priv fn to_open(platform: str) -> Option<str> { for (name, how) in TO_OPEN { if name == platform { return .Some(how.clone()) } }; .None }
+/// Places where people post, the ones this can say something about.
+fn can_look(p: core.profiles.Profile) -> bool { p.platform is "bluesky" | "mastodon" | "youtube" || to_open(p.platform) is .Some(_) }
+
+/// Where a place lists the newest posts of a profile. YouTube names a channel by its handle and lists its videos by its
+/// number.
+priv fn feed_of(platform: str, url: str, mut visitor: core.site.visit.Visitor) -> Option<str> needs { core.site.visit.Web } {
+    if platform == "bluesky" { return .Some("$url/rss") }
+    if platform == "mastodon" { return .Some("$url.rss") }
+    let named = ground.rx.of(r#"(?:\/channel\/|"channelId":")(UC[\w-]{22})"#, "")
+    let text = if named.test(url) { url.clone() } else { let .Some(got) = core.site.walk.one_page(url, mut visitor) else { return .None }; got.body.clone() }
+    let .Some(f) = named.first(text, 0) else { return .None }
+    .Some("https://www.youtube.com/feeds/videos.xml?channel_id=${f.text(text, 1)}")
+}
+
+/// The days of the posts in a list, the newest first. The list itself has a day too, and that one is no post.
+fn days_in(feed: str) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    let posts = ground.rx.of(r"<(?:item|entry)[\s>]", "").split(feed)
+    for i in 1..posts.len() {
+        let f = ground.rx.of(r"<(?:pubDate|published)>([^<]+)<", "").first(posts[i], 0) ?? continue
+        let said = ground.text.trim(f.text(posts[i], 1))
+        let at = ground.dates.moment(said) ?? ground.dates.of_mail(said) ?? continue
+        out.push(core.days.local(at))
+    }
+    out.sort_by({ a, b => std.text.cmp(b, a) })
+    out
+}
+
+const LATELY: i64 = 30
+fn look_at_profile(p: core.profiles.Profile, mut visitor: core.site.visit.Visitor, today: str) -> ProfileSeen needs { core.site.visit.Web } {
+    let url = ground.text.without_end(p.url, "/")
+    let out = ProfileSeen { platform: p.platform.clone(), last: .None, seen: .{ id: p.platform.clone(), part: "posts", text: .None, url: url.clone(), at: today.clone() } }
+    if to_open(p.platform) is .Some(how) { out.seen.open = .Some(how); return out }
+    let days: Vec<str> = []
+    if feed_of(p.platform, url, mut visitor) is .Some(feed) && core.site.walk.one_page(feed, mut visitor) is .Some(got) { days = days_in(got.body) }
+    // A day that is still to come is none that anybody posted on.
+    let .Some(last) = days.get_cloned(0) else { out.seen.open = .Some(COULD_NOT.clone()); return out }
+    if core.days.is_after(last, today) { out.seen.open = .Some(COULD_NOT.clone()); return out }
+    let lately: u64 = 0
+    for d in days { if core.days.between(d, today) <= LATELY { lately += 1 } }
+    let often = if lately == 0 { "None in the last $LATELY days" } else { "${if lately == days.len() { "At least " } else { "" }}$lately in the last $LATELY days" }
+    out.last = .Some(last.clone())
+    out.seen.text = .Some("The last post on ${core.places.name(p.platform)} was on ${core.days.plain(last, today)}. $often.")
+    out
+}

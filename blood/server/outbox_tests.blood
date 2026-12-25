@@ -1,0 +1,118 @@
+/// Server-layer authorization, command handoff and outbox sync for `outbox.browser` and `outbox.receipt`.
+namespace server
+
+priv shareable service BrowserLog {
+    fn record(args: Vec<str>)
+    fn seen() -> Vec<Vec<str>>
+}
+priv layer BrowserLog.Kept: BrowserLog {
+    let calls: std.sync.Mutex<Vec<Vec<str>>> = std.sync.Mutex.new<Vec<Vec<str>>>([])
+    fn record(args: Vec<str>) { std.sync.Mutex.with(calls, { mut v => v.push(args.clone()) }) }
+    fn seen() -> Vec<Vec<str>> { std.sync.Mutex.with(calls, { v => v.clone() }) }
+}
+priv layer BrowserMktg: server.command.Mktg needs { BrowserLog } {
+    fn run(args: Vec<str>, _yes: server.command.Yes, _ms: u64) -> server.command.Said {
+        BrowserLog.record(args)
+        let dry = args.contains("--dry-run")
+        let id = args.get_cloned(2) ?? ""
+        .Data(ground.js.ours("{\"post\":\"$id\",\"link\":\"https://x.com/intent/post?text=\",\"words\":\"Check @harbor.\",\"opened\":${if dry { "false" } else { "true" }},\"copied\":false,\"folder\":null,\"next\":{\"id\":\"browser\",\"who\":\"agent\",\"do\":[]}}"))
+    }
+    fn told(_args: Vec<str>, _given: server.command.Given, _ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn start(_args: Vec<str>, _yes: server.command.Yes, _ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+}
+
+test "outbox.browser enforces CMO or person access, validates ids and notifies outbox sync" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("server-outbox-browser")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = ground.files.real(tmp.path())
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, NoLimit, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, BrowserLog.Kept, BrowserMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let id = "20261224-ab01234567"
+
+            // Without an active CMO, an agent cannot invoke outbox.browser.
+            let no_cmo = call(does("outbox.browser", "{\"agent\":\"codex\",\"id\":\"$id\"}", false), project)
+            assert no_cmo.status == 409 && no_cmo.body_text()?.contains("\"code\":\"NO_CMO\"")
+            assert BrowserLog.seen().is_empty() && server.turns.Turns.outbox_over() == 0
+
+            // The person can preview (no outbox sync bump) and reserve (bumps outbox sync).
+            let dry_person = call(does("outbox.browser", "{\"id\":\"$id\"}", true, "?dryRun=true"), project)
+            assert dry_person.status == 200 && server.turns.Turns.outbox_over() == 0
+            assert BrowserLog.seen() == [["outbox", "browser", id.clone(), "--dry-run"]]
+
+            let live_person = call(does("outbox.browser", "{\"id\":\"$id\"}", true), project)
+            assert live_person.status == 200 && server.turns.Turns.outbox_over() == 1
+            assert BrowserLog.seen().len() == 2 && BrowserLog.seen()[1] == ["outbox", "browser", id.clone()]
+
+            // Invalid outbox id is refused before calling mktg.
+            let bad_id = call(does("outbox.browser", "{\"id\":\"not-an-id\"}", true), project)
+            assert bad_id.status == 400 && bad_id.body_text()?.contains("\"code\":\"INVALID_RESOURCE_ID\"")
+            assert BrowserLog.seen().len() == 2 && server.turns.Turns.outbox_over() == 1
+
+            // Active CMO succeeds; another agent is refused.
+            assert call(does("cmo.take", "{\"agent\":\"codex\"}", false), project).status == 200
+            let other = call(does("outbox.browser", "{\"agent\":\"gemini\",\"id\":\"$id\"}", false), project)
+            assert other.status == 409 && BrowserLog.seen().len() == 2 && server.turns.Turns.outbox_over() == 1
+
+            let cmo_ok = call(does("outbox.browser", "{\"agent\":\"codex\",\"id\":\"$id\"}", false), project)
+            assert cmo_ok.status == 200 && BrowserLog.seen().len() == 3 && server.turns.Turns.outbox_over() == 2
+        }
+    }
+}
+
+test "outbox.receipt is CMO-only, validates the reserved handoff and marks the outbox post sent" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("server-outbox-receipt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = ground.files.real(tmp.path())
+        let project = "$root/shop"
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.make_dir_all(home)?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), home.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, NoLimit, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            assert call(does("cmo.take", "{\"agent\":\"codex\"}", false), project).status == 200
+
+            let id = "20261224-cd01234567"
+            let reserved = "2026-01-01T12:00:00.000Z"
+            let verified = core.now()
+            let folder = core.sending.folder_of(home, id)
+            let post_json = "{\"version\":1,\"id\":\"$id\",\"project\":${std.json.encode(project.clone())},\"campaign\":\"launch\",\"platform\":\"x\",\"account\":{\"id\":\"x\",\"name\":\"@harbor\"},\"draft\":{\"text\":\"Fresh roast\",\"title\":null,\"media\":[],\"options\":{}},\"sendAt\":\"$reserved\",\"createdAt\":\"$reserved\",\"state\":\"yours\",\"tries\":0,\"mayBeOut\":false,\"nextTryAt\":null,\"detail\":\"Reserved for Terminal Browser.\",\"remoteId\":null,\"url\":null,\"changedAt\":\"$reserved\",\"browserAt\":\"$reserved\"}\n"
+            ground.files.write_whole("$folder/post.json", post_json)?
+
+            let fields = "\"id\":\"$id\",\"account\":\"@harbor\",\"platform\":\"x\",\"url\":\"https://x.com/harbor/status/123456789\",\"reservedAt\":\"$reserved\",\"verifiedAt\":\"$verified\""
+            let person_body = "{$fields}"
+            let body = "{\"agent\":\"codex\",$fields}"
+            // Person cannot call a CMO-only action.
+            let as_person = call(does("outbox.receipt", person_body, true), project)
+            assert as_person.status == 403 && as_person.body_text()?.contains("\"code\":\"UNAUTHORIZED\"")
+
+            // Dry run validates without writing or bumping outbox_over.
+            let dry = call(does("outbox.receipt", body, false, "?dryRun=true"), project)
+            assert dry.status == 200 && server.turns.Turns.outbox_over() == 0
+            assert core.sending.one(home, id) is .Some(before) && before.state == .Yours
+
+            // Wrong handle in permalink is refused.
+            let wrong_url = body.replace("/harbor/", "/someoneelse/")
+            let bad = call(does("outbox.receipt", wrong_url, false), project)
+            assert bad.status >= 400 && server.turns.Turns.outbox_over() == 0
+
+            // Live receipt marks the outbox post sent and bumps outbox_over; replay is idempotent.
+            let ok = call(does("outbox.receipt", body, false), project)
+            assert ok.status == 200 && server.turns.Turns.outbox_over() == 1
+            assert core.sending.one(home, id) is .Some(after) && after.state == .Sent && after.url == .Some("https://x.com/harbor/status/123456789")
+            let replay = call(does("outbox.receipt", body, false), project)
+            assert replay.status == 200
+        }
+    }
+}

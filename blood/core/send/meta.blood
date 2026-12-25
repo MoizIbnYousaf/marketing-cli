@@ -1,0 +1,279 @@
+/// What Threads and Instagram share. Both belong to Meta and post alike: name the address of each picture or of the
+/// video, wait until Meta has fetched it, then publish.
+///
+/// Facts, read on 2026-12-22 at developers.facebook.com: documentation/threads (get-started/long-lived-tokens, posts,
+/// troubleshooting), documentation/instagram-platform (content-publishing, reference/refresh_access_token,
+/// reference/error-codes, reference/ig-container) and docs/graph-api/guides/error-handling.
+namespace core.meta
+
+/// One platform of Meta's, with the key to use there. `make` and `publish`: where a post is made and put out. `state`:
+/// the field that says how far it is, and `why` the one that says what went wrong.
+pub struct Desk { pub name: str, pub base: str, pub key: str, pub make: str = "", pub publish: str = "", pub state: str = "status", pub why: str = "error_message" }
+
+/// Meta's numbers for a sign-in that ended, too many calls and a passing problem, and the finer ones for a full day, a
+/// block, and what was refused because it was not ready or not found yet. For the last two Meta says to try again.
+const ENDED: [str; 2] = ["102", "190"]
+const BUSY: [str; 3] = ["4", "17", "341"]
+const PASSING: [str; 4] = ["-2", "-1", "1", "2"]
+const DAY_FULL: str = "2207042"
+const BLOCKED: str = "2207051"
+const NOT_READY: [str; 2] = ["2207008", "2207027"]
+
+/// About three and a half minutes in all. Meta says not to wait longer than five.
+const READY_WAITS: [u64; 11] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000]
+/// For a video, as the docs say: half a minute first, then once a minute, and no longer than five in all.
+const VIDEO_WAITS: [u64; 5] = [30_000, 60_000, 60_000, 60_000, 60_000]
+const SETTLE_WAITS: [u64; 3] = [1_000, 3_000, 10_000]
+
+// --- Asking
+
+/// The key goes in a header, so it is in no address except where Meta takes it nowhere else.
+priv fn Desk.ask(d: Desk, method: str, path: str, send: core.calls.Send) -> core.calls.Came needs { core.calls.Calls } {
+    core.calls.Ask { method: method.clone(), url: "${d.base}$path", headers: [("Authorization", "Bearer ${d.key}")], send: send.clone(), timeout_ms: 60_000 }.go()
+}
+pub fn Desk.get(d: Desk, path: str) -> core.calls.Came needs { core.calls.Calls } { d.ask("GET", path, .Nothing) }
+pub fn Desk.post(d: Desk, path: str, fields: [(str, str)]) -> core.calls.Came needs { core.calls.Calls } { d.ask("POST", path, .Fields { fields: fields.to_vec() }) }
+pub fn Desk.delete(d: Desk, path: str) -> core.calls.Came needs { core.calls.Calls } { d.ask("DELETE", path, .Nothing) }
+
+/// What it said, when it did what it was asked.
+pub fn good(came: core.calls.Came) -> Option<std.json.Value> { if came is .Reply { reply } && reply.status == 200 { .Some(reply.json.clone()) } else { .None } }
+pub fn field(came: core.calls.Came, path: [str]) -> Option<str> { if good(came) is .Some(json) { core.calls.field(json, path) } else { .None } }
+
+/// Read from the text itself: these numbers are longer than a JSON number can hold.
+pub fn number_in(came: core.calls.Came, name: str) -> Option<str> {
+    let .Reply { reply } = came else { return .None }
+    if reply.status != 200 { return .None }
+    let .Some(f) = ground.rx.of("\"$name\"\\s*:\\s*\"?(\\d+)[\"\\s,}]", "").first(reply.text, 0) else { return .None }
+    .Some(f.text(reply.text, 1))
+}
+pub fn is_number(id: str) -> bool { ground.text.is_digits(id) }
+
+/// Meta answers 400 to nearly everything and puts the meaning in a number. This puts it back in the status.
+priv fn meaning(status: u16, json: std.json.Value) -> u16 {
+    if status < 400 { return status }
+    let error = core.shape.child(json, "error")
+    let (code, finer) = (core.calls.field(error, ["code"]) ?? "", core.calls.field(error, ["error_subcode"]) ?? "")
+    if ENDED.any({ c => c == code }) { return 401 }
+    if finer == BLOCKED { return 403 }
+    if finer == DAY_FULL || BUSY.any({ c => c == code }) { return 429 }
+    if PASSING.any({ c => c == code }) || NOT_READY.any({ c => c == finer }) || core.shape.yes(error, "is_transient") { 500 } else { status }
+}
+pub fn failed(name: str, came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    let .Reply { reply } = came else { return core.calls.failure(name, came, .None, harmless) }
+    let error = core.shape.child(reply.json, "error")
+    let finer = core.calls.field(error, ["error_subcode"]) ?? ""
+    let words = core.calls.field(error, ["error_user_msg"]) ?? core.calls.field(error, ["message"]) ?? ""
+    core.calls.failure(name, .Reply { reply: reply.as(meaning(reply.status, reply.json)) }, .Some(words), harmless || NOT_READY.any({ c => c == finer }))
+}
+pub fn Desk.stopped(d: Desk, came: core.calls.Came) -> core.steps.Stopped needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } { .{ sent: failed(d.name, came, true) } }
+
+// --- The key
+
+pub struct Key { pub key: str, pub until: str }
+/// A key that lasts, out of the answer that gives it.
+pub fn key_in(came: core.calls.Came) -> Option<Key> needs { core.calls.Keys, std.sys.Clock } {
+    let .Reply { reply } = came else { return .None }
+    if reply.status != 200 { return .None }
+    let seconds = core.shape.count(reply.json, "expires_in").to_i64()
+    let .Some(key) = reply.key_at(["access_token"]) else { return .None }
+    if seconds == 0 { .None } else { .Some(Key { key: key.expose().to_owned(), until: core.steps.from_now(seconds * 1000) }) }
+}
+
+/// A key lasts 60 days and can be renewed from its second day. This does it once it is a week old, so every post keeps
+/// the sign-in alive. The old one goes on working, so when this does not come off, the old one is used. `address`: where
+/// Meta renews it, up to the key.
+pub fn fresh(start: core.accounts.Account, address: str) -> core.accounts.Account needs { core.steps.Sends } {
+    core.steps.renewed(start, false, { a => is_fresh(a) }, { a =>
+        let came = core.calls.Ask { method: "GET", url: "$address${core.calls.escaped(a.key("key"))}" }.go()
+        let .Some(k) = key_in(came) else { fail core.steps.no("${core.places.name(a.platform)} did not renew this sign-in.") }
+        let next = a.clone()
+        next.sign_in_until = .Some(k.until.clone())
+        next.keys.insert("key", std.Redacted.new<str>(k.key.clone()))
+        next
+    }) catch { core.steps.Stopped { .. } => start.clone() }
+}
+priv fn is_fresh(a: core.accounts.Account) -> bool needs { std.sys.Clock } {
+    let left = core.steps.left(a.sign_in_until ?? "")
+    left <= 0 || left >= 53 * core.steps.DAY
+}
+/// `who`: what is asked to see whether a sign-in still works.
+pub fn check(d: Desk, who: str) -> core.platforms.SignIn needs { core.steps.Sends } {
+    let came = d.get(who)
+    if good(came) is .Some(_) { .Works } else { failed(d.name, came, true).as_sign_in() }
+}
+pub fn no_key(key: str) -> bool { !ground.rx.of(r"^[\x21-\x7e]{40,}$", "").test(key) }
+pub const NO_KEY: str = "That is not an access token. It is one long line of letters and numbers from your Meta app. Never give your password."
+
+// --- What is already online
+
+/// An address that Meta's computers can open. `secure`: only over https.
+pub fn is_open(url: str, secure: bool) -> bool {
+    if !secure && ground.text.after(url, "http://") is .Some(rest) { return core.address.is_public("https://$rest") }
+    core.address.is_public(url)
+}
+/// What an address ends in, when that says for sure what the file is. One without such an ending is left for Meta to
+/// judge.
+pub fn ending(url: str) -> str {
+    let .Some(u) = (try std.url.parse(url)).ok() else { return "" }
+    let known = ground.rx.of(r"\.(jpe?g|png|gif|webp|heic|avif|tiff?|bmp|svg|pdf|mp4|mov|webm|mkv|avi|mpe?g)$", "i")
+    if known.first(u.path, 0) is .Some(f) { std.text.ascii_lower_str(f.text(u.path, 1)) } else { "" }
+}
+/// `None`: it is no list of texts, or an empty one.
+priv fn list_of_texts(v: std.json.Value) -> Option<Vec<str>> {
+    let all = core.shape.items(v)
+    let texts: Vec<str> = []
+    for one in all { texts.push((one.as_str() ?? return .None).clone()) }
+    if texts.is_empty() { .None } else { .Some(texts) }
+}
+
+/// `endings`: what the names of the pictures may end in.
+pub fn picture_problem(name: str, d: core.sending.Draft, most: u64, endings: [str]) -> Option<str> {
+    if !d.media.is_empty() {
+        let (what, at) = if core.parts.has_video(d.media) { ("video", "video_url") } else { ("picture", "picture_urls") }
+        return .Some("$name fetches ${what}s from a public web address and takes no file from this computer. Put the $what online and give its address in $at.")
+    }
+    let (given, words) = (core.shape.child(d.options, "picture_urls"), core.shape.child(d.options, "picture_descriptions"))
+    if given is .Null { return if words is .Null { .None } else { .Some("$name: picture_descriptions goes with picture_urls.") } }
+    let .Some(urls) = list_of_texts(given) else { return .Some("$name: picture_urls is a list of web addresses.") }
+    if urls.len() > most { return .Some("$name takes $most pictures, and this has ${urls.len()}.") }
+    for i in 0..urls.len() { if !is_open(urls[i], true) { return .Some("$name cannot fetch picture ${i + 1}. It needs a public address that starts with https://.") } }
+    for i in 0..urls.len() {
+        let end = ending(urls[i])
+        if end != "" && !endings.any({ e => e == end }) { return .Some("$name takes ${if endings.any({ e => e == "png" }) { "JPG and PNG" } else { "JPG" }} pictures, and picture ${i + 1} ends in .$end.") }
+    }
+    if words is .Null { return .None }
+    let one_each = "$name: picture_descriptions is a list with one description for each picture. Use \"\" for a picture without one."
+    let .Some(told) = list_of_texts(words) else { return .Some(one_each) }
+    if told.len() != urls.len() { return .Some(one_each) }
+    for w in told { if ground.text.units(w) > ALT { return .Some("$name takes $ALT letters to describe a picture, and one has ${ground.text.units(w)}.") } }
+    .None
+}
+const ALT: u64 = 1000
+
+/// Meta reads the file itself, so all that shows here is where it is and what its name ends in.
+pub fn video_problem(name: str, d: core.sending.Draft) -> Option<str> {
+    let video = core.shape.child(d.options, "video_url")
+    if video is .Null { return .None }
+    if !(core.shape.child(d.options, "picture_urls") is .Null) { return .Some("$name takes one video here, with no pictures next to it. Leave out video_url or picture_urls.") }
+    let url = video.as_str() ?? ""
+    if !is_open(url, true) { return .Some("$name cannot fetch this video. video_url is a public address that starts with https://.") }
+    let end = ending(url)
+    if end == "" || end == "mp4" || end == "mov" { .None } else { .Some("$name takes MP4 and MOV videos, and this one ends in .$end.") }
+}
+
+// --- A post
+
+/// How long is still waited for one post, for all of its parts together.
+struct Waits { all: Vec<u64>, used: u64 = 0 }
+priv fn Waits.next(mut w: Waits) -> Option<u64> {
+    w.used += 1
+    w.all.get_cloned(w.used - 1)
+}
+
+priv fn Desk.state_of(d: Desk, id: str) -> core.calls.Came needs { core.calls.Calls } { d.get("/$id?fields=${d.state},${d.why}") }
+
+/// Hands over one part of a post and waits until Meta has it. Nothing is public yet.
+priv fn make(d: Desk, fields: Vec<(str, str)>, mut waits: Waits, wait_first: bool) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let made = d.post(d.make, fields)
+    let .Some(id) = number_in(made, "id") else { fail d.stopped(made) }
+    let look = !wait_first
+    loop {
+        if look {
+            let came = d.state_of(id)
+            let state = field(came, [d.state.clone()]) ?? ""
+            if state == "FINISHED" { return id }
+            if state == "ERROR" || state == "EXPIRED" {
+                let why = core.calls.said(field(came, ["error_message"]) ?? field(came, ["status"]) ?? "")
+                fail core.steps.no("${d.name} could not get this post ready${if why == "" || why == state { "" } else { " ($why)" }}. Nothing is out.")
+            }
+            if state == "" { fail d.stopped(came) }
+        }
+        look = true
+        let .Some(ms) = waits.next() else { fail core.steps.no_yet("${d.name} is still getting this post ready. Nothing is out yet.", 300_000) }
+        core.steps.pause(ms)
+    }
+}
+pub fn make_video(d: Desk, fields: Vec<(str, str)>) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let waits = Waits { all: VIDEO_WAITS.to_vec() }
+    make(d, fields, mut waits, true)?
+}
+/// Makes the post out of its pictures: one on its own, or several in a row. `whole`: what belongs to the post. `one`:
+/// what every picture is told.
+pub fn make_post(d: Desk, draft: core.sending.Draft, whole: Vec<(str, str)>, one: Vec<(str, str)>) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (urls, words) = (core.shape.texts(draft.options, "picture_urls"), core.shape.texts(draft.options, "picture_descriptions"))
+    let waits = Waits { all: READY_WAITS.to_vec() }
+    let pictures: Vec<Vec<(str, str)>> = []
+    for i in 0..urls.len() {
+        let p = one.clone()
+        p.push(("image_url", core.address.href(urls[i])))
+        if (words.get_cloned(i) ?? "") != "" { p.push(("alt_text", words[i].clone())) }
+        pictures.push(p)
+    }
+    if pictures.len() < 2 {
+        let all = if pictures.is_empty() { one.clone() } else { pictures[0].clone() }
+        all.append_move(whole.clone())
+        return make(d, all, mut waits, false)?
+    }
+    let parts: Vec<str> = []
+    for p in pictures {
+        let part = p.clone()
+        part.push(("is_carousel_item", "true"))
+        parts.push(make(d, part, mut waits, false)?)
+    }
+    let all: Vec<(str, str)> = [("media_type", "CAROUSEL"), ("children", std.text.join(parts, ","))]
+    all.append_move(whole.clone())
+    make(d, all, mut waits, false)?
+}
+
+/// `id`: `None` when it is out and its number has to be found.
+pub struct Published { pub id: Option<str>, pub came: core.calls.Came }
+/// When the answer is unclear, Meta still knows whether the post is out.
+pub fn publish(d: Desk, id: str) -> Published needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let came = d.post(d.publish, [("creation_id", id.clone())])
+    let post = number_in(came, "id")
+    if post is .Some(_) { return Published { id: post, came } }
+    let sent = failed(d.name, came, false)
+    if sent is .No { .. } { fail core.steps.Stopped { sent } }
+    for wait in SETTLE_WAITS {
+        core.steps.pause(wait)
+        let state = field(d.state_of(id), [d.state.clone()]) ?? ""
+        if state == "PUBLISHED" { return Published { id: .None, came } }
+        if state == "ERROR" || state == "EXPIRED" { fail core.steps.no("${d.name} could not publish this post. Nothing is out.") }
+    }
+    fail core.steps.Stopped { sent }
+}
+/// Nobody can say where it is. A person has to look, and nothing may send it again.
+pub fn out_somewhere(name: str) -> core.platforms.Sent { .MayBeOut { detail: "$name says this post is out, but not which one it is. Look there, and do not send it again." } }
+
+// --- A post that is out
+
+/// The one post of this account with these words since then. `path`: the list, up to its fields. `words`: the field that
+/// has them. `None` when there is none or more than one, or when Meta did not say.
+pub fn found(d: Desk, path: str, words: str, text: str, since_ms: i64) -> Option<(str, Option<str>)> needs { core.steps.Sends } {
+    let .Some(json) = good(d.get("$path?fields=id,$words,permalink,timestamp&limit=25")) else { return .None }
+    let mine: Vec<(str, Option<str>)> = []
+    for p in core.shape.list(json, "data") {
+        let .Some(at) = moment(core.shape.said(p, "timestamp")) else { continue }
+        if at < since_ms || ground.text.trim(core.shape.said(p, words)) != ground.text.trim(text) { continue }
+        if core.calls.field(p, ["id"]) is .Some(id) { mine.push((id.clone(), core.shape.text(p, "permalink"))) }
+    }
+    if mine.len() == 1 { .Some(mine[0].clone()) } else { .None }
+}
+/// Meta writes the zone without its colon: 2026-12-22T09:00:00+0000.
+pub fn moment(text: str) -> Option<i64> {
+    let plain = ground.rx.of(r"([+-]\d{2})(\d{2})$", "").replace_all(text, { f => "${f.text(text, 1)}:${f.text(text, 2)}" })
+    if ground.dates.moment(plain) is .Some(at) { .Some(at.ns / 1_000_000) } else { .None }
+}
+pub fn look_up(d: Desk, path: str, words: str, job: core.platforms.Job) -> core.platforms.Found needs { core.steps.Sends } {
+    if job.since() is .Some(since) && found(d, path, words, job.draft.text, since) is .Some((id, url)) { return .There { id, url } }
+    .NobodyKnows { detail: "${d.name} does not show one post with these words on ${job.account.name}. Look there before you try again." }
+}
+
+/// One of Meta's numbers about a post: [{ name, values: [{ value }] }].
+pub fn insight(json: std.json.Value, name: str) -> Option<u64> {
+    for one in core.shape.list(json, "data") {
+        if core.shape.said(one, "name") != name { continue }
+        if core.calls.field(one, ["values", "0", "value"]) is .Some(n) { return .Some(ground.text.count(n) ?? 0) }
+    }
+    .None
+}

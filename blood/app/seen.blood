@@ -1,0 +1,371 @@
+/// A post the way people will meet it: who it is from, the picture, the words and the row under
+/// them, in the order that place puts them. It has no likes and no comments, because there are
+/// none yet.
+namespace studio
+
+/// The place of a playing video in a post preview.
+pub const VIDEO_PLACE: u32 = 5
+
+/// Side: beside the picture of who it is from. Page: across the card. Photo: the picture first.
+/// Clip: a tall video with the words on it. Watch: a wide video, and its title. Plain: the words and
+/// no more, for a place that has no look of its own here.
+@derive(Copy, Eq)
+enum How { Side, Page, Photo, Clip, Watch, Plain }
+
+struct Place {
+    how: How
+    row: Vec<Sign>
+    /// The line where the place stops, and people press "more". 0 is never.
+    fold: u64
+    /// Its ground in the dark.
+    night: u32
+}
+
+struct Sign { name: str, letter: str }
+
+const LIKE: Sign = Sign { name: "Like", letter: studio.signs.SEEN_LIKE }
+const HEART: Sign = Sign { name: "Heart", letter: studio.signs.SEEN_HEART }
+const COMMENT: Sign = Sign { name: "Comment", letter: studio.signs.SEEN_COMMENT }
+const REPOST: Sign = Sign { name: "Repost", letter: studio.signs.SEEN_REPOST }
+const SEND: Sign = Sign { name: "Send", letter: studio.signs.SEEN_SEND }
+const SAVE: Sign = Sign { name: "Save", letter: studio.signs.SEEN_SAVE }
+
+fn place_of(platform: str) -> Place {
+    match platform {
+        "x" => Place { how: .Side, row: [COMMENT, REPOST, HEART, SAVE], fold: 0, night: 0x000000 }
+        "threads" => Place { how: .Side, row: [HEART, COMMENT, REPOST, SEND], fold: 0, night: 0x101010 }
+        "bluesky" => Place { how: .Side, row: [COMMENT, REPOST, HEART], fold: 0, night: 0x151D28 }
+        "mastodon" => Place { how: .Side, row: [COMMENT, REPOST, HEART, SAVE], fold: 0, night: 0x181821 }
+        "linkedin" => Place { how: .Page, row: [LIKE, COMMENT, REPOST, SEND], fold: 3, night: 0x1B1F23 }
+        "facebook" => Place { how: .Page, row: [LIKE, COMMENT, SEND], fold: 5, night: 0x252728 }
+        "instagram" => Place { how: .Photo, row: [HEART, COMMENT, REPOST, SEND, SAVE], fold: 2, night: 0x0C1014 }
+        "tiktok" => Place { how: .Clip, row: [HEART, COMMENT, SAVE, SEND], fold: 0, night: 0x000000 }
+        "youtube" => Place { how: .Watch, row: [], fold: 0, night: 0x000000 }
+        "discord" => Place { how: .Side, row: [], fold: 0, night: 0x313338 }
+        "slack" => Place { how: .Side, row: [], fold: 0, night: 0x1A1D21 }
+        "telegram" => Place { how: .Side, row: [], fold: 0, night: 0x000000 }
+        _ => Place { how: .Plain, row: [], fold: 0, night: 0x18191C }
+    }
+}
+
+/// How high a line of the Mac's own letters is on a card. The page of a post has more air.
+pub fn Studio.tall(s: Studio, pt: f32) -> f32 { if s.here() == .Home { pt * 1.4 } else { OPEN_LINE } }
+/// Between a post and the edge of its preview, the line of that edge counted in.
+fn Studio.side(s: Studio) -> f32 { if s.here() == .Home { 15.0 } else { 14.0 } }
+/// How wide a picture is that reaches from edge to edge. On a card the edge is a line.
+fn Studio.edge_to_edge(s: Studio, wide: f32) -> f32 { if s.here() == .Home { wide - 2.0 } else { wide } }
+/// A picture that comes first is shown four wide and five high.
+const PHOTO: f32 = 340.0
+
+/// On a card it is a box of its own. On the page of a post it stands in the box with the platforms.
+pub fn as_seen(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, room: f32) {
+    let place = place_of(w.platform)
+    let look = s.look
+    let ground = if look.light == .Day { hex(0xFFFFFF) } else { hex(place.night) }
+    let is_card = s.here() == .Home
+    let is_review = s.here() == .Review
+    let photo_cap = if is_review { if v.vp().h <= 880.0 { 300.0 } else { 380.0 } } else { PHOTO }
+    let wide = if place.how == .Photo && room > photo_cap { photo_cap } else { room }
+    let shape = v.style(if !is_card { ui.Style { bg: .Some(ground), radius: 8.0, clip_children: true } } else { ui.Style { bg: .Some(ground), border: .Some(if s.draft_of(post) is .Some(_) { look.ink_2 } else { look.line_field }), border_w: 1.0, radius: 8.0, clip_children: true } })
+    let above: f32 = if place.how == .Watch { if is_card { 1.0 } else { 0.0 } } else if !is_card && !is_review { 11.5 } else if place.how == .Plain { 12.0 } else { s.side() }
+    let below: f32 = if !is_card && !is_review { 0.0 } else if place.how == .Plain { 10.0 } else { s.side() }
+    v.col("seen", ui.Box { style: shape, w: .Fixed(wide), h: .Hug, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: below } }) { mut v =>
+        match place.how {
+            .Side => beside(s, mut v, post, w, place, wide)
+            .Page => across(s, mut v, post, w, place, wide, ground)
+            .Photo => photo(s, mut v, post, w, place, wide, ground)
+            .Clip => clip(s, mut v, post, w, place, wide)
+            .Watch => watch(s, mut v, post, w, wide)
+            .Plain => {
+                let side: f32 = if is_card { 13.0 } else { 14.0 }
+                if post.media.len() > 0 {
+                    v.stack("media", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 10.0 } }) { mut v => media(s, mut v, post, wide - 2.0 * side, 260.0, 6.0) }
+                }
+                v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(side, 0.0) }) { mut v => text(s, mut v, post, w, wide - 2.0 * side, .None) }
+            }
+        }
+    }
+}
+
+priv fn beside(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, place: Place, wide: f32) {
+    let look = s.look
+    let room = wide - 2.0 * s.side() - 50.0
+    v.row("both", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v =>
+        face(s, mut v, 40.0)
+        v.col("rest", ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
+            v.row("who", ui.Box { w: .Fill, h: .Fixed(s.tall(14.0)), gap: 4.0, align: .Center }) { mut v =>
+                words(mut v, "name", s.home.project.name, ui.FACE_SEMIBOLD, 14.0, look.ink)
+                words(mut v, "now", w.handle() ?? "now", ui.FACE_REGULAR, 14.0, look.ink_3)
+            }
+            text(s, mut v, post, w, room, .None)
+            if post.media.len() > 0 {
+                v.spacer("a", .Fill, .Fixed(12.0))
+                v.stack("media", ui.Box { w: .Hug, h: .Hug }) { mut v => media(s, mut v, post, room, 340.0, 14.0) }
+            }
+            if place.row.len() > 0 {
+                v.spacer("b", .Fill, .Fixed(12.0))
+                v.row("signs", ui.Box { w: .Fixed(if room < 420.0 { room } else { 420.0 }), h: .Hug, justify: .SpaceBetween }) { mut v =>
+                    for one in place.row { sign(mut v, one.name, one.letter, 18.0, look.ink_3) }
+                }
+            }
+        }
+    }
+}
+
+priv fn across(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, place: Place, wide: f32, ground: ui.Color) {
+    let look = s.look
+    v.row("who", ui.Box { w: .Fill, h: .Fixed(std.f32.max(40.0, 2.0 * s.tall(14.0))), gap: 10.0, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v =>
+        face(s, mut v, 40.0)
+        v.col("names", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row("name-line", ui.Box { w: .Fill, h: .Fixed(s.tall(14.0)), align: .Center }) { mut v => words(mut v, "name", s.home.project.name, ui.FACE_SEMIBOLD, 14.0, look.ink) }
+            v.row("now-line", ui.Box { w: .Fill, h: .Fixed(s.tall(12.0)), align: .Center }) { mut v => words(mut v, "now", w.handle() ?? "now", ui.FACE_REGULAR, 12.0, look.ink_3) }
+        }
+    }
+    v.spacer("a", .Fill, .Fixed(10.0))
+    v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v =>
+        text(s, mut v, post, w, wide - 2.0 * s.side(), .Some(Fold { line: place.fold, ground }))
+    }
+    if post.media.len() > 0 {
+        v.spacer("b", .Fill, .Fixed(12.0))
+        v.row("ground", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft) }), w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.stack("media", ui.Box { w: .Fill, h: .Hug }) { mut v => media(s, mut v, post, s.edge_to_edge(wide), 400.0, 0.0) }
+        }
+    }
+    v.spacer("c", .Fill, .Fixed(14.0))
+    v.row("rule", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) }) }
+    // Where the names have no room, the signs stand alone.
+    let long: f32 = 0.0
+    for one in place.row { long += 26.0 + v.measure_text(one.name, ui.Font.sized(12.0, ui.FACE_REGULAR)) }
+    let is_named = long <= wide - 2.0 * s.side() - 16.0
+    v.row("signs", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, pad: ui.Insets { left: s.side() + 8.0, top: 12.0, right: s.side() + 8.0, bottom: 0.0 } }) { mut v =>
+        for one in place.row {
+            v.row(one.name, ui.Box { w: .Hug, h: .Fixed(std.f32.max(18.0, s.tall(12.0))), gap: 6.0, align: .Center }) { mut v =>
+                sign(mut v, "sign", one.letter, 18.0, look.ink_3)
+                if is_named { words(mut v, "name", one.name, ui.FACE_REGULAR, 12.0, look.ink_3) }
+            }
+        }
+    }
+}
+
+priv fn photo(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, place: Place, wide: f32, ground: ui.Color) {
+    let look = s.look
+    let is_review = s.here() == .Review
+    from_line(s, mut v, w)
+    v.spacer("a", .Fill, .Fixed(if is_review { 8.0 } else { 12.0 }))
+    let across = s.edge_to_edge(wide)
+    match s.picture(post) {
+        // The picture fills the frame, and what is over lies outside it.
+        .Some(picture) => {
+            let down = across * (if is_review && v.vp().h <= 880.0 { 1.12 } else { 1.25 })
+            let by = if picture.w / picture.h > across / down { down / picture.h } else { across / picture.w }
+            v.stack("media", ui.Box { w: .Fill, h: .Fixed(down) }) { mut v =>
+                v.row("frame", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.image("picture", ui.Size { w: picture.w * by, h: picture.h * by }, picture.id)
+                }
+                play(s, mut v, post)
+                one_of(s, mut v, post)
+            }
+        }
+        .None => if post.is_film() { frame(s, mut v, post, across, across * 1.25) } else { v.row("media", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft) }), w: .Fill, h: .Fixed(across / 1.6), align: .Center, justify: .Center }) { mut v =>
+            words(mut v, "none", "No picture yet", ui.FACE_REGULAR, 13.0, look.ink_3)
+        } }
+    }
+    v.row("signs", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: s.side(), top: if is_review { 9.0 } else { 12.0 }, right: s.side(), bottom: if is_review { 7.0 } else { 10.0 } } }) { mut v =>
+        for i in 0..place.row.len() {
+            if i + 1 == place.row.len() { v.space() }
+            sign(mut v, place.row[i].name, place.row[i].letter, 22.0, look.ink)
+        }
+    }
+    v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v =>
+        text(s, mut v, post, w, wide - 2.0 * s.side(), .Some(Fold { line: place.fold, ground }))
+    }
+}
+
+/// Black at 0.6 as a browser mixes it. `ui` mixes light, so it takes more of it.
+const SHADE: ui.Color = ui.Color.from_rgb(0x000000, 0.86)
+
+/// Says which one of several is shown, in the corner of the picture. In Review Stage shows `< 1 / N >` arrows.
+priv fn one_of(s: Studio, mut v: ui.View<Msg>, post: Post) {
+    if post.media.len() < 2 { return }
+    let cur = if s.here() == .Review { s.media_at(post) } else { 0 }
+    let is_review = s.here() == .Review
+    v.row("one-of", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
+        let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(SHADE) })
+        v.row("shape", ui.Box { style: shape, w: .Hug, h: .Fixed(s.tall(12.0) + 6.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            if is_review {
+                v.row("prev-media", ui.Box { w: .Fixed(18.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Review { what: .MediaStep { post: post.id, by: -1 } })
+                    v.describe(0u8, "Previous media")
+                    words(mut v, "a", "<", ui.FACE_SEMIBOLD, 12.0, hex(0xFFFFFF))
+                }
+            }
+            words(mut v, "is", "${cur + 1}/${post.media.len()}", ui.FACE_REGULAR, 12.0, hex(0xFFFFFF))
+            if is_review {
+                v.row("next-media", ui.Box { w: .Fixed(18.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Review { what: .MediaStep { post: post.id, by: 1 } })
+                    v.describe(0u8, "Next media")
+                    words(mut v, "a", ">", ui.FACE_SEMIBOLD, 12.0, hex(0xFFFFFF))
+                }
+            }
+        }
+    }
+}
+
+/// What goes out with the words, as large as fits. A video does not play here, so a sign says that it is one.
+priv fn media(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, high: f32, radius: f32) {
+    if s.picture(post) is .Some(picture) {
+        let idx = if s.here() == .Review { s.media_at(post) } else { 0 }
+        let alt = if post.media.get_view(idx) is .Some(m) { m.alt } else { "" }
+        v.row("one", ui.Box { w: if radius > 0.0 { .Hug } else { .Fill }, h: .Hug, justify: .Center }) { mut v => round_picture(mut v, s.look, alt, picture, within(picture, wide, high), radius) }
+    } else if post.is_film() {
+        let across = std.f32.min(wide, high * 16.0 / 9.0)
+        let shape = v.style(ui.Style { radius, clip_children: true })
+        v.col("film", ui.Box { style: shape, w: .Fixed(across), h: .Fixed(across * 9.0 / 16.0) }) { mut v => frame(s, mut v, post, across, across * 9.0 / 16.0) }
+        return
+    } else { return }
+    play(s, mut v, post)
+    one_of(s, mut v, post)
+}
+
+priv fn Studio.is_playing(s: Studio, post: Post) -> bool { post.is_film() && s.playing_video == .Some(post.id) }
+
+/// Full path to the post film that is currently playing, when it lies inside the project.
+pub fn Studio.video_path(s: Studio) -> Option<str> {
+    let .Some(id) = s.playing_video else { return .None }
+    let .Some(post) = s.post(id) else { return .None }
+    if !post.is_film() { return .None }
+    let .Some(file) = post.picture() else { return .None }
+    if !is_inside(file) { return .None }
+    let .Some(root) = s.home.project.root else { return .None }
+    .Some("$root/$file")
+}
+
+/// Keeps the native macOS video player laid over the active post film, or hides it.
+pub fn Studio.lay_video(s: Studio, over: Option<ui.engine.SurfacePlacement>) needs { MacView } {
+    let (.Some(place), .Some(path)) = (over, s.video_path()) else { MacView.video_hide(); return }
+    let at = place.rect
+    MacView.video_show(std.bytes.of_str(path).view_of(), at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64(), 8.0)
+}
+
+priv fn play(s: Studio, mut v: ui.View<Msg>, post: Post) {
+    if !post.is_film() { return }
+    if s.is_playing(post) {
+        v.surface("video", VIDEO_PLACE, .Fill, .Fill)
+        return
+    }
+    v.row("play", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.PlayVideo { post: post.id })
+        v.describe(0u8, "Play video")
+        sign(mut v, "is", studio.signs.PLAY, 52.0, hex(0xFFFFFF).with_alpha(0.9))
+    }
+}
+
+fn Post.is_film(p: Post) -> bool { if p.media.get_view(0) is .Some(first) { first.kind == "video" } else { false } }
+
+/// A picture for a frame that holds a video there, on its own ground, or what is missing.
+priv fn frame(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, high: f32) {
+    let look = s.look
+    let is_video = post.is_film()
+    let ground = if is_video { hex(0x000000) } else { look.soft }
+    v.stack("media", ui.Box { style: v.style(ui.Style { bg: .Some(ground) }), w: .Fill, h: .Fixed(high) }) { mut v =>
+      v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if s.picture(post) is .Some(picture) { v.image("picture", within(picture, wide, high), picture.id) }
+            else if !is_video { words(mut v, "none", "No video yet", ui.FACE_REGULAR, 13.0, look.ink_3) }
+      }
+      play(s, mut v, post)
+      one_of(s, mut v, post)
+    }
+}
+
+const CLIP: ui.Size = ui.Size { w: 216.0, h: 384.0 }
+
+priv fn clip(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, place: Place, wide: f32) {
+    // In a small window the words stand under the video.
+    let is_small = v.vp().w <= SMALL
+    let room = if is_small { CLIP.w } else { wide - 2.0 * s.side() - CLIP.w - 16.0 }
+    let laid = ui.Box { w: .Fill, h: .Hug, gap: if is_small { 12.0 } else { 16.0 }, pad: ui.Insets.xy(s.side(), 0.0), align: if is_small { .Center } else { .Start } }
+    let both = if is_small { v.open_col("both", laid) } else { v.open_row("both", laid) }
+    v.stack("clip", ui.Box { style: v.style(ui.Style { radius: 12.0, clip_children: true }), w: .Fixed(CLIP.w), h: .Fixed(CLIP.h) }) { mut v =>
+        frame(s, mut v, post, CLIP.w, CLIP.h)
+        on_clip(s, mut v, w)
+        v.row("side", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 14.0 } }) { mut v =>
+            v.col("signs", ui.Box { w: .Hug, h: .Hug, gap: 14.0 }) { mut v =>
+                for (name, letter) in [("Heart", studio.signs.FULL_HEART), ("Comment", studio.signs.FULL_COMMENT), ("Save", studio.signs.FULL_SAVE), ("Send", studio.signs.FULL_SEND)] { sign(mut v, name, letter, 24.0, hex(0xFFFFFF)) }
+            }
+        }
+        v.row("from", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 178.0 } }) { mut v =>
+            if s.pictures.lookup(LOGO) is .Some(p) && p.w > 0.0 && p.is == .Held {
+                let ring = v.style(ui.Style { corners: .Circle, bg: .Some(hex(0xFFFFFF)) })
+                v.row("ring", ui.Box { style: ring, w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center }) { mut v => let _ = logo_in(mut v, "me", s, 31.0) }
+                return
+            }
+            badge(mut v, "me", initial(s.home.project.name), 34.0, ui.Style { corners: .Circle, bg: .Some(s.look.softer), border: .Some(hex(0xFFFFFF)), border_w: 1.5 }, ui.FACE_SEMIBOLD, 14.0, s.look.ink)
+        }
+    }
+    v.col("rest", ui.Box { w: .Fixed(room), h: .Hug }) { mut v => text(s, mut v, post, w, room, .None) }
+    v.end(move both)
+}
+
+/// The name and the first two lines, over the foot of the video.
+priv fn on_clip(s: Studio, mut v: ui.View<Msg>, w: Version) {
+    let (small, white) = (ui.Font.sized(13.0, ui.FACE_REGULAR), hex(0xFFFFFF))
+    let room = CLIP.w - 58.0
+    let said = wrap(.None, w.text, room) { t, _ => v.measure_text(t, small) }
+    v.col("caption-room", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        let shade = ui.Gradient { from: hex(0x000000).with_alpha(0.0), to: SHADE, vertical: true }
+        v.col("caption", ui.Box { style: v.style(ui.Style { gradient: .Some(shade) }), w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 40.0, right: 46.0, bottom: 12.0 } }) { mut v =>
+            v.row("name", ui.Box { w: .Fill, h: .Fixed(s.tall(13.0)), align: .Center }) { mut v => words(mut v, "is", w.handle() ?? s.home.project.name.clone(), ui.FACE_SEMIBOLD, 13.0, white) }
+            for i in 0..said.len() {
+                if i == 2 { break }
+                let line = std.text.join([r.text.clone() for r in said[i].runs], "")
+                if i == 1 && said.len() > 2 { line = fitted(mut v, "$line …", room, ui.FACE_REGULAR, 13.0) }
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(s.tall(13.0)), align: .Center }) { mut v => words(mut v, "is", line, ui.FACE_REGULAR, 13.0, white) }
+            }
+        }
+    }
+}
+
+priv fn watch(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, wide: f32) {
+    let across = s.edge_to_edge(wide)
+    let high = if !post.is_film() && s.picture(post) is .Some(picture) { std.f32.min(across * picture.h / picture.w, 400.0) } else { across * 9.0 / 16.0 }
+    // On the page of a post its upper edge lies under the line of the platform.
+    frame(s, mut v, post, across, if s.here() == .Home { high } else { high - 2.5 })
+    if w.options.title is .Some(title) {
+        v.col("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: s.side(), top: 10.0, right: s.side(), bottom: 0.0 } }) { mut v => v.text_box("is", title, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(s.look.ink) })) }
+    }
+    v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(s.side(), 10.0) }) { mut v => text(s, mut v, post, w, wide - 2.0 * s.side(), .None) }
+    from_line(s, mut v, w)
+}
+
+/// Who it is from, on one line.
+priv fn from_line(s: Studio, mut v: ui.View<Msg>, w: Version) {
+    v.row("who", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(s.side(), 0.0) }) { mut v =>
+        face(s, mut v, 32.0)
+        v.row("names", ui.Box { w: .Hug, h: .Fixed(s.tall(14.0)), gap: 4.0, align: .Center }) { mut v =>
+            words(mut v, "name", s.home.project.name, ui.FACE_SEMIBOLD, 14.0, s.look.ink)
+            words(mut v, "now", w.handle() ?? "now", ui.FACE_REGULAR, 14.0, s.look.ink_3)
+        }
+    }
+}
+
+/// Who it is from: the first letter of the company.
+priv fn face(s: Studio, mut v: ui.View<Msg>, size: f32) {
+    if logo_in(mut v, "me", s, size) { return }
+    badge(mut v, "me", initial(s.home.project.name), size, ui.Style { corners: .Circle, bg: .Some(s.look.softer) }, ui.FACE_SEMIBOLD, 14.0, s.look.ink)
+}
+
+/// The name it goes out under: "@harbor" in "as @harbor on X".
+fn Version.handle(w: Version) -> Option<str> {
+    let .Some(said) = w.goes_out else { return .None }
+    for word in said.split(" ") {
+        if word.starts_with("@") && word.len() > 1 { return .Some(word.trim_bytes({ c => c == ',' })) }
+    }
+    .None
+}
+
+/// As large as fits, with its shape kept.
+priv fn within(p: Picture, w: f32, h: f32) -> ui.Size {
+    let by = if p.w / p.h > w / h { w / p.w } else { h / p.h }
+    let least = if by > 1.0 { 1.0 } else { by }
+    ui.Size { w: p.w * least, h: p.h * least }
+}

@@ -1,0 +1,118 @@
+/// `mktg list`: every skill, and whether some agent app on this computer can load it.
+namespace mktg.list
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Skill {
+    name: str
+    category: std.json.Value
+    tier: std.json.Value
+    installed: bool
+    @std.Json(omit_empty) layer: Option<std.json.Value> = .None
+    @std.Json(omit_empty) triggers: Option<std.json.Value> = .None
+    @std.Json(omit_empty) installed_version: Option<std.json.Value> = .None
+    @std.Json(omit_empty) latest_version: Option<std.json.Value> = .None
+    @std.Json(omit_empty) routing: Option<std.json.Value> = .None
+}
+
+/// A skill that the project uses from another folder.
+@derive(std.Json)
+struct External { name: str, source_path: str, triggers: std.json.Value, added: str, source_exists: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    skills: Vec<Skill>
+    @std.Json(rename: "external_skills") external: Vec<External>
+    total: u64
+    installed: u64
+    missing: u64
+    external_total: u64
+    help: Vec<str>
+}
+
+const CATEGORIES: [(str, str); 9] = [
+    ("foundation", "Foundation"), ("strategy", "Strategy"), ("copy-content", "Copy & Content"), ("distribution", "Distribution")
+    ("creative", "Creative"), ("seo", "SEO"), ("conversion", "Conversion"), ("growth", "Growth"), ("knowledge", "Knowledge")
+]
+/// Asking for one of these with `--fields` asks for the long form.
+const LONG: [str; 4] = ["layer", "triggers", "installedVersion", "latestVersion"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.place.Package, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Refusal } {
+    let routing = c.has("--routing")
+    let long = routing || c.has("--verbose") || c.shared.fields.view_of().any({ f => LONG.any({ l => f == l || f == "skills.$l" }) })
+    let r = core.skills.of_package(mktg.place.Package.root())?
+    let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
+
+    let a = Answer { skills: [], external: external(c.shared.cwd), total: r.names.len(), installed: 0, missing: 0, external_total: 0, help: [] }
+    for i in 0..r.names.len() {
+        let found = finder.find(r.names[i])
+        if found.installed { a.installed += 1 } else { a.missing += 1 }
+        a.skills.push(described(r.names[i], r.entries[i], found.installed, long, routing, found.installed && long && finder.is_ours(r.names[i], found)))
+    }
+    a.external_total = a.external.len()
+    if !long { a.help.push("mktg list --verbose --json \u{2014} add layer, triggers, versions per skill") }
+    if !routing { a.help.push("mktg list --routing --json \u{2014} add CMO routing metadata") }
+    a.help.push("mktg list --fields name,installed --json \u{2014} pick fields")
+
+    if c.has("--ndjson") { return .{ json: std.json.encode(a), lines: lines(a.skills, c.shared.fields)? } }
+    .{ json: std.json.encode(a), display: .Some(shown(a, r, c.shared)) }
+}
+
+priv fn described(name: str, about: std.json.Value, installed: bool, long: bool, routing: bool, ours: bool) -> Skill {
+    let s = Skill { name: name.clone(), category: core.shape.child(about, "category"), tier: core.shape.child(about, "tier"), installed }
+    if long {
+        s.layer = .Some(core.shape.child(about, "layer"))
+        s.triggers = .Some(core.shape.child(about, "triggers"))
+        s.installed_version = .Some(if ours { core.shape.child(about, "version") } else { .Null })
+        s.latest_version = .Some(core.shape.child(about, "version"))
+    }
+    if routing && about.get_view("routing") is .Some(v) { s.routing = .Some(v.to_owned()) }
+    s
+}
+
+/// A manifest of the project that cannot be read is told, and its skills are left out.
+priv fn external(root: str) -> Vec<External> needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<External> = []
+    let project = mktg.skills.of_project(root)
+    if project.get_view("external_skills") is .Some(.Object { values, .. }) {
+        for i in 0..values.len() {
+            let path = core.shape.said(values[i], "source_path")
+            out.push(External {
+                name: core.shape.said(values[i], "name"), source_path: path.clone(), triggers: core.shape.child(values[i], "triggers")
+                added: core.shape.said(values[i], "added"), source_exists: core.disk.is_file(std.path.join(path, "SKILL.md"))
+            })
+        }
+    }
+    out
+}
+
+/// One line for each skill, for a program that reads them one by one.
+priv fn lines(skills: Vec<Skill>, fields: Vec<str>) -> Vec<str> fails { core.Refusal } {
+    if fields.len() == 0 { return [std.json.encode(s) for s in skills] }
+    let picked = mktg.fields.pick(ground.js.of(skills), fields)?
+    [ground.js.compact(v) for v in core.shape.items(picked)]
+}
+
+priv fn shown(a: Answer, r: core.skills.Registry, s: mktg.call.Shared) -> str {
+    let out: Vec<str> = [s.bold("mktg skills (${a.installed}/${a.total} installed)"), ""]
+    for (id, label) in CATEGORIES {
+        let of_it: Vec<str> = []
+        for k in a.skills {
+            if (k.category.as_str() ?? "") != id { continue }
+            of_it.push("  ${if k.installed { s.green("\u{25cf}") } else { s.red("\u{25cf}") }} ${k.name}${if k.tier.as_str() == .Some("nice-to-have") { s.dim(" (optional)") } else { "" }}")
+        }
+        if of_it.len() > 0 { out.push(s.bold(label)); out.push(std.text.join(of_it, "\n")); out.push("") }
+    }
+    if a.external.len() > 0 {
+        out.push(s.bold("External Skills"))
+        for e in a.external { out.push("  ${if e.source_exists { s.green("\u{25cf}") } else { s.yellow("\u{25cf}") }} ${e.name} ${s.dim("[${e.source_path}]")}") }
+        out.push("")
+    }
+    if r.redirects.len() > 0 {
+        out.push(s.dim("Redirects (renamed/merged skills):"))
+        for (old, new) in r.redirects { out.push(s.dim("  $old \u{2192} $new")) }
+        out.push("")
+    }
+    std.text.join(out, "\n")
+}

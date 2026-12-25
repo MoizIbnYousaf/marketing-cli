@@ -1,174 +1,124 @@
 ---
 name: positioning-angles
-description: "Find sharp differentiation angles, value propositions, and messaging hooks so a product stands out in a crowded market. Answers: why should a buyer pick us over the default alternative or doing nothing? For persona research first, see audience-research. For pricing and offer structure, see pricing-strategy."
+description: "Find the one thing to say that makes a buyer pick us over the others, or over doing nothing. Gives three to five different angles with proof and a first headline, recommends one, and writes brand/positioning.md. Use for: what makes us different, why should anyone pick us, why is this not selling, find our angle, our pitch in one line, value proposition. For who the buyer is, see audience-research. For price and offer, see pricing-strategy. For the finished page, see direct-response-copy."
 ---
-## On Activation
 
-1. Check if `brand/` directory exists in the project root.
-2. If it does, read available files: `voice-profile.md`, `positioning.md`, `audience.md`, `creative-kit.md`, `stack.md`, `learnings.md`.
-3. Apply any loaded brand context to enhance output quality.
-4. If `brand/` does not exist, proceed without it — this skill works standalone.
-5. Read `brand/landscape.md` if it exists — check the Claims Blacklist before making ecosystem or competitive claims. If stale (>14 days) or missing, warn that market claims may be outdated.
+# Positioning and angles
 
-> **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
+The same thing sells or does not sell depending on what it is held against. Coffee beside coffee is a matter of price. Coffee beside "tomorrow morning there is none left" is not. You find what to hold it against, and the sentence that follows from it.
 
+They get options that are really different, one recommendation, and `brand/positioning.md`, which every page, post and ad reads.
+
+## Start
+
+Read `brand/positioning.md`, `audience.md`, `competitors.md`, `voice-profile.md` and `learnings.md`, whichever are there. None is needed. Missing the buyer or the rivals, ask in one message: who bought last and why, and what they would have done without you.
+
+- **Claims.** Read `## Claims Blacklist` in `brand/landscape.md` (`mktg brand claims --json`). A blocked claim is no angle, whoever likes it. Older than 14 days or missing: say that market claims are not checked.
+- **Blank form.** `mktg init` writes `brand/positioning.md` as a blank form, so a file that is there may still be empty. `mktg brand freshness --json` says `template` for it: that is a first run. Without the CLI, it is blank when every value is still a hint in an HTML comment.
+- **Filled in?** Begin with what is there: what has changed since, in the market, the product or the results? Set your new options beside the old one, and keep the old one when it is still the strongest. It is replaced only on their yes.
+
+## 1. What would they do without us?
+
+Name the thing the buyer does today, as it really is: nothing, a spreadsheet, the supermarket, a cousin who is good with computers, a rival. One of these is the default, and the message has to beat that one. For most small businesses it is no company at all.
+
+`brand/competitors.md` holds this when `competitive-intel` was there. Without it, read the front pages of three rivals yourself, with Firecrawl (`firecrawl_scrape`) or your own page reading, and write down each headline. What three of them say is worth nothing to us.
+
+## 2. What do we have that this does not?
+
+List facts: how it is made, what is left out, who does it, how fast, what is guaranteed. Then ask "so what?" of each until it is something the buyer would tell a friend.
+
+> We roast on order. So what? It was roasted yesterday. So what? **The first cup tastes like the one in the shop.**
+
+The best ones look ordinary to the owner. Ask what they do that others in the trade find too much trouble.
+
+## 3. What can we prove?
+
+A line we cannot keep costs more than a dull one. For each fact, find what stands behind it: how the work is done, data only we have, a place only we reach, customers who said so, a number with a date.
+
+Nothing behind it? Then it is an idea to test. You may show it as one, and it never becomes a claim.
+
+## 4. Write the angles
+
+**Trigger:** "why should anyone pick us", "what makes us different", "why should anyone buy from us", "why us and not the big shop"
+
+Three to five, each from another starting point. Five wordings of one idea are one angle. [Nine ways in, and when each works](references/angle-lenses.md): read it before you write.
+
+Then try to break each one, and drop or repair what fails:
+
+| Test | It fails when |
+|---|---|
+| Swap | You can put a rival's name in it and it is still true |
+| Opposite | Nobody would ever claim the opposite. "We care about quality" says nothing |
+| Proof | You cannot name what shows it, from step 3 |
+| Mouth | A customer would never say it to a friend in these words |
+| Next line | You cannot write the first two sentences of the page |
+| Buyer | It pleases the owner or the trade, and the buyer never asked |
+
+## 5. Show them
+
+For each angle: a name of two or three words, the sentence, the headline it would become, why this buyer moves on it, what proves it, and when it would be wrong. Keep each to five lines. The recommended one is first, with the reason in one sentence.
+
+> **1. The empty tin** (I would take this one)
+> For people who drink coffee every morning and only think of it when it is gone: beans that arrive two days before you run out.
+> Headline: "You will not run out again."
+> Why: every review we read tells of the morning without coffee. No rival speaks of it.
+> Proof: the delivery is worked out from how much they drink. Wrong when: they buy for the taste, and like to choose each time.
+
+Ask one question: which one, or what from which? If nobody can answer, save your recommendation as a guess and say so.
+
+## 6. Write `brand/positioning.md`
+
+```markdown
 # Positioning & Angles
 
-The same product can sell 100x better with a different angle. Not a different product. Not better features. Just a different way of framing what it already does.
+## Core Positioning
+- **Name:** <Harbor Coffee> (from: <where>)
+- **One line:** <what it is and for whom, as you would say it to a neighbour> (from: <where>)
+- **Category:** <what a buyer calls this kind of thing> (from: <where>)
+- **For:** <the buyer, on the day they need it> (from: <where>)
+- **Unlike:** <what they do today, from step 1> (from: <where>)
+- **We:** <the chosen angle, in one sentence> (from: <who agreed, and when>)
 
-This skill finds those angles.
+## Proof Points
+- <one fact> (from: <page, file or person>, <day>)
 
----
+## Angles
+1. **<The empty tin>:** "<headline>" Chosen <YYYY-MM-DD>
+2. **<Name>:** "<headline>" Not now: <why>
 
-## Brand memory integration
+## Anti-Positioning
+- Not for <whom>: <why they are better served elsewhere>
 
-**Reads:** `audience.md`, `competitors.md`, `voice-profile.md` (if they exist)
+## Concrete Differentiators
+- <something a stranger could check, with a measure> (from: <where>, <day>)
 
-On invocation, check for `./brand/` and load available context:
+## Brand Values
+| Value | Behavior / Standard | Cost We Pay (What We Give Up) | Proof / Evidence |
+|---|---|---|---|
+```
 
-1. **Check `./brand/positioning.md`.** `mktg init` writes `brand/positioning.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment. If it is missing or blank, run the full process below. If it is filled in, this is an update session:
-   - Read the existing positioning file
-   - Display the current primary angle and any saved alternatives
-   - Ask: "You already have positioning on file. Do you want to refine it with fresh data, or start from scratch?"
-   - "Refine" -- load existing angles, run competitive search for new data, suggest adjustments to current positioning based on what has changed in the market
-   - "Start fresh" -- run the full process below as if no positioning exists
+- **Keep the labels as they are.** `Name`, `One line` and `For` stand on the Brand page in Studio, with the source behind them.
+- **`Proof Points` is what copy may say.** Only facts, one on each line. The set-up checks the numbers in a post against this list, and a line marked `(guess: ...)` does not count. Nothing proven yet? Write that, and no number.
+- Three to seven lines under `Anti-Positioning`, three to five under `Concrete Differentiators`.
+- A value belongs there when it costs something: what they turn down for it. None like that? Leave the table empty.
 
-2. **Load `audience.md`** (if exists):
-   - Use audience segments, pain points, and language patterns to inform angle generation
-   - Show: "I see your audience profile -- [brief summary]. Using that to shape angles."
+## Check
 
-3. **Load `competitors.md`** (if exists):
-   - Use known competitors as starting seeds for the competitive web search step
-   - Show: "I found [N] competitors in your brand memory. Starting search from there."
+```bash
+mktg lint copy brand/positioning.md --json
+```
 
-4. **Load `voice-profile.md`** (if exists):
-   - Use voice DNA to ensure angle language matches brand tone
-   - Show: "Your voice is [tone summary]. Angles will match that register."
+It finds blocked claims, numbers without a source and empty words. Then read `One line` to yourself as a stranger: do you know what it is, for whom, and why not the other thing?
 
-5. **If `./brand/` does not exist:**
-   - Skip brand loading entirely. Do not error.
-   - Note in opening message: "No brand profile found — this skill works standalone. I'll ask what I need. You can run /cmo or /brand-voice later to unlock personalization."
+Hand back to `/cmo` with the chosen line, for whom it is and what proves it. That is what the plan asks for before anything is made. Next comes the page or the first post: `direct-response-copy`, `social-campaign` or `creative` for ads. Save what you learned with `mktg brand append-learning`, above all when they chose another one than you did, and why.
 
----
+## When it does not sell
 
-## The core job
+The angle is one of three possible reasons. Look first: do enough of the right people see it? Do they understand it and find it too dear? Few visitors is no question of positioning, and a price nobody pays belongs to `pricing-strategy`. Say which one it is before you rewrite their message.
 
-When someone asks about positioning or angles, the goal is not to find THE answer. It is to surface **multiple powerful options** they can choose from.
+## Anti-Patterns
 
-Every product has several valid angles. The question is which one resonates most with the specific audience at the specific moment.
-
-Output format: **3-5 distinct angle options**, numbered with circled numbers, each with:
-- Statement (one sentence positioning)
-- Psychology (why this works with this audience)
-- Headline direction (how it would sound in copy)
-- Best for (market conditions, audience segments)
-- One option marked with ★ recommended
-
----
-
-## The Angle-Finding Process
-
-Complete step-by-step angle discovery, evaluation matrix, and positioning-angle generation workflow lives in [references/angle-finding-process.md](references/angle-finding-process.md). Load it before running the angle-finding process.
-
-## Worked Example & Output Format
-
-Complete worked example and exact markdown output template live in [references/output-template.md](references/output-template.md). Load it before writing final positioning deliverables.
-
-## Progressive Enhancement Levels
-
-| Level | Context Available | Output Quality |
-|-------|------------------|---------------|
-| L0 | Product description only, no web search | 3-5 angles from frameworks, no competitive grounding |
-| L1 | + audience.md | Audience-aware angles, pain-point-driven psychology |
-| L2 | + competitors.md | Competitively grounded angles, gap-exploiting positioning |
-| L3 | + web search for live competitive messaging | Real-time white space identification, verified saturated claims |
-| L4 | + existing positioning.md (refinement) | Evolved angles with market shift tracking |
-
----
-
-## File output protocol
-
-When the user selects an angle, write `./brand/positioning.md` with: Last Updated date, Primary Positioning (angle name, statement, psychology, headline direction, best for), Competitive Landscape Summary (sophistication stage, saturated claims, white space), and All Angles Explored (statement + headline for each generated angle, marking the selected one).
-
-If `./brand/positioning.md` already exists, show what will change ("Your current positioning focuses on X, the new version shifts to Y"), ask for confirmation, and only overwrite after explicit approval.
-
----
-
-## 12-ad matrix seed (optional)
-
-After the user selects an angle, offer to generate a 12-ad testing matrix: 4 hooks (direct statement, question, proof, contrarian) across 3 formats (static image, video, carousel). Each cell gets a unique ID for performance tracking.
-
-> See references/ad-matrix-and-examples.md for the full matrix template, cell structure, and the complete Claude Skills Pack worked example.
-
----
-
-## How this skill gets invoked
-
-This skill activates when:
-- User asks "how should I position X"
-- User asks "what's the angle for X"
-- User asks "why isn't this selling"
-- User asks to "find the hook" or "make this stand out"
-- User is about to write copy/landing page but has not established positioning
-- Direct-response-copy skill needs an angle to write from
-- Landing-page skill needs a core positioning to build around
-
-When another skill needs an angle, run this first. The angle informs everything downstream.
-
----
-
-## What this skill is NOT
-
-This skill finds positioning and angles. It does NOT:
-- Write the actual copy (that is direct-response-copy)
-- Build the landing page structure (that is landing-page)
-- Research the audience from scratch (assumes you know who you are selling to, or loads audience.md)
-- Pick a single "right" answer (it gives options to choose from)
-- Replace deep competitive intelligence (that is competitive-intel -- this does a messaging-focused scan)
-
-The output is strategic direction, not finished marketing.
-
----
-
-## The test
-
-Before delivering angles, verify each one:
-
-1. **Is it specific?** Vague angles ("better results") fail. Specific angles ("20 lbs in 6 weeks") convert.
-
-2. **Is it differentiated?** Could a competitor claim the same thing? If yes, sharpen it. Cross-reference against the competitive landscape map -- if a competitor already says it, it fails this test.
-
-3. **Is it believable?** Does the mechanism or proof support the claim?
-
-4. **Is it relevant to THIS audience?** An angle that works for beginners fails for experts. If audience.md is loaded, verify alignment with known segments and pain points.
-
-5. **Does it lead somewhere?** Can you imagine the headline, the landing page, the copy? If not, it is too abstract.
-
----
-
-## Iteration and update mode
-
-This section adds detail to the iteration path described in "Brand memory integration" step 1. When `./brand/positioning.md` is already filled in, display current primary angle and offer: "Refine this, or start fresh?"
-
-**Refine mode:** Load existing angles, run fresh competitive web search, compare new landscape to saved landscape, identify shifts (new competitors, new saturated claims, new white space), and suggest specific adjustments. Present 1-3 refined variations alongside the original. Let the user choose to keep, tweak, or replace.
-
-**Start fresh mode:** Run the complete process from Step 1. Previous positioning.md is preserved until the user explicitly confirms the replacement.
-
----
-
-## Feedback collection
-
-After delivering the final angle selection and writing to positioning.md, run the 4-option feedback prompt in `references/feedback-collection.md` and log (a)/(b)/(c) outcomes to `./brand/learnings.md` as described there.
-
----
-
-## References
-
-For deeper frameworks, see the `references/` folder:
-- `dunford-positioning.md` -- April Dunford's 5-component positioning methodology
-- `schwartz-sophistication.md` -- Eugene Schwartz's market awareness levels
-- `unique-mechanism.md` -- How to find and name your mechanism
-- `angle-frameworks.md` -- Halbert, Ogilvy, Hopkins, Bencivenga, Kennedy approaches
-- `hormozi-offer.md` -- Value equation and Grand Slam Offer thinking
-- `ad-matrix-and-examples.md` -- 12-ad testing matrix template and full Claude Skills Pack worked example
-- `feedback-collection.md` -- post-delivery feedback prompt and learnings.md logging rules
+- **Say "the only one" because you know no other.** Look for one first. `landscape-scan` does this properly.
+- **Give an ordinary step a grand name.** Explain the step. That is what people believe.
+- **Mix three angles into one line.** Each one gets weaker. Keep the others for later tests.
+- **Choose for them in silence.** It is their name on it. They choose, you say what you would take.

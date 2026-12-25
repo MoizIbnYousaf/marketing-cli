@@ -1,0 +1,282 @@
+/// Which skill, section, command and Studio action a request is about. It counts words and asks no model:
+/// the same request always gets the same answer.
+namespace core.rank
+
+/// What people say for a skill. `at`: the skill and the section whose "**Trigger:**" line has it.
+pub struct Ask { pub say: str, pub at: Option<(u64, u64)> = .None }
+
+pub struct Skill {
+    pub name: str
+    pub asks: Vec<Ask>
+    /// Its own description, without the parts about other skills.
+    pub about: str
+    /// What other skills say it is for: "For ad copy, see creative".
+    pub lent: str = ""
+    pub sections: Vec<core.pages.Section>
+}
+
+/// A command of mktg, an action of Studio or a question for a source.
+pub struct Tool { pub name: str, pub does: str, pub words: str }
+
+pub struct Place {
+    pub skill: u64
+    pub score: f64
+    /// What people say for it that is in the request, most of it at least.
+    pub asks: Vec<Ask>
+    pub whole_ask: bool
+    /// How much of the request the skill says it is about, from 0 to 1.
+    pub covers: f64
+    /// How many words of the request carry a meaning.
+    pub words: u64
+    /// Of the skill, the best one first.
+    pub sections: Vec<u64>
+    /// The first section was chosen because of what people say for it.
+    pub sure: bool
+}
+
+/// A word that few texts hold says more than one that is everywhere.
+priv fn rarity(all: u64, holding: u64) -> f64 { std.f64.ln(1.0 + ((all - holding).to_f64() + 0.5) / (holding.to_f64() + 0.5)) }
+
+/// Many mentions count for more than one, but less and less.
+priv fn enough(times: f64) -> f64 { times / (times + 1.2) }
+
+pub fn falling(a: f64, b: f64) -> std.Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// Below this length a section is as good as a short one.
+const USUAL_LENGTH: f64 = 1200.0
+
+/// Headings every skill has. They say little about what a request is for.
+const HOUSEKEEPING: [str; 24] = [
+    "on activation", "anti-pattern", "antipattern", "related skills", "worked example", "example", "contents", "table of contents", "references", "purpose", "reads", "output", "what this skill"
+    "feedback", "quality check", "edge case", "error", "what's next", "brand integration", "handoff", "before starting", "task-specific", "adjacent", "tool integrations"
+]
+priv fn housekeeping(title: str) -> bool {
+    let t = std.text.lower(title)
+    HOUSEKEEPING.any({ h => t.starts_with(h) })
+}
+
+/// How much each word counts in a section.
+priv fn times(words: [core.ask.Word], s: core.pages.Section) -> Vec<f64> {
+    let title = std.text.lower(s.title)
+    let above = std.text.lower(std.text.join(s.above, ". "))
+    let text = std.text.lower(s.own_words())
+    let long = 0.4 + 0.6 * ground.text.units(text).to_f64() / USUAL_LENGTH
+    [3.0 * w.count(title).to_f64() + w.count(above).to_f64() + w.count(text).to_f64() / long for w in words]
+}
+
+/// How rare each word is among the sections.
+priv fn rare(n: u64, rows: [Vec<f64>]) -> Vec<f64> {
+    let holding: Vec<u64> = [0 for _w in 0..n]
+    for row in rows { for w in 0..n { if row[w] > 0.0 { holding[w] += 1 } } }
+    [rarity(rows.len(), h) for h in holding]
+}
+
+priv fn weighed(rare: [f64], row: [f64]) -> f64 {
+    let sum = 0.0
+    for w in 0..rare.len() { sum += rare[w] * enough(row[w]) }
+    sum
+}
+
+/// The best sections, at most three. `asked`: how well what people say for each fits.
+priv fn best_sections(sections: [core.pages.Section], rows: [Vec<f64>], asked: [f64]) -> Vec<u64> {
+    let rare = rare(if rows.len() == 0 { 0 } else { rows[0].len() }, rows)
+    let all: Vec<(u64, f64)> = []
+    for i in 0..sections.len() {
+        let s = sections[i]
+        let usual = housekeeping(s.title) || s.above.view_of().any({ t => housekeeping(t) })
+        let score = 1.2 * asked[i] + weighed(rare, rows[i]) * (if usual { 0.5 } else { 1.0 }) * (if s.file.ends_with("SKILL.md") { 1.25 } else { 1.0 })
+        if score > 0.0 { all.push((i, score)) }
+    }
+    all.sort_by({ a, b => falling(a.1, b.1) })
+    [all[i].0 for i in 0..std.num.min(3u64, all.len())]
+}
+
+/// One thing people say, held against the request.
+struct Heard { ask: Ask, whole: bool, enough: bool, value: f64 }
+
+/// The skills that have something of the request, the closest first.
+pub fn skills(request: str, all: [Skill]) -> Vec<Place> needs { ground.text.Icu } {
+    let words = core.ask.words(request)
+    let n = words.len()
+    let spoken = core.ask.plain(request)
+    let no = core.ask.says_no(spoken)
+
+    // What each says of itself, what others say of it, and its headings: how often each word is in there.
+    let own: Vec<Vec<u64>> = []
+    let lent: Vec<Vec<u64>> = []
+    let titles: Vec<Vec<u64>> = []
+    let rows: Vec<Vec<Vec<f64>>> = []
+    for s in all {
+        let said: Vec<str> = [s.name.replace("-", " ")]
+        for a in s.asks { said.push(a.say.clone()) }
+        said.push(s.about.clone())
+        let mine = std.text.lower(std.text.join(said, ". "))
+        let theirs = std.text.lower(s.lent)
+        let heads = std.text.lower(std.text.join([p.title.clone() for p in s.sections if !housekeeping(p.title)], ". "))
+        own.push([w.count(mine) for w in words])
+        lent.push([w.count(theirs) for w in words])
+        titles.push([w.count(heads) for w in words])
+        rows.push([times(words, p) for p in s.sections])
+    }
+    let rare: Vec<f64> = []
+    let rare_in_text: Vec<f64> = []
+    for w in 0..n {
+        let holding: u64 = 0
+        let (sections, with): (u64, u64) = (0, 0)
+        for i in 0..all.len() {
+            if own[i][w] + lent[i][w] > 0 { holding += 1 }
+            sections += rows[i].len()
+            for row in rows[i] { if row[w] > 0.0 { with += 1 } }
+        }
+        rare.push(rarity(all.len(), holding))
+        rare_in_text.push(rarity(sections, with))
+    }
+    let everything = 0.0
+    for r in rare { everything += r }
+
+    let places: Vec<Place> = []
+    for i in by_name(all) {
+        let s = all[i]
+        let heard = heard(s.asks, words, rare, spoken, no)
+        let known = 0.0
+        let profile = 0.0
+        let said = 0.0
+        for w in 0..n {
+            if own[i][w] + lent[i][w] + titles[i][w] > 0 { known += rare[w] }
+            profile += rare[w] * enough((2 * own[i][w] + lent[i][w]).to_f64())
+            let most = 0.0
+            for row in rows[i] { most = std.f64.max(most, rare_in_text[w] * enough(row[w])) }
+            said += most
+        }
+        let covers = if everything == 0.0 { 0.0 } else { known / everything }
+        let best = 0.0
+        for row in rows[i] { best = std.f64.max(best, weighed(rare_in_text, row)) }
+        let first = if heard.len() > 0 { heard[0].value } else { 0.0 }
+        let score = (1.2 * first + 1.2 * profile + 0.7 * best + 0.3 * said) * (0.7 + 0.3 * covers)
+        if !(score > 0.0) { continue }
+
+        let asked: Vec<f64> = [0.0 for _p in s.sections]
+        for h in heard { if h.ask.at is .Some((skill, section)) && skill == i { asked[section] = std.f64.max(asked[section], h.value) } }
+        let sections = best_sections(s.sections, rows[i], asked)
+        places.push(Place {
+            skill: i, score, covers, words: n, whole_ask: heard.view_of().any({ h => h.whole }), sure: sections.len() > 0 && heard.len() > 0 && heard[0].ask.at == .Some((i, sections[0]))
+            asks: first_asks([h.ask.clone() for h in heard if h.whole || h.enough]), sections
+        })
+    }
+    places.sort_by({ a, b => falling(a.score, b.score) })
+    places
+}
+
+const MOST_ASKS: u64 = 5
+priv fn first_asks(all: Vec<Ask>) -> Vec<Ask> { [all[i].clone() for i in 0..std.num.min(MOST_ASKS, all.len())] }
+
+/// Two that are as close stand in the order of their names.
+priv fn by_name(all: [Skill]) -> Vec<u64> needs { ground.text.Icu } {
+    let names: Vec<str> = [s.name.clone() for s in all]
+    ground.text.sort_names(mut names)
+    [for i in 0..all.len() { if all[i].name == name { break i } } else { 0 } for name in names]
+}
+
+priv fn heard(asks: [Ask], words: [core.ask.Word], rare: [f64], spoken: str, no: bool) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    for ask in asks {
+        let plain = core.ask.plain(ask.say)
+        if !no && core.ask.says_no(plain) { continue }
+        let whole = spoken.contains(plain)
+        let of = core.ask.words(ask.say).len()
+        if of == 0 { if whole { out.push(Heard { ask: ask.clone(), whole, enough: false, value: 5.0 }) }; continue }
+        let lower = std.text.lower(ask.say)
+        let n: u64 = 0
+        let weight = 0.0
+        for w in 0..words.len() { if words[w].count(lower) > 0 { n += 1; weight += rare[w] } }
+        let share = std.f64.min(1.0, n.to_f64() / of.to_f64())
+        let value = weight * n.to_f64() / (of.to_f64() + if whole { 0.5 } else { 1.0 })
+        if value > 0.0 { out.push(Heard { ask: ask.clone(), whole: whole || share == 1.0 && of > 1, enough: share >= 0.6 && n > 1, value }) }
+    }
+    out.sort_by({ a, b => falling(a.value, b.value) })
+    out
+}
+
+/// A tool that only sounds alike is offered when it is about half of the request: a wrong button is worse than none.
+const FITS: f64 = 0.5
+
+/// How much of a request each tool is about, from 0 to 1.
+priv fn fits(words: [core.ask.Word], tools: [Tool]) -> Vec<f64> {
+    let counts: Vec<Vec<f64>> = [[2.0 * w.count(std.text.lower("${t.name}. ${t.words}")).to_f64() for w in words] for t in tools]
+    let rare = rare(words.len(), counts)
+    let everything = 0.0
+    for r in rare { everything += r }
+    [if everything == 0.0 { 0.0 } else { weighed(rare, row) / everything } for row in counts]
+}
+
+/// Tools that sound like the request, the closest first. One shared word is enough only when it is in the name.
+pub fn alike(request: str, tools: [Tool]) -> Vec<Tool> {
+    let words = core.ask.words(request)
+    let fit = fits(words, tools)
+    let some: Vec<u64> = []
+    for i in 0..tools.len() {
+        if fit[i] < FITS { continue }
+        let lower = std.text.lower(tools[i].words)
+        let shared: Vec<u64> = [w for w in 0..words.len() if words[w].count(lower) > 0]
+        if shared.len() > 1 || words.view_of().any({ w => w.count(tools[i].name) > 0 }) { some.push(i) }
+    }
+    some.sort_by({ a, b => falling(fit[a], fit[b]) })
+    [tools[i].clone() for i in some]
+}
+
+/// "mktg accounts" sounds most like a request because all its parts do. The part is what to run.
+priv fn part_of(tools: Vec<Tool>) -> Option<Tool> {
+    if tools.len() == 0 { return .None }
+    for t in tools { if t.name.starts_with("${tools[0].name} ") { return .Some(t.clone()) } }
+    .Some(tools[0].clone())
+}
+
+/// The one command or action for a request. One that the chosen section names comes before one that only sounds alike.
+pub fn pick(request: str, tools: [Tool], section: Option<core.pages.Section>, sure: bool) -> Option<Tool> {
+    let words = core.ask.words(request)
+    if !sure && words.len() < 2 { return .None }
+    let fit = fits(words, tools)
+    let named: Vec<u64> = if section is .Some(s) { [i for i in named_in(s.text, tools) if if sure { fit[i] > 0.0 } else { fit[i] >= FITS }] } else { [] }
+    if words.len() > 1 { named.sort_by({ a, b => falling(fit[a], fit[b]) }) }
+    let first = part_of([tools[i].clone() for i in named])
+    // One word in common is not enough to press a button that the section does not name.
+    if first is .Some(_) || words.len() < 2 { first } else { part_of(alike(request, tools)) }
+}
+
+/// The tools a text names, first one first: "mktg accounts add bluesky" names "mktg accounts add".
+priv fn named_in(text: str, tools: [Tool]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in ground.rx.of(r"mktg [a-z-]+(?: [a-z-]+)?|(?<![a-z-])[a-z-]+\.[a-z-]+", "g").all(text) {
+        let name = f.text(text, 0)
+        let parts = name.split(" ")
+        let shorter = if parts.len() > 2 { "${parts[0]} ${parts[1]}" } else { name.clone() }
+        for t in [name, shorter] {
+            let i = for i in 0..tools.len() { if tools[i].name == t { break i } } else { tools.len() }
+            if i < tools.len() { out.push(i); break }
+        }
+    }
+    out
+}
+
+/// The parts of a project's own files that a request is about: at most three, and one of each page.
+/// A word that is in none of them counts as much as the others do.
+pub fn pages(request: str, sections: [core.pages.Section]) -> Vec<core.pages.Section> {
+    let words = core.ask.words(request)
+    let rows: Vec<Vec<f64>> = [times(words, s) for s in sections]
+    let known: Vec<u64> = [w for w in 0..words.len() if rows.view_of().any({ r => r[w] > 0.0 })]
+    if known.len() == 0 { return [] }
+    let counts: Vec<Vec<f64>> = [[r[w] for w in known] for r in rows]
+    let rare = rare(known.len(), counts)
+    let everything = 0.0
+    for r in rare { everything += r }
+    everything = everything * words.len().to_f64() / known.len().to_f64()
+    let share: Vec<f64> = [weighed(rare, r) / everything for r in counts]
+    let some: Vec<u64> = [i for i in 0..sections.len() if share[i] >= FITS / 2.0]
+    some.sort_by({ a, b => falling(share[a], share[b]) })
+    let out: Vec<core.pages.Section> = []
+    for i in some {
+        let s = sections[i]
+        if out.len() < 3 && !(s.file.ends_with(".md") && out.view_of().any({ o => o.file == s.file })) { out.push(s.clone()) }
+    }
+    out
+}

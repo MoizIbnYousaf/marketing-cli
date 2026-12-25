@@ -1,0 +1,215 @@
+/// Where the keyboard is: it goes where a letter or a press wants it, the page moves with it, and what
+/// lies over the page keeps it while it is there. Tab only goes to what can be seen, so the page moves
+/// before the keyboard is at its edge.
+namespace studio
+
+/// The bar over a page is so high.
+const IN_BAR: f32 = 56.0
+/// So near an edge of the window the page moves.
+const NEAR: f32 = 170.0
+
+/// Moves the page under what has the keyboard now, so that the next thing can be seen as well. From the
+/// bar the keyboard goes on to the first thing of the page, so the page goes back to its beginning.
+pub fn follow(mut scene: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(at) = scene.rect_of(id) else { return }
+    let high = scene.vp().h
+    let is_over = !is_in_page(scene, id)
+    if is_over && at.y + at.h > IN_BAR { return }
+    let (y, by): (f32, f32) = if is_over { (high / 2.0, -1.0e9) }
+        else if at.y + at.h > high - NEAR { (at.y + at.h / 2.0, std.f32.max(at.y - high * 0.35, 0.0)) }
+        else if at.y < NEAR { (at.y + at.h / 2.0, at.y - high * 0.55) } else { return }
+    let .Some(range) = scene.scroll_range(at.x + 1.0, std.f32.clamp(y, 1.0, high - 1.0)) else { return }
+    let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, by, range.most, scene.now_ns)
+}
+
+/// Tab only knows what can be seen, so past a text higher than the window it would leave the page. This is
+/// what it missed: the next thing that can be pressed after `was`, or the one before it.
+priv fn missed(scene: ui.Scene<Msg>, was: ui.Id) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    let .Some(from) = d.find(was) else { return .None }
+    let (after, before) = (pressable(d, from.to_i64() + 1, 1), pressable(d, from.to_i64() - 1, -1))
+    let now = scene.eph.focus
+    if (after is .Some(i) && d.id[i] == now) || (before is .Some(i) && d.id[i] == now) { return .None }
+    // Tab wraps to the first displayed control. With a scrolled sidebar that can be
+    // much further down than the first control in the declaration.
+    let .Some(next) = if first_tab(scene) == now { after } else { before } else { return .None }
+    let .Some(at) = scene.rect_of(d.id[next]) else { return .None }
+    if is_in_page(scene, d.id[next]) && is_out(scene, at) { .Some(d.id[next]) } else { .None }
+}
+
+priv fn first_tab(scene: ui.Scene<Msg>) -> ui.Id {
+    let table = scene.latch.routes()
+    for target in scene.routing.displayed.tabs {
+        let pick = ui.authority.Pick { stamp: table.stamp, target }
+        if ui.authority.admit(scene.authority, pick) is .Some(_) { return ui.Id { bits: target.owner.key } }
+    }
+    ui.Id.none()
+}
+
+/// The first thing that can be pressed from there on, forwards or backwards.
+priv fn pressable(d: ui.engine.Decl, from: i64, step: i64) -> Option<u64> {
+    let at = from
+    while at >= 0 && at < d.len().to_i64() {
+        let i = at.to_u64()
+        if d.kind[i] is ui.engine.Kind.Button || d.msg[i] is .Some(_) { return .Some(i) }
+        at += step
+    }
+    .None
+}
+
+/// Whether the window ends before it, or the bar lies over all of it.
+priv fn is_out(scene: ui.Scene<Msg>, at: ui.Rect) -> bool { at.y + at.h <= IN_BAR || at.y >= scene.vp().h }
+
+/// Whether it moves with something that scrolls.
+priv fn is_in_page(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let d = scene.slab.v.decl
+    let at = d.find(id) ?? ui.NO_NODE
+    while at.to_u64() < d.len() { if d.kind[at.to_u64()] is ui.engine.Kind.Scroll { return true }; at = d.parent[at.to_u64()] }
+    false
+}
+
+/// Brings what lies there into sight, as little as that takes. On a post's page a field lies over the end.
+pub fn Studio.bring_into_sight(s: Studio, mut scene: ui.Scene<Msg>, at: ui.Rect) {
+    let foot = if s.shows_phone_bar(scene.vp().w) { PHONE_BAR_H } else { 0.0 }
+    let end = scene.vp().h - foot - (if s.here() is .Posts { .. } { OVER_END } else { ROOM })
+    let by = if at.y < UNDER_BAR { at.y - UNDER_BAR } else if at.y + at.h > end { std.f32.min(at.y + at.h - end, at.y - UNDER_BAR) } else { 0.0 }
+    let .Some(range) = scene.scroll_range(at.x + 1.0, scene.vp().h / 2.0) else { return }
+    if by != 0.0 { let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, by, range.most, scene.now_ns) }
+}
+const UNDER_BAR: f32 = 64.0
+const ROOM: f32 = 24.0
+const OVER_END: f32 = 90.0
+
+fn Studio.do_by_hand(mut s: Studio, mut scene: ui.Scene<Msg>, hand: ui.Input) { scene.input_with(mut s, hand, { s, mut v => draw(s, mut v) }, { mut s, move msg, move sink => { on(mut s, move msg, mut sink); move sink } }) }
+
+/// What was wished for comes into sight and takes the keyboard, once it is drawn.
+pub fn Studio.give_keys(mut s: Studio, mut scene: ui.Scene<Msg>) {
+    if s.reveal is .Some(id) && scene.rect_of(id) is .Some(at) {
+        s.reveal = .None
+        s.news += 1
+        s.bring_into_sight(mut scene, at)
+        // What is out of sight cannot take the keyboard, so that waits for the next picture.
+        return
+    }
+    let .Some(id) = s.takes else { return }
+    let at = scene.rect_of(id)
+    if !id.is_none() && at is .None { return }
+    // What was just closed is still in this picture, and nothing under it can take the keyboard.
+    let now = s.lies_over()
+    if LAYERS.any({ key => let one = ui.Id.root().child("all").child(key); scene.rect_of(one) is .Some(_) && !now.contains(one) }) { s.news += 1; return }
+    let by_pointer = !s.is_by_letter && (scene.eph.pointer_focus || (scene.eph.focus.is_none() && !(scene.eph.pointer is .Away)))
+    // The page moves once for whoever goes by keys, and never under a pointer.
+    if at is .Some(at) {
+        if is_out(scene, at) && !by_pointer && !s.moved_for_it && is_in_page(scene, id) {
+            s.moved_for_it = true
+            s.news += 1
+            s.bring_into_sight(mut scene, at)
+            return
+        }
+    }
+    s.moved_for_it = false
+    s.takes = .None
+    let over = s.uppermost()
+    s.is_given = true
+    if over is .Some(over) && over.id == id { s.enter(mut scene, over) } else { s.do_by_hand(mut scene, .Focus { id }) }
+    // Whoever came with the pointer sees no sign of the keyboard.
+    scene.eph.pointer_focus = by_pointer
+    s.news += 1
+    // What stands in a field is marked, so that typing takes its place.
+    if scene.eph.caret is .Some(_) { s.do_by_hand(mut scene, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }) }
+}
+
+/// The Mac's text view takes the keyboard wherever it lies. Whoever opened it with a letter has to see it.
+pub fn Studio.follow_words(mut s: Studio, mut scene: ui.Scene<Msg>) {
+    let words = scene.surface(WORDS)
+    if words is .Some(place) && !s.had_words && s.is_by_letter { s.bring_into_sight(mut scene, place.rect); s.news += 1 }
+    s.had_words = words is .Some(_)
+}
+
+/// What lies behind a menu, the side bar in a narrow window or a company. A press there puts it away.
+pub const GROUND: str = "beside"
+
+/// A menu, the side bar in a narrow window, or a company. Tab comes to its ground as well, and goes on.
+/// `back` had the keyboard before, and `first` is the first in it.
+@derive(Copy)
+pub struct Over { id: ui.Id, back: ui.Id, first: ui.Id = ui.Id.none() }
+
+fn Studio.uppermost(s: Studio) -> Option<Over> { s.overs.get_cloned(s.overs.len() - std.num.min(s.overs.len(), 1)) }
+
+const LAYERS: [str; 4] = ["drawer", "company", "piece", "menu"]
+/// From the lowest to the uppermost.
+priv fn Studio.lies_over(s: Studio) -> Vec<ui.Id> {
+    let (all, out): (ui.Id, Vec<ui.Id>) = (ui.Id.root().child("all"), [])
+    if s.is_side_over && s.wide <= NARROW { out.push(all.child("drawer")) }
+    if s.open_lead() is .Some(_) { out.push(all.child("company")) }
+    if s.open_piece() is .Some(_) { out.push(all.child("piece")) }
+    if s.menu is .Some(_) { out.push(all.child("menu")) }
+    out
+}
+
+/// What opened since the last turn takes the keyboard from where it is, and what closed gives it back.
+pub fn Studio.lead_the_keyboard(mut s: Studio, from: ui.Id) {
+    let now = s.lies_over()
+    for over in std.mem.replace(mut s.overs, []) {
+        if now.contains(over.id) { s.overs.push(over); continue }
+        if s.takes is .None { s.takes = .Some(over.back) }
+    }
+    for id in now {
+        if s.overs.any({ o => o.id == id }) { continue }
+        // The price is read before it is bought, so nothing there has the keyboard at once.
+        let is_price = if s.menu is .Some(open) { open.menu == .Leads && s.leads.menu is .Some(.Fill { .. }) } else { false }
+        let back = if s.open_lead() is .Some(_) && s.menu is .None { lead_grid(s) }
+            else if s.menu is .None && s.open_piece() is .Some(one) { s.piece_ids(one.name)[one.at].2 } else { from }
+        s.overs.push(Over { id, back })
+        s.takes = .Some(if is_price { ui.Id.none() } else { id })
+    }
+}
+
+/// The keyboard goes to the first thing in it, or in a list to what holds now.
+priv fn Studio.enter(mut s: Studio, mut scene: ui.Scene<Msg>, over: Over) {
+    // The first Tab comes to its ground, and the next one into it.
+    for _ in 0..2 { s.do_by_hand(mut scene, .Key { key: .Tab }) }
+    let first = scene.eph.focus
+    s.overs = [Over { first: if o.id == over.id { first } else { o.first }, ..o } for o in s.overs]
+    s.leave_ground(mut scene, over, false)
+    if s.menu is .None { return }
+    let list = under(over.id, ["place", "panel", "list"])
+    let now = [list.child(c.name) for c in s.choices() if c.is_now]
+    for id in now { s.do_by_hand(mut scene, .Focus { id }) }
+}
+
+/// Nobody stays on the ground: the keyboard goes on into what lies there, or nowhere if that only shows
+/// something.
+priv fn Studio.leave_ground(mut s: Studio, mut scene: ui.Scene<Msg>, over: Over, is_back: bool) {
+    let ground = over.id.child(GROUND)
+    if scene.eph.focus != ground || scene.eph.pointer_focus { return }
+    s.do_by_hand(mut scene, .Key { key: .Tab, mods: ui.Mods { shift: is_back } })
+    if scene.eph.focus == ground { s.do_by_hand(mut scene, .Focus { id: ui.Id.none() }) }
+    s.news += 1
+}
+
+/// Arrows go up and down in a menu, and Tab goes round in what lies over the page. Then the page moves
+/// with the keyboard.
+pub fn Studio.keep_over(mut s: Studio, mut scene: ui.Scene<Msg>) {
+    if s.walks is .Some(back) { s.walks = .None; s.do_by_hand(mut scene, .Key { key: .Tab, mods: ui.Mods { shift: back } }) }
+    if s.uppermost() is .Some(over) { s.leave_ground(mut scene, over, s.had_focus == .Some(over.first)) }
+    s.stride_on(mut scene)
+    if !s.is_given && !scene.eph.pointer_focus && s.had_focus != .Some(scene.eph.focus) { s.pass_strip(mut scene, s.had_focus ?? ui.Id.none()) }
+    let focus = scene.eph.focus
+    s.is_by_pointer = scene.eph.pointer_focus
+    let is_given = std.mem.replace(mut s.is_given, false)
+    if s.had_focus == .Some(focus) { return }
+    let was = s.had_focus ?? ui.Id.none()
+    let missing: Option<ui.Id> = if is_given || s.is_by_pointer || !s.overs.is_empty() { .None } else { missed(scene, was) }
+    if missing is .Some(id) {
+        s.do_by_hand(mut scene, .Focus { id: was })
+        s.takes = .Some(id)
+        s.news += 1
+        return
+    }
+    s.had_focus = .Some(focus)
+    s.on_strip = is_on_strip(scene)
+    if scene.eph.pointer_focus { s.is_by_letter = false; return }
+    follow(mut scene, focus)
+    s.news += 1
+}

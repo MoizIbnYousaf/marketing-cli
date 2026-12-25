@@ -1,0 +1,29 @@
+/// Which hand-overs somebody is at. Several Studios of one project share the queue in its database, and one of them
+/// may stop, or be killed, before it wrote down the answer.
+///
+/// Whoever claims a post holds a file beside the database from before the claim until its answer is written down. A
+/// claim whose file nobody holds was left by a Studio that is gone. The TypeScript Studio does the same in
+/// `studio/lib/posts/delivery.ts`, with the same file.
+namespace server.claims
+
+/// No hand-over takes this long. A file that is held then has the number of a program that is long gone.
+const LOST_MINUTES: u64 = 15
+
+/// `None`: another Studio claims one in this very millisecond.
+pub fn hold(database: str, at: str) -> Option<ground.lock.Held> needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let file = "$database-leaving-${time_of(at).ns / 1_000_000}.lock"
+    ground.lock.take(file, LOST_MINUTES) catch { std.sys.IoError { kind, .. } => fail core.io(file, "The file for a hand-over cannot be written (${core.disk.why(kind)})") }
+}
+
+/// The claims that nobody is at any more, by their time. Ask this before the outbox is read: what a Studio put there
+/// before it stopped is then in the list.
+pub fn gone(database: str) -> Vec<str> needs { core.World, std.sys.Process } fails { core.Refusal } {
+    let out: Vec<str> = []
+    for at in core.outbox.claims()? {
+        if hold(database, at)? is .Some(held) { held.release(); out.push(at.clone()) }
+    }
+    out
+}
+
+/// One that says no time is as old as can be.
+priv fn time_of(at: str) -> std.time.Timestamp { ground.dates.moment(at) ?? std.time.Timestamp { ns: 0 } }

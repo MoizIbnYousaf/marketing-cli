@@ -1,0 +1,153 @@
+/// `mktg media`: looks at a film or a sound, checks it for the places it goes to, and makes one that fits. The rules
+/// are [[core.media]], [[core.encode]], [[core.loudness]] and [[core.sheets]].
+namespace mktg.media
+
+const STEPS: [str; 6] = ["probe", "check", "encode", "loudnorm", "sample", "readability"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let step = c.words.get_cloned(0) ?? ""
+    if !STEPS.any({ s => s == step }) { fail core.invalid("Usage: mktg media <probe|check|encode|loudnorm|sample|readability> <file> [args] [--json]", ["mktg media probe clip.mp4 --json"]) }
+    let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Missing file path for 'mktg media $step'", ["Usage: mktg media $step <file> --json"]) }
+    let path = c.at(named)
+    if !core.disk.is_file(path) { fail core.not_found("media file: $named", ["mktg media $step <file> --json"]) }
+    core.media.tools()?
+    let json = match step {
+        "probe" => std.json.encode(looked_at(path)?)
+        "check" => check(c, path)?
+        "encode" => encode(c, path)?
+        "loudnorm" => loudnorm(c, path)?
+        "sample" => sample(c, path)?
+        _ => readability(c, path)?
+    }
+    // FFmpeg's numbers are written as JavaScript writes them.
+    .{ json: ground.js.compact(ground.js.ours(json)) }
+}
+
+priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } { core.media.probe(path) catch { core.media.Unread { why } => fail core.io(path, why) } }
+
+/// A flag that is a number. What is no number is a refusal with `trouble`, and so is a flag without a value.
+priv fn number(c: mktg.call.Call, flag: str, trouble: str) -> Option<f64> fails { core.Refusal } {
+    if !c.has(flag) { return .None }
+    let text = ground.text.trim(c.text(flag) ?? "")
+    if text == "" { fail core.invalid("Missing value for $flag", ["mktg schema media --json"]) }
+    let n = ground.text.number(text) ?? fail core.invalid(trouble, ["mktg schema media --json"])
+    if std.f64.is_finite(n) { .Some(n) } else { fail core.invalid(trouble, ["mktg schema media --json"]) }
+}
+
+priv fn check(c: mktg.call.Call, path: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let platform = c.text("--platform") ?? "both"
+    if !core.media.PLATFORMS.any({ p => p == platform }) { fail core.invalid("Unknown media platform.", ["Use one of: x, linkedin, both, vertical, master"]) }
+    let mib = number(c, "--max-mib", "Use a positive --max-mib.")? ?? 50.0
+    if mib <= 0.0 { fail core.invalid("Use a positive --max-mib.", []) }
+    let probe = looked_at(path)?
+    let sound = if probe.has_audio && (c.has("--check-audio") || c.has("--require-audio")) { core.loudness.heard(path) } else { core.loudness.Heard.NotAsked }
+    std.json.encode(core.media.checked(probe, platform, mib * 1_048_576.0, sound, c.has("--require-audio")))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Planned { preset: str, out: str, two_pass: bool, video_kbps: Option<f64>, audio_mode: core.encode.Sound, dry_run: bool, command: Vec<str>, commands: Vec<Vec<str>> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Encoded {
+    preset: str, out: str, two_pass: bool, video_kbps: Option<f64>, audio_mode: core.encode.Sound, passes: u64, bytes: u64, @std.Json(rename: "sizeMiB") mib: f64, ratio: Option<f64>
+    verified: bool, checks: Vec<core.media.Check>, probe: core.media.Probe
+}
+
+priv fn encode(c: mktg.call.Call, source: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let .Some(to) = c.words.get_cloned(2) else { fail core.invalid("Usage: mktg media encode <input> <output.mp4> [--audio-file mix.wav | --mute]", ["mktg media encode raw.mov out.mp4 --preset x --json"]) }
+    if c.has("--audio-file") && (c.text("--audio-file") ?? "") == "" { fail core.invalid("Missing value for --audio-file", []) }
+    let o = core.encode.Order {
+        source: source.clone(), out: c.at(to), preset: c.text("--preset") ?? (if c.has("--preset") { "" } else { "x" })
+        fps: number(c, "--fps", "Use --fps 30 or 60.")?, crf: number(c, "--crf", "Use --crf from 1 to 51.")?, max_mib: number(c, "--max-mib", "Use a positive --max-mib.")? ?? 50.0
+        preview: number(c, "--preview-sec", "Use a positive --preview-sec.")?, audio: if c.text("--audio-file") is .Some(a) { .Some(c.at(a)) } else { .None }
+        mute: c.has("--mute"), two_pass: c.has("--two-pass"), tonemap: c.has("--tonemap"), loudnorm: c.has("--loudnorm")
+    }
+    let p = core.encode.planned(o)?
+    if c.shared.dry {
+        let commands: Vec<Vec<str>> = []
+        for s in p.steps("<temporary-directory>", o.out) { commands.push(called(s)) }
+        return std.json.encode(Planned { preset: o.preset, out: o.out, two_pass: o.two_pass, video_kbps: p.video_kbps, audio_mode: p.sound, dry_run: true, command: commands[commands.len() - 1].clone(), commands })
+    }
+    let made = p.made()?
+    let probe = made.report.probe.clone()
+    std.json.encode(Encoded {
+        preset: o.preset, out: o.out, two_pass: o.two_pass, video_kbps: p.video_kbps, audio_mode: p.sound, passes: made.passes, bytes: probe.bytes, mib: probe.mib, ratio: made.ratio
+        verified: made.report.ok, checks: made.report.checks, probe
+    })
+}
+priv fn called(args: Vec<str>) -> Vec<str> { let all: Vec<str> = ["ffmpeg"]; for a in args { all.push(a.clone()) }; all }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Evening { dry_run: bool, target_lufs: f64, true_peak: f64, lra: f64, pass1: Vec<str>, @std.Json(rename: "pass2Template") pass2: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Evened { out: str, target_lufs: f64, true_peak: f64, before: std.json.Value, after: std.json.Value }
+
+priv fn loudnorm(c: mktg.call.Call, source: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let .Some(to) = c.words.get_cloned(2) else {
+        fail core.invalid("Usage: mktg media loudnorm <in> <out> [--target-lufs -14] [--true-peak -1.0] [--dry-run] --json", ["mktg media loudnorm in.mp4 out.mp4 --json"])
+    }
+    let out = c.at(to)
+    // On a Mac "Clip.mp4" and "clip.mp4" are one file, and a link is another name of it.
+    if core.disk.is_same(source, out) { fail core.invalid("Refusing to overwrite input file", ["Choose another name for the output"]) }
+    let trouble = "Use --target-lufs from -70 to -5 and --true-peak from -9 to 0."
+    let t = core.loudness.Target { lufs: number(c, "--target-lufs", trouble)? ?? -14.0, peak: number(c, "--true-peak", trouble)? ?? -1.0 }
+    if !(t.lufs >= -70.0 && t.lufs <= -5.0 && t.peak >= -9.0 && t.peak <= 0.0) { fail core.invalid(trouble, []) }
+    if c.shared.dry {
+        return std.json.encode(Evening { dry_run: true, target_lufs: t.lufs, true_peak: t.peak, lra: t.range, pass1: called(t.listening(source)), pass2: called(t.second(source, .None, out)) })
+    }
+    let (before, after) = t.evened(source, out)?
+    std.json.encode(Evened { out, target_lufs: t.lufs, true_peak: t.peak, before: before.said.clone(), after: after.said.clone() })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Sampling { dry_run: bool, out_dir: str, count: u64, mobile_width: u64, cuts: bool, verification_scope: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Sampled { verification_scope: str, out_dir: str, count: u64, mobile_width: u64, privacy_sheet: str, mobile_sheet: str, cut_frames: u64, note: str }
+const SCOPE: str = "sampled-frames-only"
+
+/// A whole number within what makes sense; what lies outside is taken as the nearest that does.
+priv fn within(c: mktg.call.Call, flag: str, usual: f64, least: f64, most: f64, trouble: str) -> u64 fails { core.Refusal } {
+    let n = std.f64.max(least, std.f64.min(most, number(c, flag, trouble)? ?? usual))
+    if n != std.f64.floor(n) { fail core.invalid(trouble, []) }
+    n.to_u64()
+}
+priv fn phone(c: mktg.call.Call, trouble: str) -> u64 fails { core.Refusal } { within(c, "--mobile-width", 390.0, 240.0, 1_080.0, trouble)? }
+
+priv fn sample(c: mktg.call.Call, path: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let trouble = "Use whole numbers for --count and --mobile-width."
+    let o = core.sheets.Order { path: path.clone(), folder: c.at(c.text("--out") ?? ".mktg/media-samples"), count: within(c, "--count", 12.0, 1.0, 24.0, trouble)?, width: phone(c, trouble)?, cuts: c.has("--cuts") }
+    let probe = looked_at(path)?
+    if c.shared.dry { return std.json.encode(Sampling { dry_run: true, out_dir: o.folder, count: o.count, mobile_width: o.width, cuts: o.cuts, verification_scope: SCOPE }) }
+    let made = o.made(probe.duration_sec ?? 1.0)?
+    std.json.encode(Sampled {
+        verification_scope: SCOPE, out_dir: o.folder, count: o.count, mobile_width: o.width, privacy_sheet: made.privacy, mobile_sheet: made.mobile, cut_frames: made.cut_frames
+        note: "Sampled frames only; does not replace full-speed playback review."
+    })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Borders { letterbox_detected: bool, detected_crop: Option<core.sheets.Crop>, source_width: Option<u64>, source_height: Option<u64> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Readable { has_audio: bool, duration_sec: Option<f64>, mobile_width: u64, crop_detect: Borders, warnings: Vec<str>, manual_visual_check_required: bool }
+
+priv fn readability(c: mktg.call.Call, path: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let width = phone(c, "Use a whole number for --mobile-width.")?
+    let p = looked_at(path)?
+    let crop = core.sheets.crop(p)?
+    let v = p.video.clone() ?? fail core.invalid("The input has no video stream.", [])
+    let border = crop is .Some(b) && b.is_border(v)
+    let warnings: Vec<str> = []
+    if !p.has_audio { warnings.push("Silent clip: confirm visual text/action cues carry the full message when muted.") }
+    if border && crop is .Some(b) { warnings.push("Border/letterbox padding detected (crop=${b.w}x${b.h} vs ${v.width}x${v.height}); keep footage full-frame.") }
+    std.json.encode(Readable {
+        has_audio: p.has_audio, duration_sec: p.duration_sec, mobile_width: width, warnings, manual_visual_check_required: true
+        crop_detect: Borders { letterbox_detected: border, detected_crop: crop, source_width: .Some(v.width), source_height: .Some(v.height) }
+    })
+}

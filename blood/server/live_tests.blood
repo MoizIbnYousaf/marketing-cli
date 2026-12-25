@@ -1,0 +1,31 @@
+/// The stream of a page, with a clock that the test moves.
+namespace server.live
+
+const PAGE: http.ConnId = http.ConnId { slot: 1, gen: 1 }
+fn heard(conn: http.ConnId) -> (str, bool) needs { Audience } {
+    let out = std.bytes.Bytes.new()
+    let goes_on = Audience.next(conn, mut out) is .Wait
+    (std.text.from_utf8_lossy(out.view_of()), goes_on)
+}
+
+test "a page hears its own news, a ping every five seconds, and the last of it when Studio closes" {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Test, ground.text.Icu, Audience.Kept } {
+        let other = http.ConnId { slot: 2, gen: 1 }
+        for c in [PAGE, other] { Audience.listens(c) }
+        assert heard(PAGE) == ("", true)
+        Audience.bring([http.SseDelivery { conn: PAGE, frame: http.SseFrame.data("one") }])
+        assert heard(PAGE).0 == "data: one\n\n" && heard(other).0 == "" && heard(PAGE).0 == ""
+
+        std.sys.Clock.Test.advance(std.time.millis(5_000))
+        assert heard(PAGE).0.starts_with(": ping ") && heard(PAGE).0 == ""
+        std.sys.Clock.Test.advance(std.time.millis(4_000))
+        assert heard(PAGE).0 == "" && heard(other).0.starts_with(": ping ")
+
+        Audience.bring([http.SseDelivery { conn: PAGE, frame: http.SseFrame.data("last") }])
+        Audience.ends()
+        assert heard(PAGE) == ("data: last\n\n", false)
+        // One that left hears nothing more.
+        Audience.hangs_up(PAGE)
+        assert heard(PAGE) == ("", false)
+    }
+}

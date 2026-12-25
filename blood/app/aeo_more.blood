@@ -1,0 +1,286 @@
+/// The other sections of AI answers: every question, the questions that wait for a yes, what to fix,
+/// the pages behind the answers, and whom the person is compared with.
+namespace studio
+
+const LEGEND: [(Heard, str); 4] = [(.Picked, "Recommends you"), (.Named, "Names you"), (.Absent, "Does not"), (.Nothing, "No answer")]
+
+pub fn questions_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    let engines = if now.score is .Some(score) { [e.engine.clone() for e in score.engines] } else { agreed.engines.clone() }
+    top_with(mut v, look, [quiet(look, agreed.about())], "What each engine did", [quiet(look, "One mark for each: ${engine_names(engines)}. Open a question to read what they said, or to paste an answer.")], .Nothing, room)
+    aeo_goes_on(s, mut v, now, room)
+    let missing = if now.check is .Some(check) { check.left } else { 0.0 }
+    if missing > 0.0 && now.busy is .None && now.next.step != "ask" { standing_out(mut v, look, "next") { mut v => ask_engines(s, mut v, "${of_many(missing, "answer", "answers")} missing", false, room - 38.0) } }
+    part(mut v, look, "legend", "", [], .Nothing, room) { mut v => legend(mut v, look, room) }
+    // Looked up once here, not once for each row.
+    let asked: Map<str, u64> = Map.new()
+    if now.score is .Some(score) { for i in 0..score.questions.len() { let _ = asked.insert(score.questions[i].id.clone(), i) } }
+    for (stage, name) in STAGES {
+        let some = [i for i in 0..agreed.questions.len() if agreed.questions[i].stage == stage]
+        if some.len() == 0 { continue }
+        in_column(mut v, stage, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            level(mut v, look, "level", "$name${if stage == "check" { ", never counted" } else { "" }}", 13.0, false)
+            let is_many = some.len() > MANY
+            many_rows(s, mut v, "aeo-$stage", some.len(), some.len(), TWO_LINES) { mut v, i =>
+                let q = agreed.questions[some[i]]
+                let score: Option<QuestionScore> = if asked.lookup(q.id) is .Some(at) && now.score is .Some(all) { .Some(all.questions[at].clone()) } else { .None }
+                a_question(mut v, look, q, score, agreed.brand.name, is_many, room)
+            }
+        }
+    }
+}
+
+/// What the marks mean. Where they have no room beside each other, they go on below.
+priv fn legend(mut v: ui.View<Msg>, look: Look, room: f32) {
+    let wides = [MARK_SIZE + 6.0 + v.measure_text(one.1, ui.Font.sized(13.0, TEXT)) for one in LEGEND]
+    wrapped(mut v, "marks", wides, 16.0, 4.0, room) { mut v, i =>
+        let (what, name) = LEGEND[i]
+        in_row(mut v, name, ui.Box { w: .Hug, h: .Fixed(LINE), gap: 6.0, align: .Center }) { mut v =>
+            mark(mut v, look, "mark", what)
+            words(mut v, "is", name, TEXT, 13.0, look.ink_3)
+        }
+    }
+}
+
+/// A question, whom the engines pick when they are asked it, and a mark for each. `is_cut`: there are so many that every row is as high as the others.
+priv fn a_question(mut v: ui.View<Msg>, look: Look, q: Question, score: Option<QuestionScore>, brand: str, is_cut: bool, room: f32) {
+    let cells = if score is .Some(is) { std.num.min(is.cells.len(), 12) } else { 0 }
+    let marks = if cells == 0 { 0.0 } else { cells.to_f32() * (MARK_SIZE + 6.0) - 6.0 }
+    let left = room - (if cells == 0 { 0.0 } else { marks + row_gap(v) })
+    v.col(q.id, ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft) }), w: .Fill, h: .Hug }) { mut v =>
+        v.on_click(.Go { to: "/aeo/${in_address(q.id)}" })
+        v.describe(0u8, q.text)
+        v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, gap: row_gap(v), align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            v.col("words", ui.Box { w: .Fixed(left), h: .Hug }) { mut v =>
+                if is_cut { cut(mut v, "name", q.text, left, STRONG, 14.0, look.ink) } else { strong(mut v, "name", q.text, look.ink) }
+                let picks = if score is .Some(is) { is.picks(brand) } else { "Not asked yet" }
+                one_line(mut v, "picks") { mut v => cut(mut v, "is", picks, left, TEXT, 13.0, look.ink_3) }
+            }
+            if score is .Some(is) && cells > 0 {
+                v.row("marks", ui.Box { w: .Fixed(marks), h: .Fixed(MARK_SIZE), gap: 6.0, align: .Center }) { mut v =>
+                    v.describe(0u8, std.text.join(["${engine_name(c.engine)} ${c.mark().says()}" for c in is.cells], ". "))
+                    for i in 0..cells { mark(mut v, look, "mark-$i", is.cells[i].mark()) }
+                }
+            }
+        }
+        line(mut v, "under", look)
+    }
+}
+
+/// The fewest that say anything about a business.
+const FEWEST: u64 = 20
+
+/// The questions the person says yes to. Their words never change after that.
+pub fn questions_to_check(s: Studio, mut v: ui.View<Msg>, now: Aeo, proposed: Proposed, room: f32) {
+    let look = s.look
+    top_with(mut v, look, [], "Would your buyers ask this?", [quiet(look, "AI is asked exactly these, in every check. That is how two checks can be compared, so the words stay the same after your yes. Take out what no buyer of yours would ask.")], .Nothing, room)
+    let against = Fact { name: "Compared with", text: list([c.name.clone() for c in proposed.competitors]) }
+    facts(mut v, look, [against, Fact { name: "Asked on", text: "${engine_names(proposed.engines)}, from ${country_name(proposed.country)}" }], room)
+    for (stage, name) in STAGES {
+        let some = [i for i in 0..proposed.questions.len() if proposed.questions[i].stage == stage]
+        if some.len() == 0 { continue }
+        part(mut v, look, stage, name, [], .Nothing, room) { mut v =>
+            many_rows(s, mut v, "check-$stage", some.len(), some.len(), TWO_LINES) { mut v, i =>
+                let q = proposed.questions[some[i]]
+                let note = if now.aside.lookup(q.id) is .Some(why) { aside_says(why) } else { q.buyer.clone() }
+                a_tick(mut v, look, q, note, !s.opened.contains(without(q.id)), some.len() > MANY, room)
+            }
+        }
+    }
+    let is_over = s.is_yes_below
+    v.col("say-yes", ui.Box { w: .Fill, h: .Fixed(YES_HIGH), justify: .Center }) { mut v => if !is_over { say_yes(s, mut v, proposed) } }
+    part(mut v, look, "change", "Something is missing or wrong", [quiet(look, "Your CMO changes the list, and you see it here again.")], .Nothing, room) { mut v =>
+        line_to_send(s, mut v, Typing { what: CHANGE_FIELD, hint: "Such as add questions from agencies" }, "Tell your CMO", false)
+    }
+}
+
+/// A line that can be taken out of the list.
+priv fn a_tick(mut v: ui.View<Msg>, look: Look, q: Question, note: str, is_in: bool, is_cut: bool, room: f32) {
+    let left = room - 30.0
+    v.stack(q.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        under_all(mut v, q.text, ui.Style {}, .Toggle { what: without(q.id) })
+        v.describe_switch(is_in)
+        v.col("over", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 43.0, gap: 12.0, pad: ui.Insets.xy(0.0, if is_cut { 7.0 } else { 9.0 }) }) { mut v =>
+                tick(mut v, look, is_in)
+                v.col("words", ui.Box { w: .Fixed(left), h: .Hug }) { mut v =>
+                    if is_cut { cut(mut v, "name", q.text, left, TEXT, 14.0, look.ink) } else { paragraph(mut v, "name", q.text, look.ink) }
+                    if is_cut { one_line(mut v, "note") { mut v => cut(mut v, "is", note, left, TEXT, 13.0, look.ink_3) } } else { flow(mut v, "note", [quiet(look, note)], left, 13.0, LINE) }
+                }
+            }
+            line(mut v, "under", look)
+        }
+    }
+}
+
+/// The yes, with the room above and below it.
+pub const YES_HIGH: f32 = 72.0
+
+priv fn say_yes(s: Studio, mut v: ui.View<Msg>, proposed: Proposed) {
+    let out = s.left_out()
+    let left = proposed.questions.len() - std.num.min(out.len(), proposed.questions.len())
+    if left < FEWEST { paragraph(mut v, "few", "$FEWEST is the fewest. Put one back, or ask your CMO for more.", s.look.ink); return }
+    let agree: AeoDo = .Agree { without: out.clone() }
+    in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, s.look, Act { key: "agree", name: while_busy(s.is_aeo(agree), "Agree to ${many(left, "question")}"), msg: .Aeo { what: agree.clone() }, is_go: true }) }
+}
+
+/// While its place is below what can be seen, the yes stands over the page.
+pub fn yes_over_the_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let .Some(now) = s.aeo else { return }
+    let .Some(proposed) = now.program.proposed else { return }
+    let sheet = s.look.sheet
+    v.col("yes", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.stack("over", ui.Box { w: .Fill, h: .Fixed(YES_HIGH) }) { mut v =>
+            v.col("ground", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("fade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: sheet.with_alpha(0.0), to: sheet, vertical: true }) }), w: .Fill, h: .Fixed(YES_HIGH * 0.35) })
+                v.rect("solid", ui.Box { style: v.style(ui.Style { bg: .Some(sheet) }), w: .Fill, h: .Fill })
+            }
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                v.col("column", ui.Box { w: .Fixed(std.f32.min(room - 32.0, COLUMN)), h: .Fill, justify: .Center }) { mut v => say_yes(s, mut v, proposed) }
+            }
+        }
+    }
+}
+
+/// Whether the place of the yes lies below what can be seen of the page.
+pub fn Studio.look_for_yes(mut s: Studio, scene: ui.Scene<Msg>) {
+    let is_below = false
+    if s.here() is .Aeo { at } {
+        let page = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "aeo", "under-bar"])
+        if scene.rect_of(page) is .Some(seen) && scene.rect_of(under(page, ["answers-$at", "middle", "column", "say-yes"])) is .Some(yes) { is_below = yes.y + yes.h > seen.y + seen.h }
+    }
+    if is_below != s.is_yes_below { s.is_yes_below = is_below; s.news += 1 }
+}
+
+pub fn fixes_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    let about: Vec<Bit> = [quiet(look, agreed.about())]
+    if now.fixes.len() == 0 {
+        let has = now.score is .Some(_)
+        top_with(mut v, look, about, if has { "Nothing to fix" } else { "Nothing to fix yet" }, [quiet(look, if has { "Ask again in two to four weeks." } else { "The list comes from the answers, after the first check." })], .Nothing, room)
+        aeo_goes_on(s, mut v, now, room)
+        return
+    }
+    let note = "Each one says how many questions it could move, and what it rests on.${if now.unread > 0.0 { " The list changes when the new answers are read." } else { "" }}"
+    top_with(mut v, look, about, "${many(now.fixes.len(), "thing")} to do", [quiet(look, note)], .Nothing, room)
+    aeo_goes_on(s, mut v, now, room)
+    part(mut v, look, "fixes", "", [], .Nothing, room) { mut v =>
+        for is_wrong in [true, false] {
+            let here = [i for i in 0..now.fixes.len() if now.fixes[i].is_wrong() == is_wrong]
+            if here.is_empty() { continue }
+            in_column(mut v, if is_wrong { "wrong" } else { "could" }, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                level(mut v, look, "level", if is_wrong { "Wrong today" } else { "Could win you answers" }, 16.0, is_wrong)
+                up_to_many(s, mut v, if is_wrong { "fixes-wrong" } else { "fixes-could" }, here.len()) { mut v, i => a_fix(s, mut v, now.fixes[here[i]], room) }
+            }
+        }
+    }
+}
+
+priv fn a_fix(s: Studio, mut v: ui.View<Msg>, fix: Fix, room: f32) {
+    let look = s.look
+    fold(s, mut v, "fix-${fix.id}", fix.name, if fix.in_plan is .Some(state) { state_says(state) } else { many(fix.questions.len(), "question") }, room) { mut v =>
+        paragraph(mut v, "why", fix.why, look.ink)
+        flow(mut v, "fix", [Bit { text: "The fix. ", ink: look.ink, face: STRONG }, Bit { text: "${ended(fix.does)}${if fix.who == "person" { " Your CMO prepares it, and the last step is yours." } else { "" }}", ink: look.ink }], room, 14.0, LINE)
+        flow(mut v, "rests", fix.rests(look), room, 14.0, LINE)
+        plan_it(s, mut v, plan_text(fix.name, "aeo"), fix.in_plan, false)
+    }
+}
+
+/// "From roast.example, beans.example. Questions: 4, 7".
+priv fn Fix.rests(f: Fix, look: Look) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    let pages = [e.clone() for e in f.evidence if e.starts_with("https:") || e.starts_with("http:")]
+    if pages.len() > 0 {
+        out.push(quiet(look, "From "))
+        for i in 0..pages.len() {
+            if i > 0 { out.push(quiet(look, ", ")) }
+            out.push(Bit { text: host(pages[i]), ink: look.ink_3, msg: opening(pages[i]), under: .Some(look.ink_3.with_alpha(0.0)) })
+        }
+        out.push(quiet(look, ". "))
+    }
+    out.push(quiet(look, "Questions: "))
+    for i in 0..f.questions.len() {
+        if i > 0 { out.push(quiet(look, ", ")) }
+        let id = f.questions[i].clone()
+        out.push(link_to(look, if id.starts_with("q") { id[1..id.len()].clone() } else { id }, "/aeo/${in_address(id)}"))
+    }
+    out
+}
+
+const READER_STATES: [(str, str); 4] = [("closed", "Closed"), ("refused", "Refused"), ("unsure", "Not sure"), ("open", "Open")]
+
+/// What it means for the person. The CMO reads the technical reason with `mktg aeo`.
+pub fn Reader.means(r: Reader) -> str {
+    match r.state { "open" => "For ${r.of}", "unsure" => "Nobody could tell whether ${r.of} gets in", _ => "Your site ${if r.state == "refused" { "sends ${r.of} away" } else { "does not let ${r.of} in" }}, so it cannot read your pages" }
+}
+
+pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    let about: Vec<Bit> = [quiet(look, agreed.about())]
+    if now.check is .None || now.score is .None {
+        top_with(mut v, look, about, "Nothing to look at yet", [quiet(look, "The pages behind the answers are here after the first check.")], .Nothing, room)
+        aeo_goes_on(s, mut v, now, room)
+        return
+    }
+    let Option.Some(check) = now.check else { return }
+    let Option.Some(score) = now.score else { return }
+    let has_site = !agreed.brand.domain.is_empty()
+    let readers: Vec<Reader> = []
+    let shut: u64 = 0
+    if check.look is .Some(seen) {
+        for (state, _) in READER_STATES { for r in seen.readers { if has_site && r.does == "answers" && r.state == state { readers.push(r.clone()) } } }
+        shut = seen.readers.count({ r => r.does == "training" && r.state != "open" })
+    }
+    let has = check.look is .Some(_)
+    let open = readers.count({ r => r.state == "open" })
+    let own_choice = if shut > 0 { " ${many(shut, "reader")} that only ${if shut == 1 { "collects" } else { "collect" }} text to learn from cannot, which is your choice." } else { "" }
+    let note = if !has_site { "It can only repeat what others write about you. Your CMO can make a first page." } else if has { "$open of ${readers.len()} readers that fetch pages for an answer can.$own_choice" } else { "Studio asks ${host("https://${agreed.brand.domain}")} for a page in the name of each. It is free." }
+    top_with(mut v, look, about, if has_site { "Can AI open your site?" } else { "AI has no page of yours to read" }, [quiet(look, note)], if now.busy is .Some(_) { .Nothing } else { .Do { act: s.look_now(if has { "Look again" } else { "Look now" }, false) } }, room)
+    aeo_goes_on(s, mut v, now, room)
+    if readers.len() > 0 {
+        part(mut v, look, "readers", "", [], .Nothing, room) { mut v =>
+            many_rows(s, mut v, "aeo-readers", readers.len(), 5, TWO_LINES) { mut v, i =>
+                let one = readers[i]
+                let state = if READER_STATES.find_index({ known => known.0 == one.state }) is .Some(at) { READER_STATES[at].1.clone() } else { capital(one.state) }
+                row(mut v, look, "reader-$i") { mut v =>
+                    named(mut v, look, one.agent, one.means(), room - row_gap(v) - v.measure_text(state, ui.Font.sized(13.0, TEXT)))
+                    words(mut v, "state", state, TEXT, 13.0, if one.state == "closed" || one.state == "refused" { look.bad } else { look.ink_3 })
+                }
+            }
+        }
+    }
+    if readers.len() == 0 { v.spacer("no-readers", .Fill, .Fixed(28.0)) }
+    part(mut v, look, "cited", "What the answers are built on", [quiet(look, "The pages they cite, the ones behind the most questions first.")], .Nothing, room) { mut v =>
+        if score.pages.len() == 0 { return }
+        many_rows(s, mut v, "aeo-cited", score.pages.len(), 8, TWO_LINES) { mut v, i =>
+            let one = score.pages[i]
+            let whose = fitted(mut v, one.whose(check.look, agreed.brand.name), room * 0.4, TEXT, 13.0)
+            row(mut v, look, "page-$i") { mut v =>
+                let aside = if whose.is_empty() { 0.0 } else { row_gap(v) + v.measure_text(whose, ui.Font.sized(13.0, TEXT)) }
+                named_away(mut v, look, LeadsTo { name: (one.title ?? "${host(one.url)}${path_of(one.url)}").clone(), to: one.url.clone() }, LeadsTo { name: "${host(one.url)}, behind ${of_many(one.answers, "answer", "answers")}" }, room - aside)
+                if !whose.is_empty() { words(mut v, "whose", whose, TEXT, 13.0, look.ink_3) }
+            }
+        }
+    }
+}
+
+pub fn aeo_setup(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    top_with(mut v, look, [], "Setup", [], .Nothing, room)
+    aeo_goes_on(s, mut v, now, room)
+    part(mut v, look, "weekly", "Ask again each week", [quiet(look, "While Studio is open, under your monthly limit. It is the same questions, so you see what changed.")], .Turn { name: "Ask again each week", is_on: now.program.weekly, msg: .Aeo { what: .Weekly { is_on: !now.program.weekly } } }, room) { _ => }
+    part(mut v, look, "rivals", "Compared with", [], .Nothing, room) { mut v =>
+        if agreed.competitors.len() > 0 {
+            many_rows(s, mut v, "aeo-rivals", agreed.competitors.len(), FIRST, TWO_LINES) { mut v, i =>
+                let one = agreed.competitors[i]
+                row(mut v, look, "rival-$i") { mut v => named_away(mut v, look, LeadsTo { name: one.name.clone() }, LeadsTo { name: one.domain.clone(), to: if one.domain.is_empty() { "" } else { "https://${one.domain}" } }, room) }
+            }
+        }
+        line_to_send(s, mut v, Typing { what: RIVAL_FIELD, hint: "Such as Rival rival.com" }, "Follow", false)
+    }
+    let note = "${many(agreed.questions.len(), "question")} on ${engine_names(agreed.engines)}, from ${country_name(agreed.country)}. ${agreed.by} said yes on ${s.clock.said_day(agreed.on)}."
+    part(mut v, look, "change", "The questions", [quiet(look, note)], .Nothing, room) { mut v =>
+        line_to_send(s, mut v, Typing { what: CHANGE_FIELD, hint: "Such as ask Perplexity too" }, "Tell your CMO", false)
+    }
+    part(mut v, look, "sources", "Sources", [quiet(look, "Who asks the engines for you, and what that may cost in a month. "), link_to(look, "Open Sources", "/sources")], .Nothing, room) { _ => }
+}

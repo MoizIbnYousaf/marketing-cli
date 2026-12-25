@@ -1,0 +1,79 @@
+/// What only a reader can say about an answer: whom it tells the buyer to pick, and what it gets wrong. Every claim has
+/// to be in the answer's own words.
+namespace core.aeo
+
+pub const READ_INPUT: str = r#"{"answers":[{"key":"<chatgpt/q1-1>","recommended":["<each brand the answer tells the buyer to pick, as the answer writes it. [] for nobody>"],"wrong":[{"says":"<the exact words of the answer>","truth":"<what is true, checked in brand/ or on the site, as a sentence you could publish>","from":"<the cited page it came from, or leave out>"}]}]}"#
+const AT_ONCE: u64 = 6
+
+@derive(std.Json)
+pub struct ToRead { pub key: str, pub question: str, pub text: str, pub sources: Vec<str> }
+/// The next few answers nobody has read, and how many there are. One whose words are on another computer is not among
+/// them.
+@derive(std.Json)
+pub struct Unread { pub answers: Vec<ToRead>, pub left: u64 }
+pub fn to_read(root: str, run: Run) -> Unread needs { std.sys.Fs } {
+    let out = Unread { answers: [], left: 0 }
+    for r in run.answered() {
+        if r.answer.judged is .Some(_) { continue }
+        let key = r.key.text()
+        let .Some(text) = words_of(root, run.id, key) else { continue }
+        out.left += 1
+        if out.answers.len() < AT_ONCE { out.answers.push(.{ key, question: run.questions.lookup(r.key.question) ?? "", text, sources: [s.url.clone() for s in r.answer.sources] }) }
+    }
+    out
+}
+
+/// Two texts that a reader takes for the same, whatever quotes and spaces stand in them.
+priv fn flat(text: str) -> str needs { ground.text.Icu } {
+    let plain = ground.text.normal(plain_text(text), .Nfc).replace("\u{2018}", "'").replace("\u{2019}", "'").replace("\u{201c}", "\"").replace("\u{201d}", "\"")
+    ground.text.lower(core.person.flat(plain))
+}
+
+/// A followed brand by the name we keep it under, or any other name as it is written.
+priv fn seen_as(name: str, text: str, brands: Vec<Brand>) -> Option<Seen> needs { ground.text.Icu } {
+    let small = ground.text.lower(name)
+    let is: Brand = .{ name: name.clone() }
+    for b in brands { for s in b.spellings() { if ground.text.lower(s) == small { is = b.clone() } } }
+    names_in(text, [is]).get_cloned(0)
+}
+
+/// What a reader found, for the answers of this check. All of it is right, or it is a refusal.
+priv fn judged(root: str, run: Run, setup: Setup, input: std.json.Value, today: str) -> Vec<(str, Judged)> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<(str, Judged)> = []
+    let f = core.fields.of(input)
+    if core.shape.list(input, "answers").is_empty() { fail core.invalid("answers must be a list with at least one answer", []) }
+    for i in 0..rows(mut f, "answers") {
+        f.item("answers", i)
+        let key = f.text("key", "which answer, such as chatgpt/q1-1")
+        if !f.has("recommended") { f.wrong("recommended", "is missing: the brands the answer tells the buyer to pick, or []") }
+        let names = f.optional_list("recommended")
+        let answer = run.answers.lookup(key)
+        let plain = ""
+        let is_there = false
+        if answer is .Some(a) && a.state == .Answered {
+            if words_of(root, run.id, key) is .Some(text) { plain = plain_text(text); is_there = true } else { f.found.push("the words of $key are not on this computer") }
+        } else { f.wrong("key", "is not an answer of this check") }
+        let recommended: Vec<Seen> = []
+        if is_there {
+            for name in names {
+                if seen_as(name, plain, setup.everyone()) is .Some(seen) { if !recommended.any({ s => s.name == seen.name }) { recommended.push(seen) } }
+                else { f.wrong("recommended", "has \"$name\", and the answer does not name it. Write it as the answer does") }
+            }
+            recommended.sort_by({ a, b => a.at.cmp(b.at) })
+        }
+        let wrong: Vec<WrongFact> = []
+        for n in 0..core.shape.items(f.take("wrong")).len() {
+            f.item("wrong", n)
+            let (says, truth, from) = (f.words("says", "the exact words of the answer"), f.text("truth", "what is true"), f.optional_text("from"))
+            let page: Option<str> = if from is .Some(url) { core.site.address.one(url) } else { .None }
+            if is_there && says != "" && !flat(plain).contains(flat(says)) { f.wrong("says", "is not in the answer. Copy its exact words from ${answer_file(run.id, key)}") }
+            else if is_there && from is .Some(_) && !(answer is .Some(a) && page is .Some(url) && a.sources.any({ s => s.url == url })) { f.wrong("from", "is not a page this answer cites") }
+            wrong.push(.{ says, truth, from: page })
+            f.leave()
+        }
+        f.leave()
+        out.push((key, .{ on: today.clone(), recommended, wrong }))
+    }
+    f.finish([])?
+    out
+}

@@ -1,0 +1,57 @@
+namespace session
+
+extern service Cocoa {
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass
+    @objc_class("NSURLSession") fn session_class() -> objc.ObjcClass
+    @objc("stringWithUTF8String:") fn string(cls: objc.ObjcClass, s: std.ffi.CStr) -> objc.Id<objc.AnyObj>
+    @objc("URLWithString:") fn url(cls: objc.ObjcClass, s: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("sharedSession") fn shared(cls: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("dataTaskWithURL:completionHandler:") fn task(s: objc.Id<objc.AnyObj>, url: objc.Id<objc.AnyObj>, b: objc.ObjcBlock<fn(Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>) -> ()>) -> objc.Id<objc.AnyObj>
+    @objc("resume") fn go(t: objc.Id<objc.AnyObj>)
+    @objc("statusCode") fn status(r: objc.Id<objc.AnyObj>) -> i64
+    @objc("length") fn length(d: objc.Id<objc.AnyObj>) -> u64
+    @objc("code") fn code(e: objc.Id<objc.AnyObj>) -> i64
+    @objc_block("repeatable") fn block(f: (Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>) -> ()) -> objc.ObjcBlock<fn(Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>, Option<objc.Id<objc.AnyObj>>) -> ()>
+}
+
+/// What the block and the caller share is C's: a block of `pkg/objc` can keep numbers and nothing
+/// that points into Blood.
+shareable extern service Shared {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn put(to: u64, @ptr from: [i64], n: u64) -> u64 = "memcpy"
+    fn take(@ptr mut to: [i64], from: u64, n: u64) -> u64 = "memcpy"
+    fn gate(n: i64) -> u64 = "dispatch_semaphore_create"
+    fn open(gate: u64) -> i64 = "dispatch_semaphore_signal"
+    fn wait(gate: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+}
+
+pub fn fetch(address: std.ffi.CStr) -> str needs { Cocoa, Shared, objc.AutoreleasePool, objc.BlockRuntime } {
+    let answer = Shared.calloc(2, 8)
+    let gate = Shared.gate(0)
+    let b = Cocoa.block() { d, r, e =>
+        let size = if d is .Some(data) { Cocoa.length(data).to_i64() } else { 0 }
+        let status = if e is .Some(err) { Cocoa.code(err) } else if r is .Some(resp) { Cocoa.status(resp) } else { 0 }
+        let both: [i64; 2] = [status, size]
+        let _ = Shared.put(answer, both, 16)
+        let _ = Shared.open(gate)
+    }
+    defer objc.block_release(move b)
+    objc.with_autorelease_pool() {
+        let text = Cocoa.string(Cocoa.string_class(), address)
+        defer objc.end_autoreleased(move text)
+        let url = Cocoa.url(Cocoa.url_class(), text)
+        defer objc.end_autoreleased(move url)
+        let shared = Cocoa.shared(Cocoa.session_class())
+        defer objc.end_autoreleased(move shared)
+        let task = Cocoa.task(shared, url, b)
+        defer objc.end_autoreleased(move task)
+        Cocoa.go(task)
+        let _ = Shared.wait(gate, std.u64.MAX)
+    }
+    let both: [i64; 2] = [0, 0]
+    let _ = Shared.take(mut both, answer, 16)
+    Shared.free(answer)
+    "${both[0]}, ${both[1]} bytes"
+}

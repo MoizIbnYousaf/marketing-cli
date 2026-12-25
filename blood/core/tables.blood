@@ -1,0 +1,69 @@
+/// Makes and renews the tables of a project's `marketing.db`.
+namespace core.tables
+
+pub shareable extern service Steps {
+    fn step(n: u64) -> u64 = "core_tables_step"
+    /// MKTG_STUDIO_UNDO_SECONDS, or -1 when it is not set or no number of seconds up to an hour.
+    fn undo_seconds() -> f64 = "core_undo_seconds"
+}
+
+/// The database of a project, in its folder.
+pub fn file(root: str) -> str { std.path.join(root, "marketing.db") }
+
+/// A connection that opens when it is first asked, brings the tables up, and is kept. While the file cannot be used
+/// every question says so, and the next one tries again: Studio opens, and tells the person which file it is about.
+pub layer Kept(path: str): ground.db.Db needs { ground.cmem.CMemory, ground.db.Sqlite, Steps } {
+    let one: std.sync.Mutex<Option<ground.db.Connection>> = std.sync.Mutex.new<Option<ground.db.Connection>>(.None)
+    defer let_go(one)
+
+    fn rows(sql: str, values: [ground.db.Value]) -> ground.db.Rows fails { ground.db.Error } { ready(one, path)?.rows(sql, values)? }
+    fn run(sql: str, values: [ground.db.Value]) -> i64 fails { ground.db.Error } { ready(one, path)?.run(sql, values)? }
+    fn script(sql: str) fails { ground.db.Error } { ready(one, path)?.script(sql)? }
+}
+priv fn let_go(one: std.sync.Mutex<Option<ground.db.Connection>>) needs { ground.db.Sqlite } { if std.sync.Mutex.with(one, { v => v.clone() }) is .Some(c) { c.close() } }
+priv fn ready(one: std.sync.Mutex<Option<ground.db.Connection>>, path: str) -> ground.db.Connection needs { ground.cmem.CMemory, ground.db.Sqlite, Steps } fails { ground.db.Error } {
+    if std.sync.Mutex.with(one, { v => v.clone() }) is .Some(c) { return c.clone() }
+    let c = ground.db.open(path)?
+    try { provide { ground.db.Db.Of(c.clone()) } { begin()? } } catch { e => { c.close(); fail e } }
+    std.sync.Mutex.with(one, { mut v => v = .Some(c.clone()) })
+    c
+}
+
+/// Runs the steps that this database has not had, each of them whole or not at all. Two programs may
+/// do this at the same moment: the second one finds the step done.
+///
+/// Every connection that moves posts calls this, because it also notes down for this one connection what
+/// a project must never decide: how long a yes can be taken back.
+pub fn bring_up() needs { ground.db.Db, ground.cmem.CMemory, Steps } fails { core.Refusal } { begin() catch { e => fail core.sql.refusal(e) } }
+priv fn begin() needs { ground.db.Db, ground.cmem.CMemory, Steps } fails { ground.db.Error } {
+    ground.db.Db.script("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT DEFAULT (datetime('now')))")?
+    let n: u64 = 1
+    loop {
+        let at = Steps.step(n)
+        if at == 0 { break }
+        if !has(n.to_i64())? { one(n.to_i64(), ground.cmem.text_at(at))? }
+        n += 1
+    }
+    here()?
+}
+
+/// The settings of this connection, in tables of SQLite that nobody else sees and no file keeps.
+priv fn here() needs { ground.db.Db, Steps } fails { ground.db.Error } {
+    ground.db.Db.script("CREATE TEMP TABLE IF NOT EXISTS here (undo_seconds REAL NOT NULL)")?
+    let seconds = Steps.undo_seconds()
+    ground.db.Db.script("DELETE FROM temp.here")?
+    let _ = ground.db.Db.run("INSERT INTO temp.here (undo_seconds) VALUES (?)", [.Real(if seconds < 0.0 { 10.0 } else { seconds })])?
+}
+
+/// Also one that an earlier build left out, though it has later ones.
+priv fn has(n: i64) -> bool needs { ground.db.Db } fails { ground.db.Error } { ground.db.Db.rows("SELECT 1 FROM schema_version WHERE version = ?", [.Int(n)])?.rows.len() > 0 }
+
+priv fn one(n: i64, step: str) needs { ground.db.Db } fails { ground.db.Error } {
+    ground.db.Db.script("BEGIN IMMEDIATE")?
+    let kept = false
+    defer { if !kept { core.sql.back() } }
+    if has(n)? { return }
+    ground.db.Db.script(step)?
+    ground.db.Db.script("COMMIT")?
+    kept = true
+}

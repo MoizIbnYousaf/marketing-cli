@@ -1,0 +1,44 @@
+namespace core.bluesky
+
+/// Up to the upload: the sign-in, a pass to ask with, what may still go up, and a pass for the upload.
+priv fn before(may: str) needs { core.calls.Desk } { for body in [LOGIN, "{\"token\":\"pass-to-ask\"}", may.clone(), "{\"token\":\"pass-to-upload\"}"] { give(200, body) } }
+
+test "a video goes to Bluesky's own service with a pass that is good for nothing else" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-bluesky")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let job = a_job("New teas")
+        job.draft.media = [core.clips.put(tmp.path(), "door.mp4", core.clips.film(core.clips.Film {}), "video/mp4", "A red door")?]
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            before("{\"canUpload\":true,\"remainingDailyBytes\":1000000}")
+            give(200, "{\"jobId\":\"j\",\"state\":\"JOB_STATE_CREATED\"}")
+            give(200, "{\"jobStatus\":{\"jobId\":\"j\",\"state\":\"JOB_STATE_ENCODING\"}}")
+            give(200, "{\"jobStatus\":{\"jobId\":\"j\",\"state\":\"JOB_STATE_COMPLETED\",\"blob\":{\"size\":9}}}")
+            // The first sign-in may be over by now, so there is a second one before the post.
+            give(200, LOGIN)
+            give(200, "{\"uri\":\"at://did:plc:harbor/app.bsky.feed.post/1\"}")
+            assert send(job).answer is .Out { .. }
+            let asked = core.calls.Desk.asked()
+            assert asked[1].contains("lxm=app.bsky.video.getUploadLimits") && asked[3].contains("aud=did%3Aweb%3Apds.example&lxm=com.atproto.repo.uploadBlob")
+            assert asked[4].contains("Bearer pass-to-upload") && !asked[4].contains("a-short-lived-key") && asked[8].contains("\"embed\":{\"$$type\":\"app.bsky.embed.video\",\"video\":{\"size\":9},\"alt\":\"A red door\",\"aspectRatio\":{\"width\":1280,\"height\":720}}")
+            for (may, says) in [
+                ("{\"canUpload\":false,\"message\":\"Confirm your email\"}", "no: Bluesky takes no video from this account now: Confirm your email"), ("{\"canUpload\":false}", "no: Bluesky takes no video from this account now. It may have reached its limit for today.")
+                ("{\"canUpload\":true,\"remainingDailyBytes\":10}", "no: This video is larger than what Bluesky still takes from this account today.")
+            ] {
+                let first = core.calls.Desk.asked().len()
+                for body in [LOGIN, "{\"token\":\"pass-to-ask\"}", may.clone()] { give(200, body) }
+                assert core.calls.words(send(job).answer) == says && core.calls.Desk.asked().len() - first == 3
+            }
+            before("{\"canUpload\":true}")
+            give(200, "{\"jobId\":\"j\"}")
+            give(200, "{\"jobStatus\":{\"state\":\"JOB_STATE_FAILED\",\"error\":\"video_too_long\"}}")
+            assert core.calls.words(send(job).answer) == "no: Bluesky could not use this video: it is too long. Nothing is out."
+            // A refused pass is no reason to sign in again, and a video is not sent on to somewhere else.
+            for (status, says) in [(401u16, "no: Bluesky's video service said no: HTTP 401"), (302, "no in 120 s: Bluesky's video service sent the video to another address, where I take nothing. Nothing is out.")] {
+                before("{\"canUpload\":true}")
+                give(status, "{}")
+                assert core.calls.words(send(job).answer) == says
+            }
+        } }
+    }
+}

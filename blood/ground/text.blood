@@ -1,0 +1,288 @@
+/// Text the way JavaScript handles it. The standard library lowers one letter at a time and has no
+/// normal forms, no sentences, no order of names and no names of countries, so these come from the system's ICU,
+/// the library that JavaScript engines use for the same thing.
+namespace ground.text
+
+shareable extern service Icu {
+    fn nfc(@ptr mut failed: [i32]) -> u64 = "ground_icu_nfc"
+    fn nfd(@ptr mut failed: [i32]) -> u64 = "ground_icu_nfd"
+    fn nfkc(@ptr mut failed: [i32]) -> u64 = "ground_icu_nfkc"
+    fn nfkd(@ptr mut failed: [i32]) -> u64 = "ground_icu_nfkd"
+    fn normalize(form: u64, @ptr s: [u16], n: i32, @ptr mut out: [u16], most: i32, @ptr mut failed: [i32]) -> i32 = "ground_icu_normalize"
+    fn lower(@ptr mut out: [u16], most: i32, @ptr s: [u16], n: i32, locale: std.ffi.CStr, @ptr mut failed: [i32]) -> i32 = "ground_icu_lower"
+    fn upper(@ptr mut out: [u16], most: i32, @ptr s: [u16], n: i32, locale: std.ffi.CStr, @ptr mut failed: [i32]) -> i32 = "ground_icu_upper"
+    fn open_order(locale: std.ffi.CStr, @ptr mut failed: [i32]) -> u64 = "ground_icu_open_order"
+    fn compare(order: u64, @ptr a: [u16], an: i32, @ptr b: [u16], bn: i32) -> i32 = "ground_icu_compare"
+    fn close_order(order: u64) = "ground_icu_close_order"
+    fn open_names(locale: std.ffi.CStr, dialect: i32, @ptr mut failed: [i32]) -> u64 = "ground_icu_open_names"
+    fn country_name(names: u64, code: std.ffi.CStr, @ptr mut out: [u16], most: i32, @ptr mut failed: [i32]) -> i32 = "ground_icu_country_name"
+    fn close_names(names: u64) = "ground_icu_close_names"
+    fn one_zone(@ptr id: [u16], n: i32, @ptr mut out: [u16], most: i32, @ptr mut known: [i8], @ptr mut failed: [i32]) -> i32 = "ground_icu_one_zone"
+    // It keeps the address of the text, so the text has to be C's memory.
+    fn open_breaks(kind: i32, locale: std.ffi.CStr, text: u64, n: i32, @ptr mut failed: [i32]) -> u64 = "ground_icu_open_breaks"
+    fn next_break(breaks: u64) -> i32 = "ground_icu_next_break"
+    fn break_kind(breaks: u64) -> i32 = "ground_icu_break_kind"
+    fn close_breaks(breaks: u64) = "ground_icu_close_breaks"
+    fn convert(to: std.ffi.CStr, from: std.ffi.CStr, @ptr mut out: [u8], most: i32, @ptr s: [u8], n: i32, @ptr mut failed: [i32]) -> i32 = "ground_icu_convert"
+    fn open_letters(name: std.ffi.CStr, @ptr mut failed: [i32]) -> u64 = "ground_icu_open_letters"
+    fn read_letters(letters: u64, @ptr mut out: [u16], most: i32, @ptr bytes: [u8], n: i32, @ptr mut failed: [i32]) -> i32 = "ground_icu_read_letters"
+    fn close_letters(letters: u64) = "ground_icu_close_letters"
+}
+
+/// The four names of `String.prototype.normalize`.
+@derive(Copy)
+pub enum Form { Nfd, Nfkd, Nfc, Nfkc }
+
+/// `s.normalize(form)`.
+pub fn normal(s: str, form: Form) -> str needs { Icu } {
+    if is_ascii(s) { return s.clone() }
+    let failed: [i32; 1] = [0]
+    let f = match form {
+        .Nfd => Icu.nfd(mut failed)
+        .Nfkd => Icu.nfkd(mut failed)
+        .Nfc => Icu.nfc(mut failed)
+        .Nfkc => Icu.nfkc(mut failed)
+    }
+    let units = std.utf16.utf8_to_utf16(s)
+    // The longest any unit gets: 18 (U+FDFA).
+    let most = units.len() * 18
+    let out: Vec<u16> = Vec.filled(most, 0)
+    let n = Icu.normalize(f, units, units.len().to_i32(), mut out.slice_mut(0, most), most.to_i32(), mut failed)
+    std.utf16.utf16_to_utf8_lossy(out[0..n.to_u64()])
+}
+
+/// Bytes in the letters of `name`, such as "windows-1251", or `.None` when nobody knows that name.
+pub fn from_letters(bytes: [u8], name: str) -> Option<str> needs { Icu } {
+    let most = bytes.len() * 4 + 16
+    let out: Vec<u8> = Vec.filled(most, 0)
+    let failed: [i32; 1] = [0]
+    let n: i32 = provide { std.mem.Arena } {
+        let from = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return .None }
+        Icu.convert(c"UTF-8", from, mut out.slice_mut(0, most), most.to_i32(), bytes, bytes.len().to_i32(), mut failed)
+    }
+    // Above 0 it is a failure, below it is a word of warning.
+    if failed[0] > 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..n.to_u64()])) }
+}
+
+/// `s.toLowerCase()`.
+pub fn lower(s: str) -> str needs { Icu } { if is_ascii(s) { std.text.ascii_lower_str(s) } else { cased(s, false) } }
+/// `s.toUpperCase()`.
+pub fn upper(s: str) -> str needs { Icu } { if is_ascii(s) { std.text.ascii_upper_str(s) } else { cased(s, true) } }
+
+priv fn cased(s: str, big: bool) -> str needs { Icu } {
+    let failed: [i32; 1] = [0]
+    let units = std.utf16.utf8_to_utf16(s)
+    let most = units.len() * 3
+    let out: Vec<u16> = Vec.filled(most, 0)
+    let n = if big { Icu.upper(mut out.slice_mut(0, most), most.to_i32(), units, units.len().to_i32(), c"", mut failed) }
+        else { Icu.lower(mut out.slice_mut(0, most), most.to_i32(), units, units.len().to_i32(), c"", mut failed) }
+    std.utf16.utf16_to_utf8_lossy(out[0..n.to_u64()])
+}
+
+/// `names.sort((a, b) => a.localeCompare(b))`.
+pub fn sort_names(mut names: Vec<str>) needs { Icu } {
+    let failed: [i32; 1] = [0]
+    let order = Icu.open_order(c"en", mut failed)
+    defer Icu.close_order(order)
+    names.sort_by({ a, b =>
+        let x = std.utf16.utf8_to_utf16(a)
+        let y = std.utf16.utf8_to_utf16(b)
+        Icu.compare(order, x, x.len().to_i32(), y, y.len().to_i32()).cmp(0)
+    })
+}
+
+/// Where each name would stand in [[sort_names]], for whoever sorts by something else first.
+pub fn name_places(names: [str]) -> Vec<u64> needs { Icu } {
+    let failed: [i32; 1] = [0]
+    let order = Icu.open_order(c"en", mut failed)
+    defer Icu.close_order(order)
+    let read: Vec<Vec<u16>> = [std.utf16.utf8_to_utf16(n) for n in names]
+    let sorted: Vec<u64> = [i for i in 0..names.len()]
+    sorted.sort_by({ a, b => Icu.compare(order, read[a], read[a].len().to_i32(), read[b], read[b].len().to_i32()).cmp(0) })
+    let out: Vec<u64> = Vec.filled(names.len(), 0)
+    for i in 0..sorted.len() { out[sorted[i]] = i }
+    out
+}
+
+/// `new Intl.DisplayNames(["en"], { type: "region" }).of(code)`; the code itself when it has no name.
+pub fn country(code: str) -> str needs { Icu } {
+    let failed: [i32; 1] = [0]
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(code) catch { std.Malformed { .. } => return code.clone() }
+        let names = Icu.open_names(c"en", 0, mut failed)
+        defer Icu.close_names(names)
+        let out: Vec<u16> = Vec.filled(200, 0)
+        let n = Icu.country_name(names, c, mut out.slice_mut(0, 200), 200, mut failed)
+        if failed[0] > 0 { code.clone() } else { std.utf16.utf16_to_utf8_lossy(out[0..n.to_u64()]) }
+    }
+}
+
+/// The name of every country, for whoever looks for one in a text.
+pub fn countries() -> Vec<str> needs { Icu } {
+    let failed: [i32; 1] = [0]
+    let out: Vec<str> = []
+    provide { std.mem.Arena } {
+        let names = Icu.open_names(c"en", 0, mut failed)
+        defer Icu.close_names(names)
+        let name: Vec<u16> = Vec.filled(200, 0)
+        for a in 65u8..91u8 { for b in 65u8..91u8 {
+            let code = std.text.from_utf8_lossy([a, b])
+            let c = std.ffi.CStr.from_str(code) catch { std.Malformed { .. } => continue }
+            failed[0] = 0
+            let n = Icu.country_name(names, c, mut name.slice_mut(0, 200), 200, mut failed)
+            let said = if failed[0] > 0 { code.clone() } else { std.utf16.utf16_to_utf8_lossy(name[0..n.to_u64()]) }
+            if said != code { out.push(said) }
+        } }
+    }
+    out
+}
+
+/// The one name that stands for all the names of a time zone, or `.None` for one that nobody knows.
+pub fn zone(name: str) -> Option<str> needs { Icu } {
+    let units = std.utf16.utf8_to_utf16(name)
+    let failed: [i32; 1] = [0]
+    let known: [i8; 1] = [0]
+    let out: Vec<u16> = Vec.filled(200, 0)
+    let n = Icu.one_zone(units, units.len().to_i32(), mut out.slice_mut(0, 200), 200, mut known, mut failed)
+    if failed[0] > 0 || known[0] == 0 { .None } else { .Some(std.utf16.utf16_to_utf8_lossy(out[0..n.to_u64()])) }
+}
+
+/// The segments of `new Intl.Segmenter("en", { granularity: "sentence" })`.
+pub fn sentences(s: str) -> Vec<str> needs { Icu, ground.cmem.CMemory } { pieces(s, 3) }
+
+/// The segments of `{ granularity: "word" }` that are `isWordLike`: no spaces and no commas.
+pub fn words(s: str) -> Vec<str> needs { Icu, ground.cmem.CMemory } { pieces(s, 1) }
+
+priv fn pieces(s: str, kind: i32) -> Vec<str> needs { Icu, ground.cmem.CMemory } {
+    let units = std.utf16.utf8_to_utf16(s)
+    let text = ground.cmem.CMemory.calloc(units.len() + 1, 2)
+    defer ground.cmem.CMemory.free(text)
+    let _ = ground.cmem.CMemory.put_units(text, units, units.len() * 2)
+    let failed: [i32; 1] = [0]
+    let breaks = Icu.open_breaks(kind, c"en", text, units.len().to_i32(), mut failed)
+    defer Icu.close_breaks(breaks)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let to = Icu.next_break(breaks)
+        if to < 0 { break }
+        // Below 100 stand the pieces of a word break that are no words.
+        if kind != 1 || Icu.break_kind(breaks) >= 100 { out.push(std.utf16.utf16_to_utf8_lossy(units[from..to.to_u64()])) }
+        from = to.to_u64()
+    }
+    out
+}
+
+priv fn is_ascii(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 0x80 { return false } }
+    true
+}
+
+/// What `\s` means in JavaScript.
+pub fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A)
+        || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+
+/// `s.trim()`.
+pub fn trim(s: str) -> str {
+    let from: u64 = 0
+    while from < s.len() {
+        let c = std.text.scalar_at(s, from)
+        if !is_space(c) { break }
+        from += width(c)
+    }
+    let to = s.len()
+    while to > from {
+        let start = s.floor_char_boundary(to - 1)
+        if !is_space(std.text.scalar_at(s, start)) { break }
+        to = start
+    }
+    s[from..to].clone()
+}
+
+/// `s.length`: a picture counts two.
+pub fn units(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x80 || b >= 0xc0 { n += if b >= 0xf0 { 2 } else { 1 } }
+    }
+    n
+}
+
+/// `s.slice(0, most)`. A picture that would be cut in two is left out whole.
+pub fn first_units(s: str, most: u64) -> str {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.scalar_at(s, at)
+        n += if c >= 0x10000 { 2 } else { 1 }
+        if n > most { break }
+        at += width(c)
+    }
+    s[0..at].clone()
+}
+
+/// How long X counts a post: an address is 23, a letter of most alphabets 1, anything else 2.
+/// The same estimate as `textSize` in `src/core/campaign-lint.ts`.
+pub fn x_size(text: str) -> u64 needs { Icu } {
+    let s = normal(text, .Nfc)
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let after = address_end(s, at)
+        if after > at { n += 23; at = after; continue }
+        let c = std.text.scalar_at(s, at)
+        let light = c <= 0x10FF || (c >= 0x2000 && c <= 0x200D) || (c >= 0x2010 && c <= 0x201F) || (c >= 0x2032 && c <= 0x2037)
+        n += if light { 1 } else { 2 }
+        at += width(c)
+    }
+    n
+}
+
+/// How many bytes a sign takes.
+pub fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// Where an address that starts at `at` ends, or `at` when none does.
+priv fn address_end(s: str, at: u64) -> u64 {
+    let b = s.byte(at)
+    if b != 'h' && b != 'H' { return at }
+    let left = s.len() - at
+    let start: str = s[at..s.floor_char_boundary(at + std.num.min(left, 8))].clone()
+    let head = std.text.ascii_lower_str(start)
+    let skip: u64 = if head == "https://" { 8 } else if head.starts_with("http://") { 7 } else { return at }
+    let end = at + skip
+    while end < s.len() {
+        let c = std.text.scalar_at(s, end)
+        if is_space(c) { break }
+        end += width(c)
+    }
+    if end > at + skip { end } else { at }
+}
+
+/// Only 0 to 9, and at least one of them.
+pub fn is_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    s.len() > 0
+}
+
+/// `s` without `start`, or `s` itself when it begins with something else.
+pub fn without_start(s: str, start: str) -> str { after(s, start) ?? s.clone() }
+/// `s` without `end`, or `s` itself when it ends with something else.
+pub fn without_end(s: str, end: str) -> str { before(s, end) ?? s.clone() }
+
+/// What follows `start`, or `.None` when `s` begins with something else.
+pub fn after(s: str, start: str) -> Option<str> { (try s.strip_prefix(start)).ok() }
+/// What stands before `end`, or `.None` when `s` ends with something else.
+pub fn before(s: str, end: str) -> Option<str> { (try s.strip_suffix(end)).ok() }
+
+/// Where `part` begins the first time, or `.None` when it is not in it.
+pub fn place(s: str, part: str) -> Option<u64> { place_from(s, part, 0) }
+/// The same from the byte `from` on.
+pub fn place_from(s: str, part: str, from: u64) -> Option<u64> { (try s.find_from(part, from)).ok() }
+
+/// The number that these digits are, or `.None` when they are none or it is too large to count.
+pub fn count(s: str) -> Option<u64> { (try std.num.parse_u64(s)).ok() }
+/// The number that this text is, or `.None`.
+pub fn number(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }

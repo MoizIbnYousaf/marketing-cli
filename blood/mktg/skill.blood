@@ -1,0 +1,160 @@
+/// `mktg skill`: one skill looked at, checked, added to the project or taken out of it.
+namespace mktg.skill
+
+const STEPS: [str; 10] = ["info", "validate", "graph", "check", "register", "evaluate", "unregister", "add", "history", "log"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let name = c.words.get_cloned(1) ?? ""
+    match c.words.get_cloned(0) ?? "" {
+        "" => fail core.invalid("Missing subcommand", ["Valid: ${mktg.brand.listed(STEPS)}", "Usage: mktg skill <subcommand> [args]"])
+        "info" => info(root, name)?
+        "validate" => {
+            let v = core.skill_file.validate(core.skill_file.read(file(c, "validate")?)?)
+            .{ json: std.json.encode(v), exit: if v.valid { 0 } else { 4 } }
+        }
+        "graph" => .{ json: std.json.encode(core.skill_graph.of(mktg.skills.all(root)?)) }
+        "check" => check(root, name)?
+        "register" => register(c, root)?
+        "evaluate" => {
+            let text = core.skill_file.read(file(c, "evaluate")?)?
+            .{ json: std.json.encode(core.skill_fit.of(text, mktg.skills.all(root)?) ?? fail core.invalid("No valid frontmatter found", ["Check the SKILL.md frontmatter format"])) }
+        }
+        "unregister" => unregister(c, root, name)?
+        "add" => add(c, root)?
+        "history" => history(root, name)?
+        "log" => log(c, root, name)?
+        sub => fail core.invalid("Unknown subcommand: skill $sub", ["mktg skill $s" for s in STEPS])
+    }
+}
+
+/// The `SKILL.md` that was named. Unlike a file of the project it may stand anywhere.
+priv fn file(c: mktg.call.Call, step: str) -> str fails { core.Refusal } {
+    let path = given(c, step)?
+    core.skill_file.at(if path.starts_with("/") { path } else { core.project.resolve(c.shared.cwd, path) })
+}
+
+priv fn given(c: mktg.call.Call, step: str) -> str fails { core.Refusal } {
+    let path = c.words.get_cloned(1) ?? ""
+    if path == "" { fail core.invalid("Missing path to SKILL.md", ["Usage: mktg skill $step <path>"]) }
+    core.say.refuse_control(path, "path")?
+    core.say.refuse_encoded(path, "Use plain paths, not URL-encoded components")?
+    path
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Info {
+    name: str, description: str, category: std.json.Value, layer: std.json.Value, tier: std.json.Value, source: std.json.Value, reads: Vec<str>, writes: Vec<str>
+    depends_on: Vec<str>, depended_on_by: Vec<str>, triggers: Vec<str>, installed: bool, review_interval_days: std.json.Value
+}
+
+priv fn info(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    if asked == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill info <name>"]) }
+    let r = mktg.skills.all(root)?
+    let (name, e) = r.get(asked) ?? fail mktg.skills.unknown(r, asked)
+    let found = core.skills.finder(mktg.place.home(), mktg.place.Package.root()).found_in(root, name, e)
+    let head = core.skill_file.head(core.disk.text("${found.path}/SKILL.md")? ?? "")
+    let help: Vec<str> = ["mktg run $name --json", "mktg skill check $name --json"]
+    if !found.installed { help.push("mktg update --json") }
+    .{ help, json: std.json.encode(Info {
+        description: if head is .Some(h) { h.description.clone() } else { "" }, category: core.shape.child(e, "category"), layer: core.shape.child(e, "layer")
+        tier: core.shape.child(e, "tier"), source: core.shape.child(e, "source"), reads: core.shape.texts(e, "reads"), writes: core.shape.texts(e, "writes")
+        depends_on: core.shape.texts(e, "depends_on"), depended_on_by: r.with("depends_on", name), triggers: core.shape.texts(e, "triggers")
+        installed: found.installed, review_interval_days: core.shape.child(e, "review_interval_days"), name
+    }) }
+}
+
+priv fn check(root: str, asked: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    if asked == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill check <name>"]) }
+    let r = mktg.skills.all(root)?
+    let (name, _) = r.get(asked) ?? fail core.not_found("Skill '$asked'", ["mktg list --json to see all available skills"])
+    .{ json: std.json.encode(mktg.skills.ready(r, name, root)?) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Registered { name: str, action: str, manifest_path: str, @std.Json(omit_empty) validation: Option<core.skill_file.Validation> = .None }
+
+priv fn register(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let path = given(c, "register")?
+    // Its name stays in the manifest, so it must lie where the person's own files are.
+    let file = core.skill_file.at(if path.starts_with("/") {
+        let plain = std.path.normalize(path)
+        let near = [root.clone(), mktg.place.home()].any({ dir => plain == dir || plain.starts_with("$dir/") })
+        if !near { fail wrong("Path must be within project directory or home directory") }
+        path
+    } else { ground.inside.path(root, path) catch { ground.inside.Outside { why } => fail wrong(why) } })
+    core.skills.of_project(root)?
+    let r = mktg.skills.all(root)?
+    if !core.disk.is_file(file) { fail wrong("File not found: $file") }
+    let (name, added) = core.own_skills.register(root, r, file, c.shared.dry) catch { r => fail if r.code == "INVALID_ARGS" { wrong(r.message) } else { r } }
+    let here = added == .Now || core.shape.child(core.skills.of_project(root)?, "skills").get_view(name) is .Some(_)
+    let a = Registered { name, action: if added == .Before { "exists" } else if c.shared.dry { "dry-run" } else { "created" }, manifest_path: "${if here { root.clone() } else { mktg.place.Package.root() }}/${core.skills.MANIFEST}" }
+    if added == .Now && c.shared.dry { a.validation = .Some(core.skill_file.validate(core.skill_file.read(file)?)) }
+    .{ json: std.json.encode(a) }
+}
+
+priv fn wrong(why: str) -> core.Refusal { core.invalid(why, ["Check the SKILL.md file format and path"]) }
+
+priv fn unregister(c: mktg.call.Call, root: str, name: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    if name == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill unregister <name> --confirm"]) }
+    if !c.has("--confirm") && !c.shared.dry {
+        fail core.invalid("skill unregister removes '$name' from the project manifest \u{2014} pass --confirm to proceed", ["mktg skill unregister $name --confirm", "mktg skill unregister $name --dry-run"])
+    }
+    core.skills.of_project(root)?
+    let fixes: Vec<str> = ["mktg list --json to see registered skills"]
+    if core.skills.of_package(mktg.place.Package.root())?.find(name) is .Some(_) { fail core.invalid("Cannot unregister package skill '$name' \u{2014} only project-registered skills can be removed", fixes) }
+    core.own_skills.unregister(root, name, c.shared.dry) catch { r => fail if r.code == "INVALID_ARGS" { core.invalid(r.message, fixes) } else { r } }
+    .{ json: std.json.encode(Registered { name: name.clone(), action: if c.shared.dry { "would-remove" } else { "removed" }, manifest_path: "$root/${core.skills.MANIFEST}" }) }
+}
+
+@derive(std.Json)
+struct Chained { name: str, mode: str, source_path: str, action: str, conflicts: Vec<core.skill_fit.Conflict> }
+
+priv fn add(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    // Only behind "--" may a name begin like a flag.
+    let source = for w in c.rest() { if c.has("--") || !w.starts_with("-") { break w.clone() } } else { "" }
+    if source == "" { fail core.invalid("Missing source \u{2014} provide a skill name or path", ["Usage: mktg skill add <name-or-path>", "Example: mktg skill add last30days --json", "Example: mktg skill add ~/.claude/skills/remotion --json"]) }
+    core.say.refuse_control(source, "source")?
+    core.say.refuse_encoded(source, "Use plain skill names or plain paths")?
+    core.skills.of_project(root)?
+    let dir = core.own_skills.outside(root, mktg.place.home(), source) ?? fail core.not_found("External skill '$source'", [
+        "Skill not found in ~/.claude/skills/ or ~/.claude/plugins/", "Install the skill first, then run mktg skill add <name>", "Or provide a full path: mktg skill add /path/to/skill"
+    ])
+    let text = core.disk.text_or_none("$dir/SKILL.md") ?? fail core.not_found("SKILL.md at '$dir/SKILL.md'", ["The skill directory exists but SKILL.md is missing or unreadable"])
+    let head = core.skill_file.head(text) ?? fail core.invalid("No valid frontmatter in external SKILL.md", ["The SKILL.md must have --- delimited YAML frontmatter with name and description"])
+    let conflicts = core.skill_fit.conflicts(head.triggers ?? [], mktg.skills.all(root)?)
+    let added = core.own_skills.chain(root, dir, head, c.shared.dry)?
+    .{ json: std.json.encode(Chained { name: head.name.clone(), mode: "chain", source_path: dir, action: if added == .Before { "exists" } else if c.shared.dry { "dry-run" } else { "added" }, conflicts }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Last { last_run: str, result: Option<str>, event: str, run_count: u64, days_since: Option<i64> }
+@derive(std.Json)
+struct History { history: Vec<std.json.Value>, @std.Json(omit_empty) summary: Option<ground.by_name.ByName<Last>>, total: u64 }
+
+/// So many of the last runs are shown.
+const SHOWN: u64 = 50
+
+priv fn history(root: str, name: str) -> mktg.output.Done needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let all: Vec<std.json.Value> = []
+    for r in core.runs.all(root)? { if all.len() < SHOWN && (name == "" || r.skill == name) { all.push(r.whole.clone()) } }
+    let of_each: ground.by_name.ByName<Last> = ground.by_name.ByName.new()
+    if name == "" {
+        for s in core.runs.summary(root, { _ => true })? {
+            of_each.insert(s.skill.clone(), Last { last_run: s.last.at.clone(), result: s.last.result.clone(), event: s.last.event(), run_count: s.count, days_since: s.last.days() })
+        }
+    }
+    .{ json: std.json.encode(History { total: all.len(), history: all, summary: if name == "" { .Some(of_each) } else { .None } }) }
+}
+
+priv fn log(c: mktg.call.Call, root: str, name: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    if name == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill log <name> [success|partial|failed]"]) }
+    let result = c.words.get_cloned(2) ?? "success"
+    if !core.runs.is_result(result) { fail core.invalid("'$result' is not a result", ["mktg skill log $name <success|partial|failed>"]) }
+    let r = core.runs.Record { skill: name.clone(), timestamp: core.now(), event: "completed", result: .Some(result), brand_files_changed: [] }
+    if !c.shared.dry { core.runs.add(root, r)? }
+    .{ json: std.json.encode(r) }
+}

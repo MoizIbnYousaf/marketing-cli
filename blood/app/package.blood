@@ -1,0 +1,62 @@
+Package {
+    name: "studio"
+    version: "0.1.0"
+    entry: "studio.main"
+    deps: [
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "verify", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "core", source: .Path { path: "../core" }, caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "ground", source: .Path { path: "../ground" }, caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "mktg", source: .Path { path: "../mktg" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "server", source: .Path { path: "../server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["studio_*"]
+        macos: Link { c_sources: ["views.m", "screens.m", "editor.m", "date.m", "brand.m", "pictures.m", "leads.m", "made.m", "video.m", "headless_mac_stub.c", "rex_shm.c"], libs: ["z"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "WebKit", "UniformTypeIdentifiers", "ImageIO", "QuartzCore", "AVFoundation", "AVKit", "CoreMedia"] }
+        linux: Link {
+            c_sources: ["headless_ui.c", "linux_views.c", "rex_shm.c"]
+            include_dirs: ["."]
+            c_flags: [
+                "-I/usr/include/cairo",
+                "-I/usr/include/pango-1.0",
+                "-I/usr/include/glib-2.0",
+                "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include",
+                "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+                "-I/usr/include/freetype2",
+                "-I/usr/include/harfbuzz",
+                "-I/usr/include/libpng16",
+                "-I/usr/include/webp",
+            ]
+            lib_dirs: [".renderer"]
+            libs: [
+                "studio_page",
+                "studio_litehtml",
+                "studio_gumbo",
+                "studio_json-c",
+                "stdc++",
+                "studio_pangocairo",
+                "studio_cairo",
+                "pangoft2-1.0",
+                "pango-1.0",
+                "gobject-2.0",
+                "glib-2.0",
+                "harfbuzz",
+                "pixman-1",
+                "z",
+                "fontconfig",
+                "freetype",
+                "png16",
+                "webp",
+                "jpeg",
+                "nanosvg",
+                "nanosvgrast",
+                "icui18n",
+                "icuuc",
+                "m",
+                "pthread",
+            ]
+        }
+    }
+}

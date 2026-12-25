@@ -1,0 +1,40 @@
+/// The pictures of a canvas: only what stands on it is asked for, and only a plain picture is given out.
+namespace server.teardowns
+
+shareable service Heard {
+    fn note(line: str)
+    fn all() -> Vec<str>
+}
+layer Heard.Kept: Heard {
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn note(line: str) { std.sync.Mutex.with(lines, { mut l => l.push(line.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(lines, { l => l.clone() }) }
+}
+layer Pictures: core.calls.Line needs { Heard } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        Heard.note(r.url)
+        core.calls.made(200, [("content-type", if r.url.ends_with(".svg") { "image/svg+xml" } else { "image/png" })], "bytes")
+    }
+}
+layer Names: std.sys.Dns { fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } { ["203.0.113.7"] } }
+
+priv fn ad(id: str, picture: str) -> str {
+    "{\"id\":\"$id\",\"kind\":\"ads\",\"label\":\"Facebook ad\",\"title\":\"$id\",\"words\":null,\"url\":\"https://$id.example/ad\",\"picture\":\"$picture\",\"at\":\"2026-12-01\",\"facts\":[],\"call\":\"meta-ads\"}"
+}
+
+test "a picture is only fetched when it is on the canvas, public and a plain picture" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let pieces = std.text.join([ad("ad-1", "https://pictures.example/ad.png"), ad("ad-2", "http://169.254.169.254/latest"), ad("ad-3", "https://pictures.example/ad.svg")], ",")
+        ground.files.write_whole("$root/teardowns/breadbox.example/findings.json", "{\"version\":1,\"brand\":\"Breadbox\",\"domain\":\"breadbox.example\",\"place\":null,\"why\":null,\"level\":\"all\",\"levelSays\":\"\",\"at\":\"2026-12-01\",\"credits\":18,\"in\":null,\"findings\":[],\"plays\":[],\"gaps\":[],\"pieces\":[$pieces],\"looked\":true,\"board\":\"x\"}")?
+        ground.files.write_whole("$root/teardowns/breadbox.example/look.json", "{\"in\":\"x\",\"findings\":[],\"pieces\":[],\"columns\":[{\"title\":\"Ads\",\"note\":\"x\",\"pieces\":[{\"id\":\"ad-1\",\"why\":\"x\"},{\"id\":\"ad-2\",\"why\":\"x\"},{\"id\":\"ad-3\",\"why\":\"x\"}]}],\"plays\":[]}")?
+        provide { core.Mac, Heard.Kept, Names, core.Place.At(root.clone(), "$root/home") } { provide { Pictures } {
+            assert fetched("breadbox.example", "ad-1") is .Some(got) && got.kind.starts_with("image/png") && got.bytes.len() == 5
+            for id in ["ad-2", "ad-3", "ad-9", YOU, ""] { assert fetched("breadbox.example", id) is .None }
+            for name in ["loaf.example", "../../brand", ""] { assert fetched(name, "ad-1") is .None }
+            assert Heard.all() == ["https://pictures.example/ad.png", "https://pictures.example/ad.svg"]
+        } }
+    }
+}

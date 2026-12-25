@@ -1,0 +1,21 @@
+/// Accounts uses the same order, sign-in time and handoff requirements as `mktg accounts ways`.
+namespace studio
+
+pub struct Road { id: str, name: str, handoff: str, lasts: str }
+pub const FOR_GOOD: str = "does not end"
+
+pub fn all_roads() -> Vec<Road> {
+    let out: Vec<Road> = []
+    for p in core.places.PLACES {
+        let ways = p.roads()
+        let first = ways[0]
+        let handoff = if first.road == .Window { "Opens with your post in it" }
+            else if p.needs_picture() { "You paste the text and add a picture or video." }
+            else { "You paste your post" }
+        out.push(Road { id: p.id.clone(), name: p.name.clone(), handoff, lasts: if first.road == .Direct { first.lasts.clone() } else { "" } })
+    }
+    out
+}
+
+/// These two choices only keep a copy of a post on this computer.
+pub fn only_keeps(adapter: str) -> bool { adapter == "mktg-native" || adapter == "file" }

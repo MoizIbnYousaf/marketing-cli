@@ -1,0 +1,210 @@
+/// Finds the faults in what was read. What is checked, and which fault keeps quiet when another says the same, follows
+/// page-reporters.ts and multipage-checks.ts of OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), see
+/// THIRD_PARTY_NOTICES.md.
+namespace core.seo
+
+/// `leads_to`: of a link, the address where nothing is, and `on` the pages that have it, the first one in `address`.
+pub struct Finding { pub id: str, pub address: str, pub more: Option<str> = .None, pub leads_to: Option<str> = .None, pub on: Vec<str> = [] }
+
+/// A page with the hours or the prices is short, and right that way.
+const FEW_WORDS: u64 = 40
+const SLOW_MS: u64 = 1_500
+const DEEP: u64 = 5
+
+/// The part of an address after the site, with its letters as people read them.
+priv fn path_of(address: str) -> str {
+    let .Some(u) = core.site.address.read(address) else { return address.clone() }
+    let path = "${u.path}${if u.query is .Some(q) && q != "" { "?$q" } else { "" }}"
+    // What would mean something else in an address stays as it is written.
+    let kept = ground.rx.of("%(?=3b|2f|3f|3a|40|26|3d|2b|24|2c|23)", "gi").replace_all(path, { _ => "%25" })
+    let read = core.site.address.decoded(kept)
+    if read.contains("\u{fffd}") { path } else { read }
+}
+priv fn some(addresses: [str]) -> str {
+    let shown = [path_of(addresses[i]) for i in 0..std.num.min(3u64, addresses.len())]
+    "${std.text.join(shown, ", ")}${if addresses.len() > 3 { " and ${addresses.len() - 3} more" } else { "" }}"
+}
+priv fn is_outside(n: u64, least: u64, most: u64) -> bool { n > 0 && (n < least || n > most) }
+
+/// What a program calls a page until somebody gives it a name.
+priv fn is_no_title(title: str) -> bool { ground.rx.of("^(?:untitled(?: (?:page|document|site))?|new page|page title|title|document)(?: [-|\u{2013}\u{2014}] .*)?$", "i").test(title) }
+
+struct Read { priv at: str, priv ms: u64, priv clicks: Option<u64>, priv page: core.site.page.Page }
+priv fn Read.is_elsewhere(r: Read) -> bool { r.page.canonical is .Some(c) && !core.site.address.same_page(c, r.at) }
+/// A page that search engines are meant to show.
+priv fn Read.is_wanted(r: Read) -> bool { !r.page.hidden && !r.is_elsewhere() }
+
+priv fn Read.faults(r: Read, strict: bool) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    let p = r.page
+    if r.ms > SLOW_MS { out.push(.{ id: "slow", address: r.at.clone(), more: .Some("${std.text.fmt_f64_fixed(r.ms.to_f64() / 1000.0, 1)} seconds") }) }
+    if p.hidden { out.push(.{ id: "hidden", address: r.at.clone() }) }
+    if p.canonical_html is .Some(h) && p.canonical_header is .Some(l) && !core.site.address.same_page(h, l) {
+        out.push(.{ id: "canonical-conflict", address: r.at.clone(), more: .Some("HTML names ${path_of(h)}, header names ${path_of(l)}") })
+    }
+    if strict && r.is_elsewhere() && p.canonical is .Some(c) {
+        out.push(.{ id: "canonicalized-page", address: r.at.clone(), more: .Some("points to ${path_of(c)}") })
+    }
+    // What is missing from an empty page cannot be told from here.
+    if p.empty { out.push(.{ id: "needs-javascript", address: r.at.clone() }); return out }
+    if p.no_alt > 0 { out.push(.{ id: "no-alt", address: r.at.clone(), more: .Some("${p.no_alt} of ${p.images}") }) }
+    if !p.for_phones { out.push(.{ id: "not-for-phones", address: r.at.clone() }) }
+    if !r.is_wanted() { return out }
+    if strict && p.out_links == 0 { out.push(.{ id: "no-outgoing-links", address: r.at.clone() }) }
+    let title = ground.text.units(p.title)
+    if title == 0 { out.push(.{ id: "no-title", address: r.at.clone() }) }
+    else if is_no_title(p.title) { out.push(.{ id: "no-title", address: r.at.clone(), more: .Some("called \"${ground.text.first_units(p.title, 60)}\"") }) }
+    else if is_outside(title, 10, 60) { out.push(.{ id: "title-length", address: r.at.clone(), more: .Some("$title letters: ${ground.text.first_units(p.title, 100)}") }) }
+    let description = ground.text.units(p.description)
+    if description == 0 { out.push(.{ id: "no-description", address: r.at.clone() }) }
+    if is_outside(description, 70, 160) { out.push(.{ id: "description-length", address: r.at.clone(), more: .Some("$description letters") }) }
+    let main: u64 = 0
+    let skips = false
+    for i in 0..p.headings.len() {
+        if p.headings[i] == 1 { main += 1 }
+        if i > 0 && p.headings[i] > p.headings[i - 1] + 1 { skips = true }
+    }
+    if main == 0 { out.push(.{ id: "no-heading", address: r.at.clone() }) }
+    if main > 1 { out.push(.{ id: "many-headings", address: r.at.clone(), more: .Some("$main of them") }) }
+    if skips { out.push(.{ id: "heading-order", address: r.at.clone() }) }
+    if p.words < FEW_WORDS { out.push(.{ id: "thin", address: r.at.clone(), more: .Some("${p.words} words") }) }
+    if r.clicks is .Some(n) && n >= DEEP { out.push(.{ id: "deep", address: r.at.clone(), more: .Some("$n clicks") }) }
+    out
+}
+
+/// Pages of which `says` says the same.
+priv fn same_as(id: str, pages: [Read], says: |Read| -> str) -> Vec<Finding> {
+    let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    for r in pages {
+        let text = says(r)
+        if text == "" { continue }
+        let all = groups.get_cloned(text) ?? []
+        all.push(r.at.clone())
+        groups.insert(text, all)
+    }
+    let out: Vec<Finding> = []
+    groups.for_each({ _, all =>
+        if all.len() < 2 { return }
+        for one in all {
+            let others = [o.clone() for o in all if o != one]
+            out.push(.{ id: id.clone(), address: one.clone(), more: .Some("the same as ${some(others)}") })
+        }
+    })
+    out
+}
+
+/// Where addresses lead.
+struct Ways { priv seen: Vec<core.site.walk.Seen>, priv by_address: Map<str, u64>, priv by_key: Map<str, u64> }
+priv fn ways(seen: [core.site.walk.Seen]) -> Ways {
+    let w = Ways { seen: seen.to_vec(), by_address: Map.new(), by_key: Map.new() }
+    for i in 0..seen.len() {
+        w.by_address.insert(seen[i].address.clone(), i)
+        w.by_key.insert(core.site.address.key(seen[i].address), i)
+    }
+    w
+}
+/// `stops`: what the address passes, itself first. `end`: where it ends up, when that was read.
+struct Way { priv stops: Vec<str>, priv end: Option<u64>, priv circle: bool }
+priv fn Ways.follow(w: Ways, address: str) -> Way {
+    let out = Way { stops: [address.clone()], end: .None, circle: false }
+    if w.by_address.lookup(address) is .Some(i) { out.end = .Some(i) } else { out.end = w.by_key.lookup(core.site.address.key(address)) }
+    loop {
+        let .Some(i) = out.end else { return out }
+        let .Some(next) = w.seen[i].moved_to else { return out }
+        let is_known = out.stops.contains(next)
+        out.stops.push(next.clone())
+        if is_known { out.circle = true; return out }
+        out.end = w.by_address.lookup(next)
+    }
+}
+priv fn Ways.is_gone(w: Ways, end: Option<u64>) -> bool { end is .Some(i) && !w.seen[i].refused && w.seen[i].status >= 400 && w.seen[i].status < 500 }
+priv fn Ways.problem_of(w: Ways, address: str) -> Option<str> {
+    let way = w.follow(address)
+    if w.is_gone(way.end) && way.end is .Some(i) { return .Some("gone (${w.seen[i].status})") }
+    if way.stops.len() > 1 { return .Some("moved to ${path_of(way.stops[way.stops.len() - 1])}") }
+    if way.end is .Some(i) && w.seen[i].page is .Some(p) && p.hidden { .Some("asks not to be in search") } else { .None }
+}
+
+pub fn find_faults(walk: core.site.walk.Walk) -> Vec<Finding> { find_faults_with(walk, false) }
+
+/// `strict`: also reports OpenSEO parity checks that split `refused`/`long-way-round` or flag 4xx/dead-end/canonicalized
+/// pages (`broken-page`, `rate-limited-page`, `redirect-loop`, `no-outgoing-links`, `canonicalized-page`).
+pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding> {
+    let start = walk.start.clone()
+    let w = ways(walk.seen)
+    let read: Vec<Read> = []
+    for s in walk.seen { if s.page is .Some(page) { read.push(Read { at: s.address.clone(), ms: s.ms, clicks: s.clicks, page: page.clone() }) } }
+    let wanted = [r.clone() for r in read if r.is_wanted() && !r.page.empty]
+    let out: Vec<Finding> = []
+
+    // --- The site
+
+    if !walk.lets_google(start) { out.push(.{ id: "site-closed", address: start.clone() }) }
+    let home = read.any({ r => r.at == start && r.page.hidden })
+    if home { out.push(.{ id: "home-hidden", address: start.clone() }) }
+    let is_own = ground.rx.of(r"^http:\/\/(?:localhost|127\.|\[::1\])", "").test(start)
+    if walk.seen.any({ s => s.address == start }) && start.starts_with("http:") && !is_own { out.push(.{ id: "not-https", address: start.clone() }) }
+    if walk.listed is .None && walk.stopped is .None && read.len() > 1 { out.push(.{ id: "no-sitemap", address: start.clone() }) }
+
+    // --- What did not load
+
+    for s in walk.seen {
+        if s.refused {
+            if strict && s.status == 429 { out.push(.{ id: "rate-limited-page", address: s.address.clone(), more: .Some("it answered 429") }) }
+            else { out.push(.{ id: "refused", address: s.address.clone(), more: .Some(if s.status == 200 { "it wants to check the browser" } else { "it answered ${s.status}" }) }) }
+        }
+    }
+    if strict {
+        for s in walk.seen { if !s.refused && s.status >= 400 && s.status < 500 { out.push(.{ id: "broken-page", address: s.address.clone(), more: .Some("it answered ${s.status}") }) } }
+    }
+    for s in walk.seen { if !s.refused && (s.status == 0 || s.status >= 500) { out.push(.{ id: "down", address: s.address.clone(), more: .Some(s.say.clone() ?? "it answered ${s.status}") }) } }
+    let dead: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    for r in read {
+        for link in r.page.links {
+            if !w.is_gone(w.follow(link).end) { continue }
+            let from = dead.get_cloned(link) ?? []
+            if !from.contains(r.at) { from.push(r.at.clone()) }
+            dead.insert(link.clone(), from)
+        }
+    }
+    dead.for_each({ link, from =>
+        let also = if from.len() > 1 { ", also on ${some(from.slice(1, from.len()))}" } else { "" }
+        out.push(.{ id: "dead-link", address: from[0].clone(), more: .Some("leads to ${path_of(link)}$also"), leads_to: .Some(link.clone()), on: from.clone() })
+    })
+
+    // --- Each page, and pages that say the same
+
+    for r in read { for f in r.faults(strict) { if f.id != "hidden" || f.address != start { out.push(f.clone()) } } }
+    let twins = same_as("same-text", wanted, { r => if r.page.words > 0 { r.page.text.clone() } else { "" } })
+    for f in twins { out.push(f.clone()) }
+    let is_twin: Set<str> = Set.new()
+    for f in twins { let _ = is_twin.insert(f.address.clone()) }
+    let own = [r.clone() for r in wanted if !is_twin.contains(r.at)]
+    for f in same_as("same-title", own, { r => r.page.title.clone() }) { out.push(f.clone()) }
+    for f in same_as("same-description", own, { r => r.page.description.clone() }) { out.push(f.clone()) }
+
+    // --- Where addresses lead
+
+    for r in read {
+        if !r.is_elsewhere() { continue }
+        let .Some(canonical) = r.page.canonical else { continue }
+        let .Some(problem) = w.problem_of(canonical) else { continue }
+        let how = if problem.starts_with("asks") { "a page that $problem" } else { problem.clone() }
+        out.push(.{ id: "wrong-canonical", address: r.at.clone(), more: .Some("${path_of(canonical)} is $how") })
+    }
+    let passed: Set<str> = Set.new()
+    for s in walk.seen { if s.moved_to is .Some(to) { let _ = passed.insert(to.clone()) } }
+    for s in walk.seen {
+        if s.moved_to is .None { continue }
+        let way = w.follow(s.address)
+        // A circle has no first address, so any of it will do.
+        if !way.circle && (passed.contains(s.address) || way.stops.len() < 3) { continue }
+        let on = [path_of(way.stops[i]) for i in 1..way.stops.len()]
+        let id = if strict && way.circle { "redirect-loop" } else { "long-way-round" }
+        out.push(.{ id, address: s.address.clone(), more: .Some("${std.text.join(on, ", then ")}${if way.circle { ", in a circle" } else { "" }}") })
+    }
+    let .Some(listed) = walk.listed else { return out }
+    if walk.stopped is .None { for r in wanted { if r.clicks is .None { out.push(.{ id: "no-way-in", address: r.at.clone() }) } } }
+    for address in listed { if w.problem_of(address) is .Some(problem) { out.push(.{ id: "wrong-in-sitemap", address: address.clone(), more: .Some(problem) }) } }
+    out
+}

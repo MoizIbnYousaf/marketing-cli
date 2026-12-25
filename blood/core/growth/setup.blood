@@ -1,0 +1,117 @@
+/// The three things that are known before any work is chosen: the goal, the numbers, and the one stage that holds
+/// growth back.
+namespace core.growth
+
+/// Everything a rule changes, it changes in `g`. When it refuses, `g` is thrown away.
+priv fn done_with(f: core.fields.Fields, more: Vec<str>) fails { core.Refusal } {
+    let all = f.problems()
+    for m in more { all.push(m.clone()) }
+    if all.len() > 0 { fail core.invalid(std.text.join(all, "; "), []) }
+}
+
+/// The words of both, each once. One typed again takes the place of the old, in the letters it has now.
+priv fn joined(kept: [str], added: [str]) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    for list in [kept, added] {
+        for word in list {
+            let same: Option<u64> = .None
+            for i in 0..out.len() { if ground.text.lower(out[i]) == ground.text.lower(word) { same = .Some(i) } }
+            if same is .Some(i) { out[i] = word.clone() } else { out.push(word.clone()) }
+        }
+    }
+    out
+}
+
+/// A goal that still runs is the owner's. Another one takes their yes, and leaves a trace.
+priv fn Growth.running_goal(g: Growth, today: str) -> Option<str> {
+    if g.pace(today) is .Some(p) && !p.reached && p.days_left >= 0 && g.goal is .Some(goal) { .Some(goal.outcome.clone()) } else { .None }
+}
+
+pub fn Growth.set_goal(mut g: Growth, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let old = g.business.clone() ?? Business { hours_per_week: .None, monthly_budget: .None, limits: .None }
+    let goal = Goal {
+        outcome: f.text("outcome", "the result in one line without the day, such as \"40 paying members\"")
+        metric: f.text("metric", "what the number counts, such as \"paying members\"")
+        start: f.number("start", "where that number is today"), target: f.number("target", "where it should be"), by: f.date("by"), set_on: today.clone()
+    }
+    let words = old.words.clone()
+    if f.has("words") {
+        f.within("words", "the owner's words for each stage")
+        if f.optional_text("reach") is .Some(w) { words.reach = .Some(w) }
+        if f.optional_text("act") is .Some(w) { words.act = .Some(w) }
+        if f.optional_text("buy") is .Some(w) { words.buy = .Some(w) }
+        if f.optional_text("stay") is .Some(w) { words.stay = .Some(w) }
+        f.leave()
+    }
+    let limits = f.optional_text("limits")
+    let business = Business {
+        customers: f.text("customers", "who buys today, where they came from, and what the last few did just before")
+        hours_per_week: f.known("hoursPerWeek", "hours the owner can give each week")
+        monthly_budget: f.known("monthlyBudget", "money available each month, 0 when there is none")
+        currency: f.optional_text("currency") ?? old.currency.clone()
+        // Left out says nothing about it. A limit goes away only when somebody says so.
+        limits: match limits { .None => old.limits.clone(), .Some(said) => if ground.rx.of(r"^(?:none|no limits?|nothing)\.?$", "i").test(said) { .None } else { .Some(said) } }
+        never_say: joined(old.never_say, f.optional_list("neverSay")), words
+    }
+    let running = g.running_goal(today)
+    let agreed: Option<str> = if running is .Some(_) && f.has("agreedBy") { .Some(f.person("agreedBy", "the person who said yes to the change")) } else { .None }
+    done_with(f, [])?
+    if running is .Some(was) && agreed is .None { fail core.invalid("the goal is already \"$was\". Changing it takes the owner's yes: ask them, then add \"agreedBy\" with their name", []) }
+    if goal.target == goal.start { fail core.invalid("target must differ from start", []) }
+    if core.days.between(today, goal.by) < 7 { fail core.invalid("by must be at least a week away", []) }
+    if running is .Some(was) && agreed is .Some(by) { g.goal_changes.push(.{ on: today.clone(), by: by.clone(), was: was.clone() }) }
+    g.said_goal = .None
+    g.goal = .Some(goal)
+    g.business = .Some(business)
+    g.focus = .None
+}
+
+/// The first word or name in the text that the owner ruled out.
+pub fn Growth.ruled_out(g: Growth, text: str) -> Option<str> {
+    let .Some(b) = g.business else { return .None }
+    for word in b.never_say { if core.edges.finder(word).test(text) { return .Some(word.clone()) } }
+    .None
+}
+
+/// Words and names that the owner rules out later, most often while they read a draft.
+pub fn Growth.avoid(mut g: Growth, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal, NotNow } {
+    let .Some(business) = g.business.clone() else { fail NotNow { why: "Set the goal first" } }
+    let f = core.fields.of(input)
+    let words = f.list("words", "each word or name on its own, such as [\"seamless\"]")
+    done_with(f, [])?
+    business.never_say = joined(business.never_say, words)
+    g.business = .Some(business)
+}
+
+pub fn Growth.add_reading(mut g: Growth, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal, NotNow } {
+    let .Some(goal) = g.goal.clone() else { fail NotNow { why: "Set the goal first" } }
+    let f = core.fields.of(input)
+    let r = Reading {
+        on: f.date_or("on", .Some(today.clone())), metric: goal.metric.clone(), days: f.number_from("days", "how many days the counts cover, usually 30", 1.0)
+        now: f.known("now", "${goal.metric} today"), reach: f.known("reach", "how many people found the business"), act: f.known("act", "how many took the first step")
+        buy: f.known("buy", "how many new customers paid in those days, not all of them"), left: f.known("left", "how many customers left")
+        source: f.text("source", "where the numbers come from, such as \"Plausible and Stripe\" or \"the owner's count\"")
+    }
+    let more: Vec<str> = []
+    if core.days.between(r.on, today) < 0 { more.push("on cannot be in the future") }
+    if g.readings.len() > 0 {
+        let last = g.readings[g.readings.len() - 1].on.clone()
+        if core.days.between(last, r.on) < 0 { more.push("on is before the last reading ($last)") }
+    }
+    done_with(f, more)?
+    // A second look on the same day corrects the first.
+    g.readings = [kept.clone() for kept in g.readings if kept.on != r.on]
+    g.readings.push(r)
+}
+
+pub const STAGES: [str; 4] = ["reach", "act", "buy", "stay"]
+pub fn stage_at(i: u64) -> Stage { match i { 0 => .Reach, 1 => .Act, 2 => .Buy, _ => .Stay } }
+
+pub fn Growth.set_focus(mut g: Growth, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal, NotNow } {
+    if g.latest() is .None { fail NotNow { why: "Record the numbers first" } }
+    let f = core.fields.of(input)
+    let focus = Focus { stage: stage_at(f.choice("stage", STAGES)), why: f.text("why", "the counts that point to this stage"), on: today.clone() }
+    done_with(f, [])?
+    g.focus = .Some(focus)
+}

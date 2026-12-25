@@ -1,0 +1,275 @@
+/// A made YouTube with upload addresses that remember how far they are, and a line that loses answers on the way.
+namespace core.youtube
+
+const ID: str = "20261222-0a1b2c3d4e"
+const LONG: u64 = PIECE * 2 + 1000
+
+/// What the made YouTube holds. `plan`: what goes wrong with each call, in order; nothing when it is over. `dies_at`:
+/// at this call the program stops: nothing it does afterwards counts, and its note is as it was then. `post`: which
+/// one of the test this is, so that no address comes twice.
+struct Tube {
+    post: u64 = 0
+    uploads: Vec<u64> = [], closed: Vec<bool> = [], videos: Vec<u64> = [], total: u64 = 0
+    plan: Vec<str> = [], calls: u64 = 0, dies_at: u64 = 0, is_dead: bool = false, note: Option<str> = .None, lines: Vec<str> = []
+    file: str = "", status: str = "{\"uploadStatus\":\"processed\",\"privacyStatus\":\"unlisted\"}", numbers: str = ""
+}
+shareable service Studio {
+    fn see() -> Tube
+    fn set(t: Tube)
+}
+layer Studio.Made(): Studio {
+    let all: std.sync.Shared<std.sync.Mutex<Tube>> = std.sync.Shared.new_mutex<Tube>(Tube {})
+    fn see() -> Tube { all.with_mutex({ mut t => t.clone() }) }
+    fn set(now: Tube) { all.with_mutex({ mut t => { t = now.clone() } }) }
+}
+
+fn nowhere() -> Vec<(str, str)> { [] }
+fn answers(mut t: Tube, r: ground.web.Request, what: str) -> ground.web.Answer {
+    if r.url.ends_with("/token") { return core.senders.json(200, "{\"access_token\":\"ya29.second\",\"expires_in\":3920,\"scope\":\"$SCOPE\"}") }
+    if r.url.contains("/upload/youtube/v3/videos") {
+        t.uploads.push(0)
+        t.closed.push(false)
+        return core.calls.made(200, [("location", "https://youtube.googleapis.com/put?upload_id=${t.post}-${t.uploads.len() - 1}")], "")
+    }
+    if r.url.contains("part=status") { return core.senders.json(200, "{\"items\":[{\"id\":\"v\",\"status\":${t.status}}]}") }
+    if r.url.contains("part=statistics") { return core.senders.json(200, "{\"items\":[${t.numbers}]}") }
+    if r.url.contains("/channels") { return core.senders.json(200, "{\"items\":[{\"id\":\"UC1\",\"snippet\":{\"title\":\"Harbor\",\"customUrl\":\"@harbor\"}}]}") }
+    if r.method == "DELETE" { return core.calls.made(204, [], "") }
+    let n = ground.text.count(ground.text.after(r.url, "https://youtube.googleapis.com/put?upload_id=${t.post}-") ?? "") ?? 0
+    if what == "closed" { t.closed[n] = true }
+    if t.closed[n] { return core.senders.json(404, "{\"error\":{\"code\":404,\"message\":\"Nothing here\"}}") }
+    if r.body is .File { at, len, .. } && at == t.uploads[n] {
+        t.uploads[n] += if what == "half" { len / 2 } else { len }
+        if t.uploads[n] == t.total { t.videos.push(n) }
+    }
+    if t.uploads[n] == t.total && what != "whole" { return core.senders.json(201, "{\"id\":\"video-$n\"}") }
+    core.calls.made(308, if t.uploads[n] == 0 { nowhere() } else { [("range", "bytes=0-${t.uploads[n] - 1}")].to_vec() }, "")
+}
+
+layer Wire: core.calls.Line needs { Studio, std.sys.Fs } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let t = Studio.see()
+        if t.is_dead { fail .NotSent { why: "The program is gone" } }
+        let what = if t.calls < t.plan.len() { t.plan[t.calls].clone() } else { "" }
+        t.calls += 1
+        t.lines.push("${r.method} ${r.url}${if r.body is .File { at, len, .. } { " $at+$len" } else { "" }}")
+        if t.calls == t.dies_at {
+            t.is_dead = true
+            t.note = core.disk.text_or_none(t.file)
+        }
+        let is_lost = ["lost", "half"].any({ w => w == what }) || t.is_dead
+        match what {
+            "not sent" => { Studio.set(t); fail .NotSent { why: "Couldn't connect" } }
+            "busy" => { Studio.set(t); return core.calls.made(503, [], "busy") }
+            "refused" => { Studio.set(t); return core.senders.json(401, "{\"error\":{\"code\":401,\"message\":\"Invalid Credentials\",\"errors\":[{\"reason\":\"authError\"}]}}") }
+            _ => ()
+        }
+        let a = answers(mut t, r, what)
+        Studio.set(t)
+        if is_lost { fail .NoAnswer { why: "Timeout", timeout: true } }
+        a
+    }
+}
+
+const DECIDED: str = "{\"privacy\":\"unlisted\",\"made_for_kids\":false,\"made_with_ai\":true,\"paid_promotion\":false}"
+fn harbor() -> core.accounts.Account needs { std.sys.Clock } {
+    core.senders.an_account("youtube", "@harbor", [("channel", "UC1"), ("clientId", "812-abc.apps.googleusercontent.com"), ("tokenUntil", core.steps.from_now(core.steps.DAY))], [("token", "ya29.first"), ("refresh", "1//refresh"), ("clientSecret", "GOCSPX-secret")])
+}
+/// A post in the outbox of this home folder, with a film of so many bytes. Nobody reads the film, only its length.
+fn a_post(home: str, bytes: u64) -> core.platforms.Job needs { std.sys.Clock, std.sys.Fs, Studio } fails { std.sys.IoError } {
+    let folder = core.sending.folder_of(home, ID)
+    ground.files.make_folder(folder, 0o700)?
+    std.sys.Fs.write("$folder/film.mp4", core.clips.nothing(bytes))?
+    Studio.set(Tube { post: Studio.see().post + 1, total: bytes, file: "$folder/upload.json" })
+    let draft = core.sending.Draft { text: "How we moved a harbor", title: .Some("Moving a harbor"), media: [core.senders.a_file("$folder/film.mp4", "video/mp4", bytes, "")], options: ground.js.or_null(DECIDED) }
+    core.senders.a_job(harbor(), draft)
+}
+fn fine() -> Vec<str> { [] }
+fn goes_wrong(plan: Vec<str>, dies_at: u64) needs { Studio } {
+    let t = Studio.see()
+    t.plan = plan.clone(); t.dies_at = dies_at; t.calls = 0; t.is_dead = false; t.lines = []
+    Studio.set(t)
+}
+/// The program was stopped: what stands on the disk is what stood there then.
+fn starts_again() needs { std.sys.Fs, Studio } fails { std.sys.IoError } {
+    let t = Studio.see()
+    if t.is_dead { if t.note is .Some(text) { std.sys.Fs.write(t.file, std.bytes.of_str(text))? } else { ground.files.clear(t.file) } }
+    t.is_dead = false; t.dies_at = 0; t.plan = []; t.lines = []
+    Studio.set(t)
+}
+fn puts() -> Vec<str> needs { Studio } { [ground.text.after(l, "PUT https://youtube.googleapis.com/put?upload_id=${Studio.see().post}-") ?? "" for l in Studio.see().lines if l.starts_with("PUT")] }
+
+test "a video goes up in pieces and is out once YouTube names it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { Wire, core.calls.Kept, core.Place.At(tmp.path(), tmp.path()), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let job = a_post(tmp.path(), LONG)?
+            let told = send(job)
+            assert core.calls.words(told.answer) == "out video-0" && told.renewed is .None
+            assert puts() == ["0 0+$PIECE", "0 $PIECE+$PIECE", "0 ${PIECE * 2}+1000"]
+            // Asked once more, it answers the same and sends nothing.
+            starts_again()?
+            assert core.calls.words(send(job).answer) == "out video-0" && puts().is_empty() && Studio.see().videos.len() == 1
+        }
+    } }
+}
+
+test "an upload that was broken off goes on from there, and never makes a second video" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { Wire, core.calls.Kept, core.Place.At(tmp.path(), tmp.path()), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            // Stopped at the call with this number: the start, each of the three pieces, and the first look at the video.
+            for (at, found, rest) in [
+                (1u64, "NotThere", "1 0+$PIECE|1 $PIECE+$PIECE|1 ${PIECE * 2}+1000")
+                (2, "NotThere", "0 |0 $PIECE+$PIECE|0 ${PIECE * 2}+1000")
+                (3, "NotThere", "0 |0 ${PIECE * 2}+1000")
+                (4, "There", "0 ")
+                (5, "There", "")
+            ] {
+                let job = a_post(tmp.path(), LONG)?
+                goes_wrong(fine(), at)
+                let _ = send(job)
+                starts_again()?
+                let there = look_up(job).answer
+                assert (if there is .There { .. } { "There" } else if there is .NotThere { "NotThere" } else { "nobody" }) == found
+                starts_again()?
+                assert core.calls.words(send(job).answer).starts_with("out video-")
+                let asked: Vec<str> = [ground.text.trim(p) for p in puts()]
+                assert std.text.join(asked, "|") == std.text.join([ground.text.trim(p) for p in rest.split("|") if p != ""], "|")
+                assert Studio.see().videos.len() == 1
+                let folder = core.sending.folder_of(tmp.path(), ID)
+                assert (std.sys.Fs.stat("$folder/upload.json")?).mode & 0o777 == 0o600
+                ground.files.clear("$folder/upload.json")
+            }
+        }
+    } }
+}
+
+test "a post that was changed after a break goes up from its beginning" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { Wire, core.calls.Kept, core.Place.At(tmp.path(), tmp.path()), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let job = a_post(tmp.path(), LONG)?
+            goes_wrong(fine(), 3)
+            let _ = send(job)
+            starts_again()?
+            let draft = core.sending.Draft { title: .Some("Another title"), ..job.draft.clone() }
+            let other = core.platforms.Job { draft: draft, account: job.account.clone(), key: job.key.clone(), created_at: job.created_at.clone() }
+            assert core.calls.words(send(other).answer) == "out video-1" && Studio.see().videos == [1]
+            // A note that nobody can read is no reason to send it again.
+            std.sys.Fs.write(Studio.see().file, std.bytes.of_str("{\"of\":"))?
+            assert core.calls.words(send(other).answer).starts_with("may be out: ") && Studio.see().videos == [1]
+            assert look_up(other).answer is .NobodyKnows { .. }
+        }
+    } }
+}
+
+test "once the last piece may have arrived, no answer but YouTube's own says that nothing is out" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { Wire, core.calls.Kept, core.Place.At(tmp.path(), tmp.path()), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let busy: Vec<str> = ["busy" for _ in 0..9]
+            for (first, then, says) in [
+                (",,lost", ["closed"].to_vec(), "no in 60 s: YouTube closed this upload before the whole video was there.")
+                (",,,lost", ["closed"].to_vec(), "may be out: $UNSURE")
+                (",,lost", busy.clone(), "no in 300 s: YouTube stopped answering after 16.8 MB of 33.6 MB. Nothing was posted.")
+                (",,,lost", busy.clone(), "may be out: $UNSURE")
+                (",,,busy", busy.clone(), "may be out: $UNSURE")
+                (",,,not sent", busy.clone(), "no in 300 s: YouTube stopped answering after 33.6 MB of 33.6 MB. Nothing was posted.")
+                (",,refused", ["", "refused"].to_vec(), "no sign-in: YouTube no longer accepts this sign-in: Invalid Credentials")
+                (",,refused", ["refused"].to_vec(), "no sign-in: Google no longer accepts this sign-in: no reason given. Connect YouTube again.")
+                (",,,lost", ["refused", "", "refused"].to_vec(), "may be out: $UNSURE")
+            ] {
+                let job = a_post(tmp.path(), LONG)?
+                let plan: Vec<str> = [w.clone() for w in first.split(",")]
+                for w in then { plan.push(w.clone()) }
+                goes_wrong(plan, 0)
+                assert core.calls.words(send(job).answer) == says
+                ground.files.clear(Studio.see().file)
+            }
+        }
+    } }
+}
+
+test "whatever the line loses and wherever the program stops: no second video, and never a no when one is there" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        let tmp = std.r#test.TempDir.with_prefix("youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = std.rand.seeded(seed)
+        provide { Wire, core.calls.Kept, core.Place.At(tmp.path(), tmp.path()), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            for _ in 0..12 {
+                let job = a_post(tmp.path(), LONG)?
+                let is_unclear = false
+                for _ in 0..4 {
+                    let plan: Vec<str> = [["", "", "", "lost", "half", "not sent", "whole", "busy", "refused", "closed"][r.below(if r.below(3) == 0 { 10 } else { 5 })].clone() for _ in 0..r.below(14)]
+                    goes_wrong(plan, if r.below(2) == 0 { 1 + r.below(9) } else { 0 })
+                    let sent = send(job).answer
+                    let (stopped, videos) = (Studio.see().is_dead, Studio.see().videos.len())
+                    assert videos <= 1
+                    if !stopped {
+                        if sent is .Out { .. } { assert videos == 1 }
+                        if sent is .No { .. } { assert videos == 0 }
+                        // One that may be out waits for a person.
+                        if sent is .MayBeOut { .. } { is_unclear = true }
+                    }
+                    starts_again()?
+                    let found = look_up(job).answer
+                    if found is .There { .. } { assert videos == 1 }
+                    if found is .NotThere { assert videos == 0 }
+                    if videos == 1 { assert !(found is .NotThere) }
+                    if is_unclear && !(found is .NotThere) { break }
+                }
+                // Then nothing goes wrong any more. A person who finds no video sends it again, at most twice.
+                for _ in 0..2 {
+                    if is_unclear && Studio.see().videos.len() == 1 { break }
+                    starts_again()?
+                    is_unclear = send(job).answer is .MayBeOut { .. }
+                }
+                assert Studio.see().videos.len() == 1
+                ground.files.clear(Studio.see().file)
+            }
+        }
+    } }
+}
+
+test "the sign-in page asks for one right, and its answer names the channel" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Studio.Made } { provide { std.sim.SimClock } {
+        provide { Wire, core.calls.Kept, core.Place.At("/nowhere", "/nowhere"), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let typed = core.senders.facts([("clientId", " 812-abc.apps.googleusercontent.com "), ("clientSecret", "GOCSPX-secret")])
+            let .Open { url, kept } = open(typed, "http://127.0.0.1:18423/signed-in", "state-1") else { assert false; return }
+            assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?client_id=812-abc.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A18423%2Fsigned-in&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.force-ssl&state=state-1&code_challenge=")
+            assert url.ends_with("&code_challenge_method=S256") && !url.contains("GOCSPX") && !url.contains(core.signins.held(kept, "verifier"))
+            // Without a key that renews it, the sign-in would end within the hour.
+            assert (try finish(kept, .{ code: "4/code", back: "http://127.0.0.1:18423/signed-in" })).err() is .Some(no) && no.why == "Google signed in without a key that lasts. Try again."
+            for (id, secret, says) in [("812", "x", "That is not a Client ID."), ("a.apps.googleusercontent.com", "two words", "That is not a Client Secret.")] {
+                assert open(core.senders.facts([("clientId", id.clone()), ("clientSecret", secret.clone())]), "", "") is .Shut { detail, .. } && detail.starts_with(says)
+            }
+            Studio.set(Tube { numbers: "{\"id\":\"v\",\"statistics\":{\"viewCount\":\"4000120\",\"likeCount\":\"0\"}}" })
+            let read = results(harbor(), "v")?
+            assert read.answer.views == .Some(4_000_120) && read.answer.likes == .Some(0) && read.answer.replies is .None
+            assert take_down(harbor(), "v").answer is .None
+        }
+    } }
+}
+
+test "tags are counted as YouTube counts them, and nothing is assumed about who sees a video" {
+    provide { std.os.Libc, core.Mac } {
+        let long: Vec<str> = ["$l ${std.text.repeat("x", 96)}" for l in ["a", "b", "c", "d", "e"]]
+        for (tags, says) in [
+            (ground.js.of(long[0..4].to_vec()), ""), (ground.js.of(long.clone()), "counts 504"), (ground.js.or_null("[\"\u{6d77}\"]"), ""), (ground.js.or_null("[\"x\"]"), "a tag of one letter")
+            (ground.js.or_null("[\"Harbor\",\"harbor\"]"), "same tag is there twice"), (ground.js.or_null("\"harbor\""), "a list of words"), (ground.js.or_null("[1]"), "a list of words")
+        ] {
+            if says == "" { assert tag_problem(tags) is .None } else { assert tag_problem(tags) is .Some(why) && why.contains(says) }
+        }
+        let video = core.senders.a_file("a.mp4", "video/mp4", 80_000, "")
+        let draft = core.sending.Draft { text: "Hi", title: .Some("A title"), media: [video], options: ground.js.or_null("{\"privacy\":\"public\",\"made_for_kids\":false}") }
+        assert problem(draft) is .Some(why) && why == "YouTube needs an answer from the person first. made_with_ai: ${DECIDE[2].1}. paid_promotion: ${DECIDE[3].1}."
+        draft.options = ground.js.or_null(DECIDED)
+        assert problem(draft) is .None
+        assert size("\u{e9}") == core.platforms.Size { letters: 2, most: .Some(5000) }
+    }
+}

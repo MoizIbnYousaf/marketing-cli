@@ -1,0 +1,168 @@
+/// A brand taken apart: its columns, its pieces large, and the pictures that come and do not come.
+namespace studio
+
+priv fn a_shown(id: str, title: str, picture: bool, why: Option<str> = .None) -> core.teardown.Shown {
+    core.teardown.Shown { id: id.clone(), label: "Ad on Facebook", brand: .Some("Breadbox"), title: title.clone(), words: .Some("Try it for a week"), url: "https://ads.example/$id", picture: if picture { .Some("https://pictures.example/$id.png") } else { .None }, facts: ["400 days", "Netherlands"], why: why.clone() }
+}
+priv fn a_said(text: str, url: Option<str>) -> core.teardown.Said { core.teardown.Said { brand: .Some("Breadbox"), text: text.clone(), seen: true, url: url.clone(), site: if url is .Some(_) { .Some("ads.example") } else { .None }, day: "1 December" } }
+priv fn a_canvas() -> core.teardown.Canvas {
+    core.teardown.Canvas {
+        title: "Breadbox", sells: .Some("One plain ad for years"), facts: ["18 credits", "1 December"]
+        you: .Some(core.teardown.You { brand: "Tally", what: "Reads supplier invoices", buyers: "Owners of small cafes", url: .None, say: .Some("See where the money went."), picture: .Some("https://pictures.example/you.png") })
+        columns: [
+            core.teardown.ShownColumn { title: "Mornings", note: .Some("They sell the quiet hour"), shown: [a_shown("ad-1", "Mornings start here", true, .Some("It names the hour")), a_shown("ad-2", "Orders, not work", true, .Some("It names the work"))] }
+            core.teardown.ShownColumn { title: "One lesson", note: .None, shown: [a_shown("ad-3", "One bread, one lesson", false)] }
+        ]
+        plays: [core.teardown.ShownPlay { title: "Leave it alone", what: "One ad runs on", proof: [a_said("It ran for 400 days", .Some("https://ads.example/1"))], copy: "The patience", change: "The words", leave: .Some("The bread puns") }]
+        found: [core.teardown.SaidOf { title: "What they pay for", said: [a_said("Nine ads run", .None)] }]
+        gaps: [core.teardown.Unseen { what: "Whether ChatGPT names it", why: "It was not asked yet", link: .Some("https://chat.example/") }]
+        brands: [core.teardown.OneBrand { name: "Loaf", say: "The oven is on", domain: "loaf.example" }]
+    }
+}
+priv fn on_the_canvas(name: str, now: core.teardown.Canvas) -> Studio {
+    let s = studio()
+    s.path = "/plan/$name"
+    s.wide = 1280.0
+    s.home.has_posts = true
+    s.arrive()
+    s.take_in(Said { ask: .Canvas { name: name.clone() }, status: 200, body: "{\"ok\":true,\"data\":${std.json.encode(now)}}" })
+    s
+}
+priv fn canvas_scene(s: Studio, wide: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(2_000, wide, 860.0)
+    shows(mut scene, s)
+    scene
+}
+priv fn point_and_press(mut scene: ui.Scene<Msg>, mut s: Studio, id: ui.Id) fails { std.NotFound } {
+    let (x, y) = middle(scene, id)?
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut scene, mut s, ev) }
+}
+
+priv fn hits(mut scene: ui.Scene<Msg>, mut s: Studio, k: ui.KeyIn) { hand_to(mut scene, mut s, .Key { key: k, mods: ui.Mods {} }) }
+priv fn asked_by(s: Studio) -> str { std.text.join([a.path() for a in s.canvas_wants("breadbox.example")], " ") }
+priv fn cropped_at(w: f32, h: f32) -> (f32, ui.Size) { cropped(Picture { w, h, id: ui.ImageId.none() }, 200.0) }
+priv fn odd_or_none(mut t: std.Tape) -> Option<str> { if t.pick(2) == 0 { .None } else { .Some(odd(mut t)) } }
+priv fn odd_piece(mut t: std.Tape, i: u64) -> core.teardown.Shown {
+    core.teardown.Shown { id: "p$i", label: odd(mut t), brand: odd_or_none(mut t), title: odd(mut t), words: odd_or_none(mut t), url: odd(mut t), picture: odd_or_none(mut t), facts: [odd(mut t) for _ in 0..t.pick(3)], why: odd_or_none(mut t) }
+}
+priv fn odd_said(mut t: std.Tape) -> core.teardown.Said { core.teardown.Said { brand: odd_or_none(mut t), text: odd(mut t), seen: t.pick(2) == 0, url: odd_or_none(mut t), site: odd_or_none(mut t), day: odd(mut t) } }
+
+test "a canvas is read and drawn in every width, and half of it changes nothing" {
+    let s = on_the_canvas("breadbox.example", a_canvas())
+    assert s.misread.len() == 0 && s.canvas_of("breadbox.example") is .Some(c) && std.json.encode(c) == std.json.encode(a_canvas()) && s.canvas_of("together") is .None
+    for wide in [320.0f32, 540.0, 760.0, 1280.0, 2400.0] { assert drawn(s, wide) == 1 }
+    let says = all_said(s, 1280.0)
+    for one in ["Breadbox", "All brands", "Yours, to hold everything else against", "See where the money went.", "They sell the quiet hour", "What to take from it", "The bread puns", "Each brand on its own", "What we could not see", "Look yourself", "Everything we found"] { assert says.contains(one) }
+    let body = "{\"data\":${std.json.encode(a_canvas())}}"
+    let new = studio()
+    new.path = "/plan/together"
+    new.arrive()
+    for at in 1..20 {
+        new.take_in(Said { ask: .Canvas { name: "together" }, status: 200, body: body[0..body.len() * at / 20].clone() })
+        assert new.canvas_of("together") is .None
+    }
+    // The best of all of them has no way back to itself.
+    assert !all_said(on_the_canvas("together", a_canvas()), 1280.0).contains("All brands")
+}
+
+test "a brand that nobody took apart says so" {
+    let s = read_of("/plan/loaf.example", .Canvas { name: "loaf.example" }, 404, "{\"error\":{\"message\":\"loaf.example was not taken apart here\"}}")
+    assert s.canvas_of("loaf.example") is .None && all_said(s, 1280.0).contains("loaf.example was not taken apart here")
+}
+
+test "a piece opens large, the arrow keys go round, and closing gives the keyboard back" {
+    let s = on_the_canvas("breadbox.example", a_canvas())
+    let scene = canvas_scene(s, 1280.0)
+    let all = s.piece_ids("breadbox.example")
+    assert all.len() == 3
+    point_and_press(mut scene, mut s, all[0].2)?
+    turns(mut s, mut scene)
+    assert s.open_piece() is .Some(one) && one.at == 0 && one.of == 3 && scene.focused() != all[0].2
+    hits(mut scene, mut s, .Right)
+    assert s.open_piece() is .Some(one) && one.piece.why == .Some("It names the work")
+    hits(mut scene, mut s, .Left)
+    hits(mut scene, mut s, .Left)
+    assert s.open_piece() is .Some(one) && one.piece.id == "ad-3"
+    hits(mut scene, mut s, .Right)
+    assert s.open_piece() is .Some(one) && one.piece.id == "ad-1"
+    hits(mut scene, mut s, .Escape)
+    assert s.open_piece() is .None
+    turns(mut s, mut scene)
+    assert scene.focused() == all[0].2
+    // On another page it is closed.
+    s.moves.piece = .Some(1)
+    goes(mut s, .Go { to: "/plan" })
+    assert s.moves.piece is .None && s.open_piece() is .None
+}
+
+test "a picture is asked for once, only in sight, and its words stand there when none comes" {
+    let s = on_the_canvas("breadbox.example", a_canvas())
+    assert asked_by(s) == "teardowns/breadbox.example teardowns/breadbox.example/pictures/you"
+    let scene = canvas_scene(s, 1280.0)
+    s.look_at_canvas(scene)
+    assert asked_by(s) == "teardowns/breadbox.example teardowns/breadbox.example/pictures/ad-1 teardowns/breadbox.example/pictures/ad-2 teardowns/breadbox.example/pictures/you"
+    s.take_in(Said { ask: .Piece { name: "breadbox.example", id: "ad-1" }, status: 200, body: "/tmp/one" })
+    s.take_in(Said { ask: .Piece { name: "breadbox.example", id: "ad-2" }, status: 404, body: "" })
+    s.take_in(Said { ask: .Piece { name: "breadbox.example", id: "you" }, status: 404, body: "" })
+    assert asked_by(s) == "teardowns/breadbox.example" && s.misread.len() == 0
+    assert [w.file.clone() for w in s.canvas_pictures(true)] == ["/tmp/one"] && s.has_words_only("breadbox.example", a_canvas().columns[0].shown[1]) && !s.has_words_only("breadbox.example", a_canvas().columns[0].shown[0])
+    // Its own title is the picture then, and the why stands under it.
+    assert all_said(s, 1280.0).contains("Orders, not work")
+    let _ = s.pictures.insert("/tmp/one", Picture { w: 300.0, h: 1_500.0, id: ui.ImageId { raw: 1 }, is: .Held })
+    s.moves.piece = .Some(0)
+    assert s.canvas_pictures(true).len() == 2 && drawn(s, 1280.0) == 1 && drawn(s, 390.0) == 1
+}
+
+test "a picture is cut at its foot, and a low one stands in the middle" {
+    assert cropped_at(100.0, 100.0).0 == 200.0 && cropped_at(100.0, 900.0).0 == 300.0 && cropped_at(100.0, 900.0).1.h == 1_800.0 && cropped_at(400.0, 40.0).0 == 96.0 && cropped_at(400.0, 40.0).1.h == 96.0
+}
+
+test "columns that do not fit move under the hand, no farther than their end, and Tab brings a piece into sight" {
+    let now = a_canvas()
+    now.columns = [core.teardown.ShownColumn { title: "Column $i", note: .None, shown: [a_shown("ad-$i", "Title $i", false)] } for i in 0..8]
+    let s = on_the_canvas("breadbox.example", now)
+    let scene = canvas_scene(s, 900.0)
+    let all = s.piece_ids("breadbox.example")
+    let last = all[7].2
+    assert scene.rect_of(last) is .Some(r) && r.x > 900.0
+    goes(mut s, .Slide { what: "wall", by: 9_000.0, most: 700.0 })
+    assert s.moves.slid.lookup("wall") == .Some(700.0)
+    goes(mut s, .Slide { what: "wall", by: -9_000.0, most: 700.0 })
+    assert s.moves.slid.lookup("wall") == .Some(0.0)
+    for _ in 0..60 {
+        if scene.focused() == last { break }
+        s.do_by_hand(mut scene, .Key { key: .Tab })
+        s.look_at_canvas(scene)
+        shows(mut scene, s)
+    }
+    assert scene.focused() == last
+    assert scene.rect_of(last) is .Some(r) && r.x + r.w <= 900.5 && r.x >= 0.0
+}
+
+test "the things found stand in columns of about one height, in their order" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let highs: Vec<f32> = [(t.pick(300) + 1).to_f32() for _ in 0..t.pick(12)]
+        let across = t.pick(3) + 1
+        let ends = in_columns(highs, across)
+        if highs.len() == 0 { return ends.len() == 0 }
+        let (from, all, is_in_order): (u64, f32, bool) = (0, 0.0, true)
+        for h in highs { all += h }
+        for e in ends { if e <= from { is_in_order = false }; from = e }
+        is_in_order && from == highs.len() && ends.len() <= across
+    }
+}
+
+test "a canvas of any words draws in any width" {
+    verify.property(seed: 43, trials: 60) { mut t =>
+        let now = a_canvas()
+        now.title = odd(mut t)
+        now.columns = []
+        for i in 0..t.pick(7) { now.columns.push(core.teardown.ShownColumn { title: odd(mut t), note: .Some(odd(mut t)), shown: [odd_piece(mut t, i * 10 + k) for k in 0..t.pick(4)] }) }
+        now.plays = [core.teardown.ShownPlay { title: odd(mut t), what: odd(mut t), proof: [odd_said(mut t) for _ in 0..t.pick(3)], copy: odd(mut t), change: odd(mut t), leave: .Some(odd(mut t)) } for _ in 0..t.pick(4)]
+        now.found = [core.teardown.SaidOf { title: odd(mut t), said: [odd_said(mut t) for _ in 0..t.pick(5)] } for _ in 0..t.pick(5)]
+        now.gaps = [core.teardown.Unseen { what: odd(mut t), why: odd(mut t), link: .Some(odd(mut t)) } for _ in 0..t.pick(4)]
+        let s = on_the_canvas("together", now)
+        if t.pick(2) == 0 { s.moves.piece = .Some(0) }
+        drawn(s, [240.0f32, 390.0, 761.0, 1280.0, 2_400.0][t.pick(5)]) == 1
+    }
+}

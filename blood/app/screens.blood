@@ -1,0 +1,36 @@
+/// The pages the window does not draw itself yet: today's web screens, in a view of the Mac that
+/// lies over the place the window keeps for them.
+namespace studio
+
+/// The place of the web screens in the window.
+pub const SCREEN: u32 = 1
+
+pub struct Screen {
+    /// Where it is, or is on its way to. Empty: nowhere.
+    at: str = ""
+}
+
+/// Opens the page the person is on over its place in the window, or puts the web screens away.
+pub fn Screen.follow(mut screen: Screen, s: Studio, port: u16, over: Option<ui.engine.SurfacePlacement>) needs { MacView } {
+    let .Some(place) = over else { MacView.hide(); return }
+    if screen.at != s.path && !s.is_down {
+        screen.at = s.path.clone()
+        MacView.go(port, std.bytes.of_str(s.path).view_of())
+    }
+    if screen.at.is_empty() { return }
+    let at = place.rect
+    MacView.show(at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64(), if at.x == 0.0 { 0.0 } else { (ROUND - 1.0).to_f64() })
+}
+
+/// A page can lead on to another one, and to Home.
+pub fn Studio.follow(mut s: Studio, mut screen: Screen, line: str) {
+    s.news += 1
+    if line == "side" { s.toggle_side(); return }
+    if line == "gone" { screen.at = ""; s.is_down = true; return }
+    if !line.starts_with("at /") { return }
+    screen.at = line[3..line.len()].clone()
+    // Behind a page of this window a web page may follow the CMO on its own. The window follows only what is seen.
+    if s.here() != .Web || s.path == screen.at { return }
+    s.path = screen.at.clone()
+    s.on_web = false
+}

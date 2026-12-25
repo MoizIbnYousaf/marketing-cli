@@ -1,0 +1,83 @@
+/// What a project itself knows: its brand files, its plan and results, the brands it took apart, and what
+/// was found about search and AI answers. Read as it is now, and never as instructions.
+namespace core.known
+
+const HOLDS: [str; 5] = ["brand", "marketing", "teardowns", ".seo", ".aeo"]
+/// Whole answers of others, and lists of people. What was learned from them is written elsewhere.
+const LEAVE: [str; 3] = ["raw", "leads", "node_modules"]
+/// What mktg says about `brand/`, and what `marketing/GROWTH.md` says in words.
+const SAID_ELSEWHERE: [str; 2] = ["brand/SCHEMA.md", "marketing/growth.json"]
+/// Larger files are data that was collected, not something that was written down.
+const MAX_BYTES: u64 = 300_000
+const MAX_FILES: u64 = 400
+const DEEPEST: u64 = 5
+
+pub fn files(root: str) -> Vec<str> needs { ground.text.Icu, std.sys.Fs } {
+    let out: Vec<str> = []
+    for folder in HOLDS { for f in below(root, folder, 1) { if out.len() < MAX_FILES { out.push(f.clone()) } } }
+    out
+}
+
+/// A file that cannot be read is left out: the part it belongs to says that it is broken.
+pub fn sections(root: str) -> Vec<core.pages.Section> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let out: Vec<core.pages.Section> = []
+    for file in files(root) {
+        if SAID_ELSEWHERE.any({ f => f == file }) { continue }
+        let .Some(text) = core.disk.text_or_none("$root/$file") else { continue }
+        if ground.text.after(file, "brand/") is .Some(name) && core.brand.find(name) is .Some(f) && f.is_blank(text) { continue }
+        if file.ends_with(".md") { for s in core.pages.sections(file, text) { out.push(s.clone()) } } else if ground.js.or_none(text) is .Some(v) { records(file, v, mut out) }
+    }
+    out
+}
+
+priv fn below(root: str, folder: str, depth: u64) -> Vec<str> needs { ground.text.Icu, std.sys.Fs } {
+    if depth > DEEPEST || !core.disk.is_folder("$root/$folder") { return [] }
+    let names = core.disk.names_or_none("$root/$folder")
+    ground.text.sort_names(mut names)
+    let out: Vec<str> = []
+    for name in names {
+        let file = "$folder/$name"
+        let st = std.sys.Fs.stat("$root/$file") catch { std.sys.IoError { .. } => continue }
+        if st.kind is .Dir { if !LEAVE.any({ l => l == name }) { for f in below(root, file, depth + 1) { out.push(f.clone()) } } } else if st.kind is .File && st.len <= MAX_BYTES && (name.ends_with(".md") || name.ends_with(".json")) { out.push(file) }
+    }
+    out
+}
+
+const NAMES: [str; 8] = ["title", "name", "headline", "question", "text", "search", "keyword", "url"]
+
+/// Every record of a JSON file that says something in words, as if it were a heading with text. The pages that
+/// an answer cites are not what the project knows.
+priv fn records(file: str, v: std.json.Value, mut out: Vec<core.pages.Section>) {
+    for item in core.shape.items(v) { records(file, item, mut out) }
+    if !core.shape.is_object(v) { return }
+    let title: str = for n in NAMES { if (core.shape.said(v, n)) != "" { break core.shape.said(v, n) } } else { "" }
+    if title != "" {
+        let said: Vec<str> = []
+        for key in core.shape.names(v) {
+            let held = core.shape.child(v, key)
+            let texts = core.shape.texts(v, key)
+            if held is .Str { value } { said.push("$key: $value") } else if held is .Number { value } { said.push("$key: ${ground.js.number_text(std.json.encode(value))}") } else if texts.len() > 0 && texts.len() == core.shape.items(held).len() {
+                said.push("$key: ${std.text.join(texts, ", ")}")
+            }
+        }
+        out.push(.{ file: file.clone(), title, text: std.text.join(said, "\n") })
+    }
+    for key in core.shape.names(v) { if key != "sources" { records(file, core.shape.child(v, key), mut out) } }
+}
+
+/// The line that says most about the request, and not more than a line.
+pub fn line_about(request: str, s: core.pages.Section) -> str {
+    let words = core.ask.words(request)
+    let spaces = ground.rx.of(r"\s+", "g")
+    let best = ""
+    let most: u64 = 0
+    for l in s.text.split("\n") {
+        let line = ground.text.trim(spaces.replace_all(l, { _ => " " }))
+        if line == "" { continue }
+        let lower = std.text.lower(line)
+        let hits: u64 = 1
+        for w in words { if lower.contains(w.root) { hits += 1 } }
+        if hits > most { best = line; most = hits }
+    }
+    if ground.text.units(best) > 160 { "${ground.text.first_units(best, 159)}\u{2026}" } else { best }
+}

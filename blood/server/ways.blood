@@ -1,0 +1,124 @@
+/// In whose name a post would leave this computer now: as an account that is connected, by the person's own
+/// hand, or once a place is connected. `mktg publish` goes by the same rule, `src/core/send/channels.ts`.
+namespace server.ways
+
+/// How a post gets to each place, the easiest way first. `src/core/send/roads.ts` says why.
+const ROADS: [(str, str); 18] = [
+    ("x", "window"), ("threads", "window"), ("bluesky", "direct window"), ("mastodon", "direct by-hand"), ("linkedin", "by-hand")
+    ("discord", "direct by-hand"), ("telegram", "direct by-hand"), ("slack", "by-hand"), ("facebook", "by-hand"), ("reddit", "by-hand")
+    ("substack", "by-hand"), ("medium", "by-hand"), ("whatsapp", "by-hand"), ("hackernews", "by-hand"), ("youtube", "by-hand")
+    ("tiktok", "by-hand"), ("pinterest", "by-hand"), ("instagram", "by-hand")
+]
+
+/// What an account is known by. Its keys stay in the file.
+@derive(std.Eq)
+struct Account { id: str, platform: str, name: str, until: Option<str> }
+/// The accounts of this computer, and the road this project takes to each place.
+@derive(std.Eq)
+pub struct Known { accounts: Vec<Account>, roads: Vec<(str, str)> }
+
+/// Who posts where, as it was at the last look. A list of posts asks this for every version in it, so the
+/// files are not read each time. A look is taken every few seconds, and right before a post is handed over.
+pub shareable service Ways {
+    /// `.None`: the accounts could not be read yet.
+    fn known() -> Option<Known>
+    fn learn(k: Known)
+    /// The name of an account of any look so far. A post that waits may outlive the account it leaves as.
+    fn last_name(id: str) -> Option<str>
+}
+pub layer Ways.Kept: Ways {
+    let kept: std.sync.Mutex<Option<Known>> = std.sync.Mutex.new<Option<Known>>(.None)
+    fn known() -> Option<Known> { std.sync.Mutex.with(kept, { v => v.clone() }) }
+    let names: std.sync.Mutex<Map<str, str>> = std.sync.Mutex.new<Map<str, str>>(Map.new())
+    fn learn(k: Known) {
+        std.sync.Mutex.with(names, { mut all => for a in k.accounts { let _ = all.insert(a.id.clone(), a.name.clone()) } })
+        std.sync.Mutex.with(kept, { mut v => v = .Some(k.clone()) })
+    }
+    fn last_name(id: str) -> Option<str> { std.sync.Mutex.with(names, { all => all.get_cloned(id) }) }
+}
+
+/// For the store, out of the last look: it asks nobody.
+pub layer Looked: core.Ways needs { Ways, std.sys.Clock } {
+    fn way(platform: str, account: Option<str>) -> core.Way { out(platform, account) }
+    fn last_name(id: str) -> Option<str> { Ways.last_name(id) }
+}
+
+/// Looks again who posts where, and tells the screens when it is news. A file that cannot be read now
+/// changes nothing.
+pub fn look() needs { Ways, core.World } fails { core.Refusal } {
+    let .Some(accounts) = accounts() else { return }
+    let .Some(roads) = roads() else { return }
+    let now = Known { accounts, roads }
+    let before = Ways.known()
+    if before == .Some(now.clone()) { return }
+    let places: Vec<str> = []
+    for a in now.accounts { if !places.contains(a.platform) { places.push(a.platform.clone()) } }
+    core.rules.follow_accounts(places)?
+    let .Some(was) = before else { Ways.learn(now); return }
+    core.change<(), core.Refusal>(false) { mut told =>
+        if was.accounts != now.accounts { told.tell(.AccountsChanged) }
+        told.tell(.PostsChanged)
+        // As late as it can be: whoever reads the new way must not have to wait for the word that it is new.
+        Ways.learn(now)
+    }?
+}
+
+/// `asked`: the account that was chosen for this post, by its name or its id.
+pub fn out(platform: str, asked: Option<str>) -> core.Way needs { Ways, std.sys.Clock } {
+    let open = open_roads(platform) ?? return .Unknown
+    let .Some(k) = Ways.known() else { return .Unknown }
+    let here: Vec<Account> = []
+    for a in k.accounts { if a.platform == platform { here.push(a.clone()) } }
+    if asked is .Some(name) {
+        for a in here { if a.id == name || a.name == name { return as_account(a) } }
+        return .Unknown
+    }
+    let used = ""
+    for (place, road) in k.roads { if place == platform { used = road.clone() } }
+    let can = open.contains(used) || (used == "direct" && here.len() > 0)
+    let road = if can { used } else if here.len() > 0 { "direct" } else { open[0].clone() }
+    if road != "direct" { return .ThePersonSends }
+    match here.len() {
+        0 => .OnceConnected
+        1 => as_account(here[0])
+        // It names none of them, so nobody can say.
+        _ => .Unknown
+    }
+}
+
+priv fn open_roads(platform: str) -> Option<Vec<str>> {
+    for (place, roads) in ROADS { if place == platform { return .Some(roads.split(" ")) } }
+    .None
+}
+
+priv fn as_account(a: Account) -> core.Way needs { std.sys.Clock } {
+    let ended = a.until is .Some(t) && ground.dates.moment(t) is .Some(end) && end.ns <= std.sys.Clock.wall().ns
+    .As { id: a.id.clone(), name: a.name.clone(), ended }
+}
+
+/// The platform of each account of this computer, or nothing when they could not be read.
+pub fn connected() -> Option<Vec<str>> needs { core.Place, std.sys.Fs } {
+    let .Some(all) = accounts() else { return .None }
+    .Some(all.map({ a => a.platform.clone() }))
+}
+
+/// `.None`: the file is damaged or cannot be read, so nobody can say.
+priv fn accounts() -> Option<Vec<Account>> needs { core.Place, std.sys.Fs } {
+    let all = core.accounts.all(core.Place.home()) catch { core.Refusal { .. } => return .None }
+    .Some([Account { id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), until: a.sign_in_until.clone() } for a in all])
+}
+
+/// The file may come from somebody else, and nothing in it gives a right: a line that makes no sense is passed over.
+/// `.None` when it cannot be read.
+priv fn roads() -> Option<Vec<(str, str)>> needs { core.Place, std.sys.Fs } {
+    let text = ground.files.read(std.path.join(core.Place.root(), "marketing/channels.json")) catch { std.sys.IoError { .. } => return .None }
+    let v = ground.js.or_null(text ?? "")
+    let out: Vec<(str, str)> = []
+    for (place, _) in ROADS {
+        if v.get_view(place) is .Some(c) {
+            let road = core.shape.said(c, "road")
+            if ["window", "by-hand", "direct"].any({ r => r == road }) { out.push((place.clone(), road)) }
+        }
+    }
+    .Some(out)
+}

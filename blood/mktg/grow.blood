@@ -1,0 +1,100 @@
+/// `mktg grow`: the whole marketing loop behind one command. Bare, it says where things stand and the one next step; each
+/// step saves its answer and gives the step after it. The rules are [[core.growth]].
+namespace mktg.grow
+
+const START: str = "mktg start --json"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let .Some(name) = c.words.get_view(0) else { return stands(c, root)? }
+    let .Some(step) = core.growth.step_of(name) else {
+        let all: Vec<str> = [s.clone() for s in core.growth.STEPS]
+        fail core.invalid("Unknown step '$name'", ["Steps: ${std.text.join(all, ", ")}", "Run mktg grow --json to see the next one"])
+    }
+    c.no_more_than(if step.takes_id() { 2 } else { 1 })?
+    let id = c.words.get_cloned(1)
+    let template = step.command(id)
+    let input = c.any_input("", [template.clone()])? ?? fail core.invalid("mktg grow $name needs --input", [template.clone()])
+    let done = core.growth.take(root, around(root)?, step, id, input, c.shared.dry)?.said
+    let help: Vec<str> = [done.next.command.clone() ?? "mktg grow --json"]
+    let display: Option<str> = if c.shared.json { .None } else { .Some("\n  ${done.saved}.\n${on_screen(core.growth.load(root)?, core.days.today(), c.shared)}") }
+    .{ json: std.json.encode(done), help: if c.shared.json { help } else { [] }, display }
+}
+
+/// What the rules have to know of this computer and this package.
+pub fn around(root: str) -> core.growth.Around needs { ground.cmem.CMemory, mktg.inside.Files, mktg.place.Package, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Refusal } {
+    .{ home: mktg.place.home(), skills: mktg.skills.all(root)?.every_name(), blank: mktg.inside.blank(mktg.inside.files(), "learnings.md") }
+}
+
+priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let today = core.days.today()
+    let g = core.growth.load(root)?
+    // The pages are copies of what was just read. Where they cannot be written, the answer is no less true.
+    if !c.shared.dry { let _ = (try core.growth.refresh(root, today)).ok() }
+    let view = g.view(today)
+    // Without a goal, a project that is not set up goes on with the set-up: it suggests one, so nobody is asked for it.
+    if g.goal is .None && view.next.step == "goal" {
+        let setup = core.start.step(root, mktg.place.home())
+        if setup.open {
+            view.next = .{ step: "goal", who: "agent", say: "Next: ${setup.short}.", how: ["Go on with the set-up. It suggests a goal"], skills: .Some(["marketing-setup"]), command: .Some(START) }
+            return .{ json: std.json.encode(view), help: [START], display: if c.shared.json { .None } else { .Some("Tell your agent: set up the marketing.") } }
+        }
+    }
+    let next: Vec<str> = [view.next.command.clone() ?? "mktg grow --json"]
+    if c.shared.json { .{ json: std.json.encode(view), help: next } } else { .{ json: std.json.encode(view), display: .Some(on_screen(g, today, c.shared)) } }
+}
+
+// --- On a screen
+
+/// Some terminals report no columns; they are taken for an ordinary one of 80.
+priv fn width() -> u64 needs { std.os.Libc } {
+    let n: u64 = if (try std.os.term_winsize(1)).ok() is .Some(size) && size.cols > 0 { size.cols.to_u64() } else { 80 }
+    std.num.max(32, std.num.min(84, n - std.num.min(n, 4)))
+}
+
+priv fn wrapped(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        if line != "" && ground.text.units(line) + ground.text.units(word) + 1 > width { out.push(line.clone()); line = word.clone() } else if line == "" { line = word.clone() } else { line = "$line $word" }
+    }
+    if line != "" { out.push(line) }
+    out
+}
+
+priv fn item(mut out: Vec<str>, text: str, width: u64) {
+    let mark = "-"
+    for line in wrapped(text, width - 2) { out.push("$mark $line"); mark = " " }
+}
+
+priv fn on_screen(g: core.growth.Growth, today: str, s: mktg.call.Shared) -> str needs { ground.text.Icu, std.os.Libc } {
+    let width = width()
+    let next = g.next_step(today)
+    let out: Vec<str> = [""]
+    if g.goal is .Some(goal) && g.pace(today) is .Some(pace) {
+        for line in wrapped(goal.outcome, width) { out.push(s.bold(line)) }
+        let counted = if g.is_fresh(pace, today) { "" } else { s.dim(" on ${core.days.plain(pace.counted_on, today)}") }
+        out.push("${s.green(core.growth.bar(goal.progress(pace.now)))}  ${goal.counted(core.say.of_total(pace.now, .Some(pace.target)))}$counted")
+        if !pace.reached && pace.days_left > 0 { out.push(s.dim("${pace.days_left} days left")) }
+        out.push("")
+    }
+    if g.focus is .Some(f) {
+        out.push("${s.dim("Holding growth back:")} ${std.text.ascii_lower_str(core.growth.label(f.stage))}")
+        for line in wrapped(f.why, width) { out.push(s.dim(line)) }
+        out.push("")
+    }
+    let live = g.live()
+    for m in live { item(mut out, "${m.name}: out now, result due ${core.days.plain(m.expect.by, today)}", width) }
+    if live.len() > 0 { out.push("") }
+    out.push(if next.who == "owner" { s.yellow("Your turn") } else { s.bold("Next") })
+    for line in wrapped(next.say, width) { out.push(line.clone()) }
+    if next.message is .Some(m) { for line in ["For: ${m.audience}", "It says: ${m.say}", "Proof: ${m.proof}"] { item(mut out, line, width) } }
+    if next.moves is .Some(all) { for m in all { item(mut out, m.title, width) } }
+    if next.ask is .Some(all) { for q in all { item(mut out, q, width) } }
+    if next.show is .Some(all) { for f in all { item(mut out, f, width) } }
+    out.push("")
+    for line in wrapped("Tell your agent to keep going. The full page is marketing/GROWTH.md.", width) { out.push(s.dim(line)) }
+    out.push("")
+    let lines: Vec<str> = [if l == "" { "" } else { "  $l" } for l in out]
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,26 @@
+namespace core.email_sheet
+
+test "a screen by its name or its size, and every wrong one is named" {
+    let s = screens(" mobile-390, 99x100 ,800X600,mobile-390".replace("99x100", "100x9999"))?
+    assert s.len() == 3 && s[0].width == 390 && s[1].id == "custom-160x3840" && s[2].width == 800 && s[2].height == 600
+    for wrong in ["", ",", "nope", "mobile-390,nope", "80x60", "800x", "99999x600"] { assert (try screens(wrong)) is .Err(_) }
+    match (try screens("a,mobile-390,b")) { .Ok(_) => { assert false }, .Err(r) => { assert r.message == "Unknown --viewports: a, b" && r.fixes[0].contains("tablet-1032") } }
+}
+
+test "without a browser there is still a page that shows it, and a dry run leaves nothing" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MKTG_BROWSER", "none")])?) } {
+        let tmp = std.r#test.TempDir.with_prefix("sheet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/out"
+        let e = core.email_saved.Email { html: "<p>CARDS TITLE</p><script>a()</script><img src=x alt=\"\">", source: "a.html", meta: .Null, sha256: "" }
+        let look = Look { screens: screens("mobile-390")?, is_full: false, no_pictures: true }
+        let dry = make(e, "<b>A & B</b> CARDS NOTE", look, dir, true)?
+        assert dry.dry_run == .Some(true) && dry.playwright_available is .None && !core.disk.exists(dir)
+        let r = make(e, "<b>A & B</b> CARDS NOTE", look, dir, false)?
+        assert r.playwright_available == .Some(false) && (r.playwright_hint ?? "").contains("no browser") && r.sanitizer.stripped_scripts == 1
+        let page = core.disk.text("$dir/contact-sheet.html")? ?? ""
+        assert page.split("<iframe ").len() == 3 && page.contains("height:844px") && page.contains("color-scheme:dark") && page.contains("data-images-off=&quot;true&quot;") && page.contains(core.email_html.NOTE)
+        assert page.contains("<title>Email Preview: &lt;b&gt;A &amp; B&lt;/b&gt; CARDS NOTE</title>") && page.contains("<p>CARDS TITLE</p>") && page.ends_with("</html>\n")
+        assert core.disk.text("$dir/report.json")? == .Some(core.project.pretty(std.json.encode(r)))
+    } }
+}

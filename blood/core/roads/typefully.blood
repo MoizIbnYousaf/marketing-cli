@@ -1,0 +1,241 @@
+/// Posts through Typefully, version 2 of its API: https://typefully.com/docs/api
+///
+/// One item is one draft in a social set, which is one person's accounts taken together. Without a time it stays a
+/// private draft there. What is told comes from Typefully's answer and not from what was asked.
+namespace core.typefully
+
+const API: str = "https://api.typefully.com/v2"
+/// Those that take a list of posts. `x_article` has a form of its own.
+const PLACES: [str; 5] = ["x", "linkedin", "mastodon", "threads", "bluesky"]
+const ID: str = "^[A-Za-z0-9_-]+$"
+
+// --- What an item asks for
+
+/// The posts of a thread, taken apart at a line of three dashes or at three empty lines.
+priv fn posts(content: str) -> Vec<str> {
+    [ground.text.trim(p) for p in ground.rx.of(r"\r?\n---+\r?\n|\n{4,}", "").split(content) if ground.text.trim(p) != ""]
+}
+/// X when nobody chose.
+pub fn places(item: core.roads.Item) -> Vec<str> {
+    let raw = core.shape.child(item.metadata, "platforms")
+    let all: Vec<str> = match raw { .Str { value } => [ground.text.trim(p) for p in value.split(",") if ground.text.trim(p) != ""], _ => core.shape.texts(item.metadata, "platforms") }
+    if all.is_empty() { ["x"] } else { all }
+}
+/// `.None`: nobody chose one. "": what stands there is none.
+priv fn set_of(item: core.roads.Item) -> Option<str> needs { std.sys.Env } {
+    match item.metadata.get_view("social_set_id") {
+        .None => { let usual = std.sys.Env.var("TYPEFULLY_SOCIAL_SET_ID") ?? ""; if usual == "" { .None } else { .Some(usual) } }
+        .Some(v) => .Some(v.as_str() ?? whole_number(v.to_owned()))
+    }
+}
+priv fn whole_number(v: std.json.Value) -> str { let n = if v is .Number { .. } { ground.js.compact(v) } else { "" }; if ground.rx.of(r"^[1-9]\d{0,15}$", "").test(n) { n } else { "" } }
+
+/// The page of an account, so that two ways to write it are one. "" when it is none.
+priv fn page(url: str) -> str {
+    let found = ground.rx.of(r"^https:\/\/([^\/?#@\s\\]+)(\/[^?#\s\\]*[^\/?#\s\\])\/*$", "i").first(ground.text.trim(url), 0)
+    if found is .Some(f) { "${std.text.ascii_lower_str(f.text(ground.text.trim(url), 1))}${f.text(ground.text.trim(url), 2)}" } else { "" }
+}
+
+/// Why this item cannot be sent, as far as nobody has to be asked. A dry run and a real one say the same.
+pub fn problem(item: core.roads.Item) -> Option<str> needs { std.sys.Env } {
+    let meta = item.metadata.clone()
+    if meta.get_view("platforms") is .Some(raw) {
+        let is_fine = match raw.to_owned() {
+            .Str { value } => !value.split(",").any({ p => ground.text.trim(p) == "" })
+            .List { items } => items.len() > 0 && items.view_of().all({ p => ground.text.trim(p.as_str() ?? "") != "" })
+            _ => false
+        }
+        if !is_fine { return .Some("Explicit platforms must list at least one valid destination.") }
+    }
+    if posts(item.content).is_empty() { return .Some("Supply non-empty post text.") }
+    let odd: Vec<str> = [p.clone() for p in places(item) if !PLACES.any({ known => known == p })]
+    if !odd.is_empty() { return .Some("Unsupported Typefully platform(s): ${std.text.join(odd, ", ")}. Supported: x, linkedin, mastodon, threads, bluesky") }
+    for name in ["media_ids", "media_paths"] {
+        let is_fine = match meta.get_view(name) {
+            .None => true
+            .Some(.Str { value }) => name == "media_paths" && ground.text.trim(value) != ""
+            .Some(.List { items }) => items.view_of().all({ m => ground.text.trim(m.as_str() ?? "") != "" })
+            _ => false
+        }
+        if !is_fine { return .Some("Invalid metadata.$name. Specify non-empty media references.") }
+    }
+    if set_of(item) is .Some(id) && !ground.rx.of(ID, "").test(id) { return .Some("social_set_id must contain only letters, digits, '-' or '_'") }
+    if meta.get_view("expected_profile_url") is .Some(v) && (places(item).len() != 1 || page(v.as_str() ?? "") == "") {
+        return .Some("metadata.expected_profile_url requires one platform and an exact HTTPS profile URL.")
+    }
+    if meta.get_view("plan_at") is .Some(v) {
+        if meta.get_view("publish_at") is .Some(_) { return .Some("Use either metadata.plan_at or metadata.publish_at.") }
+        let time = v.as_str() ?? ""
+        if time != core.roads.NEXT && core.roads.moment(time) is .None { return .Some("metadata.plan_at must be next-free-slot or an ISO 8601 datetime with timezone.") }
+    }
+    core.roads.time_problem(core.shape.child(meta, "publish_at"))
+}
+
+/// The body of the one call that makes a draft. `media`: what lies there for the first post.
+priv fn draft(item: core.roads.Item, media: Vec<str>) -> std.json.Value {
+    let all: Vec<std.json.Value> = []
+    for text in posts(item.content) {
+        let one = core.shape.with(std.json.object().finish(), "text", ground.js.of(text.clone()))
+        all.push(if all.is_empty() && !media.is_empty() { core.shape.with(one, "media_ids", core.shape.of(media)) } else { one })
+    }
+    let there = std.json.object().finish()
+    for p in places(item) { there = core.shape.with(there, p, core.shape.with(ground.js.or_null("{\"enabled\":true}"), "posts", ground.js.list(all))) }
+    let out = core.shape.with(std.json.object().finish(), "platforms", there)
+    for name in ["publish_at", "plan_at", "draft_title"] { if item.text(name) is .Some(t) { out = core.shape.with(out, name, ground.js.of(t)) } }
+    let share = core.shape.child(item.metadata, "share")
+    if core.shape.yes(item.metadata, "share") || share.as_str() == .Some("true") { core.shape.with(out, "share", ground.js.of(true)) } else { out }
+}
+
+// --- Asking
+
+priv fn base() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("TYPEFULLY_API_BASE") ?? ""
+    ground.rx.of(r"\/+$", "").replace_all(if set == "" { API } else { set }, { _ => "" })
+}
+priv struct No { why: str }
+/// Reads only. `wrong`: what could not be done.
+priv fn read(path: str, key: str, wrong: str) -> std.json.Value needs { core.calls.Calls, std.sys.Env } fails { No } {
+    let came = core.calls.Ask { method: "GET", url: "${base()}$path", headers: [("Authorization", "Bearer $key")], timeout_ms: 10_000 }.go()
+    if came.done() is .Some(reply) { return reply.json }
+    fail No { why: "$wrong${match came { .Reply { reply } => "HTTP ${reply.status}", .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => ground.text.without_end(detail, ".") }}" }
+}
+
+/// The set that was chosen, or the only one there is. Nobody guesses between two accounts.
+priv fn set_for(item: core.roads.Item, key: str) -> str needs { core.calls.Calls, std.sys.Env } fails { No } {
+    if set_of(item) is .Some(id) { return id }
+    let sets = core.shape.list(read("/social-sets", key, "Could not list social sets: ")?, "results")
+    if sets.is_empty() { fail No { why: "No Typefully social sets found for this API key" } }
+    let id = core.calls.field(sets[0], ["id"]) ?? ""
+    if sets.len() == 1 && ground.rx.of(ID, "").test(id) { return id }
+    fail No { why: "Account has ${sets.len()} social sets; set TYPEFULLY_SOCIAL_SET_ID or metadata.social_set_id" }
+}
+
+/// Whether the set really has the page that the person named, before anything is written there.
+priv fn is_theirs(item: core.roads.Item, set: str, key: str) needs { core.calls.Calls, std.sys.Env } fails { No } {
+    let wanted = item.text("expected_profile_url") ?? return
+    let place = places(item)[0].clone()
+    let there = read("/social-sets/$set", key, "Could not confirm the Typefully account: ")?
+    if core.calls.field(there, ["id"]) == .Some(set.clone()) && page(core.calls.field(there, ["platforms", place.clone(), "profile_url"]) ?? "") == page(wanted) { return }
+    fail No { why: "Typefully profile mismatch for $place. Check the social set and the profile or company URL before continuing." }
+}
+
+/// What it does with an item, in words. They stay the same once it went, so that the yes to it is known again.
+pub fn would(item: core.roads.Item) -> str {
+    let does = if item.text("plan_at") is .Some(_) { "plan without publishing" } else if item.text("publish_at") == .Some("now") { "publish now" } else if item.text("publish_at") is .Some(_) { "schedule" } else { "save a private draft" }
+    "Would $does on ${std.text.join(places(item), ", ")}${if item.text("expected_profile_url") is .Some(_) { " (profile checked on confirmation)" } else { "" }}"
+}
+
+pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { core.roads.Goes } {
+    let service = core.roads.Service { id: "typefully", name: "Typefully", key: "TYPEFULLY_API_KEY", lost: "what Typefully has already" }
+    r.over(service, tell, { i, key, mut book => one(r, i, key, mut book) catch { No { why } => core.roads.failed(i, why), core.typefully_media.No { why } => core.roads.failed(i, why) } })
+}
+
+priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } fails { No, core.typefully_media.No } {
+    let item = r.items[i].clone()
+    if problem(item) is .Some(why) { fail No { why } }
+    let files: Vec<core.typefully_media.Ready> = []
+    let paths: Vec<str> = if item.text("media_paths") is .Some(only) { [only] } else { core.shape.texts(item.metadata, "media_paths") }
+    for p in paths { files.push(core.typefully_media.ready(r.root, p)?) }
+    let sums: Vec<str> = [f.sum.clone() for f in files.view_of()]
+    let time = item.text("publish_at")
+    let plan = item.text("plan_at")
+    let when: Option<str> = if time is .Some(_) { time.clone() } else { plan.clone() }
+    // A dry run asks Typefully nothing, unless this campaign was sent before: then the account says whether this item was.
+    if !r.confirm && book.entries().is_empty() { return core.roads.skipped(i, would(item)) }
+    let set = set_for(item, key)?
+    if known(r, item, set, sums, book) is .Some(e) { return held_back(i, e, when) }
+    if !r.confirm { return core.roads.skipped(i, would(item)) }
+    is_theirs(item, set, key)?
+
+    let there = "${base()}/social-sets/$set"
+    let media = core.shape.texts(item.metadata, "media_ids")
+    for f in files.view_of() { media.push(core.typefully_media.upload(f, there, key)?) }
+
+    let mark = mark_of(r, item, set, sums, kind(item))
+    let entry = core.book.Entry { posted_at: core.now(), providers: places(item), publish_at: when }
+    book.put(mark, .{ state: .Some(.Pending), ..entry.clone() }) catch { no => fail No { why: "Nothing was sent: ${book.path()} could not be written (${core.project.reason(no)})." } }
+    let came = core.calls.Ask { url: "$there/drafts", headers: [("Authorization", "Bearer $key")], send: .Json { value: draft(item, media) }, timeout_ms: 10_000 }.go()
+    let reply = match came {
+        .NotAsked { detail } | .NotReached { detail } => return not_there(i, "$detail Nothing was sent.", mark, mut book)
+        .NoAnswer { detail } => fail No { why: "Unconfirmed: check Typefully before retrying. $detail" }
+        .Reply { reply } => reply.clone()
+    }
+    if came.done() is .None {
+        let said = core.calls.said(reply.text)
+        let what = "HTTP ${reply.status}${if said == "" { "" } else { ": $said" }}"
+        // Only a 4xx says no. A 408, a page after a redirect or a 5xx can come after the post was made.
+        if reply.status >= 400 && reply.status < 500 && reply.status != 408 { return not_there(i, what, mark, mut book) }
+        fail No { why: "Unconfirmed: check Typefully before retrying. $what" }
+    }
+    // An answer without the draft's id may have made one, so its entry stays open.
+    if reply.json is .Null && ground.text.trim(reply.text) != "null" { fail No { why: "Invalid JSON response from Typefully (HTTP ${reply.status}); the draft is not confirmed. Check Typefully before re-sending" } }
+    let raw = core.shape.child(reply.json, "id")
+    let id = ground.text.trim(raw.as_str() ?? whole_number(raw))
+    if id == "" { fail No { why: "Typefully answered HTTP ${reply.status} without a draft id; the draft is not confirmed. Check Typefully before re-sending" } }
+    let (status, says) = outcome(item, reply.json, id)
+    let note = try { book.put(mark, .{ posted_at: core.now(), remote_id: .Some(id.clone()), ..entry.clone() })?; "" } catch {
+        no => ". This could not be written down in ${book.path()} (${core.project.reason(no)}), so a re-run will say it is unconfirmed"
+    }
+    core.roads.Told { item: i, status, detail: "$says$note", remote_id: .Some(id) }
+}
+
+// --- What Typefully has already
+
+priv fn kind(item: core.roads.Item) -> str { if item.text("publish_at") is .Some(_) { "publish" } else if item.text("plan_at") is .Some(_) { "plan" } else { "draft" } }
+
+/// The account, the order of the pictures and what is asked for make another post. The time does not: the same post at
+/// another time is the same post.
+priv fn mark_of(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<str>, what: str) -> str needs { ground.hash.CommonCrypto } {
+    let parts: Vec<std.json.Value> = [ground.js.of(set.clone()), ground.js.of(item.content.clone()), ground.js.of(what.clone()), core.shape.of(core.shape.texts(item.metadata, "media_ids")), core.shape.of(sums)]
+    core.book.key(r.campaign, ground.js.compact(ground.js.list(parts)), places(item), [])
+}
+
+/// Its entry. Older versions had the time in the key, and one before them the words alone. What they sent stays sent.
+priv fn known(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<str>, book: core.book.Book) -> Option<core.book.Entry> needs { ground.hash.CommonCrypto } {
+    if book.entry(mark_of(r, item, set, sums, kind(item))) is .Some(e) { return .Some(e) }
+    let times: Vec<str> = if item.text("publish_at") is .Some(t) { [t, "now", core.roads.NEXT] } else if item.text("plan_at") is .Some(t) { ["plan:$t"] } else { ["draft"] }
+    for t in times {
+        for old in [mark_of(r, item, set, sums, t), core.book.key(r.campaign, "${item.content}||publish_at:$t", places(item), sums)] {
+            let .Some(e) = book.entry(old) else { continue }
+            let at = ground.text.without_start(t, "plan:")
+            return .Some(if at == "draft" { e } else { .{ publish_at: .Some(at), ..e } })
+        }
+    }
+    .None
+}
+
+/// Why it is held back: Typefully has it already, or may have it, for this time or for another one.
+priv fn held_back(i: u64, e: core.book.Entry, time: Option<str>) -> core.roads.Told {
+    let at = e.publish_at ?? ""
+    let theirs = if at == "" || at == "now" || at == core.roads.NEXT { "" } else { " for $at" }
+    if e.is_open() { return core.roads.failed(i, "Unconfirmed: a request at ${e.posted_at}$theirs has no reliable receipt. Check Typefully before re-sending.") }
+    let id = if e.remote_id is .Some(id) { " (draft $id)" } else { "" }
+    if e.publish_at == time { return core.roads.went_before(i, "already-sent on ${e.posted_at}$id. Look at it in Typefully before you try again.") }
+    core.roads.failed(i, "This item is already with Typefully$theirs$id, and asking again would post it twice. Look at it in Typefully and change its time there, or use another campaign name. Nothing was sent.")
+}
+
+/// The call made nothing, so its entry goes.
+priv fn not_there(i: u64, detail: str, mark: str, mut book: core.book.Book) -> core.roads.Told needs { std.sys.Fs } {
+    let note = try { book.drop(mark)?; "" } catch { no => " Its entry could not be taken out of ${book.path()} (${core.project.reason(no)}), so a re-run will say it is unconfirmed." }
+    core.roads.failed(i, "$detail$note")
+}
+
+/// What Typefully says it did.
+priv fn outcome(item: core.roads.Item, answer: std.json.Value, id: str) -> (core.roads.Status, str) {
+    let asked = item.text("publish_at")
+    match core.shape.said(answer, "status") {
+        "published" => (.Sent, "Published on Typefully (draft $id)")
+        s if s == "publishing" || (s == "draft" && core.shape.said(answer, "publish_state") == "in_progress") => (.Sent, "Typefully accepted it and is publishing it now (draft $id); publishing is asynchronous")
+        "scheduled" => {
+            let when = core.shape.text(answer, "scheduled_date") ?? (if asked == .Some(core.roads.NEXT) { "the next free slot" } else { asked ?? "a time Typefully chose" })
+            (.Sent, "Scheduled on Typefully for $when (draft $id)")
+        }
+        "error" => (.Failed, "Typefully reported status \"error\" for draft $id. Check it in Typefully before re-sending")
+        "planned" => (.DraftExternal, "Planned on Typefully without automatic publishing (draft $id)")
+        s => match asked {
+            .None => (.DraftExternal, "Draft created on Typefully (not scheduled, not sent; draft $id)")
+            .Some(time) if s == "draft" => (.DraftExternal, "Draft $id created on Typefully but NOT scheduled (Typefully answered status \"draft\" although publish_at $time was asked for). Schedule it in Typefully; re-sending creates another draft")
+            .Some(time) => (.Failed, "Typefully created draft $id but its answer does not say it was scheduled or published (status ${if s == "" { "missing" } else { s }}), so publish_at $time is not confirmed. Check Typefully before re-sending")
+        }
+    }
+}

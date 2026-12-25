@@ -1,0 +1,23 @@
+/// The owner's yes to a move covers its files when they are published.
+namespace core.growth
+
+/// `.None` when the first file is no part of the open move. The others are the ones it sends along. A goal that cannot
+/// be read covers nothing, and the person is asked as always.
+pub fn yes_to(home: str, root: str, files: [str]) -> Option<core.gate.Before> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let g = load(root) catch { core.Refusal { .. } => return .None }
+    let .Some(i) = g.open() else { return .None }
+    let m = g.moves[i].clone()
+    let own: Vec<str> = [std.path.normalize(f) for f in m.files]
+    let stray = ""
+    for n in 0..files.len() {
+        if own.contains(std.path.normalize(files[n])) { continue }
+        if n == 0 { return .None }
+        if stray == "" { stray = files[n].clone() }
+    }
+    if !m.changed.is_empty() { return no("${std.text.join(m.changed, ", ")} changed after the yes to \"${m.name}\".") }
+    let .Some(yes) = m.approved.clone() else { return no("\"${m.name}\" is not approved yet.") }
+    if stray != "" { return no("The yes to \"${m.name}\" does not cover $stray.") }
+    if yes.mark == "" || !core.yes.is_marked_here(home, yes.mark, m.agreed_here(yes)) { return no("The yes to \"${m.name}\" was not given on this computer.") }
+    .Some(.Yes { who: yes.by.clone(), said: "approved \"${m.name}\" on ${yes.on}" })
+}
+priv fn no(why: str) -> Option<core.gate.Before> { .Some(.No { why: why.clone() }) }

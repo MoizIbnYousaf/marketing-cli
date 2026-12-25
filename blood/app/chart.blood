@@ -1,0 +1,103 @@
+/// Small drawings of numbers: a line over time, and the round marks of what an engine did.
+namespace studio
+
+/// Numbers over time. Nothing is a gap: it was not known then.
+pub struct Graph {
+    values: Vec<Option<f64>>
+    /// For places in a list, where 1 is the best and belongs at the top.
+    is_low: bool = false
+    /// Where the part it is about begins. Before that it is grey.
+    from: u64 = 0
+    /// What it shows, in words, for a screen reader.
+    says: str
+}
+
+/// The line keeps three of twenty-four parts of its height free above and below.
+const FREE: f32 = 3.0 / 24.0
+/// More points than a drawing can hold, and than anybody can tell apart, are left out evenly.
+const POINTS_MOST: u64 = 240
+
+/// How high each value stands, from 0 at the top to 1.
+pub fn Graph.heights(l: Graph) -> Vec<Option<f32>> {
+    let known = [n for v in l.values if v is .Some(n) && std.f64.is_finite(n)]
+    let first = known.get_cloned(0) ?? 0.0
+    let (least, most) = (if l.is_low { first } else { 0.0 }, first)
+    for n in known { if l.is_low { least = std.f64.min(least, n) }; most = std.f64.max(most, n) }
+    let span = most - least
+    if !std.f64.is_finite(span) || span == 0.0 { span = 1.0 }
+    let out: Vec<Option<f32>> = []
+    for v in l.values {
+        if v is .Some(n) && std.f64.is_finite(n) {
+            let share = std.f32.clamp(((n - least) / span).to_f32(), 0.0, 1.0)
+            out.push(.Some(FREE + (if l.is_low { share } else { 1.0 - share }) * (1.0 - 2.0 * FREE)))
+        } else { out.push(.None) }
+    }
+    out
+}
+
+pub fn line_of(mut v: ui.View<Msg>, look: Look, key: str, of: Graph, wide: f32, high: f32) {
+    let all = of.heights()
+    let n = all.len()
+    let step = std.num.max(1, (n + POINTS_MOST - 1) / POINTS_MOST)
+    let apart = if n > 1 { wide / (n - 1).to_f32() } else { 0.0 }
+    v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+        v.describe(0u8, of.says)
+        v.canvas_static("line", ui.Size { w: wide, h: high }) { mut c =>
+            let i: u64 = 0
+            while i + 1 < n {
+                let next = std.num.min(i + step, n - 1)
+                if all[i] is .Some(a) && all[next] is .Some(b) {
+                    let ink = if i < of.from { look.off } else { look.ink }
+                    c.line(ui.canvas.Pt.new(i.to_f32() * apart, a * high), ui.canvas.Pt.new(next.to_f32() * apart, b * high), ui.canvas.StrokeStyle { width: 1.5, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) })
+                }
+                i = next
+            }
+        }
+    }
+}
+
+/// What an engine did with a question.
+@derive(Copy, Eq)
+pub enum Heard { Picked, Named, Absent, Nothing }
+
+pub const MARK_SIZE: f32 = 12.0
+
+pub fn mark(mut v: ui.View<Msg>, look: Look, key: str, what: Heard) {
+    if what == .Nothing {
+        v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(look.off), radius: 1.0 }), w: .Fixed(MARK_SIZE), h: .Fixed(2.0) })
+        v.decorative()
+        return
+    }
+    let ring = v.style(match what {
+        .Picked => ui.Style { corners: .Circle, bg: .Some(look.ink) }
+        .Named => ui.Style { corners: .Circle, border: .Some(look.ink), border_w: 1.5 }
+        _ => ui.Style { corners: .Circle, border: .Some(look.off_ink), border_w: 1.5 }
+    })
+    v.stack(key, ui.Box { w: .Fixed(MARK_SIZE), h: .Fixed(MARK_SIZE) }) { mut v =>
+        v.decorative()
+        if what == .Named {
+            // Half of a whole disc under the ring, so nothing shines through between the two.
+            v.row("half", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fixed(MARK_SIZE / 2.0), h: .Fill }) { mut v =>
+                v.rect("disc", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink) }), w: .Fixed(MARK_SIZE), h: .Fixed(MARK_SIZE) })
+            }
+        }
+        v.rect("ring", ui.Box { style: ring, w: .Fill, h: .Fill })
+    }
+}
+
+/// The box before something that is in or out.
+pub fn tick(mut v: ui.View<Msg>, look: Look, is_on: bool) {
+    let shape = v.style(ui.Style { bg: .Some(if is_on { look.ink } else { look.paper }), border: .Some(look.line_strong), border_w: 1.0, radius: 5.0 })
+    v.col("tick", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.stack("box", ui.Box { style: shape, w: .Fixed(18.0), h: .Fixed(18.0) }) { mut v =>
+            if is_on {
+                v.canvas_static("is", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                    let stroke = ui.canvas.StrokeStyle { width: 2.0, ..ui.canvas.StrokeStyle.plain(look.paper) }
+                    c.line(ui.canvas.Pt.new(5.1, 9.1), ui.canvas.Pt.new(7.9, 11.9), stroke)
+                    c.line(ui.canvas.Pt.new(6.5, 11.9), ui.canvas.Pt.new(12.9, 5.5), stroke)
+                }
+            }
+        }
+    }
+}

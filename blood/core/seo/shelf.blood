@@ -1,0 +1,53 @@
+/// Measurements, one file each, the newest first. The oldest are thrown away, so a project does not fill up. They are in
+/// Git with the rest of `.seo/`.
+namespace core.seo
+
+/// `name` begins each file and stands in it too, so a file that somebody else put there is left alone.
+pub struct Shelf { priv folder: str, priv name: str, priv most: u64 }
+@derive(std.Json)
+struct Mark { priv mktg: str = "" }
+
+pub const HEALTH: Shelf = .{ folder: ".seo/audits", name: "health", most: 12 }
+pub const FOUND: Shelf = .{ folder: ".seo/found", name: "found", most: 24 }
+pub const PLACES: Shelf = .{ folder: ".seo/places", name: "places", most: 60 }
+pub const LINKS: Shelf = .{ folder: ".seo/links", name: "links", most: 24 }
+pub const OTHERS: Shelf = .{ folder: ".seo/others", name: "others", most: 24 }
+
+/// The files, the newest first.
+priv fn Shelf.files(s: Shelf, root: str) -> Vec<str> needs { std.sys.Fs } {
+    let dated = ground.rx.of(r"-\d{4}-[\dT-]+\.json$", "")
+    let out = [n.clone() for n in core.disk.names_or_none("$root/${s.folder}") if n.starts_with("${s.name}-") && dated.test(n)]
+    out.sort()
+    out.reverse()
+    out
+}
+priv fn Shelf.read<T: std.Json>(s: Shelf, root: str, files: [str]) -> Vec<T> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<T> = []
+    for f in files {
+        let file = "${s.folder}/$f"
+        let .Some(v) = core.project.read_json(root, file)? else { continue }
+        let text = ground.js.compact(v)
+        if (ground.js.decoded<Mark>(text) ?? Mark {}).mktg != s.name { continue }
+        out.push(ground.js.decoded<T>(text) ?? fail core.project.damaged(file))
+    }
+    out
+}
+pub fn Shelf.all<T: std.Json>(s: Shelf, root: str) -> Vec<T> needs { std.sys.Fs } fails { core.Refusal } { s.read<T>(root, s.files(root))? }
+pub fn Shelf.last<T: std.Json + std.Clone>(s: Shelf, root: str) -> Option<T> needs { std.sys.Fs } fails { core.Refusal } {
+    let files = s.files(root)
+    if files.len() == 0 { return .None }
+    let found = s.read<T>(root, files[0..1])?
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}
+/// `at` names the file, to the millisecond.
+pub fn Shelf.put(s: Shelf, root: str, at: str, value: std.json.Value) needs { std.sys.Fs } fails { core.Refusal } {
+    let mark = std.json.object()
+    mark.push("mktg", ground.js.of(s.name))
+    let when = at[0..std.num.min(at.len(), 23)].clone().replace(":", "-").replace(".", "-")
+    core.project.write_json(root, "${s.folder}/${s.name}-$when.json", ground.js.compact(core.shape.merged(mark.finish(), value)))?
+    let files = s.files(root)
+    for i in s.most..files.len() {
+        // One that stays is old, not wrong. The next measurement tries again.
+        let _removed = (try std.sys.Fs.remove("$root/${s.folder}/${files[i]}")).is_ok()
+    }
+}

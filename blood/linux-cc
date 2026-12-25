@@ -1,0 +1,20 @@
+#!/bin/sh
+# Blood compiles all five Linux pkg/ui host files for every consumer of ui.Scene.
+# Use their headerless-host paths only for that package. Our renderer needs the
+# actual text headers. Never change Clang flags for other Blood or system code.
+set -eu
+cc=${STUDIO_CLANG:-clang}
+for src in "$@"; do
+    case "/$src" in
+        */linux/shell_linux.c|*/linux/wgpu_linux.c|*/linux/text_linux.c|*/linux/a11y_linux.c|*/linux/protocols_linux.c)
+            dir=${src%/*}
+            if [ -f "$dir/ui_linux.h" ] && [ -f "$dir/../ui_host_abi.h" ]; then
+                # ui_linux.h probes every optional desktop feature under
+                # defined(__has_include). These probes also emit .deplibs
+                # assembly, which Blood deliberately forbids in dependencies.
+                exec "$cc" -Wno-builtin-macro-redefined -U__has_include "$@"
+            fi
+            ;;
+    esac
+done
+exec "$cc" "$@"

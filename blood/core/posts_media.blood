@@ -1,0 +1,41 @@
+/// A post may only show files of the project that Studio can show too.
+///
+/// A yes covers the files as they were: [[mark]] changes when one is replaced.
+namespace core.posts
+
+priv fn check(m: Media) -> core.inside.At needs { core.Place, std.sys.Fs } fails { core.inside.No } {
+    let at = core.content.shown(core.Place.root(), m.path)?
+    if core.content.kind_of(at.rel) != .Some(m.kind.clone()) { fail core.inside.No { why: "${at.rel} is not ${if m.kind == "image" { "an image" } else { "a video" }}", way: false } }
+    at
+}
+
+/// Their paths as the store keeps them, or why one cannot go with a post.
+fn checked(media: Vec<Media>) -> Vec<Media> needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Media> = []
+    for m in media {
+        let file = check(m) catch {
+            core.inside.No { why, way } => fail core.Refusal {
+                code: if way { "PATH_TRAVERSAL" } else { "INVALID_ARGS" }, exit: 2, message: "media: $why"
+                fixes: ["Use the path of an image or video inside the project, relative to its folder"]
+            }
+        }
+        out.push(Media { path: file.rel, kind: m.kind.clone(), alt: m.alt.clone() })
+    }
+    out
+}
+
+/// Why a file can no longer go with its post. Asked again right before a post leaves.
+fn media_problem(media: Vec<Media>) -> Option<str> needs { core.Place, std.sys.Fs } {
+    for m in media { let _ = check(m) catch { core.inside.No { why, .. } => return .Some(why) } }
+    .None
+}
+
+/// `sha256:<hex>`. Changes whenever the bytes at this path change, even with the same length and timestamp,
+/// so a yes to one picture never covers another. `.None` when the file cannot go with the post any more.
+fn mark(m: Media) -> Option<str> needs { core.Place, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let file = check(m) catch { core.inside.No { .. } => return .None }
+    let .Some(opened) = (ground.files.open(file.real) catch { std.sys.IoError { .. } => return .None }) else { return .None }
+    defer opened.close()
+    let sum = opened.sum() catch { std.sys.IoError { .. } => return .None }
+    .Some("sha256:$sum")
+}

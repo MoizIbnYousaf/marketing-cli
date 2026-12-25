@@ -1,0 +1,98 @@
+/// How a new skill fits beside the ones there are.
+namespace core.skill_fit
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Overlap { skill: str, shared_triggers: Vec<str>, overlap_percent: u64, composite_score: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Files { skill: str, shared_reads: Vec<str>, shared_writes: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Overlaps { by_skill: Vec<Overlap> = [], brand_files: Vec<Files> = [], category_matches: Vec<str> = [], highest_overlap: u64 = 0 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Novelty { unique_triggers: Vec<str>, unique_reads: Vec<str>, covers_new_category: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Position { layer: str, would_depend_on: Vec<str>, would_be_dep_of: Vec<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Fit { name: str, description: str, validation: core.skill_file.Validation, overlap: Overlaps, novelty: Novelty, graph_position: Position }
+
+pub fn of(content: str, r: core.skills.Registry) -> Option<Fit> needs { ground.text.Icu } {
+    let .Some(h) = core.skill_file.head(content) else { return .None }
+    let category = h.category.clone() ?? ""
+    // A skill of ours has its triggers in the manifest.
+    let triggers = h.triggers ?? if r.find(h.name) is .Some(own) { core.shape.texts(own, "triggers") } else { [] }
+    let said: Vec<Said> = [Said.of(t) for t in triggers]
+    let reads = core.skill_file.bare(h.reads)
+    let writes = core.skill_file.bare(h.writes)
+
+    let o = Overlaps {}
+    let new: Vec<bool> = [true for _t in triggers]
+    for i in 0..r.names.len() {
+        let e = r.entries[i]
+        let theirs: Vec<Said> = [Said.of(t) for t in core.shape.texts(e, "triggers")]
+        let shared: Vec<str> = []
+        for t in 0..said.len() { if theirs.view_of().any({ x => said[t].like(x) }) { shared.push(triggers[t].clone()); new[t] = false } }
+        let same_reads = both(reads, core.shape.texts(e, "reads"))
+        let same_writes = both(writes, core.shape.texts(e, "writes"))
+        if shared.len() > 0 {
+            let part = shared.len().to_f64() / triggers.len().to_f64()
+            let score = part * 0.4 + share(same_reads, reads) * 0.3 + share(same_writes, writes) * 0.3
+            o.by_skill.push(.{ skill: r.names[i].clone(), shared_triggers: shared, overlap_percent: std.f64.round(part * 100.0).to_u64(), composite_score: std.f64.round(score * 100.0).to_u64() })
+        }
+        if same_reads.len() > 0 || same_writes.len() > 0 { o.brand_files.push(.{ skill: r.names[i].clone(), shared_reads: same_reads, shared_writes: same_writes }) }
+        if category != "" && (core.shape.said(e, "category")) == category { o.category_matches.push(r.names[i].clone()) }
+    }
+    o.by_skill.sort_by_key({ x => 100 - x.overlap_percent })
+    if o.by_skill.len() > 0 { o.highest_overlap = o.by_skill[0].overlap_percent }
+
+    .Some(Fit {
+        name: h.name.clone(), description: h.description.clone(), validation: core.skill_file.validate(content)
+        novelty: .{
+            unique_triggers: [triggers[t].clone() for t in 0..triggers.len() if new[t]], unique_reads: [f.clone() for f in reads if r.with("reads", f).len() == 0]
+            covers_new_category: category != "" && o.category_matches.len() == 0
+        }
+        graph_position: .{ layer: core.skill_file.layer(h.category), would_depend_on: r.with_any("writes", reads), would_be_dep_of: r.with_any("reads", writes) }
+        overlap: o
+    })
+}
+
+priv fn both(a: Vec<str>, b: Vec<str>) -> Vec<str> { [x.clone() for x in a if b.contains(x)] }
+priv fn share(some: Vec<str>, all: Vec<str>) -> f64 { if all.len() == 0 { 0.0 } else { some.len().to_f64() / all.len().to_f64() } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Conflict { pub trigger: str, pub existing_skill: str }
+
+/// The triggers that a skill of ours answers to already, each with the first that does.
+pub fn conflicts(triggers: Vec<str>, r: core.skills.Registry) -> Vec<Conflict> needs { ground.text.Icu } {
+    let out: Vec<Conflict> = []
+    for t in triggers {
+        let said = Said.of(t)
+        for i in 0..r.names.len() {
+            if core.shape.texts(r.entries[i], "triggers").view_of().any({ x => said.like(Said.of(x)) }) { out.push(.{ trigger: t.clone(), existing_skill: r.names[i].clone() }); break }
+        }
+    }
+    out
+}
+
+/// What somebody says, and its words.
+struct Said { text: str, words: Vec<str> }
+
+priv fn Said.of(t: str) -> Said needs { ground.text.Icu } {
+    let text = ground.text.trim(ground.text.lower(t))
+    let words: Vec<str> = []
+    for w in ground.rx.of(r"[\s\-_]+", "").split(text) { if w != "" && !words.contains(w) { words.push(w.clone()) } }
+    Said { text, words }
+}
+
+/// The same, or half of all their words are the same.
+priv fn Said.like(a: Said, b: Said) -> bool {
+    if a.text == b.text { return true }
+    let same = both(a.words, b.words).len()
+    same * 2 >= a.words.len() + b.words.len() - same
+}

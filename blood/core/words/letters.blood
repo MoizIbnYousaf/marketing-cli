@@ -1,0 +1,42 @@
+/// The text of a page in the letters it was written with. Older pages are not in UTF-8. The server says so, or the page
+/// itself at its top, or nobody does.
+namespace core.letters
+
+/// What browsers understand by a name, where the system's library takes it more strictly.
+const MEANT: [(str, str); 14] = [
+    ("iso-8859-1", "windows-1252"), ("iso8859-1", "windows-1252"), ("latin1", "windows-1252"), ("ascii", "windows-1252"), ("us-ascii", "windows-1252"), ("iso-8859-9", "windows-1254"), ("latin5", "windows-1254")
+    ("gb2312", "gb18030"), ("gbk", "gb18030"), ("x-gbk", "gb18030"), ("shift_jis", "windows-31j"), ("sjis", "windows-31j"), ("euc-kr", "windows-949"), ("ks_c_5601-1987", "windows-949")
+]
+
+/// `kind`: what the server calls it, as in `text/html; charset=windows-1251`.
+pub fn text(bytes: [u8], kind: str) -> str needs { ground.text.Icu } {
+    let (a, b): (u8, u8) = if bytes.len() < 2 { (0, 0) } else { (bytes[0], bytes[1]) }
+    if (a == 0xff && b == 0xfe) || (a == 0xfe && b == 0xff) { return ground.text.from_letters(bytes[2..bytes.len()], if a == 0xff { "UTF-16LE" } else { "UTF-16BE" }) ?? "" }
+    let plain = std.text.from_utf8_lossy(bytes)
+    if a == 0xef && b == 0xbb { return ground.text.without_start(plain, "\u{feff}") }
+    let meta = ground.rx.of(r"<meta\b[^>]*charset[^>]*", "i").first(plain[0..plain.floor_char_boundary(std.num.min(plain.len(), 4_096))], 0)
+    let own = if meta is .Some(m) { m.text(plain, 0) } else { "" }
+    for (said, by_server) in [(kind.clone(), true), (own, false)] {
+        let named = ground.rx.of(r#"charset\s*=\s*["']?\s*([\w:.-]+)"#, "i").first(said, 0)
+        let name = if named is .Some(m) { std.text.ascii_lower_str(m.text(said, 1)) } else { continue }
+        // In a page that is in UTF-16 no tag would have been found, so one that says it is means UTF-8.
+        if name is "utf-8" | "utf8" || (!by_server && name.starts_with("utf-16")) { return plain }
+        if ground.text.from_letters(bytes, meant(name)) is .Some(read) { return read }
+    }
+    // Nothing beyond the English letters can be read, so it is from before UTF-8. A browser guesses the same.
+    if plain.contains("\u{fffd}") && !ground.rx.of(r"[^\x00-\x7f\ufffd]", "").test(plain) { return ground.text.from_letters(bytes, "windows-1252") ?? plain }
+    plain
+}
+
+priv fn meant(name: str) -> str {
+    let bare = ground.rx.of(r"^(?:x-)?cp(?=125\d$)", "").replace_all(name, { _ => "windows-" })
+    for (said, real) in MEANT { if said == bare { return real.clone() } }
+    bare
+}
+
+/// Why `text` may not take the place of what stands in a file. Whoever reads a file of an old editor sees `\u{fffd}` where
+/// its letters are no UTF-8, and to save that text would put this sign in their place. `file`: what the person calls it.
+pub fn lost(file: str, before: Vec<u8>, text: str) -> Option<str> {
+    if !text.contains("\u{fffd}") || (try std.text.from_utf8(before)).is_ok() { return .None }
+    .Some("$file is not saved as UTF-8, so some of its letters would be lost. Save it as UTF-8 in your editor, then try again. Nothing was changed")
+}

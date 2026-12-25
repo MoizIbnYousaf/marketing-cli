@@ -1,0 +1,298 @@
+/// The references a brand works from: `brand/references/index.json`, and a card for each of them. An entry stays the
+/// JSON value it was read as, so nothing that another version wrote in it is lost.
+namespace core.refs
+
+pub const CATEGORIES: [str; 7] = ["brand-design", "product-info", "audience-market", "customer-data", "planning-ops", "performance-revenue", "assets-templates"]
+pub const STATUSES: [str; 3] = ["active", "retired", "stale"]
+pub const INDEX: str = "brand/references/index.json"
+const STALE_DAYS: u64 = 90
+
+/// `whole`: the file as it was read, with the references as they are now beside it.
+pub struct Index { whole: std.json.Value, pub refs: Vec<std.json.Value> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Entry {
+    pub slug: str, pub title: str, pub category: str
+    pub source_type: str, pub canonical_ref: str
+    pub card_file: str, pub visibility: str = "team", pub status: str = "active", pub owner: str = "brand", pub last_verified_at: str
+    pub stale_after_days: u64 = STALE_DAYS, pub when_to_use: str, pub how_to_use: str, pub replaced_by: Option<str> = .None
+}
+
+/// Where a reference points: a file, a lasting address or a line of text.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Source { pub source_type: str, pub canonical_ref: str }
+
+priv fn card_of(slug: str) -> str { "brand/references/$slug.md" }
+priv fn text(e: std.json.Value, key: str) -> str { core.shape.said(e, key) }
+
+/// The entry with these fields changed.
+pub fn with<T: std.Json>(e: std.json.Value, change: T) -> std.json.Value { core.shape.merged(e, ground.js.of(change)) }
+
+pub fn is_there(root: str, e: std.json.Value) -> bool needs { std.sys.Fs } { target(root, e) is .Some(_) }
+
+pub fn load(root: str) -> Index needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, INDEX)? else { return Index { whole: ground.js.ours("{\"schemaVersion\":1,\"refs\":[]}"), refs: [] } }
+    let refs = core.shape.list(v, "refs")
+    let keys = v.get_view("idempotencyKeys")
+    let name = ground.rx.of(r"^[a-z0-9][a-z0-9._-]{0,127}$", "")
+    let fits = v.get_view("refs") is .Some(.List { .. }) && (keys is .None || keys is .Some(.Object { .. }))
+        && !refs.view_of().any({ r => !name.test(text(r, "slug")) || text(r, "cardFile") != card_of(text(r, "slug")) || core.shape.text(r, "canonicalRef") is .None || core.shape.text(r, "sha256") is .None })
+    if !fits { fail core.project.damaged(INDEX) }
+    Index { whole: v, refs }
+}
+
+pub fn Index.get(i: Index, slug: str) -> Option<std.json.Value> {
+    for r in i.refs { if text(r, "slug") == slug { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn Index.need(i: Index, slug: str) -> std.json.Value fails { core.Refusal } { i.get(slug) ?? fail core.not_found("brand reference: $slug", []) }
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Listed { age_days: Option<i64>, is_stale: bool, target_exists: bool }
+
+priv fn age(e: std.json.Value, none: str) -> Option<i64> needs { std.sys.Clock } {
+    let at = text(e, "lastVerifiedAt")
+    if core.days.moment(if at == "" { none.clone() } else { at }) is .Some(t) { .Some(std.num.max(0, core.days.since(t))) } else { .None }
+}
+
+/// So many days after it was checked it should be checked again.
+priv fn lasts(e: std.json.Value) -> f64 { let n = core.shape.number(e, "staleAfterDays") ?? 0.0; if n == 0.0 { STALE_DAYS.to_f64() } else { n } }
+
+pub fn Index.listed(i: Index, root: str, category: str, status: str) -> Vec<std.json.Value> needs { std.sys.Clock, std.sys.Fs } {
+    let out: Vec<std.json.Value> = []
+    for r in i.refs {
+        let days = age(r, core.now())
+        let own = text(r, "status")
+        let stale = own == "active" && (days ?? 0).to_f64() > lasts(r)
+        if category != "" && text(r, "category") != category { continue }
+        if status != "" && !(if status == "stale" { stale } else { own == status }) { continue }
+        out.push(core.shape.merged(r, ground.js.of(Listed { age_days: days, is_stale: stale, target_exists: target(root, r) is .Some(_) })))
+    }
+    out
+}
+
+/// The file it points at, empty when it points at none. `.None` when the file is gone.
+priv fn target(root: str, e: std.json.Value) -> Option<str> needs { std.sys.Fs } {
+    if text(e, "sourceType") != "local-file" { return .Some("") }
+    let path = core.project.resolve(root, text(e, "canonicalRef"))
+    if core.disk.is_file(path) { .Some(path) } else { .None }
+}
+
+/// Changes when the card changes, or the file behind it.
+priv fn sum(root: str, card: str, e: std.json.Value) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let path = target(root, e) ?? ""
+    let of_file = if path == "" { "" } else {
+        ground.hash.sha256(std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(text(e, "canonicalRef"), core.disk.why(kind)) })
+    }
+    ground.hash.sha256("$card||$of_file")
+}
+
+/// `outside`: the person allowed a file that is not in the project.
+pub fn source(root: str, given: str, outside: bool) -> Source needs { std.sys.Fs } fails { core.Refusal } {
+    if core.address.is_passing(given) {
+        fail core.Refusal { code: "EPHEMERAL_URL_REJECTED", exit: 2, message: "Refusing to persist ephemeral or signed URL: $given", fixes: ["Use a canonical non-signed URL or local file path."] }
+    }
+    if given.starts_with("inline:") { return .{ source_type: "inline-rule", canonical_ref: given.clone() } }
+    let at = core.address.canonical(given)
+    if core.address.is_web(given) { return .{ source_type: "url", canonical_ref: at } }
+    if !outside { let _ = ground.inside.path(root, at) catch { ground.inside.Outside { why } => fail core.invalid("Invalid local source path '$at': $why", []) } }
+    .{ source_type: "local-file", canonical_ref: at }
+}
+
+priv fn or_open(e: std.json.Value, key: str) -> str { let t = text(e, key); if t == "" { "[TO FILL OUT]" } else { t } }
+
+priv fn card(e: std.json.Value) -> str {
+    let lines: Vec<str> = [
+        "---", "slug: ${text(e, "slug")}", "title: ${std.json.encode(text(e, "title"))}", "category: ${text(e, "category")}", "sourceType: ${text(e, "sourceType")}"
+        "canonicalRef: ${std.json.encode(text(e, "canonicalRef"))}", "status: ${text(e, "status")}", "owner: ${text(e, "owner")}", "lastVerifiedAt: ${text(e, "lastVerifiedAt")}"
+        "staleAfterDays: ${ground.js.compact(core.shape.child(e, "staleAfterDays"))}"
+    ]
+    if text(e, "replacedBy") != "" { lines.push("replacedBy: ${text(e, "replacedBy")}") }
+    for l in [
+        "---", "", "# ${text(e, "title")}", "", "- **Canonical Source:** ${text(e, "canonicalRef")}", "- **Category:** ${text(e, "category")}"
+        "- **When to Use:** ${or_open(e, "whenToUse")}", "- **How to Use:** ${or_open(e, "howToUse")}"
+    ] { lines.push(l.clone()) }
+    if text(e, "retireReason") != "" { lines.push("- **Retired Reason:** ${text(e, "retireReason")}") }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+@derive(std.Json)
+struct Sum { sha256: str }
+@derive(std.Json)
+struct Refs { refs: Vec<std.json.Value> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Used { slug: str, payload_hash: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Keys { idempotency_keys: std.json.Value }
+
+/// Puts the references and their cards in place of the ones that were there, or adds them. Answers them with their hashes.
+pub fn Index.save(mut i: Index, root: str, entries: [std.json.Value], dry: bool) -> Vec<std.json.Value>
+    needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal }
+{
+    let files: Vec<(str, str)> = []
+    let saved: Vec<std.json.Value> = []
+    for e in entries {
+        let page = card(e)
+        let full = core.shape.merged(e, ground.js.of(Sum { sha256: sum(root, page, e)? }))
+        let at = for n in 0..i.refs.len() { if text(i.refs[n], "slug") == text(e, "slug") { break n } } else { i.refs.len() }
+        if at == i.refs.len() { i.refs.push(full.clone()) } else { i.refs[at] = full.clone() }
+        files.push((card_of(text(e, "slug")), page))
+        saved.push(full)
+    }
+    if dry || files.len() == 0 { return saved }
+    let all: Vec<std.json.Value> = [r.clone() for r in i.refs]
+    files.push((INDEX, core.project.pretty(std.json.encode(core.shape.merged(i.whole, ground.js.of(Refs { refs: all }))))))
+    core.project.write_all(root, files)?
+    saved
+}
+
+/// What somebody asks to add. Its JSON is also what a request with an idempotency key is known by.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct New {
+    pub slug: str, pub title: str, pub category: str, pub canonical_ref: str = "", pub when_to_use: str, pub how_to_use: str
+    pub owner: str, pub stale_after_days: u64
+}
+
+/// The new entry, and whether this very request made it before. The same key for something else is refused, and
+/// so is a name or a source that is there.
+pub fn Index.add(mut i: Index, root: str, asked: New, s: Source, key: str, dry: bool) -> (std.json.Value, bool)
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let new = asked.clone()
+    new.canonical_ref = s.canonical_ref.clone()
+    let hash = ground.hash.sha256(ground.js.compact(ground.js.of(new.clone())))
+    let keys = core.shape.child(i.whole, "idempotencyKeys")
+    let before = core.shape.child(keys, key)
+    if key != "" && !(before is .Null) {
+        if text(before, "payloadHash") == hash && i.get(text(before, "slug")) is .Some(e) { return (e, true) }
+        fail core.Refusal { code: "IDEMPOTENCY_CONFLICT", exit: 2, message: "Idempotency key '$key' already used with different payload", fixes: ["Use a new --idempotency-key or match the original payload."] }
+    }
+    if i.get(new.slug) is .Some(_) { fail core.conflict("Reference '${new.slug}' already exists", "Use: mktg brand refs update ${new.slug}") }
+    for r in i.refs {
+        if s.source_type != "inline-rule" && text(r, "status") == "active" && core.address.canonical(text(r, "canonicalRef")) == s.canonical_ref {
+            fail core.conflict("Canonical source already registered under '${text(r, "slug")}'", "Use: mktg brand refs update ${text(r, "slug")}")
+        }
+    }
+    if key != "" {
+        let one: Map<str, Used> = Map.new()
+        one.insert(key.clone(), Used { slug: new.slug.clone(), payload_hash: hash })
+        i.whole = with(i.whole, Keys { idempotency_keys: core.shape.merged(keys, ground.js.of(one)) })
+    }
+    let entry = Entry {
+        slug: new.slug.clone(), title: new.title.clone(), category: new.category.clone(), source_type: s.source_type.clone(), canonical_ref: new.canonical_ref.clone()
+        card_file: card_of(new.slug), owner: new.owner.clone(), last_verified_at: core.now(), stale_after_days: new.stale_after_days
+        when_to_use: new.when_to_use.clone(), how_to_use: new.how_to_use.clone()
+    }
+    (i.save(root, [ground.js.of(entry)], dry)?[0].clone(), false)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Before { canonical_ref: str, title: str, updated_at: str, sha256: str }
+@derive(std.Json)
+struct History { history: Vec<std.json.Value> }
+
+/// What it was before, kept with it.
+pub fn with_history(e: std.json.Value) -> std.json.Value needs { std.sys.Clock } {
+    let all = core.shape.list(e, "history")
+    all.push(ground.js.of(Before { canonical_ref: text(e, "canonicalRef"), title: text(e, "title"), updated_at: core.now(), sha256: text(e, "sha256") }))
+    core.shape.merged(e, ground.js.of(History { history: all }))
+}
+
+// --- Looking for files that could be one
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Candidate { pub path: str, pub suggested_category: str, pub already_registered: bool }
+
+const KINDS: [(str, str); 6] = [
+    ("voice|creative-kit|brand|design|style|logo|token", "brand-design"), ("persona|audience|icp|competitor|landscape|market", "audience-market")
+    ("position|faq|product|catalog|pricing|offer", "product-info"), ("analytics|metric|attribution|revenue|experiment|keyword", "performance-revenue")
+    ("template|email|asset|license|rights", "assets-templates"), ("crm|support|customer|ticket", "customer-data")
+]
+
+/// Files that may be worth a reference. `named`: the folders to look in, else those where they usually are.
+pub fn Index.candidates(i: Index, root: str, named: Vec<str>, outside: bool) -> Vec<Candidate> needs { std.sys.Fs } fails { core.Refusal } {
+    let known: Vec<str> = [core.address.canonical(text(r, "canonicalRef")) for r in i.refs]
+    let found: Vec<str> = []
+    let usual: Vec<str> = ["brand", "docs", "marketing"]
+    for given in if named.len() > 0 { named.clone() } else { usual } {
+        if !outside { let _ = ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail core.invalid("Invalid folder '$given': $why", []) } }
+        let dir = core.project.resolve(root, given)
+        if core.disk.is_folder(dir) { walk(ground.text.without_start(given, "./"), dir, 0, mut found)? }
+        else if named.len() > 0 { fail core.not_found("folder: $given", ["mktg brand refs scan docs --json"]) }
+    }
+    [Candidate { path: p.clone(), suggested_category: kind_of(p), already_registered: known.contains(core.address.canonical(p)) } for p in found]
+}
+
+/// How many folders deep a scan looks below the one it was given.
+const DEPTH: u64 = 3
+
+priv fn walk(at: str, dir: str, depth: u64, mut found: Vec<str>) needs { std.sys.Fs } fails { core.Refusal } {
+    if depth > DEPTH { return }
+    for e in std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail core.io(at, core.disk.why(kind)) } {
+        if e.name.starts_with(".") || e.name == "node_modules" || e.name == "references" { continue }
+        let path = ground.rx.of(r"\/+", "g").replace_all("$at/${e.name}", { _ => "/" })
+        if e.kind == .Dir { walk(path, "$dir/${e.name}", depth + 1, mut found)? }
+        else if ground.rx.of(r"\.(md|json|txt)$", "i").test(e.name) && !found.contains(path) { found.push(path) }
+    }
+}
+
+priv fn kind_of(path: str) -> str {
+    for (words, category) in KINDS { if ground.rx.of(words, "i").test(path) { return category.clone() } }
+    "planning-ops"
+}
+
+/// Every candidate that is new, ready to save.
+pub fn Index.found(i: Index, all: [Candidate]) -> Vec<std.json.Value> needs { ground.text.Icu, std.sys.Clock } {
+    let out: Vec<std.json.Value> = []
+    let taken: Vec<str> = [text(r, "slug") for r in i.refs]
+    for c in all {
+        let words = ground.rx.of("[^a-z0-9]+", "g").replace_all(ground.text.lower(c.path), { _ => "-" })
+        let slug = ground.text.first_units(ground.rx.of("^-+|-+$", "g").replace_all(words, { _ => "" }), 64)
+        if c.already_registered || slug == "" || taken.contains(slug) { continue }
+        taken.push(slug.clone())
+        out.push(ground.js.of(Entry {
+            slug: slug.clone(), title: slug.clone(), category: c.suggested_category.clone(), source_type: "local-file", canonical_ref: c.path.clone(), card_file: card_of(slug)
+            last_verified_at: core.now(), when_to_use: "Reference discovered by brand refs scan.", how_to_use: "Read full file before drafting."
+        }))
+    }
+    out
+}
+
+// --- Whether they still hold
+
+@derive(std.Json)
+pub struct Issue { pub slug: str, pub code: str, pub message: str }
+
+pub fn Index.issues(i: Index, root: str) -> Vec<Issue> needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Issue> = []
+    for r in i.refs {
+        let slug = text(r, "slug")
+        let file = text(r, "cardFile")
+        if core.address.is_passing(text(r, "canonicalRef")) { out.push(.{ slug: slug.clone(), code: "EPHEMERAL_URL", message: "Canonical ref contains ephemeral signed query params" }) }
+        if text(r, "status") != "active" { continue }
+        let .Some(page) = core.disk.text("$root/$file")? else { out.push(.{ slug, code: "MISSING_CARD", message: "Card file missing: $file" }); continue }
+        let now = sum(root, page, r)?
+        if target(root, r) is .None { out.push(.{ slug: slug.clone(), code: "MISSING_TARGET", message: "Local target missing: ${text(r, "canonicalRef")}" }) }
+        else if now != text(r, "sha256") {
+            out.push(.{ slug: slug.clone(), code: "DRIFTED", message: "SHA-256 drifted (indexed=${ground.text.first_units(text(r, "sha256"), 12)}, actual=${now[0..12]})" })
+        }
+        let days = age(r, "1970-01-01") ?? 0
+        if days.to_f64() > lasts(r) { out.push(.{ slug, code: "STALE", message: "Reference is ${days}d old (limit ${ground.js.float_text(lasts(r))}d)" }) }
+    }
+    for name in core.disk.names("$root/brand/references")? {
+        let file = "brand/references/$name"
+        if name.ends_with(".md") && !i.refs.view_of().any({ r => text(r, "cardFile") == file }) {
+            out.push(.{ slug: name.clone(), code: "ORPHAN_CARD", message: "Card $file missing from index.json" })
+        }
+    }
+    out
+}

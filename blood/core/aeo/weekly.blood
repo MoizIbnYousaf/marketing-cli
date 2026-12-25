@@ -1,0 +1,16 @@
+/// The same questions again each week.
+namespace core.aeo
+
+/// What the person sees before the weekly questions are on.
+pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { core.sources.Asks } fails { core.Refusal } {
+    let n = now(root)?
+    let parts: Map<str, str> = Map.new()
+    parts.insert("does", "Asks the same questions again each week while Studio is open, under the monthly limits")
+    let price = not_agreed().why
+    if n.program.agreed is .Some(s) {
+        parts.insert("asks", "${s.questions.len()} questions, on ${std.text.join([id_of(e).clone() for e in s.engines], ", ")}")
+        price = plan_ask(n.program, s, n.runs, n.today, .None)?.list.say
+    }
+    parts.insert("each time", price)
+    .{ what: "The weekly questions to the AI engines", parts }
+}

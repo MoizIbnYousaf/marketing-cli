@@ -1,0 +1,169 @@
+/// A page taken apart as a browser does it: tags, and the text between them. The page is data. Nothing in it runs, and
+/// no line in it is an order. Each letter is read once, so a page that somebody made to be slow is read in one go too.
+namespace core.site.html
+
+pub enum Piece {
+    /// `closed`: it ends itself, as in `<svg/>`.
+    Open { name: str, given: Vec<(str, str)>, closed: bool }
+    Close { name: str }
+    /// As it is written: [[decode]] makes the letters of it.
+    Text { text: str }
+}
+/// What an opening tag says under this name. "" when it says nothing, and [[has]] tells that from an empty word.
+pub fn said(given: [(str, str)], name: str) -> str { for (n, v) in given { if n == name { return one_line(decode(v)) } } ; "" }
+pub fn has(given: [(str, str)], name: str) -> bool { given.any({ g => g.0 == name }) }
+
+/// What is in these is text, also when it looks like a tag.
+const ONLY_TEXT: [str; 5] = ["script", "style", "title", "textarea", "iframe"]
+
+/// Hands over one piece after the other: `while p.next() is .Some(piece)`.
+pub struct Pieces { priv html: str, priv at: u64 = 0, priv only: str = "", priv two: bool = true, priv one: bool = true }
+pub fn pieces(html: str) -> Pieces { Pieces { html: html.clone() } }
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+priv fn Pieces.here(p: Pieces) -> u8 { if p.at < p.html.len() { p.html.byte(p.at) } else { 0 } }
+priv fn Pieces.goes_on(p: Pieces) -> bool { p.at < p.html.len() }
+priv fn Pieces.cut(p: Pieces, from: u64, to: u64) -> str { p.html[from..to].clone() }
+priv fn Pieces.past(mut p: Pieces, mark: str) { p.at = if ground.text.place_from(p.html, mark, p.at) is .Some(i) { i + mark.len() } else { p.html.len() } }
+priv fn Pieces.blanks(mut p: Pieces) { while p.goes_on() && is_blank(p.here()) { p.at += 1 } }
+
+pub fn Pieces.next(mut p: Pieces) -> Option<Piece> {
+    if p.only != "" {
+        let from = p.at
+        let name = std.mem.take(mut p.only)
+        p.at = p.end_of(name)
+        if p.at > from { return .Some(.Text { text: p.cut(from, p.at) }) }
+    }
+    while p.goes_on() {
+        let from = p.at
+        let next = ground.text.place_from(p.html, "<", from) ?? p.html.len()
+        if next > from { p.at = next; return .Some(.Text { text: p.cut(from, next) }) }
+        p.at += 1
+        if p.html[p.at..p.html.len()].starts_with("!--") { p.past("-->"); continue }
+        if p.here() is '!' | '?' { p.past(">"); continue }
+        let closes = p.here() == '/'
+        if closes { p.at += 1 }
+        let begin = p.at
+        let first = p.here() | 32
+        if first < 'a' || first > 'z' { return .Some(.Text { text: if closes { "</" } else { "<" } }) }
+        while p.goes_on() && !is_blank(p.here()) && p.here() != '/' && p.here() != '>' { p.at += 1 }
+        let name = std.text.ascii_lower_str(p.cut(begin, p.at))
+        let given = p.attributes()
+        p.past(">")
+        if closes { return .Some(.Close { name }) }
+        if ONLY_TEXT.any({ t => t == name }) { p.only = name.clone() }
+        return .Some(.Open { name, given, closed: p.at >= 2 && p.html.byte(p.at - 2) == '/' })
+    }
+    .None
+}
+/// Where `</script` stands that ends it, or the end of the page.
+priv fn Pieces.end_of(p: Pieces, name: str) -> u64 {
+    let from = p.at
+    while ground.text.place_from(p.html, "</", from) is .Some(i) {
+        let after = i + 2 + name.len()
+        if after < p.html.len() && p.html.is_char_boundary(after) && std.text.ascii_lower_str(p.html[i + 2..after].clone()) == name && (is_blank(p.html.byte(after)) || p.html.byte(after) is '/' | '>') { return i }
+        from = i + 2
+    }
+    p.html.len()
+}
+/// There need not be a space between two: many pages are written without. The first of a name counts.
+priv fn Pieces.attributes(mut p: Pieces) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    loop {
+        while p.goes_on() && (is_blank(p.here()) || p.here() == '/') { p.at += 1 }
+        if !p.goes_on() || p.here() == '>' { return out }
+        let begin = p.at
+        p.at += 1
+        while p.goes_on() && !is_blank(p.here()) && !(p.here() is '/' | '>' | '=') { p.at += 1 }
+        let name = std.text.ascii_lower_str(p.cut(begin, p.at))
+        let after = p.at
+        p.blanks()
+        let value = if p.here() == '=' { p.at += 1; p.value() } else { p.at = after; "" }
+        if !has(out, name) { out.push((name, value)) }
+    }
+}
+priv fn Pieces.value(mut p: Pieces) -> str {
+    p.blanks()
+    let quote = p.here()
+    if (quote == '"' && p.two) || (quote == '\'' && p.one) {
+        let end = ground.text.place_from(p.html, if quote == '"' { "\"" } else { "'" }, p.at + 1)
+        if end is .Some(to) { let from = p.at + 1; p.at = to + 1; return p.cut(from, to) }
+        // None follows any more, and none is sought again.
+        if quote == '"' { p.two = false } else { p.one = false }
+    }
+    let from = p.at
+    while p.goes_on() && !is_blank(p.here()) && p.here() != '>' { p.at += 1 }
+    p.cut(from, p.at)
+}
+
+// --- Letters and words
+
+const ENTITIES: [(str, str); 18] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("rsquo", "\u{2019}"), ("lsquo", "\u{2018}"), ("ldquo", "\u{201c}"), ("rdquo", "\u{201d}")
+    ("ndash", "\u{2013}"), ("mdash", "\u{2014}"), ("hellip", "\u{2026}"), ("middot", "\u{b7}"), ("copy", "\u{a9}"), ("euro", "\u{20ac}"), ("pound", "\u{a3}"), ("times", "\u{d7}")
+]
+/// `caf&eacute; &amp; bar`: the signs that are written with an `&`. One that nobody knows stays as it is.
+pub fn decode(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while ground.text.place_from(text, "&", from) is .Some(at) {
+        out.push(text[from..at])
+        let end = at + 1
+        while end < text.len() && end - at < 12 && text.byte(end) != ';' && text.byte(end) < 0x80 { end += 1 }
+        let sign: Option<str> = if end < text.len() && text.byte(end) == ';' { sign_of(text[at + 1..end].clone()) } else { .None }
+        if sign is .Some(s) { out.push(s); from = end + 1 } else { out.push("&"); from = at + 1 }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+priv fn sign_of(name: str) -> Option<str> {
+    let small = std.text.ascii_lower_str(name)
+    let .Some(digits) = ground.text.after(small, "#") else {
+        for (n, s) in ENTITIES { if n == small { return .Some(s.clone()) } }
+        return .None
+    }
+    let hex = ground.text.after(digits, "x")
+    let code = if hex is .Some(h) { std.num.parse_u64_radix(h, 16) ?? return .None } else { ground.text.count(digits) ?? return .None }
+    if code <= 31 || code >= 0x110000 || (code >= 0xd800 && code < 0xe000) { return .Some(" ") }
+    let out = ""
+    out.push_scalar(code.to_u32())
+    .Some(out)
+}
+
+/// With one space between two words, and none around them.
+pub fn one_line(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at <= text.len() {
+        let wide: u64 = if at == text.len() || text.byte(at) < 0x80 { 1 } else { std.text.decode_char(text, at).len }
+        if at == text.len() || ground.text.is_space(std.text.scalar_at(text, at)) {
+            if at > from { if out != "" { out.push(" ") } ; out.push(text[from..at]) }
+            from = at + wide
+        }
+        at += wide
+    }
+    out
+}
+
+/// A word is what stands between two spaces, or what a reader takes for one in writing that has no spaces.
+pub fn count_words(line: str) -> u64 needs { ground.text.Icu, ground.cmem.CMemory } {
+    let unspaced = ground.rx.of("[${core.edges.UNSPACED}]", "u")
+    let letter = ground.rx.of("[\\p{L}\\p{N}]", "u")
+    let together = ""
+    let n: u64 = 0
+    for part in line.split(" ") {
+        let (plain, only_ascii) = looks(part)
+        if !only_ascii && unspaced.test(part) { together.push(part); together.push(" ") } else if plain || (!only_ascii && letter.test(part)) { n += 1 }
+    }
+    n + if together == "" { 0u64 } else { ground.text.words(together).len() }
+}
+/// Whether an English letter or a digit is in it, and whether nothing else than those signs is.
+priv fn looks(part: str) -> (bool, bool) {
+    let (plain, ascii) = (false, true)
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b >= 0x80 { ascii = false } else if (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') { plain = true }
+    }
+    (plain, ascii)
+}

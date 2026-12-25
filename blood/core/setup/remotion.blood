@@ -1,0 +1,33 @@
+/// The official Remotion plugin in the folders where Codex, Claude Code and Antigravity keep theirs.
+namespace core.remotion
+
+pub struct Copy_ { pub app: str, pub version: str }
+
+/// Every copy, a folder that two paths lead to once.
+pub fn copies(home: str) -> Vec<Copy_> needs { std.sys.Fs } {
+    let places: Vec<(str, str)> = []
+    for (app, at, inside) in [
+        ("codex", ".codex/plugins/cache/openai-curated-remote/remotion", ".codex-plugin/plugin.json"), ("codex", ".codex/plugins/cache/openai-curated/remotion", ".codex-plugin/plugin.json")
+        ("claude", ".claude/plugins/cache/remotion/remotion", ".claude-plugin/plugin.json")
+    ] {
+        for name in core.disk.names_or_none("$home/$at") { places.push((app.clone(), "$home/$at/$name/$inside")) }
+    }
+    places.push(("claude", "$home/.claude/plugins/marketplaces/remotion/.claude-plugin/plugin.json"))
+    places.push(("antigravity", "$home/.gemini/config/plugins/remotion/plugin.json"))
+
+    let (seen, out): (Vec<str>, Vec<Copy_>) = ([], [])
+    for (app, path) in places {
+        let real = std.sys.Fs.resolve(path) ?? path
+        let version = ground.text.trim(core.shape.said(core.disk.json_or_null(path), "version"))
+        if version == "" || seen.contains(real) { continue }
+        seen.push(real.clone())
+        out.push(.{ app: app.clone(), version })
+    }
+    out
+}
+
+pub fn newest(all: [Copy_]) -> str {
+    let best = ""
+    for c in all { if best == "" || core.semver.compare(c.version, best) == .Greater { best = c.version.clone() } }
+    best
+}

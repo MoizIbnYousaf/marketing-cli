@@ -1,0 +1,107 @@
+/// Days and moments as the person's own calendar has them.
+namespace ground.dates
+
+/// YYYY-MM-DD in the machine's time zone, as `src/core/local-date.ts`.
+pub fn local_date(at: std.time.Timestamp) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    std.time.format_date(std.time.local(at)?.date)
+}
+
+/// `Date.prototype.toISOString`: UTC with three places for the milliseconds.
+pub fn iso(at: std.time.Timestamp) -> str {
+    let t = std.time.utc(at)
+    let ms = t.time.nano / 1_000_000
+    let out = std.time.format_civil(t, "%Y-%m-%dT%H:%M:%S.")
+    if ms < 100 { out.push("0") }
+    if ms < 10 { out.push("0") }
+    out.push_u64(ms.to_u64())
+    out.push("Z")
+    out
+}
+
+/// A moment that a program wrote, as in [[iso]], or `.None` when the text is none.
+pub fn moment(text: str) -> Option<std.time.Timestamp> { (try std.time.parse_rfc3339(text)).ok() }
+
+/// The name of the person's own zone, as in "Europe/Oslo", or `.None` when nothing says it.
+pub fn zone_name() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let set = std.sys.Env.var("TZ") ?? ""
+    if !set.is_empty() { return .Some(set) }
+    let link = std.sys.Fs.read_link("/etc/localtime") catch { std.sys.IoError { .. } => return .None }
+    let parts = link.split("zoneinfo/")
+    if parts.len() < 2 { .None } else { .Some(parts[parts.len() - 1].clone()) }
+}
+
+/// Loads a named zone from `/usr/share/zoneinfo`, resolving distro alias symlinks (such as `UTC -> Etc/UTC` on Ubuntu).
+pub fn load_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { time.TzError, std.sys.IoError } {
+    time.load_system(name) catch {
+        std.sys.IoError { .. } => {
+            let full = std.path.join("/usr/share/zoneinfo", name)
+            let real = std.sys.Fs.resolve(full)?
+            let prefix = "/usr/share/zoneinfo/"
+            if ground.text.after(real, prefix) is .Some(canon) { return time.load_system(canon)? }
+            fail std.sys.IoError { kind: .NotFound, path: full }
+        }
+        e => fail e
+    }
+}
+
+/// The person's own zone, `.None` when it cannot be known. `pkg/time` only loads a zone by its name.
+pub fn own_zone() -> Option<time.TimeZone> needs { std.sys.Env, std.sys.Fs } {
+    let name = zone_name()?
+    (try load_zone(name)).ok()
+}
+
+/// Every zone with its country, as the system keeps them beside the zones: "NO\t+5955+01045\tEurope/Oslo".
+const ZONES: str = "/usr/share/zoneinfo/zone.tab"
+
+/// The two letters of the country that the person's zone is in. `.None` for one that is nowhere, such as UTC.
+pub fn zone_country() -> Option<str> needs { ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    let here = zone_name()?
+    let all = std.sys.Fs.read_text(ZONES) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let rows = [line.split("\t") for line in all.split("\n") if !line.starts_with("#")]
+    for row in rows { if row.len() > 2 && row[2] == here { return .Some(row[0].clone()) } }
+    // The same zone has older names too: a Mac in India says Asia/Calcutta, and the list says Asia/Kolkata.
+    let one = ground.text.zone(here)?
+    for row in rows { if row.len() > 2 && ground.text.zone(row[2]) == .Some(one.clone()) { return .Some(row[0].clone()) } }
+    .None
+}
+
+/// `new Date("2026-12-24T09:00")`: a moment typed without a zone is the person's own time.
+pub fn from_local(text: str, zone: time.TimeZone) -> std.time.Timestamp fails { std.Malformed } {
+    // Read it as if it were UTC, then take off what the zone was ahead at that moment.
+    let as_utc = std.time.parse_rfc3339("$text:00Z")?
+    let secs = as_utc.ns / 1_000_000_000
+    let zone_now = match zone.resolve_local(secs) {
+        .Unique(info) => info,
+        // The clock shows this time twice when summer ends. JavaScript takes the first.
+        .Ambiguous { earlier, .. } => earlier,
+        .Gap { before, .. } => before,
+    }
+    std.time.Timestamp { ns: as_utc.ns - zone_now.offset_secs.to_i64() * 1_000_000_000 }
+}
+
+/// A moment as mail and lists of news write it: `Wed, 21 Oct 2026 07:28:00 +0200`, also without the day of the week or
+/// the seconds (RFC 5322, 3.3).
+pub fn of_mail(text: str) -> Option<std.time.Timestamp> {
+    let shape = ground.rx.of(r"^\s*(?:\w{3},\s*)?(\d{1,2})\s+(\w{3})\s+(\d{4})\s+(\d{2}:\d{2})(:\d{2})?\s*(?:([+-]\d{2})(\d{2})|GMT|UTC?|Z)\s*$", "")
+    let .Some(f) = shape.first(text, 0) else { return .None }
+    let .Some(month) = month_of(f.text(text, 2)) else { return .None }
+    let day = "0${f.text(text, 1)}"
+    let seconds = if f.text(text, 5) == "" { ":00" } else { f.text(text, 5) }
+    let zone = if f.text(text, 6) == "" { "Z" } else { "${f.text(text, 6)}:${f.text(text, 7)}" }
+    moment("${f.text(text, 3)}-$month-${day[day.len() - 2..day.len()]}T${f.text(text, 4)}$seconds$zone")
+}
+/// "Mar" is "03".
+priv fn month_of(name: str) -> Option<str> {
+    let at = "JanFebMarAprMayJunJulAugSepOctNovDec".find(name) catch { std.NotFound {} => return .None }
+    if at % 3 != 0 { return .None }
+    let month = "0${at / 3 + 1}"
+    .Some(month[month.len() - 2..month.len()].clone())
+}
+
+/// A moment as HTTP writes it: `Wed, 21 Oct 2026 07:28:00 GMT` (RFC 9110, 5.6.7).
+pub fn of_http(text: str) -> Option<std.time.Timestamp> {
+    let shape = ground.rx.of(r"^\w{3}, (\d{2}) (\w{3}) (\d{4}) (\d{2}:\d{2}:\d{2}) GMT$", "")
+    let .Some(f) = shape.first(text, 0) else { return .None }
+    let .Some(month) = month_of(f.text(text, 2)) else { return .None }
+    moment("${f.text(text, 3)}-$month-${f.text(text, 1)}T${f.text(text, 4)}Z")
+}

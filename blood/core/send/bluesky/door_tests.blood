@@ -1,0 +1,76 @@
+namespace core.bluesky
+
+const ISSUER: str = "https://sign-in.example"
+const ABOUT_ISSUER: str = "{\"issuer\":\"https://sign-in.example\",\"pushed_authorization_request_endpoint\":\"https://sign-in.example/push\",\"authorization_endpoint\":\"https://sign-in.example/page\",\"token_endpoint\":\"https://sign-in.example/token\",\"revocation_endpoint\":\"https://sign-in.example/revoke\",\"client_id_metadata_document_supported\":true,\"authorization_response_iss_parameter_supported\":true,\"code_challenge_methods_supported\":[\"S256\"],\"dpop_signing_alg_values_supported\":[\"ES256\"],\"scopes_supported\":[\"atproto\"]}"
+const NAMES_ISSUER: str = "{\"authorization_servers\":[\"https://sign-in.example\"]}"
+const RECORD: str = "{\"id\":\"did:plc:harbor\",\"alsoKnownAs\":[\"at://Harbor.example\"],\"service\":[{\"id\":\"#atproto_pds\",\"serviceEndpoint\":\"https://pds.example\"}]}"
+const EVERYTHING: str = "atproto repo:app.bsky.feed.post blob:image/* blob:video/* rpc:app.bsky.video.getUploadLimits?aud=* rpc:com.atproto.repo.uploadBlob?aud=*"
+
+fn give(status: u16, body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(status, body)) }
+fn a_token(did: str, scope: str) -> str { "{\"access_token\":\"first-token\",\"refresh_token\":\"first-refresh\",\"token_type\":\"DPoP\",\"expires_in\":3600,\"sub\":\"$did\",\"scope\":\"$scope\"}" }
+
+test "a sign-in is asked of the server that the account itself names, and the page gets no secret" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for body in ["{\"did\":\"did:plc:harbor\"}", RECORD, NAMES_ISSUER, ABOUT_ISSUER] { give(200, body) }
+        core.calls.Desk.says(core.calls.made(201, [("content-type", "application/json"), ("dpop-nonce", "word")], "{\"request_uri\":\"urn:one\"}"))
+        let .Open { url, kept } = open(core.senders.facts([("handle", "@Harbor.example")]), "http://127.0.0.1:18423/signed-in", "the-state") else { fail std.NotFound {} }
+        assert url == "https://sign-in.example/page?client_id=https%3A%2F%2Fwww.marketing-cli.com%2Fsign-in%2Fbluesky-client.json&request_uri=urn%3Aone"
+        let asked = core.calls.Desk.asked()
+        assert asked[4].contains("https://sign-in.example/push") && asked[4].contains("code_challenge=${core.steps.sha256_url(core.signins.held(kept, "verifier"))}&code_challenge_method=S256") && asked[4].contains("state=the-state")
+        assert !asked[4].contains(core.signins.held(kept, "verifier")) && core.signins.held(kept, "did") == "did:plc:harbor"
+        // A port that Bluesky does not know would leave the person on an error page.
+        assert open(core.senders.facts([]), "http://127.0.0.1:4950/signed-in", "s") is .Shut { down: false, .. } && core.calls.Desk.asked().len() == 5
+    } } }
+}
+
+test "a server that leaves out a protection opens no page" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let there = core.senders.facts([])
+        for (from, to) in [("\"S256\"", "\"plain\""), ("\"ES256\"", "\"RS256\""), ("parameter_supported\":true", "parameter_supported\":false"), ("\"issuer\":\"https://sign-in.example\"", "\"issuer\":\"https://sign-in.example/\""), ("https://sign-in.example/token", "http://sign-in.example/token"), ("https://sign-in.example/push", "https://127.0.0.1/push")] {
+            give(200, NAMES_ISSUER)
+            give(200, ABOUT_ISSUER.replace(from, to))
+            assert open(there, "http://127.0.0.1:18423/signed-in", "s") is .Shut { down: false, .. }
+        }
+        give(200, NAMES_ISSUER)
+        give(503, "")
+        assert open(there, "http://127.0.0.1:18423/signed-in", "s") is .Shut { down: true, .. }
+        give(200, NAMES_ISSUER)
+        give(200, ABOUT_ISSUER)
+        give(201, "{\"request_uri\":\"urn:one\"}")
+        assert open(there, "http://127.0.0.1:18423/signed-in", "s") is .Shut { detail, .. } && detail.contains("leaves out a protection")
+    } } }
+}
+
+/// What comes of a sign-in whose page was open, when the account's record and the answers are these.
+priv fn came_back(did: str, iss: str, token: str, more: [str]) -> str needs { core.steps.Sends, core.calls.Desk } {
+    let kept = core.signins.keys([("key", ground.p256.made().expose().to_owned()), ("verifier", "the-verifier"), ("issuer", ISSUER), ("keys", "https://sign-in.example/token"), ("did", did.clone()), ("handle", "harbor.example")])
+    give(200, token)
+    for body in more { give(200, body) }
+    let new = finish(kept, .{ code: "one-time-code", iss: iss.clone(), back: "" }) catch { n => return n.why.clone() }
+    "${new.id} ${new.name} ${new.facts.lookup("server") ?? ""} ${new.facts.lookup("without") ?? "all"}"
+}
+
+test "only the account's own server may speak for it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } {
+        let (good, back) = (a_token("did:plc:harbor", EVERYTHING), "{\"did\":\"did:plc:harbor\"}")
+        let not_theirs = "This server may not speak for that account, so nothing was connected."
+        let cases: Vec<(str, str, str, Vec<str>, str)> = [
+            ("did:plc:harbor", ISSUER, good.clone(), [RECORD, NAMES_ISSUER, back.clone()], "bluesky:did:plc:harbor @harbor.example https://pds.example all")
+            ("", ISSUER, good.clone(), [RECORD, NAMES_ISSUER, "{\"did\":\"did:plc:somebody\"}"], "bluesky:did:plc:harbor did:plc:harbor https://pds.example all")
+            ("", ISSUER, a_token("did:plc:harbor", "atproto repo:app.bsky.feed.post blob:image/*"), [RECORD, NAMES_ISSUER, back.clone()], "bluesky:did:plc:harbor @harbor.example https://pds.example video")
+            ("", "https://other.example", good.clone(), [], "The answer came from another server than the one that was asked, so nothing was connected.")
+            ("", "", good.clone(), [], "The answer came from another server than the one that was asked, so nothing was connected.")
+            ("did:plc:harbor", ISSUER, a_token("did:plc:somebody", EVERYTHING), [], "You signed in as another account than harbor.example, so nothing was connected. Switch the account on Bluesky's page and try again.")
+            ("", ISSUER, good.clone(), [RECORD, "{\"authorization_servers\":[\"https://other.example\"]}"], not_theirs.clone())
+            ("", ISSUER, good.clone(), [RECORD.replace("did:plc:harbor", "did:plc:other")], not_theirs.clone())
+            ("", ISSUER, good.clone(), [RECORD.replace("https://pds.example", "https://192.168.1.4")], not_theirs.clone())
+            ("", ISSUER, good.replace("DPoP", "Bearer"), [], "Bluesky signed in without everything a sign-in needs. Try again.")
+        ]
+        for (did, iss, token, more, want) in cases {
+            provide { core.calls.Desk.Made } { provide { core.calls.Line.Made } { assert came_back(did, iss, token, more) == want } }
+        }
+        provide { core.calls.Desk.Made } { provide { core.calls.Line.Made } {
+            assert came_back("", ISSUER, a_token("did:plc:harbor", "atproto"), [RECORD, NAMES_ISSUER, back]).starts_with("This account's server does not let a sign-in post (repo:app.bsky.feed.post, blob:image/*).")
+        } }
+    } }
+}

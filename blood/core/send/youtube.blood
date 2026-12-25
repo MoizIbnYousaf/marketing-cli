@@ -1,0 +1,259 @@
+/// YouTube, with a Google app that the person made for themselves.
+///
+/// Facts, read on 2026-12-22 under developers.google.com: youtube/data/reference/rest/v3/ {videos, videos/insert,
+/// videos/delete, videos/list, channels/list, errors}, youtube/data/revision_history (November 2026: no audit needed for
+/// a public video, and a paid promotion has to be declared either way), youtube/terms/required-minimum-functionality
+/// (5,000 bytes, the person decides who sees it), identity/protocols/oauth2 and .../oauth2/native-app. And
+/// support.google.com/youtube/answer/{9527654, 14328491, 154235, 71673} for what a person has to declare,
+/// support.google.com/cloud/answer/15544987 for an app that only its maker can use.
+///
+/// Not here: a time for YouTube to publish by itself (the outbox does that), a thumbnail, a playlist, subtitles, and
+/// other languages.
+namespace core.youtube
+
+const NAME: str = "YouTube"
+const TITLE_LETTERS: u64 = 100
+const DESCRIPTION_BYTES: u64 = 5000
+const TAG_LETTERS: u64 = 500
+const VIDEO_BYTES: u64 = 256 * 1024 * 1024 * 1024
+
+/// What only the person can answer, and what is asked.
+const DECIDE: [(str, str); 4] = [
+    ("privacy", "\"public\", \"unlisted\" or \"private\"")
+    ("made_for_kids", "true or false. The law asks this of every video")
+    ("made_with_ai", "true when it shows or plays something realistic that AI made or changed, otherwise false")
+    ("paid_promotion", "true when somebody paid for it or gave something for it, otherwise false")
+]
+
+pub fn about() -> core.senders.About {
+    let options: Vec<(str, str)> = [(name.clone(), "needed: $what") for (name, what) in DECIDE]
+    options.push(("tags", "a list of words to find it by, 500 letters together"))
+    options.push(("category", "the number of a YouTube category, for example \"22\" for People & Blogs"))
+    options.push(("notify_subscribers", "false: subscribers hear nothing about it. YouTube tells them otherwise"))
+    options.push(("without_descriptions", "true: post although YouTube has no place for the description of the file (mediaAlt)"))
+    .{
+        id: "youtube", name: NAME, sign_in: .App
+        takes: "One MP4 or MOV video, with a title of up to 100 letters and a description of up to 5,000 bytes. The person decides four things first: privacy, made_for_kids, made_with_ai and paid_promotion. Over 15 minutes only when the channel has a confirmed phone number. 100 videos a day"
+        fields: [
+            .{ name: "clientId", label: "Client ID", help: "It ends in .apps.googleusercontent.com" }
+            .{ name: "clientSecret", label: "Client Secret", help: "Google shows it once, right after you make the app", secret: true }
+        ]
+        steps: core.senders.nothing_to_connect("The words are copied and $NAME opens. You paste them and send them")
+        key_steps: [
+            .{ does: "Sign in to Google with the account that owns the channel, and make a new project", page: .Some("https://console.cloud.google.com/projectcreate") }
+            .{ does: "Turn on YouTube Data API v3 for that project", page: .Some("https://console.cloud.google.com/apis/library/youtube.googleapis.com") }
+            .{ does: "Press Get started, name the app, and choose the audience Personal. Only you can use it then, and it needs no check by Google", page: .Some("https://console.cloud.google.com/auth/overview") }
+            .{ does: "Press Create client and choose the type Desktop app. Copy the Client ID and the Client Secret at once: Google shows the secret only then", page: .Some("https://console.cloud.google.com/auth/clients") }
+            .{ does: "Paste both here, press Sign in and allow it" }
+        ]
+        options
+    }
+}
+
+// --- What fits
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: text.len(), most: .Some(DESCRIPTION_BYTES) } }
+
+pub fn problem(draft: core.sending.Draft) -> Option<str> needs { ground.text.Icu } {
+    let (o, media) = (draft.options.clone(), draft.media.view_of())
+    if about().odd_option(o, ["made_for_kids", "made_with_ai", "paid_promotion", "notify_subscribers", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
+    if media.len() != 1 || !["video/mp4", "video/quicktime"].any({ t => t == media[0].mime }) {
+        return .Some("$NAME takes one MP4 or MOV video in each post, and this has ${if media.is_empty() { "none" } else if media.len() == 1 { "another kind of file" } else { "${media.len()} files" }}.")
+    }
+    if media[0].bytes > VIDEO_BYTES { return .Some("$NAME takes videos up to 256 GB, and this one is ${core.parts.megabytes(media[0].bytes)}.") }
+    let title = draft.title ?? ""
+    if ground.text.trim(title) == "" { return .Some("$NAME needs a title for the video.") }
+    if ground.text.units(title) > TITLE_LETTERS { return .Some("$NAME takes $TITLE_LETTERS letters in a title, and this has ${ground.text.units(title)}.") }
+    if ["<", ">"].any({ sign => title.contains(sign) || draft.text.contains(sign) }) { return .Some("$NAME takes no < and no > in a title or a description.") }
+    if draft.text.len() > DESCRIPTION_BYTES { return .Some("$NAME takes $DESCRIPTION_BYTES bytes in a description, and this has ${draft.text.len()}. A plain letter is one byte, an emoji four or more.") }
+    let open: Vec<str> = ["$name: $what." for (name, what) in DECIDE if o.get_view(name) is .None]
+    if !open.is_empty() { return .Some("$NAME needs an answer from the person first. ${std.text.join(open, " ")}") }
+    if !["public", "unlisted", "private"].any({ p => p == core.shape.said(o, "privacy") }) { return .Some("$NAME: privacy is ${DECIDE[0].1}.") }
+    if o.get_view("category") is .Some(_) && !ground.rx.of(r"^\d{1,3}$", "").test(core.calls.field(o, ["category"]) ?? "") { return .Some("$NAME: category is a number, for example \"22\" for People & Blogs.") }
+    if media[0].alt != "" && !core.shape.yes(o, "without_descriptions") { return .Some("$NAME has no place for the description of a video file. Set without_descriptions to true to post without it.") }
+    if o.get_view("tags") is .Some(tags) { tag_problem(tags) } else { .None }
+}
+
+/// YouTube leaves a tag out that it does not take, and says nothing.
+priv fn tag_problem(v: std.json.Value) -> Option<str> needs { ground.text.Icu } {
+    let tags: Vec<str> = [t.as_str() ?? "" for t in core.shape.items(v)]
+    if !(v is .List { .. }) || tags.any({ t => ground.text.trim(t) == "" }) { return .Some("tags is a list of words.") }
+    let seen: Set<str> = Set.new()
+    let letters = if tags.is_empty() { 0 } else { tags.len() - 1 }
+    let twice = false
+    for t in tags {
+        // A tag of one letter is fine in Chinese or Japanese.
+        if ground.text.units(t) > 100 || ground.rx.of(r"^[\x00-\xff]$", "").test(t) { return .Some("$NAME leaves out a tag of one letter or of more than 100, and one is \"${ground.text.first_units(t, 40)}\".") }
+        twice = !seen.insert(ground.text.lower(t)) || twice
+        // As YouTube counts: a tag with a space gets two quotation marks, and there is a space between two tags.
+        letters += ground.text.units(t) + if ground.rx.of(r"\s", "").test(t) { 2 } else { 0 }
+    }
+    if twice { return .Some("The same tag is there twice.") }
+    if letters > TAG_LETTERS { .Some("$NAME takes $TAG_LETTERS letters of tags together, and counts $letters here.") } else { .None }
+}
+
+// --- What a failed call means
+
+fn api() -> str needs { std.sys.Env } { core.calls.base("youtube", "https://youtube.googleapis.com") }
+fn address(id: str) -> str { core.steps.with_query("https://www.youtube.com/watch", [("v", id.clone())]) }
+fn is_refusal(status: u16) -> bool { status >= 400 && status < 500 }
+fn reason_in(json: std.json.Value) -> str {
+    let all = core.shape.list(core.shape.child(json, "error"), "errors")
+    if all.is_empty() { "" } else { core.shape.said(all[0], "reason") }
+}
+
+const MINUTE: i64 = 60_000
+/// Only the last piece of a video can publish something, and that is settled where the pieces are sent.
+fn failed(came: core.calls.Came) -> core.steps.Stopped needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    let json: std.json.Value = if came is .Reply { reply } { reply.json.clone() } else { .Null }
+    if came is .Reply { reply } && is_refusal(reply.status) {
+        match reason_in(json) {
+            "quotaExceeded" => return core.steps.no_yet("Your Google app has used what $NAME gives it for today. The next day starts at midnight Pacific time.", 60 * MINUTE)
+            "uploadLimitExceeded" => return core.steps.no_yet("This channel has reached the number of videos $NAME takes from it in a day.", 60 * MINUTE)
+            "rateLimitExceeded" => return core.steps.no_yet("$NAME is limiting how often you post.", 5 * MINUTE)
+            "youtubeSignupRequired" => return core.steps.no("This Google account has no $NAME channel. Make one at youtube.com, then try again.")
+            _ => ()
+        }
+    }
+    let words = core.calls.field(json, ["error", "message"]) ?? core.calls.field(json, ["error_description"]) ?? core.calls.field(json, ["error"]) ?? ""
+    core.steps.failed(NAME, came, if words == "" { .None } else { .Some(words) })
+}
+
+// --- Signing in
+
+/// One right for everything here: upload, look, and take down again.
+const SCOPE: str = "https://www.googleapis.com/auth/youtube.force-ssl"
+/// Google ends a sign-in that nobody used for six months. Each use starts it again.
+const SIGN_IN_MS: i64 = 180 * core.steps.DAY
+/// Two months in, it is used once.
+const USED_AGAIN_MS: i64 = 120 * core.steps.DAY
+/// Renewed this long before it ends.
+const SPARE_MS: i64 = 10 * MINUTE
+
+pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page needs { core.steps.Sends } {
+    let (id, secret) = (core.signins.typed(values, "clientId"), core.signins.typed(values, "clientSecret"))
+    if !ground.rx.of(r"^[\w-]+\.apps\.googleusercontent\.com$", "").test(id) { return core.signins.shut("That is not a Client ID. It ends in .apps.googleusercontent.com.") }
+    if !ground.rx.of(r"^\S+$", "").test(secret) { return core.signins.shut("That is not a Client Secret. It is one word, and Google shows it next to the Client ID.") }
+    let proof = core.steps.proof()
+    .Open {
+        url: core.steps.with_query("${core.calls.base("youtube", "https://accounts.google.com")}/o/oauth2/v2/auth", [
+            ("client_id", id.clone()), ("redirect_uri", back.clone()), ("response_type", "code"), ("scope", SCOPE), ("state", state.clone()), ("code_challenge", proof.challenge.clone()), ("code_challenge_method", "S256")
+        ])
+        kept: core.signins.keys([("id", id), ("secret", secret), ("verifier", proof.verifier.expose().to_owned())])
+    }
+}
+
+priv fn ask_for_keys(id: str, secret: str, more: [(str, str)]) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } {
+    let fields: Vec<(str, str)> = [(name.clone(), value.clone()) for (name, value) in more]
+    fields.push(("client_id", id.clone()))
+    fields.push(("client_secret", secret.clone()))
+    core.calls.Ask { url: "${core.calls.base("youtube", "https://oauth2.googleapis.com")}/token", send: .Fields { fields } }.go()
+}
+/// `refresh`: what renews it. "" when Google sent none.
+struct Given { token: str, until: str, refresh: str, scope: str }
+priv fn given(came: core.calls.Came) -> Option<Given> needs { core.calls.Keys, std.sys.Clock } {
+    let .Some(r) = came.done() else { return .None }
+    let .Some(token) = r.key_at(["access_token"]) else { return .None }
+    let seconds = ground.text.number(core.calls.field(r.json, ["expires_in"]) ?? "") ?? 0.0
+    let ms = if seconds >= 1.0 && seconds < 1.0e9 { (seconds * 1000.0).to_i64() } else { 3_600_000 }
+    let refresh = if r.key_at(["refresh_token"]) is .Some(key) { key.expose().to_owned() } else { "" }
+    .Some(Given { token: token.expose().to_owned(), until: core.steps.from_now(ms), refresh, scope: core.shape.said(r.json, "scope") })
+}
+/// Google's reason for refusing a sign-in or an app. `None` when it was something else.
+priv fn refusal_in(came: core.calls.Came) -> Option<str> needs { core.calls.Keys, ground.text.Icu } {
+    let .Reply { reply } = came else { return .None }
+    if reply.status != 400 && reply.status != 401 { return .None }
+    let why = core.calls.said(core.calls.field(reply.json, ["error_description"]) ?? core.calls.field(reply.json, ["error"]) ?? "")
+    .Some(ground.text.without_end(if why == "" { "no reason given" } else { why }, "."))
+}
+
+pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (id, secret) = (core.signins.held(kept, "id"), core.signins.held_key(kept, "secret"))
+    let answer = ask_for_keys(id, secret, [("grant_type", "authorization_code"), ("code", came.code.clone()), ("redirect_uri", came.back.clone()), ("code_verifier", core.signins.held_key(kept, "verifier"))])
+    let .Some(keys) = given(answer) else {
+        fail core.signins.no(if refusal_in(answer) is .Some(why) { "Google did not accept this app: $why. Check the Client ID and the Client Secret, and that the app is of the type Desktop app." } else { failed(answer).sent.why() })
+    }
+    if keys.refresh == "" { fail core.signins.no("Google signed in without a key that lasts. Try again.") }
+    if keys.scope != "" && !keys.scope.split(" ").contains(SCOPE) { fail core.signins.no("Google signed in without the right to post videos. Try again and allow everything it asks for.") }
+    let who = core.calls.Ask { method: "GET", url: "${api()}/youtube/v3/channels?part=snippet&mine=true", headers: bearer(keys.token) }.go()
+    let .Some(r) = who.done() else { fail core.signins.no(failed(who).sent.why()) }
+    let all = core.shape.list(r.json, "items")
+    let channel = if all.is_empty() { "" } else { core.shape.said(all[0], "id") }
+    if channel == "" { fail core.signins.no("This Google account has no $NAME channel. Make one at youtube.com, then try again.") }
+    let snippet = core.shape.child(all[0], "snippet")
+    .{
+        id: "youtube:$channel", name: core.calls.field(snippet, ["customUrl"]) ?? core.calls.field(snippet, ["title"]) ?? channel.clone(), sign_in_until: .Some(core.steps.from_now(SIGN_IN_MS))
+        facts: core.senders.facts([("channel", channel), ("clientId", id), ("tokenUntil", keys.until)])
+        keys: core.signins.keys([("token", keys.token), ("refresh", keys.refresh), ("clientSecret", secret)])
+    }
+}
+
+/// Google's sign-in works for an hour. The key that renews it mostly stays the same.
+priv fn renewed(start: core.accounts.Account, force: bool) -> core.accounts.Account needs { core.steps.Sends } fails { core.steps.Stopped } {
+    core.steps.renewed(start, force, { a => core.steps.left(a.fact("tokenUntil")) > SPARE_MS }, { a =>
+        let came = ask_for_keys(a.fact("clientId"), a.key("clientSecret"), [("grant_type", "refresh_token"), ("refresh_token", a.key("refresh"))])
+        let .Some(keys) = given(came) else {
+            fail if refusal_in(came) is .Some(why) { core.steps.Stopped { sent: core.platforms.signed_out("Google no longer accepts this sign-in: $why. Connect $NAME again.") } } else { failed(came) }
+        }
+        let next = a.clone()
+        next.sign_in_until = .Some(core.steps.from_now(SIGN_IN_MS))
+        next.facts.insert("tokenUntil", keys.until.clone())
+        next.keys.insert("token", std.Redacted.new<str>(keys.token.clone()))
+        if keys.refresh != "" { next.keys.insert("refresh", std.Redacted.new<str>(keys.refresh.clone())) }
+        next
+    })?
+}
+
+fn bearer(token: str) -> Vec<(str, str)> { [("Authorization", "Bearer $token")] }
+
+/// One piece of work in an account's name. An upload can take longer than the hour that its sign-in lasts.
+struct Session { began: core.accounts.Account, account: core.accounts.Account }
+fn begun(a: core.accounts.Account) -> Session { Session { began: a.clone(), account: a.clone() } }
+/// `again`: YouTube has just refused the ones it got.
+fn Session.headers(mut s: Session, again: bool) -> Vec<(str, str)> needs { core.steps.Sends } fails { core.steps.Stopped } {
+    s.account = renewed(s.account, again)?
+    bearer(s.account.key("token"))
+}
+fn Session.ask(mut s: Session, a: core.calls.Ask) -> core.calls.Came needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let came = core.calls.Ask { headers: with(a.headers, s.headers(false)?), ..a.clone() }.go()
+    if !(came is .Reply { reply } && reply.status == 401) { return came }
+    core.calls.Ask { headers: with(a.headers, s.headers(true)?), ..a.clone() }.go()
+}
+fn with(a: [(str, str)], b: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(n.clone(), v.clone()) for (n, v) in a]
+    for (n, v) in b { out.push((n.clone(), v.clone())) }
+    out
+}
+fn Session.told<T>(s: Session, move answer: T) -> core.platforms.Told<T> { .{ answer, renewed: core.steps.changed(s.began, s.account) } }
+
+/// Asks nothing of the channel: a sign-in that can be renewed works.
+pub fn check(a: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> needs { core.steps.Sends } {
+    let next = renewed(a, true) catch { e => return .{ answer: e.sent.as_sign_in() } }
+    .{ answer: .Works, renewed: .Some(next) }
+}
+pub fn renew(a: core.accounts.Account) -> Option<core.accounts.Account> needs { core.steps.Sends } {
+    if core.steps.left(a.sign_in_until ?? "") > USED_AGAIN_MS { return .None }
+    // It has months left, so nobody is told when this does not work today.
+    (try renewed(a, true)).ok()
+}
+
+// --- What is out
+
+pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> needs { core.steps.Sends } {
+    let s = begun(a)
+    let came = s.ask(.{ method: "DELETE", url: core.steps.with_query("${api()}/youtube/v3/videos", [("id", id.clone())]) }) catch { e => return s.told(.Some(e.cannot())) }
+    let gone = came is .Reply { reply } && (reply.status == 200 || reply.status == 204 || reply.status == 404)
+    s.told(if gone { .None } else { .Some(failed(came).cannot()) })
+}
+
+/// A channel can hide a number. Then it is left out here too.
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Told<core.platforms.Reading> needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    let s = begun(a)
+    let came = s.ask(.{ method: "GET", url: core.steps.with_query("${api()}/youtube/v3/videos", [("part", "statistics"), ("id", id.clone())]) }) catch { e => fail e.cannot() }
+    let .Some(r) = came.done() else { fail failed(came).cannot() }
+    let all = core.shape.list(r.json, "items")
+    if all.is_empty() || core.shape.said(all[0], "id") == "" { fail core.platforms.Cannot { detail: "$NAME no longer has this video." } }
+    let n = core.shape.child(all[0], "statistics")
+    s.told(.{ likes: number_in(n, "likeCount"), replies: number_in(n, "commentCount"), views: number_in(n, "viewCount") })
+}
+priv fn number_in(v: std.json.Value, name: str) -> Option<u64> { if core.calls.field(v, [name.clone()]) is .Some(n) { ground.text.count(n) } else { .None } }

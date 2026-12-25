@@ -4,8 +4,7 @@
 // host manifest and surface.
 //
 // Source of truth:
-//   - skills-manifest.json (skill counts: marketingSkillCount = total - 1, totalSkillCount = total)
-//   - agents-manifest.json (agent count)
+//   - skills-manifest.json (skill count)
 //   - package.json (canonical name and version)
 //
 // Modes:
@@ -46,23 +45,12 @@ if (!skillKeys.includes("cmo")) {
   process.exit(1);
 }
 const totalSkillCount = skillKeys.length;
-const marketingSkillCount = totalSkillCount - 1;
 
-const agentsManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "agents-manifest.json"), "utf-8"));
-const agentKeys =
-  agentsManifest.agents && typeof agentsManifest.agents === "object"
-    ? Object.keys(agentsManifest.agents)
-    : null;
-if (!agentKeys || agentKeys.length === 0) {
-  console.error("[derive-counts] agents-manifest.json has no .agents entries - refusing to run.");
-  process.exit(1);
-}
-const agentCount = agentKeys.length;
-
-// Canonical strings derived from the counts.
-const PLUGIN_DESCRIPTION = `Agent-native marketing playbook CLI: ${totalSkillCount} skills, ${agentCount} research/review agents, brand memory, and /cmo orchestration.`;
-const PACKAGE_DESCRIPTION = `Agent-native marketing playbook: ${totalSkillCount} skills, ${agentCount} research/review agents, brand memory that compounds, plus a local Studio dashboard (beta). One install, then /cmo in Claude Code walks you through a 4-question setup wizard. CLI for the agent, Studio for the human.`;
-const CODEX_LONG_DESCRIPTION = `Install one CLI and give your agent ${marketingSkillCount} marketing skills, ${agentCount} research/review agents, persistent brand memory, native publishing workflows, and a local marketing studio.`;
+// Canonical strings derived from the count. The skills call the mktg command,
+// so every app's plugin page says where it comes from.
+const PLUGIN_DESCRIPTION = `${totalSkillCount} marketing skills, brand memory, and one place to start: /cmo. Needs the mktg command: npm i -g marketing-cli`;
+const PACKAGE_DESCRIPTION = `Turns your agent app, such as Claude Code or Codex, into the marketing officer of a business you run alone: ${totalSkillCount} skills, and a local Studio where you say yes or no.`;
+const LONG_DESCRIPTION = `Give your agent ${totalSkillCount} marketing skills, brand memory that lasts between sessions, publishing workflows, and a local marketing studio. The skills call the mktg command, so install it too: npm i -g marketing-cli`;
 
 // ---------------------------------------------------------------------------
 // JSON field patches across all 14-host native manifests
@@ -95,7 +83,7 @@ const JSON_PATCHES = [
     { path: ["name"], value: canonicalName },
     { path: ["version"], value: canonicalVersion },
     { path: ["description"], value: PLUGIN_DESCRIPTION },
-    { path: ["interface", "longDescription"], value: CODEX_LONG_DESCRIPTION },
+    { path: ["interface", "longDescription"], value: LONG_DESCRIPTION },
   ] },
   { file: ".cursor-plugin/plugin.json", required: true, patches: [
     { path: ["name"], value: canonicalName },
@@ -111,7 +99,7 @@ const JSON_PATCHES = [
     { path: ["name"], value: canonicalName },
     { path: ["version"], value: canonicalVersion },
     { path: ["description"], value: PLUGIN_DESCRIPTION },
-    { path: ["interface", "longDescription"], value: CODEX_LONG_DESCRIPTION },
+    { path: ["interface", "longDescription"], value: LONG_DESCRIPTION },
   ] },
   { file: ".grok-plugin/plugin.json", required: true, patches: [
     { path: ["name"], value: canonicalName },
@@ -223,29 +211,23 @@ if (CHECK_MODE) {
 // Markdown / TS surface patches - anchored regex on count tokens.
 // ---------------------------------------------------------------------------
 
+// The Studio docs count /cmo on its own: "50 marketing skills + `/cmo`".
+const besideCmo = `${totalSkillCount - 1} marketing skills`;
+
 /** @type {Array<{file: string, replacements: Array<{pattern: RegExp, replacement: string}>}>} */
 const TEXT_PATCHES = [
   {
     file: "studio/README.md",
     replacements: [
-      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: `${marketingSkillCount} marketing skills` },
+      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: besideCmo },
       { pattern: /(\d+)\s+skills(\s+\+\s+studio launcher)/g, replacement: `${totalSkillCount} skills$2` },
     ],
   },
   {
     file: "studio/CLAUDE.md",
     replacements: [
-      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: `${marketingSkillCount} marketing skills` },
+      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: besideCmo },
       { pattern: /\b(\d+)\s+skills(?![-\w)])/g, replacement: `${totalSkillCount} skills` },
-    ],
-  },
-  {
-    file: "studio/app/layout.tsx",
-    replacements: [
-      {
-        pattern: /(powered by \/cmo[^"]*?)(\d+)(\s+skills)/g,
-        replacement: `$1${totalSkillCount}$3`,
-      },
     ],
   },
 ];
@@ -278,7 +260,7 @@ if (CHECK_MODE) {
     for (const d of drifts) console.error(`  - ${d}`);
     process.exit(1);
   }
-  console.log(`[derive-counts] --check OK: ${marketingSkillCount} marketing + 1 orchestrator = ${totalSkillCount} skills, ${agentCount} agents, v${canonicalVersion} across all host manifests.`);
+  console.log(`[derive-counts] --check OK: ${totalSkillCount} skills, v${canonicalVersion} across all host manifests.`);
 } else {
-  log(`done. counts: ${marketingSkillCount} marketing skills + 1 orchestrator = ${totalSkillCount} total. files touched: ${touched}.`);
+  log(`done. ${totalSkillCount} skills. files touched: ${touched}.`);
 }

@@ -1,0 +1,93 @@
+/// `mktg tool`: runs one of the small tools of others. What it changes, sends or spends needs the person's yes to
+/// exactly that request. The rules are [[core.tools]].
+namespace mktg.tool
+
+const YES: [str; 2] = ["--yes-by", "--said"]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shown { name: str, description: str, required_env: Vec<str>, env_status: std.json.Value, commands: std.json.Value }
+@derive(std.Json)
+struct Listed { tools: Vec<Shown> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Ended { tool: str, exit_code: u8 }
+@derive(std.Json)
+struct Said { stdout: str }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process, std.sys.Signals } fails { core.Refusal } {
+    let args = without_yes(c.typed)
+    let folder = "${mktg.place.Package.root()}/${core.tools.FOLDER}"
+    let tools = core.tools.all(mktg.place.Package.root())?
+    if args.is_empty() || args.contains("--list") || args[0] == "list" { return list(tools) }
+    let name = args[0].clone()
+    core.resource_id(name, "tool")?
+    let tool = for t in tools { if t.name == name { break t.clone() } } else { fail core.not_found("tool '$name'", ["mktg tool --list"]) }
+
+    let words: Vec<str> = [args[i].clone() for i in 1..args.len() if args[i] != "--"]
+    let js = std.sys.which("bun", .BinaryOnly) ?? std.sys.which("node", .BinaryOnly) ?? fail core.missing("mktg tool needs Bun or Node, and neither is on this computer", ["Install Node from https://nodejs.org, or Bun from https://bun.sh"])
+    let runner = core.tools.Runner { js, folder, env: mktg.place.settings_of_programs() }
+    let asked = core.tools.asked(name, words)
+    let kind = tool.kind(asked.words)
+    if c.shared.dry { words.push("--dry-run") }
+    let .Some(kind) = (if words.contains("--dry-run") { Option<core.gate.Kind>.None } else { kind }) else { return go(c, runner, tool, words)? }
+
+    let keys = [std.sys.Env.var(k) ?? "" for k in tool.env]
+    for k in tool.optional_env { keys.push(std.sys.Env.var(k) ?? "") }
+    let leaves = runner.leaves(tool, kind, asked, words, keys) catch { core.tools.Failed { why } => fail core.invalid(why, []) }
+    if kind == .Sends && core.tools.who_said_no(c.shared.cwd, leaves) is .Some(why) { fail core.invalid(why, []) }
+    let typed = c.yes()
+    typed.passed = passed(c.typed)
+    let yes = core.gate.Ask {
+        place: .Project { root: c.shared.cwd.clone() }, subject: "tool $name ${std.text.join(asked.words, " ")}", kind, about: [core.tools.in_words(tool, words)]
+        say: match kind {
+            .Sends => "Shall I send this with $name, exactly as it is here?"
+            .Changes => "Shall I make this change in $name?"
+            .Spends => "Shall I do this in $name? It is about money, and the amount is above."
+        }
+    }.granted(typed, { => .Ok(core.gate.Seen { leaves: [leaves.clone()] }) })?
+    let done = try go(c, runner, tool, words)
+    yes.came(match done { .Ok(_) => "$name took it.", .Err(r) => core.tools.without_addresses(r.message) })
+    done?
+}
+
+priv fn list(tools: Vec<core.tools.Tool>) -> mktg.output.Done needs { std.sys.Env } {
+    let all = Listed { tools: [] }
+    for t in tools {
+        let set = ground.js.ours("{}")
+        for k in t.env { set = core.shape.with(set, k, ground.js.of(std.sys.Env.var_non_empty(k) is .Some(_))) }
+        all.tools.push(.{ name: t.name.clone(), description: t.description.clone(), required_env: t.env.clone(), env_status: set, commands: t.commands.clone() })
+    }
+    .{ json: std.json.encode(all) }
+}
+
+/// At a terminal the tool speaks for itself.
+priv fn go(c: mktg.call.Call, r: core.tools.Runner, t: core.tools.Tool, words: Vec<str>) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process, std.sys.Signals } fails { core.Refusal } {
+    if !c.shared.json {
+        let argv = [r.js.clone(), r.path(t)].to_vec()
+        for w in words { argv.push(w.clone()) }
+        let code = mktg.place.beside(argv, [])
+        if code != 0 { fail core.invalid("exit $code", []) }
+        return .{ json: std.json.encode(Ended { tool: t.name.clone(), exit_code: 0 }) }
+    }
+    let text = ground.text.trim(r.call(t, words) catch { core.tools.Failed { why } => fail core.invalid(why, []) })
+    .{ json: if text == "" { "{}" } else if ground.js.or_none(text) is .Some(v) { ground.js.compact(v) } else { std.json.encode(Said { stdout: text }) } }
+}
+
+/// The yes is for mktg. No tool may take a name for an id.
+priv fn without_yes(args: Vec<str>) -> Vec<str> {
+    [args[i].clone() for i in 0..args.len() if !is_yes(args[i]) && !(i > 0 && YES.any({ y => y == args[i - 1] }))]
+}
+priv fn is_yes(word: str) -> bool { YES.any({ y => word == y || word.starts_with("$y=") }) }
+
+priv fn passed(args: Vec<str>) -> Option<core.gate.Passed> {
+    if !args.view_of().any({ a => is_yes(a) }) { return .None }
+    .Some(.{ by: value(args, YES[0]), said: value(args, YES[1]) })
+}
+priv fn value(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() {
+        if ground.text.after(args[i], "$name=") is .Some(v) { return v }
+        if args[i] == name && i + 1 < args.len() && !args[i + 1].starts_with("--") { return args[i + 1].clone() }
+    }
+    ""
+}

@@ -1,0 +1,210 @@
+/// Find: one sentence, or one of four other ways to begin. The words it was read as and the price
+/// stand under it before anything is asked, and what was found is shown before anything is saved.
+namespace studio
+
+/// A way, its name, what its field is for, and an example.
+const WAYS: [(str, str, str, str); 5] = [
+    ("companies", "Companies", "Who to look for", "20 coffee roasters in Ontario that sell online")
+    ("people", "People", "Who to look for", "Heads of marketing at coffee roasters in Ontario")
+    ("similar", "Like these", "Sites of companies they should be like", "harbour.example, northroast.example")
+    ("news", "In the news", "What happened to them", "Coffee roasters that opened a new shop")
+    ("list", "Your own list", "One company's site", "harbour.example")
+]
+
+/// A word of the search, its name, what it is called without one, and the ways that have it.
+pub const SEARCHED: [(str, str, str, str); 5] = [
+    ("limit", "How many", "", "companies people similar news"), ("role", "Job", "Any job", "people")
+    ("words", "Words", "Any words", "companies people news"), ("industry", "Industry", "Any industry", "companies people")
+    ("place", "Place", "Any place", "companies people")
+]
+
+/// So many of those that were found are shown.
+const SHOWN: u64 = 50
+
+/// Long enough for a price. A list is brought and not looked for.
+pub fn Wish.can_be_read(w: Wish) -> bool { w.way != "list" && std.text.grapheme_count(w.say.trim()) >= 3 }
+
+priv fn Filters.is(f: Filters, word: str) -> str {
+    match word { "limit" => "${f.limit}", "role" => f.role.clone(), "words" => f.words.clone(), "industry" => f.industry.clone(), _ => f.place.clone() }
+}
+
+pub fn find_leads(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
+    let look = s.look
+    let wish = s.leads.wish.clone()
+    let at = WAYS.find_index({ w => w.0 == wish.way }) ?? 0
+    v.spacer("over-ways", .Fill, .Fixed(24.0))
+    in_column(mut v, "how", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+      v.describe(0u8, WAYS_TO_BEGIN)
+      wrapped(mut v, "ways", [34.0 + v.measure_text(w.1, ui.Font.sized(14.0, STRONG)) for w in WAYS], 8.0, 8.0, room) { mut v, i =>
+        pill(mut v, look, WAYS[i].0, i == at, .Leads { what: .Way { way: WAYS[i].0.clone() } }) { mut v => words(mut v, "name", WAYS[i].1, STRONG, 14.0, look.ink) }
+        v.describe(if i == at { ui.SELECTED } else { 0u8 }, "")
+      }
+    }
+    v.spacer("over-ask", .Fill, .Fixed(14.0))
+    v.col("ask", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        if wish.way == "list" { own_list(s, mut v, at); return }
+        let plan: Option<FindPlan> = if s.leads.reading is .Some(said) && said is .Plan { plan } { .Some(plan.clone()) } else { .None }
+        let enter: Msg = if plan is .Some(p) && p.can_be_bought() { .Decide { what: .Leads { what: .Find { ask: wish.clone() } } } } else { .Blur }
+        v.stack("entry", ui.Box { w: .Fill, h: .Fixed(48.0) }) { mut v =>
+            v.col("shadow", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(6.0) }) { mut v => v.rect("box", ui.Box { style: composer_shadow(look, mut v, 14.0), w: .Fill, h: .Fill }) }
+            let shape = v.style(ui.Style { corners: .Rounded, radius: 20.0, ..field_edge(look, words_of_example(v.scope_id().child("field"))) })
+            v.row("field", ui.Box { style: shape, w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                example(mut v, look, WAYS[at].2, WAYS[at].3, wish.say, enter.clone(), .Blur) { move text => .Leads { what: .Say { text } } }
+            }
+        }
+        let .Some(p) = plan else { why_no_price(s, mut v, wish); return }
+        read_as(mut v, look, wish.way, p.filters, room)
+        if !p.can_be_bought() {
+            let ask = ToAsk { text: "Find these for Leads, on public pages, and add them: ${p.ask}" }
+            buy_line(mut v, look, p.price, v.measure_text("Ask your CMO to look", ui.Font.sized(14.0, STRONG)) + 32.0, room) { mut v => ask_cmo(s, mut v, "Ask your CMO to look", ask, true) }
+        } else {
+            let act = s.do_act("find", "Find them", true, .Leads { what: .Find { ask: wish.clone() } })
+            buy_line(mut v, look, p.price, button_width(mut v, act), room) { mut v => button(mut v, look, act) }
+        }
+    }
+    if now.search is .Some(search) { if search.state == "searching" { looking(mut v, look, search) } else { what_was_found(s, mut v, search, room) } }
+}
+
+/// A source can be asked, so it can begin.
+priv fn FindPlan.can_be_bought(p: FindPlan) -> bool { p.price.any({ one => one.can }) }
+
+/// Until the price is known, or where it cannot be said.
+priv fn why_no_price(s: Studio, mut v: ui.View<Msg>, wish: Wish) {
+    let look = s.look
+    match s.leads.reading {
+        .Some(said) => match said {
+            .No { why } => small_lines(mut v, "why", ended(why), COLUMN, look.ink_3)
+            .OnPage => flow(mut v, "why", [Bit { text: "$ON_PAGE ", ink: look.ink_3 }, Bit { text: "Open its page", ink: look.ink_2, msg: .Some(.Web { to: "/leads/find" }) }], COLUMN, 13.0, LINE)
+            .Plan { .. } => ()
+        }
+        .None => small_lines(mut v, "why", "Say it in your own words. The price stands here before anything is asked.", COLUMN, look.ink_3)
+    }
+}
+
+/// The words of the search. Each one can be changed.
+priv fn read_as(mut v: ui.View<Msg>, look: Look, way: str, filters: Filters, room: f32) {
+    let font = ui.Font.sized(13.0, STRONG)
+    // Its word, what stands on it, and what it is now. A site has no word.
+    let of: Vec<(str, str, str)> = if way == "similar" { [("", site.clone(), "") for site in filters.like] } else { [] }
+    for (word, _, any, ways) in SEARCHED {
+        if !std.text.split(ways, " ").contains(way) { continue }
+        let is = filters.is(word)
+        of.push((word.clone(), if word == "limit" { "Up to $is" } else if is.is_empty() { any.clone() } else { is.clone() }, is))
+    }
+    wrapped(mut v, "read-as", [std.f32.min(22.0 + v.measure_text(o.1, font), room) for o in of], 9.0, 9.0, room) { mut v, i =>
+        let (word, name, is) = of[i]
+        let key = if word.is_empty() { "site-$i" } else { word.clone() }
+        let id = v.scope_id().child(key)
+        chip(mut v, look, key, if word.is_empty() { .None } else { .Some(.Leads { what: .Open { menu: .Word { word: word.clone(), now: is.clone() }, at: id, is_left: true } }) }) { mut v => words(mut v, "name", fitted(mut v, name, room - 22.0, STRONG, 13.0), STRONG, 13.0, look.ink) }
+    }
+}
+
+/// The press that spends, and beside it what each source would take at most.
+priv fn buy_line(mut v: ui.View<Msg>, look: Look, price: Vec<Price>, wide: f32, room: f32, press: |mut ui.View<Msg>| -> ()) {
+    let wides: Vec<f32> = [wide]
+    for p in price { wides.push(std.f32.min(v.measure_text(p.line(), ui.Font.sized(13.0, TEXT)) + 1.0, room)) }
+    wrapped(mut v, "buy", wides, 12.0, 4.0, room) { mut v, i =>
+        if i == 0 { press(mut v) } else { in_column(mut v, "price-$i", ui.Box { w: .Fixed(wides[i]), h: .Hug }) { mut v => flow(mut v, "is", price[i - 1].sentence(look), wides[i] + 1.0, 13.0, LINE) } }
+    }
+}
+
+priv fn own_list(s: Studio, mut v: ui.View<Msg>, at: u64) {
+    let look = s.look
+    paragraph(mut v, "why", "A CSV file with a column for the name or the site. You see what is in it before anything is saved, and it stays on this computer.", look.ink)
+    button(mut v, look, Act { key: "choose", name: while_busy(s.is_saving({ d => d is .Bring { .. } }), "Choose the file"), msg: .AskFile { what: .LeadList }, is_go: true })
+    entry_with(s, mut v, Typing { what: "lead-site", hint: "Or one at a time: ${WAYS[at].3}", name: WAYS[at].2.clone() }, while_busy(s.is_saving({ d => d is .Add { .. } }), "Add"), false, .Leads { what: .SaveSite })
+}
+
+priv fn looking(mut v: ui.View<Msg>, look: Look, search: Search) {
+    let asked = [p.name.clone() for p in search.price if p.can]
+    let who = if asked.len() == 0 { "Your sources" } else { std.text.join(asked, " and ") }
+    next_of(mut v, look, "Looking for ${search.ask}", "$who ${if asked.len() > 1 { "are" } else { "is" }} asked now. This takes a minute or two, and goes on if you leave.") { mut v =>
+        v.spacer("over-bar", .Fill, .Fixed(8.0))
+        v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 3.0 }), w: .Fill, h: .Fixed(6.0) })
+    }
+}
+
+/// Those that were ticked off, as the core names them: by their site, or by what is left of their name.
+pub fn LeadsDesk.leaves_out(d: LeadsDesk, search: Search) -> Vec<str> {
+    [search.found[n].site.clone() ?? d.names.get_cloned(search.found[n].name) ?? search.found[n].name.clone() for n in d.left_out if n < search.found.len()]
+}
+
+/// The Mac takes the names apart.
+pub fn Studio.take_names_apart(mut s: Studio) needs { Views } {
+    let .Some(now) = s.leads.now else { return }
+    let .Some(search) = now.search else { return }
+    for one in search.found {
+        if one.site is .Some(_) || s.leads.names.contains(one.name) { continue }
+        let into: [u8; 512] = [0; 512]
+        let n = Views.lead_name(std.bytes.of_str(one.name).view_of(), mut into)
+        s.leads.names.insert(one.name.clone(), if n > 0 { text_in(into[0..n.to_u64()]) } else { one.name.clone() })
+    }
+}
+
+priv fn text_in(from: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(from)
+    out.into_str_lossy()
+}
+
+/// The first letters of a text, `most` of them.
+priv fn start_of(text: str, most: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..most { if at >= text.len() { break }; at = std.text.next_grapheme(text, at) }
+    text[0..at].clone()
+}
+
+priv fn what_was_found(s: Studio, mut v: ui.View<Msg>, search: Search, room: f32) {
+    let look = s.look
+    let n = search.found.len()
+    let is_news = search.way == "news"
+    let name = if n == 0 { "Nothing found" } else if is_news { several(n, "piece of news", "pieces of news") } else { "${companies(n)} found" }
+    let cost = if search.way == "list" { "" } else { " ${search.cost.paid()}" }
+    let hidden = if search.hidden > 0 { " ${count(search.hidden)} asked not to be written to, and ${if search.hidden == 1 { "is" } else { "are" }} left out." } else { "" }
+    let keep = Decision.Leads { what: .Keep { leave_out: s.leads.leaves_out(search) } }
+    block_beside(mut v, look, "found", name, "${ended(search.ask)}$cost$hidden", if search.found.is_empty() { .None } else { .Some(6.0) }, { mut v =>
+        if n == 0 { return }
+        if is_news { ask_cmo(s, mut v, "Ask your CMO to add them", ToAsk { text: "Add the companies that this news in Leads is about", about: search.ask.clone() }, true) }
+            else { do_button(s, mut v, "keep", "Put ${count(n - std.num.min(s.leads.left_out.len(), n))} into the table", true, keep) }
+    }) { mut v =>
+        for i in 0..search.trouble.len() { in_column(mut v, "trouble-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(2.0, 4.0) }) { mut v => paragraph(mut v, "is", ended(search.trouble[i]), look.ink_3) } }
+        rows(mut v, look, "rows") { mut v => for i in 0..std.num.min(n, SHOWN) { one_found(mut v, look, i, search.found[i], !s.leads.left_out.contains(i), !is_news, room) } }
+        if n > SHOWN { small_lines(mut v, "more", "And ${count(n - SHOWN)} more like these.", room, look.ink_3) }
+    }
+}
+
+priv fn one_found(mut v: ui.View<Msg>, look: Look, nth: u64, f: LeadFound, is_ticked: bool, can_choose: bool, room: f32) {
+    let is_small = v.vp().w <= SMALL
+    // In a small window the link has a line of its own, unless there is nothing to tick.
+    let is_under = is_small && can_choose
+    let gap = if is_small { 34.0 } else { 14.0 }
+    let about: Vec<str> = []
+    if f.have { about.push("In the table already") }
+    if f.place is .Some(place) { about.push(place.clone()) }
+    if f.people is .Some(people) { about.push("$people people") }
+    if f.industry is .Some(industry) { about.push(industry.clone()) }
+    about.push("From ${std.text.join(f.from, " and ")}")
+    let (name, to) = if f.site is .Some(site) { (site.clone(), "https://$site") } else { ("Open", f.url.clone() ?? "") }
+    let link = fitted(mut v, name, if is_under { room - 30.0 } else { room * 0.4 }, TEXT, 14.0)
+    let aside = if is_under { 0.0 } else { gap + v.measure_text(link, ui.Font.sized(14.0, TEXT)) }
+    let wide = room - aside - (if can_choose { 30.0 } else { 0.0 })
+    in_column(mut v, "found-$nth", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, gap, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: if is_under { 4.0 } else { 10.0 } } }) { mut v =>
+            in_row(mut v, "pick", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                if can_choose { v.on_click(.Leads { what: .Tick { nth } }); v.describe(if is_ticked { ui.CHECKED } else { 0u8 }, ""); tick(mut v, look, is_ticked) }
+                in_column(mut v, "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    in_column(mut v, "said", ui.Box { style: v.style(ui.Style { opacity: if is_ticked { 1.0 } else { 0.55 } }), w: .Fill, h: .Hug }) { mut v =>
+                        cut(mut v, "name", f.name, wide, STRONG, 14.0, look.ink)
+                        if f.what is .Some(what) { cut(mut v, "what", what, wide, TEXT, 14.0, look.ink) }
+                        if is_small { small_lines(mut v, "about", std.text.join(about, ". "), wide, look.ink_3) } else { one_line(mut v, "about") { mut v => cut(mut v, "is", std.text.join(about, ". "), wide, TEXT, 13.0, look.ink_3) } }
+                    }
+                }
+            }
+            if !is_under { its_link(mut v, look, link, to) }
+        }
+        if is_under { in_row(mut v, "there", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 30.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => its_link(mut v, look, link, to) } }
+        line(mut v, "under", look)
+    }
+}
+
+priv fn its_link(mut v: ui.View<Msg>, look: Look, name: str, to: str) { if to.is_empty() { words(mut v, "link", name, TEXT, 14.0, look.ink_3) } else { link_of(mut v, "link", name, TEXT, 14.0, look.ink_2, .Browse { url: to.clone() }) } }

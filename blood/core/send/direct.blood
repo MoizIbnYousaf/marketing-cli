@@ -1,0 +1,154 @@
+/// The real places, one line for each. A place that is not here yet is a sure no.
+namespace core.platforms
+
+/// What a sender uses: the one way to ask, the clock, the files of the post, and this computer's own accounts.
+pub bundle Outside = { core.calls.Calls, core.Place, ground.files.Turns, ground.p256.Signing, ground.text.Icu }
+
+/// `env`: the settings this program was started with, taken once, because a post may go out on any thread.
+pub layer Direct(env: std.sys.EnvMap): Platforms needs { Outside } {
+    fn problem(place: str, draft: core.sending.Draft, account: Option<core.accounts.Account>) -> Option<str> {
+        provide { std.sys.Env.Fixed(env.clone()) } { trouble(place, draft, account) }
+    }
+    fn size(place: str, text: str, account: Option<core.accounts.Account>) -> Size {
+        match place {
+            "bluesky" => core.bluesky.size(text)
+            "instagram" => core.instagram.size(text)
+            "linkedin" => core.linkedin.size(text)
+            "mastodon" => core.mastodon.size(text, account)
+            "threads" => core.threads.size(text)
+            "x" => Size { letters: core.x.size(text), most: .Some(core.x.LETTERS) }
+            "discord" => core.discord.size(text)
+            "slack" => core.slack.size(text)
+            "telegram" => core.telegram.size(text)
+            "youtube" => core.youtube.size(text)
+            _ => Size { letters: std.text.char_count(text), most: .None }
+        }
+    }
+    fn repeats(place: str) -> bool { place == "bluesky" }
+    fn send(job: Job) -> Told<Sent> {
+        knows(job.account)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match job.account.platform {
+                "bluesky" => core.bluesky.send(job)
+                "instagram" => core.instagram.send(job)
+                "linkedin" => Told { answer: core.linkedin.send(job) }
+                "mastodon" => Told { answer: core.mastodon.send(job) }
+                "threads" => core.threads.send(job)
+                "x" => core.x.send(job)
+                "discord" => Told { answer: core.discord.send(job) }
+                "slack" => Told { answer: core.slack.send(job) }
+                "telegram" => Told { answer: core.telegram.send(job) }
+                "youtube" => core.youtube.send(job)
+                p => Told { answer: no(unknown(p)) }
+            }
+        }
+    }
+    fn look_up(job: Job) -> Told<Found> {
+        knows(job.account)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match job.account.platform {
+                "bluesky" => Told { answer: core.bluesky.look_up(job) }
+                "instagram" => Told { answer: core.instagram.look_up(job) }
+                "linkedin" => Told { answer: core.linkedin.look_up(job) }
+                "mastodon" => Told { answer: core.mastodon.look_up(job) }
+                "threads" => Told { answer: core.threads.look_up(job) }
+                "x" => Told { answer: core.x.look_up(job) }
+                "youtube" => core.youtube.look_up(job)
+                p => Told { answer: .NobodyKnows { detail: "${core.places.name(p)} does not say which posts came from here. Look there." } }
+            }
+        }
+    }
+    fn take_down(a: core.accounts.Account, id: str) -> Told<Option<Cannot>> {
+        knows(a)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match a.platform {
+                "bluesky" => core.bluesky.take_down(a, id)
+                "linkedin" => Told { answer: core.linkedin.take_down(a, id) }
+                "mastodon" => Told { answer: core.mastodon.take_down(a, id) }
+                "threads" => Told { answer: core.threads.take_down(a, id) }
+                "x" => core.x.take_down(a, id)
+                "discord" => Told { answer: core.discord.take_down(a, id) }
+                "telegram" => Told { answer: core.telegram.take_down(a, id) }
+                "youtube" => core.youtube.take_down(a, id)
+                p => Told { answer: .Some(Cannot { detail: "${core.places.name(p)} does not let mktg take a post down. Do it there." }) }
+            }
+        }
+    }
+    fn results(a: core.accounts.Account, id: str) -> Told<Reading> fails { Cannot } {
+        knows(a)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match a.platform {
+                "bluesky" => core.bluesky.results(a, id)?
+                "instagram" => Told { answer: core.instagram.results(a, id)? }
+                "mastodon" => Told { answer: core.mastodon.results(a, id)? }
+                "threads" => Told { answer: core.threads.results(a, id)? }
+                "x" => core.x.results(a, id)?
+                "youtube" => core.youtube.results(a, id)?
+                p => fail Cannot { detail: "${core.places.name(p)} does not say what people did with a post." }
+            }
+        }
+    }
+    fn check(a: core.accounts.Account) -> Told<SignIn> {
+        knows(a)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match a.platform {
+                "bluesky" => core.bluesky.check(a)
+                "instagram" => core.instagram.check(a)
+                "linkedin" => Told { answer: core.linkedin.check(a) }
+                "mastodon" => Told { answer: core.mastodon.check(a) }
+                "threads" => core.threads.check(a)
+                "x" => core.x.check(a)
+                "discord" => Told { answer: core.discord.check(a) }
+                "slack" => Told { answer: core.slack.check(a) }
+                "telegram" => Told { answer: core.telegram.check(a) }
+                "youtube" => core.youtube.check(a)
+                p => Told { answer: .NobodyKnows { detail: unknown(p) } }
+            }
+        }
+    }
+    fn renew(a: core.accounts.Account) -> Option<core.accounts.Account> {
+        knows(a)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match a.platform {
+                "instagram" => core.instagram.renew(a)
+                "threads" => core.threads.renew(a)
+                "x" => core.x.renew(a)
+                "youtube" => core.youtube.renew(a)
+                _ => .None
+            }
+        }
+    }
+    fn sign_out(a: core.accounts.Account) {
+        knows(a)
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match a.platform {
+                "bluesky" => core.bluesky.sign_out(a)
+                "mastodon" => core.mastodon.sign_out(a)
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Why this draft cannot go there, for whoever sends nothing and only wants to know. It asks nobody.
+pub fn trouble(place: str, draft: core.sending.Draft, account: Option<core.accounts.Account>) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    match place {
+        "bluesky" => core.bluesky.problem(draft)
+        "instagram" => core.instagram.problem(draft)
+        "linkedin" => core.linkedin.problem(draft)
+        "mastodon" => core.mastodon.problem(draft, account)
+        "threads" => core.threads.problem(draft)
+        "x" => core.x.problem(draft)
+        "discord" => core.discord.problem(draft)
+        "slack" => core.slack.problem(draft)
+        "telegram" => core.telegram.problem(draft)
+        "youtube" => core.youtube.problem(draft)
+        _ => .Some(unknown(place))
+    }
+}
+
+/// A place may say anything in its answer, also a key of another account. This one may have keys that the file has not.
+priv fn knows(a: core.accounts.Account) needs { Outside } {
+    core.calls.know(a)
+    core.calls.know_everybody(core.Place.home())
+}

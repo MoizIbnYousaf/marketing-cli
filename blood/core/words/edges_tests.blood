@@ -1,0 +1,9 @@
+namespace core.edges
+
+test "a word on its own is found, and never inside another one" {
+    for (text, word, there) in [
+        ("The enterprise plan", "enterprise", true), ("ENTERPRISE", "enterprise", true), ("enterprises", "enterprise", false), ("made", "ad", false)
+        ("Acme Corp.", "Acme Corp", true), ("next-generation", "Next-Generation", true), ("a (b", "(b", true), ("caf\u{e9}s", "caf\u{e9}", false)
+        ("这是廉价咖啡", "廉价", true), ("オンライン", "ライン", false), ("ラインです", "ライン", true), ("커피를", "커피", true), ("아커피", "커피", false), ("Harbor는", "Harbor", true)
+    ] { assert finder(word).test(text) == there }
+}

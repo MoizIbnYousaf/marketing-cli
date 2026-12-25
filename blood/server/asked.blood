@@ -1,0 +1,244 @@
+/// A request as plain values, read and checked in the same way for every address.
+namespace server.asked
+
+pub struct Asked {
+    /// What the path names: `12` in `/api/posts/12/ask`.
+    pub name: str
+    /// The second one, in `/api/teardowns/:domain/pictures/:id`. "" where the path has only one.
+    pub below: str = ""
+    /// Checked against the schema of the address. Null when it takes none.
+    pub body: std.json.Value
+    pub is_person: bool
+    /// Its connection. A command that works for the caller stops when they hang up.
+    pub conn: http.ConnId
+    /// Do all of it, and take it back.
+    pub dry: bool
+    /// The part of a file that is asked for: `bytes=0-99`.
+    pub range: Option<str> = .None
+    /// The caller reads a list line by line.
+    priv by_line: bool
+    priv query: Vec<(str, str)>
+    /// It came through the list of actions.
+    priv is_action: bool = false
+    /// The yes that an agent typed for the person. It counts for nothing here: [[server.their_yes]] holds it against what
+    /// they were shown.
+    pub typed: Option<core.gate.Passed> = .None
+    /// That yes, once it has passed. Only [[server.their_yes]] sets it.
+    pub theirs: Option<core.gate.Passed> = .None
+}
+
+/// The only body that may be left out.
+const MAY_BE_EMPTY: [str; 2] = ["POST /api/posts/:id/skip", "POST /api/brand/reset"]
+/// It counts the posts that wait for the account before anybody says yes, so it asks for the yes itself.
+const ASKS_ITSELF: str = "DELETE /api/accounts/:id"
+/// The list names the pages of now. The older names are still understood, see [[server.screen.navigate]].
+const TAKES_OLD_NAMES: str = "POST /api/navigate"
+const ANY_TAB: str = "{\"tab\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}}"
+
+/// What stands after the `?`, or `.None` when that cannot be read.
+pub fn query_of(req: http.Request) -> Option<Vec<(str, str)>> { (try http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))).ok() }
+
+/// What the path names at its first place, or its second.
+pub fn named(req: http.Request, i: u64) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, req.param(i) ?? "")
+    out
+}
+
+pub fn of(req: http.Request, conn: http.ConnId, row: server.table.Row, name: str) -> Asked needs { server.guard.Door } fails { core.Refusal } {
+    let query = query_of(req) ?? fail core.invalid("The part of the address after ? cannot be read", ["Check it against GET /api/schema"])
+    let a = Asked {
+        conn, name: name.clone(), below: named(req, 1), body: .Null, is_person: server.guard.is_person(req), dry: false
+        by_line: row.is_list && (req.header("accept") ?? "").contains("application/x-ndjson"), query, range: if req.header("range") is .Some(r) { .Some(r.clone()) } else { .None }
+    }
+    a.dry = a.text("dryRun") == .Some("true")
+    if row.confirm && row.name != ASKS_ITSELF && a.text("confirm") != .Some("true") {
+        fail core.Refusal {
+            code: "CONFIRM_REQUIRED", exit: 2, message: "This route is destructive and requires explicit confirmation"
+            fixes: ["Add ?confirm=true to the URL to confirm this destructive action"]
+        }
+    }
+    if row.body is .Some(schema) {
+        let is_empty = MAY_BE_EMPTY.any({ n => n == row.name }) && std.text.from_utf8_lossy(req.body_bytes()).trim() == ""
+        a.body = if is_empty { std.json.object().finish() } else { server.body.read(req.body_bytes(), if row.name == TAKES_OLD_NAMES { with_any_tab(schema) } else { schema.clone() }, row.most)? }
+    }
+    a
+}
+
+/// The window in this same program asks, see [[server.near]]: it is the person, and nobody's connection.
+pub fn near(row: server.table.Row, name: str, query: str, input: Option<str>) -> Asked fails { core.Refusal } {
+    let a = Asked { conn: http.ConnId { slot: 0, gen: 0 }, name: name.clone(), body: .Null, is_person: true, dry: false, by_line: false, query: (try http.parse_query_pairs(query)).ok() ?? [] }
+    a.dry = a.text("dryRun") == .Some("true")
+    if input is .Some(text) && row.body is .Some(schema) { a.body = server.body.read(std.bytes.of_str(text).view_of(), schema, row.most)? }
+    a
+}
+
+/// An internal person-only JSON call from the native window that is not in the public route table.
+pub fn own(input: str) -> Asked {
+    Asked { conn: http.ConnId { slot: 0, gen: 0 }, name: "", body: ground.js.or_null(input), is_person: true, dry: false, by_line: false, query: [] }
+}
+
+priv fn with_any_tab(schema: std.json.Value) -> std.json.Value {
+    let fields = core.shape.merged(core.shape.child(schema, "properties"), ground.js.ours(ANY_TAB))
+    let out = std.json.object()
+    out.push("properties", fields)
+    core.shape.merged(schema, out.finish())
+}
+
+/// The same request about what its body names, and from the agent that signed it: an agent in the person's
+/// own browser is still not the person.
+pub fn Asked.by_its_body(a: Asked) -> Asked {
+    let out = a.clone()
+    out.is_person = a.is_person && a.maybe("agent") is .None
+    out.is_action = true
+    out.name = match a.body.get_view("id") { .Some(.Str { value }) => value.clone(), .Some(_) => "${a.number("id") ?? 0}", .None => "" }
+    out
+}
+
+/// Without the yes that came along: what is left is the input.
+pub fn Asked.without_yes(a: Asked) -> Asked {
+    let out = a.clone()
+    if a.body.get_view("yesBy") is .None && a.body.get_view("said") is .None { return out }
+    out.typed = .Some(core.gate.Passed { by: a.must("yesBy"), said: a.must("said") })
+    let rest: Vec<str> = [n.clone() for n in core.shape.names(a.body) if n != "yesBy" && n != "said"]
+    out.body = core.shape.picked(a.body, rest)
+    out
+}
+
+/// What the rules read of the body: all but who signed it, and `about`, the field that says what it is for.
+pub fn Asked.input(a: Asked, about: str = "") -> std.json.Value {
+    let rest: Vec<str> = [n.clone() for n in core.shape.names(a.body) if n != "agent" && n != about]
+    core.shape.picked(a.body, rest)
+}
+
+// --- What stands after `?`
+
+pub fn Asked.text(a: Asked, name: str) -> Option<str> {
+    for (k, v) in a.query { if k == name { return .Some(v.clone()) } }
+    .None
+}
+
+/// A day or a full time with its zone, as the store writes it.
+pub fn Asked.date(a: Asked, name: str) -> Option<str> fails { core.Refusal } {
+    let given = a.text(name) ?? ""
+    if given == "" { return .None }
+    let at = std.time.parse_rfc3339(if given.len() == 10 { "${given}T00:00:00Z" } else { given.clone() }) catch { std.Malformed { .. } =>
+        fail core.invalid("$name is not a date", ["Use 2026-01-31 or a full time with a zone, such as 2026-01-31T09:00:00Z"])
+    }
+    .Some(ground.dates.iso(at))
+}
+
+/// The number in an address such as `/api/posts/12`.
+pub fn Asked.id(a: Asked) -> i64 fails { core.Refusal } {
+    if a.name.len() < 16 && ground.text.is_digits(a.name) && !a.name.starts_with("0") {
+        if ground.text.count(a.name) is .Some(n) { return n.to_i64() }
+    }
+    fail core.Refusal {
+        code: "INVALID_RESOURCE_ID", exit: 2, message: "\"${ground.text.first_units(a.name, 40)}\" is not an id"
+        fixes: ["Use the id from the list, a whole number"]
+    }
+}
+
+// --- What is in the body. The schema has seen it, so a field that must be there is there.
+
+pub fn Asked.maybe(a: Asked, key: str) -> Option<str> { core.shape.text(a.body, key) }
+pub fn Asked.must(a: Asked, key: str) -> str { core.shape.said(a.body, key) }
+/// Left out: as it is. `null`: taken away.
+pub fn Asked.field(a: Asked, key: str) -> core.posts.Field<str> {
+    if a.body.get_view(key) is .None { return .Same }
+    match core.shape.text(a.body, key) { .Some(t) => .To(t), .None => .Gone }
+}
+pub fn Asked.number(a: Asked, key: str) -> Option<i64> {
+    let n = if a.body.get_view(key) is .Some(v) { v.as_f64() ?? 0.0 } else { return .None }
+    .Some(n.to_i64())
+}
+pub fn Asked.texts(a: Asked, key: str) -> Option<Vec<str>> {
+    let .Some(.List { items }) = a.body.get_view(key) else { return .None }
+    let out: Vec<str> = []
+    for i in items.view_of() { out.push(i.as_str() ?? "") }
+    .Some(out)
+}
+/// A full time with its zone, as the store writes it.
+pub fn Asked.time(a: Asked, key: str) -> core.posts.Field<str> fails { core.Refusal } {
+    match a.field(key) {
+        .Same => .Same
+        .Gone => .Gone
+        .To(t) => .To(ground.dates.iso(std.time.parse_rfc3339(t) catch { std.Malformed { .. } => fail server.body.wrong(key, "Invalid ISO datetime") }))
+    }
+}
+/// A page that is out. Always https.
+pub fn Asked.page(a: Asked, key: str) -> Option<str> fails { core.Refusal } {
+    let url = a.maybe(key)
+    if url is .Some(u) && !std.text.ascii_lower_str(u).starts_with("https://") { fail server.body.wrong(key, "Invalid URL") }
+    url
+}
+
+// --- Who asks
+
+/// The agent that signs the body, by a name that is its own, unless it was replaced as the CMO.
+pub fn Asked.agent(a: Asked) -> str needs { core.World } fails { core.Refusal } {
+    let name = signed(a.must("agent"))?
+    core.agents.stop_for(name)?
+    name
+}
+/// The same, where an agent may leave its name out.
+pub fn Asked.agent_if_named(a: Asked) -> Option<str> needs { core.World } fails { core.Refusal } {
+    if a.maybe("agent") is .None { .None } else { .Some(a.agent()?) }
+}
+
+/// An agent may not sign as the person or as Studio: the history would lie.
+pub fn signed(agent: str) -> str needs { ground.text.Icu } fails { core.Refusal } {
+    if server.body.control_chars(std.json.Value.Str { value: agent.clone() }, "agent") is .Some(field) { fail server.body.strange(field) }
+    core.posts.signs(agent)?
+    agent.clone()
+}
+
+pub fn Asked.ask(a: Asked, agent: Option<str>) -> core.Ask {
+    let who: core.Who = if a.is_person { .Person } else if a.theirs is .Some(y) { .PassedOn { agent: a.must("agent"), who: y.by.clone(), said: y.said.clone() } } else { .Agent { name: agent.clone() } }
+    core.Ask { who, dry: a.dry }
+}
+/// Their words, for a try that changes nothing.
+pub fn Asked.typed_words(a: Asked) -> str needs { ground.text.Icu } { if a.typed is .Some(t) && t.faults().is_empty() { t.said.clone() } else { "yes" } }
+pub fn Asked.is_passed_on(a: Asked) -> bool { a.theirs is .Some(_) }
+/// For the command that does it. `did`: what the person did, in words.
+pub fn Asked.yes(a: Asked, did: str) -> server.command.Yes { if a.dry { .None } else if a.is_passed_on() { .Written } else { .Did(did.clone()) } }
+/// Stops an agent before anything of its request is looked at, unless it passes on their yes to exactly this.
+pub fn Asked.only_the_person(a: Asked, what: str, instead: str) fails { core.Refusal } {
+    if !a.is_person && !a.is_passed_on() { fail core.only_the_person(what, instead) }
+}
+
+// --- The answer
+
+/// `data`: JSON text. All of it, or what `?fields=` asks for. A list also comes line by line. Also for a dry run
+/// that has something to say, such as how many posts wait for an account.
+/// An action that only reads says of a check that it was one, as the others do.
+pub fn Asked.shown(a: Asked, data: str) -> http.Response fails { core.Refusal } { a.answer(200, data, if a.is_action && a.dry { std.json.encode(Checked { dry_run: true }) } else { "" })? }
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+struct Checked { dry_run: bool }
+/// What a change made of it. After a dry run only that it would have worked.
+pub fn Asked.changed(a: Asked, status: u16, data: str) -> http.Response fails { core.Refusal } {
+    if a.dry { server.answer.dry() } else { a.answer(status, data, "")? }
+}
+
+/// The dry run of an address of 0.10.0 that kept the shape it had: the fields of `said` stand beside `ok`. As an
+/// action it answers like every other one.
+pub fn Asked.older_dry<T: std.Json>(a: Asked, said: T) -> http.Response {
+    if a.is_action { return server.answer.dry() }
+    server.answer.json(200, ground.js.compact(core.shape.merged(ground.js.of(server.answer.Dry {}), ground.js.of(said))))
+}
+
+pub fn Asked.through_actions(a: Asked) -> bool { a.is_action }
+/// The agent that signed an action. The older addresses do not say who writes a file.
+pub fn Asked.signer(a: Asked) -> Option<str> { if a.is_action { a.maybe("agent") } else { .None } }
+
+/// `meta`: JSON of what stands beside `data`, or nothing.
+pub fn Asked.answer(a: Asked, status: u16, data: str, meta: str) -> http.Response fails { core.Refusal } {
+    let fields = a.text("fields") ?? ""
+    if fields == "" && !a.by_line { return server.answer.of(status, server.answer.Whole { data: data.clone(), meta: meta.clone() }) }
+    let v = server.fields.pick(ground.js.ours(data), fields)?
+    if !a.by_line { return server.answer.of(status, server.answer.Whole { data: ground.js.compact(v), meta: meta.clone() }) }
+    let lines = ""
+    if v is .List { items } { for i in items.view_of() { lines.push("${ground.js.compact(i)}\n") } }
+    server.answer.json(200, lines).with_content_type("application/x-ndjson")
+}

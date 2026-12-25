@@ -1,0 +1,53 @@
+namespace core.left_alone
+
+test "an address is found in whatever somebody wrote around it" {
+    provide { core.Mac } {
+        for (text, found) in [
+            ("ana@example.com", "ana@example.com")
+            ("Ana Harbor <Ana@Example.COM>", "ana@example.com")
+            ("mailto:ana@example.com?subject=Hi, 'ben@mail.example.org'.", "ana@example.com ben@mail.example.org")
+            ("a\u{200B}na@example.com and ana@example.com", "ana@example.com")
+            ("ａna@example.com", "ana@example.com")
+            ("ana@localhost, @harbor, ana@@example.com", "")
+        ] { assert std.text.join(addresses_in(text), " ") == found }
+    }
+}
+
+test "a company is known by the part of its address that it bought" {
+    for (host, site) in [
+        ("harbor.example", "harbor.example"), ("mail.jobs.harbor.example", "harbor.example"), ("jobs.acme.co.uk", "acme.co.uk"), ("acme.uk", "acme.uk")
+        ("shop.harbor.myshopify.com", "harbor.myshopify.com"), ("myshopify.com", "myshopify.com"), ("harbor.example.", "harbor.example")
+        ("co.uk", "co.uk"), ("127.0.0.1", ""), ("a_b.example", ""), ("", "")
+    ] { assert (site_of(host) ?? "") == site }
+}
+
+test "nobody writes to somebody who said no, nor to a company that did, and the file does not say who they are" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("alone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert load(tmp.path())?.no("ana@example.com") is .None
+        let salt = "0a1b2c"
+        let prints: Vec<str> = [ground.hash.hmac_sha256(std.bytes.of_str(salt), std.bytes.of_str(m)) for m in ["ana@example.com", "harbor.example"]]
+        std.sys.Fs.make_dir_all("${tmp.path()}/marketing/leads")?
+        let file = "${tmp.path()}/$LEADS"
+        ground.files.write_whole(file, "{\"version\":1,\"forgotten\":{\"salt\":\"$salt\",\"prints\":${std.json.encode(prints)}}}")?
+        let k = load(tmp.path())?
+        for (to, no) in [
+            ("Ana <ANA@example.com>", "ana@example.com asked"), ("ben@example.com", ""), ("ben@mail.harbor.example, cem@example.com", "ben@mail.harbor.example asked")
+            ("ana+news@example.com", "ana+news@example.com asked"), ("\"ana\"@example.com", "\"ana\"@example.com is not written as a plain"), ("Ana", "Ana is not written")
+            ("ben@harbor.example.org", ""), ("ben@notharbor.example", ""), (" ", "")
+        ] { assert if no == "" { k.no(to) is .None } else { (k.no(to) ?? "").starts_with(no) } }
+        // A command for Resend goes the same way, with the fields as they stand in its request.
+        for (name, to, may) in [("to", "[\"cem@example.com\",\"ana@example.com\"]", false), ("bcc", "ben@harbor.example", false), ("to", "cem@example.com", true), ("subject", "ana@example.com", true)] {
+            let parts: Map<str, str> = Map.new()
+            parts.insert("with $name", to.clone())
+            assert core.tools.who_said_no(tmp.path(), .{ what: "resend send", parts }).is_none() == may
+        }
+        // Whoever cannot read who said no does not write to anybody.
+        for broken in ["{ half", "[]", "{\"version\":1}", "{\"forgotten\":{\"salt\":\"a\",\"prints\":[1]}}", "{\"forgotten\":{\"prints\":[\"a\"]}}"] {
+            ground.files.write_whole(file, broken)?
+            assert (try load(tmp.path())).err() is .Some(r) && r.message.contains("damaged")
+            assert (no_from(tmp.path(), ["cem@example.com"]) ?? "").contains("Nothing was sent")
+        }
+    }
+}

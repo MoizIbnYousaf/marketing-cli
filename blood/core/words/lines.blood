@@ -1,0 +1,169 @@
+/// The lines of a brand file: what each says, under which heading and with which label. People write
+/// theirs as a bullet, as `Label: words` and as the row of a table, so all three count.
+///
+/// A line can end with where it came from, or say that it is a guess: "Costs $12 a month (from:
+/// tidepool.example/pricing)", "Harbour masters (guess: the page speaks to them)". That is not part of its words.
+namespace core.lines
+
+pub enum Mark { Nothing, From { place: str }, Guess { why: Option<str> } }
+
+pub struct Line {
+    pub mark: Mark
+    pub section: str
+    pub label: Option<str>
+    /// The bullet and the label, as they stand.
+    pub head: str
+    pub text: str
+    /// Which line of the file it is, from nought, and what stands after its words.
+    pub at: u64
+    pub tail: str
+}
+
+struct Patterns {
+    bullet: ground.rx.Pattern
+    bold: ground.rx.Pattern
+    pair: ground.rx.Pattern
+    comment: ground.rx.Pattern
+    nothing: ground.rx.Pattern
+    mark: ground.rx.Pattern
+    heading: ground.rx.Pattern
+    fence: ground.rx.Pattern
+}
+
+const MARK: str = r"\s*\((?:from:\s*((?:[^()]|\([^()]*\))+)|(guess)(?:[:,]\s*((?:[^()]|\([^()]*\))+))?)\)\s*[.]?\s*$"
+pub fn of(content: str) -> Vec<Line> needs { ground.text.Icu } { read(content, true) }
+/// Only those with a bullet, each as somebody would say it.
+pub fn bullets(content: str) -> Vec<Line> needs { ground.text.Icu } { read(content, false) }
+
+priv fn read(content: str, all: bool) -> Vec<Line> needs { ground.text.Icu } {
+    let p = Patterns {
+        bullet: ground.rx.of(r"^\s*(?:[-*+]|\d+[.)])\s+", "")
+        bold: ground.rx.of(r"^(\s*\*\*([^*]+?)\*\*:?\s*)(.*)$", "")
+        pair: ground.rx.of(if all { r"^(\s*([^:]{1,55}):\s*)(.+)$" } else { r"^(([A-Z][\w' ]{1,30}):\s+)(.+)$" }, "")
+        comment: ground.rx.of("<!--.*?-->", "g")
+        nothing: ground.rx.of(r"^(?:\[TO FILL OUT\]|TBD|TODO|[-: ]+)$", "i")
+        mark: ground.rx.of(MARK, "i")
+        heading: ground.rx.of(r"^#{1,3}\s", "")
+        fence: ground.rx.of("^(?:```+|~~~+)", "")
+    }
+    let out: Vec<Line> = []
+    let section = ""
+    let hidden = false
+    let fence = ""
+    let rows = content.split("\n")
+    for at in 0..rows.len() {
+        let raw = without_return(rows[at])
+        let line = ground.text.trim(raw)
+        let marker = if p.fence.first(line, 0) is .Some(f) { f.text(line, 0) } else { "" }
+        // A comment over several lines is a note to the writer, and a code block is an example.
+        if fence == "" && !hidden && line.starts_with("<!--") { hidden = !line.contains("-->") }
+        else if hidden { hidden = !line.contains("-->") }
+        else if marker != "" && fence == "" { fence = marker }
+        else if fence != "" { if marker != "" && marker.byte(0) == fence.byte(0) && marker.len() >= fence.len() { fence = "" } }
+        else if p.heading.test(line) { section = flat(ground.rx.of(r"^#+\s*|\s*#+$", "g").replace_all(line, { _ => "" })) }
+        else if p.row(raw, all) is .Some((label, head, value, tail)) {
+            let words = ground.text.trim(p.comment.replace_all(value, { _ => "" }))
+            if words != "" && !p.nothing.test(words) { out.push(Line { mark: mark_of(p.mark, words), section: section.clone(), label, head, text: unmarked(p.mark, words), at, tail }) }
+        }
+    }
+    out
+}
+
+/// The label, what stands before the words, the words, and what stands after them.
+priv fn Patterns.row(p: Patterns, raw: str, all: bool) -> Option<(Option<str>, str, str, str)> needs { ground.text.Icu } {
+    let bullet = if p.bullet.first(raw, 0) is .Some(f) { f.text(raw, 0) } else { "" }
+    let rest = trim_end(raw[bullet.len()..raw.len()])
+    if !all && bullet == "" { return .None }
+    if all && trim_start(rest).starts_with("|") {
+        let cells = [c.clone() for c in rest.split("|")]
+        if cells.len() < 3 { return .None }
+        return .Some((.Some(flat(cells[1])), "$bullet${cells[0]}|${cells[1]}| ", cells[2].clone(), " |${std.text.join([c.clone() for c in cells[3..]], "|")}"))
+    }
+    let found: Option<ground.rx.Found> = if p.bold.first(rest, 0) is .Some(f) { .Some(f) } else { p.pair.first(rest, 0) }
+    if found is .Some(f) { return .Some((.Some(flat(f.text(rest, 2))), "$bullet${f.text(rest, 1)}", f.text(rest, 3), "")) }
+    .Some((.None, bullet, rest, ""))
+}
+
+priv fn unmarked(p: ground.rx.Pattern, words: str) -> str {
+    if p.first(words, 0) is .Some(f) && f.at(0) is .Some(at) { ground.text.trim(words[0..at.lo]) } else { words.clone() }
+}
+
+priv fn mark_of(p: ground.rx.Pattern, words: str) -> Mark {
+    let .Some(f) = p.first(words, 0) else { return .Nothing }
+    if f.at(2) is .None { return .From { place: ground.text.trim(f.text(words, 1)) } }
+    let why = ground.text.trim(f.text(words, 3))
+    .Guess { why: if why == "" { .None } else { .Some(why) } }
+}
+
+/// A heading or a label as people mean it, whatever they put around it.
+priv fn flat(s: str) -> str needs { ground.text.Icu } {
+    let words = ground.text.lower(ground.text.trim(s.replace("*", "").replace("_", "").replace("`", "")))
+    let one = ground.rx.of(r"\s+", "g").replace_all(words, { _ => " " }).replace("\u{2019}", "'")
+    ground.text.without_end(one, ":")
+}
+
+priv fn without_return(line: str) -> str { ground.text.without_end(line, "\r") }
+priv fn trim_end(s: str) -> str { ground.text.trim("x$s")[1..].clone() }
+priv fn trim_start(s: str) -> str { let t = ground.text.trim("${s}x"); t[0..t.len() - 1].clone() }
+
+/// Under these headings, in the order of the headings.
+pub fn under(lines: [Line], headings: [str]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for h in headings { for l in lines { if l.section == h { out.push(l.clone()) } } }
+    out
+}
+
+/// The line with the first of these labels that is there.
+pub fn labelled(lines: [Line], labels: [str]) -> Option<Line> {
+    for label in labels { for l in lines { if l.label is .Some(own) && own == label { return .Some(l.clone()) } } }
+    .None
+}
+
+// --- Changing one
+
+/// The words in place changed, the rest of the file as it was. `agent`: whose guess the new words are; without
+/// one they are the person's own.
+pub fn replaced(content: str, line: Line, words: str, agent: Option<str>, today: str) -> str {
+    put(content, line, words, whose(agent, today))
+}
+pub fn put(content: str, line: Line, words: str, mark: Mark) -> str {
+    let rows = rows(content)
+    rows[line.at] = "${line.head}${with_mark(words, mark)}${line.tail}"
+    std.text.join(rows, "\n")
+}
+/// Whose words they are when they change: the person's own, or a guess of the agent that wrote them.
+pub fn whose(agent: Option<str>, today: str) -> Mark { if agent is .Some(a) { .Guess { why: .Some("$a, $today") } } else { .From { place: "you, $today" } } }
+pub fn dropped(content: str, line: Line) -> str {
+    let kept: Vec<str> = []
+    let rows = rows(content)
+    for i in 0..rows.len() { if i != line.at { kept.push(rows[i].clone()) } }
+    std.text.join(kept, "\n")
+}
+priv fn rows(content: str) -> Vec<str> { [without_return(row) for row in content.split("\n")] }
+
+pub struct Addition { pub heading: str, pub label: str, pub words: str, pub mark: Mark }
+
+/// Another line under a heading, which is made when it is not there.
+pub fn added(content: str, add: Addition) -> str needs { ground.text.Icu } {
+    let rows = rows(ground.rx.of(r"\s*$", "").replace_all(content, { _ => "" }))
+    let row = "- **${add.label}:** ${with_mark(add.words, add.mark)}"
+    let hashes = ground.rx.of(r"^#+\s*", "")
+    let at: Option<u64> = .None
+    for i in 0..rows.len() { if at is .None && ground.rx.of(r"^##\s", "").test(rows[i]) && flat(hashes.replace_all(rows[i], { _ => "" })) == flat(add.heading) { at = .Some(i) } }
+    let .Some(found) = at else { return "${std.text.join(rows, "\n")}\n\n## ${add.heading}\n\n$row\n" }
+    let after = if found + 1 < rows.len() && rows[found + 1] == "" { found + 2 } else { found + 1 }
+    let out: Vec<str> = []
+    for i in 0..rows.len() { if i == after { out.push(row.clone()) }; out.push(rows[i].clone()) }
+    if after >= rows.len() { out.push(row.clone()) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// Words and what their mark says, for a line that somebody hands over.
+pub struct Marks { priv p: ground.rx.Pattern }
+pub fn marks() -> Marks { Marks { p: ground.rx.of(MARK, "i") } }
+pub fn Marks.read(m: Marks, words: str) -> (str, Mark) { (unmarked(m.p, ground.text.trim(words)), mark_of(m.p, words)) }
+pub fn with_mark(words: str, mark: Mark) -> str {
+    match mark { .Nothing => words.clone(), .From { place } => "$words (from: ${bare(place)})", .Guess { why: .Some(why) } => "$words (guess: ${bare(why)})", .Guess { why: .None } => "$words (guess)" }
+}
+priv fn bare(why: str) -> str { why.replace("(", "").replace(")", "") }
+pub fn Mark.is_guess(m: Mark) -> bool { m is .Guess { .. } }

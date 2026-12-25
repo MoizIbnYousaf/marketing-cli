@@ -1,221 +1,62 @@
-# Webhooks
+# Webhooks: hearing what happened to an email
 
-Receive real-time notifications when email events occur (delivered, bounced, opened, etc.).
+Resend calls an address in the app for each event. Read this when the app has to react to bounces, complaints or deliveries.
 
-## When to Use Webhooks
+## Which events to act on
 
-- Track delivery status in your database
-- Remove bounced addresses from mailing lists
-- Trigger follow-up actions when emails are opened/clicked
-- Create alerts for failures or complaints
-- Build custom analytics dashboards
+| Event | Do |
+|---|---|
+| `email.bounced` | Refused for good. Stop writing to this address, and tell the user in the app if their account depends on it |
+| `email.complained` | Marked as spam. Unsubscribe them now. Gmail does not send this one |
+| `email.suppressed` | Resend skipped an address that bounced or complained before. Take it off your own list too |
+| `email.failed` | Never left: quota, key or domain. Tell somebody |
+| `email.delivery_delayed` | Nothing yet. Resend tries again by itself |
+| `email.delivered` | Save it when "did they get it?" matters, as with receipts |
+| `email.opened`, `email.clicked` | News only, and only with tracking on. Some mail apps open every email by themselves |
 
-## Event Types
+`email.sent` means that Resend took the email, not that it arrived. `data.bounce` of a bounce says why.
 
-### Email Events
+## Set it up
 
-| Event | Trigger | Use Case |
-|-------|---------|----------|
-| `email.sent` | API request successful, delivery attempted | Confirm email accepted |
-| `email.delivered` | Email reached recipient's mail server | Confirm successful delivery |
-| `email.bounced` | Mail server permanently rejected (hard bounce) | Remove from list, alert user |
-| `email.complained` | Recipient marked as spam | Unsubscribe, review content |
-| `email.opened` | Recipient opened email | Track engagement |
-| `email.clicked` | Recipient clicked a link | Track engagement |
-| `email.delivery_delayed` | Temporary delivery issue (soft bounce) | Monitor, may resolve automatically |
-| `email.failed` | Send error (invalid recipient, quota, etc.) | Debug, alert |
+1. Write the route below and put it online.
+2. The person adds its address at resend.com/webhooks, ticks the events from the table, and puts the signing secret (`whsec_...`) into the app's environment as `RESEND_WEBHOOK_SECRET`. `mktg tool resend webhooks create` can add it too, but its answer holds the secret, which then stands in your conversation.
+3. Send to `bounced@resend.dev` and see that the app marked the address.
 
-### Bounce Types
+## The route
 
-| Type | Event | Action |
-|------|-------|--------|
-| **Hard bounce (Permanent)** | `email.bounced` | Remove address immediately - never retry |
-| **Soft bounce (Transient)** | `email.delivery_delayed` | Monitor - Resend retries automatically |
-| **Undetermined** | `email.bounced` | Treat as hard bounce if repeated |
-
-**Hard bounces** (`email.bounced`) are permanent failures. The address is invalid and will never accept mail. Continuing to send to hard-bounced addresses destroys your sender reputation.
-
-| Subtype | Cause |
-|---------|-------|
-| General | Recipient's email provider sent a hard bounce |
-| NoEmail | Address doesn't exist or couldn't be determined |
-
-**Soft bounces** (`email.delivery_delayed`) are temporary issues. Resend automatically retries these. If delivery ultimately fails after retries, you'll receive an `email.bounced` event.
-
-| Subtype | Cause | May Resolve If... |
-|---------|-------|-------------------|
-| General | Temporary rejection | Underlying issue clears |
-| MailboxFull | Recipient's inbox at capacity | Recipient frees space |
-| MessageTooLarge | Exceeds provider size limit | You reduce message size |
-| ContentRejected | Contains disallowed content | You modify content |
-| AttachmentRejected | Attachment type/size rejected | You modify attachment |
-
-**Undetermined bounces** occur when the bounce message doesn't contain enough information for Resend to determine the reason. Treat repeated undetermined bounces as hard bounces.
-
-### Other Events
-
-| Event | Trigger |
-|-------|---------|
-| `domain.created` / `updated` / `deleted` | Domain configuration changes |
-| `contact.created` / `updated` / `deleted` | Contact list changes (not from CSV imports) |
-
-## Setup
-
-1. **Create endpoint** - POST endpoint that returns HTTP 200
-2. **Add webhook** - In Resend dashboard (resend.com/webhooks), add your URL and select events
-3. **Verify signatures** - **REQUIRED** - See [Signature Verification](#signature-verification)
-4. **Test locally** - Use ngrok or similar for local development
-
-## Signature Verification
-
-**You MUST verify webhook signatures.** Without verification, attackers can send fake webhooks to your endpoint.
-
-### Why Verification Matters
-
-- Webhooks are unauthenticated HTTP POST requests
-- Anyone who knows your endpoint URL can send fake events
-- Verification ensures the webhook genuinely came from Resend
-- Unique signatures prevent replay attacks
-
-### Required Headers
-
-Every webhook includes these headers for verification:
-
-| Header | Purpose |
-|--------|---------|
-| `svix-id` | Unique message identifier |
-| `svix-timestamp` | Unix timestamp when sent |
-| `svix-signature` | Cryptographic signature |
-
-### Get Your Webhook Secret
-
-Find your signing secret in the Resend dashboard:
-1. Go to resend.com/webhooks
-2. Click on your webhook
-3. Copy the signing secret (starts with `whsec_`)
-
-Store it securely as `RESEND_WEBHOOK_SECRET` environment variable.
-
-### Using Resend SDK (Recommended)
-
-Example using Next.js:
+Anybody can call a public address, so check the signature before you believe an event. It is made over the exact bytes: read the raw body, not parsed JSON (in Express, `express.raw()` for this route).
 
 ```typescript
 import { Resend } from 'resend';
-import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/lib/db'; // Your database client (Prisma, Drizzle, etc.)
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 
-export async function POST(req: NextRequest) {
+export async function POST(req: Request) {
+  const payload = await req.text();
+  let event;
   try {
-    // CRITICAL: Use raw body, not parsed JSON
-    const payload = await req.text();
-
-    // Throws an error if the webhook is invalid
-    // Otherwise, returns the parsed payload object
-    const event = resend.webhooks.verify({
+    event = resend.webhooks.verify({
       payload,
       headers: {
-        'svix-id': req.headers.get('svix-id'),
-        'svix-timestamp': req.headers.get('svix-timestamp'),
-        'svix-signature': req.headers.get('svix-signature'),
+        id: req.headers.get('svix-id') ?? '',
+        timestamp: req.headers.get('svix-timestamp') ?? '',
+        signature: req.headers.get('svix-signature') ?? '',
       },
-      secret: process.env.RESEND_WEBHOOK_SECRET,
+      webhookSecret: process.env.RESEND_WEBHOOK_SECRET ?? '',
     });
-
-    // Handle the verified event
-    switch (event.type) {
-      case 'email.delivered':
-        // update database with the email delivery status
-        break;
-
-      case 'email.bounced':
-        // Hard bounce - remove from mailing list immediately
-        break;
-
-      case 'email.complained':
-        // Spam complaint - unsubscribe and flag
-        break;
-
-      default:
-        // handle other events
-        return new Response('OK', { status: 200, body: 'Event skipped' });
-    }
-
-    return new NextResponse('OK', { status: 200 });
-  } catch (error) {
-    console.error('Webhook verification failed:', error);
-    return new NextResponse('Invalid signature', { status: 400 });
+  } catch {
+    return new Response('Invalid signature', { status: 400 });
   }
+
+  if (event.type === 'email.bounced' || event.type === 'email.complained') {
+    await stopWritingTo(event.data.to, event.type); // your own list
+  }
+  return new Response('OK');
 }
 ```
 
-## Common Mistakes
+Without the SDK, the `svix` library checks the same three headers.
 
-| Mistake | Fix |
-|---------|-----|
-| Not verifying signatures | **Always verify** - attackers can send fake webhooks |
-| Using parsed JSON body | Use raw request body - JSON parsing breaks signature |
-| Using `express.json()` middleware | Use `express.raw()` for webhook routes |
-| Hardcoding webhook secret | Store in environment variable |
-| Returning non-200 status for valid webhooks | Return 200 OK to acknowledge receipt |
-
-## Retry Schedule
-
-If your endpoint doesn't return HTTP 200, Resend retries with exponential backoff:
-
-| Attempt | Delay After Failure |
-|---------|---------------------|
-| 1 | Immediate |
-| 2 | 5 seconds |
-| 3 | 5 minutes |
-| 4 | 30 minutes |
-| 5 | 2 hours |
-| 6 | 5 hours |
-| 7 | 10 hours |
-
-Example: A webhook that fails 3 times before succeeding will be delivered ~35 minutes after the first attempt.
-
-**Tip:** Always return 200 quickly, then process asynchronously if needed. You can manually replay failed webhooks from the dashboard.
-
-## IP Allowlist
-
-If your firewall requires allowlisting, webhooks come from:
-
-```
-44.228.126.217
-50.112.21.217
-52.24.126.164
-54.148.139.208
-```
-
-IPv6: `2600:1f24:64:8000::/52`
-
-## Local Development
-
-Use tunneling tools to test webhooks locally:
-
-```bash
-# ngrok
-ngrok http 3000
-
-# use the port that your server is running on (e.g. 3000)
-# Then use the ngrok URL in Resend dashboard
-# https://abc123.ngrok.io/webhooks/resend
-```
-
-## Event Payload Example
-
-```json
-{
-  "type": "email.delivered",
-  "created_at": "2024-01-15T12:00:00.000Z",
-  "data": {
-    "email_id": "ae2014de-c168-4c61-8267-70d2662a1ce1",
-    "from": "Acme <noreply@acme.com>",
-    "to": ["delivered@resend.dev"],
-    "subject": "Welcome to Acme"
-  }
-}
-```
+- **Answer 200 quickly** and do slow work afterwards. Otherwise Resend sends the event again: after 5 seconds, 5 minutes, 30 minutes, 2 hours, 5 hours, and twice after 10. An address that keeps failing is switched off.
+- **The same event can come twice.** Keep the `svix-id` and skip one you have seen.
+- **On your own computer** use a tunnel such as `ngrok http 3000`, and give Resend its address.

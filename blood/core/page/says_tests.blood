@@ -1,0 +1,33 @@
+namespace core.page_says
+
+priv fn found(rule: Rule, place: str, px: f64) -> Found { .{ rule, place: place.clone(), thing: "button", words: "Book a table", side: "right", px, by: .None } }
+priv fn sight(found: Vec<Found>) -> Sight { .{ found: found.clone(), too_long: false, refused: [], missing: [] } }
+
+test "a fault at both sizes stands once, and the worst come first" {
+    let phone = sight([found(.Covered, "p", 0.0), found(.CutOff, "a", 10.0), found(.CutOff, "b", 90.5)])
+    phone.missing.push("marketing/logo.png")
+    let computer = sight([found(.CutOff, "a", 12.0), found(.RunsOut, "main", 34.4)])
+    for m in ["marketing/logo.png", "/top.png"] { computer.missing.push(m.clone()) }
+    let l = look(phone, computer)
+    assert [ground.js.compact(ground.js.of(f.rule)) for f in l.faults] == ["\"runs-out\"", "\"cut-off\"", "\"cut-off\"", "\"covered\"", "\"missing\"", "\"missing\""]
+    assert [f.px for f in l.faults] == [.Some(34), .Some(91), .Some(10), .None, .None, .None]
+    assert l.faults[1].says == "On a phone the button \"Book a table\" is cut off by 91 px on the right." && l.faults[2].says.starts_with("On a phone and on a computer the button")
+    assert l.faults[5].says.contains("from the top of a site") && l.state == .Faults && l.more == 0
+}
+
+test "whatever a page says stays one short line, and the list stays short" {
+    verify.property(seed: 73, trials: 300) { mut t =>
+        let odd: [str; 8] = ["a", "\n", "\u{7}", "\u{202e}", "\u{1f600}", " ", "\"", "\u{301}"]
+        let text = ""
+        for _i in 0..t.pick(240) { text.push(odd[t.pick(8)]) }
+        let all: Vec<Found> = []
+        for i in 0..t.pick(30) { let f = found([Rule.RunsOut, .CutOff, .OutOfReach, .Covered][t.pick(4)], "p:nth-of-type($i)", t.pick(900).to_f64()); f.words = text.clone(); f.by = .Some(text.clone()); all.push(f) }
+        let s = sight(all)
+        for i in 0..t.pick(12) { s.refused.push(.{ rule: ["script-src-elem", "away", "manifest-src", "img-src"][t.pick(4)].clone(), from: "$i$text" }) }
+        let l = look(s, s)
+        let short = l.faults.all({ f => !f.says.contains("\n") && !f.says.contains("\u{7}") && !f.says.contains("\u{202e}") && ground.text.units(f.words ?? "") <= 160 })
+        let ordered = true
+        for i in 1..l.faults.len() { if l.faults[i].rule < l.faults[i - 1].rule { ordered = false } }
+        short && ordered && l.faults.len() <= 12 && (l.state == .Clean) == l.faults.is_empty() && l.faults.len() + l.more >= s.found.len()
+    }
+}

@@ -1,0 +1,72 @@
+/// The head of a `SKILL.md` or a brief, read as `parseFrontmatter` in `src/core/skill-frontmatter.ts`:
+/// every value is text, or a list of texts.
+namespace ground.front
+
+pub enum Value { Text(str), Texts(Vec<str>) }
+
+pub struct Head {
+    pub names: Vec<str>
+    pub values: Vec<Value>
+}
+
+pub fn Head.text(h: Head, name: str) -> Option<str> {
+    for i in 0..h.names.len() { if h.names[i] == name && h.values[i] is .Text(t) { return .Some(t.clone()) } }
+    .None
+}
+
+pub fn Head.texts(h: Head, name: str) -> Option<Vec<str>> {
+    for i in 0..h.names.len() { if h.names[i] == name && h.values[i] is .Texts(t) { return .Some(t.clone()) } }
+    .None
+}
+
+/// `.None` when there is no head, or when it is not YAML.
+pub fn read(content: str) -> Option<Head> {
+    let text = content.replace("\r\n", "\n").replace("\r", "\n")
+    let start: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let .Some(inside) = between_rules(text[start..text.len()].clone()) else { return .None }
+    let doc = yaml.parse(inside) catch { yaml.Error { .. } => return .None }
+    let .Some(root) = doc.root_id() else { return .None }
+    if !(doc.kind(root) is .Map) { return .None }
+    let head = Head { names: [], values: [] }
+    // The children of a map are key, value, key, value.
+    let key = doc.first_child(root)
+    while key is .Some(k) {
+        let .Some(v) = doc.next_child(root, k) else { break }
+        head.names.push(plain(doc, k))
+        head.values.push(value_of(doc, v))
+        key = doc.next_child(root, v)
+    }
+    .Some(head)
+}
+
+priv fn value_of(doc: yaml.Doc, id: yaml.NodeId) -> Value {
+    if !(doc.kind(id) is .Seq) { return .Text(plain(doc, id)) }
+    let items: Vec<str> = []
+    let item = doc.first_child(id)
+    while item is .Some(i) {
+        items.push(plain(doc, i))
+        item = doc.next_child(id, i)
+    }
+    .Texts(items)
+}
+
+/// The text as it was written: `1.0` stays `1.0`, and nothing (`null`, `~`) is an empty text.
+priv fn plain(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    if !(doc.kind(id) is .Scalar) || doc.is_null(id) { return "" }
+    std.text.from_utf8_lossy(doc.as_bytes(id))
+}
+
+/// What stands between a first line `---` and the next one.
+priv fn between_rules(text: str) -> Option<str> {
+    let lines = text.split("\n")
+    if lines.len() == 0 || !is_rule(lines[0]) { return .None }
+    let at: u64 = lines[0].len() + 1
+    let from = at
+    for i in 1..lines.len() {
+        if is_rule(lines[i]) { return if at > from { .Some(text[from..at].clone()) } else { .None } }
+        at += lines[i].len() + 1
+    }
+    .None
+}
+
+priv fn is_rule(line: str) -> bool { line.starts_with("---") && line[3..line.len()].trim().is_empty() }

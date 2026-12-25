@@ -1,0 +1,605 @@
+/// Install the four Rex entry points as one plan. User files, links
+/// belonging to another checkout and the init file are never replaced.
+namespace mktg.setup_rex
+
+@derive(std.Json)
+struct Link { name: str, source: str, destination: str, status: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    dry_run: bool
+    changed: bool
+    blocked: bool
+    config_dir: str
+    bin_dir: str
+    init_path: str
+    init_symlink: bool
+    init_loaded: bool
+    snippet: str
+    verify_command: str
+    checked: bool
+    module: Option<str>
+    links: Vec<Link>
+}
+
+struct RadarOwner {
+    file: str
+    module: Option<str>
+}
+
+struct WalkItem {
+    path: str
+    depth: u64
+}
+
+priv fn config_dir(home: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("MKTG_REX_CONFIG_DIR") is .Some(dir) { return dir }
+    std.path.join(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config", "rex")
+}
+
+priv fn stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { core.Refusal } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind))
+    }
+}
+
+priv fn link(name: str, from: str, to: str) -> Link needs { std.sys.Fs } fails { core.Refusal } {
+    let source = std.path.join(from, name)
+    let destination = std.path.join(to, name)
+    if !core.disk.is_file(source) {
+        fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Marketing Studio needs $source", fixes: ["Use a complete marketing-cli installation"] }
+    }
+    let status = "would-install"
+    if stat(destination)? is .Some(file) {
+        status = "conflict"
+        if file.kind is .Symlink {
+            let current = std.sys.Fs.read_link(destination) catch { std.sys.IoError { kind, .. } => fail core.io(destination, core.disk.why(kind)) }
+            if current == source { status = "unchanged" }
+        }
+    }
+    Link { name: name.clone(), source, destination, status }
+}
+
+/// A successful exit alone is insufficient. Rex accepts duplicate plugin
+/// names with a warning, and quietly ignores the second owner.
+priv fn check(bin: str, path: str, expected: Option<str>) -> Option<str> needs { std.sys.Process } fails { core.Refusal } {
+    let r = ground.programs.run(bin, ["config", "check", path.clone(), "--json"], 8_000, .None)
+    let report = ground.js.or_null(r.out)
+    let clean = report.get_view("diagnostics") is .Some(.List { items }) && items.len() == 0
+    if r.code != .Some(0) || !core.shape.yes(report, "exists") || !clean {
+        // Never echo Lua diagnostics or CLI output, which may include private settings.
+        fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex could not verify $path without diagnostics", fixes: ["Run rex config check on $path and resolve any warnings"] }
+    }
+    // Rex 1.0 understands actions but does not advertise plugin registration.
+    if report.get_view("plugins") is .None { return .None }
+    let seen: Vec<str> = []
+    for plugin in core.shape.list(report, "plugins") {
+        if core.shape.said(plugin, "name") == "com.moiz.mktg" && core.shape.yes(plugin, "enabled") {
+            seen.push(core.shape.said(plugin, "module"))
+        }
+    }
+    match expected {
+        .Some(want) => {
+            if seen.len() != 1 || seen[0] != want {
+                fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex did not select $want as the single Marketing Studio radar", fixes: ["Keep one com.moiz.mktg registration"] }
+            }
+            .Some(want.clone())
+        }
+        .None => {
+            if seen.len() > 1 {
+                fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex found duplicate com.moiz.mktg plugin registrations", fixes: ["Keep one com.moiz.mktg registration"] }
+            }
+            seen.get_cloned(0)
+        }
+    }
+}
+
+priv fn is_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn is_space(b: u8) -> bool { b is ' ' | '\t' | '\n' | '\r' }
+
+priv fn skip_space(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_space(s.byte(i)) { i += 1 }
+    i
+}
+
+/// If `s` starts with a Lua long bracket `[=*[` at `at`, return the end index after matching `]=*]`.
+priv fn long_bracket_end(s: str, at: u64) -> Option<u64> {
+    if at >= s.len() || s.byte(at) != '[' { return .None }
+    let eq: u64 = 0
+    let j = at + 1
+    while j < s.len() && s.byte(j) == '=' { eq += 1; j += 1 }
+    if j >= s.len() || s.byte(j) != '[' { return .None }
+    let k = j + 1
+    while k < s.len() {
+        if s.byte(k) == ']' {
+            let m: u64 = 0
+            while m < eq && k + 1 + m < s.len() && s.byte(k + 1 + m) == '=' { m += 1 }
+            if m == eq && k + 1 + eq < s.len() && s.byte(k + 1 + eq) == ']' {
+                return .Some(k + 2 + eq)
+            }
+        }
+        k += 1
+    }
+    .Some(s.len())
+}
+
+/// Advance past a quoted string starting at `at`, returning `(value, next_index)`.
+priv fn read_quoted(s: str, at: u64) -> Option<(str, u64)> {
+    if at >= s.len() { return .None }
+    let q = s.byte(at)
+    if q != '"' && q != '\'' { return .None }
+    let out = std.bytes.Bytes.new()
+    let i = at + 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            out.push_byte(s.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == q {
+            // Bytes were sliced from valid UTF-8 source on ASCII delimiters.
+            let text = out.to_str() catch { std.Malformed { .. } => return .None }
+            return .Some((text, i + 1))
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    .None
+}
+
+/// Strip Lua line (`--`) and long-bracket (`--[=[...]=]`) comments while keeping string literals intact.
+priv fn strip_lua_comments(src: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let i: u64 = 0
+    let n = src.len()
+    while i < n {
+        let b = src.byte(i)
+        if b == '"' || b == '\'' {
+            out.push_byte(b)
+            i += 1
+            while i < n {
+                let ch = src.byte(i)
+                out.push_byte(ch)
+                if ch == '\\' && i + 1 < n {
+                    out.push_byte(src.byte(i + 1))
+                    i += 2
+                    continue
+                }
+                i += 1
+                if ch == b { break }
+            }
+            continue
+        }
+        if b == '-' && i + 1 < n && src.byte(i + 1) == '-' {
+            if long_bracket_end(src, i + 2) is .Some(end) {
+                out.push_byte(' ')
+                i = end
+            } else {
+                i += 2
+                while i < n && src.byte(i) != '\n' { i += 1 }
+            }
+            continue
+        }
+        if b == '[' {
+            if long_bracket_end(src, i) is .Some(end) {
+                out.push_bytes(std.bytes.of_str(src[i..end]))
+                i = end
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    // Only ASCII comment bytes were removed from valid UTF-8 source, so conversion always succeeds.
+    out.to_str() catch { std.Malformed { .. } => src.clone() }
+}
+
+priv fn match_word(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    if at > 0 && is_ident(s.byte(at - 1)) { return false }
+    if at + word.len() < s.len() && is_ident(s.byte(at + word.len())) { return false }
+    for j in 0..word.len() {
+        if s.byte(at + j) != word.byte(j) { return false }
+    }
+    true
+}
+
+/// Extract the balanced `{ ... }` body starting at `open` (where `s.byte(open) == '{'`).
+priv fn extract_braces(s: str, open: u64) -> Option<(str, u64)> {
+    if open >= s.len() || s.byte(open) != '{' { return .None }
+    let depth: u64 = 0
+    let i = open
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' || b == '\'' {
+            if read_quoted(s, i) is .Some((_, next)) { i = next; continue }
+            return .None
+        }
+        if b == '[' {
+            if long_bracket_end(s, i) is .Some(end) { i = end; continue }
+        }
+        if b == '{' { depth += 1 }
+        else if b == '}' {
+            depth -= 1
+            if depth == 0 { return .Some((s[open + 1..i].clone(), i + 1)) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Find every `rex.<method>{ ... }` or `rex.<method>({ ... })` table body in comment-stripped Lua.
+priv fn extract_call_tables(clean: str, method: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = clean.len()
+    while i < n {
+        let b = clean.byte(i)
+        if b == '"' || b == '\'' {
+            if read_quoted(clean, i) is .Some((_, next)) { i = next; continue }
+            break
+        }
+        if b == '[' {
+            if long_bracket_end(clean, i) is .Some(end) { i = end; continue }
+        }
+        if match_word(clean, i, "rex") {
+            let p = skip_space(clean, i + 3)
+            if p < n && clean.byte(p) == '.' {
+                let q = skip_space(clean, p + 1)
+                if match_word(clean, q, method) {
+                    let r = skip_space(clean, q + method.len())
+                    if r < n && clean.byte(r) == '(' { r = skip_space(clean, r + 1) }
+                    if r < n && clean.byte(r) == '{' {
+                        if extract_braces(clean, r) is .Some((body, next)) {
+                            out.push(body)
+                            i = next
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Read a top-level string field (`key = "value"` or `key = 'value'`) from a Lua table body.
+priv fn lua_table_string_field(body: str, key: str) -> Option<str> {
+    let i: u64 = 0
+    let n = body.len()
+    let depth: u64 = 0
+    while i < n {
+        let b = body.byte(i)
+        if b == '"' || b == '\'' {
+            if read_quoted(body, i) is .Some((_, next)) { i = next; continue }
+            break
+        }
+        if b == '[' {
+            if long_bracket_end(body, i) is .Some(end) { i = end; continue }
+        }
+        if b == '{' { depth += 1; i += 1; continue }
+        if b == '}' {
+            if depth > 0 { depth -= 1 }
+            i += 1
+            continue
+        }
+        if depth == 0 && match_word(body, i, key) {
+            let p = skip_space(body, i + key.len())
+            if p < n && body.byte(p) == '=' && (p + 1 >= n || body.byte(p + 1) != '=') {
+                let q = skip_space(body, p + 1)
+                if read_quoted(body, q) is .Some((val, _)) { return .Some(val) }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Detect whether comment-stripped Lua registers plugin `com.moiz.mktg` or block type `com.moiz.mktg.radar`.
+priv fn inspect_lua_source(clean: str, file: str) -> Option<RadarOwner> {
+    for tbl in extract_call_tables(clean, "plugin") {
+        if lua_table_string_field(tbl, "name") == .Some("com.moiz.mktg") {
+            return .Some(RadarOwner { file: file.clone(), module: lua_table_string_field(tbl, "module") })
+        }
+    }
+    for tbl in extract_call_tables(clean, "block_type") {
+        if lua_table_string_field(tbl, "name") == .Some("com.moiz.mktg.radar") {
+            return .Some(RadarOwner { file: file.clone(), module: .None })
+        }
+    }
+    .None
+}
+
+/// Extract literal module names from `require("mod")`, `require 'mod'`, and `pcall(require, "mod")`.
+priv fn extract_requires(clean: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = clean.len()
+    while i < n {
+        let b = clean.byte(i)
+        if b == '"' || b == '\'' {
+            if read_quoted(clean, i) is .Some((_, next)) { i = next; continue }
+            break
+        }
+        if b == '[' {
+            if long_bracket_end(clean, i) is .Some(end) { i = end; continue }
+        }
+        if match_word(clean, i, "require") {
+            let p = skip_space(clean, i + 7)
+            if p < n && clean.byte(p) == '(' { p = skip_space(clean, p + 1) }
+            if read_quoted(clean, p) is .Some((mod_name, next)) {
+                out.push(mod_name)
+                i = next
+                continue
+            }
+            if p < n && clean.byte(p) == ',' {
+                let q = skip_space(clean, p + 1)
+                if read_quoted(clean, q) is .Some((mod_name, next)) {
+                    out.push(mod_name)
+                    i = next
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Extract literal paths from `dofile("path")` or `dofile 'path'`.
+priv fn extract_dofiles(clean: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = clean.len()
+    while i < n {
+        let b = clean.byte(i)
+        if b == '"' || b == '\'' {
+            if read_quoted(clean, i) is .Some((_, next)) { i = next; continue }
+            break
+        }
+        if b == '[' {
+            if long_bracket_end(clean, i) is .Some(end) { i = end; continue }
+        }
+        if match_word(clean, i, "dofile") {
+            let p = skip_space(clean, i + 6)
+            if p < n && clean.byte(p) == '(' { p = skip_space(clean, p + 1) }
+            if read_quoted(clean, p) is .Some((path, next)) {
+                out.push(path)
+                i = next
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn basename(path: str) -> str {
+    let parts = path.split("/")
+    parts.get_cloned(parts.len() - 1) ?? path.clone()
+}
+
+priv fn is_own_lua(name: str) -> bool { name == "mktg.lua" || name == "mktg_radar.lua" }
+
+priv fn resolve_lua_module(mod_name: str, dirs: [str]) -> Option<str> needs { std.sys.Fs } {
+    let rel = mod_name.replace(".", "/")
+    for dir in dirs {
+        let direct = std.path.join(dir, "$rel.lua")
+        if core.disk.is_file(direct) { return .Some(direct) }
+        let nested = std.path.join(dir, "$rel/init.lua")
+        if core.disk.is_file(nested) { return .Some(nested) }
+    }
+    .None
+}
+
+priv fn expand_dofile_path(raw: str, base_dir: str, home: str) -> str {
+    if raw == "~" { return home.clone() }
+    if raw.starts_with("~/") { return "$home${raw[1..raw.len()]}" }
+    if raw.starts_with("/") { return raw.clone() }
+    std.path.normalize(std.path.join(base_dir, raw))
+}
+
+priv fn find_active_owner(clean_init: str, search_dirs: [str], home: str) -> Option<RadarOwner> needs { std.sys.Fs } {
+    let fallback: Option<RadarOwner> = .None
+    if inspect_lua_source(clean_init, "init.lua") is .Some(owner) {
+        if owner.module is .Some(_) { return .Some(owner) }
+        fallback = .Some(owner)
+    }
+    let visited: std.BTreeSet<str> = std.BTreeSet.new()
+    let queue: Vec<WalkItem> = []
+    for mod_name in extract_requires(clean_init) {
+        if mod_name == "mktg" || mod_name == "mktg_radar" { continue }
+        if resolve_lua_module(mod_name, search_dirs) is .Some(path) {
+            if !is_own_lua(basename(path)) { queue.push(WalkItem { path, depth: 1 }) }
+        }
+    }
+    let init_base = if search_dirs.len() > 0 { search_dirs[0].clone() } else { home.clone() }
+    for raw in extract_dofiles(clean_init) {
+        let path = expand_dofile_path(raw, init_base, home)
+        if !is_own_lua(basename(path)) && core.disk.is_file(path) { queue.push(WalkItem { path, depth: 1 }) }
+    }
+    let idx: u64 = 0
+    while idx < queue.len() {
+        let item_path = queue[idx].path.clone()
+        let item_depth = queue[idx].depth
+        idx += 1
+        let norm = std.path.normalize(item_path)
+        if visited.contains(norm) { continue }
+        visited.insert(norm.clone())
+        // An unreadable optional config file must not prevent inspecting the rest of the config graph.
+        let .Some(text) = core.disk.text_or_none(norm) else { continue }
+        let clean = strip_lua_comments(text)
+        let name = basename(norm)
+        if inspect_lua_source(clean, name) is .Some(owner) {
+            if owner.module is .Some(_) { return .Some(owner) }
+            if fallback is .None { fallback = .Some(owner) }
+        }
+        if item_depth >= 4 { continue }
+        let local_dirs: Vec<str> = []
+        // A path without a parent directory falls back to the primary config search directories.
+        if (try std.path.parent(norm)).ok() is .Some(parent_dir) { local_dirs.push(parent_dir) }
+        for d in search_dirs { if !local_dirs.contains(d) { local_dirs.push(d.clone()) } }
+        for mod_name in extract_requires(clean) {
+            if mod_name == "mktg" || mod_name == "mktg_radar" { continue }
+            if resolve_lua_module(mod_name, local_dirs) is .Some(sub) {
+                if !is_own_lua(basename(sub)) { queue.push(WalkItem { path: sub, depth: item_depth + 1 }) }
+            }
+        }
+        for raw in extract_dofiles(clean) {
+            let sub = expand_dofile_path(raw, if local_dirs.len() > 0 { local_dirs[0] } else { init_base }, home)
+            if !is_own_lua(basename(sub)) && core.disk.is_file(sub) { queue.push(WalkItem { path: sub, depth: item_depth + 1 }) }
+        }
+    }
+    fallback
+}
+
+/// Scan every `*.lua` file in `config_dir` (except `init.lua`, `mktg.lua`, `mktg_radar.lua`)
+/// for an existing registration of `com.moiz.mktg` or `com.moiz.mktg.radar`.
+priv fn find_dir_owner(config_dir: str) -> Option<RadarOwner> needs { std.sys.Fs } fails { core.Refusal } {
+    let fallback: Option<RadarOwner> = .None
+    for name in core.disk.names(config_dir)? {
+        if !name.ends_with(".lua") || name == "init.lua" || is_own_lua(name) { continue }
+        let full = std.path.join(config_dir, name)
+        // Skip broken symlinks or unreadable unrelated files in Rex's config folder.
+        let .Some(text) = core.disk.text_or_none(full) else { continue }
+        let clean = strip_lua_comments(text)
+        if inspect_lua_source(clean, name) is .Some(owner) {
+            if owner.module is .Some(_) { return .Some(owner) }
+            if fallback is .None { fallback = .Some(owner) }
+        }
+    }
+    fallback
+}
+
+priv fn apply(mut links: Vec<Link>) needs { std.sys.Fs } fails { core.Refusal } {
+    for i in 0..links.len() {
+        if links[i].status == "unchanged" { continue }
+        let dst = links[i].destination
+        // Every destination is validated as absolute above; fallback "." is unreachable.
+        let dir = std.path.parent(dst) ?? "."
+        ground.files.make_folder(dir, 0o755) catch { std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind)) }
+        // symlink creates exclusively. A new file between planning and
+        // applying cannot be clobbered.
+        std.sys.Fs.symlink(links[i].source, dst) catch { std.sys.IoError { kind, .. } => fail core.io(dst, core.disk.why(kind)) }
+        links[i].status = "installed"
+    }
+}
+
+priv fn undo(links: Vec<Link>) needs { std.sys.Fs } fails { core.Refusal } {
+    for item in links {
+        if item.status != "installed" { continue }
+        let dst = item.destination
+        let target = std.sys.Fs.read_link(dst) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { kind, .. } => fail core.io(dst, core.disk.why(kind))
+        }
+        if target == item.source {
+            std.sys.Fs.remove(dst) catch { std.sys.IoError { kind, .. } => fail core.io(dst, core.disk.why(kind)) }
+        }
+    }
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let s = c.shared
+    let home = mktg.place.home()
+    let src = std.path.join(mktg.place.Package.root(), "rex")
+    let config_dir = config_dir(home)
+    let bin_dir = std.sys.Env.var_non_empty("MKTG_INSTALL_DIR") ?? "$home/.local/bin"
+    if !home.starts_with("/") || !config_dir.starts_with("/") || !bin_dir.starts_with("/") {
+        fail core.invalid("Rex setup needs absolute home, config and binary directories", [])
+    }
+    let init_path = std.path.join(config_dir, "init.lua")
+    let init_stat = stat(init_path)?
+    let init_symlink = init_stat is .Some(st) && st.kind is .Symlink
+    let init = if init_stat is .Some(_) { core.disk.text(init_path)? ?? "" } else { "" }
+    let clean_init = strip_lua_comments(init)
+    let init_loaded = extract_requires(clean_init).contains("mktg")
+    let search_dirs: Vec<str> = [config_dir.clone()]
+    if init_symlink {
+        // When init.lua is a symlink into dotfiles, resolve sibling modules beside its target too.
+        let target = std.sys.Fs.read_link(init_path) catch { std.sys.IoError { kind, .. } => fail core.io(init_path, core.disk.why(kind)) }
+        if !target.is_empty() {
+            let resolved = if target.starts_with("/") { target } else { std.path.normalize(std.path.join(config_dir, target)) }
+            // Target may be a root path with no parent; ignore NotFound and keep config_dir.
+            if (try std.path.parent(resolved)).ok() is .Some(dir) && !search_dirs.contains(dir) {
+                search_dirs.push(dir)
+            }
+        }
+    }
+    let active_owner = find_active_owner(clean_init, search_dirs, home)
+    let dir_owner = find_dir_owner(config_dir)?
+    let existing_owner_file: Option<str> = if active_owner is .Some(owner) {
+        .Some(owner.file.clone())
+    } else if !init_loaded && dir_owner is .Some(owner) {
+        .Some(owner.file.clone())
+    } else {
+        .None
+    }
+    let host = existing_owner_file is .Some(_)
+    let expected_init_module: Option<str> = if active_owner is .Some(owner) {
+        if owner.module is .Some(m) { .Some(m.clone()) } else { .None }
+    } else if init_loaded {
+        .Some("mktg_radar")
+    } else {
+        .None
+    }
+    let links: Vec<Link> = [
+        link("mktg.lua", src, config_dir)?, link("mktg_radar.lua", src, config_dir)?
+        link("mktg-radar", src, bin_dir)?, link("mktg-radar-open", src, bin_dir)?
+    ]
+    let conflicts: Vec<str> = []
+    for item in links { if item.status == "conflict" { conflicts.push(item.destination.clone()) } }
+    let blocked = !conflicts.is_empty()
+    if blocked && !s.dry {
+        fail core.Refusal { code: "REX_INSTALL_CONFLICT", exit: 2, message: "No changes. Already in use: ${std.text.join(conflicts, ", ")}", fixes: ["Keep the existing setup or choose separate MKTG_REX_CONFIG_DIR and MKTG_INSTALL_DIR paths"] }
+    }
+    let changed = !blocked && links.any({ item => item.status == "would-install" })
+    let bin = std.sys.Env.var_non_empty("MKTG_REX_BIN") ?? std.sys.which("rex", .BinaryOnly) ?? ""
+    let checked = !bin.is_empty()
+    let module: Option<str> = .None
+    if checked {
+        module = check(bin, links[0].source, .Some("mktg_radar"))?
+        if active_owner is .Some(_) && !init_loaded { module = check(bin, init_path, expected_init_module)? }
+        if init_loaded && s.dry {
+            // With missing imports only the supplied module can be checked.
+            // Leave the selected owner unknown until the links exist.
+            module = .None
+            if core.disk.is_file(links[0].destination) && core.disk.is_file(links[1].destination) {
+                module = check(bin, init_path, expected_init_module)?
+            }
+        }
+    }
+    if !s.dry {
+        try {
+            apply(mut links)?
+            if checked && init_loaded { module = check(bin, init_path, expected_init_module)? }
+        } catch { err => { undo(links)?; fail err } }
+    }
+    let snippet = if host || blocked || init_loaded { "" } else { "require(\"mktg\")" }
+    let lines: Vec<str> = [s.bold("Marketing Studio for Rex")]
+    for item in links { lines.push("  ${item.name}  ${item.status}  ${item.destination}") }
+    lines.push("  Left $init_path untouched${if init_symlink { " (symlink)" } else { "" }}.")
+    if existing_owner_file is .Some(owner_file) {
+        lines.push("  An existing Rex config ($owner_file) already owns the radar. Keep its existing registration.")
+    } else if !init_loaded && !snippet.is_empty() {
+        lines.push("  Add this line to your Rex config: $snippet")
+    }
+    if blocked { lines.push("  Some destinations are in use. No files will change.") }
+    if checked { lines.push("  rex config check passed.") }
+    else { lines.push("  Rex was not found on PATH. Check the config after installing Rex.") }
+    let answer = Answer {
+        dry_run: s.dry, changed, blocked, config_dir, bin_dir, init_path, init_symlink, init_loaded, snippet
+        verify_command: "rex config check", checked, module, links
+    }
+    .{ json: std.json.encode(answer), display: .Some("${std.text.join(lines, "\n")}\n"), help: ["rex config check", "mktg studio --rex --dry-run --json"] }
+}

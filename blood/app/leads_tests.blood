@@ -1,0 +1,394 @@
+/// Leads: what the table shows and in which order, what a press decides, and that nothing is bought
+/// before its price was said and the person pressed the button beside it.
+namespace studio
+
+const OVERVIEW: str = """
+{"ok":true,"data":{"fit":{"who":"Coffee roasters","not":"Chains","agreed":null,"checks":[{"say":"Under 50 people","when":{"column":"people","is":"less than","than":50},"worth":"must"}]},
+"sender":{"name":"Sam Rivers","business":"Harbor Coffee","address":"PO Box 1","reason":"","agreed":{"by":"Sam","on":"2026-12-11"}},
+"columns":[{"id":"what","ask":"What do they do?","kind":"text","how":{"by":"fact","fact":"what"}},{"id":"people","ask":"How many people?","kind":"number","how":{"by":"fact","fact":"people"}}],
+"lists":[],"filled":{"by":"CMO","at":"2026-12-22T10:43:02.715Z","rows":2,"more":1,"cost":{"usd":0.06,"credits":4},"notAsked":["treg has no key"],"open":1,"stopped":false},
+"search":{"id":"s1","ask":"roasters","way":"companies","filters":{"words":"roasters","place":"Ontario","industry":"","role":"","like":[],"limit":25},"price":[],"state":"found","cost":{},"found":[{"site":"a.example","name":"A","from":["treg"]},{"site":null,"name":"Éclair Ltd.","from":[]}],"hidden":0,"trouble":[]},
+"rows":4,"states":{"new":2,"written":1,"no":1},"waiting":3,"old":0,"learned":{"written":1,"answered":0,"customers":0,"best":null},"next":[],"run":null,"today":[]}}
+"""
+
+const LEADS: str = """
+{"ok":true,"data":{"shape":"1","at":"2026-12-23T08:00:00.000Z","rows":[
+{"id":"b.example","name":"Zinc Roast","site":"b.example","state":"new","score":64,"cells":{"what":{"value":"Beans by bicycle"},"people":{"value":10}}},
+{"id":"c.example","name":"Éclair Coffee","site":"c.example","state":"written","score":100,"checked":"checked","contact":"Ana","cells":{"what":{"value":null,"mark":"nothing"},"people":{"value":9,"mark":"guess"}}},
+{"id":"d.example","name":"eclipse beans","site":null,"state":"new","score":100,"cells":{}},
+{"id":"e.example","name":"Old Dock","site":"e.example","state":"no","score":100,"cells":{"people":{"value":120}}}]}}
+"""
+
+/// The table, with these answers in it.
+priv fn leads_at(path: str) -> Studio {
+    let s = studio()
+    s.path = path.clone()
+    s.wide = 1280.0
+    s.home.has_posts = true
+    s.arrive()
+    s.take_in(Said { ask: .Leads, status: 200, body: OVERVIEW })
+    s.take_in(Said { ask: .LeadRows { since: "" }, status: 200, body: LEADS })
+    s.asks = []
+    s
+}
+
+priv fn in_leads(mut s: Studio, move what: LeadsMsg) { on(mut s, .Leads { what }, mut ui.Cmds.new<Msg>()) }
+priv fn in_table(s: Studio) -> str { std.text.join([s.leads.table.rows[i].name.clone() for i in s.leads.look.order], ", ") }
+priv fn table_of(s: Studio) -> Grid { if s.leads.now is .Some(now) { grid_of(now.shown(), 1_000.0, 600.0) } else { cards_of(500.0, 600.0) } }
+
+/// A stand-in for the core: it says prices, and writes down what it was told to keep or to buy.
+priv service Ledger { fn told() -> Vec<LeadsDecision> }
+priv layer InLedger: Ledger, Hand {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<LeadsDecision>>> = std.sync.Shared.new_mutex<Vec<LeadsDecision>>([])
+    fn told() -> Vec<LeadsDecision> { std.sync.Shared.with_mutex<Vec<LeadsDecision>, Vec<LeadsDecision>>(kept, |mut all: Vec<LeadsDecision>| -> Vec<LeadsDecision> { all.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        let .Leads { what: one } = what else { return .Some(.No { why: "This is no lead" }) }
+        match one {
+            .PriceOfFill { .. } => return .Some(.Data { body: "{\"rows\":3,\"more\":0,\"price\":[{\"source\":\"treg\",\"name\":\"treg\",\"can\":true,\"say\":\"treg costs up to $$0.02 for this\"}]}" })
+            .PriceOfFind { .. } => return .Some(.Data { body: "{\"ask\":\"roasters\",\"filters\":{\"words\":\"roasters\",\"limit\":25},\"price\":[]}" })
+            .Forget { .. } => return .Some(.No { why: "The database is locked" })
+            _ => ()
+        }
+        std.sync.Shared.with_mutex<Vec<LeadsDecision>, ()>(kept, |mut all: Vec<LeadsDecision>| { all.push(one.clone()) })
+        .Some(if one is .Export { .Data { body: "{\"file\":\"marketing/leads.csv\"}" } } else { .Kept { problem: .None } })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+test "the best stand first, those that said no last, and names go as a person expects" {
+    let s = leads_at("/leads/all")
+    assert in_table(s) == "Éclair Coffee, eclipse beans, Zinc Roast, Old Dock"
+    in_leads(mut s, .Sort { by: .Some(Sorted { column: "people", is_down: false }) })
+    // Nine before ten, and those that say nothing last, both ways.
+    assert in_table(s) == "Éclair Coffee, Zinc Roast, Old Dock, eclipse beans"
+    in_leads(mut s, .Sort { by: .Some(Sorted { column: "people", is_down: true }) })
+    assert in_table(s) == "Old Dock, Zinc Roast, Éclair Coffee, eclipse beans"
+}
+
+test "the table is looked through in all its words, and one state of it" {
+    let s = leads_at("/leads/all")
+    for (find, said) in [("BICYCLE", "Zinc Roast"), ("ana coffee", "Éclair Coffee"), ("example 120", "Old Dock"), ("nobody", ""), ("  ", "Éclair Coffee, eclipse beans, Zinc Roast, Old Dock")] {
+        in_leads(mut s, .Look { text: find.clone() })
+        assert in_table(s) == said
+    }
+    in_leads(mut s, .Only { state: "new" })
+    assert in_table(s) == "eclipse beans, Zinc Roast"
+    if s.leads.now is .Some(now) { assert filled_say(now, s.leads.look.order.len()) == "2 of 4 shown." }
+    in_leads(mut s, .ShowAll)
+    assert s.leads.look.order.len() == 4
+}
+
+test "numbers in words are put in order as numbers" {
+    for (a, b) in [("9 people", "10 people"), ("a", "b"), ("a2", "a10"), ("007", "8"), ("", "a"), ("a1", "a1b")] { assert in_numbers(a, b) == .Less && in_numbers(b, a) == .Greater }
+    assert in_numbers("007", "7") == .Equal && in_numbers("", "") == .Equal
+}
+
+test "only what changed is asked for, a row keeps its place, and another table is asked for whole" {
+    let s = leads_at("/leads/all")
+    assert s.leads.wants("all").contains(.LeadRows { since: "2026-12-23T08:00:00.000Z" })
+    let changed = "{\"data\":{\"shape\":\"1\",\"at\":\"2026-12-23T08:01:00.000Z\",\"rows\":[{\"id\":\"b.example\",\"name\":\"Zinc Roast\",\"state\":\"new\",\"score\":100,\"cells\":{}}]}}"
+    s.take_in(Said { ask: .LeadRows { since: "2026-12-23T08:00:00.000Z" }, status: 200, body: changed })
+    assert s.leads.table.rows.len() == 4 && s.leads.table.rows[0].score == .Some(100.0)
+    assert in_table(s) == "Éclair Coffee, eclipse beans, Zinc Roast, Old Dock"
+    // An older answer that comes late says nothing.
+    s.take_in(Said { ask: .LeadRows { since: "" }, status: 200, body: LEADS })
+    assert s.leads.table.rows[0].score == .Some(100.0)
+    s.asks = []
+    s.take_in(Said { ask: .LeadRows { since: "2026-12-23T08:01:00.000Z" }, status: 200, body: "{\"data\":{\"shape\":\"2\",\"at\":\"2026-12-23T08:02:00.000Z\",\"rows\":[]}}" })
+    assert s.asks.contains(.LeadRows { since: "" }) && s.leads.table.rows.len() == 4
+}
+
+test "the arrows go from cell to cell and stay in the table, also when it becomes cards" {
+    let s = leads_at("/leads/all")
+    let g = table_of(s)
+    let (cards, columns) = (cards_of(500.0, 300.0), g.columns.len())
+    for (key, is_far, to) in [(ui.KeyIn.Up, false, Spot { row: 0, col: 0 }), (ui.KeyIn.End, true, Spot { row: 4, col: columns - 1 }), (ui.KeyIn.Down, false, Spot { row: 4, col: columns - 1 }), (ui.KeyIn.Left, false, Spot { row: 4, col: columns - 2 }), (ui.KeyIn.Home, true, Spot { row: 0, col: 0 }), (ui.KeyIn.PageDown, false, Spot { row: 4, col: 0 })] {
+        assert s.leads.look.next(key, is_far, g) == .Some(to)
+        in_leads(mut s, .Choose { at: to, grid: g.clone() })
+    }
+    in_leads(mut s, .Choose { at: Spot { row: 0, col: 3 }, grid: g.clone() })
+    assert s.leads.look.at(cards) is .None && s.leads.press([], cards, ui.Id.none()) is .None
+    assert s.leads.look.next(.Down, false, cards) == .Some(Spot { row: 2, col: 0 })
+    if s.leads.now is .Some(now) {
+        let shown = now.shown()
+        in_leads(mut s, .Choose { at: Spot { row: 1, col: 4 }, grid: g.clone() })
+        assert s.leads.reads(now, shown, g) == "Row 1 of 4. How many people?: 9, a guess. Éclair Coffee"
+        in_leads(mut s, .Choose { at: Spot { row: 0, col: 0 }, grid: g.clone() })
+        assert s.leads.reads(now, shown, g) == "Company, the head of column 1 of 7"
+        in_leads(mut s, .Choose { at: Spot { row: 3, col: 0 }, grid: g.clone() })
+        assert (if s.leads.press(shown, g, ui.Id.none()) is .Some(msg) && msg is .Go { to } { to == "/leads/all/b.example" } else { false })
+    }
+}
+
+test "filling says its price first, and buys once, after the press" {
+    provide { InLedger } {
+        let s = leads_at("/leads/all")
+        in_leads(mut s, .Open { menu: .Fill { of: ToFill {} }, at: ui.Id.none(), is_left: false })
+        assert s.leads.price is .None
+        s.hand_over()
+        assert (if s.leads.price is .Some(said) && said is .Plan { plan } { plan.rows == 3 && plan.price[0].can } else { false })
+        assert Ledger.told().len() == 0 && s.menu is .Some(_)
+        on(mut s, .Decide { what: .Leads { what: .Fill { of: ToFill {} } } }, mut ui.Cmds.new<Msg>())
+        on(mut s, .Decide { what: .Leads { what: .Fill { of: ToFill {} } } }, mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert Ledger.told() == [.Fill { of: ToFill {} }] && s.menu is .None
+    }
+}
+
+test "a search is priced as it is typed, and only the last words ask" {
+    provide { InLedger } {
+        let s = leads_at("/leads/find")
+        in_leads(mut s, .Say { text: "coffee roasters" })
+        let first = s.leads.presses
+        in_leads(mut s, .Say { text: "coffee roasters in Ontario" })
+        in_leads(mut s, .Paused { nth: first })
+        assert s.decided.len() == 0
+        in_leads(mut s, .Paused { nth: s.leads.presses })
+        assert [d.what.clone() for d in s.decided] == [.Leads { what: .PriceOfFind { ask: Wish { way: "companies", say: "coffee roasters in Ontario" } } }]
+        // They typed on, so this price is not for what stands there now.
+        in_leads(mut s, .Say { text: "tea" })
+        s.hand_over()
+        assert s.leads.reading is .None && Ledger.told().len() == 0
+    }
+}
+
+test "beside the Studio of today the price is on its own page, and nothing is bought" {
+    provide { OnItsPage } {
+        let s = leads_at("/leads/all")
+        in_leads(mut s, .Open { menu: .Fill { of: ToFill {} }, at: ui.Id.none(), is_left: false })
+        s.hand_over()
+        assert (if s.leads.price is .Some(said) { said is .OnPage } else { false }) && s.told is .None
+        on(mut s, .Decide { what: .Leads { what: .Fill { of: ToFill {} } } }, mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert (if s.told is .Some(told) && told.press is .Some(p) { told.is_bad && p.name == "Open its page" } else { false })
+    }
+}
+
+test "what was found is kept without those that were ticked off, by the names of the core" {
+    provide { InLedger } {
+        let s = leads_at("/leads/find")
+        s.leads.names.insert("Éclair Ltd.", "eclair")
+        for nth in [0u64, 1, 0] { in_leads(mut s, .Tick { nth }) }
+        in_leads(mut s, .Keep)
+        s.hand_over()
+        assert Ledger.told() == [.Keep { leave_out: ["eclair"] }] && s.path == "/leads/all"
+    }
+}
+
+test "their own words about who fits are their yes, and stay in the field when they are refused" {
+    provide { InLedger } {
+        let s = leads_at("/leads/who")
+        let _ = s.typed.insert("lead-who", "  Tea shops  ")
+        in_leads(mut s, .SaveWho)
+        s.hand_over()
+        let told = Ledger.told()
+        assert told.len() == 2 && told[1] == .Agree && s.typed.lookup("lead-who") is .None
+        assert (if told[0] is .Who { who, not, checks } { who == "Tea shops" && not == .Some("Chains") && checks.len() == 1 } else { false })
+    }
+    provide { OnItsPage } {
+        let s = leads_at("/leads/who")
+        let _ = s.typed.insert("lead-who", "Tea shops")
+        in_leads(mut s, .SaveWho)
+        s.hand_over()
+        assert s.typed.lookup("lead-who") == .Some("Tea shops") && (if s.told is .Some(told) { told.is_bad } else { false })
+    }
+}
+
+test "a mark is kept, a refused one says why, and a file says where it is" {
+    provide { InLedger } {
+        let s = leads_at("/leads/all/b.example")
+        in_leads(mut s, .Do { what: .Mark { id: "b.example", state: "answered", note: .None } })
+        in_leads(mut s, .Do { what: .Forget { who: "b.example" } })
+        s.hand_over()
+        assert Ledger.told() == [.Mark { id: "b.example", state: "answered", note: .None }] && s.path == "/leads/all/b.example"
+        assert (if s.told is .Some(told) { told.is_bad && told.text == "The database is locked" } else { false })
+        in_leads(mut s, .Do { what: .Export })
+        s.hand_over()
+        assert (if s.told is .Some(told) { !told.is_bad && told.text == "Saved as marketing/leads.csv." } else { false })
+    }
+}
+
+/// What the loop does with the keyboard, for as long as it takes.
+fn turns(mut s: Studio, mut t: ui.Scene<Msg>) {
+    if s.menu is .Some(open) { s.menu = .Some(Opened { by: t.rect_of(open.button(0, false)), ..open }) }
+    s.lead_the_keyboard(t.eph.focus)
+    for _ in 0..2 {
+        shows(mut t, s)
+        s.give_keys(mut t)
+        s.keep_over(mut t)
+    }
+}
+
+test "the cross in a field empties it and leaves the keyboard there" {
+    let s = leads_at("/leads/all")
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    in_leads(mut s, .Look { text: "bicycle" })
+    turns(mut s, mut t)
+    let find = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "leads", "tools"]).index(0).child("find")
+    let (x, y) = (try middle(t, find.child("clear"))).ok() ?? (0.0, 0.0)
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut t, mut s, ev) }
+    turns(mut s, mut t)
+    assert s.leads.look.find.is_empty() && s.leads.look.order.len() == 4 && t.eph.focus == words_of_example(find)
+    // The ring stands around the whole field, not around the words in it.
+    assert t.slab.v.decl.styles.any({ one => one.focus_for == words_of_example(find) })
+}
+
+test "what opens takes the keyboard, keeps it and gives it back" {
+    let s = leads_at("/leads/all")
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    turns(mut s, mut t)
+    let button = lead_grid(s)
+    s.takes = .Some(button)
+    turns(mut s, mut t)
+    assert t.eph.focus == button && t.a11y.speak(button) == "group, Company, the head of column 1 of 7"
+    in_leads(mut s, .Open { menu: .States, at: button, is_left: true })
+    turns(mut s, mut t)
+    let panel = under(ui.Id.root(), ["all", "menu", "place", "panel"])
+    assert t.eph.focus == panel.child("All") && t.a11y.speak(t.eph.focus).ends_with("selected")
+    // Up from the first line is the last one, and down from there the first: never the ground behind.
+    on(mut s, .Walk { back: true }, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    let last = t.eph.focus
+    assert last != panel.child("All") && last != under(ui.Id.root(), ["all", "menu", GROUND]) && !last.is_none()
+    on(mut s, .Walk { back: false }, mut ui.Cmds.new<Msg>())
+    s.keep_over(mut t)
+    assert t.eph.focus == panel.child("All")
+    on(mut s, .Shut, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    assert t.eph.focus == button
+    on(mut s, .Go { to: "/leads/all/b.example" }, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    assert t.eph.focus == under(ui.Id.root(), ["all", "company", "at", "panel", "close", "Close"])
+    on(mut s, .Go { to: "/leads/all" }, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    assert t.eph.focus == button
+    on(mut s, .Go { to: "/" }, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    assert s.takes is .None && s.overs.is_empty()
+    // What only shows something has nothing for the keyboard.
+    let keys = under(ui.Id.root(), ["all", "window", "side", "foot", "keys"])
+    s.takes = .Some(keys)
+    turns(mut s, mut t)
+    s.do_by_hand(mut t, .Key { key: .Enter })
+    turns(mut s, mut t)
+    assert s.menu is .Some(_) && t.eph.focus.is_none()
+    s.do_by_hand(mut t, .Key { key: .Tab })
+    s.keep_over(mut t)
+    assert t.eph.focus.is_none()
+    s.do_by_hand(mut t, .Key { key: .Escape })
+    turns(mut s, mut t)
+    assert s.menu is .None && t.eph.focus == keys
+}
+
+test "half an answer changes nothing, and any company has an address" {
+    let s = leads_at("/leads/all")
+    let was = in_table(s)
+    for body in [OVERVIEW, LEADS] {
+        let at: u64 = 0
+        while at < body.trim().len() {
+            let part = std.text.from_utf8_lossy(std.bytes.of_str(body.trim()).view_of()[0..at])
+            s.take_in(Said { ask: .Leads, status: 200, body: part.clone() })
+            s.take_in(Said { ask: .LeadRows { since: "" }, status: 200, body: part })
+            at += 7
+        }
+    }
+    assert in_table(s) == was && s.misread.contains("leads")
+    for id in ODD { if !id.is_empty() { s.path = place_of_lead(id); assert s.open_lead() == .Some(id.clone()) } }
+}
+
+test "whoever is forgotten leaves the table, also when nobody was changed later" {
+    let s = leads_at("/leads/all")
+    let one = LeadRow { id: "one.example", name: "One", state: "new", cells: Map.new() }
+    let two = LeadRow { id: "two.example", name: "Two", state: "new", cells: Map.new() }
+    s.leads.take_table(lead_table_of(LeadRows { rows: [one.clone(), two], shape: "2", at: "2026-12-24" }))
+    // The same table from before: it is late.
+    assert !s.leads.take_rows(LeadRows { rows: [], shape: "2", at: "2026-12-20" }, "")
+    assert s.leads.table.rows.len() == 2
+    assert s.leads.take_rows(LeadRows { rows: [], shape: "1", at: "2026-12-20" }, "")
+    s.leads.take_table(lead_table_of(LeadRows { rows: [one], shape: "1", at: "2026-12-20" }))
+    assert s.leads.table.rows.len() == 1 && s.leads.table.rows[0].name == "One"
+}
+
+test "ten thousand companies are in the table, and only those in sight are drawn" {
+    let s = leads_at("/leads/all")
+    let all = [LeadRow { id: "$i.example", name: "Roaster ${(i * 7_919) % 10_000}", state: "new", score: .Some((i % 101).to_f64()), cells: Map.new() } for i in 0..10_000u64]
+    s.leads.take_table(lead_table_of(LeadRows { rows: all, shape: "3", at: "2026-12-24" }))
+    if s.leads.now is .Some(now) { s.leads.now = .Some(Overview { rows: 10_000, ..now.clone() }) }
+    in_leads(mut s, .Sort { by: .Some(Sorted { column: "name", is_down: false }) })
+    let g = table_of(s)
+    for (row, name) in [(1u64, "Roaster 0"), (10, "Roaster 9"), (10_000, "Roaster 9999")] {
+        in_leads(mut s, .Choose { at: Spot { row, col: 0 }, grid: g.clone() })
+        if s.leads.id_at(Spot { row, col: 0 }) is .Some(id) { assert s.leads.table.rows[s.leads.table.places.get_cloned(id) ?? 0].name == name } else { assert false }
+        // More than two thousand things do not fit in this scene.
+        assert drawn(s, 1280.0) == 1 && drawn(s, 480.0) == 1
+    }
+}
+
+test "the pages of Leads draw for any answer and width" {
+    verify.property(seed: 47, trials: 150) { mut t =>
+        let s = leads_at(["/leads", "/leads/find", "/leads/all", "/leads/who", "/leads/all/b.example", "/leads/all/nobody"][t.pick(6)])
+        let odd = ODD[t.pick(16)].clone()
+        let much = [0.0f64, -4.0, 0.5, 1e18, 1e300][t.pick(5)]
+        let when = MOMENTS[t.pick(6)].clone()
+        let value: std.json.Value = if t.pick(3) == 0 { .Null } else { .Str { value: odd.clone() } }
+        let is = ["found", "nothing", "failed", "open", ""][t.pick(5)].clone()
+        if t.pick(6) == 0 { s.leads = LeadsDesk {} }
+        if s.leads.now.clone() is .Some(now) && t.pick(8) != 0 {
+            let letter = Letter { to: .Some(odd.clone()), subject: odd.clone(), text: odd.clone() }
+            let picks: Vec<LeadPick> = [LeadPick { id: odd.clone(), name: odd.clone(), reason: odd.clone(), checked: Checked { is: is.clone(), say: odd.clone() }, signal: .Some(Signs { say: odd.clone(), url: odd.clone() }), kind: odd.clone(), why: odd.clone(), message: if t.pick(2) == 0 { .None } else { .Some(letter) }, in_the_way: .Some(odd.clone()) }]
+            let price: Vec<Price> = [Price { source: "treg", name: odd.clone(), can: t.pick(2) == 0, say: odd.clone(), fix: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } }]
+            let found = [LeadFound { name: odd.clone(), what: .Some(odd.clone()), place: .Some(odd.clone()), from: [odd.clone()], have: i == 1 } for i in 0..t.pick(4)]
+            let search = Search { id: "x", ask: odd.clone(), way: ["companies", "news", "similar", ""][t.pick(4)].clone(), filters: Filters { like: [odd.clone()] }, price: price.clone(), state: ["searching", "found", ""][t.pick(3)].clone(), found, hidden: 3, trouble: [odd.clone()] }
+            s.leads.now = .Some(Overview {
+                fit: if t.pick(4) == 0 { .None } else { .Some(Fit { who: odd.clone(), checks: [Check { say: odd.clone(), when: Test { column: "x", is: odd.clone() }, worth: value.clone() }] }) }
+                columns: [Column { id: "what", ask: odd.clone(), kind: odd.clone(), how: AnsweredBy { by: odd.clone() } }], search: .Some(search), today: picks
+                run: if t.pick(2) == 0 { .None } else { .Some(Filling { done: 7, all: 3, now: ["b.example"], columns: ["what"] }) }
+                next: [LeadStep { do: ["leads.agree", "leads.delete", "leads.write", "x"][t.pick(4)].clone(), ask: odd.clone(), why: odd.clone() }], ..now
+            })
+            let answer = CellAnswer { is: is.clone(), value: value.clone(), from: odd.clone(), at: when.clone(), url: .Some(odd.clone()), quote: .Some(odd.clone()), cost: Cost { usd: .Some(much) }, others: [LeadSaid { value: value.clone(), from: odd.clone(), at: when.clone() }], say: odd.clone() }
+            s.leads.known = [WholeLead { id: "b.example", name: odd.clone(), state: odd.clone(), reason: odd.clone(), checked: Checked { is: is.clone(), say: odd.clone() }, signals: [Signs { say: odd.clone(), url: odd.clone(), on: .Some(when.clone()) }], columns: [Known { id: "what", ask: odd.clone(), value: value.clone(), cell: .Some(answer) }], contact: .Some(Contact { address: .Some(odd.clone()) }), draft: .Some(LeadDraft { subject: odd.clone(), text: odd.clone() }), message: .Some(odd.clone()), sent: [LeadSent { on: when.clone(), subject: odd.clone() }] }]
+            for i in 0..s.leads.table.rows.len() { s.leads.table.rows[i].name = odd.clone(); let _ = s.leads.table.rows[i].cells.insert("what", LeadCell { value: value.clone(), mark: .Some(["guess", "differs", "yours", "nothing", "failed", "open", ""][t.pick(7)].clone()) }) }
+            if t.pick(2) == 0 {
+                let menus: [LeadsMenu; 9] = [.States, .Table, .Fill { of: ToFill {} }, .Head { column: "what" }, .Head { column: "gone" }, .Stand { id: "b.example" }, .Word { word: odd.clone(), now: odd.clone() }, .Known { id: "b.example", column: "what", ask: odd.clone(), now: odd.clone() }, .Check { say: odd.clone() }]
+                in_leads(mut s, .Open { menu: menus[t.pick(9)].clone(), at: ui.Id.none(), is_left: t.pick(2) == 0 })
+                s.leads.price = .Some(if t.pick(2) == 0 { .Plan { plan: FillPlan { rows: t.pick(3), price } } } else { .No { why: odd.clone() } })
+            }
+        }
+        if t.pick(4) == 0 { let _ = s.misread.insert("leads", odd.clone()) }
+        s.leads.look.chosen = .Some(Spot { row: t.pick(9), col: t.pick(9) })
+        drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+@budget(max_heap_allocs: 40, max_buffer_copies: 0)
+priv fn puts_in_order(mut d: LeadsDesk) { d.put_in_order() }
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn draws_nothing(mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell, s: Studio) { let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw) }
+/// As much for ten thousand companies as for those in sight.
+@budget(max_heap_allocs: 100, max_buffer_copies: 10)
+priv fn draws_table(mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell, s: Studio) { let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw) }
+
+test "a search and an order over 10,000 companies cost no memory for each, and a page at rest costs none at all" {
+    let s = leads_at("/leads/all")
+    let all = [LeadRow { id: "$i.example", name: "Roaster ${(i * 7_919) % 10_000}", state: "new", score: .Some((i % 101).to_f64()), cells: Map.new() } for i in 0..10_000u64]
+    s.leads.take_table(lead_table_of(LeadRows { rows: all, shape: "3", at: "2026-12-24" }))
+    s.leads.look.find = "roaster 99"
+    // What is looked through is made with the first search.
+    s.leads.put_in_order()
+    for _ in 0..3 { puts_in_order(mut s.leads) }
+    assert s.leads.look.order.len() == 280
+    s.leads.look.find = ""
+    s.leads.look.sort = .Some(Sorted { column: "name", is_down: true })
+    for _ in 0..3 { puts_in_order(mut s.leads) }
+    assert s.leads.look.order.len() == 10_000
+
+    for path in ["/leads/all", "/", "/plan"] {
+        s.path = path.clone()
+        let scene = ui.Scene.open<Msg>(4_000, 1280.0, 860.0)
+        let shell = ui.FakeShell {}
+        for _ in 0..3 { scene.invalidate(); let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw) }
+        for _ in 0..3 { draws_nothing(mut scene, mut shell, s) }
+        if path == "/leads/all" { for _ in 0..3 { scene.invalidate(); draws_table(mut scene, mut shell, s) } }
+    }
+}

@@ -1,0 +1,123 @@
+{
+  "hosts": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "route": "plugin",
+      "tried": "Claude Code itself adds, updates and removes it in every CI run",
+      "detect": [".claude"],
+      "copies": ".claude/skills",
+      "agents": ".claude/agents",
+      "getCommand": "https://code.claude.com/docs/en/setup",
+      "install": [
+        "claude plugin marketplace add MoizIbnYousaf/marketing-cli --sparse .claude-plugin skills hooks assets",
+        "claude plugin install marketing-cli@marketing-cli"
+      ],
+      "update": [
+        "claude plugin marketplace update marketing-cli",
+        "claude plugin update marketing-cli@marketing-cli"
+      ],
+      "remove": [
+        "claude plugin uninstall marketing-cli@marketing-cli",
+        "claude plugin marketplace remove marketing-cli"
+      ]
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "route": "plugin",
+      "tried": "Codex itself adds, updates and removes it in every CI run",
+      "detect": [".codex"],
+      "copies": ".agents/skills",
+      "agents": ".codex/agents",
+      "alsoReads": [".codex/skills"],
+      "getCommand": "https://developers.openai.com/codex/cli",
+      "install": [
+        "codex plugin marketplace add MoizIbnYousaf/marketing-cli --sparse .agents --sparse .codex-plugin --sparse skills --sparse assets",
+        "codex plugin add marketing-cli@marketing-cli"
+      ],
+      "update": [
+        "codex plugin marketplace upgrade marketing-cli",
+        "codex plugin add marketing-cli@marketing-cli"
+      ],
+      "remove": [
+        "codex plugin remove marketing-cli@marketing-cli",
+        "codex plugin marketplace remove marketing-cli"
+      ]
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "route": "plugin",
+      "tried": "Antigravity's own program added, updated and removed it in a run by hand. No session was tried, that takes a Google sign-in",
+      "detect": [".gemini/config/plugins", ".gemini/antigravity"],
+      "copies": ".agents/skills",
+      "agents": null,
+      "install": ["agy plugin install https://github.com/MoizIbnYousaf/marketing-cli"],
+      "update": ["agy plugin install https://github.com/MoizIbnYousaf/marketing-cli"],
+      "remove": ["agy plugin uninstall marketing-cli"]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "route": "plugin",
+      "tried": "The files lie where Cursor documents them. Not tried in Cursor",
+      "detect": [".cursor"],
+      "copies": ".cursor/skills",
+      "agents": ".cursor/agents",
+      "install": [
+        "git clone --depth 1 https://github.com/MoizIbnYousaf/marketing-cli ~/.cursor/plugins/local/marketing-cli"
+      ],
+      "update": ["git -C ~/.cursor/plugins/local/marketing-cli pull --depth 1"],
+      "remove": ["rm -rf ~/.cursor/plugins/local/marketing-cli"]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "route": "plugin",
+      "tried": "Prepared, not tried in OpenCode",
+      "detect": [".config/opencode"],
+      "copies": ".config/opencode/skills",
+      "agents": ".config/opencode/agents",
+      "install": ["opencode plugin add marketing-cli@latest"],
+      "update": ["opencode plugin update marketing-cli"],
+      "remove": ["opencode plugin remove marketing-cli@latest"]
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "route": "plugin",
+      "tried": "Prepared, not tried in Pi",
+      "detect": [".pi"],
+      "copies": ".pi/agent/skills",
+      "agents": ".pi/agent/agents",
+      "install": ["pi install npm:marketing-cli"],
+      "update": ["pi update npm:marketing-cli"],
+      "remove": ["pi remove npm:marketing-cli"]
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "route": "copy",
+      "tried": "Copying is tested. Not tried in Cline",
+      "detect": [".cline"],
+      "copies": ".cline/skills",
+      "agents": ".cline/agents",
+      "install": ["mktg update --host cline"],
+      "update": ["mktg update --host cline"],
+      "remove": ["mktg cleanup --host cline --uninstall --confirm"]
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "route": "copy",
+      "tried": "Copying is tested. Not tried in Windsurf",
+      "detect": [".codeium/windsurf"],
+      "copies": ".codeium/windsurf/skills",
+      "agents": ".codeium/windsurf/agents",
+      "install": ["mktg update --host windsurf"],
+      "update": ["mktg update --host windsurf"],
+      "remove": ["mktg cleanup --host windsurf --uninstall --confirm"]
+    }
+  ]
+}

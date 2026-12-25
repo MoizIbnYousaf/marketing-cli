@@ -1,0 +1,67 @@
+/// A table by names that somebody else chose: in a file, an answer, a form. `Map` puts a name in a place that anyone can
+/// work out beforehand, so names made for it all fall together, and each look walks past every one of them. This table
+/// compares names and hashes none. Otherwise it is a `Map`: the names stand in the order in which they came.
+namespace ground.by_name
+
+pub struct ByName<V> { priv names: Vec<str>, priv values: Vec<V>, priv places: std.BTreeMap<str, u64> }
+
+pub fn ByName.new<V>() -> ByName<V> { ByName { names: [], values: [], places: std.BTreeMap.new<str, u64>() } }
+pub fn ByName.len<V>(n: ByName<V>) -> u64 { n.names.len() }
+pub fn ByName.contains<V>(n: ByName<V>, name: str) -> bool { n.places.contains(name) }
+pub fn ByName.lookup<V: std.Clone>(n: ByName<V>, name: str) -> Option<V> { if n.places.get_cloned(name) is .Some(at) { .Some(n.values[at].clone()) } else { .None } }
+pub fn ByName.keys_view<V>(n: ByName<V>) -> [str] { n.names.view_of() }
+
+/// Each name and its value, copied.
+pub fn ByName.entries<V: std.Clone>(n: ByName<V>) -> Vec<(str, V)> { [(n.names[i].clone(), n.values[i].clone()) for i in 0..n.names.len()] }
+
+/// A name that is there keeps its place and gets the new value.
+pub fn ByName.insert<V>(mut n: ByName<V>, move name: str, move value: V) {
+    if n.places.get_cloned(name) is .Some(at) { n.values[at] = move value; return }
+    n.places.insert(name.clone(), n.names.len())
+    n.names.push(name)
+    n.values.push(move value)
+}
+
+/// Takes a name out, and the others keep their order. It counts all of them again, so it is not for many in a row.
+pub fn ByName.remove<V>(mut n: ByName<V>, name: str) {
+    let at = n.places.get_cloned(name) ?? return
+    n.places.remove(name)
+    n.names.remove(at) ?? return
+    n.values.remove(at) ?? return
+    for i in at..n.names.len() { n.places.insert(n.names[i].clone(), i) }
+}
+
+impl<V: std.Json> std.Json for ByName<V> {
+    fn to_json(n: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "{")
+        for i in 0..n.names.len() {
+            if i > 0 { std.json.put(mut out, mut at, ",") }
+            std.json.put_str(mut out, mut at, n.names[i])
+            std.json.put(mut out, mut at, ":")
+            std.Json.to_json(n.values[i], mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<ByName<V>>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let out = ByName.new<V>()
+        if depth == 0 { std.json.check_depth_at(bytes, std.json.skip_ws(bytes, at), 0)? }
+        expect(bytes, mut at, .Open, "an object")?
+        if next(bytes, at) == .Close { let _ = std.json.lex(bytes, mut at); return out }
+        loop {
+            let name = std.json.get_str(bytes, mut at)?
+            expect(bytes, mut at, .Colon, "`:`")?
+            out.insert(name, std.Json.from_json_at<V>(bytes, mut at, depth + 1)?)
+            if next(bytes, at) == .Close { let _ = std.json.lex(bytes, mut at); return out }
+            expect(bytes, mut at, .Comma, "`,` or `}`")?
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { ByName.new<V>() }
+}
+
+priv fn next(bytes: [u8], at: u64) -> std.json.Token { let there = at; std.json.lex(bytes, mut there) }
+priv fn expect(bytes: [u8], mut at: u64, want: std.json.Token, says: str) fails { std.json.Bad } {
+    let from = std.json.skip_ws(bytes, at)
+    let found = std.json.lex(bytes, mut at)
+    if found != want { fail std.json.Bad { at: from, expected: says.clone(), found } }
+}

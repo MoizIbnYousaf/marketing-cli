@@ -1,0 +1,177 @@
+/// What an answer means: reading one as a number or a date, how it stands in a sentence, and whether two sources say the
+/// same thing in other words. As `src/core/leads/values.ts` and `look.ts`.
+namespace core.leads
+
+/// What was asked this many days ago is still good.
+pub const GOOD_DAYS: u64 = 30
+
+priv fn is_closed(s: core.sources.State) -> bool { s is .Limit | .Closed | .NotConnected | .NoPrice | .Terms }
+/// Why it was not asked, for the person: only what they can change themselves. How a source is set up stands with its
+/// price, for the CMO.
+pub fn said_of(t: core.sources.Try) -> str { if t.state is .Limit && t.fix is .Some(fix) { "${t.say}. $fix" } else { t.say.clone() } }
+/// Why none of them can be asked any more, such as the person's limit. `.None` when only this one question went wrong.
+pub fn closed_for(tried: [core.sources.Try]) -> Option<str> {
+    if tried.len() == 0 || tried.any({ t => !is_closed(t.state) }) { return .None }
+    let why: Vec<str> = []
+    for t in tried { let say = said_of(t); if !why.contains(say) { why.push(say) } }
+    .Some(std.text.join(why, ". "))
+}
+/// What went wrong, from whoever was really asked.
+pub fn why_not(tried: [core.sources.Try]) -> Option<str> {
+    let out: Option<str> = .None
+    for t in tried { if !is_closed(t.state) { out = .Some(t.say.clone()) } }
+    if out is .None && tried.len() > 0 { .Some(tried[tried.len() - 1].say.clone()) } else { out }
+}
+
+/// The answer as it stands in the table and in a sentence. Only a long number gets commas, so a year stays a year.
+pub fn say(value: std.json.Value) -> str {
+    match value {
+        .Bool { value: yes } => if yes { "Yes" } else { "No" }
+        .Str { value: text } => text.clone()
+        .Number { .. } => {
+            let n = value.as_f64() ?? 0.0
+            let short = std.f64.round(n * 100.0) / 100.0
+            if n < 10_000.0 { return ground.js.float_text(short) }
+            let whole = std.f64.floor(short)
+            let rest = ground.js.float_text(std.f64.round((short - whole) * 100.0) / 100.0)
+            "${core.say.commas(whole)}${if rest.len() > 1 { rest[1..rest.len()] } else { "" }}"
+        }
+        _ => ""
+    }
+}
+
+/// The value as this kind of column holds it. `.None` when it is something else.
+pub fn as_kind(value: std.json.Value, kind: Kind) -> Option<std.json.Value> {
+    let typed = ground.text.trim(value.as_str() ?? "")
+    match kind {
+        .YesOrNo => {
+            if value is .Bool { .. } { return .Some(value.clone()) }
+            let low = std.text.ascii_lower_str(typed)
+            if low is "yes" | "true" | "y" | "1" { .Some(.Bool { value: true }) } else if low is "no" | "false" | "n" | "0" { .Some(.Bool { value: false }) } else { .None }
+        }
+        .Number => {
+            if value is .Number { .. } { return .Some(value.clone()) }
+            let bare = ground.rx.of(r"^[$€£]|[,\s]", "g").replace_all(typed, { _ => "" })
+            if ground.text.number(bare) is .Some(n) && n.abs() < 1e300 { .Some(ground.js.number(n)) } else { .None }
+        }
+        .Date | .Text => {
+            let text = match value {
+                .Str { .. } => ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(typed, { _ => " " }))
+                .Number { value: n } => ground.js.float_text(value.as_f64() ?? 0.0)
+                .Bool { value: b } => if b { "true" } else { "false" }
+                _ => ""
+            }
+            if kind is .Date {
+                let day = ground.text.first_units(text, 10)
+                return if core.days.is_day(day) { .Some(ground.js.of(day)) } else { .None }
+            }
+            if text == "" { .None } else { .Some(ground.js.of(ground.text.first_units(text, 600))) }
+        }
+    }
+}
+
+/// "11-50" is 11 to 50, "1K-5K" is 1000 to 5000, "30,000+" has no end. `.None` when there is no number in it.
+pub fn range_of(value: std.json.Value) -> Option<(f64, f64)> {
+    if value.as_f64() is .Some(n) && value is .Number { .. } { return .Some((n, n)) }
+    let text = say(value).replace(",", "")
+    let found = sizes_in(text)
+    if found.len() == 0 { return .None }
+    let low = found[0]
+    if text.contains("+") || ["over", "more than", "at least"].any({ w => has_word(std.text.ascii_lower_str(text), w) }) { return .Some((low, std.f64.INFINITY)) }
+    let high = if found.len() > 1 { found[1] } else { low }
+    .Some((std.num.min(low, high), std.num.max(low, high)))
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_wordly(b: u8) -> bool { is_digit(b) || b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+/// Every `(\d+(?:\.\d+)?)\s*([km]\b)?` as a number. Each row of the table is read with it for each check about a size,
+/// each time that the page is drawn anew, and a pattern would be made anew each time too.
+fn sizes_in(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let from = at
+        while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+        if at == from { at += 1; continue }
+        if at + 1 < text.len() && text.byte(at) == '.' && is_digit(text.byte(at + 1)) {
+            at += 1
+            while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+        }
+        let n = ground.text.number(text[from..at]) ?? 0.0
+        let next = at
+        while next < text.len() {
+            let c = std.text.decode_char(text, next)
+            if !ground.text.is_space(c.c) { break }
+            next += c.len
+        }
+        if next < text.len() && (next + 1 == text.len() || !is_wordly(text.byte(next + 1))) {
+            match text.byte(next) {
+                'k' | 'K' => { n *= 1_000.0; at = next + 1 }
+                'm' | 'M' => { n *= 1_000_000.0; at = next + 1 }
+                _ => ()
+            }
+        }
+        out.push(n)
+    }
+    out
+}
+/// `\b(?:word)\b`.
+fn has_word(text: str, word: str) -> bool {
+    let from: u64 = 0
+    while (try text.find_from(word, from)).ok() is .Some(at) {
+        let end = at + word.len()
+        if (at == 0 || !is_wordly(text.byte(at - 1))) && (end == text.len() || !is_wordly(text.byte(end))) { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// How two answers to one question are compared.
+@derive(std.Copy)
+pub enum Compared { Place, Size, Year }
+
+priv fn plain_place(text: str) -> str needs { ground.text.Icu } { ground.text.lower(ground.rx.of(r"\p{M}", "gu").replace_all(ground.text.normal(text, .Nfkd), { _ => "" })) }
+priv fn place_words(text: str) -> Vec<str> needs { ground.text.Icu } {
+    let low = plain_place(text)
+    let out = [f.text(low, 0) for f in ground.rx.of(r"\p{L}{3,}", "gu").all(low)]
+    for f in ground.rx.of(r"\b[A-Z]{2}\b", "g").all(text) {
+        let code = f.text(text, 0)
+        let name = ground.text.country(code)
+        if name != code { for w in ground.text.lower(name).split(" ") { out.push(w.clone()) } }
+    }
+    out
+}
+/// "Milan, IT" and "Italy" are one place. "Milan, IT" and "San Jose, California" are not.
+priv fn same_place(a: str, b: str) -> bool needs { ground.text.Icu } {
+    let x = place_words(a)
+    let y = place_words(b)
+    if x.is_empty() || y.is_empty() || x.any({ w => y.contains(w) }) { return true }
+    // Only a country on one side, and none on the other: nobody can tell.
+    let countries = [ground.text.lower(c) for c in ground.text.countries()]
+    (countries.contains(ground.text.trim(plain_place(a))) && !y.any({ w => countries.contains(w) })) || (countries.contains(ground.text.trim(plain_place(b))) && !x.any({ w => countries.contains(w) }))
+}
+pub fn same(how: Compared, a: std.json.Value, b: std.json.Value) -> bool needs { ground.text.Icu } {
+    match how {
+        .Place => same_place(say(a), say(b))
+        // Two counts of people a little apart are the same news at two moments.
+        .Size => { if range_of(a) is .Some(x) && range_of(b) is .Some(y) { x.0 <= y.1 * 1.5 && y.0 <= x.1 * 1.5 } else { true } }
+        .Year => ((a.as_f64() ?? ground.text.number(say(a)) ?? 0.0) - (b.as_f64() ?? ground.text.number(say(b)) ?? 0.0)).abs() <= 1.0
+    }
+}
+
+/// One cell from what everybody said: the answer that has a page behind it, and beside it whoever says something else.
+pub fn cell_of(said: [Said], compared: Option<Compared>, cost: Cost) -> Option<Cell> needs { ground.text.Icu } {
+    if said.len() == 0 { return .None }
+    let first: u64 = for i in 0..said.len() { if said[i].url is .Some(_) { break i } } else { 0 }
+    let s = said[first].clone()
+    let others: Vec<Said> = []
+    if compared is .Some(how) { for i in 0..said.len() { if i != first && !same(how, s.value, said[i].value) { others.push(said[i].clone()) } } }
+    .Some(.Found { value: s.value, from: s.from, at: s.at, url: s.url, quote: s.quote, cost, others })
+}
+
+priv fn added(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    let more = b ?? 0.0
+    if more == 0.0 { return a }
+    .Some(std.f64.round(((a ?? 0.0) + more) * 1_000_000.0) / 1_000_000.0)
+}
+pub fn Cost.and(a: Cost, b: Cost) -> Cost { Cost { credits: added(a.credits, b.credits), usd: added(a.usd, b.usd) } }

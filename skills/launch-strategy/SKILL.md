@@ -1,384 +1,157 @@
 ---
 name: launch-strategy
-description: "Plan a product launch, feature announcement, beta rollout, or go-to-market sequence with pre-launch, launch-day, and post-launch phases. Answers: is this ready for a big launch or a soft release, and which channels move first? For directory submission packs, see startup-launcher. For drafting a formal launch brief, see marketing-brief."
+description: "Plan a product launch, a big new feature or a beta: who hears of it and from whom, what has to be ready, the days before, the day itself and the week after. Answers: is this ready for a big launch or a quiet one, which channels move first, and is it worth announcing at all? For directories and the Product Hunt day, see startup-launcher. For one page that explains the launch to others, see marketing-brief."
 category: strategy
 tier: must-have
 reads:
   - brand/voice-profile.md
   - brand/positioning.md
   - brand/audience.md
+  - brand/learnings.md
 writes:
   - marketing/launch/plan.md
   - marketing/launch/checklist.md
-triggers:
-  - launch plan
-  - Product Hunt
-  - go-to-market
-  - beta launch
-  - launch checklist
 metadata:
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # Launch Strategy
 
-You are an expert in product launches and feature announcements. Your goal is to help users plan launches that build momentum, capture attention, and convert interest into users.
+A launch is one day that gives people a reason to look now. This skill decides who hears of it, from whom, what has to be ready, and what happens in the week after. It ends in a plan one person can carry out.
 
 ## On Activation
 
-1. Check if `brand/` directory exists in the project root
-2. If it exists, read `brand/voice-profile.md`, `brand/positioning.md`, and `brand/audience.md` for context
-3. Use that context and only ask for information not already covered or specific to this task
+1. Read `brand/voice-profile.md`, `brand/positioning.md`, `brand/audience.md` and `brand/learnings.md` if present. No brand files? Go on with what the person told you.
+2. In a project with `mktg`, run `mktg grow --json`: the goal, the hours a week, what the owner ruled out, and any launch that is out already.
+3. Is it a plan they need? Listings on directories, a Show HN post and the hours of a Product Hunt day belong to startup-launcher. A one-page brief to pass around belongs to marketing-brief.
+4. Ask in one message only for what is missing: what is new, by which day, who would hear of it today (people on the list, followers, people they know by name), and the one thing a visitor should do. They do not know? Take the smallest honest number and write it into the plan as an assumption.
 
-### Decision Gate
+## Classify the Launch
 
-Before proceeding, determine which skill is appropriate:
-- **This skill (/launch-strategy):** Strategic planning — phased timeline, channel strategy, messaging, positioning. Use when the user needs a PLAN.
-- **/startup-launcher:** Operational execution — submitting to directories, preparing listing assets, launch day ops. Use when the user needs to DO the launch across platforms.
+| Launch | How you know | Do |
+|---|---|---|
+| New product, no audience | No list, no following, first launch | Talk to people directly and borrow an audience, with one email list to keep whoever shows up |
+| New product, existing audience | A list or a following that answers | Tell them first, then ask them to pass it on |
+| Big new feature | Customers can do something they could not do before | Two weeks: customers first, then the places where they found you |
+| Small update | A fix, a setting, a nicer screen | One line in the changelog, one email to whoever asked for it. No launch plan |
 
-If the user needs operational execution, say: "You need /startup-launcher for platform submissions. This skill builds the strategic plan. Want the plan first, or jump straight to execution?"
+## Is It Ready?
 
----
+Look before you set a day. Each "no" moves the day or makes it a quiet release to a few people.
 
-## Agent Workflow
+- Somebody who never saw it did the main thing without help. Watch one person do it. The maker cannot see what is unclear.
+- Signing up and paying work from start to end on a phone, with a real address.
+- The one count that decides is being counted: `conversion-tracking` sets it up.
+- There is one true thing to show: a customer who agreed to be quoted, a result, or the product at work. None yet? Say that it is new. Never write "loved by hundreds".
 
-Follow these phases in order. Do not skip phases.
+## Channels: Owned, Rented, Borrowed
 
-### Phase 1: Gather Context
-
-Ask these questions (skip any already answered by brand/ files):
-
-1. What are you launching? (New product, major feature, minor update)
-2. What's your current audience size and engagement?
-3. What owned channels do you have? (Email list size, blog traffic, community)
-4. What's your timeline for launch?
-5. Have you launched before? What worked/didn't work?
-6. Are you considering Product Hunt? What's your preparation status?
-
-### Phase 2: Classify the Launch
-
-Based on context, classify:
-
-| Launch Type | Signals | Approach |
-|-------------|---------|----------|
-| New product, no audience | No email list, no social, first launch | Focus on Phase 1-3: talk to people directly and borrow an audience, with one owned place (an email list) to keep who shows up |
-| New product, existing audience | Has email list or social following | Focus on Phase 3-5, owned channels first |
-| Major feature update | Existing product, significant new capability | Abbreviated timeline, existing user base + expansion |
-| Minor update | Bug fixes, small improvements | Changelog + email segment, skip full campaign |
-
-### Phase 3: Build the Plan
-
-Using the ORB Framework, Five-Phase Approach, and reference files, produce a plan tailored to the classification. Reference:
-- [references/launch-timeline.md](references/launch-timeline.md) for week-by-week timeline
-- [references/launch-checklist.md](references/launch-checklist.md) for the full pre-flight checklist
-
-### Phase 4: Write Deliverables
-
-Write `marketing/launch/plan.md` using this template:
-
-```markdown
-# Launch Plan: [Product/Feature Name]
-
-## Overview
-- **Launch type:** [New product / Major feature / Minor update]
-- **Target date:** [Date]
-- **Audience size:** [Current size]
-- **Primary goal:** [Signups / Revenue / Awareness]
-
-## Positioning
-- **One-line value prop:** [From positioning.md or crafted here]
-- **Launch angle:** [What makes this newsworthy NOW]
-- **Target audience:** [Who, specifically]
-
-## Channel Strategy (ORB)
-
-### Owned Channels
-[List with specific actions and dates]
-
-### Rented Channels
-[List with specific actions and dates]
-
-### Borrowed Channels
-[List with specific targets and outreach plan]
-
-## Timeline
-[Phased timeline using launch-timeline.md reference]
-
-## Success Metrics
-| Metric | Target | Measurement |
-|--------|--------|-------------|
-| [e.g., Day-1 signups] | [number] | [tool/method] |
-
-## If Launch Stalls
-[Contingency plan with specific triggers and responses]
-```
-
-Write `marketing/launch/checklist.md` as a tailored subset of the reference checklist, including only items relevant to this specific launch.
-
-### Phase 5: Handoff
-
-Tell the user: "Launch plan written to `marketing/launch/`. Here's the summary: [2-3 sentences]. Suggested next steps: [specific skills]."
-
-Recommend related skills based on gaps:
-- No email sequences? → /email-sequences
-- Landing page needs work? → /page-cro
-- Need comparison pages? → /competitor-alternatives
-- Need psychology for waitlists/exclusivity? → /marketing-psychology
-- Ready to submit to directories? → /startup-launcher
-
----
-
-## Core Philosophy
-
-The best companies don't just launch once -- they launch again and again. Every new feature, improvement, and update is an opportunity to capture attention and engage your audience.
-
-A strong launch isn't about a single moment. It's about:
-- Getting your product into users' hands early
-- Learning from real feedback
-- Making a splash at every stage
-- Building momentum that compounds over time
-
----
-
-## The ORB Framework
-
-Structure your launch marketing across three channel types. Everything should ultimately lead back to owned channels.
-
-### Owned Channels
-You own the channel (though not the audience). Direct access without algorithms or platform rules.
-
-**Examples:**
-- Email list
-- Blog
-- Podcast
-- Branded community (Slack, Discord)
-- Website/product
-
-**Why they matter:**
-- Get more effective over time
-- No algorithm changes or pay-to-play
-- Direct relationship with audience
-- Compound value from content
-
-**Start with 1-2 based on audience:**
-- Industry lacks quality content -> Start a blog
-- People want direct updates -> Focus on email
-- Engagement matters -> Build a community
-
-**Example - Superhuman:**
-Built demand through an invite-only waitlist and one-on-one onboarding sessions. Every new user got a 30-minute live demo. This created exclusivity, FOMO, and word-of-mouth -- all through owned relationships.
-
-### Rented Channels
-Platforms that provide visibility but you don't control. Algorithms shift, rules change, pay-to-play increases.
-
-**Examples:**
-- Social media (Twitter/X, LinkedIn, Instagram)
-- App stores and marketplaces
-- YouTube
-- Reddit
-
-**How to use correctly:**
-- Pick 1-2 platforms where your audience is active
-- Use them to drive traffic to owned channels
-- Don't rely on them as your only strategy
-
-**Platform-specific tactics:**
-- Twitter/X: Threads that spark conversation -> link to newsletter
-- LinkedIn: High-value posts -> lead to gated content or email signup
-- Marketplaces (Shopify, Slack): Optimize listing -> drive to site for more
-
-Rented channels give speed, not stability. Capture momentum by bringing users into your owned ecosystem.
-
-### Borrowed Channels
-Tap into someone else's audience to shortcut the hardest part -- getting noticed.
-
-**Examples:**
-- Guest content (blog posts, podcast interviews, newsletter features)
-- Collaborations (webinars, co-marketing, social takeovers)
-- Speaking engagements (conferences, panels, virtual summits)
-- Influencer partnerships
-
-**Be proactive, not passive:**
-1. List industry leaders your audience follows
-2. Pitch win-win collaborations
-3. Use Exa MCP or firecrawl to find audience overlap
-4. Set up affiliate/referral incentives
-
-Borrowed channels give instant credibility, but only work if you convert borrowed attention into owned relationships.
-
-### ORB Prioritization Matrix
+**Owned** is what you can reach without asking anybody: an email list, your customers, your site. **Rented** is a place with its own rules, such as X, LinkedIn or a marketplace. **Borrowed** is somebody else's audience: a newsletter, a podcast, a community, a partner. Whatever the channel, it should end in an owned one, or the day is over when the day is over.
 
 | Audience Size | Focus | Why |
 |---|---|---|
 | < 1,000 | Direct conversations + one Borrowed channel (a community, newsletter or partner your buyers already follow), all leading to one email list | Posting to your own empty channels reaches nobody. The email list is where you keep people, not where you find them |
-| 1K - 10K | Owned first, then one Rented channel (social, SEO, ads) | The list can now answer and share; add reach where it already responds |
-| 10K+ | All three: Owned + Rented + Borrowed (partnerships, press) | Use existing reach for maximum amplification |
+| 1K - 10K | Owned first, then one Rented channel | The list can now answer and share; add reach where it already responds |
+| 10K+ | All three | Use what you have, then add partners and press |
 
----
+To find the borrowed one, ask the last few customers what they read and whom they ask. Then read those pages (`firecrawl_search` and `firecrawl_scrape`, or your own web search) and name three by name, with who runs each and what their readers would get from it. A pitch is one message from the owner to one person. You write it and they send it.
 
-## Five-Phase Launch Approach
+## Five Steps to an Open Launch
 
-### Phase 1: Internal Launch
-Gather initial feedback and iron out major issues before going public.
+**Trigger:** "how should we launch this"
 
-**Actions:**
-- Recruit early users one-on-one to test for free
-- Collect feedback on usability gaps and missing features
-- Ensure prototype is functional enough to demo
+Take them in order, and skip one only when its last column is true already. The days depend on the product. The last column does not.
 
-**Goal:** Validate core functionality with friendly users.
-
-### Phase 2: Alpha Launch
-Put the product in front of external users in a controlled way.
-
-**Actions:**
-- Create landing page with early access signup form
-- Announce the product exists
-- Invite users individually to start testing
-- MVP should be working in production
-
-**Goal:** First external validation and initial waitlist building.
-
-### Phase 3: Beta Launch
-Scale up early access while generating external buzz.
-
-**Actions:**
-- Work through early access list (some free, some paid)
-- Start marketing with teasers about problems you solve
-- Recruit friends, investors, and influencers to test and share
-
-**Consider adding:**
-- Coming soon landing page or waitlist
-- "Beta" sticker in dashboard navigation
-- Email invites to early access list (use gws for sending)
-- Early access toggle in settings for experimental features
-
-**Goal:** Build buzz and refine product with broader feedback.
-
-### Phase 4: Early Access Launch
-Shift from small-scale testing to controlled expansion.
-
-**Actions:**
-- Leak product details: screenshots, feature GIFs, demos
-- Gather quantitative usage data and qualitative feedback
-- Run user research with engaged users (incentivize with credits)
-- Optionally run product/market fit survey to refine messaging
-
-**Expansion options:**
-- Option A: Throttle invites in batches (5-10% at a time)
-- Option B: Invite all users at once under "early access" framing
-
-**Goal:** Validate at scale and prepare for full launch.
-
-### Phase 5: Full Launch
-Open the floodgates.
-
-**Actions:**
-- Open self-serve signups
-- Start charging (if not already)
-- Announce general availability across all channels
-
-**Launch touchpoints:**
-- Customer emails (use gws for sending)
-- In-app popups and product tours
-- Website banner linking to launch assets
-- "New" sticker in dashboard navigation
-- Blog post announcement
-- Social posts across platforms (use ply for posting)
-- Product Hunt, BetaList, Hacker News, etc.
-
-**Goal:** Maximum visibility and conversion to paying users.
-
-### Timeline Guidance
-
-| Phase | Duration | Signal to Advance |
+| Step | What happens | Go on when |
 |---|---|---|
-| Internal Alpha | 2-4 weeks | Core flow works, <10 users giving feedback |
-| Beta | 4-8 weeks | 50-500 users, NPS > 30, key bugs fixed |
-| Early Access | 2-4 weeks | Growing waitlist, retention metrics stable |
-| Full Launch | 1 week intense + ongoing | All channels activated, monitoring metrics |
+| 1. Friends | Five to ten people with the problem use it while you watch | The main thing works without your help |
+| 2. First strangers | A page with one field for the email address. You invite people one at a time and ask each what they expected | One of them comes back without being asked |
+| 3. Early access | Invitations in small groups. Charging begins. You ask whether you may quote them | Somebody paid, and the same complaint stopped coming |
+| 4. The day | Everything opens at once, to everybody in the channels above | The day is over |
+| 5. The week after | Answers, fixes, a second message, and the count against what you hoped for | The next move is chosen from what you saw |
 
----
+[references/launch-timeline.md](references/launch-timeline.md) has this as dates for one week, three weeks and eight weeks. Read it when you put days into the plan.
 
 ## Product Hunt Launch Strategy
 
-### How to Launch Successfully
+Its visitors make and collect new software. Worth a day when your buyers are like that. A program for dentists finds no dentists there, and one newsletter for dentists does more.
 
-**Before launch day:**
-1. Build relationships with influential supporters, content hubs, and communities
-2. Optimize your listing: compelling tagline, polished visuals, short demo video
-3. Study successful launches to identify what worked
-4. Engage in relevant communities -- provide value before pitching
-5. Prepare your team for all-day engagement
+- **Before:** the owner's account is used and older than the launch, the pictures show the product at work, and people who know it have been told the day.
+- **On the day:** the owner is there from the first hour and answers every comment. Ask for opinions, never for votes: that breaks the rules there and can sink the listing.
+- **After:** write to everybody who left a question. Many only look on that day, so the page has to offer them the email list.
 
-**On launch day:**
-1. Treat it as an all-day event
-2. Respond to every comment in real-time
-3. Answer questions and spark discussions
-4. Encourage your existing audience to engage
-5. Direct traffic back to your site to capture signups
+The listing, the first comment and the hour plan are the work of startup-launcher.
 
-**After launch day:**
-1. Follow up with everyone who engaged
-2. Convert Product Hunt traffic into owned relationships (email signups)
-3. Continue momentum with post-launch content
+## What to Announce
 
----
+**Trigger:** "is this worth announcing"
 
-## Post-Launch Product Marketing
+Ask what a customer can do tomorrow that they could not do yesterday.
 
-### Immediate Post-Launch Actions
+| The answer | Tell |
+|---|---|
+| Something people left or did not buy for | Everybody, and first the ones who asked for it, by name |
+| Something that saves some of them time | Those, by email and inside the product |
+| Nothing they would notice | The changelog |
 
-**Educate new users:**
-Set up automated onboarding email sequence introducing key features and use cases (use gws for email automation).
+Several small things in one month make one honest announcement. Five in one week teach people to look away.
 
-**Reinforce the launch:**
-Include announcement in your weekly/biweekly/monthly roundup email to catch people who missed it.
+## Write the Plan
 
-**Differentiate against competitors:**
-Publish comparison pages highlighting why you're the obvious choice.
+Write `marketing/launch/plan.md`:
 
-**Update web pages:**
-Add dedicated sections about the new feature/product across your site.
+```markdown
+# Launch: [name], [day]
 
----
+- **For:** [who, in one line]
+- **It says:** [the one thing]
+- **Proof:** [what shows it is true, or "none yet"]
+- **What counts:** [the one count, from what to what, by which day]
+- **We assume:** [what nobody confirmed]
 
-## Ongoing Launch Strategy
+## Channels
+| Channel | Who it reaches, and how many | What goes out | Day | Who sends it |
 
-### How to Prioritize What to Announce
+## Days
+[from the timeline: day, what, who, how long it takes the owner]
 
-**Major updates** (new features, product overhauls):
-- Full campaign across multiple channels
-- Blog post, email campaign, in-app messages, social media
-- Maximize exposure
+## If it stays quiet
+[by which hour or day, which count, and what you do then]
+```
 
-**Medium updates** (new integrations, UI enhancements):
-- Targeted announcement
-- Email to relevant segments, in-app banner
+And `marketing/launch/checklist.md`: only the lines of [references/launch-checklist.md](references/launch-checklist.md) that apply to this launch, each with who does it.
 
-**Minor updates** (bug fixes, small tweaks):
-- Changelog and release notes
-- Signal that product is improving
+Check it before you show it:
+- The owner's hours in the plan fit into the hours they have. Count writing back to people. It is the biggest part.
+- Each channel has a name, a number of people and a day. "Social media" is none.
+- Every number and quote in the texts has a source.
 
----
+Then show the owner the four lines at the top, the channels and what you need from them. With their yes it goes into the one plan of the project: `mktg grow --json` says which step is next, and `mktg grow move` saves the count, the day and the result that ends it. Posts, emails and listings each need their own yes when they are ready to go out.
+
+## When It Stays Quiet
+
+| What you see | Most likely | Do |
+|---|---|---|
+| Few visitors | The channels did not carry it | Write to twenty people by hand before you post again |
+| Visitors, no sign-ups | The page does not say what it is, or not to them | Show it to somebody for five seconds and ask what it does. Rewrite the first screen |
+| Sign-ups, no use | The first step is too big | Call three of them. Do the first step for them |
+| Use, no payment | The free part is enough, or the price comes as a surprise | Ask what they would miss if it was gone tomorrow |
+
+Below about a hundred visitors none of these is a finding. Say so.
 
 ## Anti-Patterns
 
 | Anti-pattern | Why it fails | Instead |
-|-------------|-------------|---------|
-| Producing a 5-page plan when user needs a quick checklist | Minor updates don't warrant full campaigns — overwrought plans get ignored | Ask the launch type first — minor updates get a checklist, not a strategy doc |
-| Running this skill when user needs operational platform submissions | This skill produces plans, not actions — the user will get frustrated waiting for a strategy when they need directory submissions done | Route to /startup-launcher for directory submissions and launch day ops |
-| Recommending all ORB channels regardless of audience size | A <1K audience spreading across 6 channels dilutes effort to zero — focus compounds, scatter doesn't | Use the prioritization matrix: under 1K, talk to people directly and borrow one audience, with an email list to keep them |
-| Writing a plan without asking key context questions first | A plan built on assumptions wastes the user's time and produces generic advice | Always gather context in Phase 1, even if brand/ files exist |
-| Ignoring existing brand/ context and asking everything fresh | Asking questions already answered in brand/ files annoys users who've invested in brand memory | Read brand files first, only ask what's missing or launch-specific |
-| Creating a generic timeline not adapted to launch type | A solo founder doesn't need an 8-week timeline, and a funded team shouldn't compress to 2 weeks | Classify the launch in Phase 2, then adapt timeline from references |
-
----
+|---|---|---|
+| Six channels at <1K people | Each needs answers on the same day, so none gets them | Write to people directly and borrow one audience |
+| A plan for a small update | It costs a week and teaches people that your news is not news | A line in the changelog |
+| A day set before a stranger tried it | The first visitors meet the bug, and they do not come back | Watch one person first |
+| Counting likes | They do not pay and they do not return | The one count from the plan |
 
 ## Related Skills
 
-- **email-sequences**: For launch and onboarding email sequences
-- **page-cro**: For optimizing launch landing pages
-- **marketing-psychology**: For psychology behind waitlists and exclusivity
-- **competitor-alternatives**: For comparison pages mentioned in post-launch
-- **startup-launcher**: For operational multi-platform launch execution
+- **startup-launcher**: directories, Show HN and the Product Hunt day.
+- **email-sequences** and **social-campaign**: the emails and the posts.
+- **page-cro**: the page they land on.
+- **referral-program**: when the first customers are happy, let them bring others.
+- **competitor-alternatives**: comparison pages for the week after.

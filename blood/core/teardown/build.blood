@@ -1,0 +1,133 @@
+/// `mktg teardown build`: writes findings.json and the canvas from what is on the disk, with what an agent chose by eye
+/// when there is that. Built again, it always comes out the same.
+namespace core.teardown
+
+@derive(std.Json)
+pub struct BuiltFiles { pub board: str, pub findings: Option<str>, pub look: str }
+/// `brand`: `.None` on the board of all brands.
+@derive(std.Json)
+pub struct BuildView {
+    pub brand: Option<str>, pub level: Option<core.firecrawl.Level>, pub findings: Vec<Finding>, pub pieces: Vec<Piece>, pub gaps: Vec<Gap>, pub plays: Vec<Play>, pub looked: bool, pub files: BuiltFiles
+    @std.Json(rename: "do") pub todo: Vec<str>
+    pub command: str
+}
+
+/// What the agent does after a build. Nobody looked, or what they chose is gone: look.
+priv fn to_do(looked: bool, gone: u64, board: str) -> Vec<str> {
+    if looked { return ["Look at $board once more, wide and as narrow as a phone, and fix what is weak"] }
+    let out: Vec<str> = if gone > 0 { ["$gone of the pieces and proofs that were chosen changed since, so they left the canvas. Choose again."] } else { [] }
+    out.push("Open $board in a browser and look at every picture. Each one's id stands under it, and pieces below has the rest.")
+    out.push("Read the pages that matter most yourself: the home page, what its main button opens, the page its ads lead to and one email. Add what you see as findings, with the link.")
+    out.push("Group the pieces by what they have in common, not by where they stood: three to five columns of two to five pieces, the strongest first. Say in a few words why each one is there.")
+    out.push("Write two to four plays. Each one names its proof: something that ran long, was repeated or brought numbers. Say what to copy, what to change and what to leave.")
+    out
+}
+
+/// What was chosen by eye, now or before, and how much of it is gone.
+struct Seen { look: Option<Look>, gone: u64, is_new: bool }
+pub fn Seen.looked(s: Seen) -> bool { s.look is .Some(_) && s.gone == 0 }
+priv fn seen(file: str, there: Found, input: Option<std.json.Value>) -> Seen needs { core.Place, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let look: Option<Look> = if input is .Some(v) { .Some(read_look(v, there)?) } else { saved_look(file)? }
+    .{ gone: if look is .Some(l) { gone_from(l, there) } else { 0 }, look, is_new: input is .Some(_) }
+}
+/// What was chosen stands first.
+priv fn with_theirs(look: Option<Look>, counted: [Finding]) -> Vec<Finding> { let all: Vec<Finding> = if look is .Some(l) { l.findings.clone() } else { [] }; for f in counted { all.push(f.clone()) }; all }
+priv fn plays_in(look: Option<Look>) -> Vec<Play> { if look is .Some(l) { l.plays.clone() } else { [] } }
+
+priv fn json_file<T: std.Json>(file: str, value: T) -> (str, str) { (file.clone(), core.project.pretty(std.json.encode(value))) }
+
+/// `input`: what an agent chose by eye, as it was typed. Without it, what is saved is used.
+pub fn build(domain: str, input: Option<std.json.Value>, dry: bool) -> BuildView needs { Reads } fails { core.Refusal } {
+    let (f, like) = (facts(domain, Known {})?, like_yours()?)
+    let g = gather(f)?
+    if g.at == "" { fail core.invalid("Nothing was asked about ${f.brand} yet. Run mktg teardown plan $domain --json first", []) }
+    let s = seen(look_file(domain), .{ findings: g.findings.clone(), pieces: g.pieces.clone() }, input)?
+    let (place, why): (Option<str>, Option<str>) = (.None, .None)
+    if like is .Some(l) { for k in l.keep { if k.domain == domain { place = .Some(k.place.clone()); why = .Some(k.why.clone()); break } } }
+    let pieces = g.pieces.clone()
+    if s.look is .Some(l) { for p in l.pieces { pieces.push(p.clone()) } }
+    let b = Findings {
+        version: 1, brand: f.brand.clone(), domain: domain.clone(), place, why, level: g.level, level_says: says(g.level), at: g.at.clone(), credits: g.credits, sells: if s.look is .Some(l) { .Some(l.sells.clone()) } else { .None }
+        findings: with_theirs(s.look, g.findings), plays: plays_in(s.look), gaps: g.gaps.clone(), pieces, looked: s.looked(), board: board_file(domain)
+    }
+    let html = board(brand_canvas(b, s.look, like))
+    if !dry {
+        let files: Vec<(str, str)> = if s.is_new && s.look is .Some(l) { [json_file(look_file(domain), l)] } else { [] }
+        files.push(json_file(findings_file(domain), b))
+        files.push((board_file(domain), html))
+        core.project.write_all(core.Place.root(), files)?
+    }
+    .{
+        brand: .Some(b.brand.clone()), level: .Some(b.level), findings: b.findings.clone(), pieces: b.pieces.clone(), gaps: b.gaps.clone(), plays: b.plays.clone(), looked: b.looked
+        files: .{ board: board_file(domain), findings: .Some(findings_file(domain)), look: look_file(domain) }, todo: to_do(b.looked, s.gone, board_file(domain)), command: if b.looked { next_after(domain, like) } else { look_command(domain) }
+    }
+}
+/// The next kept brand that nobody built, and then the plan.
+priv fn next_after(domain: str, like: Option<LikeYours>) -> str needs { core.Place, std.sys.Fs } {
+    if like is .Some(l) { for k in l.keep { if k.domain != domain && !core.disk.exists("${core.Place.root()}/${findings_file(k.domain)}") { return "mktg teardown plan ${k.domain} --json" } } }
+    "mktg teardown propose --json"
+}
+
+/// One canvas over all brands, for "show me references for our ads".
+pub fn build_all(input: Option<std.json.Value>, dry: bool) -> BuildView needs { Reads } fails { core.Refusal } {
+    let like = like_yours()?
+    let brands = built(like)?
+    if brands.is_empty() { fail core.invalid("No brand is built yet. Build one first: mktg teardown build <domain> --json", []) }
+    let there = together(brands)
+    let s = seen(ALL_LOOK, there, input)?
+    let html = board(all_canvas(brands, s.look, like))
+    if !dry {
+        let files: Vec<(str, str)> = if s.is_new && s.look is .Some(l) { [json_file(ALL_LOOK, l)] } else { [] }
+        files.push((ALL_BOARD.clone(), html))
+        core.project.write_all(core.Place.root(), files)?
+    }
+    .{
+        brand: .None, level: .None, findings: with_theirs(s.look, there.findings), pieces: there.pieces.clone(), gaps: [], plays: plays_in(s.look), looked: s.looked()
+        files: .{ board: ALL_BOARD.clone(), findings: .None, look: ALL_LOOK.clone() }, todo: to_do(s.looked(), s.gone, ALL_BOARD), command: if s.looked() { "mktg teardown propose --json" } else { look_command("") }
+    }
+}
+
+// --- What a plan is written from
+
+/// Without the day and the call, which a plan does not need.
+@derive(std.Json)
+pub struct ForPlan { pub id: str, pub kind: Kind, pub text: str, pub seen: bool, pub url: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct BrandForPlan {
+    pub brand: str, pub domain: str, pub place: Option<str>, pub why: Option<str>, pub level_says: str
+    @std.Json(rename: "in") pub sells: Option<str>
+    pub at: str, pub gaps: Vec<Gap>, pub board: str, pub findings: Vec<ForPlan>, pub plays: Vec<Play>
+}
+/// `read`: your own brand files, to read before anything of theirs. `business`: hours, money and words the owner set.
+@derive(std.Json)
+pub struct Proposal {
+    pub you: Option<You>, pub read: Vec<str>, pub goal: Option<core.growth.Goal>, pub business: Option<core.growth.Business>, pub brands: Vec<BrandForPlan>, pub plan: Option<core.growth.PlanView>
+    @std.Json(rename: "do") pub todo: Vec<str>
+    pub command: str
+}
+const HOW: [str; 8] = [
+    "Read the brand files first, then the plays. Open each board and look at it once more."
+    "Choose three to five moves. Each one starts from a play with proof, and fits the owner's hours and money."
+    "Trust what two brands do, what ran for long, and what a brand did while it was still small. Leave what only a large budget can do."
+    "For each move say what is different for you and why. A move that would look the same with their name on it is not ready."
+    "Put first what can show a result soonest. Give each one a count that shows it worked and a result that ends it."
+    "Write every word yourself. No headline, picture, claim or name of theirs goes in."
+    "Point the proof to findings: {\"finding\":\"example.com:meta-ads-3f9a2c\"}. The text, link and date come with it."
+    "Save it. The answer says how to show it. Then wait: the owner says yes, change or no to each move."
+]
+
+/// Everything a plan is written from, side by side.
+pub fn proposal() -> Proposal needs { Reads } fails { core.Refusal } {
+    let (like, growth) = (like_yours()?, core.growth.load(core.Place.root())?)
+    let all = built(like)?
+    if all.is_empty() { fail core.invalid("No brand is taken apart yet, so there is nothing to write a plan from", ["mktg teardown --json"]) }
+    let brands: Vec<BrandForPlan> = []
+    for b in all {
+        let one = BrandForPlan { brand: b.brand.clone(), domain: b.domain.clone(), place: b.place.clone(), why: b.why.clone(), level_says: b.level_says.clone(), sells: b.sells.clone(), at: b.at.clone(), gaps: b.gaps.clone(), board: b.board.clone(), findings: [], plays: b.plays.clone() }
+        for f in b.findings { one.findings.push(.{ id: "${b.domain}:${f.id}", kind: f.kind, text: f.text.clone(), seen: f.seen, url: f.url.clone() }) }
+        for i in 0..one.plays.len() { one.plays[i].proof = ["${b.domain}:$id" for id in b.plays[i].proof] }
+        brands.push(one)
+    }
+    .{ you: yours(like), read: brand_files(), goal: growth.goal.clone(), business: growth.business.clone(), brands, plan: growth.plan_view(), todo: HOW.to_vec(), command: (core.growth.Step.Plan).command(.None) }
+}

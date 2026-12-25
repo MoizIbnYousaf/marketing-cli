@@ -1,12 +1,12 @@
 # Modern Meta Playbook (Andromeda Era)
 
-Meta launched the **Andromeda** algorithm in 2025, which fundamentally changed Meta ads. The old playbook (interest stacking, polished video creative, single-winner scaling) underperforms. The new playbook:
+Meta launched the **Andromeda** algorithm in 2025, which fundamentally changed Meta ads. The old playbook (interest stacking, polished video creative, single-winner scaling) underperforms. The new playbook is what advertisers report. Meta does not publish it, so try each point in the account before you lean on it:
 
 ## Creative volume is the constraint (statics > polished video)
 - Andromeda is "a hungry panda" - it needs constant fresh creative or it fatigues
 - **Statics often outperform video in 2026** because:
   - Meta's algorithm has a bias toward statics - it can show more statics per session per user, so they're cheaper to deliver
-  - Static creative is 10x cheaper and faster to produce than video, enabling the volume Andromeda needs
+  - A static is cheaper and faster to produce than a video, enabling the volume Andromeda needs
   - Even top advertisers running 17+ VSLs report that down-and-dirty native statics often beat 2.5-month-production VSLs
 - **Dedicate 1 hour per week** to producing fresh creatives for your winning offer. Volume > polish.
 
@@ -33,10 +33,10 @@ Meta launched the **Andromeda** algorithm in 2025, which fundamentally changed M
 - **Limit:** variants this close count as one concept to Andromeda. Use them to localize a proven winner. Testing volume has to come from new concepts, which are what reach new people (see "Creator ads at volume" below).
 
 ## Zombie campaigns
-- After running a CBO, Meta will give 80% of variants no spend
+- After running a CBO, Meta gives most variants no spend
 - Take the dead variants you have **high conviction** about
 - Launch them in a separate ad set ("zombie campaign")
-- Typically resurrects 20% as winners that Meta's first allocation passed over
+- Some of them win after all: Meta's first allocation passed over them
 
 ## Don't make ads look like ads
 - Hundreds of millions of people have ad blockers - the polished-ad aesthetic kills performance
@@ -55,7 +55,7 @@ Wispr Flow went from about 100 to over 3,500 ads in its Meta account in nine mon
 - **Give each ad about five days before judging it.** A Friday launch meets a different audience than a Monday one. A testing winner can also die when it graduates to a scaling budget an order of magnitude larger; graduate in steps you can afford and watch each one.
 - **Keep a lessons file that feeds the briefs.** Wispr Flow keeps a marketing repo that collects what each test taught (in ads, landing pages, newsletters, and creator partnerships) and drafts the next round of creator briefs from it. **marketing-loops** has the monthly-creative-retro loop for this.
 
-For recruiting, paying, and briefing the creators themselves, see borrowed channels in the **launch-strategy** skill.
+No skill here covers finding and paying creators. **creative** (talking-head mode) writes the brief for one, and **launch-strategy** says how to ask somebody who has an audience of their own.
 
 ## Ad sequencing (build the path, not one winner)
 

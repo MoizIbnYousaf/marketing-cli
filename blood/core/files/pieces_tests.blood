@@ -1,0 +1,57 @@
+namespace core.seen
+
+/// What stands still, [what went] and {what came}.
+priv fn drawn(before: str, after: str) -> str {
+    std.text.join([match p.is { .Same => p.text.clone(), .Out => "[${p.text}]", .In => "{${p.text}}" } for p in pieces(before, after)], "")
+}
+
+test "only the words that changed are marked, with their punctuation, and links, names with a dash and pictures stay whole" {
+    for (was, now, said) in [
+        ("Is your grinder set for winter?", "Is your grinder ready for winter?", "Is your grinder [set ]{ready }for winter?")
+        ("We are open today.", "We are open today, and tomorrow.", "We are open [today. ]{today, and tomorrow.}")
+        ("We grind it fresh", "We grind it", "We grind it [fresh]")
+        ("We grind it", "We grind it fresh", "We grind it {fresh}")
+        ("Good  coffee at home", "Good coffee\n\nat home", "Good coffee\n\nat home")
+        ("Read harbor.example/a?b=1 now or later today", "Read harbor.example/a?b=2 now or later today", "Read [harbor.example/a?b=1 ]{harbor.example/a?b=2 }now or later today")
+        ("Ask @anna-lena about the beans", "Ask @anna-maria about the beans", "Ask [@anna-lena ]{@anna-maria }about the beans")
+        ("Our team \u{1F469}\u{1F3FD}\u{200D}\u{1F33E} grows it here", "Our team \u{1F469}\u{1F3FB}\u{200D}\u{1F33E} grows it here", "Our team [\u{1F469}\u{1F3FD}\u{200D}\u{1F33E} ]{\u{1F469}\u{1F3FB}\u{200D}\u{1F33E} }grows it here")
+        ("Für Müßiggänger mit Größe und Geschmack", "Für Frühaufsteher mit Größe und Geschmack", "Für [Müßiggänger ]{Frühaufsteher }mit Größe und Geschmack")
+        ("قهوة طازجة كل صباح في الميناء", "قهوة لذيذة كل صباح في الميناء", "قهوة [طازجة ]{لذيذة }كل صباح في الميناء")
+        ("Loud mornings wake the whole house", "Quiet evenings are for the family", "[Loud mornings wake the whole house ]{Quiet evenings are for the family}")
+        ("Hello.\n\nThe old one was about beans.\n\nBye.", "Hello.\n\nA new thing: we open on Sundays.\n\nBye.", "Hello.\n\n[The old one was about beans.\n\n]{A new thing: we open on Sundays.\n\n}Bye.")
+        ("Hello.\nBye.", "Hello.", "Hello.\n[Bye.]")
+        ("One word at the end here\nThe next line", "One word at the end there\nThe next line", "One word at the end [here ]{there\n}The next line")
+        ("", "", ""), ("", "New words", "{New words}"), ("Old\nwords", " ", "[Old\nwords]")
+    ] { std.test.assert_eq(was, drawn(was, now), said) }
+}
+
+priv fn only_words(all: Vec<Piece>, not: Fate) -> Vec<str> { std.text.split_whitespace(std.text.join([p.text.clone() for p in all if p.is != not], " ")) }
+
+test "what stayed and what came is the new text, what stayed and what went the old one" (seed: u64) {
+    let n = seed + 1
+    for _ in 0..300 {
+        let (was, now) = ("", "")
+        for _ in 0..next(mut n, 14) { was.push(["a", "b", "c", "d", "e", "f"][next(mut n, 6)]); was.push(if next(mut n, 5) == 0 { "\n" } else { " " }) }
+        for _ in 0..next(mut n, 14) { now.push(["a", "b", "c", "d", "e", "f"][next(mut n, 6)]); now.push(if next(mut n, 5) == 0 { "\n" } else { " " }) }
+        let all = pieces(was, now)
+        assert only_words(all, .Out) == std.text.split_whitespace(now)
+        assert only_words(all, .In) == std.text.split_whitespace(was)
+        for i in 1..all.len() { assert all[i].is != all[i - 1].is }
+    }
+}
+
+priv fn deed(who: str, kind: str, platform: str, before: str, after: str) -> Deed { Deed { who: who.clone(), kind: kind.clone(), platform: platform.clone(), before: before.clone(), after: after.clone() } }
+
+priv fn edited(who: str, before: str, after: str) -> Deed { deed(who, "edited", "x", before, after) }
+
+test "of a post they are told what changed after the last thing they did with it" {
+    let all = [deed("codex", "created", "", "", ""), deed("you", "message", "", "", ""), edited("codex", "One", "Two"), deed("codex", "edited", "linkedin", "Kaffee", "Tee"), edited("codex", "Two", "Three")]
+    assert told(since_you(all, "x", "X")) == ["X: One > Three"]
+    assert told(since_you(all, "linkedin", "LinkedIn")) == ["LinkedIn: Kaffee > Tee"]
+    assert since_you(all, "bluesky", "Bluesky").is_empty()
+    // Their own change and their yes end what is new, and words put back are no change.
+    assert since_you([edited("codex", "One", "Two"), edited("you", "Two", "Three")], "x", "X").is_empty()
+    assert since_you([edited("codex", "One", "Two"), deed("codex", "approved", "", "", "")], "x", "X").is_empty()
+    assert since_you([deed("you", "message", "", "", ""), edited("codex", "One", "Two"), edited("codex", "Two", "One")], "x", "X").is_empty()
+    assert since_you([deed("codex", "created", "", "", ""), edited("codex", "One", "Two")], "x", "X").is_empty()
+}

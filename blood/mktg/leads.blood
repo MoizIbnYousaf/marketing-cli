@@ -1,0 +1,106 @@
+/// `mktg leads`: finds companies that fit, fills in what matters, and has a message ready for the few that are worth it
+/// today. The rules are in [[core.leads]].
+namespace mktg.leads
+
+/// An agent that works in a terminal does it for the person who began it.
+const BY: str = "the CMO"
+const SHOWN: u64 = 50
+const LIST: str = "mktg leads list --json"
+
+bundle Outside = { mktg.seo.Outside, core.gate.Asking, core.leads.Told }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    provide {
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here, core.leads.Told.Nobody
+    } { go(c)? }
+}
+
+priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let root = c.shared.cwd.clone()
+    let .Some(step) = c.words.get_cloned(0) else {
+        let o = core.leads.overview(root)?
+        return .{ json: json(o), display: .Some(shown(o)) }
+    }
+    let word = c.words.get_cloned(1)
+    match step {
+        "list" => list(c, root)?
+        "show" => show(root, word)?
+        _ => {
+            let .Some(m) = core.leads.move_named(step) else { fail core.invalid("Unknown step '$step'", ["Steps: list, show, ${std.text.join([m.name.clone() for m in core.leads.MOVES], ", ")}"]) }
+            do_step(c, root, m, word)?
+        }
+    }
+}
+priv fn json<T: std.Json>(t: T) -> str { ground.js.compact(ground.js.of(t)) }
+
+/// The call as it has to be typed, to fill in.
+priv fn command(m: core.leads.Move) -> str {
+    let end = if core.leads.theirs(m.name) is .Some(_) { " ${core.gate.WITH_YES}" } else if m.for_good { " --confirm" } else { "" }
+    "mktg leads ${m.name}${if m.input == "{}" { "" } else { " --input '${m.input}'" }}$end --json"
+}
+
+priv fn do_step(c: mktg.call.Call, root: str, m: core.leads.Move, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let example: Vec<str> = [command(m)]
+    let dry = c.shared.dry
+    let given = c.any_input("Invalid --input JSON: ", example)?
+    if given is .None && !(m.bare != "" && word is .Some(_)) && !m.alone { fail core.invalid("mktg leads ${m.name} needs ${if m.bare == "" { "" } else { "its ${m.bare}, or " }}--input", example) }
+    let input = given ?? ground.js.ours("{}")
+    if !(input is .Object { .. }) { fail core.invalid("--input must be a JSON object", example) }
+    if word is .Some(said) {
+        if m.bare == "" { fail core.invalid("Unexpected: $said", example) }
+        input = core.shape.with(input, m.bare, ground.js.of(said))
+    }
+    let is_theirs = core.leads.theirs(m.name) is .Some(_)
+    if m.for_good && !is_theirs && !dry && !c.has("--confirm") { fail core.invalid("mktg leads ${m.name} cannot be taken back. Look at it with --dry-run, then add --confirm", example) }
+    let done = if is_theirs { try core.leads.do_theirs(root, m.name, input, BY, core.gate.Typed { dry, ..c.yes() }) } else { try core.leads.do_move(root, m.name, input, BY, dry) }
+    match done {
+        .Ok(value) => .{ json: ground.js.compact(value) }
+        // What is wrong with the file of the leads is the caller's to mend too.
+        .Err(r) => fail if r.code == "IO_ERROR" { core.invalid(core.project.reason(r), example) } else if r.fixes.is_empty() { core.Refusal { fixes: example.clone(), ..r.clone() } } else { r.clone() }
+    }
+}
+
+@derive(std.Json)
+struct Listed { rows: Vec<core.leads.RowView>, total: u64 }
+priv fn list(c: mktg.call.Call, root: str) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let state: Option<core.leads.State> = .None
+    if c.text("--state") is .Some(asked) {
+        for (word, s) in core.leads.STATES { if word == asked { state = .Some(s) } }
+        if state is .None { fail core.invalid("Unknown state '$asked'", ["States: ${std.text.join([word.clone() for (word, _) in core.leads.STATES], ", ")}"]) }
+    }
+    let limit = SHOWN
+    if c.text("--limit") is .Some(text) {
+        limit = ground.text.count(text) ?? 0
+        if limit == 0 { fail core.invalid("--limit takes a whole number", ["mktg leads list --limit 50 --json"]) }
+    }
+    let rows = core.leads.load(root)?.rows_of(c.text("--find") ?? "", state, .None)
+    let total = rows.len()
+    rows.truncate(limit)
+    let lines = ["${if r.score is .Some(n) { "$n" } else { "-" }}  ${r.name}  ${r.state.word()}" for r in rows]
+    if total > limit { lines.push("and ${total - limit} more") }
+    .{ json: json(Listed { rows, total }), display: .Some(if total == 0 { "No company" } else { std.text.join(lines, "\n") }) }
+}
+
+priv fn show(root: str, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let .Some(id) = word else { fail core.invalid("Say which company", [LIST.clone()]) }
+    let l = core.leads.load(root)?
+    let low = std.text.lower(id)
+    let named: Vec<u64> = [i for i in 0..l.rows.len() if std.text.lower(l.rows[i].name) == low]
+    let at: Option<u64> = if named.len() == 1 { .Some(named[0]) } else { l.place(id) }
+    let .Some(row) = at else { fail core.not_found("Company '$id'", [LIST.clone()]) }
+    .{ json: json(l.whole(row)) }
+}
+
+/// Where it stands, for a person at a screen.
+priv fn shown(o: core.leads.Overview) -> str {
+    let out: Vec<str> = ["", if o.fit is .Some(f) { "  Who fits: ${f.who}" } else { "  Nobody said yet who fits" }, "  In the table: ${o.rows}. Can be written to: ${o.waiting}"]
+    if o.search is .Some(s) && s.state == "found" && !s.found.is_empty() { out.push("  Found and not saved yet: ${s.found.len()}, for \"${s.ask}\"") }
+    if !o.today.is_empty() { out.push(""); out.push("  Today") }
+    for p in o.today { out.push("    ${p.name}: ${p.why}${if p.message is .Some(_) { "" } else { " (no message yet)" }}") }
+    if !o.next.is_empty() { out.push(""); out.push("  Next") }
+    for n in o.next { out.push("    ${n.ask}  mktg ${n.how.replace(".", " ")}") }
+    out.push("")
+    std.text.join(out, "\n")
+}

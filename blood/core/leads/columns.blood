@@ -1,0 +1,188 @@
+/// The columns. Each one is a question in plain words. What is known about the usual questions, such as size and place,
+/// stands in `USUAL`. As `src/core/leads/columns.ts`.
+namespace core.leads
+
+/// A question that a source answers without being told how to look.
+pub struct Usual {
+    pub fact: str
+    pub ask: str
+    pub kind: Kind
+    /// Asked in plain words like these.
+    pub like: str
+    /// Its own site may say it. Then the site and the other source are asked at the same time.
+    pub on_site: bool
+    pub about: core.sources.About
+    pub compared: Option<Compared>
+}
+pub const USUAL: [Usual; 9] = [
+    .{ fact: "what", ask: "What do they do?", kind: .Text, like: r"\bwhat (?:do|does) .*\b(?:do|sell|make|offer)\b", on_site: true, about: .Facts, compared: .None }
+    .{ fact: "industry", ask: "Industry", kind: .Text, like: r"^(?:what |which )?(?:industry|sector)\b", on_site: false, about: .Facts, compared: .None }
+    .{ fact: "people", ask: "How many people?", kind: .Text, like: r"\b(?:how (?:many people|big|large)|employees|headcount|company size|team size)\b", on_site: true, about: .Facts, compared: .Some(.Size) }
+    .{ fact: "place", ask: "Where are they?", kind: .Text, like: r"^(?:where (?:are|is) .*(?:they|it|company|based|located)|location|place|city|headquarters)\b", on_site: true, about: .Facts, compared: .Some(.Place) }
+    .{ fact: "country", ask: "Country", kind: .Text, like: r"^(?:what |which )?country\b", on_site: false, about: .Facts, compared: .None }
+    .{ fact: "founded", ask: "Since when?", kind: .Number, like: r"\b(?:founded|since when|how old|what year|when (?:did|were|was) .*start)", on_site: true, about: .Facts, compared: .Some(.Year) }
+    .{ fact: "tools", ask: "Which tools do they use?", kind: .Text, like: r"\b(?:(?:tools|technolog\w+|software|platform|stack)\b.*\buse|tech stack)", on_site: false, about: .Tools, compared: .None }
+    .{ fact: "roles", ask: "Who are they hiring?", kind: .Text, like: r"\b(?:hiring|open (?:roles|jobs|positions)|job (?:posts|openings))\b", on_site: false, about: .Roles, compared: .None }
+    .{ fact: "news", ask: "What is new there?", kind: .Text, like: r"\b(?:news|what is new|what's new)\b", on_site: false, about: .News, compared: .None }
+]
+pub fn usual(fact: str) -> Option<Usual> { for u in USUAL { if u.fact == fact { return .Some(u.clone()) } }; .None }
+priv fn Usual.column(u: Usual) -> Column { Column { id: u.fact.clone(), ask: u.ask.clone(), kind: u.kind, how: .Fact { fact: u.fact.clone() } } }
+
+/// What a table begins with.
+fn Leads.begin_columns(mut l: Leads) { if l.columns.is_empty() { for u in USUAL { if u.fact is "what" | "people" | "place" { l.columns.push(u.column()) } } } }
+
+const MOST_COLUMNS: u64 = 30
+const MOST_CHECKS: u64 = 8
+
+/// Things nobody may ask about a person, whatever the column is called.
+const PRIVATE: str = r"\b(?:phone|mobile|cell ?phone|home address|personal (?:e-?mail|address)|age|birthday|birth ?date|religio\w*|faith|politic\w*|health|illness|pregnan\w*|married|marital|spouse|wife|husband|children|kids|salary|net worth|ethnic\w*|race|sexual\w*|gender)\b"
+const WHO: str = r"^who (?:is|are|runs|leads|does|handles)\s+(?:(?:the|their|your)\s+)?(.+?)(?:\s+(?:there|at the company))?\??$"
+const WRITE_TO: str = r"\b(?:e-?mail|address to write|whom to write|who to write|contact)\b"
+
+priv fn kind_of(ask: str) -> Kind {
+    if ground.rx.of(r"^(?:do|does|did|is|are|was|were|has|have|can|will)\b", "i").test(ask) { .YesOrNo }
+    else if ground.rx.of(r"^how (?:many|much)\b", "i").test(ask) { .Number }
+    else if ground.rx.of(r"^when\b", "i").test(ask) { .Date } else { .Text }
+}
+
+/// The words of a refusal, each once.
+priv fn each_once(all: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for one in all { if !out.contains(one) { out.push(one.clone()) } }; out }
+priv fn is_value(v: std.json.Value) -> bool { v is .Str { .. } | .Number { .. } | .Bool { .. } }
+
+/// A question in plain words, and how it is answered. `.None` when nobody may ask it.
+priv fn asked_plainly(ask: str) -> Option<Column> needs { ground.text.Icu } {
+    if ground.rx.of(PRIVATE, "i").test(ask) { return .None }
+    for u in USUAL { if ground.rx.of(u.like, "i").test(ask) { return .Some(u.column()) } }
+    let words = id_of_name(ask)
+    let id = if ground.text.units(words) > 40 { ground.rx.of(r"-[^-]*$", "").replace_all(ground.text.first_units(words, 41), { _ => "" }) } else { words }
+    let how: How = if ground.rx.of(WRITE_TO, "i").test(ask) { .Person { role: "" } } else if ground.rx.of(WHO, "i").first(ask, 0) is .Some(w) { .Person { role: w.text(ask, 1) } } else { .Site }
+    .Some(Column { id, ask: ask.clone(), kind: kind_of(ask), how })
+}
+
+/// Reads a test out of the object that is open in `f`. With `adds`, a usual fact or a question that is no column yet
+/// becomes one.
+priv fn read_test(mut f: core.fields.Fields, mut columns: Vec<Column>, adds: bool) -> Test needs { ground.text.Icu } {
+    let column = f.text("column", "a column's id, or name, site, list or signal")
+    if adds && column != "" && !is_column(columns, column) {
+        let more: Option<Column> = if usual(column) is .Some(u) { .Some(u.column()) } else if column.contains(" ") { asked_plainly(column) } else { .None }
+        if more is .Some(c) { column = c.id.clone(); if !is_column(columns, column) { columns.push(c) } }
+    }
+    let is = TESTS[f.choice("is", TESTS)].clone()
+    let than = f.take("than")
+    let fits = match than { .Null => true, .List { items } => { let ok = true; for v in items.view_of() { if !is_value(v) { ok = false } }; ok }, one => is_value(one) }
+    if !fits { f.wrong("than", "must be words, a number, or a list of them") }
+    if than is .Null && !(is is "known" | "yes" | "no") { f.wrong("than", "is missing: what to compare with") }
+    if column != "" && !is_column(columns, column) { f.wrong("column", "\"$column\" is not in the table. It has: ${all_columns(columns)}") }
+    Test { column, is, than }
+}
+priv fn finish(f: core.fields.Fields) fails { core.Refusal } {
+    let all = each_once(f.problems())
+    if !all.is_empty() { all.truncate(12); fail core.invalid(std.text.join(all, "; "), []) }
+}
+
+/// Who fits. A check may ask about a usual fact, or in plain words, before the table has a column for it.
+pub fn Leads.set_fit(mut l: Leads, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let fit = Fit { who: f.text("who", "one sentence: who you sell to"), not: f.optional_text("not") }
+    let columns = l.columns.clone()
+    for i in 0..f.objects("checks", "what a company has to be", 0, MOST_CHECKS) {
+        f.item("checks", i)
+        let say = f.text("say", "the check as a person would say it")
+        let given = f.take("worth")
+        let worth: std.json.Value = if given is .Null { ground.js.number(3.0) } else { given }
+        let ok = match worth { .Str { value } => value == "must", .Number { .. } => { let n = worth.as_f64() ?? 0.0; n >= 1.0 && n <= 5.0 }, _ => false }
+        if !ok { f.wrong("worth", "must be 1 to 5, or \"must\"") }
+        f.within("when", "what is asked of the company")
+        fit.checks.push(Check { say, when: read_test(mut f, mut columns, true), worth })
+        f.leave()
+        f.leave()
+    }
+    if columns.len() > MOST_COLUMNS { f.wrong("checks", "need more than $MOST_COLUMNS columns. Take one out first") }
+    finish(f)?
+    l.columns = columns
+    l.fit = .Some(fit)
+}
+
+/// How a column is answered, when somebody says it. The object is open in `f`.
+priv fn read_how(mut f: core.fields.Fields, others: Vec<Column>) -> How needs { ground.text.Icu } {
+    match f.take("by").as_str() ?? "" {
+        "site" => .Site
+        "cmo" => .Cmo
+        "fact" => { let fact = f.text("fact", "one of the usual facts"); if usual(fact) is .None { f.wrong("fact", "must be one of: ${std.text.join([u.fact.clone() for u in USUAL], ", ")}") }; .Fact { fact } }
+        "person" => .Person { role: f.optional_text("role") ?? "" }
+        "words" => {
+            let text = f.text("text", "words with {column} in them")
+            for gap in ground.rx.of(r"\{([^{}]+)\}", "g").all(text) { let id = ground.text.trim(gap.text(text, 1)); if !is_column(others, id) { f.wrong("text", "cannot be filled in: {$id} is not a column. The table has: ${all_columns(others)}") } }
+            .Words { text }
+        }
+        "test" => {
+            f.within("when", "what is asked of the company")
+            let known = others.clone()
+            let when = read_test(mut f, mut known, false)
+            f.leave()
+            let (yes, no) = (f.take("yes"), f.take("no"))
+            if !(yes is .Null || is_value(yes)) || !(no is .Null || is_value(no)) { f.wrong("yes", "and no must be words, a number, or true and false") }
+            .Test { when, yes: if yes is .Null { .Bool { value: true } } else { yes }, no: if no is .Null { .Bool { value: false } } else { no } }
+        }
+        "tool" => {
+            let (tool, field) = (f.text("tool", "the tool of treg"), f.text("field", "where the answer stands in what it says"))
+            if ground.rx.of(r"\b(?:phone|personal)\b", "i").test(tool) { f.wrong("tool", "gives private things about people. This table does not hold them") }
+            let input: Map<str, str> = Map.new()
+            f.within("input", "what the tool takes")
+            for name in f.names() { let v = f.take(name); let said = v.as_str() ?? ground.js.compact(v); input.insert(name.clone(), move said) }
+            f.leave()
+            .Tool { tool, input, field }
+        }
+        _ => {
+            // Said of the whole of it, with each way as it is typed.
+            f.leave()
+            f.wrong("how", r#"must be one of: {"by":"site"}, {"by":"cmo"}, {"by":"person","role":"..."}, {"by":"fact","fact":"..."}, {"by":"tool","tool":"...","input":{},"field":"..."}, {"by":"words","text":"..."}, {"by":"test","when":{},"yes":"...","no":"..."}"#)
+            f.within("how", "how it is answered")
+            .Site
+        }
+    }
+}
+
+/// A question in plain words is enough. `how` is for one that needs a certain way to be answered. Says its id.
+pub fn Leads.add_column(mut l: Leads, input: std.json.Value) -> str needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let ask = f.text("ask", "the question in plain words, such as: Do they ship to the US?")
+    let name = f.optional_text("id")
+    let kind: Option<Kind> = if f.has("kind") { .Some(KIND[f.choice("kind", KINDS)]) } else { .None }
+    let .Some(column) = asked_plainly(ask) else { fail core.invalid("This table is about companies. It holds nothing private about people, such as phone numbers, age, health, faith, family or money", []) }
+    let own_way = f.has("how")
+    if !own_way && column.how is .Fact { .. } {
+        finish(f)?
+        if l.column(column.id) is .None { l.columns.push(column.clone()) }
+        return column.id
+    }
+    if column.how is .Fact { .. } { column.id = id_of_name(ask); column.kind = kind_of(ask) }
+    if name is .Some(n) { column.id = id_of_name(n) }
+    if own_way {
+        let others: Vec<Column> = [c.clone() for c in l.columns if c.id != column.id]
+        f.within("how", "how it is answered")
+        column.how = read_how(mut f, others)
+        f.leave()
+        if column.how is .Words { .. } { column.kind = .Text }
+    }
+    if kind is .Some(k) { column.kind = k }
+    let at: Option<u64> = .None
+    for i in 0..l.columns.len() { if l.columns[i].id == column.id { at = .Some(i) } }
+    if at is .None && l.columns.len() >= MOST_COLUMNS { fail core.invalid("A table holds up to $MOST_COLUMNS columns. Take one out first", []) }
+    finish(f)?
+    let id = column.id.clone()
+    if at is .Some(i) { l.columns[i] = column } else { l.columns.push(column) }
+    id
+}
+
+/// The column and everything in it.
+pub fn Leads.remove_column(mut l: Leads, id: str) fails { core.Refusal } {
+    if l.column(id) is .None { fail core.invalid("There is no column \"${ground.text.first_units(id, 80)}\". The table has: ${if l.columns.is_empty() { "none yet" } else { std.text.join([c.id.clone() for c in l.columns], ", ") }}", []) }
+    if l.fit is .Some(fit) { for c in fit.checks { if c.when.column == id { fail core.invalid("The check \"${c.say}\" needs this column. Change who fits first", []) } } }
+    for c in l.columns {
+        let uses = match c.how { .Words { text } => ground.rx.of(r"\{([^{}]+)\}", "g").all(text).any({ g => ground.text.trim(g.text(text, 1)) == id }), .Test { when, .. } => when.column == id, _ => false }
+        if uses { fail core.invalid("The column \"${c.id}\" is worked out from this one. Take that one out first", []) }
+    }
+    l.columns = [c.clone() for c in l.columns if c.id != id]
+    for r in mut l.rows { let _ = r.cells.shift_remove(id) }
+}

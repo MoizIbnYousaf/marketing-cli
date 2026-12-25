@@ -1,0 +1,79 @@
+/// "five thousand" and "5k" are the same claim as "5,000".
+namespace core.numbers
+
+const SMALL: [str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"
+]
+const TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+const WORD: str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)"
+
+/// 4 is "four", as in a sentence. From 13 on it stays 13.
+pub fn in_words(n: u64) -> str { if n <= 12 { SMALL[n].clone() } else { "$n" } }
+
+/// Finds a number that is spelled out.
+pub fn spelled() -> ground.rx.Pattern {
+    ground.rx.of(r"\bWORD(?:[\s-]+(?:and\s+)?WORD)*\b".replace("WORD", WORD), "gi")
+}
+
+/// Numbers spelled out become digits. Values under `least` stay words: "one of them" is not a count.
+pub fn with_digits(text: str, least: u64, spelled: ground.rx.Pattern) -> str {
+    spelled.replace_all(text, { f =>
+        let run = f.text(text, 0)
+        let n = value(run)
+        if n >= least { "$n" } else { run }
+    })
+}
+
+priv fn value(run: str) -> u64 {
+    let total: u64 = 0
+    let now: u64 = 0
+    for word in std.text.ascii_lower_str(run).replace("-", " ").split(" ") {
+        let w = ground.text.trim(word)
+        if place(w, SMALL) is .Some(i) { now += i }
+        else if place(w, TENS) is .Some(i) { now += (i + 2) * 10 }
+        else if w == "hundred" { now = at_least_one(now) * 100 }
+        else if scale(w) is .Some(by) {
+            total += at_least_one(now) * by
+            now = 0
+        }
+    }
+    total + now
+}
+
+priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }
+
+priv fn scale(word: str) -> Option<u64> {
+    match word { "thousand" => .Some(1_000), "million" => .Some(1_000_000), "billion" => .Some(1_000_000_000), _ => .None }
+}
+
+priv fn place(word: str, all: [str]) -> Option<u64> {
+    for i in 0..all.len() { if all[i] == word { return .Some(i) } }
+    .None
+}
+
+/// Finds every number in a text, however it is written: "5k", "five thousand", "5,000", and in the digits of other
+/// alphabets.
+pub struct Finder { priv spelled: ground.rx.Pattern, priv digits: ground.rx.Pattern }
+pub fn finder() -> Finder { Finder { spelled: spelled(), digits: ground.rx.of(r"(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|hundred|thousand|million|billion)\b)?", "gi") } }
+pub fn Finder.within(f: Finder, text: str) -> Vec<f64> {
+    let plain = with_digits(in_our_digits(text), 2, f.spelled)
+    let out: Vec<f64> = []
+    for m in f.digits.all(plain) {
+        let .Some(n) = ground.text.number(m.text(plain, 1).replace(",", "")) else { continue }
+        out.push(n * match std.text.ascii_lower_str(m.text(plain, 2)) { "k" | "thousand" => 1.0e3, "m" | "million" => 1.0e6, "hundred" => 1.0e2, "billion" => 1.0e9, _ => 1.0 })
+    }
+    out
+}
+
+/// The zero of each row of ten digits that people write with: Arabic, Persian, Indic, Thai and full width.
+const ZEROS: [u32; 14] = [0x660, 0x6f0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xff10]
+pub fn in_our_digits(text: str) -> str {
+    if text.len() == ground.text.units(text) { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        let digit: Option<u32> = for z in ZEROS { if c >= z && c < z + 10 { break .Some(c - z) } } else { .None }
+        if digit is .Some(d) { out.push("$d") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}

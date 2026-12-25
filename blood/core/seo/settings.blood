@@ -1,0 +1,166 @@
+/// What the person said once and every part of Search uses: the site, the country, the searches to follow, and the
+/// others in the same business. In `.seo/seo.json`.
+namespace core.seo
+
+const SETTINGS: str = ".seo/seo.json"
+/// The person and the CMO can change the same files at the same moment. Each change waits for the one before.
+pub const TURN: core.project.Turn = .{ lock: ".seo/change.lock", busy: "Somebody else is changing this. Try again in a moment" }
+const MOST_SEARCHES: u64 = 50
+const MOST_OTHERS: u64 = 5
+/// As long as a search may be.
+pub const LONGEST: u64 = 80
+
+/// What is in the file. Without a country nobody said one yet, and one that was only worked out is never kept as theirs.
+@derive(std.Json)
+struct Said {
+    version: i64 = 1
+    site: Option<str>
+    @std.Json(omit_empty) country: Option<str> = .None
+    searches: Vec<str> = []
+    others: Vec<str> = []
+    weekly: bool = false
+}
+
+/// The same with what nobody said, taken from what is known.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Settings {
+    pub version: i64 = 1
+    pub site: Option<str>
+    /// Two letters, as in US. Search is not the same everywhere.
+    pub country: str = "US"
+    pub searches: Vec<str> = []
+    pub others: Vec<str> = []
+    /// Look again each week. Only the person turns this on.
+    pub weekly: bool = false
+    /// Who told of the country: "you", or what [[core.about.home]] says. `.None` when nothing did.
+    pub country_from: Option<str> = .None
+}
+
+// --- What may stand in the file
+
+/// Whether something is there that `is` does not let through. What is missing has its usual value.
+priv fn wrong(v: std.json.Value, key: str, is: |std.json.Value| -> bool from {}) -> bool { if v.get_view(key) is .Some(_) { !is(core.shape.child(v, key)) } else { false } }
+
+/// Every value of a list is a text that `is` lets through, and there are at most `most`.
+priv fn is_list(v: std.json.Value, most: u64, is: |str| -> bool from {}) -> bool {
+    if !(v is .List { .. }) { return false }
+    let all = core.shape.items(v)
+    if all.len() > most { return false }
+    for one in all { if one.as_str() is .Some(text) { if !is(text) { return false } } else { return false } }
+    true
+}
+
+pub fn is_host(host: str) -> bool { host.len() < 254 && ground.rx.of(r"^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z][a-z\d-]*[a-z\d]$", "").test(host) }
+
+/// A search as it is kept, whatever keyboard it was typed on: small letters, an accent as one sign, and one space
+/// between two words. Search engines see no difference, and each would be paid for.
+pub fn as_search(typed: str) -> str needs { ground.text.Icu } { ground.text.normal(ground.text.lower(ground.rx.of(r"\s+", "gu").replace_all(ground.text.trim(typed), { _ => " " })), .Nfc) }
+priv fn is_search(text: str) -> bool needs { ground.text.Icu } {
+    text != "" && ground.text.units(text) <= LONGEST && text == ground.text.lower(ground.text.trim(text)) && !ground.rx.of(r"\p{C}", "u").test(text)
+}
+
+/// Everything that is wrong with settings, each with what it should be.
+priv fn faults(v: std.json.Value) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    if wrong(v, "version", { x => x.as_i64() == .Some(1) }) { out.push("version should be 1") }
+    if wrong(v, "site", { x => x is .Null || (x.as_str() is .Some(s) && core.site.address.typed(s) == .Some(s)) }) { out.push("site should be the address of a site, or null") }
+    if wrong(v, "country", { x => x.as_str() is .Some(s) && core.searches.countries().contains(s) }) { out.push("country should be a country with search data, in two capital letters such as US") }
+    if wrong(v, "searches", { x => is_list(x, MOST_SEARCHES, { s => is_search(s) }) }) { out.push("searches should be at most $MOST_SEARCHES searches in small letters, each up to $LONGEST letters") }
+    if wrong(v, "others", { x => is_list(x, MOST_OTHERS, { s => is_host(s) }) }) { out.push("others should be at most $MOST_OTHERS sites such as example.com") }
+    if wrong(v, "weekly", { x => x.as_bool() is .Some(_) }) { out.push("weekly should be true or false") }
+    out
+}
+
+// --- Reading
+
+/// As the file says it, with what others wrote beside it.
+struct InFile { priv ours: Said, priv file: std.json.Value }
+priv fn in_file(root: str) -> InFile needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let file = core.project.read_json(root, SETTINGS)? ?? std.json.object().finish()
+    let bad = faults(file)
+    if bad.len() > 0 { fail core.invalid("$SETTINGS: ${std.text.join(bad, "; ")}", ["Repair $SETTINGS, or delete it to start again"]) }
+    let ours = ground.js.decoded<Said>(ground.js.compact(file)) ?? fail core.project.damaged(SETTINGS)
+    .{ ours, file }
+}
+
+/// What it takes to read the settings: where this computer is tells the country when nothing else does.
+pub bundle Knows = { ground.text.Icu, std.sys.Env, std.sys.Fs }
+/// And to ask a source about it.
+pub bundle Buying = { core.sources.Asks, std.sys.Env }
+
+pub fn read(root: str) -> Settings needs { Knows } fails { core.Refusal } { filled(root, in_file(root)?.ours)? }
+
+/// Without a site in the file: the one that OpenSEO is linked to, that was checked last, or that the set-up read.
+priv fn filled(root: str, s: Said) -> Settings needs { Knows } fails { core.Refusal } {
+    let told = core.about.told(root)
+    let site: Option<str> = if s.site is .Some(_) { s.site.clone() } else { seen_site(root, told)? }
+    let home = if s.country is .Some(code) { core.about.Home { country: code.clone(), from: .Some("you") } } else { core.about.home(site, told) }
+    .{ version: s.version, site, country: home.country, searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly, country_from: home.from }
+}
+priv fn seen_site(root: str, told: core.about.Told) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {
+    if linked(root)? is .Some(project) { return core.site.address.typed(project.domain) }
+    // A damaged check says so where it is shown. Here it only means that no site is known from it.
+    let last: Option<Health> = HEALTH.last<Health>(root) catch { core.Refusal { .. } => .None }
+    if last is .Some(health) { return .Some(health.site.clone()) }
+    // A page on Instagram is theirs, and no site to check.
+    if told.url is .Some(url) && core.profiles.of(url, false) is .None { core.site.address.typed(url) } else { .None }
+}
+
+/// The settings of a person who said which site is theirs. `host` is without www.
+pub struct Mine { pub site: str, pub host: str, pub country: str, pub searches: Vec<str>, pub others: Vec<str> }
+
+pub fn mine(root: str) -> Mine needs { Knows } fails { core.Refusal } {
+    let s = read(root)?
+    let .Some(site) = s.site.clone() else { fail core.invalid("Say which site is yours first: mktg seo set --site example.com", []) }
+    .{ host: core.site.address.site_of(site), site, country: s.country.clone(), searches: s.searches.clone(), others: s.others.clone() }
+}
+
+// --- Changing
+
+/// What is asked for, in the words of a person: a site as they type it, searches to add or to leave.
+pub struct Wanted {
+    pub site: Option<str> = .None
+    pub country: Option<str> = .None
+    pub weekly: Option<bool> = .None
+    pub follow: Vec<str> = []
+    pub unfollow: Vec<str> = []
+    pub beside: Vec<str> = []
+    pub not_beside: Vec<str> = []
+}
+
+/// Each one once, the first ones first, without those that are gone.
+priv fn once(all: [str], gone: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in all { if !out.contains(one) && !gone.any({ g => g == one }) { out.push(one.clone()) } }
+    out
+}
+priv fn hosts(typed: [str]) -> Vec<str> { [if core.site.address.typed(t) is .Some(a) { core.site.address.site_of(a) } else { t.clone() } for t in typed] }
+
+/// Two that change at once: one waits for the other, and neither is lost. What is asked for comes together, and a
+/// refusal names every fault.
+pub fn change(root: str, w: Wanted, dry: bool) -> Settings needs { ground.files.Turns, Knows } fails { core.Refusal } {
+    TURN.run(root, dry, { =>
+        let before = in_file(root)?
+        let s = before.ours.clone()
+        let told = core.about.told(root)
+        let bad: Vec<str> = []
+        if w.site is .Some(typed) {
+            s.site = core.site.address.typed(typed)
+            if s.site is .None { bad.push("\"${ground.text.first_units(typed, 80)}\" is not the address of a site") }
+        } else if s.site is .None { s.site = seen_site(root, told)? }
+        if w.country is .Some(country) { s.country = .Some(std.text.ascii_upper_str(country)) }
+        if w.weekly is .Some(on) { s.weekly = on }
+        let all = [as_search(one) for one in s.searches]
+        for one in w.follow { all.push(as_search(one)) }
+        let left = [as_search(one) for one in w.unfollow]
+        s.searches = once(all, left)
+        let others = s.others.clone()
+        for one in hosts(w.beside) { others.push(one.clone()) }
+        s.others = once(others, hosts(w.not_beside))
+        for one in faults(ground.js.of(s)) { bad.push(one.clone()) }
+        if bad.len() > 0 { fail core.invalid(std.text.join(bad, "; "), []) }
+        if !dry { core.project.write_json(root, SETTINGS, ground.js.compact(core.shape.merged(before.file, ground.js.of(s))))? }
+        filled(root, s)?
+    })?
+}

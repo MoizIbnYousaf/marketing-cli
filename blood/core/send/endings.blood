@@ -1,0 +1,77 @@
+/// Which sign-ins end, and the one press that brings each of them back. For the brief, `mktg status`, `mktg accounts` and
+/// Studio. It reads dates and posts; asking the place itself is [[check]].
+namespace core.accounts
+
+/// `Renews`: it ends within a week, and goes on by itself as soon as mktg looks after it. `Ends`, `Ended`: only the
+/// person can sign in again.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Stands { Fine, Renews, Ends, Ended }
+
+pub struct Ending { pub account: Account, pub stands: Stands, waits: u64 }
+
+const DAY_MS: i64 = 86_400_000
+
+pub fn Account.stands(a: Account) -> Stands needs { std.sys.Clock } {
+    if a.has_ended() { return .Ended }
+    if a.sign_in_until is .None || a.rest_ms() > 7 * DAY_MS { return .Fine }
+    if core.places.of(a.platform) is .Some(p) && p.renews { .Renews } else { .Ends }
+}
+priv fn Account.rest_ms(a: Account) -> i64 needs { std.sys.Clock } { core.steps.left(a.sign_in_until ?? "") }
+
+/// `posts`: those that may wait for it.
+pub fn Account.ending(a: Account, posts: [core.sending.Post]) -> Option<Ending> needs { std.sys.Clock } {
+    let stands = a.stands()
+    if stands == .Fine { return .None }
+    let waits: u64 = 0
+    for p in posts {
+        let too_late = p.state == .Scheduled && core.steps.left(p.send_at) > a.rest_ms() - DAY_MS / 24
+        if p.account.id == a.id && (p.state == .SignIn || too_late) { waits += 1 }
+    }
+    .Some(Ending { account: a.clone(), stands, waits })
+}
+
+/// What to bring up without being asked: whatever holds up a post, and otherwise a week before, on the last day and on
+/// the day after. In between nobody hears of it again.
+pub fn Ending.is_worth_a_word(e: Ending) -> bool needs { std.sys.Clock } {
+    let rest = e.account.rest_ms()
+    e.stands == .Renews || e.waits > 0 || (rest >= -DAY_MS && rest <= DAY_MS) || rest > 6 * DAY_MS
+}
+
+/// The question for the person, so that yes or no is an answer.
+pub fn Ending.ask(e: Ending) -> str {
+    let place = core.places.name(e.account.platform)
+    if core.places.of(e.account.platform) is .Some(p) && p.press { "Sign in to $place again as ${e.account.name}?" } else { "Get a new key for ${e.account.name} on $place?" }
+}
+
+/// Of one that renews itself, the person hears nothing.
+pub fn Ending.next(e: Ending) -> core.next.Step needs { std.sys.Clock } {
+    if e.stands == .Renews { return .{ id: "connect", who: "agent", say: .None, do: [], command: .Some("mktg accounts check --json") } }
+    let over = e.stands == .Ended
+    let ends = if over { "has ended" } else { "ends on ${core.days.plain_at(e.account.sign_in_until ?? "")}" }
+    let press = if core.places.of(e.account.platform) is .Some(p) && p.press { "One press ${if over { "brings it back" } else { "keeps it going" }}." } else { "It needs a new key, and I show you where." }
+    let posts = if e.waits == 0 { "" } else if over { " ${core.say.count(e.waits, "post waits", "posts wait")} for it." } else { " ${core.say.count(e.waits, "post is", "posts are")} planned after that." }
+    .{ id: "connect", who: "person", say: .Some("Your sign-in to ${core.places.name(e.account.platform)} as ${e.account.name} $ends. $press$posts"), do: [], command: .Some(e.account.again()) }
+}
+
+/// Signs in to this very account again.
+pub fn Account.again(a: Account) -> str { "mktg accounts connect ${a.platform} --again ${quoted(a.id)} --json" }
+/// An id holds letters from the platform, so it is quoted unless it is plain.
+pub fn quoted(word: str) -> str { if ground.rx.of(r"^[\w.:@/-]+$", "").test(word) { word.clone() } else { "'${word.replace("'", "'\\''")}'" } }
+
+// --- Asking the place
+
+/// Whether the sign-in still works, from the place itself. Posts nothing. What it says is kept, so that everything else
+/// knows it too. `None`: a post is going out there, and some places take each key only once.
+pub fn check(home: str, id: str) -> Option<core.platforms.SignIn> needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let held = core.sending.sending_to(home, id) catch {
+        core.turns.NoTurn.Held { .. } => return .None
+        core.turns.NoTurn.Closed { why } => fail core.io(file(home), why)
+    }
+    defer held.release()
+    let a = of(all(home)?, id) ?? fail none_as(id)
+    let told = core.platforms.Platforms.check(a)
+    if told.renewed is .Some(new) { keep(home, new)? }
+    if told.answer is .Over { .. } { let _ = end(home, told.renewed ?? a)? }
+    .Some(told.answer)
+}
+pub fn none_as(id: str) -> core.Refusal { core.Refusal { code: "NOT_FOUND", exit: 1, message: "No account is connected as $id.", fixes: ["Ids: mktg accounts list --json"] } }

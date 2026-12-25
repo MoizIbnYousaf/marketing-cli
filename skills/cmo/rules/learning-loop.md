@@ -2,12 +2,6 @@
 
 `marketing/growth.json` holds the goal, the numbers and every move with its result (`marketing/GROWTH.md` is the same thing for people). `brand/learnings.md` holds the lessons, one line each. `.mktg/plan.json` holds the task queue.
 
-## Returning Activation
-
-1. `mktg grow --json` -> the goal, what is out, and the one next step. Say it in three lines before anything else.
-2. `mktg status --json --fields brandSummary.populated,brandSummary.stale,integrations` -> catch drift since last run.
-3. Read the last ~10 entries of `brand/learnings.md` (do not dump the entire history).
-
 ## Close Every Meaningful Run
 
 ```bash
@@ -21,6 +15,8 @@ Append durable insights (wins, losses, surprising buyer behavior, recurring tool
 ```bash
 mktg brand append-learning --input '{"action":"...","result":"...","learning":"...","nextStep":"..."}'
 ```
+One good or bad post is something to try next, not a rule yet. "When a lesson becomes a rule" in `rules/grow.md` says when it may become one, and when a rule ends.
+
 Optional `date` defaults to today. Never log credentials, PII, raw tool logs, or ephemeral debugging notes (`learnings.md` is git-tracked).
 
 ## Plan Queue (`.mktg/plan.json`)
@@ -41,7 +37,7 @@ Optional `date` defaults to today. Never log credentials, PII, raw tool logs, or
 
 ## Periodic Self-Audit (`document-review`)
 
-Trigger `document-review` after campaigns touching 3+ brand files, monthly for active projects, and before Full Product Launch or SEO Authority Build. Checks `brand/SCHEMA.md` completeness, cross-file consistency, epistemic tags, and freshness (profiles 30d, landscape 14d, kits/stack 180d).
+Use `document-review` before a launch or a large search project, after work that touched three or more brand files, and once a month in an active project. It finds what is empty or old, where two files contradict each other, claims without a source, and lines the real site no longer matches. It changes nothing: each finding names who repairs it.
 
 ## Cross-Project Isolation
 

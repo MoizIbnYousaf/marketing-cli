@@ -9,6 +9,8 @@
 | Diversity | Limited but professional | Unlimited |
 | Use when | Generic ad, fast turnaround | Brand-specific face, founder, employee |
 
+A custom avatar makes a real person say and do things they never did. Get their yes to that, and to each script, before you upload a photo. Never use a customer's or a stranger's face.
+
 ## Listing presets
 
 ```bash

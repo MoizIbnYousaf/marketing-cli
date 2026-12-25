@@ -1,0 +1,278 @@
+/// What the person decides, done by the Studio in this same program: each decision is an action of the one list
+/// that agents read too, see [[server.actions]]. The rules stand there and in the core, and none here.
+namespace studio
+
+/// What Studio is told: the name of an action, its input, and whether it only says what would come of it.
+/// `is_address`: it is no action that agents could read of, but an address for the person alone.
+pub struct Deed { name: str, input: std.json.Value, is_dry: bool = false, is_address: bool = false }
+
+/// The window waits for no answer. It leaves what was decided, and the word comes with `late`.
+pub layer InStudio: Hand needs { server.near.Near } {
+    let on_their_way: std.sync.Mutex<Vec<OnItsWay>> = std.sync.Mutex.new<Vec<OnItsWay>>([])
+    let last: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn decide(what: Decision) -> Option<Word> {
+        let number = last.fetch_add(1, .AcqRel)
+        let deed = what.deed()
+        std.sync.Mutex.with(on_their_way, { mut v => v.push(OnItsWay { number, what: what.clone() }) })
+        server.near.Near.ask(server.near.Call { number, wish: if deed.is_address { .Send { address: deed.name, input: ground.js.compact(deed.input) } } else { .Do { action: deed.name, input: ground.js.compact(deed.input), dry: deed.is_dry } } })
+        .None
+    }
+    fn late() -> Vec<(Decision, Word)> {
+        let out: Vec<(Decision, Word)> = []
+        for word in server.near.Near.done() {
+            let .Done { number, status, body } = word else { continue }
+            let found = std.sync.Mutex.with(on_their_way, { mut v => taken_out(mut v, number) })
+            if found is .Some(one) { out.push((one.what.clone(), one.what.word(status, body))) }
+        }
+        out
+    }
+}
+
+struct OnItsWay { number: u64, what: Decision }
+
+priv fn taken_out(mut v: Vec<OnItsWay>, number: u64) -> Option<OnItsWay> {
+    let .Some(at) = v.find_index({ one => one.number == number }) else { return .None }
+    (try v.remove(at)).ok()
+}
+
+// --- What Studio is asked to do
+
+pub fn Decision.deed(what: Decision) -> Deed {
+    match what {
+        .Approve { post, rev, goes_out, as_it_is } => deed_of("post.approve", [("id", a_count(post)), ("rev", a_count(rev)), ("goesOut", each_place(goes_out)), ("asItIs", if as_it_is { .Bool { value: true } } else { .Null })])
+        .Skip { post, not_out } => deed_of("post.skip", [("id", a_count(post)), ("notOut", if not_out.len() > 0 { each_place(not_out) } else { .Null })])
+        .Undo { post } => deed_of("post.undo", [("id", a_count(post))])
+        .Edit { post, platform, text, rev } => deed_of("post.words", [("id", a_count(post)), ("platform", a_text(platform)), ("text", a_text(text)), ("rev", a_count(rev))])
+        .Reply { post, text } => deed_of("post.reply", [("id", a_count(post)), ("text", a_text(text))])
+        .Move { post, due_at } => deed_of("post.move", [("id", a_count(post)), ("dueAt", a_text(due_at))])
+        .Open { outbox, .. } => deed_of("outbox.open", [("id", a_text(outbox))])
+        .Browser { outbox, .. } => deed_of("outbox.browser", [("id", a_text(outbox))])
+        .Found { post, platform, url } => deed_of("post.found", [("id", a_count(post)), ("platform", a_text(platform)), ("url", maybe_text(url))])
+        .Retry { post, platform, not_out, as_it_is } => deed_of("post.retry", [("id", a_count(post)), ("platform", a_text(platform)), ("notOut", maybe_text(not_out)), ("asItIs", if as_it_is { .Bool { value: true } } else { .Null })])
+        .Give { to } => deed_of("cmo.give", [("to", a_text(to))])
+        .Say { what: w } => deed_of("talk.say", [("text", a_text(w.text)), ("about", w.its_about()), ("answers", if w.answers is .Some(line) { a_count(line.to_u64()) } else { .Null }), ("pictures", if w.pictures.len() > 0 { texts(w.pictures) } else { .Null }), ("hold", if w.hold { .Bool { value: true } } else { .Null })])
+        .Ask { what: w } => deed_of("request.create", [("text", a_text(w.text)), ("about", w.its_about())])
+        .Rule { platform, per_day } => if per_day == 0 { deed_of("rule.ask", [("platform", a_text(platform))]) } else { deed_of("rule.auto", [("platform", a_text(platform)), ("perDay", a_count(per_day))]) }
+        .Limit { source, most } => deed_of("source.limit", [("source", a_text(source)), ("limit", ground.js.number(most))])
+        .Key { env, value } => Deed { is_address: true, ..deed_of("settings/env", [(env.clone(), a_text(value))]) }
+        .Timer { is_on } => deed_of("timer.set", [("on", .Bool { value: is_on })])
+        // Nobody is said too: then nothing goes out there by itself.
+        .Sender { platform, by } => {
+            let out = std.json.object()
+            out.push("platform", a_text(platform))
+            out.push("adapter", maybe_text(by))
+            Deed { name: "rule.sender", input: out.finish() }
+        }
+        .TakeBack { action, input, .. } => Deed { name: action.clone(), input: ground.js.ours(input) }
+        .Connect { place, how } => deed_of("place.connect", [("place", a_text(place)), ("again", if how is .Again { account } { a_text(account) } else { .Null }), ("another", if how is .Another { .. } { .Bool { value: true } } else { .Null }), ("road", if how is .ByHand { a_text("by-hand") } else { .Null })])
+        .Pasted { id, text } => deed_of("place.answer", [("id", a_text(id)), ("pasted", a_text(text))])
+        .ConnectBy { place, values } => {
+            let all = std.json.object()
+            for (name, text) in values { all.push(name, a_text(text)) }
+            deed_of("account.connect", [("platform", a_text(place)), ("values", all.finish())])
+        }
+        .Disconnect { account } => deed_of("account.remove", [("id", a_text(account))])
+        .WouldDisconnect { account } => Deed { is_dry: true, ..deed_of("account.remove", [("id", a_text(account))]) }
+        .AnswerGap { part, answer, shown } => deed_of("notebook.answer", [("part", a_text(part)), ("choice", a_text(answer.id())), ("shown", a_text(shown))])
+        .AnswerMove { id, answer, words } => deed_of("plan.answer", [("id", a_text(id)), ("answer", a_text(answer.id())), ("words", if words.is_empty() { .Null } else { a_text(words) })])
+        .Doubt { id, answer, words } => deed_of("doubt.answer", [("id", a_count(id.to_u64())), ("answer", a_text(answer)), ("words", if words.is_empty() { .Null } else { a_text(words) })])
+        .Seen { of, only, text } => deed_of("changes.seen", [("of", a_text(of)), ("only", maybe_text(only)), ("text", maybe_text(text))])
+        .MadeSeen { id, version } => deed_of("made.seen", [("id", a_text(id)), ("version", a_text(version))])
+        .CreatePost { title, platform, text, due_at } => Deed {
+            is_address: true
+            ..deed_of("posts/own", [
+                ("title", a_text(title))
+                ("versions", ground.js.list([a_thing([("platform", a_text(platform)), ("text", a_text(text))])]))
+                ("dueAt", maybe_text(due_at))
+            ])
+        }
+        .SetupBegin { said, again } => deed_of("setup.begin", [("said", maybe_text(said)), ("again", if again { .Bool { value: true } } else { .Null })])
+        .SetupAnswer { step, choice, shown, url } => deed_of("setup.answer", [("step", a_text(step)), ("choice", a_text(choice)), ("shown", maybe_text(shown)), ("url", maybe_text(url))])
+        .SetupChange { input } => Deed { name: "setup.change", input: ground.js.ours(input) }
+        .SetupOpen { id } => deed_of("outbox.open", [("id", a_text(id))])
+        .Seo { what: does } => does.deed()
+        .Aeo { what: does } => does.deed()
+        .Leads { what: does } => does.deed()
+        .Brand { what: does } => does.deed()
+    }
+}
+
+fn SeoDo.deed(what: SeoDo) -> Deed {
+    match what {
+        .Site { site } => deed_of("seo.set", [("site", a_text(site))])
+        .Country { code } => deed_of("seo.set", [("country", a_text(code))])
+        .Follow { words } => deed_of("seo.set", [("follow", texts([words.clone()]))])
+        .Unfollow { words } => deed_of("seo.set", [("unfollow", texts([words.clone()]))])
+        .Beside { site } => deed_of("seo.set", [("beside", texts([site.clone()]))])
+        .NotBeside { site } => deed_of("seo.set", [("notBeside", texts([site.clone()]))])
+        .CheckSite => deed_of("seo.check-site", [])
+        .Weekly { is_on } => deed_of("seo.weekly", [("on", .Bool { value: is_on })])
+        .CheckPlaces => deed_of("seo.check-places", [])
+        .CheckFound => deed_of("seo.check-found", [])
+        .CheckLinks => deed_of("seo.check-links", [])
+        .CheckOthers => deed_of("seo.check-others", [])
+        .FindIdeas { words } => deed_of("seo.find-ideas", [("words", a_text(words))])
+        .DropIdea { words } => deed_of("seo.drop-idea", [("words", a_text(words))])
+        .AddExport { data } => deed_of("seo.add-export", [("data", a_text(data))])
+    }
+}
+
+fn AeoDo.deed(what: AeoDo) -> Deed {
+    match what {
+        .Agree { without } => deed_of("aeo.agree", [("without", if without.len() > 0 { texts(without) } else { .Null })])
+        .Price => Deed { is_dry: true, ..deed_of("aeo.ask", []) }
+        .Ask { .. } => deed_of("aeo.ask", [])
+        .Look => deed_of("aeo.look", [])
+        .Save { engine, question, text } => deed_of("aeo.save", [("answers", ground.js.list([a_thing([("engine", a_text(engine)), ("question", a_text(question)), ("way", a_text("pasted")), ("text", a_text(text))])]))])
+        .Weekly { is_on } => deed_of("aeo.weekly", [("on", .Bool { value: is_on })])
+        .Follow { name, domain } => deed_of("aeo.follow", [("name", a_text(name)), ("domain", if domain.is_empty() { .Null } else { a_text(domain) })])
+    }
+}
+
+fn LeadsDecision.deed(what: LeadsDecision) -> Deed {
+    match what {
+        .PriceOfFind { ask } => Deed { is_dry: true, ..deed_of("leads.find", ask.words()) }
+        .PriceOfFill { of } => Deed { is_dry: true, ..deed_of("leads.fill", of.words()) }
+        .Find { ask } => deed_of("leads.find", ask.words())
+        .Fill { of } => deed_of("leads.fill", of.words())
+        .Stop => deed_of("leads.stop", [])
+        .Keep { leave_out } => deed_of("leads.keep", [("leaveOut", if leave_out.len() > 0 { texts(leave_out) } else { .Null })])
+        .Bring { text, name } => deed_of("leads.bring", [("text", a_text(text)), ("name", a_text(name))])
+        .Add { site } => deed_of("leads.add", [("companies", ground.js.list([a_thing([("site", a_text(site))])]))])
+        .Who { who, not, checks } => deed_of("leads.who", [("who", a_text(who)), ("not", maybe_text(not)), ("checks", if checks.len() > 0 { ground.js.ours(std.json.encode(checks)) } else { .Null })])
+        .Agree => deed_of("leads.agree", [])
+        .From { who } => deed_of("leads.sender", [("name", a_text(who.name)), ("business", a_text(who.business)), ("address", a_text(who.address)), ("reason", a_text(who.reason))])
+        .Sent { id } => deed_of("leads.sent", [("id", a_text(id))])
+        .Mark { id, state, note } => deed_of("leads.mark", [("id", a_text(id)), ("state", a_text(state)), ("note", maybe_text(note))])
+        .No { id } => deed_of("leads.no", [("id", a_text(id))])
+        .Answer { id, column, value } => deed_of("leads.answer", [("answers", ground.js.list([a_thing([("id", a_text(id)), ("column", a_text(column)), ("value", value.clone())])]))])
+        .Column { ask } => deed_of("leads.column", [("ask", a_text(ask))])
+        .TakeOut { column } => deed_of("leads.remove-column", [("id", a_text(column))])
+        .Forget { who } => deed_of("leads.forget", [("who", a_text(who))])
+        .Delete => deed_of("leads.delete", [])
+        .Export => deed_of("leads.export", [])
+    }
+}
+
+/// How the sentence is read and what was changed in it. Sites are what they should be like.
+fn Wish.words(w: Wish) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = [("way", a_text(w.way))]
+    out.push(if w.way == "similar" { ("like", texts([site.clone() for site in w.say.replace(",", " ").split(" ") if site.contains(".")])) } else { ("say", a_text(w.say)) })
+    for c in w.changed { out.push((c.word.clone(), if c.word == "limit" { a_count(ground.text.count(c.to) ?? 0) } else { a_text(c.to) })) }
+    out
+}
+fn ToFill.words(f: ToFill) -> Vec<(str, std.json.Value)> {
+    [("columns", if f.columns.len() > 0 { texts(f.columns) } else { .Null }), ("rows", if f.rows.len() > 0 { texts(f.rows) } else { .Null }), ("again", if f.again { .Bool { value: true } } else { .Null })]
+}
+
+fn BrandDecision.deed(what: BrandDecision) -> Deed {
+    match what {
+        // "colours.primary" is a field in a field.
+        .Change { field, text, was } => {
+            let way = field.splitn(".", 2)
+            let to = if way.len() < 2 { a_text(text) } else { a_thing([(way[1].clone(), a_text(text))]) }
+            // That nothing stood there is said too.
+            let before = std.json.object()
+            before.push(field, maybe_text(was))
+            deed_of("brand.change", [(way[0].clone(), to), ("was", before.finish())])
+        }
+        .Line { file, was, text } => deed_of("brand.line", [("file", a_text(file)), ("was", a_text(was)), ("text", a_text(text))])
+        .Agree => deed_of("brand.agree", [])
+        .Reset => deed_of("brand.reset", [])
+    }
+}
+
+/// The names and words of others that go with it, as data.
+priv fn ToAsk.its_about(w: ToAsk) -> std.json.Value {
+    if w.about.is_empty() { return .Null }
+    let out = std.json.object()
+    out.push("page", a_text(w.page))
+    out.push("label", a_text(w.about))
+    out.push("words", if w.words.is_empty() { .Null } else { a_text(w.words) })
+    out.push("post", .Null)
+    out.finish()
+}
+
+priv fn ToSay.its_about(w: ToSay) -> std.json.Value {
+    let .Some(about) = w.about else { return .Null }
+    let out = std.json.object()
+    out.push("page", a_text(about.page))
+    out.push("label", a_text(about.label))
+    out.push("words", maybe_text(about.words))
+    out.push("post", if about.post is .Some(id) { a_count(id) } else { .Null })
+    if about.made is .Some(made) { out.push("made", ground.js.ours(std.json.encode(made))) }
+    out.finish()
+}
+
+// --- Its input, as JSON. What is not said is left out.
+
+priv fn deed_of(name: str, words: Vec<(str, std.json.Value)>) -> Deed { Deed { name: name.clone(), input: a_thing(words) } }
+priv fn a_thing(words: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = std.json.object()
+    for (name, value) in words { if !(value is .Null) { out.push(name, value) } }
+    out.finish()
+}
+priv fn a_text(text: str) -> std.json.Value { .Str { value: text.clone() } }
+priv fn maybe_text(text: Option<str>) -> std.json.Value { if text is .Some(t) { a_text(t) } else { .Null } }
+priv fn a_count(n: u64) -> std.json.Value { ground.js.ours("$n") }
+priv fn texts(words: Vec<str>) -> std.json.Value { ground.js.list([a_text(w) for w in words]) }
+/// By platform. Nothing known is said as such: the server compares it with what is there now.
+priv fn each_place(on: Vec<On>) -> std.json.Value {
+    let out = std.json.object()
+    for one in on { out.push(one.platform, maybe_text(one.what)) }
+    out.finish()
+}
+
+// --- What came of it
+
+@derive(std.Json)
+priv struct Refused { error: Because }
+@derive(std.Json)
+priv struct Because { code: str = "", message: str = "" }
+@derive(std.Json)
+priv struct Done { data: std.json.Value }
+@derive(std.Json)
+priv struct Says { problem: Option<str> = .None, say: Option<str> = .None, said: Option<str> = .None, woke: Option<str> = .None }
+/// What `core.by_hand.Opened` says: what to press on the page, the page, and whether it was opened.
+@derive(std.Json)
+priv struct PageThere { words: str = "", link: Option<str> = .None, opened: bool = false }
+
+@derive(std.Json)
+priv struct AskPrices { say: str, prices: Vec<OnePrice> }
+/// `from`: who can be asked now.
+@derive(std.Json)
+priv struct OnePrice { name: str, questions: f64, from: Vec<std.json.Value>, say: str }
+
+/// The words of a refusal that means: somebody was quicker.
+const STALE: str = "This post changed after"
+pub const UNREAD: str = "Studio said something that this window cannot read"
+
+/// What the answer of Studio means for this decision.
+pub fn Decision.word(what: Decision, status: u16, body: str) -> Word {
+    if status < 200 || status > 299 {
+        let .Some(r) = (try std.json.decode<Refused>(body)).ok() else { return .No { why: "That did not work. Nothing changed." } }
+        let may_be_out = (what is .Skip { not_out, .. } && not_out.len() > 0) || what is .Retry { .. }
+        if r.error.message.starts_with(STALE) || (status == 409 && may_be_out && r.error.code != "CHANGE_OPEN") { return .Changed }
+        return .No { why: r.error.message.clone() }
+    }
+    let .Some(a) = (try std.json.decode<Done>(body)).ok() else { return .No { why: UNREAD } }
+    let data = ground.js.compact(a.data)
+    let says = (try std.json.decode<Says>(data)).ok() ?? Says {}
+    match what {
+        .Edit { .. } => .Kept { problem: says.problem.clone() }
+        .Open { .. } | .Browser { .. } | .SetupOpen { .. } => {
+            let there = (try std.json.decode<PageThere>(data)).ok() ?? PageThere {}
+            .Opened { words: there.words, link: there.link.clone(), is_open: there.opened }
+        }
+        .AnswerGap { .. } => .Answered { say: says.say.clone() ?? "", woke: says.woke.clone() }
+        .Aeo { what: .Price } => if (try std.json.decode<AskPrices>(data)).ok() is .Some(list) {
+            .Priced { list: PriceList { say: list.say.clone(), engines: [EnginePrice { name: p.name.clone(), answers: p.questions, can: p.from.len() > 0, say: p.say.clone() } for p in list.prices] } }
+        } else { .No { why: UNREAD } }
+        .Seo { what: .AddExport { .. } } => .Data { body: data }
+        .Aeo { .. } | .Seo { .. } => if (if says.say is .Some(_) { says.say.clone() } else { says.said.clone() }) is .Some(line) && line != "" { .Said { what: line } } else { .Kept { problem: .None } }
+        .WouldDisconnect { .. } | .Connect { .. } | .Pasted { .. } | .CreatePost { .. } | .SetupBegin { .. } | .SetupAnswer { .. } | .SetupChange { .. } => .Data { body: data }
+        .Leads { what: one } => if one.is_question() || one is .Export { .Data { body: data } } else { .Kept { problem: .None } }
+        _ => .Kept { problem: .None }
+    }
+}

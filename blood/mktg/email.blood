@@ -1,0 +1,168 @@
+/// `mktg email`: versioned HTML emails, with checks and previews. It sends nothing: `mktg publish --adapter resend` does.
+namespace mktg.email
+
+const ARCHETYPES: str = "welcome, onboarding, education, upgrade, reengagement"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done
+    needs { ground.files.Turns, ground.text.Icu, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let root = c.shared.cwd
+    match c.words.get_cloned(0) ?? "" {
+        "list" => .{ json: std.json.encode(List { templates: core.email_saved.list(root)? }) }
+        "get" => get(c)?
+        "new" => save(c, true)?
+        "save" => save(c, false)?
+        "versions" => versions(c)?
+        "preview" => {
+            let e = the_email(c, "Usage: mktg email preview <file|slug> [--version <n>] --json")?
+            .{ json: ground.js.compact(core.shape.merged(ground.js.of(From { source: e.source.clone() }), ground.js.of(e.check()))) }
+        }
+        "snapshot" => snapshot(c)?
+        "qa" => qa(c)?
+        _ => fail core.invalid("Usage: mktg email <list|get|new|save|versions|preview|snapshot|qa> [args] [--json]", [])
+    }
+}
+
+@derive(std.Json)
+struct List { templates: Vec<core.email_saved.Row> }
+@derive(std.Json)
+struct From { source: str }
+
+/// An empty one says nothing.
+priv fn given(c: mktg.call.Call, flag: str) -> Option<str> { if c.text(flag) is .Some(t) && t != "" { .Some(t) } else { .None } }
+priv fn slug_of(c: mktg.call.Call, usage: str) -> str fails { core.Refusal } { c.words.get_cloned(1) ?? fail core.invalid(usage, []) }
+priv fn the_email(c: mktg.call.Call, usage: str) -> core.email_saved.Email needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    core.email_saved.read(c.shared.cwd, given(c, "--file") ?? slug_of(c, usage)?, given(c, "--version"))?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Got { slug: str, version: u64, source: str, sha256: str, workspace_scope: str, meta: std.json.Value, @std.Json(omit_empty) html: Option<str> }
+
+priv fn get(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let slug = slug_of(c, "Usage: mktg email get <slug> [--version <n>] [--include-html] --json")?
+    let e = core.email_saved.read(c.shared.cwd, slug, given(c, "--version"))?
+    .{ json: std.json.encode(Got { slug: slug.clone(), version: e.version, source: e.source, sha256: e.sha256, workspace_scope: core.email_saved.workspace(c.shared.cwd, slug), meta: e.meta, html: if c.has("--include-html") { .Some(e.html) } else { .None } }) }
+}
+
+priv fn versions(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Fs } fails { core.Refusal } {
+    let slug = slug_of(c, "Usage: mktg email versions <slug> [--diff a..b] --json")?
+    core.resource_id(slug, "email template")?
+    let m = core.email_saved.manifest(c.shared.cwd, slug)? ?? fail core.not_found("email template: $slug", [])
+    .{ json: if given(c, "--diff") is .Some(range) { std.json.encode(core.email_saved.diff(c.shared.cwd, slug, m, range)?) } else { ground.js.compact(m) } }
+}
+
+// --- Saving
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Kept {
+    slug: str, version: u64, @std.Json(omit_empty) file: Option<str>, sha256: str, workspace_scope: str, replayed: bool, dry_run: bool, @std.Json(omit_empty) qa: Option<core.email_html.Checks>
+}
+
+/// What stands under `key` in the JSON of `--input`, where the flag says nothing.
+priv fn wish(c: mktg.call.Call, input: std.json.Value, flag: str, key: str) -> Option<str> fails { core.Refusal } {
+    if flag != "" && c.text(flag) is .Some(t) { return .Some(t) }
+    let v = core.shape.child(input, key)
+    if v is .Null { return .None }
+    .Some(v.as_str() ?? fail core.invalid("$key in --input must be text", []))
+}
+
+priv fn save(c: mktg.call.Call, is_first: bool) -> mktg.output.Done needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let input = c.input()? ?? std.json.Value.Null
+    let sub = if is_first { "new" } else { "save" }
+    let slug = c.words.get_cloned(1) ?? wish(c, input, "", "slug")? ?? fail core.invalid("Usage: mktg email $sub <slug> --file <path> --json", [])
+    core.resource_id(slug, "email template")?
+    let file = wish(c, input, "--file", "file")? ?? ""
+    if file == "" { fail core.invalid("Missing --file for 'mktg email $sub'", []) }
+    let html = file_text(root, file)? ?? fail core.not_found("email source file: $file", [])
+    let text: Option<str> = if given(c, "--text") is .Some(f) { Option.Some(file_text(root, f)? ?? fail core.not_found("text file: $f", [])) } else { .None }
+
+    let meta = std.json.object()
+    for (flag, key) in [("--subject", "subject"), ("--preheader", "preheader"), ("", "from"), ("", "to"), ("--archetype", "archetype"), ("", "briefRef")] {
+        let .Some(said) = wish(c, input, flag, key)? else { continue }
+        core.say.refuse_control(said, key)?
+        if key == "archetype" && said != "" && !ARCHETYPES.split(", ").contains(said) { fail core.invalid("Invalid --archetype '$said'. Valid: $ARCHETYPES", []) }
+        meta.push(key, ground.js.of(said))
+    }
+    let key = wish(c, input, "--idempotency-key", "idempotencyKey")? ?? ""
+    let new = core.email_saved.New {
+        slug: slug.clone(), html, text, meta: meta.finish(), key: if key == "" { .None } else { .Some(key) }, is_first, expected_version: expected(c, input)?, expected_sha: wish(c, input, "--expected-sha", "expectedSha")?
+    }
+    let s = core.email_saved.save(root, new, c.shared.dry)?
+    .{ json: std.json.encode(Kept {
+        slug: slug.clone(), version: s.version, file: if s.is_replayed { .None } else { .Some(s.file) }, sha256: s.sha256
+        workspace_scope: core.email_saved.workspace(root, slug), replayed: s.is_replayed, dry_run: c.shared.dry, qa: s.checks
+    }) }
+}
+/// As a number in the JSON, or as text.
+priv fn expected(c: mktg.call.Call, input: std.json.Value) -> Option<u64> fails { core.Refusal } {
+    let v = core.shape.child(input, "expectedVersion")
+    let said = c.text("--expected-version") ?? (if v is .Null { return .None } else { v.as_str() ?? ground.js.compact(v) })
+    .Some(ground.text.count(said) ?? fail core.invalid("--expected-version must be a whole number, not '$said'", []))
+}
+/// The person named it: it may lie anywhere, and it is only read.
+priv fn file_text(root: str, file: str) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(file, "file")?
+    core.disk.text(core.project.resolve(root, file))?
+}
+
+// --- Looking at it
+
+priv fn snapshot(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let target = given(c, "--file") ?? slug_of(c, "Usage: mktg email snapshot <file|slug> [--viewports desktop-640,mobile-390] [--images-off] [--out <dir>] --json")?
+    let e = core.email_saved.read(root, target, given(c, "--version"))?
+    let mode = c.text("--mode") ?? "full"
+    if mode != "full" && mode != "device" { fail core.invalid("Unknown --mode: $mode. Use full or device.", []) }
+    let look = core.email_sheet.Look { screens: core.email_sheet.screens(c.text("--viewports") ?? "desktop-640,mobile-390")?, is_full: mode == "full", no_pictures: c.has("--images-off") }
+    let dir = if given(c, "--out") is .Some(out) { if out.starts_with("/") { std.path.normalize(out) } else { core.project.inside(root, out)? } }
+    else if e.slug is .Some(slug) { "$root/${core.email_saved.previews(slug, e.version)}" } else { "$root/.mktg/email-previews" }
+    .{ json: std.json.encode(core.email_sheet.make(e, target, look, dir, c.shared.dry)?) }
+}
+
+// --- Checking it before it is sent
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Reader { provided: bool, missing_fields: Vec<str>, unverified_past_tense: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Checked { source: str, ok: bool, errors: Vec<str>, warnings: Vec<str>, claims_hits: Vec<str>, reader_state: Reader, static_qa: core.email_html.Checks, layout_note: str }
+
+priv fn qa(c: mktg.call.Call) -> mktg.output.Done needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let e = the_email(c, "Usage: mktg email qa <file|slug> [--reader-state <json|file>] --json")?
+    let forbidden = core.lint.forbidden(root)?
+    let checks = e.check()
+    let words = core.email_html.plain(e.html)
+    let errors = checks.errors()
+    let reader = Reader { provided: false, missing_fields: [], unverified_past_tense: [] }
+    if given(c, "--reader-state") is .Some(state) {
+        let json = if ground.text.trim(state).starts_with("{") { state.clone() } else { file_text(root, state)? ?? fail core.not_found("reader state file: $state", []) }
+        reader.provided = true
+        for wrong in told(mut reader, json, words)? { errors.push(wrong.clone()) }
+    }
+    let heads = "${core.email_html.subject(e.html, core.shape.text(e.meta, "subject"))}\n${core.shape.said(e.meta, "preheader")}\n$words"
+    let hits: Vec<str> = [h.1.clone() for h in forbidden.in_text(heads)]
+    for h in hits { errors.push(h.clone()) }
+    if !errors.is_empty() { fail core.Refusal { code: "EMAIL_QA_FAILED", exit: 1, message: "Email QA failed with ${errors.len()} error(s)", fixes: errors } }
+    .{ json: std.json.encode(Checked { source: e.source, ok: true, errors: [], warnings: checks.warnings(), claims_hits: hits, reader_state: reader, static_qa: checks, layout_note: core.email_html.NOTE }) }
+}
+
+/// An email that thanks somebody for a thing they never did.
+priv fn told(mut r: Reader, json: str, words: str) -> Vec<str> needs { ground.text.Icu } fails { core.Refusal } {
+    let s = mktg.call.json(.Some(json.clone()), "Invalid --reader-state: ", [])? ?? std.json.Value.Null
+    if !core.shape.is_object(s) { fail core.invalid("Invalid --reader-state: it must be a JSON object with whyNow, confirmedAction and nextAction", []) }
+    let wrong: Vec<str> = []
+    for key in ["whyNow", "confirmedAction", "nextAction"] { if ground.text.trim(core.shape.said(s, key)) == "" { r.missing_fields.push(key.clone()) } }
+    if !r.missing_fields.is_empty() { wrong.push("readerState missing field(s): ${std.text.join(r.missing_fields, ", ")}") }
+    let (done, small) = (ground.text.lower(core.shape.said(s, "confirmedAction")), ground.text.lower(words))
+    for (thanks, first, second) in [("thanks for attending", "attend", "attend"), ("thanks for purchasing", "purchas", "bought")] {
+        if !small.contains(thanks) || done.contains(first) || done.contains(second) { continue }
+        r.unverified_past_tense.push(thanks.clone())
+        wrong.push("Unverified past-tense claim \"$thanks\" while confirmedAction=\"$done\"")
+    }
+    wrong
+}

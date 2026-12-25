@@ -1,0 +1,143 @@
+/// `mktg start`: the guided set-up, up to the first post that is really out. Bare, it does everything a program can do and
+/// names the one next step. The walk is [[core.start]].
+namespace mktg.start
+
+pub bundle Way = { core.start.Ground, core.start.Web, core.gate.Asking, core.page_check.Scripts, mktg.local.Near, std.sys.Process }
+
+/// The Studio that is open, and this program itself. `me`: who set this up, for a Studio that opens because of it.
+layer Around(cwd: str, me: Option<core.start.Me>): core.start.Beside needs { mktg.local.Near } {
+    fn ask(method: str, path: str, body: Option<std.json.Value>) -> std.json.Value fails { core.Refusal } { mktg.local.call(.{ method: method.clone(), path: path.clone(), body: body.clone() }, cwd)? }
+    fn show() -> Option<str> {
+        let words: Vec<str> = []
+        if me is .Some(m) {
+            words.push("--as")
+            words.push(m.agent.clone())
+            if m.app is .Some(app) { words.push("--app"); words.push(app.clone()) }
+        }
+        mktg.studio.show_soon(cwd, words)
+    }
+    fn behind(args: Vec<str>) { let all = args.clone(); all.push("--cwd"); all.push(cwd.clone()); mktg.place.leave_behind(all) }
+}
+
+const ACTIONS: [str; 4] = ["brand", "answer", "change", "week"]
+const OVER_STDIN: str = "Send it over stdin with --input -, so that an apostrophe does no harm"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let (root, home) = (c.shared.cwd.clone(), mktg.place.home())
+    // A person who gives nothing needs one sentence, and the agent does the rest.
+    if !c.shared.json && c.words.is_empty() && (c.shared.input ?? "") == "" {
+        let s = core.start.setup(root, home)
+        let small = Nothing { next: s.next.clone() }
+        return .{ json: std.json.encode(small), display: .Some(if s.step.open { core.start.TELL_YOUR_AGENT.clone() } else { "Paste this into any agent:\n${mktg.cmo.BE_MY_CMO}" }) }
+    }
+    let raw = mktg.call.json(c.shared.input, "Invalid JSON input: ", [OVER_STDIN]) catch { r => fail with_next(r, root, home, me_in(c, .Null)) }
+    let me = me_in(c, raw ?? .Null)
+    provide { Around(root.clone(), me) } {
+        let done = walked(c, raw, me) catch { r => fail with_next(r, root, home, me) }
+        let role = if done.studio.open { core.start.role(me, done.setup.next) } else { core.start.Role {} }
+        .{ json: done.told(role, signed(done.setup.next, me), c.has("--full")), display: if c.shared.json { .None } else { .Some(shown(done.setup.next)) } }
+    }
+}
+
+@derive(std.Json)
+struct Nothing { project: str = "", done: Vec<str> = [], live: Option<str> = .None, missing: Option<str> = .None, link: Option<str> = .None, next: core.next.Step }
+
+/// Who runs this. A week says it as well.
+priv fn me_in(c: mktg.call.Call, raw: std.json.Value) -> Option<core.start.Me> {
+    let agent: Option<str> = if c.text("--as") is .Some(a) { .Some(a.clone()) } else if c.words.get_cloned(0) == .Some("week") { core.shape.text(raw, "agent") } else { .None }
+    .Some(core.start.Me { agent: agent ?? return .None, app: c.text("--app") })
+}
+
+/// The step itself, and what follows from it by itself: a post that has its yes leaves.
+priv fn walked(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside } fails { core.Refusal } {
+    let done = step(c, raw, me)?
+    if c.shared.dry { return done }
+    if core.start.send_agreed(done)? is .Some(sent) {
+        let notes = done.notes.clone()
+        for n in sent.notes { if !notes.contains(n) { notes.push(n.clone()) } }
+        done = core.start.Done { notes, ..sent.clone() }
+    }
+    done.note_after()?
+    done
+}
+
+priv fn step(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside } fails { core.Refusal } {
+    let dry = c.shared.dry
+    let first = c.words.get_cloned(0) ?? ""
+    if !ACTIONS.any({ a => a == first }) {
+        let words = c.words.clone()
+        if raw is .Some(r) {
+            let told = core.shape.said(r, "said")
+            if core.start.is_blank(told) { fail core.invalid("said is missing: what they told you, or their address", ["{\"said\":\"rye bread for people in Bergen\"}"]) }
+            words.push(told)
+        }
+        return core.start.go_on(core.start.read_source(c.shared.cwd, words)?, .{ again: c.has("--again"), dry })?
+    }
+    if c.has("--again") { fail core.invalid("--again reads the business again, so it goes with mktg start alone", ["mktg start --again --json"]) }
+    let rest = c.rest()
+    let id: Option<core.start.StepId> = .None
+    if first == "answer" {
+        for one in core.start.ANSWERED { if rest.len() == 1 && rest[0] == one.word() { id = .Some(one) } }
+        if id is .None { fail core.invalid("Say which question they answered: ${std.text.join([one.word() for one in core.start.ANSWERED], " or ")}", ["mktg start answer is-this-you --input - --json"]) }
+    } else if !rest.is_empty() { fail core.invalid("Unexpected: ${std.text.join(rest, " ")}", ["mktg start $first --help"]) }
+    let given = raw ?? {
+        let what = match first {
+            "answer" => "choice and said, their own words", "brand" => "the shape is next.example", "change" => "what changes, and said with their own words"
+            _ => ground.js.compact(core.start.week_example(.None))
+        }
+        fail core.invalid("mktg start ${std.text.join(c.words, " ")} needs --input: $what", [OVER_STDIN])
+    }
+    if first == "brand" { return core.start.save_brand(given, dry)? }
+    if first == "week" { return core.start.save_week(given, dry)? }
+    // From a card in Studio nobody passes anything on. Everybody else does, with a name or without.
+    let pressed = core.gate.from_studio(c.yes())
+    let agent: Option<str> = if me is .Some(m) { .Some(m.agent.clone()) } else if pressed is .Some(_) { .None } else { .Some("agent") }
+    let passed = core.start.Passed { raw: given.clone(), agent, pressed, dry }
+    if id is .Some(which) { core.start.take_answer(which, passed)? } else { core.start.change_card(passed)? }
+}
+
+// --- What is said
+
+/// For a person who types a step in their own terminal.
+priv fn shown(next: core.next.Step) -> str {
+    let lines: Vec<str> = [""]
+    if next.say is .Some(say) { lines.push(say.clone()) }
+    if next.question is .Some(q) { lines.push(q.ask.clone()) }
+    if next.who == "agent" { lines.push("\nThat is saved. ${core.start.TELL_YOUR_AGENT}") }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// The commands of what comes next carry the name on, so that whoever began is still the one that goes on, also in Studio.
+priv fn signed(next: core.next.Step, me: Option<core.start.Me>) -> core.next.Step {
+    let m = me ?? return next.clone()
+    let out = next.clone()
+    if next.command is .Some(command) { out.command = .Some(sign(command, m)) }
+    if next.question is .Some(q) {
+        let asks = q.clone()
+        asks.answers = [core.next.Answer { command: sign(a.command, m), ..a.clone() } for a in q.answers]
+        out.question = .Some(asks)
+    }
+    out
+}
+priv fn sign(command: str, m: core.start.Me) -> str {
+    let f = ground.rx.of("^mktg (start|notebook) .*?( --json)?$$", "").first(command, 0) ?? return command.clone()
+    let name = " --as ${core.say.shell_word(m.agent)}"
+    if m.app is .Some(app) && app != "" && f.text(command, 1) == "start" { name = "$name --app ${core.say.shell_word(app)}" }
+    let end = if f.at(2) is .Some(_) { f.text(command, 2) } else { "" }
+    "${command[0..command.len() - end.len()]}$name$end"
+}
+
+const MOST_BYTES: u64 = 2_500
+@derive(std.Json)
+struct Wrong { code: str, message: str, suggestions: Vec<str> }
+@derive(std.Json)
+struct Both { error: Wrong, next: core.next.Step }
+/// Every fault stands in the refusal, so the long example is left out where both do not fit.
+priv fn with_next(r: core.Refusal, root: str, home: str, me: Option<core.start.Me>) -> core.Refusal needs { core.start.Looks } {
+    let next = signed(core.start.setup(root, home).next, me)
+    if next.id == "brand" { next.say = .None; next.do = ["Put every line of the refusal right, and send all of it again"] }
+    let both = core.project.pretty(std.json.encode(Both { error: Wrong { code: r.code.clone(), message: r.message.clone(), suggestions: r.fixes.clone() }, next: next.clone() }))
+    if both.len() > MOST_BYTES { next.example = .Null }
+    core.Refusal { next: .Some(next), ..r.clone() }
+}

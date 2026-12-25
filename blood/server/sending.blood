@@ -1,0 +1,244 @@
+/// What Studio does beside the server, for as long as it is open. One loop hands approved posts over, one at a
+/// time. One keeps an eye on the outbox of this computer and brings the posts in line with it. One runs what
+/// is due in that outbox.
+///
+/// None of them ever repeats a hand-over: the store lets each one be claimed once, and only what was claimed
+/// is sent. When a Studio stops in between, [[core.outbox.cut_off]] says that nobody knows: the next one that
+/// starts, or another one that is open now.
+namespace server.sending
+
+pub bundle Beside = {
+    core.Leftovers, core.Place, core.Seal, core.Sender, core.Stock, core.Ways, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, http.SseHub, server.bell.Bell, server.command.Mktg, server.live.Audience,
+    server.connect.Shown, server.turns.Turns, server.ways.Ways, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+}
+bundle Work = { core.Asks, server.live.Audience, server.turns.Turns, server.ways.Ways, std.sys.Process, std.sys.Stdio }
+
+const SECOND: u64 = 1_000_000_000
+
+/// Leaves something alone for a minute after an error, and twice as long each time it goes on, up to a
+/// quarter of an hour.
+@derive(Copy)
+pub struct Patience { pause: u64 = 0, pub until: u64 = 0 }
+pub fn Patience.badly(mut p: Patience, now: u64) {
+    p.pause = std.num.clamp(p.pause * 2, 60 * SECOND, 900 * SECOND)
+    p.until = now + p.pause
+}
+
+/// Every approved post, each once. `database`: a connection of its own.
+pub fn posts(database: str) needs { Beside, std.sys.Process } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } { go_on(database) }
+}
+
+/// What was cut off comes first: without it nobody could tell which posts may be out already.
+priv fn go_on(database: str) needs { Work } {
+    // What stays wrong is said once.
+    let said = ""
+    while !std.tasks.scope_cancelled() {
+        let heard = server.live.Audience.stored()
+        let next: Option<std.time.Timestamp> = try { core.outbox.cut_off(server.claims.gone(database)?)?; let at = hand_over_all(database)?; said = ""; at } catch {
+            r => {
+                if r.message != said { say("No post is handed over now", r); said = r.message.clone() }
+                std.time.sleep(std.time.seconds(5))
+                .None
+            }
+        }
+        wait(heard, next)
+    }
+}
+
+/// Everything that is due now. Answers when the next one is.
+pub fn hand_over_all(database: str) -> Option<std.time.Timestamp> needs { Work } fails { core.Refusal } {
+    loop {
+        let next = core.outbox.next()?
+        if !(next is .Some(at) && at.ns <= std.sys.Clock.wall().ns) {
+            if core.outbox.starts_again()? { continue }
+            return next
+        }
+        // An account may have been connected or taken away a moment ago.
+        server.ways.look()?
+        server.turns.Turns.begin()
+        defer { server.turns.Turns.end(); server.turns.Turns.outbox_changed() }
+        let at = core.now()
+        let .Some(claim) = server.claims.hold(database, at)? else { continue }
+        defer claim.release()
+        if core.outbox.claim(at)? is .Some(c) { write_down(c, core.Sender.send(c.job)) }
+    }
+}
+
+/// Whatever holds the database, this has to get in: it is the only one who knows how the hand-over ended.
+priv fn write_down(c: core.outbox.Claimed, answer: core.Answer) needs { core.World, std.sys.Stdio } {
+    for _ in 0..60 {
+        try { core.outbox.answered(c, answer)?; return } catch { r => say("The post ${c.post} was handed over, and it could not be written down yet", r) }
+        std.time.sleep(std.time.seconds(1))
+    }
+}
+
+/// Until this Studio changed the store, the time of the next one has come, or five seconds are over: a command in
+/// a terminal may have changed something too. What else is said here, such as a file that was written, moves no post.
+priv fn wait(heard: u64, next: Option<std.time.Timestamp>) needs { server.live.Audience, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5 * SECOND
+    while std.sys.Clock.now() < end && server.live.Audience.stored() == heard {
+        if next is .Some(at) && std.sys.Clock.wall().ns >= at.ns { return }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
+/// `mktg outbox run`, beside everything else: it lives as long as its longest video, up to half an hour.
+pub shareable service Runs {
+    /// False: one is under way.
+    fn ask() -> bool
+    fn is_asked() -> bool
+    fn ended(well: bool)
+    /// How the last one ended. It is told once.
+    fn how() -> Option<bool>
+    fn is_over() -> bool
+}
+const IDLE: u8 = 0
+const ASKED: u8 = 1
+const WELL: u8 = 2
+const BADLY: u8 = 3
+pub layer Runs.One: Runs {
+    let state: std.sync.Atomic<u8> = std.sync.Atomic.new<u8>(IDLE)
+    fn ask() -> bool { state.compare_exchange(IDLE, ASKED, .AcqRel, .Acquire).1 }
+    fn is_asked() -> bool { state.load(.Acquire) == ASKED }
+    fn ended(well: bool) { state.store(if well { WELL } else { BADLY }, .Release) }
+    fn how() -> Option<bool> {
+        let now = state.load(.Acquire)
+        if now < WELL { return .None }
+        state.store(IDLE, .Release)
+        .Some(now == WELL)
+    }
+    fn is_over() -> bool { state.load(.Acquire) >= WELL }
+}
+
+/// The command holds a lock for each post, so the timer of this Mac, a terminal and this never send one twice.
+/// It goes on when Studio is closed.
+pub fn runs() needs { Runs, server.command.Mktg, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        if Runs.is_asked() {
+            let said = server.command.Mktg.start(["outbox", "run"], .None, 3_600_000)
+            match said {
+                .No { message, .. } => std.sys.Stdio.eprintln("The outbox: $message")
+                // The posts beside such a one still go, so the next run is not put off.
+                .Data(v) => { for problem in core.shape.texts(v, "problems") { std.sys.Stdio.eprintln("The outbox: $problem") } }
+            }
+            Runs.ended(said is .Data(_))
+        }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
+/// Reads the outbox when a post in it came, went or changed, and has it run when one is due: the timer of this
+/// Mac may be off.
+///
+/// `behind`: an agent opened this Studio and no terminal holds it, so it ends when nobody has used it for
+/// eight hours. It counts its own looks and not the clock: a night asleep is not a night unused.
+pub fn outbox(database: str, behind: bool) needs { Beside, Dropped, Runs, std.sys.Process } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } { look_on(database, behind) }
+}
+
+/// What [[core.Leftovers]] is told, until [[outbox]] lets go of it: whoever deletes a post does not wait for that.
+pub shareable service Dropped {
+    fn add(reference: str)
+    fn take() -> Vec<str>
+}
+pub layer Dropped.Kept: Dropped {
+    let all: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn add(reference: str) { std.sync.Mutex.with(all, { mut v => v.push(reference.clone()) }) }
+    fn take() -> Vec<str> { std.sync.Mutex.with(all, { mut v => std.mem.take(mut v) }) }
+}
+pub layer Later: core.Leftovers needs { Dropped } { fn forget(reference: str) { Dropped.add(reference) } }
+
+const LOOK_EVERY: u64 = 5 * SECOND
+const QUIET_LOOKS: u64 = 8 * 60 * 60 / 5
+
+/// No outbox looks like this, so the first look reads it: a post may have left it while Studio was closed.
+const UNREAD: str = "-"
+
+priv fn look_on(database: str, behind: bool) needs { Work, Dropped, http.SseHub, server.bell.Bell, server.connect.Shown, Runs, server.command.Mktg, std.sys.Process } {
+    let seen = UNREAD.clone()
+    let box = server.direct.Outbox { posts: [], next: .None }
+    let (looking, sending) = (Patience {}, Patience {})
+    let quiet: u64 = 0
+    // When the outbox was last run, by the clock of its posts.
+    let ran: i64 = 0
+    // Somebody is at the page of a platform, and comes back to this one.
+    let is_signing_in = false
+    let regular: u64 = 0
+    while !std.tasks.scope_cancelled() {
+        let now = std.sys.Clock.now()
+        let over = server.turns.Turns.outbox_over()
+        for r in Dropped.take() {
+            let said = server.turns.changing(true) { => core.Sender.tell(.Cancel, r, .None, .None, .Theirs) }
+            server.turns.Turns.outbox_changed()
+            // It is in no post any more, so nobody waits for the answer. The next look at the outbox shows what stayed.
+            match said {
+                .Done(_) => {}
+                .Gone { .. } => {}
+                .Refused { detail, .. } => std.sys.Stdio.eprintln("The outbox still lists $r of a deleted post: $detail")
+                .Unknown { detail } => std.sys.Stdio.eprintln("The outbox may still list $r of a deleted post: $detail")
+            }
+        }
+        match Runs.how() { .Some(true) => sending = Patience {}, .Some(false) => sending.badly(now), .None => {} }
+        if now >= looking.until {
+            try { server.ways.look()?; bring_in_line(database, mut seen, mut box)?; is_signing_in = server.connect.look(); looking = Patience {} } catch { r => { say("The outbox", r); looking.badly(now) } }
+        }
+        let waits = box.posts.any({ p => p.state == .Scheduled || p.state == .Sending })
+        let clock = std.sys.Clock.wall().ns
+        let is_due = box.next is .Some(at) && at.ns <= clock && at.ns > ran
+        if waits && now >= sending.until && (is_due || clock >= ran + 60 * SECOND.to_i64()) && Runs.ask() { ran = clock }
+        if behind {
+            let is_used = waits || is_signing_in || server.live.listeners() > 0 || (try { core.outbox.next()?.is_some() } catch { core.Refusal { .. } => true })
+            if is_used { quiet = 0 }
+            if quiet == QUIET_LOOKS { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2) ?? () }
+        }
+        // Every look already checked the outbox files on disk, so the next regular look is a full interval from now.
+        regular = now + LOOK_EVERY
+        let until = if is_signing_in { std.num.min(regular, now + SECOND) } else { regular }
+        if rest(until, over, box.next, ran) { quiet += 1 }
+    }
+}
+
+/// Until the next look. True when nothing came before it: the time of a post, a change here, the end of a run.
+priv fn rest(end: u64, over: u64, next: Option<std.time.Timestamp>, ran: i64) -> bool needs { Runs, server.turns.Turns, std.sys.Clock } {
+    while std.sys.Clock.now() < end {
+        if server.turns.Turns.outbox_over() != over || Runs.is_over() { return false }
+        if next is .Some(at) && at.ns > ran && at.ns <= std.sys.Clock.wall().ns && !Runs.is_asked() { return false }
+        std.time.sleep(std.time.millis(50))
+    }
+    true
+}
+
+/// Reads the outbox when one of its files changed, and when a Studio stopped while it put something there.
+priv fn bring_in_line(database: str, mut seen: str, mut box: server.direct.Outbox) needs { core.World, server.command.Mktg, server.turns.Turns, std.sys.Process } fails { core.Refusal } {
+    let gone = server.claims.gone(database)?
+    let moved = marks()
+    if moved == seen && gone.len() == 0 { return }
+    // Nobody ever sent from here, so there is nothing to read.
+    if moved == "" && seen == UNREAD && !core.outbox.is_used()? { seen = moved; return }
+    let .Some(since) = server.turns.Turns.now() else { return }
+    let asked = core.now()
+    let now = server.direct.look()?
+    if !server.turns.Turns.settle(since) { return }
+    defer server.turns.Turns.settled()
+    core.outbox.follow(core.outbox.Listed { posts: now.posts.clone(), since: asked, gone })?
+    if now.posts != box.posts { core.change<(), core.Refusal>(false) { mut told => told.tell(.AccountsChanged) }? }
+    box = now
+    seen = moved
+}
+
+/// Every post in the outbox with the time its file was written. A different text: something moved. What cannot be read
+/// did not move: the outbox is asked every few minutes all the same, and says then what is wrong with it.
+priv fn marks() -> str needs { core.Place, std.sys.Fs } {
+    let folder = std.path.join(core.Place.home(), ".mktg/send/outbox")
+    let out = ""
+    let all = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return "" }
+    for e in all {
+        if !server.outbox.is_id(e.name) { continue }
+        let at = try { std.sys.Fs.stat(std.path.join(folder, "${e.name}/post.json"))?.modified } catch { std.sys.IoError { .. } => std.time.Timestamp { ns: 0 } }
+        out.push("${e.name} ${at.ns}\n")
+    }
+    out
+}
+
+pub fn say(what: str, r: core.Refusal) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$what: ${r.message}") }

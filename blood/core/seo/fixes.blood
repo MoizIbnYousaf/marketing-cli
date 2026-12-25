@@ -1,0 +1,127 @@
+/// What is worth doing about search, each ready for the one plan: a fault on the site, a search the site almost comes
+/// first for, and one worth a new page. Worked out from the files each time, so what is repaired is gone after a check.
+namespace core.seo
+
+/// `id`: "fault/dead-link", "near/coffee club" or "idea/coffee gift". `when`: "first" keeps people or search engines
+/// out, "later" can wait and is put forward only when somebody asks for it. `evidence`: the first pages it is about.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Fix {
+    pub id: str
+    /// A few words. The plan knows the move by them.
+    pub name: str
+    pub why: str
+    @std.Json(rename: "do") pub how: str
+    pub when: str
+    pub evidence: Vec<str>
+    pub skill: str
+    pub r#move: core.proposals.Move
+    /// How it stands in the plan. `.None` for one that was never put forward.
+    pub in_plan: Option<str>
+}
+
+const MOST_PAGES_SHOWN: u64 = 6
+
+pub fn quoted(words: str) -> str { "\"${core.say.one_line(words, 60)}\"" }
+/// "1 page", "1,900 pages".
+priv fn many(n: f64, one: str, more: str) -> str { "${core.say.commas(n)} ${if n == 1.0 { one } else { more }}" }
+/// An address as people say it.
+pub fn bare(address: str) -> str { ground.rx.of(r"^https?:\/\/|\/$", "g").replace_all(address, { _ => "" }) }
+/// A link that leads nowhere, by the page it stands on and by where it leads.
+pub fn dead_link(page: str, leads_to: str) -> str { "On ${bare(page)} a link leads to ${bare(leads_to)}, which is not there" }
+priv fn Fault.found_at(f: Fault) -> str {
+    let first = f.pages[0]
+    let more = (f.pages.len() - 1).to_f64()
+    if first.leads_to is .Some(to) { return "${dead_link(first.address, to)}${if more > 0.0 { ". ${many(more, "more link leads", "more links lead")} nowhere too" } else { "" }}" }
+    "Found at ${bare(first.address)}${if more > 0.0 { " and ${many(more, "more page", "more pages")}" } else { "" }}"
+}
+priv fn small_first(text: str) -> str needs { ground.text.Icu } {
+    if text == "" { return "" }
+    let end = std.text.decode_char(text, 0).len
+    "${ground.text.lower(text[0..end].clone())}${text[end..text.len()]}"
+}
+
+/// Repaired once and found again by a later check, it is a new fault with a move of its own.
+priv fn fault_id(g: core.growth.Growth, id: str, at: str) -> str needs { ground.hash.CommonCrypto, std.sys.Clock } {
+    let day = if core.days.moment(at) is .Some(when) { core.days.local(when) } else { at.clone() }
+    let time: u64 = 1
+    loop {
+        let own = if time == 1 { core.proposals.id_of("seo", "fault", id) } else { core.proposals.id_of("seo", "fault", "$id/$time") }
+        let key = Option.Some(own.clone())
+        let result: Option<core.growth.Result> = .None
+        for m in g.moves { if m.planned == key { result = m.result.clone() } }
+        if !(result is .Some(r) && day > r.on) { return own }
+        time += 1
+    }
+}
+
+bundle Words = { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock }
+
+priv fn repair(f: Fault, at: str, g: core.growth.Growth, today: str) -> Fix needs { Words } {
+    let first = f.pages[0].address.clone()
+    let name = "Repair the site: ${small_first(f.what)}"
+    let why = "${f.why} ${f.found_at()}"
+    let id = fault_id(g, f.id, at)
+    Fix {
+        id: "fault/${f.id}", name: name.clone(), why: why.clone(), how: f.fix.clone()
+        when: match f.level { "stops" => "first", "hurts" => "next", _ => "later" }
+        evidence: [f.pages[i].address.clone() for i in 0..std.num.min(MOST_PAGES_SHOWN, f.pages.len())], skill: "seo-audit"
+        r#move: core.proposals.ready_for(g, today, .{
+            id: id.clone(), source: "seo", title: name, why, url: .Some(first), ours: f.fix.clone()
+            // Only the person can get into the hosting.
+            takes: if f.id == "refused" || f.id == "not-https" { .Setting } else { .Read }
+            sign: "Found on ${many(f.pages.len().to_f64(), "page", "pages")} now, and on none when the site is checked again, a week after it is out"
+            stop: "That check still finds it on as many pages"
+        })
+        in_plan: core.proposals.state_in(g, id, .Some(f.pages[0].address.clone()))
+    }
+}
+
+priv fn improve(r: FoundRow, counted: bool, g: core.growth.Growth, today: str) -> Fix needs { Words } {
+    let now = std.f64.floor(r.place + 0.5)
+    let at = core.say.commas(now)
+    let name = "Improve the page for ${quoted(r.words)}"
+    let people = if r.shown is .Some(n) { "Google showed you ${many(n, "time", "times")}" } else { "about ${core.say.commas(r.volume ?? 0.0)} people search for it each month" }
+    let why = "You are at place $at, and $people. The first three places get most of the clicks"
+    let how = "Answer the search in the first lines of the page, and then what somebody who types it wants to know next. Keep the address"
+    let id = core.proposals.id_of("seo", "near", r.words)
+    Fix {
+        id: "near/${r.words}", name: name.clone(), why: why.clone(), how: how.clone(), when: "next"
+        evidence: if r.page is .Some(page) { [page.clone()] } else { [] }, skill: "seo-content"
+        r#move: core.proposals.ready_for(g, today, .{
+            id: id.clone(), source: "seo", title: name, why, url: r.page.clone(), estimate: !counted, ours: how, takes: .Read
+            sign: "${quoted(r.words)} goes from place $at to ${if now > 10.0 { "10" } else { "3" }} or better, 4 weeks after it is out"
+            stop: "It is still at place $at, or further down, 4 weeks after it is out"
+        })
+        in_plan: core.proposals.state_in(g, id, r.page)
+    }
+}
+
+priv fn write(i: Idea, g: core.growth.Growth, today: str) -> Fix needs { Words } {
+    let name = "Write a page for ${quoted(i.words)}"
+    let why = if i.volume is .Some(n) { "About ${core.say.commas(n)} people search for it each month, an estimate from ${i.source}" } else { "People search for it. How many is not known" }
+    let how = "Make one page that answers this search for the people you want: the answer in the first lines, then what they want to know next, and what to do now"
+    let id = core.proposals.id_of("seo", "idea", i.words)
+    Fix {
+        id: "idea/${i.words}", name: name.clone(), why: why.clone(), how: how.clone(), when: "next", evidence: [], skill: "seo-content"
+        r#move: core.proposals.ready_for(g, today, .{
+            id: id.clone(), source: "seo", title: name, why, url: .None, estimate: true, ours: how, takes: .Read
+            sign: "You come up in the first 30 for ${quoted(i.words)}, 8 weeks after it is out"
+            stop: "You are not in the first 30 for it 8 weeks after it is out"
+        })
+        in_plan: core.proposals.state_in(g, id, .None)
+    }
+}
+
+/// What keeps people out first, then what is quickest to win, and at the end what can wait.
+priv fn fixes_of(k: Kept, g: core.growth.Growth) -> Vec<Fix> needs { Words } {
+    let today = core.days.today()
+    let (out, repairs): (Vec<Fix>, Vec<Fix>) = ([], [])
+    if k.health is .Some(h) { for f in h.faults { if f.pages.len() > 0 { repairs.push(repair(f, h.at, g, today)) } } }
+    for f in repairs { if f.when == "first" { out.push(f.clone()) } }
+    if k.found is .Some(found) { for r in k.near { out.push(improve(r, found.counted, g, today)) } }
+    for f in repairs { if f.when == "next" { out.push(f.clone()) } }
+    for i in k.ideas { out.push(write(i, g, today)) }
+    for f in repairs { if f.when == "later" { out.push(f.clone()) } }
+    out
+}

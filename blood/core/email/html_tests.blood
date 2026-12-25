@@ -1,0 +1,84 @@
+namespace core.email_html
+
+test "an email is read as a browser reads it" {
+    for (html, words) in [
+        ("<p>Save <b>20</b>% now</p><p>Bye</p>", "Save 20% now Bye"), ("a<br>b&nbsp;&amp;&#32;c", "a b &&#32;c"), ("1 < 2 <3 a</ b>c", "1 < 2 <3 ac")
+        ("<style>p{}</style>x<script>if (a</b) '</script>'</script>y", "x ' y"), ("<title>Not in it</title>x", "x"), ("<!-- <b>no</b> --!>x<!-->y<!--[if mso]><p>no</p><![endif]-->z", "xyz")
+        ("<a title=\"1 > 2\" href=x>link</a>", "link"), ("<a title='never ends>x</a>", ""), ("<p", ""), ("<", "<"), ("", ""), ("<img alt='A cup'>x", "A cup x"), ("<SCRIPT >a</ScRiPt\n>b", "b")
+    ] { std.test.assert_eq(html, plain(html), words) }
+}
+
+test "what would embarrass the sender is counted" {
+    provide { core.Mac } {
+        let bad = "<title>Hi</title><img src=//x.example/a><img alt src='data:image/png;base64,AA'><img alt=b src=\"https://x.example/a\"><a href>1</a><a href=' '>2</a><a href=#>3</a><a href='https://example.com/x'>4</a><a href=TODO onclick=x()>5</a><a href='JavaScript:x'>6</a><a href='https://example.community/a'>7</a><button>8</button>a \u{2014} b&mdash;c&#8212;d {{name}} {{name}} [NEED a price]<script>x</script><!--[if mso]><a href=''>9</a><![endif]-->"
+        let c = check(bad, .None, "HI ")
+        assert c.img_count == 3 && c.missing_alt == 1 && c.embedded_vs_external_images.external_http == 2 && c.embedded_vs_external_images.embedded_data == 1
+        assert c.empty_href == 4 && c.placeholder_href == 3 && c.cta_count == 9 && c.inline_event_handlers == 1 && c.external_script_blocked == 1
+        assert c.em_dashes == 3 && std.text.join(c.unresolved_tokens, "|") == "{{name}}|[NEED a price]" && c.subject_length == 2
+        assert !c.missing_preheader && c.preheader_duplicates_subject && c.missing_unsubscribe_or_footer && !c.ok
+        assert c.errors().len() == 5 && c.warnings().len() == 2
+        let good = check("<p>Hello</p><a href=\"https://harbor.example/go\">Go</a><footer>x</footer>", .Some("Hello"), "")
+        assert good.ok && good.errors().is_empty() && std.text.join(good.warnings(), "|") == "Missing preheader text"
+    }
+}
+
+test "a number that the subject names must stand in the email, and not only as a part of another" {
+    for (head, body, missing) in [
+        ("Save 20%", "Save 20% today", ""), ("Save 20%", "Now 120% better", "20%"), ("Save 20%", "20 percent", "20%"), ("Only $20", "It is $200", "$20"), ("Only $20", "It is $20.", ""), ("Only $20.", "It is $20 now", "")
+        ("Only $20", "It is $20.00", ""), ("Only $20", "It is $20.50", "$20"), ("Now $1,200.50", "pay $1,200.50", ""), ("Now $1,200", "pay $1,200,000", "$1,200"), ("3x faster", "It is 3X as fast", ""), ("3x faster", "13x", "3x"), ("3x", "3xl", "3x")
+        ("5% and $9 and 5%", "", "5% $9"), ("2.5%", "12.5%", "2.5%"), ("2.5%", "2.5% off", ""), ("Room 12", "", ""), ("0.5%", "10.5% or 0.5%", ""), ("Save 5%", "2.5% off", "5%")
+    ] {
+        let said = std.text.join(not_kept(head, body), " ")
+        std.test.assert_eq("$head / $body", said, missing)
+    }
+}
+
+test "a promise is found among other numbers exactly when it is there" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let n = 1 + r.below(399)
+        let others: Vec<u64> = [1 + r.below(399) for _ in 0..12]
+        let sign = r.below(3)
+        let texts: Vec<str> = [if sign == 0 { "$$$v" } else if sign == 1 { "$v%" } else { "${v}x" } for v in others]
+        let head = if sign == 0 { "Now $$$n" } else if sign == 1 { "Now $n%" } else { "Now ${n}x" }
+        assert not_kept(head, std.text.join(texts, ", ")).is_empty() == others.contains(n)
+    }
+}
+
+/// What people have used to get something past a reader of HTML.
+const PARTS: [str; 34] = [
+    "<script>", "</script>", "<scr", "ipt>", "<iframe src=x>", "</iframe>", "<form action=x>", "</form>", "<object data=x>", "</object>", "<embed src=x>", "<img src=x onerror=a()>", "<a href='java", "script:a()'>", "</a>", "<svg onload=a()>", "<!--"
+    "-->", "<style>", "</style>", "@import 'x';", "url(//x)", "\"", "'", ">", "<", "/", " on", "=", "<meta http-equiv=refresh content=0>", "<link rel=stylesheet href=x>", "<title>", "</title>", "<textarea>"
+]
+
+test "nothing that runs, leads away or loads a page is left, whatever is put together" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..300 {
+        let html = ""
+        for _ in 0..1 + r.below(13) { html.push(PARTS[r.below(PARTS.len())]) }
+        let s = safe(html, false).html
+        for p in pieces(s, false) {
+            let .Tag(t) = p else { continue }
+            let bad = OUT.any({ n => n == t.name }) || t.name == "link" || t.name == "meta" || t.attrs.any({ a => is_handler(a.name) || (a.name == "href" && a.value != .Some("#preview-blocked")) })
+            assert !bad
+        }
+        // Made safe twice is the same, so nothing in it was half a tag.
+        assert safe(s, false).scripts == 0
+    }
+}
+
+test "what is made safe still looks like the email" {
+    for (html, kept) in [
+        ("<!doctype html><p class=\"a\">x</p><!-- note --><br/>", "<!doctype html><p class=\"a\">x</p><br />"), ("<a href=\"https://harbor.example/?a=1&b=2\" onclick=x()>Go</a>", "<a data-preview-href=\"https://harbor.example/?a=1&b=2\" href=\"#preview-blocked\">Go</a>")
+        ("<a href=' javascript:x()'>Go</a>", "<a data-preview-href=\"#blocked-js\" href=\"#preview-blocked\">Go</a>"), ("a<form><input>b</form>c", "ac"), ("<form>never closed <b>x</b>", "never closed <b>x</b>"), ("<scr<script></script>ipt>a()</script>", "ipt>a()")
+        ("<style>@import url(x);a{background:url('https://x/y')}</style>", "<style>a{background:none}</style>"), ("<svg><a xlink:href=//x><style>a{}<!--<img src=x>--></style>", "<svg><a data-preview-href=\"//x\" href=\"#preview-blocked\"><style>a{}\\3c img src=x></style>")
+        ("<p title='a \"b\"'>1 < 2</p>", "<p title=\"a &quot;b&quot;\">1 &lt; 2</p>")
+    ] {
+        let s = safe(html, false).html
+        if s != kept { let _ = std.dbg("$html: $s", 0); assert false }
+    }
+    let blind = safe("<img src='https://x/y' srcset='z' alt=\"Cup\">", true)
+    assert blind.html == "<img src=\"\" alt=\"Cup\" data-images-off=\"true\">"
+    let counted = safe("<script>a</script><a href=x onclick=y><link href=z><style>@import a;b{c:url(//d)}</style>", false)
+    assert counted.scripts == 1 && counted.handlers == 1 && counted.links == 3 && counted.hrefs == 1
+}

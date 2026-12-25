@@ -1,0 +1,378 @@
+/// The files of the project that carry its marketing: the texts, the pictures and the videos, and what
+/// somebody noted about them in `.cmo/content.meta.json`.
+namespace core.content
+
+const NOTES: str = ".cmo/content.meta.json"
+const FOLDERS: [str; 5] = ["brand", "content", "assets", "marketing", "public"]
+const MOST_FILES: u64 = 5_000
+const MOST_TEXT: u64 = 5_000_000
+const MOST_HASHED: u64 = 15_000_000
+const DEEPEST: u64 = 7
+
+const KINDS: [(str, str, str); 22] = [
+    ("png", "image", "image/png"), ("jpg", "image", "image/jpeg"), ("jpeg", "image", "image/jpeg"), ("webp", "image", "image/webp")
+    ("gif", "image", "image/gif"), ("svg", "image", "image/svg+xml"), ("avif", "image", "image/avif")
+    ("mp4", "video", "video/mp4"), ("webm", "video", "video/webm"), ("mov", "video", "video/quicktime"), ("m4v", "video", "video/x-m4v")
+    ("md", "markdown", "text/markdown; charset=utf-8"), ("mdx", "markdown", "text/markdown; charset=utf-8"), ("pdf", "file", "application/pdf")
+    ("txt", "file", "text/plain; charset=utf-8"), ("json", "file", "application/json; charset=utf-8"), ("jsonl", "file", PLAIN), ("csv", "file", "text/csv; charset=utf-8")
+    ("yaml", "file", PLAIN), ("yml", "file", PLAIN), ("html", "", PLAIN), ("css", "", PLAIN)
+]
+const TEXTS: [str; 10] = ["md", "mdx", "txt", "json", "jsonl", "csv", "yaml", "yml", "html", "css"]
+const PLAIN: str = "application/octet-stream"
+
+priv fn ending(path: str) -> str { (std.path.extension(path) ?? "").lower() }
+/// `image`, `video`, `markdown` or `file`, by its name. Nothing for one that Studio does not show.
+pub fn kind_of(path: str) -> Option<str> {
+    let e = ending(path)
+    for (name, kind, _) in KINDS { if name == e && kind != "" { return .Some(kind.clone()) } }
+    .None
+}
+pub fn mime(path: str) -> str {
+    let e = ending(path)
+    for (name, _, mime) in KINDS { if name == e { return mime.clone() } }
+    PLAIN
+}
+/// A text that the editor may open.
+priv fn is_text(path: str) -> bool { let e = ending(path); TEXTS.any({ t => t == e }) }
+
+/// A file of the project that Studio may hand out.
+pub fn shown(root: str, given: str) -> core.inside.At needs { std.sys.Fs } fails { core.inside.No } {
+    let at = core.inside.find(root, given)?
+    if kind_of(at.rel) is .None { fail no("${at.rel} is not a servable content type") }
+    // `stat` speaks of a link itself, so the place it leads to is asked.
+    let _ = std.sys.Fs.stat(at.full) catch { std.sys.IoError { .. } => fail no("${at.rel} does not exist") }
+    let there = std.sys.Fs.stat(at.real) catch { std.sys.IoError { .. } => fail no("${at.rel} does not exist") }
+    if !(there.kind is .File) { fail no("${at.rel} is not a file") }
+    at
+}
+priv fn no(why: str) -> core.inside.No { core.inside.No { why: why.clone(), way: false } }
+
+/// `stat.mtimeMs` as JavaScript writes it. In the order that Bun adds it up, because the last place of the
+/// number depends on it.
+pub fn mtime(there: std.sys.Stat) -> str {
+    let second = 1_000_000_000
+    ground.js.float_text((there.modified.ns / second).to_f64() * 1000.0 + (there.modified.ns % second).to_f64() / 1_000_000.0)
+}
+
+// --- The words of one file
+
+/// `mtime`: what the next writer sends back, so that nobody writes over a change he has not seen.
+@derive(std.Json)
+pub struct Text { pub path: str, pub content: str, pub mtime: str, pub bytes: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Written { pub ok: bool = true, pub path: str, pub mtime: str, pub bytes: u64, pub delta_chars: i64 }
+/// It was changed by somebody else in the meantime. `now`: its mtime.
+pub struct Changed { pub now: str }
+
+/// Where a text of the project stands that may be opened or saved.
+pub fn editable(root: str, given: str) -> core.inside.At needs { std.sys.Fs } fails { core.inside.No } {
+    let at = core.inside.find(root, given)?
+    if !is_text(at.rel) { fail no("Only markdown and text-like project files can be opened or saved") }
+    at
+}
+
+pub fn read(root: str, given: str) -> Text needs { std.os.Libc, std.sys.Fs } fails { core.inside.No } {
+    let at = editable(root, given)?
+    try {
+        let .Some(o) = core.inside.open(root, at)? else { fail no("${at.rel} does not exist") }
+        defer o.close()
+        if !(o.there.kind is .File) { fail no("${at.rel} is not a file") }
+        if o.there.len > MOST_TEXT { fail no("${at.rel} is too large to edit in Studio") }
+        Text { path: at.rel, content: std.text.from_utf8_lossy(o.part(0, o.there.len)?), mtime: token(o.there), bytes: o.there.len }
+    } catch {
+        std.sys.IoError { kind, .. } => fail no("${at.rel} cannot be read (${core.disk.why(kind)})")
+        _ => ?
+    }
+}
+
+priv fn token(there: std.sys.Stat) -> str { "${mtime(there)}:${there.len}" }
+
+pub fn write(root: str, given: str, content: str, expected: Option<str>) -> Written needs { ground.files.Turns } fails { core.Refusal, core.inside.No, Changed } {
+    let at = editable(root, given)?
+    if ground.text.units(content) > MOST_TEXT { fail no("${at.rel} exceeds the Studio edit limit") }
+    try {
+        let (before, new) = ground.files.change(at.full, false, { now =>
+            let .Some(n) = now else { return .Put { text: content.clone(), told: 0u64 } }
+            if !core.inside.is_within(root, n.real)? { fail core.inside.leads_out() }
+            if expected is .Some(e) && e != "" && e != token(n.there) { fail Changed { now: token(n.there) } }
+            if core.letters.lost(at.rel, n.bytes, content) is .Some(why) { fail core.conflict(why, "Tell the person which file it is, and why") }
+            .Put { text: content.clone(), told: ground.text.units(n.shown()) }
+        })?
+        let there = new ?? fail no("${at.rel} was not written")
+        Written { path: at.rel, mtime: token(there), bytes: there.len, delta_chars: ground.text.units(content).to_i64() - before.to_i64() }
+    } catch {
+        std.sys.IoError { kind: .IsDir, .. } => fail no("${at.rel} is not a file")
+        std.sys.IoError { kind, .. } => fail no("${at.rel} cannot be written (${core.disk.why(kind)})")
+        _ => ?
+    }
+}
+
+// --- What somebody noted about them
+
+/// `{schemaVersion, assets, groups}`, with nothing in it that is not known here. For whoever only shows the files: a
+/// file of notes that cannot be read is told by [[note]], and until then the files stand here without notes.
+pub fn notes(root: str) -> std.json.Value needs { std.os.Libc, std.sys.Fs } {
+    clean(try { noted(ground.files.look("$root/$NOTES")?)? } catch { std.sys.IoError { .. } => .Null, core.Refusal { .. } => .Null })
+}
+
+/// The notes as they stand. People edit them by hand too, and one comma too many may not cost them all the others.
+priv fn noted(now: Option<ground.files.Now>) -> std.json.Value fails { core.Refusal } {
+    let .Some(n) = now else { return .Null }
+    let text = n.text() catch { std.sys.IoError { .. } => fail damaged() }
+    let v = ground.js.parse(text) catch { _ => fail damaged() }
+    if !core.shape.is_object(v) { fail damaged() }
+    for list in ["assets", "groups"] { if v.get_view(list) is .Some(_) && !core.shape.is_object(core.shape.child(v, list)) { fail damaged() } }
+    v
+}
+/// In the words of `studio/server/routes/content.ts`.
+priv fn damaged() -> core.Refusal {
+    core.conflict("$NOTES is damaged. Repair it, or bring back an older copy. Nothing was changed", "Tell the person which file it is. It holds the titles, labels and notes of all files")
+}
+
+/// Notes `patch` about a file or a group, and answers all the notes. `dry`: only whether that could be done.
+pub fn note(root: str, asset: Option<str>, group: Option<str>, patch: std.json.Value, dry: bool) -> std.json.Value needs { ground.files.Turns } fails { core.Refusal } {
+    let at = ground.inside.path(root, NOTES) catch { ground.inside.Outside { why } => fail core.io(NOTES, why) }
+    try {
+        let (out, _) = ground.files.change(at, false, { now =>
+            let all = clean(noted(now)?)
+            if dry { return .Leave { told: all } }
+            let new = with(all, asset, group, patch)
+            .Put { text: core.project.pretty(ground.js.compact(new)), told: new }
+        })?
+        out
+    } catch {
+        std.sys.IoError { kind, .. } => fail core.io(NOTES, "$NOTES cannot be changed (${core.disk.why(kind)}). Nothing was changed")
+        _ => ?
+    }
+}
+
+priv fn with(all: std.json.Value, asset: Option<str>, group: Option<str>, patch: std.json.Value) -> std.json.Value needs { std.sys.Clock } {
+    let (list, id, one) = if asset is .Some(id) {
+        let kept = core.shape.child(core.shape.child(all, "assets"), id)
+        ("assets", id.clone(), core.shape.merged(core.shape.merged(if kept is .Null { empty() } else { kept }, about_file(patch)), said("updatedAt", core.now())))
+    } else {
+        let id = group ?? ""
+        let kept = core.shape.child(core.shape.child(all, "groups"), id)
+        let title = if core.shape.text(patch, "title") is .Some(t) && ground.text.trim(t) != "" { t } else { core.shape.text(kept, "title") ?? id }
+        ("groups", id.clone(), core.shape.merged(core.shape.merged(said("title", title), core.shape.picked(kept, ["orderKey"])), core.shape.picked(patch, ["orderKey"])))
+    }
+    let row = std.json.object()
+    row.push(id, one)
+    let new = std.json.object()
+    new.push(list, core.shape.merged(core.shape.child(all, list), row.finish()))
+    clean(core.shape.merged(all, new.finish()))
+}
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+priv fn said(key: str, words: str) -> std.json.Value { let o = std.json.object(); o.push(key, .Str { value: words.clone() }); o.finish() }
+
+priv fn clean(v: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("schemaVersion", ground.js.of(1u64))
+    let assets = std.json.object()
+    let groups = std.json.object()
+    let (files, folders) = (core.shape.child(v, "assets"), core.shape.child(v, "groups"))
+    for (id, file) in core.shape.members(files) { assets.push(id, about_file(file)) }
+    for (id, g) in core.shape.members(folders) {
+        let .Some(title) = core.shape.text(g, "title") else { continue }
+        if ground.text.trim(title) == "" { continue }
+        let one = std.json.object()
+        one.push("title", .Str { value: ground.text.first_units(title, 160) })
+        if core.shape.text(g, "orderKey") is .Some(k) { one.push("orderKey", .Str { value: ground.text.first_units(k, 128) }) }
+        groups.push(id, one.finish())
+    }
+    out.push("assets", assets.finish())
+    out.push("groups", groups.finish())
+    out.finish()
+}
+
+const ABOUT: [(str, u64); 6] = [("title", 240), ("status", 16), ("orderKey", 128), ("groupId", 128), ("notes", 8_000), ("updatedAt", 64)]
+/// What may be noted about a file, each no longer than anybody needs.
+priv fn about_file(v: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for (key, most) in ABOUT {
+        let .Some(t) = core.shape.text(v, key) else { continue }
+        if key == "status" && !["draft", "approved", "published", "archived"].any({ k => k == t }) { continue }
+        out.push(key, .Str { value: ground.text.first_units(t, most) })
+    }
+    for key in ["tags", "linkedMarkdownPaths"] {
+        if v.get_view(key) is .Some(.List { .. }) {
+            let words = core.shape.texts(v, key)
+            out.push(key, core.shape.of(words[0..std.num.min(40u64, words.len())].to_vec()))
+        }
+    }
+    out.finish()
+}
+
+// --- All of them
+
+@derive(std.Json)
+pub struct Source {
+    kind: str
+    @std.Json(omit_empty) date: Option<str> = .None
+    @std.Json(omit_empty, rename: "type") type_: Option<str> = .None
+    @std.Json(omit_empty) skill: Option<str> = .None
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Asset {
+    pub id: str, pub kind: str, pub relative_path: str, pub title: str, mime_type: str
+    @std.Json(omit_empty) size_bytes: Option<u64> = .None
+    @std.Json(raw: true) mtime_ms: str
+    @std.Json(omit_empty) content_hash: Option<str> = .None
+    @std.Json(omit_empty) media_url: Option<str> = .None
+    @std.Json(omit_empty) thumbnail_url: Option<str> = .None
+    status: str
+    @std.Json(omit_empty) tags: Option<Vec<str>> = .None
+    @std.Json(omit_empty) order_key: Option<str> = .None
+    @std.Json(omit_empty) group_id: Option<str> = .None
+    @std.Json(omit_empty) notes: Option<str> = .None
+    @std.Json(omit_empty) linked_markdown_paths: Option<Vec<str>> = .None
+    source: Source, is_external: bool
+}
+@derive(std.Json, Copy)
+pub struct Stats { pub total: u64, images: u64, videos: u64, markdown: u64, files: u64, external: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct All { project_root: str, pub generated_at: str, assets: Vec<Asset>, groups: std.json.Value, pub stats: Stats }
+
+/// What `brand/assets.md` says about a file.
+struct Row { title: str, notes: Option<str>, source: Source }
+
+pub fn all(root: str) -> All needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let noted = notes(root)
+    let list: Vec<Asset> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let log = "brand/assets.md"
+    if local(root, log, .Some(Row { title: "Brand Asset Log", notes: .None, source: Source { kind: "filesystem" } })) is .Some(a) {
+        let _ = seen.insert(a.id.clone())
+        list.push(a)
+        for (at, row) in logged(core.disk.text_or_none("$root/$log") ?? "") {
+            let one: Option<Asset> = if is_web(at) { .Some(external(at, row)) } else { local(root, at, .Some(row.clone())) }
+            if one is .Some(a) && seen.insert(a.id.clone()) { list.push(a) }
+        }
+    }
+    let found: Vec<str> = ["launch.md"]
+    for f in FOLDERS { walk(root, f, 0, mut found) }
+    for rel in found { if local(root, rel, .None) is .Some(a) && seen.insert(a.id.clone()) { list.push(a) } }
+
+    let files = core.shape.child(noted, "assets")
+    let out = in_order([with_note(a, core.shape.child(files, a.id)) for a in list])
+    let stats = Stats { total: out.len(), images: count(out, "image"), videos: count(out, "video"), markdown: count(out, "markdown"), files: count(out, "file"), external: 0 }
+    for a in out { if a.is_external { stats.external += 1 } }
+    All { project_root: root.clone(), generated_at: core.now(), assets: out, groups: core.shape.child(noted, "groups"), stats }
+}
+
+priv fn count(all: Vec<Asset>, kind: str) -> u64 {
+    let n: u64 = 0
+    for a in all { if a.kind == kind { n += 1 } }
+    n
+}
+
+/// Those with an order of their own first, then the newest.
+priv fn in_order(all: Vec<Asset>) -> Vec<Asset> needs { ground.text.Icu } {
+    let names: Vec<str> = []
+    for a in all { names.push(named(a)) }
+    ground.text.sort_names(mut names)
+    let places: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
+    for i in 0..names.len() { let _ = places.insert(names[i].clone(), i) }
+    let list: Vec<Placed> = []
+    for a in all {
+        let changed = ground.text.number(a.mtime_ms) ?? 0.0
+        list.push(Placed { has_order: a.order_key is .Some(_), changed, place: places.lookup(named(a)) ?? 0, asset: a.clone() })
+    }
+    list.sort_by({ a, b =>
+        if a.has_order != b.has_order { if a.has_order { .Less } else { .Greater } }
+        else if a.has_order || a.changed == b.changed { a.place.cmp(b.place) }
+        else if a.changed > b.changed { .Less } else { .Greater }
+    })
+    [p.asset.clone() for p in list]
+}
+priv fn named(a: Asset) -> str { if a.order_key is .Some(k) { k.clone() } else { a.relative_path.clone() } }
+struct Placed { has_order: bool, changed: f64, place: u64, asset: Asset }
+
+priv fn walk(root: str, dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > DEEPEST { return }
+    for name in core.disk.names_or_none("$root/$dir") {
+        if out.len() > MOST_FILES { return }
+        if [".git", ".next", ".turbo", "node_modules"].any({ n => n == name }) { continue }
+        let rel = "$dir/$name"
+        if core.disk.is_folder("$root/$rel") { walk(root, rel, depth + 1, mut out) } else if kind_of(rel) is .Some(_) && core.disk.is_file("$root/$rel") { out.push(rel) }
+    }
+}
+
+/// The same for a file whatever it is asked for by, here and in the TypeScript program.
+pub fn id_of(path: str) -> str needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    "asset_${ground.hash.sha256(std.bytes.of_str(ground.text.lower(path.replace("\\", "/"))))[0..16]}"
+}
+priv fn title_of(path: str) -> str {
+    let leaf = std.path.file_name(path) ?? path.clone()
+    let words = ground.text.trim(ground.rx.of("[-_]+", "g").replace_all(ground.rx.of("\\.[^.]+$$", "").replace_all(leaf, { _ => "" }), { _ => " " }))
+    if words == "" { return leaf }
+    ground.rx.of("\\b\\w", "g").replace_all(words, { f => std.text.ascii_upper_str(f.text(words, 0)) })
+}
+
+/// `.None` for one that is not there, may not be shown or cannot be read: the Library has the others.
+priv fn local(root: str, given: str, row: Option<Row>) -> Option<Asset> needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Fs } {
+    let at = core.inside.find(root, given) catch { core.inside.No { .. } => return .None }
+    let .Some(o) = core.inside.open(root, at) catch { core.inside.No { .. } => return .None, std.sys.IoError { .. } => return .None } else { return .None }
+    defer o.close()
+    let there = o.there
+    if !(there.kind is .File) { return .None }
+    let kind = kind_of(at.rel) ?? "file"
+    let bytes: Vec<u8> = if there.len <= MOST_HASHED { o.part(0, there.len) catch { std.sys.IoError { .. } => return .None } } else { [] }
+    let heading: Option<str> = if kind != "markdown" { .None } else if ground.rx.of("(?:^|\\n)#[^\\S\\n]+([^\\n]+)", "").first(std.text.from_utf8_lossy(bytes), 0) is .Some(f) { .Some(ground.text.trim(f.text(std.text.from_utf8_lossy(bytes), 1))) } else { .None }
+    let url: Option<str> = if kind == "image" || kind == "video" { .Some("/api/cmo/content/media?path=${encoded(at.rel)}") } else { .None }
+    .Some(Asset {
+        id: id_of(at.rel), kind: kind.clone(), relative_path: at.rel.clone(), title: if row is .Some(r) { r.title.clone() } else { heading ?? title_of(at.rel) }, mime_type: mime(at.rel)
+        size_bytes: .Some(there.len), mtime_ms: mtime(there), content_hash: if there.len <= MOST_HASHED { .Some(ground.hash.sha256(bytes)) } else { .None }
+        media_url: url.clone(), thumbnail_url: if kind == "image" { url.clone() } else { .None }, status: "draft"
+        notes: if row is .Some(r) { r.notes.clone() } else { .None }, linked_markdown_paths: if row is .Some(_) { .Some(["brand/assets.md"]) } else { .None }
+        source: if row is .Some(r) { r.source.clone() } else { Source { kind: "filesystem" } }, is_external: false
+    })
+}
+
+/// A file that lies elsewhere on the web, as the log names it.
+priv fn external(url: str, row: Row) -> Asset needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let kind = kind_of(url) ?? "file"
+    let media: Option<str> = if kind == "image" || kind == "video" { .Some(url.clone()) } else { .None }
+    Asset {
+        id: id_of(url), kind: kind.clone(), relative_path: url.clone(), title: row.title.clone(), mime_type: mime(url), mtime_ms: "0"
+        media_url: media.clone(), thumbnail_url: if kind == "image" { media.clone() } else { .None }, status: "draft"
+        notes: row.notes.clone(), linked_markdown_paths: .Some(["brand/assets.md"]), source: row.source.clone(), is_external: true
+    }
+}
+
+priv fn with_note(a: Asset, note: std.json.Value) -> Asset {
+    let out = a.clone()
+    if core.shape.text(note, "title") is .Some(t) { out.title = t }
+    if core.shape.text(note, "status") is .Some(t) { out.status = t }
+    if core.shape.text(note, "orderKey") is .Some(t) { out.order_key = .Some(t) }
+    if core.shape.text(note, "groupId") is .Some(t) { out.group_id = .Some(t) }
+    if core.shape.text(note, "notes") is .Some(t) { out.notes = .Some(t) }
+    if note.get_view("tags") is .Some(_) { out.tags = .Some(core.shape.texts(note, "tags")) }
+    if note.get_view("linkedMarkdownPaths") is .Some(_) { out.linked_markdown_paths = .Some(core.shape.texts(note, "linkedMarkdownPaths")) }
+    out
+}
+
+/// The rows of `| Date | Type | Location | Skill | Notes |`, each with the place it names.
+priv fn logged(markdown: str) -> Vec<(str, Row)> {
+    let out: Vec<(str, Row)> = []
+    for raw in markdown.split("\n") {
+        let line = ground.text.trim(raw)
+        if line.len() < 2 || !line.starts_with("|") || !line.ends_with("|") { continue }
+        let inner = line[1..line.len() - 1].clone()
+        let cells: Vec<str> = [ground.text.trim(c) for c in inner.split("|")]
+        if cells.len() < 5 || cells[0] == "" || cells[1] == "" || cells[2] == "" || cells[3] == "" { continue }
+        if ground.rx.of("^(?:-+|date)$$", "i").test(cells[0]) { continue }
+        let at = ground.rx.of("^`|`$$", "g").replace_all(cells[2], { _ => "" })
+        let source = Source { kind: "brand-assets", date: .Some(cells[0].clone()), type_: .Some(cells[1].clone()), skill: .Some(cells[3].clone()) }
+        out.push((at.clone(), Row { title: if cells[4] == "" { title_of(at) } else { cells[4].clone() }, notes: .Some(cells[4].clone()), source }))
+    }
+    out
+}
+priv fn is_web(at: str) -> bool { ground.rx.of("^https?://", "i").test(at) }
+
+/// `encodeURIComponent(s)`, but for `!'()*`, which a browser reads either way.
+pub fn encoded(s: str) -> str { let out = ""; std.url.encode_component(mut out, s); out }

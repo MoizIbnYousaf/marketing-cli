@@ -1,0 +1,129 @@
+/// The pages, pictures and videos made for the person, under `/shut/<token>/`. Anybody may have written them, so each is
+/// served without any right over Studio: it has no cookie, no storage and no way to an address outside its own token, apart
+/// from the hosts its own text names for pictures, letters and styles. A browser that does not know Connection-Allowlist
+/// leaves it one more way out: WebRTC.
+///
+/// A page that was lent its pictures can read them, which no other page can. So its frame is closed: it reaches no host but
+/// the one for letters.
+namespace server.shut
+
+/// `is_closed`: the browser says so for a closed frame, wherever the page leads it. `ours`: our script goes in.
+struct Ask { origin: str, path: str, is_closed: bool = false, ours: bool = false }
+/// `Missing`: it could be had, and is not there.
+enum What { No, Missing, Words { text: str, kind: str }, File { at: core.inside.At, kind: str } }
+
+const HTML: str = "text/html; charset=utf-8"
+
+/// What may not be had and what is not there get the same answer.
+fn find(a: Ask) -> (What, Vec<(str, str)>) needs { server.made.Desk, server.guard.Door, core.Place, std.os.Libc, std.sys.Fs } {
+    let parts = parts_of(a.path) ?? []
+    let token = parts.get_cloned(1) ?? ""
+    let path = if parts.len() > 2 { std.text.join(parts[2..parts.len()].to_vec(), "/") } else { "" }
+    let .Some(page) = server.made.under(token, path) else { return (.No, headers("${a.origin}/shut/none/", [])) }
+    let hosts = page.hosts.filter({ h => !a.is_closed || core.page_text.LETTERS.any({ l => l == h }) })
+    (what(a, page, path), headers("${a.origin}/shut/$token/", hosts))
+}
+fn what(a: Ask, page: server.made.Page, path: str) -> What needs { server.made.Desk, core.Place, std.os.Libc, std.sys.Fs } {
+    let root = core.Place.root()
+    if path == page.file.path && page.file.kind == .Page {
+        // Too large to be kept, so it comes from the disk each time.
+        let html = page.html.clone() ?? core.made.text(root, page.file) ?? return .No
+        return .Words { text: if a.ours { core.page_text.with_script(html, server.made.Desk.script()) } else { html }, kind: HTML }
+    }
+    let kind = core.made.type_of(path) ?? return .No
+    if page.text is .Some(text) { return .Words { text: text.clone(), kind } }
+    if path == page.file.path { return .File { at: page.file.at(), kind } }
+    if core.made.loadable(root, path, page.loads) is .Some(at) { .File { at, kind } } else { .Missing }
+}
+
+/// The parts of the path. Nothing when one of them would mean another folder once it is decoded.
+fn parts_of(path: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let odd = ground.rx.of("[/\\\\\\p{Cc}]", "u")
+    let given: str = path[1..path.len()].clone()
+    for part in given.split("/") {
+        let plain = ""
+        if (try std.url.decode_component(part, mut plain)) is .Err(_) { return .None }
+        if plain == "" || plain == "." || plain == ".." || odd.test(plain) { return .None }
+        out.push(plain)
+    }
+    .Some(out)
+}
+
+/// `own` is the address of this token, written out: from inside a shut page 'self' would be all of Studio.
+fn headers(own: str, hosts: Vec<str>) -> Vec<(str, str)> needs { server.guard.Door } {
+    let outside = ""
+    let named = ""
+    for h in hosts { outside.push(" https://$h"); named.push(" \"https://$h\"") }
+    // A policy cannot name an address like [::1].
+    let at = server.guard.Door.at()
+    let around = std.text.join(["http://$n:${at.port}" for n in at.names if !n.contains("[")], " ")
+    [
+        ("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' $own; style-src 'unsafe-inline' $own$outside; font-src data: $own$outside; img-src data: blob: $own$outside; media-src blob: $own$outside; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors $around")
+        // WebRTC sends to any address it is given, and Chrome does not know the content policy's `webrtc 'block'`.
+        ("Connection-Allowlist", "(response-origin$named); webrtc=block")
+        // Studio may close a frame with a policy of its own. Nobody else has one in a frame.
+        ("Allow-CSP-From", "*"), ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"), ("X-DNS-Prefetch-Control", "off")
+    ]
+}
+/// A shut page has no origin, so it gets letters, scripts and modules only with this. Never on a picture: it could read its
+/// pixels.
+fn for_all(kind: str, move headers: Vec<(str, str)>) -> Vec<(str, str)> {
+    if kind != HTML && (kind.starts_with("font/") || kind.starts_with("text/")) { headers.push(("Access-Control-Allow-Origin", "null")) }
+    headers
+}
+/// Our script in the page has to know this answer from a browser that never asked. Chromium keeps it from the page when there
+/// are words in it.
+const TIMED: (str, str) = ("Timing-Allow-Origin", "*")
+
+/// `?as-written`: the file as it lies there, to save it.
+priv fn as_written(req: http.Request) -> bool { (server.asked.query_of(req) ?? []).any({ q => q.0 == "as-written" }) }
+
+/// For a browser.
+pub fn answer(req: http.Request, conn: http.ConnId) -> http.Response needs { server.made.Desk, server.guard.Door, server.films.Films, core.Place, std.os.Libc, std.sys.Fs } {
+    let is_read = req.method() is .Get || req.method() is .Head
+    let ask = Ask { origin: "http://${req.header("host") ?? ""}", path: if is_read { std.text.from_utf8_lossy(req.path()) } else { "/" }, is_closed: req.header("sec-required-csp") is .Some(_), ours: !as_written(req) }
+    let (found, headers) = find(ask)
+    match move found {
+        .No => server.files.with(http.Response.text(404, "Not found"), headers)
+        .Missing => server.files.with(missing(), headers)
+        .Words { text, kind } => server.files.with(http.Response.text(200, text), for_all(kind, headers)).with_content_type(kind)
+        .File { at, kind } => {
+            let facts = for_all(kind, headers.clone())
+            facts.push(("Content-Type", kind))
+            let .Some(file) = opened(at) else { return server.files.with(missing(), headers) }
+            server.files.send(move file, facts, req.header("range"), conn) catch { std.sys.IoError { .. } => server.files.with(missing(), headers) }
+        }
+    }
+}
+priv fn missing() -> http.Response { http.Response.bytes(404, []).with_header(TIMED.0, TIMED.1) }
+
+/// Nothing when it went meanwhile, or leads somewhere else now.
+priv fn opened(at: core.inside.At) -> Option<ground.files.Open> needs { core.Place, std.os.Libc, std.sys.Fs } {
+    core.inside.open(core.Place.root(), at) catch {
+        core.inside.No { .. } => .None
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// For the check, which opens the page without a server in between.
+pub fn got(address: str) -> core.page_check.Got needs { server.made.Desk, server.guard.Door, core.Place, std.os.Libc, std.sys.Fs } {
+    let .Some(place) = ground.rx.of("^(https?://[^/]+)(/[^?#]*)", "").first(address, 0) else { return .Nothing }
+    let (found, headers) = find(Ask { origin: place.text(address, 1), path: place.text(address, 2) })
+    match move found {
+        .Words { text, kind } => served(200, headers, kind, [b for b in std.bytes.of_str(text)])
+        .File { at, kind } => {
+            let .Some(file) = opened(at) else { return served(404, headers, "", []) }
+            defer file.close()
+            if file.there.len > core.page_check.LARGEST { return .TooLarge }
+            let bytes = file.part(0, file.there.len) catch { std.sys.IoError { .. } => return served(404, headers, "", []) }
+            served(200, headers, kind, bytes)
+        }
+        _ => served(404, headers, "", [])
+    }
+}
+fn served(status: u16, headers: Vec<(str, str)>, kind: str, move body: Vec<u8>) -> core.page_check.Got {
+    let out = for_all(kind, headers.clone())
+    if kind != "" { out.push(("Content-Type", kind.clone())) }
+    .Served { status, headers: out, body }
+}

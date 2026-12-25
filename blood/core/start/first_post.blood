@@ -1,0 +1,150 @@
+/// The first post at a connected place, from their yes until it is out. It goes through the outbox like every other post, so
+/// it leaves once, whoever asks and however often. The yes stands in `marketing/yes.json` like every other, and is good for
+/// one go.
+namespace core.start
+
+/// They pressed yes and see their mistake: until then the post can be taken back.
+const TAKE_BACK_MS: i64 = 10_000
+const MS: i64 = 1_000_000
+
+/// Nine in the morning, on their clock.
+fn tomorrow_morning() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let day = core.days.add(core.days.today(), 1)
+    if ground.dates.own_zone() is .Some(zone) && (try ground.dates.from_local("${day}T09:00", zone)) is .Ok(at) { return ground.dates.iso(at) }
+    "${day}T09:00:00.000Z"
+}
+
+priv fn record() -> core.yes.Place needs { core.Place } { .Project { root: core.Place.root() } }
+priv fn given() -> Vec<core.yes.Given> needs { core.Place, std.sys.Fs } { core.yes.all(record()) catch { core.Refusal { .. } => [] } }
+/// The line of this very yes in the record. Once it is there, the yes has had its go.
+priv fn Yes.line(y: Yes) -> Option<core.yes.Given> needs { core.Place, std.sys.Fs } {
+    for g in given() { if g.when == y.at { return .Some(g.clone()) } }
+    .None
+}
+
+priv fn came_of(p: core.sending.Post) -> str {
+    match p.state {
+        .Sent => "It is out${if p.url is .Some(u) { ": $u" } else { "." }}"
+        .Cancelled => TAKEN_BACK.clone()
+        .Scheduled | .Sending => "It waits in the outbox for ${p.send_at}."
+        _ => p.detail.clone() ?? "The post is ${p.state.word()}."
+    }
+}
+/// What came of the yes, beside it. What was done stays done, also when this line cannot be written.
+priv fn tell_record(yes: Option<Yes>, p: core.sending.Post) needs { core.Place, ground.files.Turns } {
+    if yes is .Some(y) && y.line() is .Some(line) && line.outcome != came_of(p) { core.yes.came(record(), line, came_of(p)) ?? () }
+}
+
+/// The words change, or go elsewhere: what waits in the outbox must not leave any more. `looked`: they say that an unclear
+/// one is not there. What it answers is why the post stays.
+fn let_go(first: Option<First>, looked: bool) -> Option<str> needs { Walks } {
+    let f = first ?? return .None
+    let p = core.sending.one(core.Place.home(), f.id ?? return .None) ?? return .None
+    if p.state == .Cancelled { return .None }
+    let gone = core.sending.cancel(core.Place.home(), p.id, if looked { .Some(p.changed_at.clone()) } else { .None }, false) catch { core.Refusal { message, .. } => return .Some(message) }
+    // Why it did not go out says more than that it was let go of.
+    tell_record(f.yes, if p.state is .Failed | .Late { p } else { gone })
+    .None
+}
+
+/// Waits for its time, and for the one who sends it. Somebody may take it back meanwhile.
+priv fn leave(p: core.sending.Post) -> core.sending.Post needs { Walks } fails { core.Refusal } {
+    let home = core.Place.home()
+    let now = p.clone()
+    loop {
+        if !(now.state is .Scheduled | .Sending) { return now }
+        let left = now.leaves_in() / MS
+        if left <= 0 || now.state == .Sending { return (core.direct.send_now(home, now.id) catch { core.direct.No { why } => fail core.io(FILE, why) }) ?? now }
+        core.steps.pause(std.num.min(left, 250).to_u64())
+        now = core.sending.one(home, now.id) ?? return now
+    }
+}
+
+/// Their words, when they said of this very post that it is out.
+priv fn said_out(id: str) -> Option<str> needs { core.Place, std.sys.Fs } {
+    for g in given() { if g.about.get_view(0) is .Some(a) && a.starts_with("mark-sent $id,") { return .Some(g.said.clone()) } }
+    .None
+}
+
+/// For whoever said yes and was not the one who sent it.
+fn Known.is_out(k: Known) -> Option<str> needs { std.sys.Clock } { if k.live is .Some(l) && k.post is .Some(p) && p.place is .Some(at) { .Some(out_at(at.name, l.link, false, .None)) } else { .None } }
+
+priv fn how_of(words: str) -> core.yes.How { for h in [core.yes.How.InStudio, .PassedOn, .Typed, .Move, .Standing] { if h.words() == words { return h } }; .PassedOn }
+
+/// Puts it in the outbox, once. Somebody may have been faster, or their yes covers it no more.
+priv fn put() -> Done needs { Walks } fails { core.Refusal } {
+    step_with(false, { loaded =>
+        let state = loaded.state()
+        let k = look_now(state)
+        let going: Option<(State, First, Yes, PostNow, At, core.accounts.Account)> =
+            if k.waits_for_us && state is .Some(s) && s.first_post is .Some(f) && f.yes is .Some(y) && k.post is .Some(p) && p.place is .Some(at) && k.speaker is .Some(who) {
+                .Some((s.clone(), f.clone(), y.clone(), p.clone(), at.clone(), who.account.clone()))
+            } else { .None }
+        let .Some((s, first, yes, post, at, account)) = going else { return finish(state, Talk { first: k.is_out(), mid: true }, [])? }
+        // From here on the yes is for this very account.
+        let covers = shown_key(post.text, .Some(at.clone()), .Some(account.clone()))
+        if yes.line() is .Some(_) {
+            // A run stopped between the two. What it left in the outbox goes on, and nothing is sent anew.
+            let left = core.sending.already_there(core.sending.read(core.Place.home())?.posts, CAMPAIGN, at.id, .{ id: account.id.clone(), name: account.name.clone() }, words_only(post.text))
+            if left is .Some(there) { return finish(.Some(placed(s, first, yes, there.id, covers)), Talk { mid: true }, [])? }
+            return finish(.Some(State { first_post: .Some(First { yes: .None, ..first }), ..s }), Talk { first: .Some(STOPPED_HALFWAY.clone()), mid: true }, [])?
+        }
+        let soon = std.sys.Clock.wall().ns + TAKE_BACK_MS * MS
+        let wanted = if yes.later is .Some(t) && core.days.moment(t) is .Some(m) { m.ns } else { 0 }
+        let send_at = ground.dates.iso(std.time.Timestamp { ns: std.num.max(soon, wanted) })
+        let new = core.yes.New {
+            when: yes.at.clone(), who: yes.who.clone(), how: how_of(yes.how), said: yes.said.clone(), covers: [m.cover.clone() for m in core.yes.marks_of([leaving(post.text, .Some(at.clone()), .Some(account.clone()))])]
+            about: ["The first post, on ${at.name} as ${account.name}: ${ground.text.first_units(ground.rx.of(r"\s+", "g").replace_all(post.text, { _ => " " }), 100)}"]
+        }
+        core.yes.write_down(record(), new, { _ => .None }) catch { core.Refusal { message, .. } => fail unreadable("Nothing was sent. $message") }
+        let told = put_in_outbox(post.text, Going { publish_at: send_at, platforms: [at.id.clone()], account: .Str { value: account.id.clone() } })
+        // The same words may be out there already, from another folder.
+        let kept: Option<core.sending.Post> = if told.id() is .Some(id) { core.sending.one(core.Place.home(), id) } else { .None }
+        let outcome = if kept is .Some(p) { came_of(p) } else { told.detail.clone() }
+        // What was done stays done, also when this line cannot be written.
+        core.yes.came(record(), new.given(), outcome) ?? ()
+        let .Some(p) = kept else { fail unreadable(told.detail) }
+        finish(.Some(placed(s, first, yes, p.id, covers)), Talk { mid: true }, [])?
+    })?
+}
+priv fn unreadable(why: str) -> core.Refusal { core.Refusal { code: "NOT_READABLE", exit: 4, message: why.clone() } }
+priv fn placed(s: State, first: First, yes: Yes, id: str, covers: str) -> State {
+    State { first_post: .Some(First { id: .Some(id.clone()), yes: .Some(Yes { shown: covers.clone(), ..yes.clone() }), ..first.clone() }), ..s.clone() }
+}
+
+/// After every step: when their yes covers the post and its place is connected, it goes out now. What came of it is kept,
+/// also when Studio or the timer sent it. `.None`: there was nothing to do, so `done` stands.
+pub fn send_agreed(done: Done) -> Option<Done> needs { Walks } fails { core.Refusal } {
+    let placed: Option<Done> = if done.known.waits_for_us { .Some(put()?) } else { .None }
+    let k = if placed is .Some(p) { p.known.clone() } else { done.known.clone() }
+    let post = k.post ?? return placed
+    let waiting = core.sending.one(core.Place.home(), post.id ?? return placed) ?? return placed
+    let at = post.place ?? return placed
+    let state = k.state ?? return placed
+    let first = state.first_post ?? return placed
+    tell_record(first.yes, waiting)
+    if post.state != .Going && (waiting.state != .Sent || state.live is .Some(_)) { return placed }
+    if waiting.state == .Scheduled && waiting.leaves_in() / MS > 60_000 {
+        // Said once, in the run that put it there.
+        if placed is .None { return .None }
+        return .Some(step_with(false, { now => finish(now.state(), Talk { first: .Some(goes_later(core.timer.state(core.Place.home()).on)), mid: true }, [])? })?)
+    }
+    let after = leave(waiting)?
+    tell_record(first.yes, after)
+    let is_new = k.speaker is .Some(who) && who.account.connected_at >= state.started_at
+    let until: Option<str> = if k.speaker is .Some(who) { who.account.sign_in_until.clone() } else { .None }
+    .Some(step_with(false, { loaded =>
+        let now = loaded.state()
+        if after.state != .Sent || now is .None {
+            let say: Option<str> = match after.state { .Cancelled => .Some(TAKEN_BACK.clone()), .Scheduled => .Some(tries_again(after.detail)), _ => .None }
+            return finish(now, Talk { first: say, mid: true }, [])?
+        }
+        let s = now ?? new_state()
+        if s.live is .None {
+            let said: Option<str> = if s.first_post is .Some(f) && f.yes is .Some(y) { .Some(y.said.clone()) } else { said_out(after.id) }
+            s.live = .Some(Live { place: after.platform.clone(), link: after.url.clone(), on: after.changed_at.clone(), said })
+        }
+        // They pressed Post themselves, and heard that it is out when they said so.
+        finish(.Some(s), Talk { first: .Some(if at.road != .Direct { NOTHING_TO_CONNECT.clone() } else { out_at(at.name, after.url, is_new, until) }), mid: true }, [])?
+    })?)
+}

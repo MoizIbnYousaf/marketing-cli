@@ -1,0 +1,20 @@
+/// `mktg ship-check`: whether marketing-cli itself may be released now ([[core.ship]]).
+namespace mktg.ship_check
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.tasks.Tasks } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let fresh = c.text("--fresh") ?? "true"
+    if fresh != "true" && fresh != "false" { fail core.invalid("--fresh must be 'true' or 'false'; got '$fresh'", ["Example: --fresh=false"]) }
+    let how = core.ship.how(.{ skip: c.names("--skip"), dry: c.shared.dry, verbose: c.has("--verbose"), fresh: fresh == "true" })?
+    let l = core.suites.layout(mktg.place.Package.root())?
+    let around = core.ship.Around {}
+    if how.runs("mktg-doctor") {
+        let from = std.sys.Clock.now()
+        let said = try mktg.doctor.look(l.cli, "auto")
+        around.doctor = match said { .Ok(all) => .Ok(core.doctor.every(all)), .Err(r) => .Err(r.clone()) }
+        around.ms = (std.sys.Clock.now() - from) / 1_000_000
+    }
+    if how.runs("studio-health") { around.is_open = mktg.local.port(l.cli) is .Some(_) }
+    let r = core.ship.check(l, how, mktg.place.home(), around)?
+    .{ json: std.json.encode(r), exit: if r.verdict == .Block { 4 } else { 0 } }
+}

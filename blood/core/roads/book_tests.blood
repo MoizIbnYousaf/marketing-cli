@@ -1,0 +1,42 @@
+namespace core.book
+
+fn at(root: str, campaign: str) -> Book needs { ground.hash.CommonCrypto, std.sys.Fs } fails { Broken } { open(root, campaign, "resend")? }
+
+test "a book is found by the name of its campaign, and a name that is no file name gets one" {
+    provide { core.Mac } {
+        assert file_of("winter-hours", "resend") == ".mktg/publish/winter-hours-resend.json"
+        // As the TypeScript program names them.
+        assert file_of("Winter hours!", "postiz") == ".mktg/publish/campaign-ee02490ba07b3c30-postiz.json"
+        assert file_of("../../etc", "resend").starts_with(".mktg/publish/campaign-")
+        assert key("winter", "Hi", ["b", "a"], []) == ground.hash.sha256(std.bytes.of_str("winter||Hi||a|b"))
+        assert key("winter", "Hi", ["b"], ["2", "1"]) == ground.hash.sha256(std.bytes.of_str("winter||Hi||b||1|2"))
+    }
+}
+
+test "what a book does not know stays in it, the last entry takes the file along, and a broken one is left as it is" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("book")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/${file_of("winter", "resend")}"
+        let b = at(tmp.path(), "winter")?
+        assert b.entries().is_empty() && !core.disk.exists(path)
+        let open_one = Entry { posted_at: "2026-12-22T10:00:00.000Z", providers: ["x"], state: .Some(.Pending) }
+        b.put("k1", open_one)?
+        assert at(tmp.path(), "winter")?.entry("k1") == .Some(open_one.clone()) && b.entry("k1") == .Some(open_one.clone()) && open_one.is_open()
+        ground.files.write_whole(path, (core.disk.text_or_none(path) ?? "").replace("\"version\": 1,", "\"version\": 1, \"later\": [1],"))?
+        let again = at(tmp.path(), "winter")?
+        again.put("k2", Entry { posted_at: "2026-12-22T11:00:00.000Z", providers: [], remote_id: .Some("id-2") })?
+        assert (core.disk.text_or_none(path) ?? "").contains("\"later\"") && again.entries().len() == 2
+        again.drop("k1")?
+        again.drop("k2")?
+        assert !core.disk.exists(path)
+        let sent = "\"sent\":{\"k\":{\"postedAt\":\"a\",\"providers\":[]"
+        for broken in ["{ half", "null", "{\"version\":2}", "{\"version\":1,\"campaign\":\"winter\",\"catalog\":\"postiz\",\"sent\":{}}", "{\"version\":1,\"campaign\":\"winter\",\"catalog\":\"resend\",$sent,\"state\":\"sent\"}}}", "{\"version\":1,\"campaign\":\"winter\",\"catalog\":\"resend\",\"sent\":{\"k\":1}}"] {
+            ground.files.write_whole(path, broken)?
+            assert (try at(tmp.path(), "winter")).err() is .Some(e) && e.why.contains("damaged") && core.disk.text_or_none(path) == .Some(broken.clone())
+        }
+        // Another campaign with the same file name says nothing about this one.
+        ground.files.write_whole(path, "{\"version\":1,\"campaign\":\"other\",\"catalog\":\"resend\",$sent}}}")?
+        assert at(tmp.path(), "winter")?.entries().is_empty()
+    }
+}

@@ -1,0 +1,71 @@
+/// How the posts did that this computer sent. An hour, a day, three days and a week after a version went
+/// out, its numbers are read. Studio may have been closed meanwhile. Then it reads once, for every time
+/// that has passed. This says whose turn it is and writes down what was said; who asks the platform, and
+/// how often it tries, is the server's.
+namespace core.readings
+
+const HOUR_MS: i64 = 3_600_000
+const AFTER_MS: [i64; 4] = [HOUR_MS, 24 * HOUR_MS, 72 * HOUR_MS, 168 * HOUR_MS]
+/// A version that has all its readings, or that will never have one.
+pub const ALL: i64 = 4
+
+/// `passed`: how many of the times are over, so what `delivery_readings` is after this reading.
+pub struct Due { pub post: i64, pub platform: str, pub outbox: str, pub passed: i64 }
+
+/// What a platform itself says. What it does not say is `.None`, and is not written down.
+@derive(std.Copy)
+pub struct Numbers { pub likes: Option<f64> = .None, pub replies: Option<f64> = .None, pub reposts: Option<f64> = .None, pub views: Option<f64> = .None }
+
+/// The one that waits longest. `later` are ids of the outbox that just failed.
+pub fn next(later: Vec<str>) -> Option<Due> needs { core.World } fails { core.Refusal } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let values: Vec<ground.db.Value> = []
+    for ms in AFTER_MS { values.push(.Text(ground.dates.iso(std.time.Timestamp { ns: (now_ms - ms) * 1_000_000 }))) }
+    values.push(.Text(std.json.encode(later)))
+    let r = core.sql.rows("SELECT post_id, platform, delivery_ref, delivery_at FROM post_versions WHERE delivery_state = 'sent' AND delivery_adapter = 'direct' AND delivery_ref IS NOT NULL AND delivery_at <= CASE delivery_readings WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? WHEN 3 THEN ? END AND delivery_ref NOT IN (SELECT value FROM json_each(?)) ORDER BY delivery_at", values)?
+    for i in 0..r.rows.len() {
+        let due = Due { post: r.int(i, "post_id"), platform: r.text(i, "platform"), outbox: r.text(i, "delivery_ref"), passed: passed(r.text(i, "delivery_at"), now_ms) }
+        if core.posts.is_outbox_id(due.outbox) { return .Some(due) }
+        // The ids come from the database, which can arrive with a project. This one is nobody's.
+        close(due)?
+    }
+    .None
+}
+
+priv fn passed(at: str, now_ms: i64) -> i64 {
+    let sent = std.time.parse_rfc3339(at) catch { std.Malformed { .. } => return ALL }
+    let n = 0
+    for ms in AFTER_MS { if sent.ns / 1_000_000 + ms <= now_ms { n += 1 } }
+    n
+}
+
+/// Writes down what the platform said. Nothing changes when the version was sent again meanwhile. A
+/// number that an agent or the person reported stays.
+pub fn keep(due: Due, said: Numbers) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => write_down(due, due.passed, said, mut told)? }?
+}
+
+/// The platform reports nothing for this one, or does not know it any more. It is not asked again.
+pub fn close(due: Due) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => write_down(due, ALL, Numbers {}, mut told)? }?
+}
+
+priv fn write_down(due: Due, readings: i64, said: Numbers, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let kept = core.sql.rows("UPDATE post_versions SET delivery_readings = ? WHERE post_id = ? AND platform = ? AND delivery_ref = ? AND delivery_state = 'sent' RETURNING post_id",
+        [.Int(readings), .Int(due.post), .Text(due.platform.clone()), .Text(due.outbox.clone())])?
+    if kept.rows.len() == 0 { return }
+    let any = false
+    // One time for all of them, or the last one written would count as the newest metric.
+    let at = core.now()
+    for (metric, number) in [("likes", said.likes), ("replies", said.replies), ("reposts", said.reposts), ("views", said.views)] {
+        let .Some(value) = number else { continue }
+        if !value.is_finite() || value < 0.0 { continue }
+        let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT (post_id, platform, metric) DO UPDATE SET value = excluded.value, measured_at = excluded.measured_at WHERE post_results.auto = 1",
+            [.Int(due.post), .Text(due.platform.clone()), .Text(metric.clone()), .Real(value), .Text(at.clone())])?
+        any = true
+    }
+    if any {
+        told.tell(.ResultsChanged)
+        told.tell(.PostChanged { id: due.post })
+    }
+}

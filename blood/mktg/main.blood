@@ -1,0 +1,78 @@
+/// `mktg`: the command, and Marketing Studio. Under the name `mktg-studio` it is only Studio.
+namespace mktg
+
+pub fn main() -> u8 {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
+        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.near.Near.Nobody, server.table.Inside
+    } { run() }
+}
+
+/// What Marketing Studio needs of the computer. The window holds one too, see `app/`.
+pub bundle Studio = { mktg.inside.Files, server.start.Computer }
+/// What a program that is `mktg` needs of it.
+pub bundle Computer = { Studio, mktg.place.Files, ground.p256.Security, ground.programs.Family, std.sys.ProcSys, std.sys.Tty, std.sys.Unix }
+
+pub fn run() -> u8 needs { Computer } { finish(begin()) }
+
+pub fn begin() -> mktg.shell.Next needs { Computer } {
+    let cwd = here()
+    let program = server.place.real(std.os.self_path() ?? "")
+    let package = mktg.place.around(program)
+    if called() == "mktg-studio" {
+        .Studio { project: std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? cwd, asked: server.opening.asked(std.os.args()) }
+    } else {
+        provide { core.Stock.Own, core.calls.Https, core.calls.Kept, mktg.place.At(package, program.clone(), mktg.place.home(), std.sys.Env.var("TMPDIR") ?? "") } { mktg.shell.run(std.os.args(), cwd) }
+    }
+}
+
+pub fn finish(next: mktg.shell.Next) -> u8 needs { Computer } {
+    // A foreground launch owns Ctrl+C until its last line. Detached servers,
+    // other commands and a terminal already managed by the shell keep their group.
+    let foreground = match next {
+        .Studio { asked, .. } | .Beside { asked, .. } => if asked.closed != "" { ground.programs.Family.foreground() } else { 0 }
+        _ => 0
+    }
+    if foreground < 0 { std.sys.Stdio.eprintln("Studio could not take the terminal."); return 1 }
+    defer {
+        if foreground > 0 && ground.programs.Family.give_back(foreground) < 0 {
+            std.sys.Stdio.eprintln("Studio could not return the terminal to the shell.")
+        }
+    }
+    match next {
+        .Say(said) => {
+            // A reader that closed the pipe, such as `head`, is no failure of ours.
+            std.sys.Stdio.write_out(if said.text.ends_with("\n") { said.text.clone() } else { "${said.text}\n" }) ?? ()
+            if said.warning is .Some(w) { std.sys.Stdio.eprintln(w) }
+            said.exit
+        }
+        .Studio { project, asked } => studio(project, asked)
+        .Pane { args } => {
+            // A separate CLI build delegates to the Studio built beside it.
+            // The installed combined binary handles this branch directly.
+            let program = server.place.real(std.os.self_path() ?? "")
+            let window = std.path.join(std.path.parent(program) ?? ".", "studio")
+            if !core.disk.is_file(window) || program == window {
+                std.sys.Stdio.eprintln("This CLI needs Marketing Studio beside it. Run scripts/install-linux.sh to install both.")
+                return 3
+            }
+            let argv: Vec<str> = [window]
+            for word in args { argv.push(word.clone()) }
+            mktg.place.become(argv, [])
+        }
+        .Another { argv, set } => mktg.place.become(argv, set)
+        .Beside { argv, set, asked } => asked.over(mktg.place.beside(argv, set))
+    }
+}
+
+/// The name this program was started by.
+pub fn called() -> str needs { std.sys.Env } { std.path.file_name(std.text.from_utf8_lossy((std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()).view_of())) ?? "" }
+
+/// The folder this program was started in.
+pub fn here() -> str needs { std.sys.FsSys } { std.sys.cwd() catch { std.sys.IoError { .. } => "." } }
+
+/// Marketing Studio for this project, until somebody stops it.
+pub fn studio(project: str, asked: server.opening.Asked) -> u8 needs { Studio } {
+    let program = server.place.real(std.os.self_path() ?? "")
+    server.studio(server.Places { project: project.clone(), package: mktg.place.around(program) ?? "", command: mktg.place.command(program), blanks: mktg.inside.blanks(mktg.inside.files()) }, asked)
+}

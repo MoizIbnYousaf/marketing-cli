@@ -1,0 +1,95 @@
+/// The skills that a project adds: one of its own, or one that lies in another folder.
+namespace core.own_skills
+
+/// What the project's manifest holds before anything is in it.
+priv fn manifest(root: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let v = core.skills.of_project(root)?
+    if v is .Null { ground.js.ours("{\"version\":1,\"skills\":{},\"redirects\":{}}") } else { v }
+}
+
+/// `v` with `value` under `key` in its object `list`.
+priv fn put(v: std.json.Value, list: str, key: str, value: std.json.Value) -> std.json.Value { core.shape.with(v, list, core.shape.with(core.shape.child(v, list), key, value)) }
+
+/// `v` without `key` in its object `list`.
+priv fn without(v: std.json.Value, list: str, key: str) -> std.json.Value {
+    let all = core.shape.child(v, list)
+    let keep: Vec<str> = [n.clone() for n in core.shape.names(all) if n != key]
+    core.shape.with(v, list, core.shape.picked(all, keep.view_of()))
+}
+
+@derive(std.Json)
+struct Entry {
+    source: str = "new", category: str, layer: str, tier: str, reads: Vec<str>, writes: Vec<str>, depends_on: Vec<str>, triggers: Vec<str>, review_interval_days: u64 = 60
+    /// Its folder, seen from the project. Without one it lies outside.
+    @std.Json(omit_empty) path: Option<str> = .None
+}
+
+@derive(std.Copy, std.Eq)
+pub enum Added { Now, Before }
+
+/// Puts the skill in the file at `path` into the project's manifest. Answers its name, and whether it was
+/// there: neither the project's own nor one of ours is replaced.
+pub fn register(root: str, r: core.skills.Registry, path: str, dry: bool) -> (str, Added) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, core.skills.MANIFEST, dry, { => registered(root, r, path, dry)? })?
+}
+priv fn registered(root: str, r: core.skills.Registry, path: str, dry: bool) -> (str, Added) needs { std.sys.Fs } fails { core.Refusal } {
+    let project = manifest(root)?
+    let .Some(h) = core.skill_file.head(core.skill_file.read(path)?) else { fail core.invalid("No valid frontmatter in SKILL.md", []) }
+    if r.find(h.name) is .Some(_) { return (h.name, .Before) }
+    let reads = core.skill_file.bare(h.reads)
+    let e = Entry {
+        category: h.category.clone() ?? "knowledge", layer: core.skill_file.layer(h.category), tier: h.tier.clone() ?? "nice-to-have", writes: core.skill_file.bare(h.writes)
+        depends_on: r.with_any("writes", reads), triggers: h.triggers.clone() ?? [], reads
+        path: core.skills.in_project(root, std.path.parent(path) ?? root)
+    }
+    if !dry { core.project.write_json(root, core.skills.MANIFEST, std.json.encode(put(project, "skills", h.name, ground.js.of(e))))? }
+    (h.name, .Now)
+}
+
+pub fn unregister(root: str, name: str, dry: bool) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, core.skills.MANIFEST, dry, { => taken_out(root, name, dry)? })?
+}
+priv fn taken_out(root: str, name: str, dry: bool) needs { std.sys.Fs } fails { core.Refusal } {
+    let project = manifest(root)?
+    let own = core.shape.child(project, "skills").get_view(name) is .Some(_)
+    let added = core.shape.child(project, "external_skills").get_view(name) is .Some(_)
+    if !own && !added { fail core.invalid("Skill '$name' not found in project manifest", []) }
+    let left = without(project, "skills", name)
+    if added { left = without(left, "external_skills", name) }
+    if !dry { core.project.write_json(root, core.skills.MANIFEST, std.json.encode(left))? }
+}
+
+@derive(std.Json)
+struct External { name: str, source_path: str, chained_by: Vec<str>, triggers: Vec<str>, env_vars: Vec<str>, added: str }
+
+/// Notes where the skill in folder `dir` lies. It is never copied.
+pub fn chain(root: str, dir: str, h: core.skill_file.Head, dry: bool) -> Added needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, core.skills.MANIFEST, dry, { => chained(root, dir, h, dry)? })?
+}
+priv fn chained(root: str, dir: str, h: core.skill_file.Head, dry: bool) -> Added needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let project = manifest(root)?
+    if core.shape.child(project, "external_skills").get_view(h.name) is .Some(_) { return .Before }
+    if dry { return .Now }
+    let e = External { name: h.name.clone(), source_path: dir.clone(), chained_by: [], triggers: h.triggers.clone() ?? [], env_vars: [], added: core.now()[0..10].clone() }
+    core.project.write_json(root, core.skills.MANIFEST, std.json.encode(put(project, "external_skills", h.name, ground.js.of(e))))?
+    .Now
+}
+
+/// The folder of a skill that some agent app has, or the one a path means. `~` is the home folder.
+pub fn outside(root: str, home: str, given: str) -> Option<str> needs { std.sys.Fs } {
+    if given.contains("/") {
+        let at = if ground.text.after(given, "~") is .Some(rest) { "$home$rest" } else { core.project.resolve(root, given) }
+        let file = core.skill_file.at(at)
+        return if core.disk.is_file(file) { .Some(file[0..file.len() - "/SKILL.md".len()].clone()) } else { .None }
+    }
+    let places: Vec<str> = []
+    for a in core.plugins.apps() { places.push("$home/${a.copies}"); for more in a.also { places.push("$home/$more") } }
+    for at in [".claude/plugins", ".gemini/config/plugins", ".codex/plugins/cache"] {
+        for name in shown("$home/$at") { places.push("$home/$at/$name/skills") }
+        for name in shown("$home/$at") { for plugin in shown("$home/$at/$name/plugins") { places.push("$home/$at/$name/plugins/$plugin/skills") } }
+    }
+    for p in places { if core.disk.is_file("$p/$given/SKILL.md") { return .Some("$p/$given") } }
+    .None
+}
+
+priv fn shown(dir: str) -> Vec<str> needs { std.sys.Fs } { [n.clone() for n in core.disk.names_or_none(dir) if !n.starts_with(".")] }

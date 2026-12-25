@@ -1,0 +1,223 @@
+/// Telegram, into a channel, through a bot that the person made.
+///
+/// Facts, read on 2026-12-22 at core.telegram.org: bots/api (getMe, getChat, getChatMember, sendMessage, sendPhoto,
+/// sendVideo, sendMediaGroup, deleteMessage, deleteMessages, "Sending files", ResponseParameters), bots/features
+/// (BotFather), api/links and api/bots/ids (addresses of posts).
+///
+/// The bot's key is part of every address here, and no address leaves this file. Telegram recognises no repeat.
+namespace core.telegram
+
+const NAME: str = "Telegram"
+const LETTERS: u64 = 4096
+const LETTERS_WITH_FILE: u64 = 1024
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "telegram", name: NAME, sign_in: .Key, takes: "4096 letters, or 1024 with up to 10 JPG or PNG pictures or one MP4 video of up to 50 MB"
+        fields: [
+            .{ name: "key", label: "Bot token", help: "BotFather gives it to you. It looks like 110201543:AAHdq... and whoever has it can use the bot.", secret: true }
+            .{ name: "channel", label: "Channel", help: "For example @harbor. For a private channel, its number, which starts with -100." }
+        ]
+        steps: [
+            .{ does: "In Telegram, write /newbot to @BotFather and answer its two questions. It gives you a token", page: .Some("https://t.me/botfather") }
+            .{ does: "Open your channel, add the bot as an administrator and let it post messages" }
+            .{ does: "Paste the token here, with the name of the channel" }
+        ]
+        options: [
+            ("silent", "true: nobody hears a sound")
+            ("link_preview", "false: no preview under a link")
+            ("without_descriptions", "true: post although Telegram drops the descriptions of pictures and videos")
+        ]
+    }
+}
+
+// --- What fits
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: ground.text.units(text), most: .Some(LETTERS) } }
+
+/// The docs name no types for a photo, so only the two that are sure to stay as they are. Any other kind of video may
+/// arrive as a plain file, and the docs give no length.
+pub fn problem(draft: core.sending.Draft) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if about().odd_option(draft.options, ["silent", "link_preview", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
+    let media = draft.media
+    if ground.text.trim(draft.text) == "" && media.is_empty() { return .Some("This post has no text and no picture.") }
+    let what = if core.parts.has_video(media) { "video" } else { "picture" }
+    if media.len() > 0 && draft.options.get_view("link_preview") is .Some(_) { return .Some("$NAME shows no link preview under a $what. Leave link_preview out.") }
+    let (letters, most) = (ground.text.units(draft.text), if media.is_empty() { LETTERS } else { LETTERS_WITH_FILE })
+    if letters > most { return .Some("$NAME takes $most letters${if media.is_empty() { "" } else { " with a $what" }}, and this has $letters.") }
+    let file = if what == "video" { core.parts.video_problem(NAME, media, .{ types: ["video/mp4"], bytes: 50_000_000 }) } else { core.parts.picture_problem(NAME, media, .{ most: 10, types: ["image/jpeg", "image/png"], bytes: 10_000_000 }) }
+    if file is .Some(_) { return file }
+    if media.any({ m => m.alt != "" }) && !core.shape.yes(draft.options, "without_descriptions") { return .Some("$NAME has no place for a $what's description. Set without_descriptions to true to post without it.") }
+    .None
+}
+
+// --- Asking
+
+priv fn ask(key: str, method: str, send: core.calls.Send, timeout_ms: u64) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } {
+    core.calls.Ask { url: "${core.calls.base("telegram", "https://api.telegram.org")}/bot$key/$method", send: send.clone(), timeout_ms }.go()
+}
+priv fn tell<T: std.Json>(key: str, method: str, what: T) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } { ask(key, method, .Json { value: ground.js.of(what) }, 30_000) }
+
+/// What it answered, when it said yes. `.Null` for anything else.
+priv fn result_of(came: core.calls.Came) -> std.json.Value {
+    if came is .Reply { reply } && reply.status == 200 && core.shape.yes(reply.json, "ok") { core.shape.child(reply.json, "result") } else { .Null }
+}
+
+priv fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { ground.text.Icu, core.calls.Keys, std.sys.Clock } {
+    let .Reply { reply } = came else { return core.calls.failure(NAME, came, .None, harmless) }
+    let said = core.calls.failure(NAME, came, core.calls.field(reply.json, ["description"]), harmless)
+    // Telegram puts the wait in its answer, not in a header.
+    let seconds = if reply.status == 429 { ground.text.count(core.calls.field(reply.json, ["parameters", "retry_after"]) ?? "") ?? 0 } else { 0 }
+    if seconds > 0 { core.platforms.no_yet(said.why(), std.num.min(seconds, MOST_WAIT).to_i64() * 1_000) } else { said }
+}
+/// A year. A number beyond that is no wait.
+const MOST_WAIT: u64 = 31_536_000
+
+/// Telegram's own words and ours, but only when it was Telegram that refused.
+priv fn refused(came: core.calls.Came, hint: str) -> str needs { ground.text.Icu, core.calls.Keys, std.sys.Clock } {
+    let why = failed(came, true).why()
+    if came is .Reply { reply } && (reply.status == 400 || reply.status == 403) { "${ground.rx.of(r"\.+$", "").replace_all(why, { _ => "" })}. $hint" } else { why }
+}
+
+// --- Connecting
+
+@derive(std.Json)
+struct Chat { chat_id: str }
+@derive(Copy, std.Json)
+struct Nobody {}
+@derive(std.Json)
+struct Member { chat_id: str, user_id: i64 }
+
+/// "@harbor", "t.me/harbor" or the number of a private channel.
+priv fn channel_in(raw: str) -> Option<str> {
+    let given = ground.rx.of(r"^(?:https:\/\/)?t\.me\/", "i").replace_all(ground.text.trim(raw), { _ => "@" })
+    if ground.rx.of(r"^@[A-Za-z]\w{3,31}$", "").test(given) || ground.rx.of(r"^-100\d{5,13}$", "").test(given) { .Some(given) } else { .None }
+}
+
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } fails { core.accounts.No } {
+    let key = ground.text.trim(values.get_cloned("key") ?? "")
+    if !ground.rx.of(r"^\d{5,}:[\w-]{30,}$", "").test(key) { fail core.accounts.No { why: "That is not a bot token. BotFather gives you one: a number, a colon and a long line of letters." } }
+    core.calls.Keys.remember(key)
+    let .Some(channel) = channel_in(values.get_cloned("channel") ?? "") else {
+        fail core.accounts.No { why: "That is not a channel. Write it as @harbor, or as the number of a private channel, which starts with -100." }
+    }
+    let me = tell(key, "getMe", Nobody {})
+    let .Some(bot) = ground.text.count(core.calls.field(result_of(me), ["id"]) ?? "") else {
+        let unknown = me is .Reply { reply } && (reply.status == 401 || reply.status == 404)
+        fail core.accounts.No { why: if unknown { "$NAME does not know this bot token. Copy it from BotFather again." } else { failed(me, true).why() } }
+    }
+    let found = tell(key, "getChat", Chat { chat_id: channel.clone() })
+    let chat = result_of(found)
+    let .Some(id) = core.calls.field(chat, ["id"]) else { fail core.accounts.No { why: refused(found, "Is the bot an administrator of $channel?") } }
+    if core.shape.said(chat, "type") != "channel" { fail core.accounts.No { why: "$channel is not a channel, and mktg posts to channels only." } }
+    let member = tell(key, "getChatMember", Member { chat_id: id.clone(), user_id: std.num.min(bot, std.i64.MAX.to_u64()).to_i64() })
+    let rights = result_of(member)
+    if rights is .Null { fail core.accounts.No { why: refused(member, "Is the bot an administrator of $channel?") } }
+    if core.shape.said(rights, "status") != "administrator" || !core.shape.yes(rights, "can_post_messages") {
+        fail core.accounts.No { why: "The bot may not post in $channel. Open the channel's administrators, choose the bot and let it post messages." }
+    }
+    let known: Vec<(str, str)> = [("chat", id.clone())]
+    let name = core.calls.field(chat, ["title"]) ?? id.clone()
+    if core.calls.field(chat, ["username"]) is .Some(username) { known.push(("username", username.clone())); name = "@$username" }
+    core.accounts.New { id: "telegram:$id", name, facts: core.senders.facts(known), keys: core.senders.key(key) }
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.SignIn needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let me = tell(a.key("key"), "getMe", Nobody {})
+    if result_of(me) is .Null { failed(me, true).as_sign_in() } else { .Works }
+}
+
+// --- Sending
+
+@derive(Copy, std.Json)
+struct NoPreview { is_disabled: bool }
+@derive(std.Json)
+struct Message {
+    chat_id: str, text: str
+    @std.Json(omit_empty)
+    disable_notification: Option<bool>
+    @std.Json(omit_empty)
+    link_preview_options: Option<NoPreview>
+}
+@derive(std.Json)
+struct Photo {
+    r#type: str, media: str
+    @std.Json(omit_empty)
+    caption: Option<str>
+}
+
+/// So the app shows it in its own shape and length before it has loaded. Only what the file itself says.
+priv fn about_video(path: str) -> Vec<(str, str)> needs { std.os.Libc, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let .Some(clip) = core.clips.of(path) else { return out }
+    if clip.seconds is .Some(s) { out.push(("duration", "${std.num.max(1u64, std.f64.floor(s + 0.5).to_u64())}")) }
+    if clip.size is .Some(z) { out.push(("width", "${z.width}")); out.push(("height", "${z.height}")) }
+    if clip.early { out.push(("supports_streaming", "true")) }
+    out
+}
+
+/// The method and the form for a post with files in it.
+priv fn with_files(chat: str, draft: core.sending.Draft) -> (str, Vec<ground.web.Part>) needs { std.os.Libc, std.sys.Fs } {
+    let media = draft.media
+    let video = core.parts.has_video(media)
+    let words: Vec<(str, str)> = [("chat_id", chat.clone())]
+    if core.shape.yes(draft.options, "silent") { words.push(("disable_notification", "true")) }
+    let files: Vec<ground.web.Part> = []
+    if media.len() == 1 {
+        if draft.text != "" { words.push(("caption", draft.text.clone())) }
+        files.push(core.parts.part(if video { "video" } else { "photo" }, media[0]))
+        if video { words.append_move(about_video(media[0].path)) }
+    } else {
+        let photos: Vec<Photo> = []
+        for i in 0..media.len() {
+            // The words of the first picture are shown under the whole group.
+            photos.push(Photo { r#type: "photo", media: "attach://picture$i", caption: if i == 0 && draft.text != "" { .Some(draft.text.clone()) } else { .None } })
+            files.push(core.parts.part("picture$i", media[i]))
+        }
+        words.push(("media", ground.js.compact(ground.js.of(photos))))
+    }
+    let parts: Vec<ground.web.Part> = [.Text { name: name.clone(), value: value.clone() } for (name, value) in words]
+    parts.append_move(files)
+    (if video { "sendVideo" } else if media.len() == 1 { "sendPhoto" } else { "sendMediaGroup" }, parts)
+}
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Sent needs { core.calls.Calls, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let draft = job.draft
+    let (key, chat) = (job.account.key("key"), job.account.fact("chat"))
+    if core.parts.unready(NAME, draft.media) is .Some(not_there) { return not_there }
+    let came = if draft.media.is_empty() {
+        tell(key, "sendMessage", Message {
+            chat_id: chat.clone(), text: draft.text.clone(), disable_notification: if core.shape.yes(draft.options, "silent") { .Some(true) } else { .None }
+            link_preview_options: if core.parts.is_off(draft.options, "link_preview") { .Some(NoPreview { is_disabled: true }) } else { .None }
+        })
+    } else {
+        let (method, parts) = with_files(chat, draft)
+        ask(key, method, .Form { parts }, core.parts.upload_ms(core.parts.bytes_in(draft.media)))
+    }
+    // One message, or one for each picture of a group.
+    let sent = result_of(came)
+    let ids: Vec<str> = []
+    for m in if sent is .List { .. } { core.shape.items(sent) } else { [sent.clone()].to_vec() } { if core.calls.field(m, ["message_id"]) is .Some(id) { ids.push(id) } }
+    if ids.is_empty() { return failed(came, false) }
+    .Out { id: std.text.join(ids, ","), url: .Some(address(chat, job.account.fact("username"), ids[0])) }
+}
+/// In the address of a private channel its number stands without the -100 in front of it.
+priv fn address(chat: str, username: str, id: str) -> str { if username != "" { "https://t.me/$username/$id" } else { "https://t.me/c/${ground.text.without_start(chat, "-100")}/$id" } }
+
+@derive(std.Json)
+struct One { chat_id: str, message_id: i64 }
+@derive(std.Json)
+struct Many { chat_id: str, message_ids: Vec<i64> }
+
+/// Telegram allows it for 48 hours.
+pub fn take_down(a: core.accounts.Account, id: str) -> Option<core.platforms.Cannot> needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let ids: Vec<i64> = []
+    for part in id.split(",") {
+        let n = if part.len() <= 15 && ground.text.is_digits(part) { ground.text.count(part) ?? 0 } else { 0 }
+        if n == 0 { return .Some(.{ detail: "$NAME has no post called $id." }) }
+        ids.push(n.to_i64())
+    }
+    let (key, chat) = (a.key("key"), a.fact("chat"))
+    let came = if ids.len() == 1 { tell(key, "deleteMessage", One { chat_id: chat, message_id: ids[0] }) } else { tell(key, "deleteMessages", Many { chat_id: chat, message_ids: ids }) }
+    if result_of(came).as_bool() == .Some(true) { .None } else { .Some(.{ detail: refused(came, "$NAME only lets a post be taken down within 48 hours.") }) }
+}

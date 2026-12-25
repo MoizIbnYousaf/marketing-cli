@@ -1,0 +1,359 @@
+/// Headless Linux pixel renderer (`headless_ui.c`: Cairo + FreeType + HarfBuzz) driven directly
+/// through `ui.engine.Backend` (`CairoShell`) + `ui.Scene`, sharing 100% of Marketing Studio's
+/// screen layout, hit-testing, scrolling, keyboard shortcuts, and yes-gate with macOS.
+namespace studio
+
+pub extern service HeadlessUi {
+    fn made_image(load: u32, phone: bool, png: [u8], layout: [u8]) -> bool = "studio_linux_made_image"
+    fn made_pointer(kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool = "studio_linux_made_pointer"
+    fn capabilities() -> u64 = "studio_hl_capabilities"
+    fn now_ns() -> u64 = "studio_hl_now_ns"
+    fn open(w: u64, h: u64, title: [u8], kind: u64) -> u64 = "studio_hl_open"
+    fn close(host: u64) -> u64 = "studio_hl_close"
+    fn set_theme(host: u64, light: u64) -> u64 = "studio_hl_set_theme"
+    fn set_logical_size(host: u64, w_pt: u32, h_pt: u32) = "studio_hl_set_logical_size"
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "studio_hl_post_event"
+    fn poll(host: u64, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 = "studio_hl_poll"
+    fn poll_ns(host: u64, wait_ns: u64, mut ev: [ui.engine.HostEvent]) -> u64 = "studio_hl_poll_ns"
+    fn present_frame(
+        host: u64,
+        quads: [ui.engine.QuadInst],
+        tris: [ui.engine.TriInst],
+        icons: [ui.engine.IconRun],
+        runs: [ui.engine.TextRun],
+        text_bytes: [u8],
+        strokes: [ui.engine.StrokeInst],
+        images: [ui.engine.ImageInst],
+        clips: [ui.engine.ClipRect],
+        flags: u64,
+        sidebar_w_milli: u64,
+    ) -> u64 = "studio_hl_present_frame"
+    fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 = "studio_hl_font"
+    fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "studio_hl_measure_text"
+    fn advances(host: u64, mut widths: [f32]) = "studio_hl_advances"
+    fn font_metrics(host: u64, size_pt: f32, face: u64, mut out: [f32]) -> u64 = "studio_hl_font_metrics"
+    fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 = "studio_hl_image"
+    fn release_image(host: u64, id: u64) -> u64 = "studio_hl_image_release"
+    fn screenshot(host: u64, path: [u8]) -> u64 = "studio_hl_screenshot"
+    fn read_pixels(host: u64, mut dst: [u8]) -> u64 = "studio_hl_read_pixels"
+    fn watch_fd(host: u64, fd: i32, event_kind: u32) -> u64 = "studio_hl_watch_fd"
+    fn rearm_fd(watch: u64) -> u64 = "studio_hl_rearm_fd"
+    fn unwatch_fd(watch: u64) -> u64 = "studio_hl_unwatch_fd"
+
+    // Headless renderer configuration & dirty-band inspection hooks
+    fn set_scale(scale: f32) = "studio_hl_set_scale"
+    fn dirty_bands(host: u64, band_h_px: u32, mut out_bands: [u32]) -> u64 = "studio_hl_dirty_bands"
+    fn dirty_patch_diff(host: u64, band_h_px: u32) -> u64 = "studio_hl_dirty_patch_diff"
+    fn set_dark(dark: bool) = "studio_hl_set_dark"
+    fn get_dark() -> bool = "studio_hl_get_dark"
+}
+
+/// Text metrics tuned for proportional sans-serif rendering (Slop Sans / Inter / DejaVu Sans).
+pub const CAIRO_TEXT: ui.OutlineText = ui.OutlineText { advance: 7.4, line: 16.5, ascent: 12.6, cap: 9.8 }
+
+/// Pure Blood `ui.engine.Backend` feeding `ui.engine.encode_gpu` buffers into Cairo (`HeadlessUi`).
+pub struct CairoShell {
+    host: u64
+    theme: ui.tokens.Theme = ui.tokens.Theme.Dark
+    fb: ui.engine.FrameBuffers
+    text: Vec<u8> = []
+    lines: Vec<ui.engine.TextRun> = []
+    metrics: CairoText = CairoText { widths: [] }
+    dirty: bool = false
+    presented: u64 = 0
+}
+
+pub fn CairoShell.new(host: u64, theme: ui.tokens.Theme) -> CairoShell {
+    CairoShell { host, theme, fb: ui.engine.FrameBuffers.new() }
+}
+
+impl ui.engine.Backend for CairoShell {
+    fn present(mut sh: CairoShell, decl: ui.engine.Decl, shown: ui.engine.Shown, _out: ui.engine.Projected, _kind: ui.engine.FrameKind) {
+        sh.fb.ensure_for(decl, shown)
+        ui.engine.encode_gpu(decl, shown, sh.theme, mut sh.fb)
+        sh.text.clear()
+        if sh.fb.text.is_empty() {
+            for b in decl.bytes { sh.text.push(b) }
+        } else {
+            for b in sh.fb.text { sh.text.push(b) }
+        }
+        sh.dirty = true
+        sh.presented += 1
+    }
+    fn projects_paint() -> bool { false }
+    fn fullscreen(mut _sh: CairoShell) {}
+    fn access(mut _sh: CairoShell, _a: ui.engine.Access) {}
+}
+
+/// Flushes the encoded `FrameBuffers` to `headless_ui.c` (Cairo + FreeType + HarfBuzz).
+pub fn CairoShell.flush(mut sh: CairoShell) -> u64 needs { HeadlessUi } {
+    if !sh.dirty { return 0u64 }
+    if sh.metrics.widths.is_empty() { sh.metrics = CairoText.read(sh.host) }
+    sh.dirty = false
+    sh.lines.clear()
+    for run in sh.fb.runs { sh.metrics.split(run, sh.text.view_of(), mut sh.lines) }
+    if HeadlessUi.set_theme(sh.host, if sh.theme is .Light { 1u64 } else { 0u64 }) == 0 { return 0 }
+    HeadlessUi.present_frame(
+        sh.host,
+        sh.fb.quads.view_of(),
+        sh.fb.tris.view_of(),
+        sh.fb.icons.view_of(),
+        sh.lines.view_of(),
+        sh.text.view_of(),
+        sh.fb.strokes.view_of(),
+        sh.fb.images.view_of(),
+        sh.fb.clips.view_of(),
+        0u64,
+        0u64,
+    )
+}
+
+/// Loads all 10 Studio TTF fonts (`blood/app/fonts/*.ttf`) into a headless Cairo host.
+pub fn load_headless_fonts(host: u64, fonts_dir: str) needs { HeadlessUi } {
+    for (face, file) in [
+        (TEXT, "text"), (STRONG, "strong"), (MARK, "mark"), (HELLO, "hello"),
+        (TITLE, "title"), (LEAD, "lead"), (LOUD, "loud"), (SIGNS, "signs"),
+        (SLANT, "slant"), (HIDDEN, "hidden"),
+    ] {
+        // A missing optional face uses the renderer's system fallback.
+        let _ = HeadlessUi.font(host, face.to_u64(), std.bytes.of_str("$fonts_dir/$file.ttf").view_of(), 1u64)
+    }
+}
+
+/// Requests visible project pictures for headless Linux rendering.
+priv fn Studio.ask_pictures_hl(mut s: Studio, host: u64) needs { HeadlessUi, Views } {
+    let .Some(folder) = s.home.project.root else { return }
+    let near = s.wanted(true)
+    for id in s.keep_near(near) {
+        // A previously evicted texture already occupies no memory.
+        if !id.is_none() { let _ = HeadlessUi.release_image(host, id.raw.to_u64()) }
+    }
+    for one in near {
+        let .Some(p) = s.pictures.lookup(one.name) else { continue }
+        if p.is != .Not { continue }
+        let number = Views.ask_picture(std.bytes.of_str(one.path_in(folder)).view_of(), one.wide, one.high)
+        // The request replaces the .Not entry we just checked.
+        let _ = s.pictures.insert(one.name.clone(), Picture { is: .Asked { number }, ..p })
+    }
+}
+
+/// Uploads a decoded RGBA8 picture into Cairo (`HeadlessUi.image`).
+priv fn Studio.take_picture_hl(mut s: Studio, host: u64, line: str) needs { HeadlessUi, Views } {
+    // Discard malformed notifications before allocating the receiving buffer.
+    let fields = line.split(" ")
+    if fields.len() != 4 { return }
+    let .Some(number) = ground.text.count(fields[1]) else { return }
+    let .Some(wide) = ground.text.count(fields[2]) else { return }
+    let .Some(high) = ground.text.count(fields[3]) else { return }
+    if wide > 16_384 || high > 16_384 || wide * high > 64_000_000 { return }
+    let pixels = Vec.filled<u8>(wide * high * 4, 0)
+    let is_read = Views.take_picture(number, mut pixels)
+    for name in s.pictures.keys() {
+        let .Some(p) = s.pictures.lookup(name) else { continue }
+        if p.is != (.Asked { number }) { continue }
+        let raw = if is_read && wide > 0 && high > 0 { HeadlessUi.image(host, p.id.raw.to_u64(), pixels.view_of(), wide, high) } else { 0u64 }
+        let id = if raw > 0u64 { ui.ImageId { raw: raw.to_u32() } } else { ui.ImageId.none() }
+        s.put_picture(name, id, wide.to_f32(), high.to_f32())
+        return
+    }
+}
+
+/// Headless Linux event loop: drives the exact same `Studio` state, `draw`, `on`, and `server.near`
+/// server through `CairoShell` + `HeadlessUi` with zero X11, Wayland, or GPU dependency.
+pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut bool| -> bool) -> u8 needs { Window, HeadlessUi, RexSurface, std.sys.Stdio } {
+    let views = Views.open()
+    let s = Studio.from_opening(o)
+    let talk = Talk {}
+    if o.answers is .Some(_) { s.opens() }
+    MacView.made_script(std.bytes.of_str(server.table.in_page()).view_of())
+
+    HeadlessUi.set_scale(o.scale)
+    let png = o.headless_render.clone() ?? ""
+    let target_frames = if o.frames > 0 { o.frames } else if !png.is_empty() { 4u64 } else { 0u64 }
+
+    let light_kind: u64 = if (o.light ?? light_here()) == .Day { 0x4000u64 } else { 0u64 }
+    let host = HeadlessUi.open(o.wide.to_u64(), o.high.to_u64(), std.bytes.of_str("Studio").view_of(), light_kind)
+    if host == 0u64 { return 1 }
+    // A host already gone has no live surfaces left to release.
+    defer { let _ = HeadlessUi.close(host) }
+
+    let fonts = o.fonts.clone() ?? own_fonts()
+    load_headless_fonts(host, fonts)
+    let metrics = CairoText.read(host)
+    MacView.face(std.bytes.of_str("$fonts/text.ttf").view_of())
+
+    let watch = if views >= 0 { HeadlessUi.watch_fd(host, views, 99u32) } else { 0u64 }
+    // Host teardown also removes every watch, including one already disarmed.
+    defer { if watch != 0u64 { let _ = HeadlessUi.unwatch_fd(watch) } }
+
+    s.look = look(o.light ?? light_here())
+    s.ask_all(mut talk, o.answers)
+    for _ in 0..EARLY {
+        s.ask_all(mut talk, o.answers)
+        s.measure_pictures()
+        s.unpack()
+        if s.is_down || s.knows_home() { break }
+        std.time.sleep(STEP)
+        s.listen(mut talk)
+    }
+
+    let pane = RexView {}
+    if o.is_rex {
+        if !pane.open(host, mut s, o) { return 1 }
+    }
+    defer { pane.close() }
+    let session = ui.Session.open<Msg>(2_000, o.wide, o.high)
+    session.sync_clock(HeadlessUi.now_ns())
+    let deadlines: Map<str, u64> = Map.new()
+    let sh = CairoShell.new(host, if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+    // Painting and the scene use the same advances. The backend is borrowed
+    // mutably during layout, so keep a second snapshot for its text runs.
+    sh.metrics = metrics.clone()
+    let screen = Screen {}
+    let has_screen = false
+    let screen_news: u64 = 0
+    let evs: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    let force_draw = true
+
+    loop {
+        let before = s.news
+        sh.theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        if force_draw {
+            session.scene.invalidate()
+            force_draw = false
+        }
+        // The frame kind is already recorded by the backend. Only dirty frames need painting.
+        let _ = session.scene.step_with(s, mut sh, metrics, draw)
+        if o.is_rex {
+            if !pane.show(host, mut sh, s) { return 1 }
+        } else if sh.dirty && sh.flush() == 0 {
+            std.sys.Stdio.eprintln("Studio could not draw this window")
+            return 1
+        }
+        if target_frames > 0 && sh.presented >= target_frames {
+            if !png.is_empty() && HeadlessUi.screenshot(host, std.bytes.of_str(png).view_of()) == 0 {
+                std.sys.Stdio.eprintln("Studio could not save $png")
+                return 1
+            }
+            break
+        }
+
+        if !has_screen || s.news != screen_news {
+            server.near.Near.set_screen(std.json.encode(window_in_words_scene(mut session.scene, s)))
+            has_screen = true
+            screen_news = s.news
+        }
+
+        // Wait for events, wake pipe, or next timer.
+        let wait_ms: u64 = if target_frames > 0 || o.is_asked { 2u64 } else if session.scene.wants_frame_now() { 8u64 } else { 50u64 }
+        let n = if o.is_rex { HeadlessUi.poll_ns(host, RexSurface.wait_ns(wait_ms * 1_000_000), mut evs) } else { HeadlessUi.poll(host, wait_ms, mut evs) }
+        if o.is_rex && !pane.hear(host, mut session.scene, mut s, o, mut force_draw) { break }
+        if watch != 0u64 && HeadlessUi.rearm_fd(watch) == 0 {
+            std.sys.Stdio.eprintln("Studio lost its window event source.")
+            return 1
+        }
+        let now = HeadlessUi.now_ns()
+        // Input.Tick delivers Cmds.after, including .Settled. Without this a
+        // second decision can stay locked out for the life of the window.
+        if n > 0 || session.scene.wants_frame_now() || (session.scene.next_deadline_ns() is .Some(due) && now >= due) {
+            s.do_by_hand(mut session.scene, .Tick { now_ns: now })
+        }
+        let quit = for i in 0..n {
+            let ev = evs[i]
+            if ev.kind == ui.engine.EV_QUIT { break true }
+            if ev.kind == 99u32 || ev.kind == 98u32 { continue }
+            if ev.kind == ui.engine.EV_RESIZE {
+                // HostEvent coordinates are sixteenths of a point. The Cairo surface takes whole points.
+                if ev.a < 16 || ev.b < 16 || ev.a > 128_000 || ev.b > 128_000 { continue }
+                HeadlessUi.set_logical_size(host, (ev.a.to_u32() + 8) / 16, (ev.b.to_u32() + 8) / 16)
+            }
+            if ev.input(session.scene.eph.pointer_x, session.scene.eph.pointer_y) is .Some(inp) {
+                s.do_by_hand(mut session.scene, inp)
+            }
+        } else { false }
+        if quit || session.quit() { break }
+        s.refresh_wakes(mut session, mut deadlines, now)
+
+        s.listen(mut talk)
+        s.unpack()
+        s.hand_over()
+        s.arrive()
+        if o.answers is .None { s.recall_read(); s.keep_unsent() }
+        if s.open_post() is .Some(post) && s.picked() is .Some(_) { s.keep_read(post.id) }
+        s.ask_all(mut talk, o.answers)
+        if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+        let shown = if o.is_rex { s.look.light } else { o.light ?? light_here() }
+        if s.look.light != shown { s.look = look(shown); s.news += 1 }
+        let reduced = o.is_rex || o.is_asked || o.answers is .Some(_) || MacView.reduce_motion()
+        if s.reduce_motion != reduced { s.reduce_motion = reduced }
+
+        let at = s.look_around_scene(mut session.scene)
+        s.measure_pictures()
+        s.ask_pictures_hl(host)
+        screen.follow(s, talk.port, at.page)
+        s.run_pages(talk.port, at.made)
+        if at.made is .Some(_) && s.show_plate(mut talk) { force_draw = true }
+        s.lay_video(at.video)
+        s.lay_words(at.words)
+        s.pick_day(at.day)
+        s.pick_colour()
+        s.look_for_file()
+        s.save_files()
+        s.take_names_apart()
+
+        s.read_choice()
+        for line in heard_views() {
+            if line.starts_with("picture ") { s.take_picture_hl(host, line); continue }
+            if s.open_inline_picker(line) { continue }
+            if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }
+        }
+        if s.to_copy is .Some(text) { MacView.copy(std.bytes.of_str(text).view_of()); s.to_copy = .None }
+        if s.to_browse is .Some(url) {
+            if o.is_rex { Disk.want(.Visit { url: url.clone() }) }
+            else { MacView.browse(std.bytes.of_str(url).view_of()) }
+            s.to_browse = .None
+        }
+        if s.news != before || target_frames > 0 { force_draw = true }
+        if !each(host, mut session.scene, mut s, mut force_draw) { break }
+    }
+    s.hand_over()
+    0
+}
+
+fn Studio.refresh_wakes(mut s: Studio, mut session: ui.Session<Msg>, mut deadlines: Map<str, u64>, now: u64) needs { std.sys.Clock } {
+    let next: Map<str, u64> = Map.new()
+    for item in s.window_wakes() {
+        let due = deadlines.lookup(item.name) ?? now + item.delay.ns.to_u64()
+        if now < due {
+            next.insert(item.name.clone(), due)
+            continue
+        }
+        let floor = session.cmd_floor()
+        let msg = item.what.clone()
+        loop {
+            let cmds = session.take_cmds()
+            on(mut s, move msg, mut cmds)
+            session.queue_cmds(move cmds)
+            let .Some(another) = session.next_send(floor) else { break }
+            msg = another
+        }
+    }
+    deadlines = move next
+}
+
+/// HTML is immediately readable via the static reader. Request one local
+/// picture in the background. Resizing cannot queue a stack of browser jobs.
+fn Studio.show_plate(s: Studio, mut talk: Talk) -> bool needs { server.near.Near, HeadlessUi } {
+    let .Some(i) = s.made_now.pages.front() else { return false }
+    let page = s.made_now.pages.all[i]
+    if !page.path.starts_with("/shut/") || talk.printing is .Some(_) { return false }
+    let phone = s.made_phone()
+    if talk.printed is .Some((load, small)) && page.load == load && phone == small {
+        let .Some(plate) = std.mem.take(mut talk.plate) else { return false }
+        return HeadlessUi.made_image(load, small, plate.png.view_of(), std.bytes.of_str(plate.layout).view_of())
+    }
+    talk.plate = .None
+    talk.printing = .Some((page.load, phone))
+    server.near.Near.ask(.{ number: page.load.to_u64(), wish: .Preview { frame: page.path.clone(), phone } })
+    false
+}

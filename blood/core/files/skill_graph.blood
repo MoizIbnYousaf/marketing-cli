@@ -1,0 +1,61 @@
+/// Which skill needs which, and in what order they come.
+namespace core.skill_graph
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Node { name: str, category: std.json.Value, layer: str, tier: std.json.Value, depends_on: Vec<str> }
+@derive(std.Json)
+struct Edge { from: str, to: str }
+@derive(std.Json)
+struct Layers { foundation: Vec<str> = [], strategy: Vec<str> = [], execution: Vec<str> = [], distribution: Vec<str> = [], orchestrator: Vec<str> = [] }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Graph {
+    nodes: Vec<Node> = []
+    edges: Vec<Edge> = []
+    /// Those that need no other, and those that no other needs.
+    roots: Vec<str> = []
+    leaves: Vec<str> = []
+    layers: Layers = .{}
+    /// Each one after all it needs. In a circle nobody is first, so those are left out.
+    order: Vec<str> = []
+    pub has_cycles: bool = false
+}
+
+/// How many skills, and how many times one needs another.
+pub fn Graph.size(g: Graph) -> (u64, u64) { (g.nodes.len(), g.edges.len()) }
+
+pub fn of(r: core.skills.Registry) -> Graph {
+    let g = Graph {}
+    // How many of the skills it needs are still to come.
+    let left: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
+    for i in 0..r.names.len() {
+        let name = r.names[i]
+        let e = r.entries[i]
+        let needs_ = core.shape.texts(e, "depends_on")
+        let layer = core.shape.said(e, "layer")
+        match layer {
+            "foundation" => g.layers.foundation.push(name.clone()), "strategy" => g.layers.strategy.push(name.clone()), "execution" => g.layers.execution.push(name.clone())
+            "distribution" => g.layers.distribution.push(name.clone()), "orchestrator" => g.layers.orchestrator.push(name.clone()), _ => {}
+        }
+        for to in needs_ { g.edges.push(.{ from: name.clone(), to: to.clone() }) }
+        if needs_.len() == 0 { g.roots.push(name.clone()) }
+        if r.with("depends_on", name).len() == 0 { g.leaves.push(name.clone()) }
+        left.insert(name.clone(), needs_.len())
+        g.nodes.push(.{ name: name.clone(), category: core.shape.child(e, "category"), layer, tier: core.shape.child(e, "tier"), depends_on: needs_ })
+    }
+    g.order = g.roots.clone()
+    let at: u64 = 0
+    while at < g.order.len() {
+        let done = g.order[at].clone()
+        at += 1
+        for next in r.with("depends_on", done) {
+            let n = (left.lookup(next) ?? 1) - 1
+            left.insert(next.clone(), n)
+            if n == 0 { g.order.push(next.clone()) }
+        }
+    }
+    g.has_cycles = g.order.len() != r.names.len()
+    g
+}

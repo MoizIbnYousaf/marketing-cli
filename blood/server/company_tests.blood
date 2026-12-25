@@ -1,0 +1,21 @@
+namespace server.company
+
+test "two letters stand in for a logo" { assert initials("harbor-coffee") == "HC" && initials("harbor") == "HA" && initials("") == "MK" }
+
+test "the name and the picture come from the brand, and from nowhere outside the project" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("company")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor-coffee"
+        ground.files.write_whole("$root/package.json", "{\"name\":\"harbor-web\"}")?
+        provide { core.Place.At(root.clone(), root.clone()) } {
+            assert read().name == "harbor-web" && ground.js.compact(read().logo) == "{\"kind\":\"initials\",\"initials\":\"HW\"}"
+            ground.files.write_whole("$root/brand/positioning.md", "# Positioning\n\n- Name: Harbor Coffee (from: you, 2026-03-01)\n")?
+            ground.files.write_whole("$root/public/favicon.ico", "x")?
+            assert read().name == "Harbor Coffee" && ground.js.compact(read().logo).contains("/api/assets/file?path=public%2Ffavicon.ico")
+            ground.files.write_whole("$root/brand/creative-kit.md", "# Kit\n\n- Icon: ../outside.png\n")?
+            ground.files.write_whole("${tmp.path()}/outside.png", "x")?
+            assert ground.js.compact(read().logo).contains("favicon.ico")
+        }
+    }
+}

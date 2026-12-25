@@ -1,0 +1,153 @@
+/// What the program judges itself, in the pages it has read. Facts that need no judgement. A rule that is not sure says
+/// nothing: a wrong first gap costs the trust that all the others need.
+namespace core.notebook
+
+/// `walk`: what was read of their site, `.None` when no address of theirs is known. `name`: how they call it.
+/// `can_change`: the site lies in this folder, so the agent can change it itself.
+pub struct SiteSeen { pub walk: Option<core.site.walk.Walk>, pub name: str, pub can_change: bool }
+
+/// One thing that is wrong, with what would be done about it.
+struct Found { part: str, verdict: Verdict, why: str, costs: str, seen: Proof, offer: Offer }
+fn Found.proof_id(f: Found) -> str { "gap-${f.part}" }
+fn Found.judged(f: Found, today: str) -> Judgement {
+    .{ verdict: f.verdict, why: f.why.clone(), costs: .Some(f.costs.clone()), proof: [f.proof_id()], on: today.clone(), by: .Some("mktg") }
+}
+
+/// What the person and the agent do about it.
+priv struct Work { ours: str, needs: str, minutes: f64 }
+priv fn offer(part: str, title: str, w: Work, sign: str, stop: str) -> Offer {
+    .{ part: part.clone(), title: title.clone(), ours: w.ours.clone(), needs: w.needs.clone(), minutes: w.minutes, cost: 0.0, once: true, sign: sign.clone(), stop: stop.clone() }
+}
+priv fn seen_at(url: str, text: str, today: str) -> Proof { .Look { text: text.clone(), url: url.clone(), at: today.clone(), checked: true } }
+
+/// Pages that nobody looks for in a search, and that are never named as a fault.
+const NOT_NAMED: str = r"(?:^|[/_.-])(?:log-?in|log-?out|sign-?in|sign-?up|sign-?out|register|registration|account|auth|password|reset|cart|basket|checkout|order|payment|kasse|warenkorb|konto|panier|legal|privacy|terms|tos|conditions|cookies?|gdpr|refunds?|returns?|disclaimer|imprint|impressum|datenschutz|agb|mentions-legales)(?:$|[/_.-])"
+priv fn path_in(address: str) -> str { if core.site.address.read(address) is .Some(u) { u.path.clone() } else { address.clone() } }
+priv fn is_named(address: str) -> bool { !ground.rx.of(NOT_NAMED, "i").test(path_in(address)) }
+/// What a page may not say, whoever wrote it.
+priv fn may_stand(text: str) -> bool { !tag_or_link().test(text) && !text.contains("\u{2014}") }
+priv fn with_capital(text: str) -> str { let n = text.floor_char_boundary(1); "${std.text.ascii_upper_str(text[0..n].clone())}${text[n..text.len()]}" }
+priv fn in_a_week(today: str) -> str { core.days.plain(core.days.add(today, 7), today) }
+
+priv fn let_in(whom: str, can_change: bool) -> Work {
+    if can_change { .{ ours: "Take out the line that keeps $whom away, and check it from outside.", needs: "You read one line.", minutes: 2.0 } }
+    else { .{ ours: "Show you the setting that keeps $whom away, and check it from outside after you changed it.", needs: "You change one setting of your site.", minutes: 5.0 } }
+}
+
+priv fn closed_to_search(w: core.site.walk.Walk, can_change: bool, today: str) -> Option<Found> {
+    let closed = !w.lets_google(w.start)
+    if !closed && !w.seen.view_of().any({ s => s.address == w.start && s.page is .Some(p) && p.hidden }) { return .None }
+    let seen = if closed { seen_at(robots_file(w.start), "robots.txt closes the site to Google.", today) } else { seen_at(w.start, "The first page asks search engines to leave it out (noindex).", today) }
+    .Some(.{
+        part: "search", verdict: .Leaks, why: if closed { "Your site tells Google to stay away." } else { "The first page of your site tells Google to stay away." }
+        costs: "Nobody can find it there, not even by its name.", seen
+        offer: offer("search", "Let Google in", let_in("Google", can_change), "Google may open the site when I look again", "You want the site to stay hidden")
+    })
+}
+
+priv fn no_address(name: str, today: str) -> Found {
+    let line = core.say.one_line(name, 40)
+    let called = if may_stand(name) && line != "" { line } else { "your project" }
+    .{
+        part: "page", verdict: .Missing, why: "I found no page for $called.", costs: "Somebody who hears of it has nowhere to go."
+        seen: .Nothing { looked: "an address for $called, in this folder and in what you told me", url: .None, at: today.clone() }
+        offer: offer("page", "A page for $called", .{ ours: "Write one page from what is in this folder, and show it to you.", needs: "You read it.", minutes: 5.0 }, "Somebody who opens its address can say what it is for", "There is a page already. Then I only need its address")
+    }
+}
+
+const NO_CHANGE: str = "Your site does not let you change"
+
+priv fn dead_links(w: core.site.walk.Walk, faults: [core.seo.Finding], can_change: bool, today: str) -> Option<Found> {
+    let gone: Set<str> = Set.new()
+    for s in w.seen { if s.status is 404 | 410 { let _ = gone.insert(s.address.clone()) } }
+    // Each with the page that it stands on.
+    let dead: Vec<(str, str)> = []
+    for f in faults {
+        let .Some(to) = f.leads_to else { continue }
+        if !is_named(to) || !gone.contains(to) { continue }
+        let on = for page in f.on { if is_named(page) { break page.clone() } } else { continue }
+        dead.push((on, to.clone()))
+    }
+    let n = dead.len()
+    if n == 0 { return .None }
+    let many = core.numbers.in_words(n)
+    let named = core.seo.dead_link(dead[0].0, dead[0].1)
+    let rest = if n == 1 { "" } else { " ${with_capital(core.numbers.in_words(n - 1))} more ${if n == 2 { "link leads" } else { "links lead" }} nowhere too." }
+    // An address is somebody else's text, and can be longer than a sentence.
+    let why = if ground.text.units(named) + ground.text.units(rest) < 160 && may_stand(named) { "$named.$rest" } else { "${with_capital(many)} ${if n == 1 { "link on your site leads" } else { "links on your site lead" }} nowhere." }
+    let ways: Vec<str> = ["${core.seo.bare(on)} to ${core.seo.bare(to)}" for (on, to) in dead]
+    let how = if n == 1 {
+        let work = if can_change { Work { ours: "Point it at a page that is there.", needs: "You read where it leads now.", minutes: 2.0 } } else { Work { ours: "Find the page that it should lead to, and write down what to change.", needs: "You change one link on your site.", minutes: 5.0 } }
+        offer("page", "A link that leads nowhere", work, "It opens a page by ${in_a_week(today)}", "$NO_CHANGE it")
+    } else {
+        let work = if can_change { Work { ours: "Point each of them at a page that is there.", needs: "You read where they lead now.", minutes: 2.0 } } else { Work { ours: "Find the page that each of them should lead to, and write down what to change.", needs: "You change $many links on your site.", minutes: 10.0 } }
+        offer("page", "Links that lead nowhere", work, "All $many open a page by ${in_a_week(today)}", "$NO_CHANGE them")
+    }
+    .Some(.{
+        part: "page", verdict: .Leaks, why, costs: "Somebody clicks and gets an error."
+        seen: seen_at(dead[0].0, core.say.one_line("$n ${if n == 1 { "link leads" } else { "links lead" }} nowhere: ${std.text.join(ways, ", ")}", 200), today), offer: how
+    })
+}
+
+const FEWEST_WITH_ONE_NAME: u64 = 3
+priv fn one_name(w: core.site.walk.Walk, faults: [core.seo.Finding], can_change: bool, today: str) -> Option<Found> {
+    let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let next = ground.rx.of(r"\/page\/\d+\/?$", "")
+    for s in w.seen {
+        let .Some(p) = s.page else { continue }
+        let path = path_in(s.address)
+        // The second page of a list, and one page asked for in two ways, are rightly called the same.
+        if !is_named(s.address) || next.test(path) || !faults.any({ f => f.id == "same-title" && f.address == s.address }) { continue }
+        let all = groups.get_cloned(p.title) ?? []
+        if !all.view_of().any({ a => path_in(a) == path }) { all.push(s.address.clone()) }
+        groups.insert(p.title.clone(), all)
+    }
+    let (title, pages): (str, Vec<str>) = ("", [])
+    groups.for_each({ t, all => if all.len() > pages.len() { title = t.clone(); pages = all.clone() } })
+    let n = pages.len()
+    if n < FEWEST_WITH_ONE_NAME { return .None }
+    let many = core.numbers.in_words(n)
+    // The name is somebody else's text. One that cannot stand on the page is left out of the sentence.
+    let why = if ground.text.units(title) <= 80 && may_stand(title) { "are all called \"$title\"" } else { "all have the same name" }
+    let ours = "Write a name for each of the $many pages that says what is on it."
+    let work = if can_change { Work { ours, needs: "You read $many names.", minutes: 2.0 } } else { Work { ours, needs: "You paste $many names into your site.", minutes: 10.0 } }
+    .Some(.{
+        part: "search", verdict: .Leaks, why: "${with_capital(many)} pages of your site $why.", costs: "Nobody can see in Google what is on them."
+        seen: seen_at(pages[0], "$n pages have the same name: \"${core.say.one_line(title, 120)}\"", today)
+        offer: offer("search", "A name for each page", work, "All $many pages have their own name by ${in_a_week(today)}", "$NO_CHANGE them")
+    })
+}
+
+priv fn closed_to_assistants(w: core.site.walk.Walk, can_change: bool, today: str) -> Option<Found> {
+    let .Some(robots) = w.robots else { return .None }
+    let away = core.site.readers.kept_out(robots, w.start)
+    if away.len() == 0 { return .None }
+    let last = away[away.len() - 1].clone()
+    let one = away.len() == 1
+    let whom = if one { last.clone() } else { "${std.text.join(away.slice(0, away.len() - 1), ", ")} and $last" }
+    .Some(.{
+        part: "ai", verdict: .Leaks, why: if one { "Your site turns $whom's reader away." } else { "Your site turns the readers of $whom away." }
+        costs: "Asked about you, ${if one { "it has" } else { "they have" }} to guess.", seen: seen_at(robots_file(w.start), "robots.txt closes the site to $whom.", today)
+        offer: offer("ai", if one { "Let $whom read your site" } else { "Let AI assistants read your site" }, let_in(whom, can_change), "They may open the site when I look again", "You want to keep them out")
+    })
+}
+
+/// Every rule that is true, the gravest first, and one for each part.
+fn SiteSeen.gaps(s: SiteSeen, today: str) -> Vec<Found> {
+    let .Some(w) = s.walk else { return [no_address(s.name, today)] }
+    let faults = core.seo.find_faults(w)
+    let out: Vec<Found> = []
+    for one in [closed_to_search(w, s.can_change, today), dead_links(w, faults, s.can_change, today), one_name(w, faults, s.can_change, today), closed_to_assistants(w, s.can_change, today)] {
+        if one is .Some(f) && !out.view_of().any({ o => o.part == f.part }) { out.push(f.clone()) }
+    }
+    out
+}
+
+const DAYS_QUIET: i64 = 60
+/// The day of their newest post, when they are quiet in every place they link to. One that nobody could read may be the
+/// one where they post.
+fn quiet_since(profiles: [ProfileSeen], today: str) -> Option<str> {
+    let last = ""
+    for p in profiles { let .Some(day) = p.last else { return .None }; if last == "" || core.days.is_after(day, last) { last = day.clone() } }
+    if last == "" || core.days.between(last, today) < DAYS_QUIET { .None } else { .Some(last) }
+}

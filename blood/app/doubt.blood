@@ -1,0 +1,62 @@
+/// What the CMO is not sure of, as a quiet note where the words stand. One press answers it, and nobody has to.
+namespace studio
+
+@derive(std.Json)
+pub struct DoubtsAnswer { data: OpenDoubts }
+@derive(std.Json)
+pub struct OpenDoubts { doubts: Vec<core.doubts.Doubt> = [] }
+
+@derive(Copy, Eq)
+pub enum DoubtMsg { Right { id: i64 }, Wrong { id: i64 }, Write { id: i64, at: ui.Id }, Leave { id: i64 }, Say { id: i64 } }
+
+/// Its own words to one of them, as they are typed.
+fn doubt_field(id: i64) -> str { "doubt $id" }
+
+/// Without those the person has just answered.
+priv fn Studio.still_asks(s: Studio, d: core.doubts.Doubt) -> bool { !s.is_doing({ one => one is .Doubt { id, .. } && id == d.id }) }
+pub fn Studio.doubts_on_post(s: Studio, post: u64) -> Vec<core.doubts.Doubt> { [d.clone() for d in s.doubts if d.post == .Some(post.to_i64()) && s.still_asks(d)] }
+pub fn Studio.doubts_on_file(s: Studio, file: str) -> Vec<core.doubts.Doubt> { [d.clone() for d in s.doubts if d.file == .Some(file.clone()) && s.still_asks(d)] }
+pub fn Studio.doubts_on_move(s: Studio, id: str) -> Vec<core.doubts.Doubt> { [d.clone() for d in s.doubts if d.plan == .Some(id.clone()) && s.still_asks(d)] }
+
+pub fn doubt_notes(s: Studio, mut v: ui.View<Msg>, all: Vec<core.doubts.Doubt>, room: f32, pad: ui.Insets) {
+    if all.len() == 0 { return }
+    v.col("doubts", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad }) { mut v => for d in all { doubt_note(s, mut v, d, room - pad.left - pad.right) } }
+}
+
+priv fn doubt_note(s: Studio, mut v: ui.View<Msg>, d: core.doubts.Doubt, room: f32) {
+    let look = s.look
+    let id = d.id
+    v.col("doubt-$id", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.describe(0u8, "Not sure about ${d.words}")
+        let at = v.scope_id()
+        flow(mut v, "why", [Bit { text: "Not sure about", ink: look.ink_3, after: 4.0 }, Bit { text: "“${d.words}”.", ink: look.ink_2, after: 4.0 }, Bit { text: d.why.clone(), ink: look.ink_3 }], room, 13.0, LINE)
+        if s.typed.lookup(doubt_field(id)) is .Some(text) {
+            say_line(s, mut v, "", "Say what is right", text, .Doubt { what: .Say { id } }, .Doubt { what: .Leave { id } }) { move text => .Typed { what: doubt_field(id), text } }
+            return
+        }
+        v.row("answers", ui.Box { w: .Fill, h: .Fixed(LINE), gap: 16.0, align: .Center }) { mut v =>
+            link_of(mut v, "right", "Right", TEXT, 13.0, look.ink_2, .Doubt { what: .Right { id } })
+            link_of(mut v, "wrong", "Wrong", TEXT, 13.0, look.ink_2, .Doubt { what: .Wrong { id } })
+            link_of(mut v, "say", "Say more", TEXT, 13.0, look.ink_2, .Doubt { what: .Write { id, at } })
+        }
+    }
+}
+
+pub fn Studio.on_doubt(mut s: Studio, what: DoubtMsg) {
+    match what {
+        .Right { id } => s.do_once(.Doubt { id, answer: "right", words: "" })
+        .Wrong { id } => s.do_once(.Doubt { id, answer: "wrong", words: "" })
+        .Write { id, at } => { let _ = s.typed.insert(doubt_field(id), ""); s.takes = .Some(under(at, ["say", "field", "words"])) }
+        .Leave { id } => { let _ = s.typed.remove(doubt_field(id)) }
+        .Say { id } => {
+            let words: str = (s.typed.lookup(doubt_field(id)) ?? "").trim().clone()
+            if !words.is_empty() { s.do_once(.Doubt { id, answer: "said", words }) }
+        }
+    }
+}
+
+/// `is_kept`: the note is gone. Otherwise it stands there again, with the words they typed.
+pub fn Studio.doubt_settled(mut s: Studio, id: i64, is_kept: bool) {
+    if is_kept { let _ = s.typed.remove(doubt_field(id)); s.doubts = [d.clone() for d in s.doubts if d.id != id] }
+    s.asks.push(.Doubts)
+}

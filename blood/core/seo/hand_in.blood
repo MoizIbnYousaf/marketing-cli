@@ -1,0 +1,89 @@
+/// Numbers that came from somewhere else. An agent may have its own tools, such as OpenSEO's, or the person pastes from
+/// a service they pay for.
+namespace core.seo
+
+/// What a field of a row holds.
+@derive(std.Copy)
+enum Kind { Words, Text, Link, Number, Place, Yes, Sites }
+struct Field { priv name: str, priv kind: Kind, priv needed: bool = false }
+
+pub const HAND_INS: [str; 4] = ["found", "ideas", "places", "links"]
+priv fn fields_of(what: str) -> Vec<Field> {
+    match what {
+        "found" => [.{ name: "words", kind: .Words, needed: true }, .{ name: "place", kind: .Place, needed: true }, .{ name: "page", kind: .Link }, .{ name: "volume", kind: .Number }, .{ name: "difficulty", kind: .Number }, .{ name: "cpc", kind: .Number }]
+        "ideas" => [.{ name: "words", kind: .Words, needed: true }, .{ name: "volume", kind: .Number }, .{ name: "difficulty", kind: .Number }, .{ name: "intent", kind: .Text }, .{ name: "cpc", kind: .Number }]
+        "places" => [.{ name: "words", kind: .Words, needed: true }, .{ name: "place", kind: .Place }, .{ name: "page", kind: .Link }, .{ name: "sites", kind: .Sites }]
+        _ => [.{ name: "from", kind: .Link, needed: true }, .{ name: "to", kind: .Link, needed: true }, .{ name: "words", kind: .Text }, .{ name: "follow", kind: .Yes }, .{ name: "since", kind: .Text }]
+    }
+}
+/// What a row holds, for whoever is about to send some.
+pub fn row_says(what: str) -> str { std.text.join([if f.needed { f.name.clone() } else { "${f.name}?" } for f in fields_of(what)], ", ") }
+
+priv fn is_text(v: std.json.Value, most: u64) -> bool { v.as_str() is .Some(t) && ground.text.trim(t) != "" && ground.text.units(t) <= most && !ground.rx.of(r"\p{Cc}", "u").test(t) }
+priv fn as_number(v: std.json.Value) -> Option<f64> { if v is .Number { value } { ground.text.number(value.text) } else { .None } }
+priv fn is_amount(v: std.json.Value) -> bool { as_number(v) is .Some(n) && std.f64.is_finite(n) && n >= 0.0 }
+priv fn Kind.is(k: Kind, v: std.json.Value) -> bool {
+    match k {
+        .Words => is_text(v, LONGEST)
+        .Text => is_text(v, 400)
+        .Link => is_text(v, 2000) && v.as_str() is .Some(t) && core.site.address.read(t) is .Some(_)
+        .Number => is_amount(v)
+        .Place => as_number(v) is .Some(n) && n >= 1.0 && n <= 1000.0
+        .Yes => v.as_bool() is .Some(_)
+        .Sites => v is .List { .. } && core.shape.items(v).len() <= 10 && core.shape.items(v).all({ s => is_text(s, 253) })
+    }
+}
+
+/// Everything that is wrong in one row.
+priv fn wrong_in(fields: [Field], row: std.json.Value) -> Vec<str> {
+    if !core.shape.is_object(row) { return ["is not a row"] }
+    let out: Vec<str> = []
+    for name in core.shape.names(row) {
+        if !fields.any({ f => f.name == name }) { out.push("has \"${ground.text.first_units(name, 40)}\", which is not one of ${std.text.join([f.name.clone() for f in fields], ", ")}") }
+    }
+    for f in fields {
+        let v = core.shape.child(row, f.name)
+        if if v is .Null { f.needed } else { !f.kind.is(v) } { out.push("needs a ${f.name} that is right") }
+    }
+    out
+}
+
+const MOST_ROWS_IN: u64 = 200
+/// As many faults as one answer names.
+const MOST_FAULTS: u64 = 12
+
+priv fn link_or_none(row: std.json.Value, key: str) -> Option<str> { if core.shape.text(row, key) is .Some(t) { .Some(ground.text.trim(t)) } else { .None } }
+
+/// Keeps the rows as the numbers of `source`. A refusal names every fault. `dry`: only looks whether they can be kept.
+pub fn hand_in(root: str, what: str, source: str, given: std.json.Value, dry: bool) needs { ground.files.Turns, Knows } fails { core.Refusal } {
+    let me = mine(root)?
+    let bad: Vec<str> = []
+    if !ground.rx.of("^[a-z\\d][a-z\\d .-]{0,39}$$", "i").test(source) { bad.push("Say where the numbers come from with --source, such as openseo") }
+    let rows = core.shape.list(given, "rows")
+    if !(core.shape.child(given, "rows") is .List { .. }) || rows.len() > MOST_ROWS_IN { bad.push("Send { \"rows\": [...] } with at most $MOST_ROWS_IN rows") } else {
+        let fields = fields_of(what)
+        for i in 0..rows.len() { for w in wrong_in(fields, rows[i]) { if bad.len() < MOST_FAULTS { bad.push("Row ${i + 1} $w") } } }
+    }
+    let (links, sites) = (core.shape.child(given, "links"), core.shape.child(given, "sites"))
+    if what == "links" && !(is_amount(links) && is_amount(sites)) { bad.push("Links need { \"links\": 120, \"sites\": 30, \"rows\": [...] }") }
+    if bad.len() > 0 { fail core.invalid(std.text.join(bad, "; "), []) }
+    if dry { return }
+    let at = core.now()
+    match what {
+        "ideas" => add_ideas(root, [Idea { words: as_search(core.shape.said(r, "words")), volume: core.shape.number(r, "volume"), difficulty: core.shape.number(r, "difficulty"), intent: link_or_none(r, "intent"), cpc: core.shape.number(r, "cpc"), from: source.clone(), at: at.clone(), source: source.clone() } for r in rows])?
+        "found" => {
+            let kept = [FoundRow { words: as_search(core.shape.said(r, "words")), place: core.shape.number(r, "place") ?? 0.0, page: link_or_none(r, "page"), shown: .None, clicks: .None, volume: core.shape.number(r, "volume"), difficulty: core.shape.number(r, "difficulty"), cpc: core.shape.number(r, "cpc") } for r in rows]
+            let total: Option<f64> = if is_amount(core.shape.child(given, "total")) { core.shape.number(given, "total") } else { .None }
+            FOUND.put(root, at, ground.js.of(Found { at: at.clone(), source: source.clone(), counted: false, site: me.site.clone(), total: total ?? kept.len().to_f64(), clicks: .None, days: [], rows: kept }))?
+        }
+        "places" => {
+            let kept = [PlaceRow { words: as_search(core.shape.said(r, "words")), place: core.shape.number(r, "place"), page: link_or_none(r, "page"), sites: core.shape.texts(r, "sites") } for r in rows]
+            PLACES.put(root, at, ground.js.of(Places { at: at.clone(), source: source.clone(), country: me.country.clone(), site: me.site.clone(), rows: kept }))?
+        }
+        _ => {
+            let kept = [core.searches.Link { from: core.shape.said(r, "from"), to: core.shape.said(r, "to"), words: link_or_none(r, "words") ?? "", follow: core.shape.child(r, "follow").as_bool(), since: link_or_none(r, "since") } for r in rows]
+            let broken: Option<f64> = if is_amount(core.shape.child(given, "broken")) { core.shape.number(given, "broken") } else { .None }
+            LINKS.put(root, at, ground.js.of(Links { at: at.clone(), source: source.clone(), site: me.host.clone(), links: as_number(links) ?? 0.0, sites: as_number(sites) ?? 0.0, broken, rows: kept }))?
+        }
+    }
+}

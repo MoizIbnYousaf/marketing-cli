@@ -1,0 +1,59 @@
+/// `mktg release`: the next version of this package, and with the person's yes on npm. The steps are [[core.release]]'s.
+namespace mktg.release
+
+@derive(std.Json)
+struct Told {
+    version_old: str, version_new: str, bump_type: core.release.Bump, tests_passed: bool, tests_skipped: bool, changelog_entries: Vec<core.release.Change>
+    committed: bool, tagged: bool, npm_published: bool, dry_run: bool, ok: bool, failed_stage: Option<core.release.Stage>, recovery: Vec<str>, next_steps: Vec<str>
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let word = c.words.get_cloned(0) ?? "patch"
+    let .Some(bump) = core.release.bump_of(word) else { fail core.invalid("Invalid bump type: ${std.json.encode(word.clone())}", ["Valid: patch, minor, major", "mktg release patch --dry-run --json"]) }
+    let p = core.release.plan(c.shared.cwd, bump)?
+    if c.shared.dry { return told(p, .None) }
+    if c.has("--skip-publish") {
+        p.ready(false)?
+        return told(p, .Some(p.made(false)?))
+    }
+    let given = core.gate.Ask {
+        // Not in the project: its tree has to stay clean.
+        place: .Computer { home: mktg.place.home() }, subject: "release", kind: .Sends, about: ["A release on npm"]
+        say: "Shall I publish this version on npm, for everybody? It cannot be taken back."
+    }.granted(c.yes(), { =>
+        let ready = try p.ready(true)
+        match ready { .Ok(_) => .Ok(core.gate.Seen { leaves: [.{ what: "Version ${p.new} on npm", parts: parts(p) }] }), .Err(r) => .Err(r.clone()) }
+    })?
+    let made = try p.made(true)
+    given.came(match made {
+        .Ok(m) => match m.on_npm {
+            .Yes => "Version ${p.new} is on npm.", .No => "It is not on npm: ${m.recovery.get_cloned(0) ?? "it stopped before"}"
+            .Unsure => "Nobody knows if version ${p.new} is on npm: ${m.recovery.get_cloned(0) ?? "no answer"}"
+        }
+        .Err(r) => "It is not on npm: ${r.message}"
+    })
+    told(p, .Some(made?))
+}
+
+priv fn parts(p: core.release.Plan) -> Map<str, str> needs { std.sys.Env } {
+    let parts: Map<str, str> = Map.new()
+    parts.insert("project", p.root.clone())
+    parts.insert("version", "${p.new}, after ${p.old}")
+    parts.insert("commit", p.head.clone())
+    parts.insert("changes", if p.changes.is_empty() { "none that are worth a line" } else { std.text.join(["${c.kind}: ${c.subject}" for c in p.changes], "\n") })
+    if core.release.skips_tests() { parts.insert("tests", "not run, because MKTG_RELEASE_SKIP_TESTS is set") }
+    parts
+}
+
+/// `made`: `None` when it was only looked at.
+priv fn told(p: core.release.Plan, made: Option<core.release.Made>) -> mktg.output.Done needs { std.sys.Env } {
+    let is_dry = made is .None
+    let m = made.clone() ?? core.release.Made {}
+    let ok = m.failed is .None
+    let out = Told {
+        version_old: p.old.clone(), version_new: p.new.clone(), bump_type: p.bump, tests_passed: true, tests_skipped: is_dry || core.release.skips_tests(), changelog_entries: p.changes.clone()
+        committed: !is_dry, tagged: m.tagged, npm_published: m.on_npm == .Yes, dry_run: is_dry, ok, failed_stage: m.failed, recovery: m.recovery.clone(), next_steps: m.next.clone()
+    }
+    .{ json: ground.js.compact(ground.js.of(out)), exit: if ok { 0 } else { 4 } }
+}

@@ -1,0 +1,121 @@
+/// Made for you: what its words say, where a link leads, and that it draws whatever came.
+namespace studio
+
+priv fn thing(id: str, kind: str) -> Made { Made { id: id.clone(), path: "marketing/$id.html", kind: kind.clone(), name: "Winter $id", changed_at: "2026-12-23T14:30:00Z" } }
+priv fn made_of(things: Vec<Made>) -> Studio {
+    let s = studio()
+    s.made_now.list = .Some(MadeList { made: things.clone() })
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/made" }, mut cmds)
+    let _ = cmds.len()
+    s
+}
+priv fn open_page(id: str) -> MadeOpen {
+    MadeOpen { id: id.clone(), path: "marketing/$id.html", kind: "page", name: "Winter", changed_at: "2026-12-23T14:30:00Z", version: "v2", frame: "/shut/aaaa/marketing/$id.html" }
+}
+
+test "the list says how much there is, and each thing what it is" {
+    assert MadeList {}.says() == "Nothing here yet"
+    assert MadeList { made: [thing("a", "page"), thing("b", "picture"), thing("c", "page")] }.says() == "2 pages and 1 picture"
+    let clock = studio().clock
+    assert thing("a", "video").note(clock).starts_with("Video, Today")
+    assert Made { look: "faults", ..thing("a", "page") }.note(clock).starts_with("Page with faults, ")
+}
+
+test "where a link leads is said, and only what a person can open is opened" {
+    let all: Vec<Made> = [Made { path: "marketing/menu.html", ..thing("menu", "page") }, Made { path: "marketing/team/index.html", ..thing("team", "page") }]
+    assert leads_to("https://harborcoffee.example/order?x=1", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "harborcoffee.example", to: .Some("https://harborcoffee.example/order?x=1") })
+    assert leads_to("mailto:hi@harborcoffee.example?subject=x", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "hi@harborcoffee.example", to: .None })
+    assert leads_to("javascript:alert(1)", "/shut/aaaa/marketing/a.html", all) is .None && leads_to("file:///etc/passwd", "/shut/aaaa/marketing/a.html", all) is .None
+    assert leads_to("http://localhost:3001/shut/aaaa/marketing/menu.html#top", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "Winter menu", to: .Some("/made/menu") })
+    assert leads_to("http://localhost:3001/shut/aaaa/marketing/team", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "Winter team", to: .Some("/made/team") })
+    assert leads_to("http://localhost:3001/shut/aaaa/marketing/none.html", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "a page that is not there yet", to: .None })
+    assert leads_to("http://localhost:3001/api/posts", "/shut/aaaa/marketing/a.html", all) == .Some(LinkTo { name: "a page that is not there yet", to: .None })
+}
+
+test "a page is laid out as wide as on a phone or a computer, and drawn smaller where there is less room" {
+    assert page_room(.PhonePage, 1_000.0) == (390.0, 1.0)
+    assert page_room(.Page, 720.0) == (720.0, 0.5)
+    assert page_room(.Media, 720.0) == (720.0, 1.0)
+    assert page_room(.Page, 0.0) == (0.0, 1.0)
+}
+
+test "it is asked onto the website once, and not with faults" {
+    let m = open_page("a")
+    let asked = Remark { id: 1, text: ONTO_SITE, pictures: 0, part: "", stands: "Sent", answer: .None }
+    assert may_go_onto_site(m, []) && !may_go_onto_site(m, [asked.clone()]) && may_go_onto_site(m, [Remark { answer: .Some("Done"), ..asked.clone() }])
+    assert !may_go_onto_site(MadeOpen { look: "faults", ..m.clone() }, []) && !may_go_onto_site(MadeOpen { coming: true, ..m.clone() }, []) && !may_go_onto_site(MadeOpen { kind: "video", ..m.clone() }, [])
+}
+
+test "words that were begun go along to another part, and stay with their page" {
+    let s = made_of([thing("a", "page")])
+    let _ = s.made_now.known.insert("a", open_page("a"))
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/made/a" }, mut cmds)
+    s.arrive()
+    s.on_made(.About, mut cmds)
+    let all = s.made_field()
+    let _ = s.typed.insert(all.clone(), "Calmer")
+    s.say_of_made(AboutMade { label: "Heading" })
+    assert s.typed.lookup(all) is .None && s.typed.lookup(s.made_field()) == .Some("Calmer")
+    s.close_made()
+    assert s.made_field().is_empty()
+    on(mut s, .Go { to: "/" }, mut cmds)
+    s.arrive()
+    on(mut s, .Go { to: "/made/a" }, mut cmds)
+    s.arrive()
+    assert s.made_now.about == .Some(AboutMade { label: "Heading" })
+}
+
+test "a field that they closed stays closed when the words of the last time come, and one of the last time opens" {
+    let s = made_of([thing("a", "page")])
+    let _ = s.made_now.known.insert("a", open_page("a"))
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/made/a" }, mut cmds)
+    s.arrive()
+    s.on_made(.About, mut cmds)
+    let field = s.made_field()
+    let _ = s.typed.insert(field.clone(), "Calmer")
+    let disk = std.json.encode(s.unsent(AllUnsent {}))
+    s.close_made()
+    s.recalled_words("{}")
+    s.recalled_words(disk)
+    assert s.made_now.about is .None && s.typed.lookup(field) == .Some("Calmer")
+    // Another window, which has typed nothing yet.
+    let _ = s.typed.remove(field)
+    s.recalled_words(disk)
+    assert s.made_field() == field && s.typed.lookup(field) == .Some("Calmer")
+}
+
+test "it draws with nothing, with half and with ten thousand" {
+    let s = made_of([])
+    assert all_said(s, 1_280.0).contains(NOTHING_MADE)
+    s.made_now.list = .None
+    let _ = drawn(s, 1_280.0)
+    let many: Vec<Made> = []
+    for i in 0..10_000 { many.push(Made { name: ODD[i % 16].clone(), changed_at: MOMENTS[i % 6].clone(), ..thing("p$i", if i % 3 == 0 { "picture" } else { "page" }) }) }
+    let _ = drawn(made_of(many), 1_280.0)
+    let _ = drawn(made_of(many), 480.0)
+    let one = made_of([])
+    let _ = one.made_now.known.insert("a", MadeOpen { name: "", before: .Some(MadeBefore { version: "v1", at: "tomorrow", frame: "" }), changes: [core.seen.Shift { name: "Heading", before: .None, after: .None }], ..open_page("a") })
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut one, .Go { to: "/made/a/changed" }, mut cmds)
+    one.arrive()
+    assert all_said(one, 1_280.0).contains(ONLY_LOOK)
+    let _ = drawn(one, 480.0)
+}
+
+test "a narrow pane uses a phone preview without losing the desktop choice" {
+    let s = made_of([thing("a", "page")])
+    s.made_now.stage = .Some(ui.Rect { x: 0.0, y: 100.0, w: 420.0, h: 740.0 })
+    s.wide = 420.0
+    assert s.made_phone() && s.page_scale() == (390.0, 1.0)
+    assert !s.made_now.is_phone
+    s.wide = 560.0
+    assert s.made_phone()
+    s.wide = 561.0
+    assert !s.made_phone()
+    s.made_now.is_phone = true
+    s.wide = 1_280.0
+    assert s.made_phone() && s.page_scale() == (390.0, 1.0)
+}

@@ -1,0 +1,54 @@
+/// What they gave us to start from: the address of a site, a folder, or a sentence about the business.
+namespace core.start
+
+const ADDRESS: str = r"^(?:https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/\S*)?|localhost(?::\d+)?(?:\/\S*)?)$"
+const LOCAL: str = r"^(?:localhost|127\..*|10\..*|192\.168\..*|172\.(?:1[6-9]|2\d|3[01])\..*|0\.0\.0\.0|\[?::1\]?|.*\.(?:local|localhost))$"
+const MOST_SAID: u64 = 1_000
+
+/// `local`: they gave an address that nobody else can open.
+struct Asked { source: Source = Source {}, local: bool = false }
+fn Asked.is_empty(a: Asked) -> bool { !a.local && a.source.url is .None && a.source.folder is .None && a.source.said is .None }
+
+/// Each line once, in the order they said it.
+fn also_said(before: Option<str>, now: Option<str>) -> Option<str> {
+    let lines: Vec<str> = []
+    for text in [before.clone(), now.clone()] { if text is .Some(t) { for l in t.split("\n") { if !lines.contains(l) { lines.push(l.clone()) } } } }
+    let all = std.text.join(lines, "\n")
+    if all == "" { .None } else { .Some(all) }
+}
+
+/// "tide.example", "https://tide.example/about", a folder, or a sentence about the business. What is there as a folder is one.
+fn read_source(root: str, given: [str]) -> Asked needs { std.sys.Fs } fails { core.Refusal } {
+    let out = Asked {}
+    let address = ground.rx.of(ADDRESS, "i")
+    let around = ground.rx.of("^[\"'(<]+|[\"')>.,;:!?]+$$", "g")
+    let addresses: Vec<str> = []
+    for raw in given {
+        let one = ground.text.trim(raw)
+        if one == "" { continue }
+        let at = core.project.resolve(root, one)
+        if core.disk.is_folder(at) {
+            if out.source.folder is .Some(_) { fail stop("Name one folder, not two") }
+            let from_here = std.path.relative(root, at)
+            out.source.folder = .Some(if from_here == "" { "." } else { from_here })
+        } else if address.test(one) { addresses.push(one) } else if ground.rx.of(r"\s", "").test(one) {
+            let said = core.person.flat(one)
+            out.source.said = also_said(out.source.said, .Some(ground.text.first_units(said, MOST_SAID)))
+            // "my shop is odasoven.example" holds both.
+            for word in said.split(" ") {
+                let bare = around.replace_all(word, { _ => "" })
+                if address.test(bare) { addresses.push(bare); break }
+            }
+        } else { fail core.invalid("${std.json.encode(one)} is neither a folder here nor a web address", ["Give the address of the site, a folder, or one sentence in quotes about what they sell"]) }
+    }
+    if addresses.len() > 1 { fail stop("Name one web address, not two") }
+    for one in addresses {
+        let full = if core.address.is_web(one) { one.clone() } else { "https://$one" }
+        if (try std.url.parse(full)).ok() is .Some(u) && ground.rx.of(LOCAL, "i").test(u.host) { out.local = true; continue }
+        let u = core.public.url(full) catch { core.public.Closed { why } => fail core.invalid("$one cannot be read: $why", ["Use the address people open in their browser"]) }
+        // It is kept in the project and shown to people.
+        if u.userinfo != "" { fail core.invalid("That address has a name or password in it", ["Use the address without it. A page behind a login cannot be read"]) }
+        out.source.url = .Some(ground.text.without_end(u.text, "/"))
+    }
+    out
+}

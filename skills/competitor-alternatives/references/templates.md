@@ -1,223 +1,59 @@
-# Section Templates for Competitor Pages
+# The other two pages, and moving over
 
-Ready-to-use templates for each section of competitor comparison pages.
+Read this when the page is "alternatives to them" or "two others side by side", or when moving over is a real obstacle. The rules for facts and fairness are the same as in the main file.
 
-## Contents
-- TL;DR Summary
-- Paragraph Comparison (Not Just Tables)
-- Feature Comparison Section
-- Pricing Comparison Section
-- Service & Support Comparison
-- Who It's For Section
-- Migration Section
-- Social Proof Section
-- Comparison Table Best Practices (beyond checkmarks, organize by category, include ratings where useful)
+## Alternatives to them
 
-## TL;DR Summary
-
-Start every page with a quick summary for scanners:
+For somebody who wants to leave a known name, or finds it too dear before starting.
 
 ```markdown
-**TL;DR**: [Competitor] excels at [strength] but struggles with [weakness].
-[Your product] is built for [your focus], offering [key differentiator].
-Choose [Competitor] if [their ideal use case]. Choose [You] if [your ideal use case].
+# <Alternatives to Tide Roasters: five, and who each is for>
+
+**Short answer.** <For offices: A. For the lowest price: B. If you never want to think about it: us.>
+We are <Harbor Coffee>, number <n> on this list. Checked on <day>.
+
+## Why people look for something else
+- <a reason several people gave, with the place where they said it>
+
+## When to stay with <Tide Roasters>
+<The case in which leaving makes no sense.>
+
+## The alternatives
+### <Name>: for <one exact kind of buyer>
+<What it does differently. Price for the same case, with the day. What it does not do.>
+
+## All of them beside each other
+<One table: the case, the price, the thing that decides. No more than six rows.>
 ```
 
----
+- **Four to six, each for a different buyer.** If two are for the same one, take the better one. If you cannot say a good word about one, leave it out.
+- **Say which one is ours**, at the top. First place is allowed for the buyer we name, and only there.
+- **Really look at each one.** A list of names from other lists helps nobody.
+- **Do not forget the simple ones.** The supermarket, a spreadsheet, or nothing at all are alternatives too.
 
-## Paragraph Comparison (Not Just Tables)
+## Two others side by side
 
-For each major dimension, write a paragraph:
+For somebody who compares two known names and has not heard of us.
 
-```markdown
-## Features
+- Compare the two as if we did not exist. That is four fifths of the page, and it needs a real answer.
+- Then one part: "A third way", for whom, and why. One paragraph and one link.
+- Say at the top that we sell something of this kind too.
+- Take this page only when we really are an option for the same person. Otherwise it brings readers who leave.
 
-[Competitor] offers [description of their feature approach].
-Their strength is [specific strength], which works well for [use case].
-However, [limitation] can be challenging for [user type].
+## Moving over
 
-[Your product] takes a different approach with [your approach].
-This means [benefit], though [honest tradeoff].
-Teams who [specific need] often find this more effective.
-```
+A buyer who has something already asks "how hard is it?" before "is it better?".
 
----
+| Say | Example |
+|---|---|
+| What comes along | Address, how much they drink, the kinds they like |
+| What is lost | Points in the old shop |
+| What they do themselves, and how long it takes | Cancel there before the 25th. Three minutes |
+| What we do for them | First bag arrives before the last one there is empty |
+| What it costs while both run | Nothing, or how much |
 
-## Feature Comparison Section
+Try it once yourself before you write a time down. Is it hard? Say that, and what makes it worth it.
 
-Go beyond checkmarks:
+## Several of these pages
 
-```markdown
-## Feature Comparison
-
-### [Feature Category]
-
-**[Competitor]**: [2-3 sentence description of how they handle this]
-- Strengths: [specific]
-- Limitations: [specific]
-
-**[Your product]**: [2-3 sentence description]
-- Strengths: [specific]
-- Limitations: [specific]
-
-**Bottom line**: Choose [Competitor] if [scenario]. Choose [You] if [scenario].
-```
-
----
-
-## Pricing Comparison Section
-
-```markdown
-## Pricing
-
-| | [Competitor] | [Your Product] |
-|---|---|---|
-| Free tier | [Details] | [Details] |
-| Starting price | $X/user/mo | $X/user/mo |
-| Business tier | $X/user/mo | $X/user/mo |
-| Enterprise | Custom | Custom |
-
-**What's included**: [Competitor]'s $X plan includes [features], while
-[Your product]'s $X plan includes [features].
-
-**Total cost consideration**: Beyond per-seat pricing, consider [hidden costs,
-add-ons, implementation]. [Competitor] charges extra for [X], while
-[Your product] includes [Y] in base pricing.
-
-**Value comparison**: For a 10-person team, [Competitor] costs approximately
-$X/year while [Your product] costs $Y/year, with [key differences in what you get].
-```
-
----
-
-## Service & Support Comparison
-
-```markdown
-## Service & Support
-
-| | [Competitor] | [Your Product] |
-|---|---|---|
-| Documentation | [Quality assessment] | [Quality assessment] |
-| Response time | [SLA if known] | [Your SLA] |
-| Support channels | [List] | [List] |
-| Onboarding | [What they offer] | [What you offer] |
-| CSM included | [At what tier] | [At what tier] |
-
-**Support quality**: Based on [G2/Capterra reviews, your research],
-[Competitor] support is described as [assessment]. Common feedback includes
-[quotes or themes].
-
-[Your product] offers [your support approach]. [Specific differentiator like
-response time, dedicated CSM, implementation help].
-```
-
----
-
-## Who It's For Section
-
-```markdown
-## Who Should Choose [Competitor]
-
-[Competitor] is the right choice if:
-- [Specific use case or need]
-- [Team type or size]
-- [Workflow or requirement]
-- [Budget or priority]
-
-**Ideal [Competitor] customer**: [Persona description in 1-2 sentences]
-
-## Who Should Choose [Your Product]
-
-[Your product] is built for teams who:
-- [Specific use case or need]
-- [Team type or size]
-- [Workflow or requirement]
-- [Priority or value]
-
-**Ideal [Your product] customer**: [Persona description in 1-2 sentences]
-```
-
----
-
-## Migration Section
-
-```markdown
-## Switching from [Competitor]
-
-### What transfers
-- [Data type]: [How easily, any caveats]
-- [Data type]: [How easily, any caveats]
-
-### What needs reconfiguration
-- [Thing]: [Why and effort level]
-- [Thing]: [Why and effort level]
-
-### Migration support
-
-We offer [migration support details]:
-- [Free data import tool / white-glove migration]
-- [Documentation / migration guide]
-- [Timeline expectation]
-- [Support during transition]
-
-### What customers say about switching
-
-> "[Quote from customer who switched]"
-> — [Name], [Role] at [Company]
-```
-
----
-
-## Social Proof Section
-
-Focus on switchers:
-
-```markdown
-## What Customers Say
-
-### Switched from [Competitor]
-
-> "[Specific quote about why they switched and outcome]"
-> — [Name], [Role] at [Company]
-
-> "[Another quote]"
-> — [Name], [Role] at [Company]
-
-### Results after switching
-- [Company] saw [specific result]
-- [Company] reduced [metric] by [amount]
-```
-
----
-
-## Comparison Table Best Practices
-
-### Beyond Checkmarks
-
-Instead of:
-| Feature | You | Competitor |
-|---------|-----|-----------|
-| Feature A | ✓ | ✓ |
-| Feature B | ✓ | ✗ |
-
-Do this:
-| Feature | You | Competitor |
-|---------|-----|-----------|
-| Feature A | Full support with [detail] | Basic support, [limitation] |
-| Feature B | [Specific capability] | Not available |
-
-### Organize by Category
-
-Group features into meaningful categories:
-- Core functionality
-- Collaboration
-- Integrations
-- Security & compliance
-- Support & service
-
-### Include Ratings Where Useful
-
-| Category | You | Competitor | Notes |
-|----------|-----|-----------|-------|
-| Ease of use | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ | [Brief note] |
-| Feature depth | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | [Brief note] |
+From the third page on, one page at `/compare` lists them all with one line each, and each one links back to it. The facts about rivals stay in `brand/competitors.md`. Change a price there first, then on every page that names it, and put the new day on each.

@@ -1,0 +1,202 @@
+/// The one plan for all marketing: what we want, the one thing we say, four weeks, and the moves the
+/// person says yes or no to. A move has an address of its own, and opens there.
+namespace studio
+
+@derive(std.Json)
+pub struct PlanAnswer { data: Option<MarketingPlan> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MarketingPlan {
+    goal: str
+    for_whom: Option<str>
+    say: Option<str>
+    /// "change": the CMO works in what the person said.
+    state: str
+    moves: Vec<Move>
+    weeks: Vec<PlanWeek>
+}
+
+@derive(std.Json)
+pub struct PlanWeek { from: str, to: str, moves: Vec<str> }
+
+@derive(std.Json)
+pub struct Move {
+    id: str
+    title: str
+    source: str
+    from: Origin
+    /// What the CMO would do.
+    ours: str
+    takes: str
+    sign: str
+    stop: str
+    state: str
+    answer: Option<MoveAnswered>
+}
+
+/// Where a move comes from: a brand it worked for, or nothing, and what was found.
+@derive(std.Json)
+pub struct Origin { brand: Option<str>, proof: Vec<Evidence> }
+/// `seen` is false for what was worked out.
+@derive(std.Json)
+pub struct Evidence { brand: Option<str>, text: str, url: Option<str>, at: str, seen: bool }
+@derive(std.Json)
+pub struct MoveAnswered { by: str, words: Option<str> }
+
+@derive(std.Json)
+pub struct TeardownsAnswer { data: Vec<Teardown> }
+/// A brand that was taken apart. `in` is what it does, in a sentence.
+@derive(std.Json)
+pub struct Teardown { brand: str, domain: str, why: Option<str>, @std.Json(rename: "in") does: Option<str> }
+
+const ASK_PLAN: str = "Make our marketing plan: find brands like us, take three of them apart, and show me the moves in Marketing Studio."
+
+pub fn plan_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32) {
+    let look = s.look
+    page(mut v, "plan", room, false) { mut v, column =>
+        unread(s, mut v)
+        let .Some(known) = s.moves.plan else { return }
+        let on = Sheet { room: column, is_narrow: room <= SMALL, has_margin: false }
+        if known.data is .Some(plan) { the_plan(s, mut v, plan, at, on) } else {
+            v.spacer("over", .Fill, .Fixed(2.0))
+            flow(mut v, "name", [Bit { text: "No plan yet", ink: look.ink, face: TITLE }], column, 26.0, 30.0)
+            ask_or_say(s, mut v, "Ask your CMO for the plan", ASK_PLAN, column)
+        }
+        if s.moves.brands.len() > 0 { brands(s, mut v, on) }
+    }
+}
+
+priv fn the_plan(s: Studio, mut v: ui.View<Msg>, of: MarketingPlan, at: str, on: Sheet) {
+    let look = s.look
+    paragraph(mut v, "stands", of.standing(), look.ink_3)
+    v.spacer("under-stands", .Fill, .Fixed(2.0))
+    flow(mut v, "goal", [Bit { text: of.goal.clone(), ink: look.ink, face: TITLE }], on.room, 26.0, 30.0, .Even)
+    news(s, mut v, "plan", on.room)
+    if of.say is .Some(say) { say_this(mut v, say, of.for_whom, on.room) }
+    weeks(s, mut v, of, on)
+    v.spacer("over-moves", .Fill, .Fixed(32.0))
+    v.col("moves", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        let (from, to) = s.part_of("moves", of.moves.len())
+        for i in 0..of.moves.len() {
+            // The one that is open is there, wherever it stands.
+            if (i >= from && i < to) || of.moves[i].id == at { move_card(s, mut v, of.moves[i], i + 1, of.moves[i].id == at, on) }
+        }
+        other_parts(s, mut v, "moves", of.moves.len())
+    }
+}
+
+/// Where the plan stands, in a line.
+pub fn MarketingPlan.standing(p: MarketingPlan) -> str {
+    let waiting = [m.id.clone() for m in p.moves if m.state == "shown"].len()
+    if waiting > 0 { return if waiting == 1 { "One move waits for you" } else { "$waiting moves wait for you" } }
+    if p.state == "change" { return "Your CMO is working in what you said" }
+    if p.first("running") is .Some(title) { return "Being made now: $title" }
+    if p.first("yes") is .Some(title) { return "Agreed. First comes: $title" }
+    if p.first("done") is .Some(_) { "Every move is done" } else { "You left out every move. Your CMO looks for others" }
+}
+
+/// The title of the first move that stands like this.
+priv fn MarketingPlan.first(p: MarketingPlan, state: str) -> Option<str> {
+    if p.moves.find_index({ m => m.state == state }) is .Some(at) { .Some(p.moves[at].title.clone()) } else { .None }
+}
+
+priv fn say_this(mut v: ui.View<Msg>, say: str, for_whom: Option<str>, room: f32) {
+    let shape = v.style(ui.Style { bg: .Some(hex(GO)), radius: 20.0 })
+    v.spacer("over-say", .Fill, .Fixed(24.0))
+    v.col("say-this", ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 22.0 } }) { mut v =>
+        v.describe(0u8, "What we say")
+        flow(mut v, "says", [Bit { text: say.clone(), ink: hex(DAY), face: LOUD }], room - 40.0, 22.0, 28.0, .Even)
+        if for_whom is .Some(whom) { flow(mut v, "for", [Bit { text: "For $whom", ink: hex(DAY) }], room - 40.0, 13.0, LINE) }
+    }
+}
+
+priv fn weeks(s: Studio, mut v: ui.View<Msg>, of: MarketingPlan, on: Sheet) {
+    let look = s.look
+    let titles: Map<str, str> = Map.new()
+    for m in of.moves { let _ = titles.insert(m.id.clone(), m.title.clone()) }
+    let over = v.style(ui.Style { bg: .Some(look.line_strong) })
+    let across: u64 = if on.is_narrow { 1 } else { 4 }
+    let wide = (on.room - 20.0 * (across - 1).to_f32()) / across.to_f32()
+    v.spacer("over-weeks", .Fill, .Fixed(28.0))
+    v.col("weeks", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.describe(0u8, "Four weeks")
+        for from in 0..(of.weeks.len() + across - 1) / across {
+            v.row_ix(from, ui.Box { w: .Fill, h: .Hug, gap: 20.0 }) { mut v =>
+                for i in from * across..std.num.min((from + 1) * across, of.weeks.len()) {
+                    let week = of.weeks[i].clone()
+                    let dates = s.clock.week_named(week.from, week.to)
+                    v.col("week-$i", ui.Box { min_w: THING, w: .Fixed(wide), h: .Hug }) { mut v =>
+                        v.rect("over", ui.Box { style: over, w: .Fill, h: .Fixed(1.0) })
+                        if on.is_narrow {
+                            // A week with a move in it has room for four.
+                            let n = week.moves.len()
+                            let under: f32 = if n == 0 || n > 3 { 0.0 } else { 6.0 * (4 - n).to_f32() }
+                            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                v.col("dates", ui.Box { w: .Fixed(DATES), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: dates, ink: look.ink_3 }], DATES, 13.0, LINE) }
+                                v.col("titles", ui.Box { w: .Fixed(wide - DATES - 16.0), h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: under } }) { mut v => week_titles(s, mut v, "week-$i", week.moves, titles, wide - DATES - 16.0) }
+                            }
+                        } else {
+                            v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                flow(mut v, "dates", [Bit { text: dates, ink: look.ink_3 }], wide, 13.0, LINE)
+                                week_titles(s, mut v, "week-$i", week.moves, titles, wide)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+const DATES: f32 = 104.0
+
+priv fn week_titles(s: Studio, mut v: ui.View<Msg>, list: str, of: Vec<str>, titles: Map<str, str>, room: f32) {
+    up_to_many(s, mut v, list, of.len(), room) { mut v, i => a_title(mut v, "title-$i", titles.lookup(of[i]) ?? "", TEXT, .Pretty, room, s.look.ink, .Some(.Go { to: "/plan/${of[i]}" })) }
+}
+
+/// A title in lines of its own, which can open something.
+pub fn a_title(mut v: ui.View<Msg>, key: str, text: str, face: u8, ends: Ends, room: f32, ink: ui.Color, msg: Option<Msg>) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if msg is .Some(does) { v.on_click(does.clone()) }
+        flow(mut v, "is", [Bit { text: text.clone(), ink, face }], room, 14.0, LINE, ends)
+    }
+}
+
+/// The brands that were taken apart. Each has a page of its own.
+priv fn brands(s: Studio, mut v: ui.View<Msg>, on: Sheet) {
+    let look = s.look
+    let all = s.moves.brands
+    v.spacer("over-brands", .Fill, .Fixed(48.0))
+    one_line(mut v, "brands-name") { mut v => words(mut v, "is", "Brands we took apart", STRONG, 16.0, look.ink) }
+    v.spacer("under-brands-name", .Fill, .Fixed(10.0))
+    v.col("brands", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        line(mut v, "over", look)
+        up_to_many(s, mut v, "brands", all.len()) { mut v, i =>
+            brand_row(look, mut v, "brand-$i", all[i], on)
+        }
+    }
+    if all.len() > 1 {
+        v.spacer("over-all", .Fill, .Fixed(12.0))
+        link_of(mut v, "all-brands", "See the best of all of them", TEXT, 14.0, look.ink_2, .Go { to: "/plan/together" })
+    }
+}
+
+priv fn brand_row(look: Look, mut v: ui.View<Msg>, key: str, one: Teardown, on: Sheet) {
+    let name = Bit { text: one.brand.clone(), ink: look.ink, face: STRONG }
+    let says = Bit { text: one.does.clone() ?? one.why.clone() ?? "", ink: look.ink_2 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.on_click(.Go { to: "/plan/${one.domain}" })
+        if on.is_narrow {
+            v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                flow(mut v, "name", [name], on.room, 14.0, LINE)
+                flow(mut v, "says", [says], on.room, 14.0, LINE)
+            }
+        } else {
+            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                v.col("who", ui.Box { w: .Fixed(148.0), h: .Hug }) { mut v => flow(mut v, "name", [name], 148.0, 14.0, LINE) }
+                v.col("what", ui.Box { w: .Fixed(on.room - 164.0), h: .Hug }) { mut v => flow(mut v, "says", [says], on.room - 164.0, 14.0, LINE) }
+            }
+        }
+        line(mut v, "under", look)
+    }
+}

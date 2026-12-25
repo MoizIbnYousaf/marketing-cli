@@ -1,0 +1,34 @@
+namespace core.kept
+
+fn item(name: str) -> core.roads.Item {
+    let m = std.json.object()
+    m.push("filename", ground.js.of(name))
+    .{ content: "Hello from $name", metadata: m.finish() }
+}
+fn run(root: str, items: Vec<core.roads.Item>) -> core.roads.Run { .{ root: root.clone(), campaign: "launch", items: items.clone(), confirm: true } }
+
+test "no name leads out of the folder" {
+    let parts: [str; 9] = ["..", ".", "/", "\\", "a", " ", "etc", "...", "C:"]
+    verify.property(seed: 93, trials: 400) { mut t =>
+        let given: str = std.text.join([parts[t.pick(parts.len())].clone() for _ in 0..t.pick(7)], "")
+        let .Some(name) = name_of(item(given), 0) else { return ground.text.trim(given) is "" | "." }
+        !name.contains("/") && !name.contains("\\") && !name.contains("..") && name != "."
+    }
+    assert name_of(.{ content: "a", metadata: .Null }, 3) == .Some("item-3.txt") && name_of(item("mail/week 1.md"), 0) == .Some("mail_week 1.md")
+}
+
+test "two items never write one file, and a link in place of the folder is not followed" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("kept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let done = publish(run(root, [item("a.txt"), item("A.txt"), item("b.txt"), item("")]), { _ => () })
+        assert done.written_files == 2 && done.failed == 2 && done.results[1].detail == "Item 0 writes A.txt too. Give each item a metadata.filename of its own."
+        assert std.sys.Fs.read_text("$root/$FOLDER/a.txt")? == "Hello from a.txt" && std.sys.Fs.read_text("$root/$FOLDER/b.txt")? == "Hello from b.txt"
+
+        std.sys.Fs.make_dir_all("$root/two/.mktg")?
+        std.sys.Fs.make_dir_all("$root/elsewhere")?
+        assert ground.programs.run("/bin/ln", ["-s", "$root/elsewhere", "$root/two/$FOLDER"], 5_000, .None).code == .Some(0)
+        assert publish(run("$root/two", [item("a.txt")]), { _ => () }).failed == 1 && core.disk.names("$root/elsewhere")?.is_empty()
+    }
+}

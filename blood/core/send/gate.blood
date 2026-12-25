@@ -1,0 +1,264 @@
+/// One yes, everywhere: nothing goes public, is sent to people or costs money without a yes from the person that covers
+/// exactly that. A yes is good for one go, whatever comes of it: when a try fails, the person hears that before the next
+/// one. It is written down before anything leaves ([[core.yes]]).
+namespace core.gate
+
+@derive(std.Copy, std.Eq)
+pub enum Kind { Changes, Sends, Spends }
+priv fn Kind.not_yet(k: Kind) -> str { match k { .Changes => "Nothing was changed.", .Sends => "Nothing was sent.", .Spends => "Nothing was spent." } }
+
+/// `subject`: the same for the same thing asked again, also when its words changed. `say`: the one question for the
+/// person. `about`: what it is, in short lines without a private address, for the record. `command`: what passes the yes
+/// on, where that is not the command that runs now. `talk_counts`: words from the talk in Studio count too, which is only
+/// right for an answer that sends, spends and deletes nothing.
+pub struct Ask {
+    pub place: core.yes.Place, pub subject: str, pub kind: Kind, pub say: str, pub about: Vec<str>
+    pub command: Option<str> = .None, pub talk_counts: bool = false
+}
+/// What an agent adds to a command to pass the yes on.
+pub const WITH_YES: str = "--yes-by \"<their name>\" --said \"<their words>\""
+
+/// All that would leave now, and which yes from beforehand can hold for it. Nothing leaves: nobody is asked.
+pub struct Seen { pub leaves: Vec<core.yes.Leaving>, pub standing: Standing = .Never, pub before: Option<Before> = .None }
+
+/// Where a yes for so many a day can hold: `places` are all that this goes to, `words` all that must name no price.
+pub enum Standing { Never, Where { places: Vec<str>, words: Vec<str> } }
+
+/// The approval of a move, which covers its files, or in words why it does not hold.
+pub enum Before { Yes { who: str, said: str }, No { why: str } }
+
+/// What was typed. `by` and `said`: the yes that an agent passes on, when it gave one. `argv`: all of it, without the
+/// program's name. `input`: what came in through a pipe. `dry`: the answer is the one that the real call gets, and nothing
+/// is written down.
+pub struct Typed { pub argv: Vec<str>, pub input: Option<str>, pub is_json: bool, pub passed: Option<Passed>, pub dry: bool = false }
+@derive(std.Eq, std.Show)
+pub struct Passed { pub by: str, pub said: str }
+
+/// What an agent has to show the person, and the command that goes on.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Needed { pub say: str, pub leaves: Vec<core.yes.Leaving>, pub changed: Vec<str>, pub command: str }
+
+/// For a screen. What a terminal would act on is shown, not acted on.
+pub fn Needed.shown(n: Needed) -> str {
+    let signs = ground.rx.of("[\u{0}-\u{9}\u{b}-\u{1f}\u{7f}-\u{9f}\u{202a}-\u{202e}\u{2066}-\u{2069}]", "gu")
+    let lines: Vec<str> = []
+    for l in n.leaves {
+        lines.push("  ${signs.replace_all(l.what, { _ => "\u{fffd}" })}")
+        for (name, value) in l.parts.entries() { lines.push("    $name: ${signs.replace_all(value, { _ => "\u{fffd}" }).replace("\n", "\n      ")}") }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub bundle Asking = { ground.cmem.CMemory, ground.db.Sqlite, ground.files.Turns, ground.text.Icu, std.sys.Env, std.sys.Stdio }
+
+/// The yes, from the moment it is written down until somebody says what came of it.
+pub linear struct Yes { priv place: core.yes.Place, priv given: Option<core.yes.Given>, priv turn: Option<ground.lock.Held>, priv dry: bool = false }
+/// Who said it, and how. `.None`: there was nothing to ask about.
+pub fn Yes.words(y: Yes) -> Option<Passed> { if y.given is .Some(g) { .Some(Passed { by: g.who.clone(), said: g.said.clone() }) } else { .None } }
+
+/// What was done stays done, also when this line cannot be written. Without it the record says that it started and never
+/// said how it ended, which is true.
+pub fn Yes.came(move y: Yes, outcome: str) needs { ground.files.Turns, std.sys.Stdio } {
+    let Yes { place, given, turn, dry } = move y
+    if given is .Some(g) && !dry { core.yes.came(place, g, outcome) catch { r => std.sys.Stdio.eprintln("The record of the yes does not say how it ended: ${r.message}") } }
+    if move turn is .Some(t) { t.release() }
+}
+
+/// Answers once the person has said yes to all of it, and that is on the disk. Every other way out is a refusal.
+/// `look` reads and changes nothing, and what it cannot do is the answer. It is asked while nobody else is at this subject.
+pub fn Ask.granted(a: Ask, t: Typed, look: || -> Result<Seen, core.Refusal> from { look }) -> Yes needs { Asking } fails { core.Refusal } {
+    // Studio has shown it, sealed it and made sure that it goes once.
+    if in_studio(t) is .Some(handed) {
+        let .Some(said) = handed.said else { return Yes { place: a.place.clone(), given: .None, turn: .None } }
+        let cover = ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.of(t.argv.clone()))))
+        return Yes { place: a.place.clone(), given: .Some(a.written(New { who: "the person in Studio", how: .InStudio, said }, [cover])?), turn: .None }
+    }
+    if t.dry { return Yes { place: a.place.clone(), given: a.found(t, look)?, turn: .None, dry: true } }
+    let turn = core.yes.hold_subject(a.place, a.subject) catch { _ => fail a.stopped("Another run is doing this right now, or this folder cannot be written.") }
+    let given = a.found(t, look) catch { r => { turn.release(); fail r } }
+    Yes { place: a.place.clone(), given, turn: .Some(move turn) }
+}
+
+struct New { who: str, how: core.yes.How, said: str }
+
+priv fn Ask.found(a: Ask, t: Typed, look: || -> Result<Seen, core.Refusal> from { look }) -> Option<core.yes.Given> needs { Asking } fails { core.Refusal } {
+    let seen = look()?
+    if seen.leaves.is_empty() { return .None }
+    let marks = core.yes.marks_of(seen.leaves)
+    let covers = covers_of(marks)
+    let before = core.yes.all(a.place) catch { r => fail a.stopped(r.message) }
+    let shown = core.yes.shown(a.place, a.subject)
+    let changed: Vec<str> = if shown is .Some(was) { core.yes.changed_since(was, marks) } else { [] }
+    let used = used_for(before, covers)
+
+    if t.passed is .Some(p) {
+        let trouble = a.trouble(p, changed, if shown is .None { used } else { .None })
+        if trouble != "" { fail a.needed(t, seen, marks, changed, trouble) }
+        let new = New { who: p.by.clone(), how: .PassedOn, said: core.person.flat(p.said) }
+        return .Some(a.goes(t, new, covers)?)
+    }
+    // A yes that was given beforehand covers a thing once. After that somebody has to look.
+    if seen.before is .Some(.Yes { who, said }) && used is .None { return .Some(a.goes(t, New { who: who.clone(), how: .Move, said: said.clone() }, covers)?) }
+    let standing = seen.standing.holds(marks.len(), before)
+    if standing is .Some(.Yes { who, said }) && used is .None {
+        // The turn is for this subject, and other subjects use up the same number.
+        let new = New { who: who.clone(), how: .Standing, said: said.clone() }
+        if t.dry { return .Some(a.line(new, covers).given()) }
+        match a.wrote(new, covers, { now => if seen.standing.holds(marks.len(), now) is .Some(.No { why }) { .Some(why) } else { .None } })? {
+            .Down { given } => { core.yes.clear_shown(a.place, a.subject); return .Some(given.clone()) }
+            .No { why } => fail a.needed(t, seen, marks, changed, why)
+        }
+    }
+    if !t.dry && is_here(t) {
+        let said = typed(Needed { say: a.say.clone(), leaves: seen.leaves.clone(), changed: [], command: "" })
+        if std.text.ascii_lower_str(said) != "yes" { fail a.stopped("You did not type yes.") }
+        if covers_of(core.yes.marks_of(look()?.leaves)) != covers { fail a.stopped("It changed while you were reading. Run it again.") }
+        let who = if std.sys.Env.var_non_empty("USER") is .Some(n) { "$n, at this terminal" } else { "the person at this terminal" }
+        return .Some(a.goes(t, New { who, how: .Typed, said }, covers)?)
+    }
+    let ready: Vec<Before> = []
+    for b in [seen.before.clone(), standing] { if b is .Some(found) { ready.push(found.clone()) } }
+    if used is .Some(u) && ready.any({ b => b is .Yes { .. } }) { fail a.needed(t, seen, marks, changed, used_up(u)) }
+    let why = "This needs a yes from the person."
+    for b in ready { if b is .No { why: more } { why.push(" $more") } }
+    fail a.needed(t, seen, marks, changed, why)
+}
+priv fn covers_of(marks: [core.yes.Marks]) -> Vec<str> { [m.cover.clone() for m in marks] }
+priv fn used_for(before: [core.yes.Given], covers: Vec<str>) -> Option<core.yes.Given> {
+    for g in before { if g.covers.any({ c => covers.contains(c) }) { return .Some(g.clone()) } }
+    .None
+}
+priv fn used_up(u: core.yes.Given) -> str { "They said yes to this on ${u.when}, and a yes is good for one go. What came of it: ${ground.text.without_end(u.outcome, ".")}." }
+
+/// What the person has to see, and the command that goes on after their yes.
+priv fn Ask.needed(a: Ask, t: Typed, seen: Seen, marks: Vec<core.yes.Marks>, changed: Vec<str>, why: str) -> core.Refusal needs { Asking } {
+    // Without what was shown the next yes cannot be held against it, so that has to be written too.
+    if !t.dry { core.yes.keep_shown(a.place, a.subject, marks) catch { r => return a.stopped("What you show them could not be written down: ${r.message}.") } }
+    let command = a.command.clone() ?? "mktg ${again(t)} $WITH_YES"
+    core.Refusal {
+        code: "NEEDS_YES", exit: 2, fixes: [command.clone()], yes: .Some(Needed { say: a.say.clone(), leaves: seen.leaves.clone(), changed: changed.clone(), command })
+        message: "${a.kind.not_yet()} $why Show the person all of ${if t.is_json { "error.yes.leaves" } else { "the above" }} and ask: \"${a.say}\" When they say yes, pass it on with their name and their words."
+    }
+}
+
+// --- So many a day
+
+const A_DAY: i64 = 86_400_000_000_000
+
+/// `MKTG_STANDING_YES="Moiz: typefully, 3 a day"`, for a script or a CI job. A project's `.env.local` cannot set it.
+/// `None`: nobody gave one. `before`: the whole record, since all campaigns together use up the one number.
+priv fn Standing.holds(s: Standing, count: u64, before: [core.yes.Given]) -> Option<Before> needs { ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let text = ground.text.trim(std.sys.Env.var("MKTG_STANDING_YES") ?? "")
+    if text == "" { return .None }
+    let given = ground.rx.of("^([^:]+):\\s*([a-z0-9-]+),\\s*([1-9]\\d{0,3}) a day$$", "").first(text, 0)
+    let .Some(g) = given else { return no("MKTG_STANDING_YES must read like \"Moiz: typefully, 3 a day\", and says ${std.json.encode(text)}.") }
+    let (who, place, most) = (g.text(text, 1), g.text(text, 2), ground.text.count(g.text(text, 3)) ?? 0)
+    let wrong = core.person.name_trouble("MKTG_STANDING_YES", who, "the name of the person")
+    if wrong.len() > 0 { return no("${std.text.join(wrong, "; ")}.") }
+    let .Where { places, words } = s else { return no("A standing yes never holds for this.") }
+    for p in places { if p != place { return no("The standing yes is for $place, and this goes to $p.") } }
+    if words.any({ w => core.posts.names_a_price(w) }) { return no("It names a price, so the standing yes does not hold.") }
+    let today: u64 = 0
+    for g in before {
+        // One whose time cannot be read counts as one of today.
+        let is_old = ground.dates.moment(g.when) is .Some(at) && std.sys.Clock.wall().ns - at.ns >= A_DAY
+        if g.how == core.yes.How.Standing.words() && !is_old { today += g.covers.len() }
+    }
+    if today + count > most { return no("The standing yes is for $most a day, and $today went out in the last 24 hours.") }
+    .Some(.Yes { who: ground.text.trim(who), said: text })
+}
+priv fn no(why: str) -> Option<Before> { .Some(.No { why: why.clone() }) }
+
+/// Why it is nobody's yes, whatever it is about.
+pub fn Passed.faults(p: Passed) -> Vec<str> needs { ground.text.Icu } {
+    let wrong = core.person.name_trouble("--yes-by", p.by, "the name of the person who said yes")
+    for w in core.person.trouble("--said", p.said, "their own words") { wrong.push(w.clone()) }
+    if wrong.is_empty() { for (name, text) in [("--yes-by", p.by.clone()), ("--said", p.said.clone())] { if core.person.says_nothing(text) { wrong.push("$name says nothing: it needs at least a letter, a number or a picture") } } }
+    wrong
+}
+
+/// Why this is no yes to it, or "".
+priv fn Ask.trouble(a: Ask, p: Passed, changed: Vec<str>, used: Option<core.yes.Given>) -> str needs { Asking } {
+    let wrong = p.faults()
+    if wrong.len() > 0 { return "${std.text.join(wrong, "; ")}." }
+    if !a.talk_counts && a.place is .Project { root } && in_the_talk(root, p.said) {
+        let there = if a.command is .None { "let them run the command themselves" } else { "open the page for them with screen.open and let them do it there" }
+        return "\"${p.said}\" is from the talk in Studio, which does not show them what leaves. Ask them where you two talk, or $there."
+    }
+    if changed.len() > 0 { return "This is not what they were asked about any more. Changed: ${std.text.join(changed, ", ")}." }
+    if used is .Some(u) { return used_up(u) }
+    ""
+}
+
+/// What was shown is answered by it.
+priv fn Ask.goes(a: Ask, t: Typed, new: New, covers: Vec<str>) -> core.yes.Given needs { ground.files.Turns } fails { core.Refusal } {
+    if t.dry { return a.line(new, covers).given() }
+    let given = a.written(new, covers)?
+    core.yes.clear_shown(a.place, a.subject)
+    given
+}
+priv fn Ask.written(a: Ask, new: New, covers: Vec<str>) -> core.yes.Given needs { ground.files.Turns } fails { core.Refusal } {
+    match a.wrote(new, covers, { _ => .None })? { .Down { given } => given.clone(), .No { why } => fail a.stopped(why) }
+}
+priv fn Ask.wrote(a: Ask, new: New, covers: Vec<str>, against: |[core.yes.Given]| -> Option<str> from { against }) -> core.yes.Written needs { ground.files.Turns } fails { core.Refusal } {
+    core.yes.write_down(a.place, a.line(new, covers), against) catch { r => fail a.stopped(r.message) }
+}
+priv fn Ask.line(a: Ask, new: New, covers: Vec<str>) -> core.yes.New needs { std.sys.Clock } {
+    core.yes.New { when: ground.dates.iso(std.sys.Clock.wall()), who: core.person.flat(new.who), how: new.how, said: new.said.clone(), about: a.about.clone(), covers: covers.clone() }
+}
+
+priv fn Ask.stopped(a: Ask, why: str) -> core.Refusal { core.Refusal { code: "NEEDS_YES", exit: 2, message: "${a.kind.not_yet()} $why" } }
+
+/// The command that runs now, without a yes in it. What came in through a pipe is written out.
+priv fn again(t: Typed) -> str {
+    let out: Vec<str> = []
+    for i in 0..t.argv.len() {
+        let (word, last) = (t.argv[i].clone(), if i > 0 { t.argv[i - 1].clone() } else { "" })
+        if is_yes(word) || is_yes(last) || word.starts_with("--yes-by=") || word.starts_with("--said=") { continue }
+        if word == "-" && last == "--input" && t.input is .Some(piped) { out.push(core.say.shell_word(piped)) } else { out.push(core.say.shell_word(word)) }
+    }
+    std.text.join(out, " ")
+}
+priv fn is_yes(word: str) -> bool { word == "--yes-by" || word == "--said" }
+
+// --- Studio's
+
+@derive(std.Json)
+struct HandedOver { said: Option<str>, mark: str }
+const STUDIO: str = "MKTG_STUDIO_YES"
+
+/// What the person did in Studio, when that is what started exactly this command. Without `said`: an agent passed on their
+/// yes to Studio, where it is written down already.
+priv fn in_studio(t: Typed) -> Option<HandedOver> needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } {
+    let h = ground.js.decoded<HandedOver>(std.sys.Env.var(STUDIO) ?? return .None) ?? return .None
+    let parts = ground.js.list([ground.js.of(STUDIO), ground.js.of(h.said.clone()), ground.js.of(t.argv.clone())])
+    if core.yes.is_marked_here(std.sys.Env.var("HOME") ?? "", h.mark, parts) { .Some(h) } else { .None }
+}
+
+/// The words of the person, when Studio handed them over with this very command: they pressed it there. "" when it wrote
+/// them down itself.
+pub fn from_studio(t: Typed) -> Option<str> needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } { if in_studio(t) is .Some(h) { .Some(h.said ?? "") } else { .None } }
+
+/// The talk in Studio shows nobody what leaves. A file of Studio that cannot be read holds no words for us.
+pub fn in_the_talk(root: str, said: str) -> bool needs { ground.cmem.CMemory, ground.db.Sqlite, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let path = core.studio.file(root)
+    if !core.disk.is_file(path) { return false }
+    let from_it: Option<bool> = try { provide { ground.db.Db.Open(path) } { core.requests.is_from_the_talk(said)? } }
+    from_it ?? false
+}
+
+// --- At a terminal
+
+/// Set by agent apps for the programs they start. Such a terminal has no person at it.
+const AGENT_APPS: [str; 7] = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "CI"]
+priv fn is_here(t: Typed) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    !t.is_json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && !AGENT_APPS.any({ name => std.sys.Env.var_non_empty(name) is .Some(_) })
+}
+
+/// Closing the terminal is no answer.
+priv fn typed(n: Needed) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("\n${n.shown()}\n\n  ${n.say} Type yes: ")
+    let given = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut given) ?? 0
+    ground.text.trim(std.text.from_utf8_lossy(given.view_of()))
+}

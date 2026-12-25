@@ -1,0 +1,131 @@
+/// What the work brought, what moved, and what was learned from it. Every number comes from the part that measured it. What
+/// nobody counted is said as that, and is never zero.
+namespace core.areas
+
+/// The parts that bring something. How many posts went out is the work, and not what it brought.
+const BRING: [str; 4] = ["seo", "aeo", "leads", "results"]
+
+/// Against the number before. `First`: there is none.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Change { Up, Down, Same, First }
+
+@derive(std.Json)
+pub struct Moved {
+    pub id: str, pub name: str, pub value: std.json.Value, pub before: std.json.Value, pub at: str
+    @std.Json(omit_empty) pub line: Option<Vec<core.growth.Point>>
+    pub area: str, pub change: Change
+}
+/// What nobody has measured yet, and what fills it.
+@derive(std.Json)
+pub struct Unknown { pub area: str, pub now: str }
+@derive(std.Json)
+pub struct Learned {
+    pub id: str, pub text: str
+    /// What is done differently because of it.
+    pub changes: Vec<str>
+    pub at: str
+}
+@derive(std.Json)
+pub struct Question { pub ask: str, pub why: str }
+/// `now`: `.None` while nobody has counted it since it was set.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GoalSeen { pub name: str, pub now: Option<f64>, pub target: f64, pub days_left: i64, pub line: Vec<core.growth.Point> }
+
+@derive(std.Json)
+pub struct Brought {
+    pub goal: Option<GoalSeen>
+    /// What it brought in one sentence, and what stands behind it.
+    pub say: str
+    pub why: Option<str>
+    pub moved: Vec<Moved>
+    pub unknown: Vec<Unknown>
+    /// The newest first.
+    pub learned: Vec<Learned>
+    /// What the CMO could count or learn next.
+    pub next: Option<Question>
+}
+
+/// "16 of 69" is a share: the next check may ask more. `.None`: it is no number.
+priv fn size(v: std.json.Value) -> Option<f64> {
+    if v.as_f64() is .Some(n) { return .Some(n) }
+    let parts = (v.as_str() ?? "").split(" of ")
+    let n: Vec<f64> = []
+    for p in parts { n.push(ground.text.number(p.trim()) ?? { return .None }) }
+    if n.len() == 2 && n[1] != 0.0 { .Some(n[0] / n[1]) } else { n.get_cloned(0) }
+}
+pub fn change_of(value: std.json.Value, before: std.json.Value) -> Change {
+    if before is .Null { return .First }
+    let (.Some(now), .Some(was)) = (size(value), size(before)) else { return .Same }
+    if now > was { .Up } else if now < was { .Down } else { .Same }
+}
+
+/// `taught`: what the posts taught, the newest first. The moves of the goal add theirs.
+pub fn brought(root: str, home: str, taught: Vec<Learned>) -> Brought needs { Reads } fails { core.Refusal } {
+    let growth = core.growth.load(root)?
+    let bring: Vec<Area> = [a.clone() for a in measured(root, home) if BRING.any({ b => b == a.area })]
+    let (news, rest): (Vec<Moved>, Vec<Moved>) = ([], [])
+    let (unknown, next): (Vec<Unknown>, Option<Question>) = ([], .None)
+    for a in bring {
+        for n in a.numbers {
+            let change = change_of(n.value, n.before)
+            let one = Moved { id: n.id.clone(), name: n.name.clone(), value: n.value.clone(), before: n.before.clone(), at: n.at.clone(), line: n.line.clone(), area: a.area.clone(), change }
+            if change is .Up | .Down { news.push(one) } else { rest.push(one) }
+        }
+        if a.numbers.len() == 0 && a.not_for_us is .None {
+            unknown.push(.{ area: a.area.clone(), now: if a.area == "results" && a.state != .Empty { "Nobody has counted what the posts of the last four weeks brought." } else { a.now.clone() } })
+        }
+        if a.area == "results" && a.next.get_view(0) is .Some(first) { next = .Some(.{ ask: ground.text.without_end(first.ask, "?"), why: first.why.clone() }) }
+    }
+    news.append_cloned(rest)
+    let learned = taught.clone()
+    for m in growth.moves { if m.result is .Some(r) { learned.push(.{ id: m.id.clone(), text: "${m.name}: ${r.learned}", changes: [], at: r.on.clone() }) } }
+    learned.sort_by({ a, b => std.text.cmp(b.at, a.at) })
+    let out = Brought { goal: .None, say: "", why: .None, moved: news, unknown, learned, next }
+    if !out.tell_goal(growth) { out.tell_moved() }
+    out
+}
+
+/// `false` without a goal.
+priv fn Brought.tell_goal(mut b: Brought, g: core.growth.Growth) -> bool needs { ground.text.Icu, std.sys.Clock } {
+    let (.Some(goal), .Some(pace)) = (g.goal.clone(), g.pace(core.days.today())) else {
+        let words = if g.plan_view() is .Some(p) && p.goal != "" { p.goal.clone() } else { g.said_goal.clone() ?? "" }
+        if words == "" { return false }
+        b.say = "Your goal: $words"
+        b.why = .Some("Tell your CMO how far you are today, and this shows how much is left")
+        return true
+    }
+    let line = g.line()
+    let is_counted = line.len() > 1
+    b.goal = .Some(.{ name: goal.metric.clone(), now: if is_counted { .Some(pace.now) } else { .None }, target: goal.target, days_left: pace.days_left, line })
+    let (start, target, by) = (core.say.commas(goal.start), core.say.commas(goal.target), core.days.said(goal.by))
+    if !is_counted {
+        b.say = "Nobody has counted this yet: ${goal.metric}"
+        b.why = .Some("You want $target by $by. It was $start when you set that goal")
+        b.next = .Some(.{ ask: "Count how far we are", why: "Only then does this page say if the work brings you closer" })
+    } else if pace.reached {
+        b.say = "You reached your goal"
+        b.why = .Some("${goal.counted(core.say.commas(pace.now))}. You wanted $target by $by")
+    } else {
+        b.say = "${goal.counted(core.say.commas(pace.now))}, and you want $target"
+        let left = if pace.days_left < 0 { ". The day you set, $by, is over" } else { ". ${core.say.count(pace.days_left.to_u64(), "day", "days")} to go" }
+        b.why = .Some("Counted on ${core.days.said(pace.counted_on)}, from $start at the start$left")
+        if g.latest() is .Some(last) && goal.uncounted(last, core.days.today()) is .Some(over) { b.next = .Some(.{ ask: "Count how far we are", why: "$over is over, and nobody has counted since" }) }
+    }
+    true
+}
+
+priv fn Brought.tell_moved(mut b: Brought) {
+    let (up, down, same): (u64, u64, u64) = (0, 0, 0)
+    for m in b.moved { match m.change { .Up => up += 1, .Down => down += 1, .Same => same += 1, .First => {} } }
+    b.why = .Some("Set a goal, and this says how far you are")
+    if b.moved.len() == 0 {
+        b.say = "Nothing is measured yet"
+        b.why = .Some("Numbers come in when a post is out, and when somebody looks at your place in Google and in AI answers")
+    } else if up + down == 0 && same > 0 { b.say = "Nothing has moved since last time"; b.why = .None }
+    else if up + down == 0 { b.say = "The first numbers are in"; b.why = .Some("Next time you see what moved") }
+    else if down == 0 { b.say = if up == 1 { "One number is better than before" } else { "$up numbers are better than before" } }
+    else if up == 0 { b.say = if down == 1 { "One number is worse than before" } else { "$down numbers are worse than before" } }
+    else { b.say = "$up better than before, $down worse" }
+}

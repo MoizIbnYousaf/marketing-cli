@@ -1,0 +1,78 @@
+/// The first goal, in words that a person says yes to.
+namespace core.start
+
+@derive(std.Json)
+pub struct GoalNow { pub outcome: str, pub metric: str, pub start: f64, pub target: f64, pub by: str, pub why: Option<str>, pub state: str }
+
+/// "by March 31", "by spring", "by the end of the year".
+const NAMES_A_DAY: str = r"\bby\s+(?:\S*\s?\d|(?:the\s+)?(?:end|middle|next|spring|summer|autumn|fall|winter|christmas|easter|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))"
+/// "12 loaves sold every Saturday by January 23". Their own words may name the day already, and it is said once.
+pub fn aim(outcome: str, by: str, today: str) -> str {
+    let words = core.say.going_on(outcome)
+    if ground.rx.of(NAMES_A_DAY, "i").test(outcome) { words } else { "$words by ${core.days.plain(by, today)}" }
+}
+
+pub fn guess_goal(name: str, today: str) -> Goal {
+    let by = core.days.add(today, 30)
+    .{ outcome: "25 people try $name by ${core.days.plain(by, today)}", metric: "people who tried $name", start: 0.0, target: 25.0, by, why: "A first number small enough to count by hand. It counts from today, because nobody has counted yet" }
+}
+
+/// "12 loaves by March 31": the words before the day that a sentence ends with, and the day. The next one there is, when
+/// it names no year.
+pub fn split_day(text: str, today: str) -> (str, Option<str>) {
+    let found = ground.rx.of(r"\s+by\s+(?:(\p{L}{3,})\.?\s+(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)?\.?\s+(\p{L}{3,}))(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\s*$", "iu").first(text, 0)
+    let .Some(f) = found else { return (text.clone(), .None) }
+    let month = core.days.month(if f.at(1) is .Some(_) { f.text(text, 1) } else { f.text(text, 4) })
+    if month == 0 { return (text.clone(), .None) }
+    let day = if f.at(2) is .Some(_) { f.text(text, 2) } else { f.text(text, 3) }
+    let rest = "${if month < 10 { "0" } else { "" }}$month-${if day.len() < 2 { "0" } else { "" }}$day"
+    let year = ground.text.count(today[0..4]) ?? 0
+    let by = if f.at(5) is .Some(_) { "${f.text(text, 5)}-$rest" } else if "$year-$rest" >= today { "$year-$rest" } else { "${year + 1}-$rest" }
+    if !core.days.is_day(by) { return (text.clone(), .None) }
+    let end = f.text(text, 0)
+    (text[0..text.len() - end.len()].clone(), .Some(by))
+}
+
+/// "sell all 80 boxes a week by the summer" counts 80 "boxes a week".
+priv fn counted(outcome: str) -> str { core.numbers.with_digits(ground.rx.of(r"\s+by\s+[^,]*$", "i").replace_all(outcome, { _ => "" }), 1, core.numbers.spelled()) }
+priv fn counts(outcome: str) -> str {
+    let what = ground.text.trim(ground.rx.of("^[^\\d$$\u{20ac}\u{a3}\u{a5}]*\\d[\\d.,]*\\s+", "").replace_all(counted(outcome), { _ => "" }))
+    if what == "" { outcome.clone() } else { what }
+}
+
+struct Fault { why: str }
+priv fn fault(why: str) -> Fault { Fault { why: why.clone() } }
+
+/// The goal as somebody wrote it, or what is wrong with it.
+fn check_goal(raw: std.json.Value, today: str) -> Goal fails { Fault } {
+    let marks = core.lines.marks()
+    let (words, mark) = marks.read(core.shape.said(raw, "outcome"))
+    if words == "" || has_slot(words) { fail fault("goal.outcome: say in one line what is true on the day, such as \"25 people try it\"") }
+    let (text, named) = split_day(core.say.going_on(words), today)
+    let soon = core.days.add(today, 30)
+    // The sentence holds the number they aim at. Nobody knows today's, so it counts from now.
+    let start: Option<f64> = if raw.get_view("start") is .None { .Some(0.0) } else { core.shape.number(raw, "start") }
+    let numbers = core.numbers.finder().within(counted(text))
+    let target: Option<f64> = if raw.get_view("target") is .None { numbers.get_cloned(0) } else { core.shape.number(raw, "target") }
+    let twice = "goal: start and target are two different numbers. Nobody knows today's number? Count from today, so start is 0"
+    let (from, to) = (start ?? fail fault(twice), target ?? fail fault(twice))
+    if from == to { fail fault(twice) }
+    let by = if raw.get_view("by") is .None { named ?? soon.clone() } else { core.shape.said(raw, "by") }
+    if !core.days.is_day(by) || core.days.between(today, by) < 7 { fail fault("goal.by: a date such as $soon, at least a week away") }
+    let (metric, why) = (ground.text.trim(core.shape.said(raw, "metric")), ground.text.trim(core.shape.said(raw, "why")))
+    let guessed = if mark is .Guess { why: .Some(w) } { w.clone() } else { "" }
+    Goal { outcome: text.clone(), metric: if metric == "" { counts(text) } else { metric }, start: from, target: to, by, why: if why == "" { guessed } else { why } }
+}
+
+/// The same goal in new words. A number or a day in them takes the place of the old one, and what they do not name stays.
+fn change_goal(was: Goal, raw: std.json.Value, today: str) -> Goal fails { Fault } {
+    let asked = if raw.as_str() is .Some(words) { core.shape.with(std.json.object().finish(), "outcome", ground.js.of(words)) } else { raw.clone() }
+    let (text, by) = split_day(core.say.going_on(core.shape.said(asked, "outcome")), today)
+    let number = core.numbers.finder().within(counted(text)).get_cloned(0)
+    let old = ground.js.of(Goal { outcome: was.outcome.clone(), metric: "", start: if number is .Some(n) && was.start >= n { 0.0 } else { was.start }, target: number ?? was.target, by: by ?? was.by.clone(), why: "" })
+    check_goal(core.shape.merged(core.shape.picked(old, ["outcome", "start", "target", "by"]), if core.shape.is_object(asked) { asked } else { std.json.object().finish() }), today)?
+}
+
+const SLOT: str = r"<(?!https?:)[a-z][^<>]*>"
+/// A place to fill in that nobody filled in.
+priv fn has_slot(text: str) -> bool { ground.rx.of(SLOT, "i").test(text) }

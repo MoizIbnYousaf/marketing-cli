@@ -1,0 +1,52 @@
+namespace ground.db
+
+test "write, read, and a rule that is broken" {
+    provide { std.sys.Host, Sqlite, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-db")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { Db.Open(tmp.join("marketing.db")?) } {
+            Db.script("CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE)")?
+            assert Db.run("INSERT INTO posts (title) VALUES (?)", [.Text("It's \u{2615}")])? == 1
+            assert (try Db.run("INSERT INTO posts (title) VALUES (?)", [.Text("It's \u{2615}")])) is .Err(.Constraint { .. })
+            let shown = Db.rows("SELECT id, title, NULL AS none, 1.5 AS x, x'00ff' AS b FROM posts", [])?.json()
+            assert shown == "[{\"id\":1,\"title\":\"It's \u{2615}\",\"none\":null,\"x\":1.5,\"b\":\"00ff\"}]"
+            assert (try Db.rows("SELEC", [])) is .Err(.Other { why }) && why.contains("syntax error")
+        }
+    }
+}
+
+priv fn some_rows(path: str, who: str) -> u64 needs { ground.cmem.CMemory, Sqlite } {
+    let done: u64 = 0
+    try {
+        provide { Db.Open(path) } {
+            for i in 0..200 {
+                if (try Db.rows("INSERT INTO t (who) VALUES (?) RETURNING id", [.Text("$who $i")])) is .Ok(r) && r.rows.len() == 1 { done += 1 }
+            }
+        }
+    } catch {
+        Error.Busy => return 0
+        Error.Constraint { .. } => return 0
+        Error.File { .. } => return 0
+        Error.Other { .. } => return 0
+    }
+    done
+}
+
+test "every thread opens its own, and none of their writes is lost" {
+    provide { std.sys.Host, Sqlite, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-threads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("marketing.db")?
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, Db.Open(path) } {
+            Db.script("CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT NOT NULL)")?
+            let written = scope {
+                let x = fork { some_rows(path, "x") }
+                let y = fork { some_rows(path, "y") }
+                let z = fork { some_rows(path, "z") }
+                x.join_ok() + y.join_ok() + z.join_ok()
+            }
+            assert written == 600
+            assert Db.rows("SELECT COUNT(*) AS n FROM t", [])?.json() == "[{\"n\":600}]"
+        }
+    }
+}

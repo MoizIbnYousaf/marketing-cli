@@ -1,190 +1,83 @@
 ---
 name: create-skill
-description: "Author and register a new marketing skill for the mktg playbook with valid frontmatter, brand I/O, and routing metadata. Answers: should this repeated workflow become a reusable skill or stay a one-off prompt? For editing existing brand docs, see document-review. Not for general software coding skills."
+description: "Turn a marketing job you keep repeating into a skill of your own, or add one to marketing-cli: write it, register it, and test it with an agent that has never seen it. Use for: make a skill for this, save how we do this, extend the playbook. Answers: should this become a skill or stay a one-off prompt? For running a job on a schedule, see marketing-loops. Not for general software coding skills."
 allowed-tools: []
 ---
 
-# /create-skill: Skill Creator
+# Create a marketing skill
 
-Meta-skill for extending the mktg marketing playbook. You create new skills that follow the v0.9.0 drop-in contract so they work immediately across all supported agent hosts with `/cmo`, `mktg doctor`, and CI guards.
+A skill is a page that lets an agent do a job well without the person who knows how. It earns its place when the agent does better work with it than without it. Otherwise it costs attention in every session.
 
-For brand memory protocol, see `/cmo` [rules/brand-memory.md](../cmo/rules/brand-memory.md).
+## 1. Does it deserve to exist?
 
-## On Activation
+Look at what is there before you ask anything: `mktg route "<the job in their words>" --json` and `mktg list --json`.
 
-1. Read the skill contract: [workflows/create-new-skill.md](workflows/create-new-skill.md)
-2. Read the template: [templates/marketing-skill.md](templates/marketing-skill.md)
-3. Read `skills-manifest.json` in the project root to understand existing skills and avoid overlap.
-4. Ask: **What marketing capability should this skill add?**
+| What you find | Do |
+|---|---|
+| A skill does this already | Use it, and say which |
+| A skill does nearly this | Extend that one: read all of it, change the part that is missing |
+| The job comes back, and you get a detail wrong each time | Make the skill |
+| It was needed once, or any good agent does it right from one sentence | No skill. Say so |
 
-## Phase 0: Validate the Need
+A skill that only names other skills in order is worth it from three on. `cmo` hands work from one skill to the next. Skills pass files on and never call each other.
 
-Gate check. Before creating a new skill, verify it doesn't already exist:
+## 2. Get the job out of their head
 
-| Signal | Action |
-|--------|--------|
-| Capability covered by existing skill | Skip. Point to the existing skill. |
-| Slight variation of existing skill | Skip. Suggest extending the existing skill instead. |
-| Genuinely new marketing capability | Proceed. |
-| Orchestrator chaining existing skills | Proceed. Mark as orchestrator layer. |
+When the job was just done in this conversation, take the steps, the corrections and the final file from there, and ask only for what is missing. Otherwise ask, one at a time, and stop when it is clear:
 
-Check `skills-manifest.json` for the full list. Common near-misses:
-- "social media copy" -> `/content-atomizer` already handles this
-- "brand guidelines" -> `/brand-voice` covers this
-- "SEO strategy" -> `/keyword-research` + `/seo-audit` cover this
+1. What do they say when they need this? Their own words become the triggers.
+2. What is in their hands at the end? A file, a post, a decision?
+3. Where does it go wrong when somebody else does it? That is the heart of the skill.
+4. What does a good one look like? Ask for a real one.
 
-## Phase 1: Gather Requirements
+## 3. Write it
 
-Ask these questions (one at a time, stop when clear):
+Start from [templates/marketing-skill.md](templates/marketing-skill.md).
 
-1. **Name**: What should the skill be called? (kebab-case, e.g., `webinar-funnel`)
-2. **Trigger phrases**: What would someone say to invoke this? (5-8 natural phrases)
-3. **Category**: Where does it fit? (foundation / strategy / copy-content / distribution / creative / seo / conversion / growth / knowledge)
-4. **Layer**: What layer? (foundation / strategy / execution / distribution / orchestrator)
-5. **Tier**: How essential? (must-have / nice-to-have)
-6. **Brand reads**: Which of the 10 canonical `brand/` files does it need? (`voice-profile.md`, `audience.md`, `positioning.md`, `competitors.md`, `landscape.md`, `keyword-plan.md`, `creative-kit.md`, `stack.md`, `assets.md`, `learnings.md`)
-7. **Brand writes**: Which `brand/` files does it update?
-8. **Dependencies**: Which skills should run first? (e.g., `brand-voice`, `audience-research`)
-9. **Core workflow**: What are the main phases? (3-5 phases typical)
+- **The description decides whether the skill is ever used.** Say what it does and when, in the words people type, with the question it answers and what belongs to a neighbour ("For X, see `other-skill`"). At most 500 characters.
+- **The body is the job in order.** Give each decision with its reason: an agent that knows why can handle the case you did not think of. Show one finished output.
+- **Leave out what any good model knows.** Delete a line, and ask whether the result would get worse. If not, it stays out.
+- **Brand files make it better and are never required.** Say what to do without them. An agent in a new project must not stop there.
+- **Under 8,000 bytes.** What is needed only sometimes goes to `references/`, with a line that says when to read it.
+- **Nothing goes out, costs money or changes something for others without a yes.**
+- Say "ask the person", not the name of one app's question tool, and link only to files inside the skill's folder.
 
-## Phase 2: Generate the Skill
+## 4. Put it in place and check it
 
-1. Copy the template from [templates/marketing-skill.md](templates/marketing-skill.md).
-2. Fill in all frontmatter fields from Phase 1 answers.
-3. Write the skill body following this structure:
-   - **Title line**: `# /<name>: <Short Description>`
-   - **Opening paragraph**: What this skill does and why it matters (2-3 sentences)
-   - **Brand memory reference**: Link to `/cmo` brand-memory rules
-   - **On Activation**: Steps to load context and assess the request
-   - **Phases 1-N**: The core workflow (3-5 phases)
-   - **Worked Example**: One concrete example showing the skill in action
-   - **Anti-Patterns**: Table of common mistakes and corrections
-   - **YAGNI Principles**: What NOT to add
-4. Write the `description` field carefully (`<= 500` chars): it drives host skill routing. Include:
-   - What the skill does (first sentence)
-   - Judgement question ("Answers: ...?")
-   - Neighboring-skill boundary ("For X, see <other-skill>.")
+Which of the two is it?
 
-## Phase 3: Create the Directory
+**For their own project.** Put the folder where their agent app loads project skills (Claude Code: `.claude/skills/<name>/`), with `triggers:` in the frontmatter. Then:
 
-```
-skills/<name>/
-├── SKILL.md              # Required (thin spine <= 8,000 B target, <= 36 KB hard cap)
-├── templates/            # Optional: reusable templates
-├── workflows/            # Optional: step-by-step procedures
-└── references/           # Optional: supporting depth (offload long tables here)
+```bash
+mktg skill validate <folder> --json     # "errors" says what is wrong, and the command ends with 4
+mktg skill evaluate <folder> --json     # overlap.bySkill: who else answers to these words
+mktg skill register <folder> --json     # writes skills-manifest.json in the project
+mktg route "<one of the triggers>" --json   # the new skill must stand first in "candidates"
 ```
 
-Only create subdirectories if the skill genuinely needs them. Most skills are a single `SKILL.md` plus optional `references/`.
+After that `mktg run <name>` opens it too. Commit `skills-manifest.json` together with the folder. `mktg skill unregister <name> --confirm` takes it out again, and a folder that moved is registered again.
 
-## Phase 4: Register and Validate
+**For marketing-cli itself.** [workflows/create-new-skill.md](workflows/create-new-skill.md) has the fields of the manifest and the checks of the repository.
 
-1. **Remind** the agent (or user) to add an entry to `skills-manifest.json`:
-   ```json
-   "<name>": {
-     "source": "new",
-     "category": "<category>",
-     "layer": "<layer>",
-     "tier": "<tier>",
-     "reads": ["<file1>.md"],
-     "writes": ["<file1>.md"],
-     "depends_on": ["<skill1>"],
-     "triggers": ["<phrase1>", "<phrase2>"],
-     "review_interval_days": 60
-   }
-   ```
-2. **Validate** with `mktg skill validate <name>` and repo CI guards (`bun scripts/check-brand-io.ts`, `node scripts/check-versions.mjs`, `node scripts/check-em-dash.mjs`, `node scripts/derive-counts.cjs --check`). If the CLI is unavailable, manually verify:
-   - Top-level frontmatter has `name`, `description` (`<= 500` chars), and `reads`/`writes` using `brand/<file>.md` (matching bare `<file>.md` in `skills-manifest.json`)
-   - `name` matches the directory name exactly
-   - All referenced brand files use canonical names (`voice-profile.md`, `creative-kit.md`, `landscape.md`, etc.)
-   - Zero em dashes (U+2014) and `SKILL.md <= 36 KB`
-   - Cross-harness wording (no host-specific argument or skill-directory variables)
-3. **Sync and test**: run `mktg update`, then invoke `/<name>` and verify the On Activation flow works at L0 and L4.
+## 5. Let a newcomer try it
 
-Do NOT modify `skills-manifest.json` directly inside an unrelated task; register it in a clean step to avoid merge conflicts.
+Validation shows that a skill loads. Only a run shows that it works, and you cannot judge that yourself, because you know what you meant.
 
-### Handling Modification Requests
+1. Start a new agent in an empty folder of its own. Give it the skill and one real job in a person's words. Leave out this conversation and any hint. Tell it that nothing goes out and nothing is paid, and to note every place where it stopped, guessed or would have asked.
+2. Each of those places is a gap in the text, and so is each mistake in the result. Repair the text. Do not repair the agent's result, or the next one makes the same mistake.
+3. Run it once more with another new agent and the same job.
+4. Tell the person in two lines what each run did, failures included.
 
-If the user wants to modify an existing skill (not create a new one):
-- "Update skill X" or "add a mode to Y" -> Read the existing `SKILL.md`, understand its structure, make targeted edits. Do not use the creation workflow.
-- "Merge skill X into skill Y" -> Read both, propose the merge, confirm, then edit the target skill.
-- Route here only for genuinely new capabilities.
+When your app cannot start another agent, open a new session, paste the skill and the job there, and say that you did it this way. Without either, say that nobody has tried it yet.
 
----
-
-## Key Principles
-
-### Frontmatter Contract
-
-Every `SKILL.md` must keep `name` and `description` at the top level and declare brand I/O matching `skills-manifest.json`:
-
-```yaml
----
-name: <kebab-case-name>
-description: "<What it does. Answers: <judgement question>? For <adjacent need>, see <neighbor-skill>.>"
-reads:
-  - brand/voice-profile.md
-writes: []
----
-```
-
-- `name` must match the directory name.
-- `description` must be `<= 500` chars (aggregate budget across all skills is `<= 24,000` chars) and include a judgement question plus a neighboring-skill boundary.
-- `reads:` and `writes:` use `brand/<file>.md` in `SKILL.md` frontmatter and match bare `<file>.md` in `skills-manifest.json` (enforced by `bun scripts/check-brand-io.ts`).
-- `allowed-tools` is optional; include it only when restricting or declaring specific CLI/shell tools (omit it or leave unset for pure markdown skills).
-
-### The On Activation Pattern
-
-Every skill starts with On Activation (the first thing that runs when invoked):
-
-1. Load brand context (read `brand/` files)
-2. Show what loaded (visual tree with checkmarks)
-3. Assess the request
-4. Gate check (skip if wrong skill)
-
-This pattern matters because it's what makes progressive enhancement work: skills produce useful output at zero context (L0) and get noticeably better with brand memory (L1-L4). Skipping it means the skill either errors on missing files or ignores context that would make output 3x better.
-
-### Progressive Enhancement
-
-Skills must NEVER gate on brand files. They enhance output but are never required:
-
-```
-# Good
-1. Read `brand/voice-profile.md` if it exists. Adapt tone accordingly.
-2. If not available, use defaults (direct, conversational).
-
-# Bad
-1. Read `brand/voice-profile.md`. ERROR if not found.
-```
-
----
-
-## Writing Good Skill Content
-
-The template gives structure. Here's how to fill it with substance:
-
-- **Phase instructions:** Use imperative verbs ("Read X," "Generate Y," "Ask through the host's blocking question tool"). Specify inputs and outputs for each phase. Include conditional logic where decisions vary ("If the user has a URL, fetch it. If not, ask 3 questions.").
-- **Worked examples:** Pick a realistic scenario the target user would actually encounter. Walk through key decision points, not just the happy path. Show what the output looks like, not just what it contains.
-- **Calibrating prescriptiveness:** Be specific where consistency matters (output format, file paths, frontmatter). Leave room for agent judgment where creativity matters (copy tone, strategic recommendations, question sequencing).
-- **Anti-patterns:** Think about the 3 most common ways this skill could go wrong. Usually: doing too much, doing too little, or doing the wrong thing entirely.
+**An example (invented).** Harbor Coffee asks for a skill for its Saturday market stall. First run: the agent wrote a price list with invented prices, because the page said "make the price list" and not where prices come from. The page now says "take the prices from the shop's own list, and ask when it is missing". Second run: it asked for the list, and the sign, the list and the post matched it.
 
 ## Anti-Patterns
 
-| Anti-pattern | Instead | Why |
-|-------------|---------|-----|
-| Creating a skill that overlaps with an existing one | Check manifest first, extend existing skill | Duplicate skills confuse routing; `/cmo` won't know which to pick, and the builder gets inconsistent results depending on which triggers fire. |
-| Skipping or bloating the description field | Write a crisp `<= 500` char description with judgement question + boundary | Agent hosts decide whether to activate a skill from its description. Vague or bloated descriptions break routing and exceed the 24,000-char aggregate budget. |
-| Making brand files required | Progressive enhancement: enhance, never gate | Brand files build up over time. A skill that errors on missing files is useless for new projects, which is exactly when builders need the most help. |
-| Adding 10+ phases or huge inline reference tables | 3-5 phases; keep `SKILL.md <= 8,000 B` target (`<= 36 KB` cap) and move depth to `references/` | Oversized `SKILL.md` files blow context budgets and cause agents to skip steps. |
-| Hardcoding file paths outside `brand/`, `marketing/`, and `.mktg/` | Use the standard sandboxed directories (`brand/`, `marketing/`, `.mktg/`) | Non-standard paths break cross-skill references and `sandboxPath()` isolation. |
-| Using host-specific variables or em dashes (U+2014) | Use cross-harness capability wording and zero em dashes | Hardcoding host-specific argument/skill-directory variables or `~/.claude/` breaks other hosts; em dashes fail `check-em-dash.mjs`. |
-| Skills that call other skills | Skills read/write files. `/cmo` orchestrates | Skill-to-skill calls create hidden dependencies and ordering problems. Files are the API: inspectable, debuggable, and decoupled. |
-| Forgetting the worked example | Every skill needs one concrete example | Examples are worth more than abstract instructions. An agent reading a worked example can infer patterns that no amount of rules can convey. |
-
-## YAGNI Principles
-
-- Don't create orchestrator skills unless you have 3+ skills to chain
-- Don't add a `references/` directory for a simple skill; one lean `SKILL.md` is fine
-- Don't over-specify the workflow; leave room for the agent's judgment
-- Don't duplicate knowledge that lives in another skill
-- Root `AGENTS.md` (Drop-in Skill Contract) is the source of truth; if they diverge, update this skill
+| Mistake | What happens |
+|---|---|
+| A description that says what it is, not when it is needed | No agent ever opens it |
+| Two skills that answer to the same words | Which one runs is luck |
+| It stops when a brand file is missing | It fails in new projects, where help is needed most |
+| Rules in capitals with no reason | The agent follows them where they do not fit |
+| "It validates" reported as "it works" | The first real user finds the gap |

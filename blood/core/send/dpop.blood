@@ -1,0 +1,59 @@
+/// Calls that prove who makes them (DPoP, RFC 9449).
+///
+/// The key is made for one sign-in and never leaves this computer. Every call carries a short proof signed with it, so
+/// a token that leaks is of no use. Facts: RFC 9449, 4.2, 7.1, 8 and 9, and atproto.com/specs/oauth (ES256, a nonce is
+/// required and may change any time).
+namespace core.dpop
+
+@derive(std.Json)
+struct Header { @std.Json(rename: "typ") kind: str = "dpop+jwt", alg: str = "ES256", jwk: Key }
+@derive(std.Json)
+struct Key { kty: str = "EC", crv: str = "P-256", x: str, y: str }
+/// `nonce`: the last word the server asked for. `ath`: which token it goes with.
+@derive(std.Json)
+struct Claims { jti: str, htm: str, htu: str, iat: i64, @std.Json(omit_empty) nonce: Option<str>, @std.Json(omit_empty) ath: Option<str> }
+
+/// The last word each server asked for. It is no secret, and a wrong one is only asked for again.
+pub struct Nonces { pub all: Vec<(str, str)> = [] }
+priv fn Nonces.of(n: Nonces, origin: str) -> Option<str> {
+    for (who, word) in n.all { if who == origin { return .Some(word.clone()) } }
+    .None
+}
+priv fn Nonces.keep(mut n: Nonces, origin: str, word: str) {
+    for i in 0..n.all.len() { if n.all[i].0 == origin { n.all[i] = (origin.clone(), word.clone()); return } }
+    n.all.push((origin.clone(), word.clone()))
+}
+
+/// `None` when the text of the key is none.
+priv fn proof(key: std.Redacted<str>, a: core.calls.Ask, nonce: Option<str>, token: str) -> Option<str> needs { ground.hash.CommonCrypto, ground.p256.Signing, std.sys.Clock } {
+    let .Some(half) = ground.p256.public_of(key) else { return .None }
+    let head = ground.js.of(Header { jwk: Key { x: half.x.clone(), y: half.y.clone() } })
+    let claims = ground.js.of(Claims {
+        jti: ground.hash.random_hex(16), htm: a.method.clone(), htu: ground.rx.of(r"[?#].*$", "").replace_all(a.url, { _ => "" }), iat: std.sys.Clock.wall().ns / 1_000_000_000
+        nonce: nonce.clone(), ath: if token == "" { .None } else { .Some(core.steps.sha256_url(token)) }
+    })
+    let text = "${in_url(ground.js.compact(head))}.${in_url(ground.js.compact(claims))}"
+    let .Some(signature) = ground.p256.signed(key, std.bytes.of_str(text)) else { return .None }
+    .Some("$text.${std.enc.base64_str(signature, .UrlNoPad)}")
+}
+priv fn in_url(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .UrlNoPad) }
+
+/// Asks with a proof, and with `token` unless it is "". A server that wants a newer word has done nothing yet, so the
+/// same goes out once more.
+pub fn go(mut nonces: Nonces, key: std.Redacted<str>, a: core.calls.Ask, token: str) -> core.calls.Came needs { core.calls.Calls, ground.hash.CommonCrypto, ground.p256.Signing, std.sys.Clock } {
+    let first = once(mut nonces, key, a, token)
+    if first is .Reply { reply } && wants_nonce(reply) { once(mut nonces, key, a, token) } else { first }
+}
+priv fn once(mut nonces: Nonces, key: std.Redacted<str>, a: core.calls.Ask, token: str) -> core.calls.Came needs { core.calls.Calls, ground.hash.CommonCrypto, ground.p256.Signing, std.sys.Clock } {
+    let origin = core.address.origin(a.url)
+    let .Some(signed) = proof(key, a, nonces.of(origin), token) else { return .NotAsked { detail: "The key of this sign-in is damaged." } }
+    let ask = a.clone()
+    ask.headers.push(("DPoP", signed))
+    if token != "" { ask.headers.push(("Authorization", "DPoP $token")) }
+    let came = ask.go()
+    if came is .Reply { reply } && reply.header("dpop-nonce") is .Some(word) && word != "" { nonces.keep(origin, word) }
+    came
+}
+priv fn wants_nonce(r: core.calls.Reply) -> bool {
+    (r.status == 400 || r.status == 401) && (core.shape.said(r.json, "error") == "use_dpop_nonce" || (r.header("www-authenticate") ?? "").contains("error=\"use_dpop_nonce\""))
+}

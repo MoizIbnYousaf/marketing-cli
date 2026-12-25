@@ -1,0 +1,315 @@
+/// treg.to, one account of the person for thousands of paid tools. SEO, AEO and Leads all call it from here. Written
+/// from its public documents.
+///
+/// Nothing of its catalogue is in this file. A question says its job in words, and the tool for it is looked up at treg
+/// the moment it is asked, with its price. The person connects it with one token, typed in Studio.
+namespace core.treg
+
+const REAL: str = "https://treg.to"
+priv fn at(path: str) -> str needs { core.sources.Settings } fails { core.Refusal } { "${core.calls.base_at(core.sources.Settings.of("MKTG_TREG_API")?, REAL)}$path" }
+priv fn token() -> str needs { core.sources.Settings } fails { core.Refusal } { ground.text.trim(core.sources.Settings.of("TREG_TOKEN")?) }
+
+priv fn in_path(text: str) -> str { let out = ""; std.url.encode_component(mut out, text); out }
+
+/// treg says in words why something cannot be asked.
+pub struct Cannot { pub say: str }
+
+// --- Its tools
+
+pub struct Takes { pub name: str, pub needed: bool, pub note: str }
+pub struct Tool {
+    pub id: str
+    /// Who answers, as treg names them.
+    pub by: str
+    pub does: str
+    /// The price in its list, in dollars. Where treg picks among providers, it is the lowest.
+    pub price: f64
+    /// What the price is for: a call, an answer, or each row (`result`).
+    pub per: str
+    pub is_get: bool
+    /// treg asks one provider after the other itself.
+    pub picks: bool
+    /// treg's own words for the kind of job.
+    pub kind: str
+    pub takes: Vec<Takes>
+}
+
+/// `.None` for a tool that cannot be called from here: no price, not on treg's own account, or an address with a gap in it.
+priv fn tool_of(it: std.json.Value) -> Option<Tool> {
+    let (cost, input) = (core.shape.child(it, "cost"), core.shape.child(it, "input"))
+    let (id, method) = (core.shape.said(it, "id"), core.shape.said(it, "method"))
+    let .Some(price) = core.shape.number(cost, "usd") else { return .None }
+    let is_closed = it.get_view("platform_eligible") is .Some(e) && e.as_bool() == .Some(false)
+    let gaps = core.shape.child(input, "pathParams")
+    if id == "" || price < 0.0 || is_closed || core.shape.yes(it, "platform_blocked") || !(gaps is .Null) || (method != "GET" && method != "POST") { return .None }
+    let fields = core.shape.child(input, if method == "GET" { "queryParams" } else { "body" })
+    let by = core.shape.said(it, "provider_display")
+    .Some(Tool {
+        id, by: if by == "" { core.shape.said(it, "provider") } else { by }, does: core.shape.said(it, "summary"), price, per: core.shape.said(cost, "type").replace("per_", ""), is_get: method == "GET"
+        picks: core.shape.said(it, "kind") == "routed", kind: core.shape.said(it, "capability")
+        takes: [Takes { name: n.clone(), needed: core.shape.yes(core.shape.child(fields, n), "required"), note: core.shape.said(core.shape.child(fields, n), "note") } for n in core.shape.names(fields)]
+    })
+}
+priv fn Tool.takes_it(t: Tool, name: str) -> bool { t.takes.any({ f => f.name == name }) }
+priv fn Tool.needs_it(t: Tool, name: str) -> bool { t.takes.any({ f => f.name == name && f.needed }) }
+
+/// What was looked up is good for an hour. treg answers this for free, without an account.
+priv fn look(path: str) -> std.json.Value needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    let url = at(path)?
+    if core.sources.Known.get(url) is .Some(text) { return ground.js.or_null(text) }
+    let came = core.calls.Ask { method: "GET", url: url.clone() }.go()
+    if came is .Reply { reply } {
+        if reply.status == 200 && !(reply.json is .Null) {
+            core.sources.Known.keep(url, reply.text, 3_600_000)
+            return reply.json
+        }
+        if reply.status == 404 { fail Cannot { say: "treg has no tool with that name" } }
+    }
+    fail Cannot { say: "treg could not be asked which tools it has. Try again in a moment" }
+}
+
+/// The tools for a job, said in plain words.
+pub fn find(job: str, limit: u64 = 25) -> Vec<Tool> needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    let found = look("/catalog/search?${core.calls.form([("q", job.clone()), ("limit", "$limit")])}")?
+    let out: Vec<Tool> = []
+    for one in core.shape.list(found, "results") { if tool_of(one) is .Some(t) { out.push(t) } }
+    out
+}
+priv fn tool_named(id: str) -> Tool needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    let found = look("/catalog/endpoints/${in_path(id)}")?
+    tool_of(core.shape.child(found, "endpoint")) ?? fail Cannot { say: "$id cannot be called from here" }
+}
+
+// --- What it can answer
+
+/// Our question, the job to look for in words, what the tool has to be for so that a near miss in the search is not
+/// taken, and the one provider where the numbers of two months are compared. One more job, for any part of the
+/// marketing, is one line here and one in [[given]].
+const JOBS: [(str, str, str, str); 20] = [
+    ("company/facts", "company profile from its website domain", r"companies\.enrich", "")
+    ("company/tools", "company tech stack by domain", "tech_stack$$", "")
+    ("company/roles", "open jobs at one company", r"companies\.jobs$", "")
+    ("company/news", "news about one company", r"companies\.news$", "")
+    ("company/similar", "find companies similar to a company", "similar$$", "")
+    ("company/addresses", "list published work emails at a company domain", r"emails\.list$", "")
+    ("company/people", "search people by job title at a company", r"people\.search$", "")
+    ("companies/find", "search companies by industry and country", r"companies\.search$", "")
+    ("search/found-for", "keywords a domain ranks for in google", r"domain\.ranked_keywords$", "DataForSEO")
+    ("search/ideas", "keyword ideas with monthly search volume", r"keywords\.ideas$", "DataForSEO")
+    ("search/results", "google organic search results for a keyword", r"serp\.organic$", "DataForSEO")
+    ("links/count", "backlinks summary for a domain", r"backlinks\.summary$", "DataForSEO")
+    ("links/list", "list backlinks to a domain", r"backlinks\.list$", "DataForSEO")
+    ("ai/chatgpt", "ask ChatGPT a prompt from a country", r"chatgpt\.scrape$", "cloro")
+    ("ai/gemini", "ask Gemini a prompt from a country", r"gemini\.scrape$", "cloro")
+    ("ai/copilot", "Bing AI Mode answer Copilot", r"bing\.serp\.ai_mode$", "cloro")
+    ("ai/google-ai-mode", "Google AI Mode answer to a prompt", r"google\.serp\.ai_mode$", "cloro")
+    ("ai/google-ai-overview", "google organic results with the ai overview", r"google\.serp\.organic$", "cloro")
+    ("ai/perplexity", "ask Perplexity a prompt", r"perplexity\.answer$", "DataForSEO")
+    ("news/find", "search news articles on a topic", "news$$", "")
+]
+const ROWS: u64 = 10
+const CENTS: f64 = 0.02
+/// Most of its providers ask a price for each row.
+priv fn by_row(limit: u64) -> f64 { std.f64.max(0.05, limit.to_f64() * 0.01) }
+
+pub fn answers() -> Vec<str> {
+    let out: Vec<str> = [j.0.clone() for j in JOBS]
+    out.push("tool/run")
+    out
+}
+
+/// What we know, by the names in [[CALLED]], where an empty one is left out, and the most one answer may cost in
+/// dollars: treg refuses a call that would cost more.
+priv fn given(q: core.sources.Question) -> Option<(std.json.Value, f64)> {
+    let o = std.json.object()
+    match q {
+        .Company { about, company, role, limit } => {
+            o.push("domain", ground.js.of(company.site.clone()))
+            let is_people = about == .People
+            if is_people { o.push("role", ground.js.of(role.clone())) } else { o.push("name", ground.js.of(company.name.clone())) }
+            let asks_rows = is_people || about == .Similar
+            o.push("limit", ground.js.of(if asks_rows { limit } else { ROWS }))
+            .Some((o.finish(), if asks_rows { by_row(limit) } else { CENTS }))
+        }
+        .Companies { words, place, industry, limit } => {
+            o.push("words", ground.js.of(words.clone()))
+            o.push("place", ground.js.of(place.clone()))
+            o.push("industry", ground.js.of(industry.clone()))
+            o.push("limit", ground.js.of(limit))
+            return .Some((o.finish(), by_row(limit)))
+        }
+        .News { words, limit } => {
+            o.push("words", ground.js.of(words.clone()))
+            o.push("limit", ground.js.of(limit))
+            .Some((o.finish(), CENTS))
+        }
+        // An answer costs $0.0016 to $0.002, and a page of results is held at a higher price until it is there.
+        .Ai { engine, words, country } => match engine {
+            .Claude => .None
+            .Perplexity => .Some((core.ai_answers.perplexity(words, country), 0.015))
+            _ => if core.ai_answers.cloro(engine, words, country) is .Some(c) { .Some((c.input.clone(), if engine == .AiOverview { 0.01 } else { 0.005 })) } else { .None }
+        }
+        _ => if core.dataforseo.plan(q) is .Some(p) { .Some((p.call.input.clone(), p.most ?? 0.0)) } else { .None }
+    }
+}
+
+pub fn plan(q: core.sources.Question) -> Option<core.sources.Plan> {
+    if q is .Tool { tool, input } { return .Some(core.sources.Plan { call: core.sources.Call { tool: tool.clone(), input: input.clone() }, most: .None }) }
+    let .Some((input, up_to)) = given(q) else { return .None }
+    let name = q.name()
+    for j in JOBS { if j.0 == name { return .Some(core.sources.Plan { call: core.sources.Call { tool: j.1.clone(), input: core.shape.with(input, "upTo", ground.js.number(up_to)) }, most: .Some(up_to) }) } }
+    .None
+}
+
+// --- The tool for a call
+
+/// What a field of a tool is called, for each thing we can give.
+priv fn called(key: str) -> Vec<str> {
+    match key {
+        "domain" => ["domain", "company_domain", "website", "url", "target", "seed"]
+        "name" => ["name", "company", "company_name"]
+        "role" => ["title", "job_title", "role"]
+        "words" => ["q", "query", "keywords", "search"]
+        "place" => ["country", "location"]
+        _ => [key.clone()]
+    }
+}
+
+/// What to send to a tool, or `.None` when it needs something we do not have.
+priv fn filled(t: Tool, give: std.json.Value) -> Option<std.json.Value> {
+    let o = std.json.object()
+    let sent: Vec<str> = []
+    for key in core.shape.names(give) {
+        let value = core.shape.child(give, key)
+        // Its domain says which company it is. The name can only make that less sure.
+        if value.as_str() == .Some("") || (key == "name" && sent.len() > 0 && !t.needs_it("name")) { continue }
+        for field in called(key) { if t.takes_it(field) { o.push(field, value); sent.push(field.clone()); break } }
+    }
+    if !sent.any({ s => s != "limit" }) || t.takes.any({ f => f.needed && !sent.contains(f.name) }) { .None } else { .Some(o.finish()) }
+}
+
+priv fn price_for(t: Tool, input: std.json.Value) -> f64 {
+    if t.per != "result" { return t.price }
+    // Whoever names a tool may write the number as text.
+    let rows = core.shape.number(input, "limit") ?? (ground.text.number(core.shape.said(input, "limit")) ?? 0.0)
+    t.price * (if rows > 0.0 { rows } else { (ROWS * 2).to_f64() })
+}
+
+priv struct Chosen { tool: Tool, input: std.json.Value, up_to: f64 }
+/// Where treg picks the provider, the price in the list is the lowest one, so there is room above it.
+const ROOM: f64 = 0.05
+priv fn choose(c: core.sources.Call) -> Chosen needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    for (_, job, kind, by) in JOBS {
+        if job != c.tool { continue }
+        let up_to = core.shape.number(c.input, "upTo") ?? 0.0
+        let names: Vec<str> = [n.clone() for n in core.shape.names(c.input) if n != "upTo"]
+        let give = core.shape.picked(c.input, names)
+        let is_kind = ground.rx.of(kind, "")
+        let best: Option<Chosen> = .None
+        for t in find(job)? {
+            if !is_kind.test(t.kind) || (by != "" && t.by != by) || price_for(t, c.input) > up_to { continue }
+            let .Some(input) = filled(t, give) else { continue }
+            // One that treg picks a provider for goes before the first of the others.
+            if t.picks { return Chosen { tool: t.clone(), input, up_to } }
+            if best is .None { best = .Some(Chosen { tool: t.clone(), input, up_to }) }
+        }
+        return best ?? fail Cannot { say: "treg has no tool for this at up to ${core.money.amount(up_to, .Usd)} today: $job" }
+    }
+    let t = tool_named(c.tool)?
+    let price = price_for(t, c.input)
+    Chosen { tool: t.clone(), input: c.input.clone(), up_to: if t.picks { std.f64.max(price, ROOM) } else { price } }
+}
+
+/// `.None` for a job, whose price is the most we give for it, and for a tool that treg does not have.
+pub fn price_now(c: core.sources.Call) -> Option<f64> needs { core.sources.Asks } fails { core.Refusal } {
+    if JOBS.any({ j => j.1 == c.tool }) { return .None }
+    .Some((choose(c) catch { Cannot { .. } => return .None, _ => ? }).up_to)
+}
+
+// --- Asking it
+
+const CONNECT: str = "The person types their treg token in Studio, on the page Sources. Or they add treg as a connector in their agent app, and the agent asks it"
+
+/// Whether treg takes the token, asked once for each one.
+pub fn ready() -> core.sources.Ready needs { core.sources.Asks } fails { core.Refusal } {
+    let token = token()?
+    if token == "" { return .No { say: "treg is not connected", fix: .Some(CONNECT.clone()) } }
+    let url = at("/tools")?
+    let name = "treg-ready-${ground.hash.sha256(std.bytes.of_str("$url $token"))}"
+    if core.sources.Known.get(name) is .Some(_) { return .Yes { left: .None } }
+    let came = core.calls.Ask { method: "GET", url, headers: [("X-Treg-Token", token)] }.go()
+    if came is .Reply { reply } {
+        if reply.status == 200 { core.sources.Known.keep(name, "yes", 3_600_000); return .Yes { left: .None } }
+        if reply.status == 401 || reply.status == 403 { return .No { say: "treg does not know this token", fix: .Some(CONNECT.clone()) } }
+    }
+    .No { say: "treg did not answer. Try again in a moment", fix: .None }
+}
+
+const LONGEST_MS: u64 = 150_000
+/// Busy for a moment is no answer yet: it is asked again after these.
+const WAITS_MS: [i64; 2] = [1_000, 4_000]
+
+/// `id` is the same when a call is tried again after no answer came back, and treg then charges once.
+pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+    let chosen = choose(c) catch { Cannot { say } => return core.sources.no(say), _ => ? }
+    let address = at("/call/${in_path(chosen.tool.id)}")?
+    let headers: Vec<(str, str)> = [("X-Treg-Token", token()?), ("X-Treg-Route-Max-Cost", ground.js.float_text(chosen.up_to)), ("Idempotency-Key", id.clone())]
+    let ask = if chosen.tool.is_get {
+        let fields: Vec<(str, str)> = [(n.clone(), in_address(core.shape.child(chosen.input, n))) for n in core.shape.names(chosen.input)]
+        core.calls.Ask { method: "GET", url: "$address?${core.calls.form(fields)}", headers, timeout_ms: LONGEST_MS }
+    } else { core.calls.Ask { url: address, headers, send: .Json { value: chosen.input.clone() }, timeout_ms: LONGEST_MS } }
+    for wait in WAITS_MS {
+        let came = ask.go()
+        let is_busy = came is .Reply { reply } && (reply.status == 429 || reply.status == 503) && (ground.text.number(reply.header("retry-after") ?? "1") ?? 9.0) <= 5.0
+        if !is_busy { return read(came, chosen) }
+        std.time.sleep(std.time.millis(wait))
+    }
+    read(ask.go(), chosen)
+}
+priv fn in_address(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone()
+        .List { items } => { let all: Vec<str> = [in_address(i) for i in items.view_of()]; std.text.join(all, ",") }
+        _ => ground.js.compact(v)
+    }
+}
+
+priv fn read(came: core.calls.Came, by: Chosen) -> core.sources.Sent {
+    let r = match came {
+        .Reply { reply } => reply.clone()
+        .NoAnswer { .. } => return core.sources.unsure("treg did not answer in time")
+        _ => return core.sources.no("This computer could not reach treg")
+    }
+    let micro = ground.text.trim(r.header("x-treg-cost-micro") ?? "")
+    let cost: Option<f64> = if ground.text.number(micro) is .Some(n) { .Some(n / 1.0e6) } else { .None }
+    if r.status == 200 {
+        if (r.header("x-treg-upstream-failed") ?? "") != "" { return .Failed { say: "${by.tool.by} could not answer", cost, unsure: false } }
+        if r.header("x-treg-result-state") == .Some("empty") { return .Empty { say: "treg asked, and nobody had it", cost } }
+        if r.json is .Null { return .Failed { say: "treg's answer was cut off on the way", cost, unsure: true } }
+        return .Done { data: if by.tool.picks { core.shape.child(r.json, "output") } else { r.json.clone() }, cost }
+    }
+    // Still working, or the answer to a call that was paid for is gone. Asking again could pay twice.
+    match r.status {
+        504 => return core.sources.unsure("treg did not answer in time")
+        202 => return core.sources.unsure("treg is still working on it. Ask again in a few minutes")
+        409 => return core.sources.unsure("treg is still working on it. Ask again in a few minutes")
+        410 => return .Failed { say: "treg answered before, and did not keep the answer", cost: .Some(by.up_to), unsure: false }
+        _ => {}
+    }
+    let (detail, error) = (core.shape.child(r.json, "detail"), core.shape.child(r.json, "error"))
+    // Only treg's own no is certain. A server in between can lose the answer to a call that was paid for.
+    let is_its_no = !(detail is .Null && error is .Null)
+    if r.status == 401 && is_its_no { return core.sources.no("treg does not know this token. The person makes a new one at treg.to and types it in Studio's Settings") }
+    let why = if core.shape.child(detail, "error") is .Null { error } else { core.shape.child(detail, "error") }
+    let code = why.as_str() ?? core.shape.said(why, "code")
+    let say: str = match code {
+        "insufficient_balance" => MONEY.clone(), "funds_required" => MONEY.clone()
+        "own_key_required" => "This tool needs the person's own account with its provider"
+        "route_max_cost" => "It would cost more than was said, so it was not asked"
+        "opted_out" => NOT_FOUND.clone(), "opted_out_answer" => NOT_FOUND.clone()
+        _ => if r.status == 429 || r.status >= 500 { "treg or its provider is busy. Try again later" } else { "treg refused it${if code == "" { "" } else { ": ${code.replace("_", " ")}" }}" }
+    }
+    .Failed { say, cost: .Some(cost ?? 0.0), unsure: r.status >= 500 || !is_its_no }
+}
+const MONEY: str = "treg has no money left on this account. The person adds some at treg.to"
+const NOT_FOUND: str = "This person asked not to be found. Do not look elsewhere"

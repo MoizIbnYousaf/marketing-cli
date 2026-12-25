@@ -15,7 +15,7 @@ Set expectations before diagnosing. Reasons a perfect setup still diverges:
 6. **Processing lag**: GA4 24-48h; GA4→Ads imports +1-3 days. Never compare windows ending <3 days ago.
 7. **Timezone/currency mismatches** shift day boundaries.
 
-**Normal vs broken**: 10-30% Ads-vs-GA4 gap is normal. Investigate when: gap >40%, direction flips, gap changes suddenly, or one platform reads zero.
+**Normal vs broken** (our rule of thumb, nobody publishes one): a 10-30% Ads-vs-GA4 gap is normal. Investigate when: gap >40%, direction flips, gap changes suddenly, or one platform reads zero.
 
 ## 1. Inherent cross-platform causes (expectation-setting)
 - Click-date vs conversion-date bookkeeping - whole recent-window gap for long cycles
@@ -24,7 +24,7 @@ Set expectations before diagnosing. Reasons a perfect setup still diverges:
 - Attribution windows: Google Ads 1-90d click (default 30); Meta max 7d click / 1d view (post-2026: link clicks only); a day-10 lead exists for Google, invisible to Meta
 - Counting method mismatches
 - **GA4-import + native tag both Primary = up to 2x double counting** (fix: demote one to Secondary; prefer native tag as Primary - faster, supports EC and view-through; imports arrive 1-3 days stale)
-- Modeled conversions: consent mode modeling needs ~700 ad clicks per 7 days per country-domain grouping; below threshold, no modeled backfill - most SMB sites never qualify. Consented users convert 2-5x more than average so extrapolation over-corrects.
+- Modeled conversions: consent mode modeling needs ~700 ad clicks per 7 days per country-domain grouping; below threshold, no modeled backfill - most SMB sites never qualify. People who consent buy more often than those who refuse, so extrapolation over-corrects.
 - GA4 thresholding/cardinality hides rows: (other), (not set); ~5-10% reporting loss [VENDOR]
 
 ## 2. Environmental undercount (tracking installed correctly, still loses data)
@@ -40,7 +40,7 @@ Set expectations before diagnosing. Reasons a perfect setup still diverges:
 - Symptom: Ads conversions collapse (documented 90% overnight drop) while clicks/spend continue.
 - Mechanism: banner looks functional but never transmits ad_user_data/ad_personalization → Google discards conversions. Stricter enforcement from July 2025 is widely reported (not a formal Google announcement).
 - Confirm: GTM Preview Consent tab; gcs/gcd params; Google diagnostics lag 48-72h.
-- Magnitude: post-fix only ~40% of lost attribution recoverable via modeling.
+- After the fix, modeling brings back only a part of the lost attribution.
 
 ### 2.3 Ad blockers / privacy extensions / Brave
 - ~29.5% of global users run ad blockers (Q2 2025 GWI); US ~32.5%. Developer/SaaS audiences 40-60%, B2B software 30-50%, finance 25-35%, consumer ecom 15-25% [VENDOR estimates].

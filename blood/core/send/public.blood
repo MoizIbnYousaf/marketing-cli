@@ -1,0 +1,56 @@
+/// Which addresses on the web are open to everybody. What an agent was given may lead into this computer or the network
+/// around it, and nothing is asked there in its name.
+namespace core.public
+
+const NAMES: [str; 7] = ["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "broadcasthost", "metadata.google.internal", "metadata.goog"]
+const LONGEST: u64 = 2_048
+
+/// The address as it is asked. A refusal says why nobody may go there; it is the end of a sentence about `raw`.
+pub struct Closed { pub why: str }
+pub fn url(raw: str) -> std.url.Url fails { Closed } {
+    if raw == "" { fail Closed { why: "URL must be a non-empty string" } }
+    if ground.text.units(raw) > LONGEST { fail Closed { why: "URL exceeds $LONGEST character limit" } }
+    let u = std.url.parse(raw) catch { std.Malformed { .. } => fail Closed { why: "Not a valid URL: ${ground.text.first_units(raw, 64)}" } }
+    if u.scheme != "https" && u.scheme != "http" { fail Closed { why: "Only http and https URLs are allowed, got ${u.scheme}:" } }
+    let host = u.host
+    // "localhost." is the same name, and every name below it leads here too.
+    let name = ground.text.without_end(host, ".")
+    if NAMES.any({ n => n == name }) || name.ends_with(".localhost") || is_nowhere(host) { fail Closed { why: "Blocked host: $host (loopback / metadata service)" } }
+    if is_private(host) {
+        fail Closed { why: if host.contains(":") { "Blocked IPv6 address: $host (private / loopback / link-local)" } else { "Blocked IPv4 address: $host (private / loopback / link-local / CGNAT)" } }
+    }
+    u
+}
+priv fn is_nowhere(host: str) -> bool { ["0", "0.0.0.0", "::", "::1", "[::]", "[::1]"].any({ n => n == host }) }
+
+/// Whether an address in numbers, such as a name leads to, is private, local or reserved.
+pub fn is_private(address: str) -> bool {
+    if four(address) is .Some(n) { return is_private_four(n) }
+    let a = std.text.ascii_lower_str(address.replace("[", "").replace("]", ""))
+    if a == "::" || a == "::1" || ["fe8", "fe9", "fea", "feb", "fc", "fd"].any({ s => a.starts_with(s) && a.contains(":") }) { return true }
+    // An address of the older kind in the newer one: `::ffff:10.0.0.1`, or `::ffff:a00:1`.
+    let .Some(rest) = ground.text.after(a, "::ffff:") else { return false }
+    if four(rest) is .Some(n) { return is_private_four(n) }
+    let halves: Vec<u64> = []
+    for h in rest.split(":") { halves.push(std.num.parse_u64_radix(h, 16) ?? return false) }
+    if halves.is_empty() || halves.len() > 2 || halves.any({ h => h > 0xffff }) { return false }
+    let high = if halves.len() == 2 { halves[0] } else { 0 }
+    is_private_four((high >> 8, high & 255))
+}
+
+/// The first two numbers of four: they decide.
+priv fn four(host: str) -> Option<(u64, u64)> {
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let all: Vec<u64> = []
+    for p in parts {
+        let n = if p.len() <= 3 && ground.text.is_digits(p) { ground.text.count(p) ?? return .None } else { return .None }
+        if n > 255 { return .None }
+        all.push(n)
+    }
+    .Some((all[0], all[1]))
+}
+priv fn is_private_four(n: (u64, u64)) -> bool {
+    let (a, b) = n
+    a == 0 || a == 10 || a == 127 || a >= 224 || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127)
+}

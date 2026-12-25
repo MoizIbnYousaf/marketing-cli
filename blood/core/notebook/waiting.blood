@@ -1,0 +1,66 @@
+/// Which gaps wait for the person now. A gap stands on the page until their yes, and in the plan from then on, so nobody
+/// can be asked about it twice.
+namespace core.notebook
+
+/// They said yes, and it is not over yet.
+pub fn Page.is_agreed(p: Page, growth: core.growth.Growth, part: str) -> bool {
+    p.moving.view_of().any({ m => m.offer.part == part }) || (growth.last_gap(part) is .Some(gap) && !gap.is_over())
+}
+
+/// While moves of the plan wait for an answer, the page puts nothing else forward.
+pub fn plan_waits(growth: core.growth.Growth) -> Option<str> {
+    let n = growth.planned(.Shown).len()
+    if n == 0 { .None } else { .Some("Your plan has ${core.say.count(n, "move", "moves")} to answer.") }
+}
+
+/// The page that shows it, when what was said about this part rests on one.
+pub fn Page.shown_at(p: Page, part: str) -> Option<str> {
+    let .Some(about) = p.parts.lookup(part) else { return .None }
+    for id in about.proof { if p.proof.lookup(id) is .Some(one) && one.link() is .Some(at) { return .Some(at) } }
+    .None
+}
+
+/// The first one first.
+pub fn Page.waiting(p: Page, growth: core.growth.Growth) -> Vec<Offer> needs { ground.hash.CommonCrypto } {
+    if plan_waits(growth) is .Some(_) { return [] }
+    [o.clone() for o in p.offers if p.parts.contains(o.part) && !p.is_agreed(growth, o.part) && !core.proposals.repairs_too(growth, o.part, p.shown_at(o.part))]
+}
+
+/// The last thing they said to this part, also when they took a gap out of the plan again.
+pub fn Page.last_word(p: Page, growth: core.growth.Growth, part: str) -> Option<Answer> {
+    let here = p.answers.lookup(part)
+    if growth.last_gap(part) is .Some(gap) && gap.state == .Skip && gap.planned.answer is .Some(out) && !(here is .Some(h) && core.days.is_after(h.on, out.on)) {
+        return .Some(.{ choice: .NotForUs, offer: .None, said: out.words.clone(), by: out.by.clone(), via: .None, on: out.on.clone(), until: .None, numbers: ground.by_name.ByName.new() })
+    }
+    here
+}
+
+/// The day they last answered a gap. "" when they never did.
+pub fn Page.last_answer_on(p: Page, growth: core.growth.Growth) -> str {
+    let days: Vec<str> = [m.on.clone() for m in p.moving]
+    for (_, a) in p.answers.entries() { days.push(a.on.clone()) }
+    for g in growth.gaps() { if g.planned.answer is .Some(a) { days.push(a.on.clone()) } }
+    let last = ""
+    for d in days { if core.days.is_after(d, last) { last = d.clone() } }
+    last
+}
+
+/// "You read two lines. 2 minutes, no money."
+pub fn Offer.takes(o: Offer, growth: core.growth.Growth) -> str {
+    let time = if o.minutes < 60.0 { "${core.growth.said_number(o.minutes)} ${if o.minutes == 1.0 { "minute" } else { "minutes" }}" } else if o.minutes == 60.0 { "1 hour" } else { "${core.growth.said_number(core.growth.to_a_tenth(o.minutes / 60.0))} hours" }
+    let money = if o.cost == 0.0 { "no money" } else { "${if growth.business is .Some(b) { b.currency.clone() } else { "" }}${core.say.commas(o.cost)}" }
+    "${core.say.sentence(o.needs)} $time, $money."
+}
+
+/// Stands in `business.customers` when the goal came from the set-up, where nobody asks about them.
+pub const NOT_KNOWN_YET: str = "Not known yet"
+
+/// Whoever has set a goal has told us already who buys and where they came from. The set-up asks for neither.
+pub fn Page.asks_for_customers(p: Page, growth: core.growth.Growth) -> bool { p.customers is .None && (if growth.business is .Some(b) { b.customers == NOT_KNOWN_YET } else { true }) }
+
+/// Whether the Notebook asks about a gap, or where their last customers came from. A file that is missing or damaged
+/// asks nothing.
+pub fn asks(root: str, growth: core.growth.Growth) -> bool needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let page = load(root) catch { core.Refusal { .. } => return false }
+    page is .Some(p) && (p.waiting(growth).len() > 0 || p.asks_for_customers(growth))
+}

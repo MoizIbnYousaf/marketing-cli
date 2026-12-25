@@ -1,0 +1,264 @@
+/// The head of a page and of its parts when something stands beside the name: a button, what it
+/// costs, or a switch. Where the window is small, it stands below.
+namespace studio
+
+/// What a source takes at most for its work, or what is in the way.
+@derive(Eq, std.Json)
+pub struct Price { source: str = "", name: str = "", can: bool, say: str, fix: Option<str> = .None }
+
+pub enum Side {
+    Nothing
+    Do { act: Act }
+    Buy { price: Price, act: Act }
+    Turn { name: str, is_on: bool, msg: Msg }
+    Says { text: str }
+}
+
+pub fn quiet(look: Look, text: str) -> Bit { Bit { text: text.clone(), ink: look.ink_3 } }
+pub fn link_to(look: Look, name: str, to: str) -> Bit { Bit { text: name.clone(), ink: look.ink_2, msg: .Some(.Go { to: to.clone() }) } }
+
+/// What to press when something stands in the way of a source. Empty when nothing does.
+pub fn Price.change(p: Price) -> str { if !p.can { "Set it up" } else if p.fix is .Some(_) { "Change the limit" } else { "" } }
+
+/// The price of something, or where to set up who can do it.
+pub fn Price.bits(p: Price, look: Look) -> Vec<Bit> { if p.change().is_empty() { [quiet(look, p.say)] } else { [quiet(look, "${ended(p.say)} "), link_to(look, if p.can { p.change() } else if p.say == core.seo.NO_SOURCE { "Set up a source" } else { "Open Sources" }, "/sources")] } }
+
+priv fn bits_width(mut v: ui.View<Msg>, bits: Vec<Bit>, pt: f32) -> f32 {
+    let wide: f32 = 0.0
+    for bit in bits { wide += v.measure_text(bit.text, ui.Font.sized(pt, bit.face)) }
+    wide
+}
+
+priv fn Side.width(side: Side, mut v: ui.View<Msg>, look: Look) -> f32 {
+    match side {
+        .Nothing => 0.0
+        .Do { act } => button_width(mut v, act)
+        .Buy { price, act } => bits_width(mut v, price.bits(look), 13.0) + (if price.can { 12.0 + button_width(mut v, act) } else { 0.0 })
+        .Turn { .. } => 40.0
+        .Says { text } => v.measure_text(text, ui.Font.sized(13.0, TEXT))
+    }
+}
+
+/// `room` is all there is for it.
+pub fn stand_beside(mut v: ui.View<Msg>, look: Look, side: Side, room: f32) {
+    match side {
+        .Nothing => ()
+        .Do { act } => button(mut v, look, act)
+        .Buy { price, act } => buy(mut v, look, price, act, room)
+        .Turn { name, is_on, msg } => switch_of(mut v, look, name, is_on, msg.clone())
+        .Says { text } => v.row("says", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", text, TEXT, 13.0, look.ink_3) }
+    }
+}
+
+/// What it costs and the button, or what is in the way.
+pub fn buy(mut v: ui.View<Msg>, look: Look, price: Price, act: Act, room: f32) {
+    let bits = price.bits(look)
+    let wide = std.f32.min(bits_width(mut v, bits, 13.0), room)
+    let button_wide = button_width(mut v, act)
+    // The words get a point more than they are wide, so that none of them goes to the next line.
+    if price.can && wide + 12.0 + button_wide <= room {
+        v.row("buy", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("price", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => flow(mut v, "is", bits, wide + 1.0, 13.0, LINE) }
+            button(mut v, look, act)
+        }
+        return
+    }
+    v.col("buy", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.0 }) { mut v =>
+        flow(mut v, "is", bits, wide + 1.0, 13.0, LINE)
+        if price.can { button(mut v, look, act) }
+    }
+}
+
+/// The head of a page like `top`, with something beside its name.
+pub fn top_with(mut v: ui.View<Msg>, look: Look, about: Vec<Bit>, name: str, note: Vec<Bit>, side: Side, room: f32) {
+    let aside = side.width(mut v, look)
+    let fits = v.measure_text(name, ui.Font.sized(26.0, TITLE)) + 16.0 + aside <= room
+    v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        if about.len() > 0 { flow(mut v, "about", about, room, 14.0, LINE) }
+        if aside > 0.0 && fits {
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                title(mut v, "name", name, look.ink)
+                stand_beside(mut v, look, side, aside)
+            }
+        } else {
+            title(mut v, "name", name, look.ink)
+            if aside > 0.0 { v.row("side", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => stand_beside(mut v, look, side, room) } }
+        }
+        if note.len() > 0 { flow(mut v, "note", note, room, 14.0, LINE) }
+    }
+}
+
+/// A part of a page like `block`, with something beside its name. Without a name it goes on under the head of the page.
+pub fn part(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: Vec<Bit>, side: Side, room: f32, body: |mut ui.View<Msg>| -> ()) {
+    let aside = side.width(mut v, look)
+    let is_switch = side is .Turn { .. }
+    let is_small = v.vp().w <= SMALL
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if !name.is_empty() {
+            if is_switch {
+                let left = room - aside - 16.0
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                    v.col("words", ui.Box { w: .Fixed(left), h: .Hug, gap: 2.0 }) { mut v =>
+                        part_name(mut v, look, name, left)
+                        if note.len() > 0 { flow(mut v, "note", note, left, 14.0, LINE) }
+                    }
+                    stand_beside(mut v, look, side, aside)
+                }
+            } else {
+                v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    if aside > 0.0 && !is_small {
+                        let most = std.f32.min(aside, room * 0.7)
+                        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                            v.col("name", ui.Box { w: .Fixed(room - most - 16.0), h: .Hug }) { mut v => part_name(mut v, look, name, room - most - 16.0) }
+                            stand_beside(mut v, look, side, most)
+                        }
+                    } else { part_name(mut v, look, name, room) }
+                    if note.len() > 0 { flow(mut v, "note", note, room, 14.0, LINE) }
+                    if aside > 0.0 && is_small {
+                        v.row("side", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if side is .Says { .. } { 0.0 } else { 6.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            // The button beside a price stands 6 points lower than the price would have it.
+                            let drop = if side is .Buy { price, .. } { if price.can { 6.0 } else { 0.0 } } else { 0.0 }
+                            v.col("drop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: drop, right: 0.0, bottom: 0.0 } }) { mut v => stand_beside(mut v, look, side, room) }
+                        }
+                    }
+                }
+            }
+        }
+        body(mut v)
+    }
+}
+
+priv fn part_name(mut v: ui.View<Msg>, look: Look, name: str, room: f32) {
+    let font = ui.Font.sized(16.0, STRONG)
+    let shape = v.style(ui.Style { font, color: .Some(look.ink) })
+    if v.measure_text(name, font) < room { one_line(mut v, "name") { mut v => v.text_box("is", name, .Fill, .Hug, shape) } } else { v.text_box("name", name, .Fill, .Hug, shape) }
+}
+
+/// Over some of the lines of a list: how much they matter, or what they have in common.
+pub fn level(mut v: ui.View<Msg>, look: Look, key: str, name: str, pt: f32, is_bad: bool) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 2.0 } }) { mut v => one_line(mut v, "line") { mut v => words(mut v, "is", name, TEXT, pt, if is_bad { look.bad } else { look.ink_3 }) } }
+}
+
+/// Words, and the address they open. Without one they are only words.
+pub struct LeadsTo { name: str, to: str = "" }
+
+/// A name in a row that can lead to an address, and its smaller line, which can too.
+pub fn named_away(mut v: ui.View<Msg>, look: Look, name: LeadsTo, note: LeadsTo, room: f32) {
+    v.col("named", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        away(mut v, "name", name.name, name.to, room, STRONG, 14.0, look.ink)
+        if !note.name.is_empty() { one_line(mut v, "note") { mut v => away(mut v, "is", note.name, note.to, room, TEXT, 13.0, look.ink_3) } }
+    }
+}
+
+/// Words that open an address in the person's browser. What is no address of the web is only said.
+pub fn away(mut v: ui.View<Msg>, key: str, name: str, to: str, room: f32, face: u8, pt: f32, ink: ui.Color) {
+    let Option.Some(msg) = opening(to) else { cut(mut v, key, name, room, face, pt, ink); return }
+    let shown = fitted(mut v, name, room, face, pt)
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, name)
+        words(mut v, "is", shown, face, pt, ink)
+    }
+}
+
+/// Only an address with https is opened, as `studio_browse` has it.
+pub fn opening(to: str) -> Option<Msg> { if to.len() > 8 && std.text.ascii_lower_str(to[0..to.floor_char_boundary(8)].clone()) == "https://" { .Some(.Browse { url: to.clone() }) } else { .None } }
+
+/// The website of a web address, as people say it: "harbor.example", without www. Nothing for any other address.
+pub fn site_of(address: str) -> Option<str> {
+    let Option.Some((name, _)) = cut_address(address) else { return .None }
+    .Some(if name.starts_with("www.") { name[4..name.len()].clone() } else { name })
+}
+/// The same, and what is no web address stays as it is.
+pub fn host(address: str) -> str { site_of(address) ?? address.clone() }
+
+/// The part of an address that differs between the pages of one site.
+pub fn path_of(address: str) -> str {
+    let Option.Some((_, rest)) = cut_address(address) else { return address.clone() }
+    if rest.is_empty() { "/" } else if rest.starts_with("/") { rest } else { "/$rest" }
+}
+
+/// The site and what comes after it, up to the mark that only a browser reads.
+priv fn cut_address(address: str) -> Option<(str, str)> {
+    let said = address.trim()
+    let .Ok(at) = try said.find("://") else { return .None }
+    let scheme = std.text.ascii_lower_str(said[0..at].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let after = said[at + 3..said.len()].clone()
+    let rest = after.splitn("#", 2)[0].clone()
+    let end = rest.len()
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' { end = i; break } }
+    let name = std.text.ascii_lower_str(rest[0..end].clone())
+    let named = name.split("@")
+    name = named[named.len() - 1].clone()
+    for (of, usual) in [("http", ":80"), ("https", ":443")] { if scheme == of && name.ends_with(usual) { name = name[0..name.len() - usual.len()].clone() } }
+    if name.is_empty() || name.contains(" ") { return .None }
+    .Some((name, rest[end..rest.len()].clone()))
+}
+
+/// "7", "12,104.5", and no number so great that it breaks a line.
+pub fn much(n: f64) -> str { number(std.f64.clamp(if std.f64.is_finite(n) { n } else { 0.0 }, -1e15, 1e15)) }
+/// "1 search", "2 searches".
+pub fn of_many(n: f64, one: str, more: str) -> str { "${much(n)} ${if n == 1.0 { one } else { more }}" }
+/// The nearest whole number, as a browser rounds.
+pub fn rounded(n: f64) -> str { much(std.f64.floor(n + 0.5)) }
+
+/// Something that is being done now, or what it says else.
+pub fn while_busy(is_busy: bool, name: str) -> str { if is_busy { "One moment" } else { name.clone() } }
+
+/// A box that stands out from the page, for the one thing to do next or to know now.
+pub fn standing_out(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 20.0 })
+    v.spacer("before-$key", .Fill, .Fixed(24.0))
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("shadow", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(6.0) }) { mut v => v.rect("box", ui.Box { style: composer_shadow(look, mut v, 14.0), w: .Fill, h: .Fill }) }
+        v.col("in", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 18.0 } }) { mut v => body(mut v) }
+    }
+}
+
+/// What can be pressed in it.
+pub fn below(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.row("do", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) } }
+
+/// Under the head of a page, what went wrong or what it waits for.
+pub fn notice(mut v: ui.View<Msg>, key: str, of: Vec<Bit>, room: f32) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(2.0, 4.0) }) { mut v => flow(mut v, "says", of, room - 4.0, 14.0, LINE) }
+}
+
+/// How far something is, of all there is to do.
+pub fn progress(mut v: ui.View<Msg>, look: Look, name: str, is: f64, of: f64, room: f32) {
+    let share = std.f64.clamp(if of > 0.0 { is / of } else { 0.0 }, 0.0, 1.0).to_f32()
+    v.col(name, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, "${much(is)} of ${much(of)}")
+        v.row("track", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 3.0, clip_children: true }), w: .Fill, h: .Fixed(6.0) }) { mut v =>
+            v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fixed(room * share), h: .Fill })
+        }
+    }
+}
+
+/// A line and its button. Enter and the button send what stands in it, and while that is under way the
+/// button says so. Without words, a press only puts the keyboard there.
+pub fn line_to_send(s: Studio, mut v: ui.View<Msg>, line: Typing, name: str, is_go: bool) {
+    let field = under(v.scope_id(), ["${line.what}-line", line.what.clone(), "words"])
+    entry_with(s, mut v, line, while_busy(s.is_line(line.what), name), is_go, .SendWords { what: line.what.clone(), was: line.now.clone(), at: field })
+}
+
+/// A field that opens a list to choose from. `of` is what `choices` knows it by.
+pub fn select(mut v: ui.View<Msg>, look: Look, name: str, now: str, of: str, widest: f32) {
+    let id = v.scope_id().child(name)
+    let shape = ui.Style { bg: .Some(look.paper), border: .Some(look.line_field), border_w: 1.0, corners: .Capsule }
+    let wide = std.f32.min(widest, v.vp().w - 82.0)
+    v.stack(name, ui.Box { w: .Fixed(wide + 52.0), h: .Fixed(37.0) }) { mut v =>
+        under_all(mut v, name, shape, .More { of: of.clone(), at: id })
+        v.describe(0u8, now)
+        v.row("over", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 15.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            words(mut v, "is", fitted(mut v, now, wide, TEXT, 14.0), TEXT, 14.0, look.ink)
+            v.space()
+            v.canvas_static("turns", ui.Size { w: 10.0, h: 6.0 }) { mut c =>
+                // One ink in both lights, as in the web page.
+                let stroke = ui.canvas.StrokeStyle { width: 1.5, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(hex(0x80868F)) }
+                c.line(ui.canvas.Pt.new(1.0, 1.0), ui.canvas.Pt.new(5.0, 5.0), stroke)
+                c.line(ui.canvas.Pt.new(5.0, 5.0), ui.canvas.Pt.new(9.0, 1.0), stroke)
+            }
+        }
+    }
+}

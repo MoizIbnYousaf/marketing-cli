@@ -1,0 +1,20 @@
+namespace core.kit_tests
+
+test "colours are found as bullets, as rows and under other names, without their marks" {
+    provide { std.sys.Host, ground.text.Icu } {
+        let kit = core.kit.read("# Kit\r\n\r\n## Colour palette\r\n- **Primary:** deep green #0B3D2E (from: harbor.example)\r\n| Accent | #f80 |\r\nWebsite canvas: warm paper (guess: the page looks so)\r\n- Secondary: TBD\r\n\r\n## Notes\r\n- Primary: #ffffff\r\n<!-- Text: #000\n- Text: #111\n-->\n```\nText: #222\n```\n")
+        assert kit.colors.primary == .Some("#0B3D2E") && kit.colors.accent == .Some("#f80") && kit.colors.background == .Some("warm paper")
+        assert kit.colors.secondary is .None && kit.colors.text is .None
+    }
+}
+
+test "an address is known again whatever it was shared with, and its secrets are seen" {
+    for (given, want) in [
+        ("https://Harbor.example/Tea/?utm_source=x&b=2&a=1&ref=home&a=0", "https://harbor.example/Tea/?a=1&a=0&b=2")
+        ("https://harbor.example/tea/?gclid=1", "https://harbor.example/tea"), ("https://harbor.example?q=a%20b~#top", "https://harbor.example/?q=a+b%7E#top")
+        (" ./docs/one.md ", "docs/one.md"), ("./docs/one.md", "docs/one.md"), ("https://", "https://")
+        ("HTTPS://u:p@harbor.example:443/a/../b?x=%zz&&=1&\u{e9}=\u{fc}#", "https://u:p@harbor.example/b?=1&x=%25zz&%C3%A9=%C3%BC#")
+        ("https://harbor.example/?a", "https://harbor.example/?a="), ("https://harbor.example/a?#x/", "https://harbor.example/a#x")
+    ] { assert core.address.canonical(given) == want }
+    assert core.address.is_passing("https://bucket.example/a?X-Amz-Signature=1") && !core.address.is_passing("https://harbor.example/?design=1")
+}

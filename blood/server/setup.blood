@@ -1,0 +1,202 @@
+/// The set-up of this project's marketing (`/api/start`). `mktg start` does the work and keeps the state in
+/// `marketing/start.json`, so a card here and an agent in a chat always see the same. Studio adds what only
+/// it knows: that the person pressed the button.
+namespace server.setup
+
+bundle Here = { core.World, server.command.Mktg, Last }
+
+const PASS_ON: str = "Ask them. When they answered in the chat, run the command that stands beside their answer in mktg start --json, with their exact words in said"
+const TIME: u64 = 330_000
+/// What a card shows, without the notes meant for whoever ran the command.
+const SHOWN: [str; 15] = ["project", "done", "live", "missing", "link", "next", "step", "source", "brand", "goal", "firstPost", "week", "answers", "worthFixing", "problem"]
+/// What moves when the set-up moves on.
+const FILES: [str; 7] = ["marketing/start.json", "marketing/week.json", "marketing/growth.json", "marketing/notebook.json", "brand/voice-profile.md", "brand/positioning.md", "brand/creative-kit.md"]
+
+/// Where the set-up stood when somebody last looked, so that a page has it in its first picture. JSON.
+pub shareable service Last {
+    fn now() -> str
+    fn learn(view: str)
+    /// The person, or an agent for them, took a step here. A CMO that listens goes on with the set-up.
+    fn moved()
+    fn moves() -> u64
+    /// Their yes was there before the sign-in, so the post goes on by itself after it, whoever signed them in and
+    /// whoever saw it first. [[follow]] sends it on.
+    fn go_on()
+    /// Whether it has to. Told once.
+    fn goes_on() -> bool
+}
+pub layer Last.Kept: Last {
+    let kept: std.sync.Mutex<str> = std.sync.Mutex.new<str>("null")
+    let steps: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let waits: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn go_on() { waits.store(true, .Release) }
+    fn goes_on() -> bool { waits.swap(false, .AcqRel) }
+    fn moved() { let _ = steps.fetch_add(1, .Relaxed) }
+    fn moves() -> u64 { steps.load(.Relaxed) }
+    fn now() -> str {
+        // A lock answers no text by itself.
+        let out = ""
+        std.sync.Mutex.with<str, ()>(kept, { v => out = v.clone() })
+        out
+    }
+    fn learn(view: str) { std.sync.Mutex.with(kept, { mut v => v = view.clone() }) }
+}
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } { a.shown(read()?)? }
+
+/// For everybody, as `mktg start` is: it only reads, and sends nothing but a post whose very words have the
+/// person's yes.
+pub fn begin(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let again: Vec<str> = if a.body.get_view("again") is .Some(.Bool { value: true }) { ["--again"] } else { [] }
+    let input = if a.maybe("said") is .Some(said) { std.json.encode(Said { said }) } else { "" }
+    answered(a, again, input, .None)?
+}
+
+pub fn answer(a: server.asked.Asked, step: str) -> http.Response needs { Here } fails { core.Refusal } {
+    a.only_the_person("answer the set-up", PASS_ON)?
+    if !ground.rx.of("^[a-z-]+$$", "").test(step) { fail core.invalid("There is no such step", ["Use is-this-you or first-post"]) }
+    let said = a.maybe("said") ?? pressed(a.must("choice"))
+    answered(a, ["answer", step.clone()], with(a.body, said), .Did(said))?
+}
+
+pub fn change(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    a.only_the_person("change the card", PASS_ON)?
+    let said = a.maybe("said") ?? pressed("Save")
+    answered(a, ["change"], with(a.body, said), .Did(said))?
+}
+
+/// Yes to the brand card.
+pub fn agree(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    a.only_the_person("say yes to the brand card", PASS_ON)?
+    let said = pressed("yes")
+    answered(a, ["answer", "is-this-you"], std.json.encode(Yes { said: said.clone() }), .Did(said))?
+}
+
+@derive(std.Json)
+struct Said { said: str }
+@derive(std.Json)
+struct Yes { choice: str = "yes", said: str }
+
+/// What they pressed counts as their words, when they wrote none.
+priv fn pressed(choice: str) -> str { "Pressed \"$choice\" in Marketing Studio" }
+
+/// The body as the command takes it: `{ colours: { primary } }` is `colours.primary` there.
+priv fn with(body: std.json.Value, said: str) -> str {
+    let out = std.json.object()
+    out.push("said", .Str { value: said.clone() })
+    let .Object { keys, values } = body else { return "{}" }
+    for i in 0..keys.len() {
+        match (keys[i], values[i]) {
+            ("said", _) => {}
+            ("agent", _) => {}
+            ("step", _) => {}
+            ("colours" | "type", .Object { keys: roles, values: given }) => { for r in 0..roles.len() { out.push("${keys[i]}.${roles[r]}", given[r]) } }
+            _ => out.push(keys[i], values[i])
+        }
+    }
+    ground.js.compact(out.finish())
+}
+
+priv fn answered(a: server.asked.Asked, args: Vec<str>, input: str, yes: server.command.Yes) -> http.Response needs { Here } fails { core.Refusal } {
+    let words = args.clone()
+    if a.dry { words.push("--dry-run") }
+    let view = asked(words, input, yes, [])?
+    if !a.dry { keep(view, true)?; Last.moved() }
+    a.changed(200, view)?
+}
+
+/// Everything about it. The bare command as a dry run reads nothing anew and opens nothing.
+pub fn read() -> str needs { Here } fails { core.Refusal } {
+    let view = asked(["--dry-run"], "", .None, [])?
+    keep(view, true)?
+    view
+}
+
+/// The first post that is out becomes a post here like any other.
+priv fn keep(view: str, allow_go_on: bool) needs { core.World, Last } fails { core.Refusal } {
+    let v = ground.js.ours(view)
+    if allow_go_on && first_state(ground.js.ours(Last.now())) == "sign-in" && first_state(v) == "going" && core.shape.text(core.shape.child(v, "next"), "command") == .Some(core.start.START) { Last.go_on() }
+    if allow_go_on && has_waiting_week(v) { Last.go_on() }
+    let is_over = core.shape.text(v, "step") == .Some("cmo")
+    Last.learn(if is_over { "\"over\"" } else { view })
+    if ground.js.decoded<core.posts.FirstOut>(view) is .Some(first) { core.posts.keep_first(first)? }
+}
+
+priv fn has_waiting_week(v: std.json.Value) -> bool needs { core.Place, std.sys.Fs } {
+    core.disk.exists(std.path.join(core.Place.root(), core.start.WEEK_FILE))
+        && core.shape.list(v, "week").any({ p => core.shape.child(p, "postId") is .Null })
+}
+
+priv fn asked(args: Vec<str>, input: str, yes: server.command.Yes, env: Vec<str>) -> str needs { Here } fails { core.Refusal } {
+    let words: Vec<str> = ["start"]
+    for w in args { words.push(w.clone()) }
+    if input != "" { words.push("--input"); words.push("-") }
+    words.push("--full")
+    let data = match server.command.Mktg.told(words, server.command.Given { input: input.clone(), env: env.clone(), yes: yes.clone() }, TIME) {
+        .Data(v) => v
+        .No { code, message, fix } => fail match code {
+            "INVALID_ARGS" => core.invalid(if fix is .Some(f) { "$message. $f" } else { message.clone() }, ["Read GET /api/start again: its next step says what fits"])
+            "NOT_IMPLEMENTED" => core.Refusal { code: "NOT_IMPLEMENTED", exit: 6, message: message.clone(), fixes: [fix ?? "Use the mktg of today for the set-up"] }
+            _ => core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: message.clone(), fixes: [fix ?? "Look at mktg start in a terminal, then try again"] }
+        }
+    }
+    let out = std.json.object()
+    for key in SHOWN { if data.get_view(key) is .Some(v) { out.push(key, v.to_owned()) } }
+    ground.js.compact(out.finish())
+}
+
+/// Tells the screens when the set-up moves on, from a card here or from an agent in a terminal, with all of
+/// it as it stands now. It looks at a handful of files and at the posts three times a second: some of the folders
+/// do not exist yet when Studio opens, and those cannot be watched. `database`: a connection of its own.
+pub fn watch(database: str) needs { Here, server.sending.Beside } { provide { core.tables.Kept(database.clone()) } { follow() } }
+
+/// Sends the first post on by itself once the person signs in after already saying yes. Runs beside [[watch]] so
+/// the ten-second undo window never blocks `start-changed` updates to the screens.
+pub fn send_waiting(database: str) needs { Here, server.sending.Beside } {
+    provide { core.tables.Kept(database.clone()) } {
+        while !std.tasks.scope_cancelled() {
+            if Last.goes_on() {
+                try { keep(asked([], "", .None, ["MKTG_START_KEEP_GAP=1"])?, false)?; Last.moved() } catch { core.Refusal { message, .. } => std.sys.Stdio.eprintln("The first post did not go on by itself: $message") }
+            }
+            std.time.sleep(std.time.millis(50))
+        }
+    }
+}
+
+priv fn follow() needs { Here, server.company.Reads, server.live.Audience, http.SseHub, server.bell.Bell, ground.db.Db } {
+    let before = "-"
+    let company = std.json.encode(server.company.read())
+    while !std.tasks.scope_cancelled() {
+        std.time.sleep(std.time.millis(300))
+        let now = marks()
+        if now != before {
+            // What changes while it is read is seen by the next look.
+            before = now
+            // Whoever opens the set-up is told what is wrong with it. Here the screens go on with what they have.
+            if (try read()).ok() is .Some(view) { server.live.show_text("start-changed", view) }
+            let named = std.json.encode(server.company.read())
+            if named != company { server.live.show_text("project-changed", named) }
+            company = named
+        }
+    }
+}
+
+priv fn first_state(view: std.json.Value) -> str { core.shape.said(core.shape.child(view, "firstPost"), "state") }
+
+/// The project's own files, who is signed in, the first post on its way out, and the posts: whoever has some needs no
+/// first one, and one that is out ends the set-up.
+priv fn marks() -> str needs { core.Place, ground.db.Db, std.sys.Fs, Last } {
+    let send = std.path.join(core.Place.home(), ".mktg/send")
+    let files: Vec<str> = [std.path.join(send, "accounts.json")]
+    for f in FILES { files.push(std.path.join(core.Place.root(), f)) }
+    if (ground.js.ours(Last.now())).get_view("firstPost") is .Some(post) && core.shape.text(post, "id") is .Some(id) && server.outbox.is_id(id) {
+        files.push(std.path.join(send, "outbox/$id/post.json"))
+    }
+    // One who cannot read the posts says so elsewhere. The files count all the same.
+    let out = try {
+        let r = core.sql.rows("SELECT EXISTS (SELECT 1 FROM posts) AS made, EXISTS (SELECT 1 FROM post_versions WHERE delivery_state = 'sent') AS sent", [])?
+        "${r.int(0, "made")} ${r.int(0, "sent")} "
+    } catch { core.Refusal { .. } => "not read " }
+    for f in files { out.push("${(try { std.sys.Fs.stat(f)?.modified.ns } catch { std.sys.IoError { .. } => 0 })} ") }
+    out
+}

@@ -1,0 +1,65 @@
+namespace core.page_check
+
+const TOP: str = "http://127.0.0.1:4999/shut/a-token/"
+
+test "only the web is let through" {
+    for a in ["https://fonts.example/a.css", "data:image/gif;base64,R0lGODlhAQABAAAAACw=", "blob:null/1", "about:blank"] { assert may_go_on(a) }
+    for a in [
+        "http://fonts.example/a.css", "http://127.0.0.1:4870/api/project/current", "https://localhost/", "https://localhost./", "https://127.0.0.1/", "https://2130706433/", "https://0x7f.1/", "https://[::1]/", "https://[::ffff:7f00:1]/"
+        "https://192.168.1.1/", "https://169.254.169.254/latest", "file:///etc/hosts", "ws://127.0.0.1:1/", "javascript:alert(1)", "chrome://version", "HTTPS://localhost/", ""
+    ] { assert !may_go_on(a) }
+}
+
+test "an address says what somebody who writes the page knows it by" {
+    for (address, name) in [
+        ("${TOP}marketing/caf%C3%A9%20one.css", "marketing/caf\u{e9} one.css"), ("${TOP}100%25%zz", "100%25%zz"), ("http://127.0.0.1:4999/logo.png", "/logo.png"), ("http://127.0.0.1:4999/shut/another/x.png", "/shut/another/x.png")
+        ("http://127.0.0.1:5000/x", "127.0.0.1:5000"), ("https://cdn.example/a.js", "cdn.example"), ("data:text/plain,x", "data:")
+    ] { assert name_of(address, TOP) == .Some(name.clone()) }
+    assert name_of("inline", TOP) is .None
+    assert top_of("http://localhost:3001/shut/t/a/b.html") == .Some("http://localhost:3001/shut/t/") && top_of("http://localhost:3001/made/t/") is .None && top_of("http://localhost:3001/shut/t") is .None
+}
+
+priv fn stand_in(dir: str, name: str, does: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/$name"
+    ground.files.write_whole(path, "#!/bin/sh\n$does\n")?
+    let _ = ground.programs.run("/bin/chmod", ["755", path.clone()], 5_000, .None)
+    path
+}
+
+test "a browser that dies, says nothing or talks nonsense leaves the page unchecked, and nothing stays behind" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.hash.CommonCrypto, Scripts } {
+        let tmp = std.r#test.TempDir.with_prefix("browser")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.create_dir("${tmp.path()}/own")?
+        for (name, does, why) in [
+            ("dies", "exit 1", "the browser stopped"), ("silent", "sleep 60", "it took too long"), ("nonsense", "printf 'hello\\0' >&4; sleep 60", "the browser said something that nobody can read")
+            ("refuses", "head -c 1 <&3 >/dev/null; printf '{\"id\":1,\"error\":{\"message\":\"no\"}}\\0' >&4; sleep 60", "no")
+        ] {
+            let env = std.sys.EnvMap.from([("MKTG_BROWSER", stand_in(tmp.path(), name, does)?), ("TMPDIR", "${tmp.path()}/own")])?
+            provide { std.sys.Env.Fixed(env) } {
+                let l = look("${TOP}page.html", 400, { _ => Got.Nothing })
+                assert l.state == .Unchecked && l.why == .Some("The page was not checked: $why.")
+                assert core.disk.names_or_none("${tmp.path()}/own").is_empty()
+            }
+        }
+    }
+}
+
+test "a local preview can use embedded media without reading a public page" {
+    assert permitted("data:image/png;base64,AA==", true)
+    assert permitted("blob:null/page", true)
+    assert !permitted("https://fonts.example/file.woff2", true)
+    assert !permitted("file:///logo.png", true)
+    assert !permitted("http://127.0.0.1:4999/api/project/current", true)
+    assert permitted("https://fonts.example/file.woff2", false)
+}
+
+test "a preview keeps the whole page at the highest density within the decoded size limit" {
+    assert backing_size(1440, 900, 900.0) is .Some(a) && a.scale == 2
+    assert backing_size(390, 844, 7500.0) is .Some(b) && b.scale == 2
+    assert backing_size(1440, 900, 9722.0) is .Some(c) && c.scale == 1
+    assert backing_size(1440, 900, 9723.0) is .None
+    assert backing_size(390, 844, 15001.0) is .None
+    assert backing_size(390, 844, 843.0) is .None
+    assert backing_size(390, 844, 844.5) is .None
+}

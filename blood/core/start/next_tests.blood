@@ -1,0 +1,41 @@
+namespace core.start_tests
+
+const WORDS: str = "Two \"new\" teas \u{e9} \u{1f375}\n"
+
+priv fn at(id: str, direct: bool) -> Option<core.start.At> { core.start.place_at(id, if direct { [id.clone()] } else { [] }) }
+
+test "a yes has the short name that today's program gives it" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let harbor = core.accounts.Account { id: "x:1", platform: "x", name: "@harbor", connected_at: "", sign_in_until: .None, facts: Map.new(), keys: Map.new() }
+        assert core.start.shown_key(WORDS, at("x", true), .Some(harbor)) == "734a833f"
+        assert core.start.shown_key(WORDS, at("bluesky", true), .None) == "7d813d11"
+        assert core.start.shown_key(WORDS, at("linkedin", false), .None) == "b28c60f7"
+    }
+}
+
+const BOXED: str = "20260301-0123456789"
+
+/// A brand they wrote, one post they said yes to that is in the outbox for its time, and one account.
+priv fn step_of(root: str, words: str, account: str) -> core.start.StepId
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let yes = core.start.shown_key("Two new teas.", at("bluesky", true), .None)
+    for (file, text) in [
+        ("brand/positioning.md", "Coffee for cafes.\n")
+        ("marketing/start.json", "{\"version\":1,\"startedAt\":\"2026-03-01\",\"source\":{},\"firstPost\":{\"text\":\"$words\",\"why\":\"\",\"place\":\"bluesky\",\"id\":\"$BOXED\",\"yes\":{\"at\":\"2026-03-02T00:00:00.000Z\",\"shown\":\"$yes\"}},\"read\":{\"facts\":{\"profiles\":[{\"platform\":\"bluesky\",\"url\":\"https://bsky.app/profile/harbor.example\"}]}}}")
+        (".mktg/send/accounts.json", "{\"version\":1,\"accounts\":[{\"id\":\"b1\",\"platform\":\"bluesky\",\"name\":\"$account\",\"connectedAt\":\"2026-03-01T00:00:00.000Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}}]}")
+        (".mktg/send/outbox/$BOXED/post.json", "{\"version\":1,\"id\":\"$BOXED\",\"platform\":\"bluesky\",\"account\":{\"id\":\"b1\"},\"draft\":{\"text\":\"$words\",\"media\":[]},\"sendAt\":\"2099-01-01T00:00:00.000Z\",\"createdAt\":\"2026-03-02T00:00:00.000Z\",\"changedAt\":\"2026-03-02T00:00:00.000Z\",\"nextTryAt\":null,\"state\":\"scheduled\"}")
+    ] { ground.files.write_whole("$root/$file", text)? }
+    core.start.step(root, root).id
+}
+
+test "a yes covers the words and the account they saw, and no other" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("start")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert step_of(tmp.path(), "Two new teas.", "@harbor.example")? == .Week
+        assert step_of(tmp.path(), "Two new teas!", "@harbor.example")? == .FirstPost
+        assert step_of(tmp.path(), "Two new teas.", "@somebody.example")? == .FirstPost
+    }
+}

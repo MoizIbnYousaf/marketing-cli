@@ -1,0 +1,70 @@
+/// What changed in `brand/` since the last `mktg brand diff`.
+namespace core.changes
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Added, Modified, Deleted, Unchanged }
+
+@derive(std.Json)
+pub struct Change { pub file: str, pub status: Status }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Changes {
+    pub baseline_timestamp: Option<str>
+    pub changes: Vec<Change>
+    pub has_changes: bool
+    pub baseline_saved: bool
+    pub baseline_warning: Option<str>
+}
+
+const FILE: str = ".mktg/brand-hashes.json"
+
+@derive(std.Json)
+struct Baseline { version: u64, timestamp: str, hashes: ground.by_name.ByName<str> }
+
+enum Read { None, Some { b: Baseline }, Broken { why: str } }
+
+/// With `save`, the state that was compared is what the next one is compared with. Nothing is saved where
+/// there is neither a brand file nor an older state, so a folder that has nothing to do with this stays clean.
+pub fn since(root: str, save: bool) -> Changes needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let read = baseline(root)?
+    let before: ground.by_name.ByName<str> = if read is .Some { b } { b.hashes.clone() } else { ground.by_name.ByName.new() }
+    let now: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+    let changes: Vec<Change> = []
+    for f in core.brand.all(root)? {
+        let name = f.file.name.clone()
+        let old = before.lookup(name) ?? ""
+        let new = if f.exists { ground.hash.sha256(f.text) } else { "" }
+        if new != "" { now.insert(name.clone(), new.clone()) }
+        if old == "" && new == "" { continue }
+        changes.push(.{ file: name, status: if old == "" { .Added } else if new == "" { .Deleted } else if old != new { .Modified } else { .Unchanged } })
+    }
+    let saved = save && (now.len() > 0 || !(read is .None))
+    if saved { core.project.write_json(root, FILE, std.json.encode(Baseline { version: 1, timestamp: core.now(), hashes: now }))? }
+    Changes {
+        baseline_timestamp: if read is .Some { b } { .Some(b.timestamp.clone()) } else { .None }
+        has_changes: changes.view_of().any({ c => c.status != .Unchanged }), changes, baseline_saved: saved
+        baseline_warning: if read is .Broken { why } {
+            .Some("$FILE $why; it was ignored (every file reported as 'added')${if saved { " and replaced with the current state" } else { " and left unchanged" }}")
+        } else { .None }
+    }
+}
+
+/// A link is never followed, neither to read nor to write.
+priv fn baseline(root: str) -> Read needs { std.sys.Fs } fails { core.Refusal } {
+    for (path, want) in [("$root/.mktg", std.sys.FileKind.Dir), ("$root/$FILE", std.sys.FileKind.File)] {
+        let st = std.sys.Fs.stat(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None
+            std.sys.IoError { kind, .. } => fail core.io(path, "cannot be inspected (${core.disk.why(kind)})")
+        }
+        if st.kind is .Symlink { fail core.io(path, "is a symlink; brand diff never reads or writes its baseline through a symlink. Remove it") }
+        if st.kind != want { fail core.io(path, "is not a regular ${if want is .Dir { "directory" } else { "file" }}. Remove it") }
+    }
+    let path = "$root/$FILE"
+    let text = ground.files.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(path, "cannot be read (${core.disk.why(kind)})") }
+    let v = ground.js.parse(text ?? "") catch { std.json.Bad { .. } => return Read.Broken { why: "is not valid JSON" } }
+    let b = ground.js.decoded<Baseline>(ground.js.compact(v))
+    if b is .Some(b) && b.version == 1 { return Read.Some { b: b.clone() } }
+    .Broken { why: "does not have the expected {version: 1, timestamp, hashes} shape" }
+}

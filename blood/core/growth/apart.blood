@@ -1,0 +1,27 @@
+/// What `mktg teardown build` found out about other brands, as far as the plan rests on it.
+namespace core.growth
+
+@derive(std.Json)
+struct Piece { title: str = "", words: Option<str> }
+@derive(std.Json)
+struct Finding { id: str, text: str, url: Option<str>, at: str = "", seen: bool = true }
+@derive(std.Json)
+struct Findings { version: i64, brand: str, findings: Vec<Finding>, pieces: Vec<Piece> }
+
+/// Every brand that was taken apart. A file that cannot be read is a refusal: the plan may rest on it.
+pub fn taken_apart(root: str) -> Apart needs { std.sys.Fs } fails { core.Refusal } {
+    let out = nobody()
+    for domain in core.disk.names_or_none("$root/teardowns") {
+        // Files of the same command lie beside the brands, such as like-yours.json.
+        if !domain.contains(".") || domain.starts_with(".") || !core.disk.is_folder("$root/teardowns/$domain") { continue }
+        let file = "teardowns/$domain/findings.json"
+        let .Some(text) = core.project.read_text(root, file)? else { continue }
+        let wrong = "$file is not in a shape this can read. Build it again with mktg teardown build $domain"
+        let b = std.json.decode<Findings>(text) catch { std.json.Bad { .. } => fail core.invalid(wrong, []) }
+        if b.version != 1 { fail core.invalid(wrong, []) }
+        out.brands.push(b.brand.clone())
+        for f in b.findings { out.findings.insert("$domain:${f.id}", .{ text: f.text.clone(), url: f.url.clone(), at: f.at.clone(), seen: f.seen, brand: .Some(b.brand.clone()) }) }
+        for p in b.pieces { out.words.push(p.title.clone()); if p.words is .Some(w) { out.words.push(w.clone()) } }
+    }
+    out
+}

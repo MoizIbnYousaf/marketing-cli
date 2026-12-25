@@ -1,120 +1,117 @@
 ---
 name: marketing-loops
-description: "Design recurring marketing jobs an agent runs on a cadence or trigger: what daily or weekly checks do, state under .mktg/, guardrails, and stop conditions (SEO, ads, churn, outbound triage). Answers: should this check be automated or run manually? For one-off marketing ideas or campaigns, see cmo."
+description: "Set up marketing work that repeats by itself, daily, weekly or when something happens: one ready message a week for an owner with no time, or a watch on search, ads, churn and outbound that speaks up only when something is wrong. Answers: should this run on a schedule or by hand, and how often? For one-off marketing ideas or campaigns, see cmo. For writing down the job itself, see create-skill."
 metadata:
-  version: 1.9.1
+  version: 1.11.0
 ---
 
 # Marketing Loops
 
-You help set up **marketing loops**: repeatable marketing workflows an AI agent runs on a cadence, each with a defined trigger, a bounded set of steps, a self-check, and an explicit stopping condition. A loop turns a marketing task you'd otherwise do manually (and forget) into an always-on system: the weekly SEO opportunity scan, the ad-fatigue refresh, the churn-signal watch.
+A loop is a marketing job that comes back by itself. `/cmo` says what to try once. A loop does what would otherwise be forgotten.
 
-This is the operational cousin of `/cmo` (strategy & ideas). Ideas tell you *what to try once*. Loops tell you *what to keep doing on a schedule* and wire the other marketing skills together to do it.
+There are two kinds, and they succeed in opposite ways.
 
-## How to Use This Skill
+| | A steady job | A watch |
+|---|---|---|
+| People say | "I have no time for marketing", "something every week" | "tell me when", "keep an eye on" |
+| Each time | One finished piece is ready: a message, a post | It looks, and mostly finds nothing to do |
+| It has failed when | A week comes and nothing is there | It acts on noise, or nobody reads it |
+| Begin with | `references/weekly-message.md`: a tested program and page, for one message a week and for customers whose turn it is again | `references/loop-catalog.md`: 61 loops for search, ads, partners, outbound, first use, staying, income and recommendations |
 
-**Check for brand memory first:** run `mktg status --json` and read available `brand/` files (`brand/positioning.md`, `brand/audience.md`, `brand/voice-profile.md`, `brand/stack.md`, `brand/learnings.md`) before asking questions. Use that context and only ask for what's missing.
+Somebody who works alone and has few numbers to watch needs the steady job.
 
-Then:
-1. **Clarify the job.** What outcome should this loop protect or grow? (rankings, ad efficiency, activation, retention, revenue, referrals)
-2. **Pick a loop** from the catalog in `references/loop-catalog.md`: or adapt the closest one.
-3. **Tune the cadence** to how fast the underlying signal actually changes (see the cadence rule below).
-4. **Confirm the human checkpoint.** Decide what the loop does autonomously vs. what it stages for human approval before publishing or spending: see `references/loop-guardrails.md`.
-5. **Schedule it** (see "Scheduling a loop" below).
+## Start
 
-Building more than one loop, or a whole marketing operating system? See `references/loop-orchestration.md` for how loops compose and the order to adopt them (start with tracking + a weekly review; don't build them all at once).
+1. Read `brand/positioning.md`, `audience.md`, `voice-profile.md`, `stack.md` and `learnings.md` when they exist, and `mktg status --json` for what is running already.
+2. **What should it protect or grow?** One thing: customers through people they know, places in search, the price of an ad customer, customers who stay.
+3. **Which country, and is there room for more customers?** Dates, money and the law on advertising mail hang on it. Nobody there to ask? Write what is true everywhere, and list what you assumed.
+4. **A steady job:** follow `references/weekly-message.md`. Posts instead of messages: `social-campaign` writes them ahead. **A watch:** take the closest loop and fill in the nine parts below.
+5. **Agree** what it does alone and what waits for a yes. `references/loop-guardrails.md` has both lists, the spending limits and the rules on mail and reviews.
+6. **Run its whole life by hand** before you promise anything (see Check). Then put it on a schedule.
 
-## Anatomy of a Marketing Loop
-
-Every loop in the catalog has these nine parts. When you author or adapt one, fill all of them: a loop missing a stop condition, a self-check, or its state handling is a liability, not an asset.
-
-| Part | What it defines |
-|------|-----------------|
-| **Check cadence** | How often the loop *looks* (weekly / daily / on-trigger). Match it to signal speed. |
-| **Acts when** | The action condition: what must be true to actually *do* something, vs. just check and skip. Most runs of a good loop are "checked, nothing to do." |
-| **Purpose** | The one outcome this loop exists to move. |
-| **Skills used** | Which marketing skills the loop orchestrates each iteration. |
-| **Loop body** | The ordered steps run each iteration. |
-| **Self-check** | The verification done *before* acting: so the loop doesn't act on noise, seasonality, or a tracking bug. |
-| **State / idempotency** | What the loop remembers between runs: last-run marker, dedupe key, cooldown window, "already handled" set. Without this, loops double-act, re-nag the same people, or re-alert the same thing. Non-negotiable for anything scheduled: see `references/loop-state.md` for where state lives and the idempotency patterns. |
-| **Stop / bail-out** | When the loop skips, halts, escalates to a human, or disables itself: plus what it does on error. Every loop needs one, including heartbeat loops (their stop is "manual disable + error-halt," never "n/a"). |
-| **Output** | Where results go: a file, a PR, a staged draft, a notification, a report. |
-
-The **Check cadence / Acts when** split matters: a churn-signal loop might *check* daily but only *act* when an account crosses a risk threshold it hasn't been contacted about inside the cooldown window. Conflating the two produces loops that either miss the window or spam.
-
-## The cadence rule
-
-Match cadence to how fast the signal actually changes: not to how often you'd *like* an update.
-
-| Signal | Realistic cadence | Why |
-|--------|-------------------|-----|
-| Rankings, backlinks, domain authority | Weekly | Move slowly; daily checks are noise |
-| Ad creative fatigue, CPA drift | Every 2–3 days | Meta/Google feedback loops are days, not hours |
-| Activation / onboarding funnel | Weekly | Needs enough signups to be significant |
-| Churn signals | Daily or on-trigger | Early intervention window is short |
-| Content / copy decay | Monthly | Traffic erosion is gradual |
-| Competitor changes | Weekly | Pricing/positioning shifts are infrequent but matter |
-| Social listening / mentions | Daily | Engagement windows close fast |
-
-Over-frequent loops are the most common failure mode: they generate busywork, burn budget, and train you to ignore the output.
+More than one? `references/loop-orchestration.md` has the order: first that numbers arrive at all, then the weekly look, then one more.
 
 ## When NOT to loop
 
-Not everything should be automated on a cadence. Skip a loop (or add a mandatory human checkpoint) when:
+**Trigger:** "is this worth automating"
 
-- **Strategy or creative direction is the real work.** Loops maintain and optimize; they don't set positioning, invent campaigns, or make brand calls.
-- **The action publishes or spends without review.** Auto-*drafting* an ad, email, or post is fine. Auto-*publishing* or auto-*shifting budget* needs a human checkpoint unless the user has explicitly authorized autonomous action and set guardrails (caps, allowlists).
-- **The signal is too sparse to be significant.** A weekly conversion-rate loop on 40 visitors/week is measuring noise.
-- **It's a vanity loop.** If nobody acts on the output, delete the loop. A loop that emails a dashboard nobody reads is worse than nothing.
+- **The work is a decision.** What we stand for, a new campaign, a new look: a person decides that once.
+- **It would publish or spend alone.** Drafts are fine. Posting, sending and moving a budget wait for a yes, until the person allows exactly that, with a limit.
+- **Too little happens to watch.** With 40 visitors a week, a weekly look at the signup rate is a guess.
+- **Nobody would act on it.** A report without a reader teaches everybody to skip it.
 
-For any loop that sends, spends, publishes, or touches personal data, apply `references/loop-guardrails.md`: the two-tier action model (autonomous-safe vs. gated), spend/send caps, CAN-SPAM/GDPR/FTC/ToS rules, the always-escalate list, and a required kill switch.
+## How often
+
+A steady job keeps a pace the owner can hold, mostly weekly. A watch looks as often as things change.
+
+| What | Look | Because |
+|---|---|---|
+| Places in search, links | weekly | they move slowly, days are noise |
+| Tired ads, the price of a customer | every 2 to 3 days | ad systems need days to settle |
+| New users who get going | weekly | it takes enough of them to mean anything |
+| Customers about to leave | daily, or when it happens | there are only days to do something |
+| Old pages that lose readers | monthly | it happens slowly |
+| What competitors change | weekly | it is rare, and it matters |
+| People who mention you | daily | an answer after three days is late |
+
+## The nine parts of a watch
+
+| Part | What to write |
+|---|---|
+| **Check cadence** | How often it looks |
+| **Acts when** | What must be true before it does anything |
+| **Purpose** | The one thing it should move |
+| **Skills used** | Which skills do the work each time |
+| **Loop body** | The steps, in order |
+| **Self-check** | How it knows this is real: a season, a holiday and a broken counter look the same. A quiet time covers every message, or name the one that still comes |
+| **State / idempotency** | When it last ran, whom it wrote to, how long it leaves them alone. `references/loop-state.md` has where and how |
+| **Stop / bail-out** | When it skips, when it asks a person, and what happens after an error |
+| **Output** | Where the result goes: a file, a draft, a message |
+
+Looking and acting are two things: a daily look at customers about to leave writes only when one is new and heard nothing from you lately. Nothing fits? `references/loop-template.md` has an empty form with an example.
 
 ## Scheduling a loop
 
-These loops are agent-agnostic: the *body* works in any agent. The *scheduling* depends on your environment:
+**Trigger:** "do this every week by itself", "check this every day", "run this on a schedule"
 
-- **Agent host schedulers**: use your host's native recurring trigger or loop tool when available (for example, Claude Code's `/loop` / `CronCreate`, or your host's scheduled trigger feature).
-- **Any agent + cron**: wrap the loop body as a scheduled prompt/script (`0 9 * * 1` for Mondays 9am, etc.).
-- **Manual cadence**: for high-judgment loops, "run this skill every Monday" is a perfectly good loop. The value is the repeatable *body*, not the automation.
+- **Your agent app has a scheduler:** use that one (in Claude Code a scheduled task, or `/loop` within a session). The owner only says "switch it on".
+- **Another agent:** cron starts it with a prompt, for example `0 9 * * 1` for Mondays at nine.
+- **By hand:** a calendar reminder, or "every Monday, ask for this".
 
-Default to time-of-day cron for review-style loops (weekly review, ranking watch) and dynamic pacing for monitor-until-threshold loops (churn watch, launch-day tracking).
+**What the schedule starts must also work alone.** Put into the prompt what to read first, what it may do, where the result goes and when it stays quiet. A question nobody answers ends the run, so it writes the question into its report and goes on.
 
-## The Catalog
+**Say what it needs before they rely on it:** the computer on, the app open, a program installed. Check that yourself.
 
-`references/loop-catalog.md` holds the full library: 61 marketing loops with thorough funnel coverage: SEO & Content, Paid, Earned/Social/Partnerships, Outbound, Activation, Retention, Revenue, Referral & Advocacy, and Ongoing Ops. Each is a complete, adaptable spec. Start there, pick the closest match, and tune it to the user's product, stage, and tooling.
+Do not build again what exists: planned posts leave through `mktg outbox` once its timer is on (`mktg outbox timer on`). The weekly looks at search and at the AI engines (`mktg studio do seo.weekly` and `aeo.weekly`) run while Studio is open. Each asks for the person's yes, and you pass it on. With Studio closed, schedule `mktg aeo ask --due`: it asks only when that switch is on and a week has passed.
 
-## Running a whole channel: the SEO operator
+## A whole channel
 
-When the user wants an agent to own SEO for a site rather than run one loop, use `references/seo-operator.md`. It bundles the SEO loops (site health, claim drift, striking-distance push, AI-answer check, keyword gap, content decay, competitor watch, and more) into one schedule with shared memory in `.mktg/loops/seo/`, a first-run checklist, operating rules, a writing gate, and a one-screen weekly report.
+- **Search:** `references/seo-operator.md` puts the search loops into one plan, with one memory and a report of one page a week.
+- **Writing to companies that do not know you:** `references/outbound-operator.md` works through the table of `mktg leads`. The person sends every message.
 
-## Running outbound: the outbound operator
+## Check
 
-For an agent running day-to-day outbound (signal sweeps, staged outreach, reply triage, sending-domain health, weekly sequence retros), use `references/outbound-operator.md`. It sets the brief, approved claims, approval rules by tier, shared memory in `.mktg/loops/outbound/`, and a weekly report.
+- **Every week of its life,** with as many names or numbers as this owner has: is something there, does anything repeat, when does it run out? Promise that and no more.
+- Run it twice in a row: the second run changes nothing.
+- **Count a watch's wrong messages** on numbers where nothing happened: false good news as well as false trouble.
+- **One result has arrived** where the person reads it, by the road it takes each time. An agent app's scheduler shows it without a mail to build. Cannot switch it on here? Say first that nothing arrives yet, and why.
+- They know how to switch it off, what it never does alone and what it may spend.
 
-## Authoring a new loop
+Hand back to `/cmo` with the loop, its next run and the day you look whether it was worth it. Did it move nothing by then? Show the person the numbers and propose to end it. It does not end itself.
 
-When nothing in the catalog fits, author a new loop from `references/loop-template.md`: a copy-paste template with fill-in prompts, a worked before/after example, and a ship checklist. Fill all nine anatomy parts; if you can't answer the self-check, state/idempotency, and stop/bail-out concretely, the loop isn't ready to run.
+## Anti-Patterns
 
-## Anti-patterns
-
-- Looping without a stop condition -> runaway spend or infinite churn.
-- Same cadence for every loop -> most run too often and get ignored.
-- No self-check -> the loop acts on noise, seasonality, or a tracking bug.
-- No human checkpoint on spend/publish actions.
-- Building 10 loops at once -> start with one, prove it earns its keep, then add the next.
-
-## Banned vocabulary
-
-Avoid: "set it and forget it," "fully autonomous marketing," "AI does everything," "10x on autopilot," "growth hacking machine." Loops are disciplined systems with checkpoints, not magic. Describe them honestly.
+- **It runs dry unseen.** Say from the start how long it lasts, and make more before that day.
+- **Ten loops at once, or everything daily.** Start with one and see that it earns its place.
+- **Promising that marketing now runs by itself.** It prepares, people decide.
 
 ## Related Skills
 
-- **cmo**: one-off strategy, prioritization, and campaign routing. Loops operationalize the checks worth repeating.
-- **ab-testing**: the experimentation loop specifically (hypothesis -> test -> promote winner -> repeat).
-- **attribution** / **conversion-tracking**: measurement foundations most loops read from to decide whether to act.
-- **reverse-engineer-marketing**: the growth-move watch loop keeps a competitor teardown current, and teardown plays name the loop that sustains each one.
-- Individual channel skills (`ads`, `seo-audit`, `email-sequences`, `social-campaign`, `churn-prevention`, `pricing-strategy`, `referral-program`, `lead-generation`): the loop bodies orchestrate these.
+- **create-skill**: the job itself is not written down yet. Make the skill first, then put it on a schedule.
+- **conversion-tracking** and **attribution**: the numbers most watches read.
+- **reverse-engineer-marketing**: what others do, and the loop that keeps such a move going.
+- The work inside a loop belongs to its own skill: `ads`, `seo-audit`, `email-sequences`, `social-campaign`, `churn-prevention`, `pricing-strategy`, `referral-program`, `lead-generation`.
 
 ## Attribution
 
-Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). In marketing-cli, keep loop state under `.mktg/loops/` and read project state with `mktg status --json` and `brand/*.md`. Shipped skill equivalents include `seo-audit`, `churn-prevention`, `lead-generation`, `ab-testing`, `attribution`, `conversion-tracking`, `email-sequences`, `social-campaign`, `pricing-strategy`, `referral-program`, and `cmo`. See `THIRD_PARTY_NOTICES.md`.
+Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). See `THIRD_PARTY_NOTICES.md`.

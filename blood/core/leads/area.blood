@@ -1,0 +1,66 @@
+/// How it stands with the leads, for the CMO. As `src/core/leads/area.ts`.
+namespace core.leads
+
+const MORE: str = "mktg leads --json"
+const PRICED: str = "Said before it starts"
+
+priv fn companies(n: u64) -> str { core.say.count(n, "company", "companies") }
+
+/// What comes next, the most useful first, at most three.
+fn Leads.next(l: Leads, on: str, picks: [Pick]) -> Vec<core.areas.AreaStep> needs { std.sys.Clock } {
+    let (ready, open, differ, unseen) = (0u64, 0u64, 0u64, 0u64)
+    for p in picks { if p.message is .Some(_) { ready += 1 } }
+    for r in l.rows {
+        let (is_open, does_differ) = (false, false)
+        for (_, c) in r.cells.entries() { match c { .Open { .. } => is_open = true, .Found { others, .. } if !others.is_empty() => does_differ = true, _ => () } }
+        if is_open { open += 1 }
+        if does_differ { differ += 1 }
+        if r.seen is .None && r.site is .Some(_) { unseen += 1 }
+    }
+    let found: u64 = if l.search is .Some(s) && s.state == "found" { s.found.len() } else { 0 }
+    let searching = l.search is .Some(s) && s.is_going_on()
+    let (old, silent) = (l.old(on).len(), picks.len - ready)
+    let out: Vec<core.areas.AreaStep> = []
+    match l.fit {
+        .None => out.push(core.areas.for_cmo("leads.who", "Shall I write down who fits, from what you know about your customers?", "Nobody said yet who to look for"))
+        .Some(fit) => {
+            if fit.agreed is .None { out.push(core.areas.for_person("leads.agree", "Is this who you sell to: ${core.say.one_line(fit.who, 120)}?", "Everybody is found and scored by it")) }
+            if l.rows.is_empty() && found == 0 && !searching { out.push(priced("leads.find", "Shall I look for companies that fit?", "The table is empty")) }
+        }
+    }
+    if found > 0 { out.push(core.areas.for_cmo("leads.keep", "Shall I put the ${companies(found)} I found into the table?", "They are found and not saved yet")) }
+    if ready > 0 {
+        if l.sender is .None { out.push(core.areas.for_person("leads.sender", "Who writes, from which address, and why may you write to them?", "It stands under every message, and the law asks for it")) }
+        out.push(core.areas.for_person("leads.sent", "Read and send ${core.say.count(ready, "message", "messages")} today?", "They are written and wait for you"))
+    }
+    if open > 0 { out.push(core.areas.for_cmo("leads.answer", "Shall I answer the open questions about ${companies(open)}?", "Their pages are read already")) }
+    if differ > 0 { out.push(core.areas.for_cmo("leads.answer", "Shall I find out who is right about ${companies(differ)}?", "Their sources disagree")) }
+    if silent > 0 { out.push(core.areas.for_cmo("leads.write", "Shall I write to ${companies(silent)} for today?", "They fit, and there is no message yet")) }
+    if unseen > 0 { out.push(priced("leads.fill", "Shall I look at the sites of ${companies(unseen)}?", "Nobody checked them yet")) }
+    if old > 0 { out.push(core.areas.for_person("leads.delete", "Delete ${companies(old)} that nobody touched for a year?", "There is no reason to keep them")) }
+    out.truncate(3)
+    out
+}
+priv fn priced(how: str, ask: str, why: str) -> core.areas.AreaStep { core.areas.AreaStep { cost: .Some(PRICED.clone()), ..core.areas.for_cmo(how, ask, why) } }
+
+pub fn area(root: str) -> core.areas.Area needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } {
+    let base = core.areas.Area { area: "leads", state: .Empty, now: "No leads yet", next: [], more: MORE.clone(), skill: "lead-generation" }
+    let l = load(root) catch { r => return core.areas.Area { state: .Broken, now: core.project.reason(r), next: [core.areas.for_cmo(MORE, "Shall I repair the file that holds the leads?", "Nothing about them can be read until then")], ..base } }
+    // Whoever has not begun with leads is not sent there from the day's list. The plan decides when it is time.
+    if l.fit is .None && l.rows.is_empty() && l.search is .None { return base }
+    let on = core.days.today()
+    let day = l.today(on)
+    let next = l.next(on, day.picks)
+    if l.rows.is_empty() { return core.areas.Area { state: if next.len() > 0 && next[0].who == "person" { .NeedsPerson } else { .Work }, now: if l.fit is .Some(_) { "Who fits is said, and nobody is found yet" } else { "No leads yet" }, next, ..base } }
+    let at = ""
+    let (answered, customers, written) = (0u64, 0u64, 0u64)
+    for r in l.rows {
+        if r.touched > at { at = r.touched.clone() }
+        match r.state { .Answered => answered += 1, .Customer => customers += 1, _ => () }
+        if !r.sent.is_empty() { written += 1 }
+    }
+    let state: core.areas.State = if next.any({ n => n.who == "person" }) { .NeedsPerson } else if next.len() > 0 { .Work } else { .Good }
+    let picked = day.picks.len()
+    let numbers = [core.areas.AreaNumber { id: "leads.$id", name: name.clone(), value: ground.js.number(n.to_f64()), before: .Null, at: at.clone() } for (id, name, n) in [("waiting", "Can be written to", day.waiting), ("answered", "Answered", answered + customers), ("customers", "Customers", customers), ("written", "Written to", written)]]
+    core.areas.Area { state, next, numbers, now: "${companies(l.rows.len())} in the table, ${if picked == 0 { "nobody to write to today" } else { "$picked to write to today" }}", ..base }
+}

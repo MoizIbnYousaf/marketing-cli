@@ -1,0 +1,160 @@
+/// What stood behind `mktg-studio`, and the browser it opens. As `studio/launch.ts`.
+namespace server.opening
+
+pub struct Asked {
+    /// The caller owns stdout and reports readiness through Near.
+    pub quiet: bool = false
+    pub version: bool = false
+    pub help: bool = false
+    /// `--open`, `--no-open`, or neither.
+    pub open: Option<bool> = .None
+    pub browser: Option<str> = .None
+    /// What it is opened for and the session it belongs to, for the agent that reads /api/project/current.
+    pub intent: Option<str> = .None
+    pub session: Option<str> = .None
+    /// An agent opened it: it ends by itself when nobody uses it any more.
+    pub behind: bool = false
+    /// The last words in the terminal of `mktg studio`: once it is closed, and when it ended with an error, exit code 4.
+    /// `<code>` in `failed` is what Studio itself ended with.
+    pub closed: str = ""
+    pub failed: str = ""
+}
+
+/// Says them. The answer is the exit code of the program, for which Studio itself had `code`.
+pub fn Asked.over(a: Asked, code: u8) -> u8 needs { std.sys.Stdio } {
+    let last = if code == 0 { a.closed.clone() } else { a.failed.replace("<code>", "$code") }
+    // A reader that closed the pipe is no failure of ours.
+    if last != "" { std.sys.Stdio.write_out("$last\n") ?? () }
+    if code != 0 && a.failed != "" { 4 } else { code }
+}
+
+/// A word it does not know is left alone, as ever.
+pub fn asked(args: [str]) -> Asked {
+    let a = Asked {}
+    for i in 0..args.len() {
+        let arg = args[i]
+        let next: Option<str> = if i + 1 < args.len() && args[i + 1] != "" { .Some(args[i + 1].clone()) } else { .None }
+        match arg {
+            "--version" => a.version = true
+            "-v" => a.version = true
+            "--help" => a.help = true
+            "-h" => a.help = true
+            "--open" => a.open = .Some(true)
+            "--no-open" => if a.open.is_none() { a.open = .Some(false) }
+            "--behind" => a.behind = true
+            "--browser" => a.browser = next
+            "--intent" => a.intent = next
+            "--session" => a.session = next
+            _ => {
+                if ground.text.after(arg, "--browser=") is .Some(v) { a.browser = .Some(v) }
+                if ground.text.after(arg, "--intent=") is .Some(v) { a.intent = .Some(v) }
+                if ground.text.after(arg, "--session=") is .Some(v) { a.session = .Some(v) }
+            }
+        }
+    }
+    a
+}
+
+priv fn safe_browser(name: str) -> bool {
+    if name.is_empty() || name.starts_with("-") || name.len() > 1024 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+/// How the page is opened: a program and its words, or nothing when no page may come up.
+pub fn Asked.way(a: Asked, url: str) -> Vec<str> needs { std.sys.Env } {
+    if !(a.open ?? (std.sys.Env.var("MKTG_STUDIO_OPEN") != .Some("false"))) { return [] }
+    if !ground.web.local_http(url) { return [] }
+    let browser = a.browser.clone() ?? std.sys.Env.var_non_empty("MKTG_STUDIO_BROWSER") ?? std.sys.Env.var_non_empty("BROWSER") ?? ""
+    if browser != "" && !safe_browser(browser) { return [] }
+    if std.os.macos() {
+        // `open` of macOS knows an app by its name.
+        if browser == "" { ["open", url.clone()] } else if !browser.contains("/") || browser.ends_with(".app") { ["open", "-a", browser, url.clone()] } else { [browser, url.clone()] }
+    } else {
+        if browser == "" { ["xdg-open", url.clone()] } else { [browser, url.clone()] }
+    }
+}
+
+/// An open page looks for Studio every five seconds.
+const COMES_BACK: u64 = 7_000
+
+/// The page, unless one is open: that of the Studio before finds this one by itself. `waits`: there was one when it stopped.
+pub fn show(way: Vec<str>, shell: Vec<str>, waits: bool) needs { http.SseHub, std.sys.Clock, std.sys.Process } {
+    let end = std.sys.Clock.now() + COMES_BACK * 1_000_000
+    while waits && way.len() > 0 && server.live.listeners() == 0 && std.sys.Clock.now() < end { std.time.sleep(std.time.millis(100)) }
+    if server.live.listeners() == 0 { open(way, shell, true) }
+}
+
+/// A page that is open when Studio is told to stop is written down, before the server lets go of it. Without that line the
+/// next Studio opens a second page, and that is all.
+layer LeavesPage(folder: str, project: str, port: u16): std.sys.Signals needs { ground.hash.CommonCrypto, http.SseHub, server.live.Audience, std.sys.Fs, std.sys.FsSys, std.sys.Signals } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } { std.sys.Signals.open(signals)? }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        let got = std.sys.Signals.try_recv(w)?
+        if got is .Some(_) && server.live.listeners() > 0 { server.place.leave_page(folder, project, port) ?? () }
+        if got is .Some(_) { server.live.Audience.ends() }
+        got
+    }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.wait(w, timeout_ns)? }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
+}
+
+/// Opens the page without the token, which every program on this computer could read from there. Without a
+/// browser the address is in the terminal.
+pub fn open(way: Vec<str>, shell: Vec<str>, reap: bool = false) needs { std.sys.Process } {
+    if way.is_empty() || !safe_browser(way[0]) { return }
+    let cmd = std.sys.command(way[0])
+    for i in 1..way.len() { std.sys.arg(mut cmd, way[i]) }
+    cmd.env = .Some(shell.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    // A browser that was started by its path is this program itself, and goes on without us.
+    if (try std.sys.spawn_io(cmd, options)) is .Ok(child) {
+        if reap {
+            // The server's page worker has no other job. Reap the opener
+            // even if it exits later. Shutdown never joins this worker.
+            // Browser failure is non-fatal. The dashboard is already up.
+            let _result = try std.sys.IoChild.close_exit(move child)
+            return
+        }
+        // The short-lived CLI caller leaves a running browser alone.
+        if std.sys.IoChild.detach(move child) is .Err(kept) {
+            let std.sys.IoDetachError { child: again, error: _ } = move kept
+            let _ = std.sys.IoChild.abort(move again)
+        }
+    }
+}
+
+pub fn help() -> str {
+    """
+    Marketing Studio, on this computer
+
+      mktg-studio                    open Studio in the browser
+      mktg-studio --no-open          start it without the browser
+      mktg-studio --browser <name>   open it in this browser: a macOS app name, or a path
+      mktg-studio --intent <word>    what it is opened for, for the agent that reads /api/project/current
+      mktg-studio --session <id>     the session it belongs to, for the same agent
+      mktg-studio --behind           end by itself when nobody has looked at it for eight hours (an agent opened it)
+      mktg-studio --version
+      mktg-studio --help
+
+    Environment
+      STUDIO_PORT           the port (3001)
+      DASHBOARD_HOST        0.0.0.0 opens Studio to your whole network
+      MKTG_STUDIO_OPEN      false: do not open the browser
+      MKTG_STUDIO_BROWSER   the browser to open it in, else BROWSER
+      MKTG_PROJECT_ROOT     the folder of the project
+      MKTG_STUDIO_DB        its database
+      MKTG_STUDIO_DEBUG     1: say where the login token is
+
+    What the shell sets wins over the project's .env.local. Ctrl+C stops Studio.
+
+    """
+}

@@ -1,0 +1,52 @@
+namespace server.settings
+
+test "a key saved here wins over the shell's, and an address of the project never gets the shell's key" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("settings")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        ground.files.write_whole("$root/.env.local", "POSTIZ_API_BASE=https://postiz.other.example\nRESEND_API_KEY=made-up\n")?
+        provide { core.Place.At(root.clone(), root.clone()), Shell.Of(["PATH=/usr/bin", "POSTIZ_API_KEY=shell"]) } {
+            assert value("POSTIZ_API_KEY")? == .Some("shell") && value("RESEND_API_KEY")? == .Some("made-up")
+            assert value("POSTIZ_API_BASE")? == .None
+            Shell.learn("POSTIZ_API_KEY", "typed")
+            assert value("POSTIZ_API_KEY")? == .Some("typed") && !Shell.has("POSTIZ_API_KEY")
+            assert value("POSTIZ_API_BASE")? == .Some("https://postiz.other.example")
+            Shell.learn("POSTIZ_API_KEY", "")
+            assert Shell.all() == ["PATH=/usr/bin"]
+        }
+    }
+}
+
+test "settings that cannot be read are refused, so nobody hears that a key is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("settings")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$root/.env.local")?
+        provide { core.Place.At(root.clone(), root.clone()), Shell.Of([]) } { assert (try value("POSTIZ_API_KEY")) is .Err(core.Refusal { .. }) }
+    }
+}
+
+test "every other line stays byte for byte, also an empty one and one that is no UTF-8" {
+    let values = ground.js.parse("{\"RESEND_API_KEY\":\"new\",\"TREG_TOKEN\":\"t\"}")?
+    let now: Vec<u8> = std.bytes.of_str("A=caf")
+    now.push(0xe9)
+    now.append_move(std.bytes.of_str("\r\n\nRESEND_API_KEY=old\nLAST=1"))
+    let wanted: Vec<u8> = std.bytes.of_str("A=caf")
+    wanted.push(0xe9)
+    wanted.append_move(std.bytes.of_str("\r\n\nRESEND_API_KEY=\"new\"\nLAST=1\nTREG_TOKEN=\"t\"\n"))
+    assert with(now, values) == wanted
+}
+
+test "saving a key keeps every other line byte for byte, also one that is no text" {
+    let old = std.bytes.of_str("# caf")
+    old.push(0xE9)
+    old.push(0x0A)
+    for b in std.bytes.of_str("  ODD = 1 \r\nRESEND_API_KEY=old\nRESEND_API_KEY=twice\n\nLAST=x") { old.push(b) }
+    let new = std.bytes.of_str("# caf")
+    new.push(0xE9)
+    new.push(0x0A)
+    for b in std.bytes.of_str("  ODD = 1 \r\nRESEND_API_KEY=\"new\"\n\nLAST=x\nEXA_API_KEY=\"e\"\n") { new.push(b) }
+    assert with(old, ground.js.parse("{\"RESEND_API_KEY\":\"new\",\"EXA_API_KEY\":\"e\"}")?) == new
+}

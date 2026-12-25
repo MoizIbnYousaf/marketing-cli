@@ -1,0 +1,121 @@
+/// The page in words: `marketing/NOTEBOOK.md`, and what `mktg notebook` prints. The order never changes, so the thing
+/// that needs an answer stands in the same place every day.
+namespace core.notebook
+
+/// While the first look runs. The terminal, the file and Studio say it with the same words.
+pub const LOOKING: str = "I am still looking at what can be seen of you from outside."
+
+@derive(std.Copy, std.Eq)
+pub enum Style { Markdown, Terminal }
+priv struct Writer { style: Style, special: ground.rx.Pattern, today: str }
+priv fn Writer.title(w: Writer, text: str, level: u64) -> str { if w.style == .Terminal { text.clone() } else { "${["#", "##", "###"][level - 1]} $text" } }
+/// Text from outside is never more than text.
+priv fn Writer.plain(w: Writer, text: str) -> str { if w.style == .Terminal { text.clone() } else { w.special.replace_all(text, { f => "\\${f.text(text, 0)}" }) } }
+priv fn Writer.sentence(w: Writer, text: str) -> str { w.plain(core.say.sentence(text)) }
+priv fn Writer.day(w: Writer, on: str) -> str { core.days.plain(on, w.today) }
+
+/// "latchkey.example, hostkit.example, December 22": each day once, behind the places looked at that day.
+priv fn sources(proof: [ProofView]) -> str {
+    let days: Vec<(str, Vec<str>)> = []
+    let split = ground.rx.of(r"^(.*), ([A-Z][a-z]+ \d{1,2}(?:, \d{4})?)$", "su")
+    for p in proof {
+        // "December 22, 2025" holds a comma of its own.
+        let .Some(cut) = split.first(p.source, 0) else { continue }
+        let (place, day) = ("${cut.text(p.source, 1)}${if p.checked { "" } else { " (not checked)" }}", cut.text(p.source, 2))
+        let known = false
+        for i in 0..days.len() { if days[i].0 == day { if !days[i].1.contains(place) { days[i].1.push(place.clone()) }; known = true } }
+        if !known { days.push((day, [place])) }
+    }
+    let out: Vec<str> = ["${std.text.join(places, ", ")}, $day" for (day, places) in days]
+    std.text.join(out, "; ")
+}
+priv fn Writer.from(w: Writer, proof: [ProofView]) -> str { if proof.len() == 0 { "" } else { " (${w.plain(sources(proof))})" } }
+priv fn again(old: bool) -> str { if old { " (being looked at again)" } else { "" } }
+
+priv fn Writer.number(w: Writer, n: NumberView) -> str needs { std.sys.Clock } {
+    let .Some(at) = n.at else { return "- ${w.plain(n.name)}: not measured" }
+    let before = if n.before is .Null { "" } else { " ${w.plain(plain(n.before))} the time before." }
+    "- ${w.plain(n.name)}: ${w.plain(plain(n.value))}.$before Counted ${w.day(core.days.of(at))}."
+}
+
+priv fn Writer.offer(w: Writer, o: OfferView) -> Vec<str> {
+    let out: Vec<str> = [w.title(w.plain(o.title), 2), "${if o.again is .Some(before) { "$before Since then: " } else { "Seen: " }}${w.sentence(o.seen)}${w.from(o.proof)}"]
+    if o.costs is .Some(c) { out.push("So: ${w.sentence(c)}") }
+    out.push("I would: ${w.sentence(o.would)}")
+    out.push("You: ${w.plain(o.takes)}")
+    out.push("Worked when: ${w.sentence(o.sign)} Stop when: ${w.sentence(o.stop)}")
+    out
+}
+
+priv fn Writer.cell(w: Writer, c: Option<CellView>) -> str { if c is .Some(one) { w.plain(one.text) } else { "could not look" } }
+priv fn Writer.block(w: Writer, b: BlockView) -> Vec<str> needs { std.sys.Clock } {
+    match b {
+        .Words { title, lines } => {
+            let out: Vec<str> = [w.title(w.plain(title), 2)]
+            for l in lines { out.push("${w.sentence(l.text)}${again(l.old)}${w.from(l.proof)}") }
+            out
+        }
+        .Numbers { title, numbers } => [w.title(w.plain(title), 2), std.text.join([w.number(n) for n in numbers], "\n")]
+        .Line { title, number, points, marks } => {
+            let rows: Vec<str> = [w.number(number)]
+            for p in points { rows.push("- ${w.day(p.on)}: ${core.growth.said_number(p.value)}") }
+            for m in marks { rows.push("- ${w.day(m.on)}: ${w.plain(m.text)}") }
+            [w.title(w.plain(title), 2), std.text.join(rows, "\n")]
+        }
+        .Beside { title, them, rows } => {
+            let out: Vec<str> = [w.title(w.plain(title), 2)]
+            for r in rows {
+                let lines: Vec<str> = [w.plain(r.name), "- You: ${w.cell(r.you)}"]
+                for i in 0..r.them.len() { lines.push("- ${w.plain(them.get_cloned(i) ?? "")}: ${w.cell(r.them[i])}") }
+                out.push(std.text.join(lines, "\n"))
+            }
+            out
+        }
+        .Heard { title, quotes } => {
+            let out: Vec<str> = [w.title(w.plain(title), 2)]
+            for q in quotes { out.push("\"${w.plain(q.text)}\"${w.from([q.clone()])}") }
+            out
+        }
+        .Doing { title, moves } => {
+            let out: Vec<str> = [w.title(w.plain(title), 2)]
+            for m in moves { out.push("${w.sentence(m.title)}${if m.so_far is .Some(n) { " ${w.sentence(n)}" } else { "" }} Worked when: ${w.sentence(m.sign)}") }
+            if moves.len() == 0 { out.push("Nothing is going on.") }
+            out
+        }
+    }
+}
+
+priv fn Writer.part(w: Writer, p: PartView) -> str {
+    let yes = if p.answer is .Some(a) { " You said yes on ${w.day(a.on)}." } else { "" }
+    let needs = if p.needs is .Some(n) { " ${w.sentence(n)}" } else { "" }
+    let until = if p.until is .Some(u) { " Until: ${w.sentence(u)}" } else { "" }
+    "- ${p.name}. ${w.sentence(p.why ?? "")}${again(p.old)}$yes$needs$until${w.from(p.proof)}"
+}
+priv fn Writer.put_off(w: Writer, p: PartView, a: AnswerView) -> str {
+    "- ${p.name}. ${if a.until is .Some(day) { "Later, from ${w.day(day)}." } else { "Not for us." }}${if a.said is .Some(said) { " You said: \"${w.plain(said)}\"" } else { "" }}"
+}
+
+/// `looking`: the program is reading more at this moment.
+pub fn View.drawn(v: View, style: Style, looking: bool) -> str needs { std.sys.Clock } {
+    let w = Writer { style, special: ground.rx.of(r"[\\`*_[\]<>#|~]", ""), today: core.days.of(v.saved_at) }
+    let out: Vec<str> = [w.title("Notebook", 1), "${w.sentence(v.headline.text)}${again(v.headline.old)}"]
+    if looking { out.push(LOOKING.clone()) }
+    if v.offers.get_cloned(0) is .Some(first) { for line in w.offer(first) { out.push(line.clone()) } } else { out.push(v.plan_waits.clone() ?? "Nothing needs your answer.") }
+    if v.offers.len() > 1 { let later: Vec<str> = [w.sentence(v.offers[i].title) for i in 1..v.offers.len()]; out.push("Next: ${std.text.join(later, " ")}") }
+    for b in v.blocks { for line in w.block(b) { out.push(line.clone()) } }
+
+    out.push(w.title("All of your marketing", 2))
+    let (put, unseen, open): (Vec<str>, Vec<str>, Vec<PartView>) = ([], [], [])
+    for p in v.parts {
+        if p.answer is .Some(a) && a.choice != "yes" { put.push(w.put_off(p, a)) }
+        else if p.verdict is .None { unseen.push(p.name.clone()) }
+        else { open.push(p.clone()) }
+    }
+    for verdict in VERDICTS {
+        let rows: Vec<str> = [w.part(p) for p in open if p.verdict == .Some(verdict)]
+        if rows.len() > 0 { out.push(w.title(verdict.called(), 3)); out.push(std.text.join(rows, "\n")) }
+    }
+    if put.len() > 0 { out.push(w.title("You said later or no", 3)); out.push(std.text.join(put, "\n")) }
+    if unseen.len() > 0 { out.push("Not looked at yet: ${std.text.join(unseen, ", ")}") }
+    "${std.text.join(out, "\n\n")}\n"
+}

@@ -1,0 +1,152 @@
+/// The colours of `studio/ui/tokens.css`, the faces of `fonts/`, and the smallest drawn things.
+namespace studio
+
+pub const TEXT: u8 = 16
+pub const STRONG: u8 = 17
+pub const MARK: u8 = 18
+pub const HELLO: u8 = 19
+pub const SIGNS: u8 = 20
+pub const TITLE: u8 = 21
+/// For 17 point in lines of 25, and 22 point in lines of 28.
+pub const LEAD: u8 = 22
+pub const LOUD: u8 = 23
+/// Only the letters of what stands where there is no answer.
+pub const SLANT: u8 = 24
+/// Every letter is the same dot.
+pub const HIDDEN: u8 = 25
+
+@derive(Copy, Eq)
+pub enum Light { Day, Night }
+
+/// One set of colours. A name here is a name there.
+pub struct Look {
+    light: Light
+    desk: ui.Color
+    sheet: ui.Color
+    paper: ui.Color
+    paper_over: ui.Color
+    soft: ui.Color
+    softer: ui.Color
+    row_on: ui.Color
+    /// The line of a list that is open beside it.
+    item_on: ui.Color
+    pill_on: ui.Color
+    line: ui.Color
+    line_strong: ui.Color
+    line_field: ui.Color
+    ink: ui.Color
+    ink_2: ui.Color
+    ink_3: ui.Color
+    bad: ui.Color
+    /// Whom the person writes to.
+    name: ui.Color
+    /// A button that has nothing to do yet.
+    off: ui.Color
+    /// What cannot be pressed now, and the ground of a switch that is off.
+    off_ink: ui.Color
+    off_switch: ui.Color
+    good: ui.Color
+    /// A number that rose.
+    up: ui.Color
+    /// A link, a tag or a name in a post.
+    tag: ui.Color
+    /// What the CMO points at.
+    unread: ui.Color
+    /// The ink and the tag once more, as the Mac's own views take them.
+    inks: [u32; 3]
+}
+
+/// These are the same in both lights.
+pub const GO: u32 = 0xE2FF2E
+pub const GO_PRESS: u32 = 0xCBE81C
+pub const DAY: u32 = 0x0C0E12
+pub const DAY_2: u32 = 0x3D424D
+/// Something waits for the person.
+pub const WAIT: u32 = 0xE09F3E
+
+pub fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn look(light: Light) -> Look {
+    match light {
+        .Day => Look {
+            light
+            desk: hex(0xF4F5F7), sheet: hex(0xFFFFFF), paper: hex(0xFFFFFF), paper_over: hex(0xFFFFFF)
+            soft: hex(0xF4F5F7), softer: hex(0xEEF0F3), row_on: hex(0xE6E8EC), item_on: hex(0xEEF0F3), pill_on: hex(0xEEF0F3)
+            line: hex(0xE5E7EB), line_strong: hex(0xCFD3DA), line_field: hex(0xD9DCE2)
+            ink: hex(0x0C0E12), ink_2: hex(0x3D424D), ink_3: hex(0x5E6470)
+            bad: hex(0xB3261E), name: hex(0x4A6BA8), off: hex(0xB7BBC3), off_ink: hex(0x9AA0AB), off_switch: hex(0x80868F), good: hex(0x4B9E6B), up: hex(0x2F7A4B)
+            tag: hex(0x0F6CBF), unread: hex(0x4673CC), inks: [0x0C0E12, 0x0F6CBF, 0x3D424D]
+        }
+        .Night => Look {
+            light
+            desk: hex(0x0B0C0E), sheet: hex(0x111214), paper: hex(0x18191C), paper_over: hex(0x1C1D21)
+            soft: hex(0x212226), softer: hex(0x212226), row_on: hex(0x27292E), item_on: hex(0x1F2124), pill_on: hex(0x2A2C31)
+            line: hex(0x27292E), line_strong: hex(0x3D4047), line_field: hex(0x33363C)
+            ink: hex(0xF3F4F6), ink_2: hex(0xC6C9D0), ink_3: hex(0x999DA6)
+            bad: hex(0xFF8F85), name: hex(0x9DB7EA), off: hex(0x4F535B), off_ink: hex(0x62666F), off_switch: hex(0x62666F), good: hex(0x6CC08C), up: hex(0x6CC08C)
+            tag: hex(0x4AA3F0), unread: hex(0x7EA2EA), inks: [0xF3F4F6, 0x4AA3F0, 0xC6C9D0]
+        }
+    }
+}
+
+/// One line of words.
+pub fn words<Msg>(mut v: ui.View<Msg>, key: str, text: str, face: u8, pt: f32, ink: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) })
+    v.text(key, text, style)
+}
+
+/// One line of words that takes what is left of its row, and ends in "…" where its room ends.
+pub fn cut<Msg>(mut v: ui.View<Msg>, key: str, text: str, room: f32, face: u8, pt: f32, ink: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) })
+    let shown = fitted(mut v, text, room, face, pt)
+    v.text_box(key, shown, .Fill, .Hug, style)
+    // A screen reader says all of it, as long as nobody put a book there.
+    if shown != text && text.len() <= SAID_WHOLE { v.describe(0u8, text) }
+}
+const SAID_WHOLE: u64 = 400
+
+pub fn fitted<Msg>(mut v: ui.View<Msg>, text: str, room: f32, face: u8, pt: f32) -> str {
+    let font = ui.Font.sized(pt, face)
+    fit(text, room) { t => v.measure_text(t, font) }
+}
+
+/// `text` in one line, or as much of its start as fits before an "…", with its last space as a browser has it.
+pub fn fit(text: str, room: f32, measure: |str| -> f32) -> str {
+    let line = in_one(text)
+    // No letter is narrower than a point, so nobody measures a whole book for one line.
+    let is_book = line.len().to_f32() > 16.0 * std.f32.max(room, 0.0) + 64.0
+    if !is_book && measure(line) <= room { return line }
+    let ends: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < line.len() && ends.len().to_f32() <= room + 1.0 {
+        at = std.text.next_grapheme(line, at)
+        ends.push(at)
+    }
+    let (low, high) = (0u64, ends.len() - 1)
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if measure("${line[0..ends[middle]]}…") <= room { low = middle } else { high = middle - 1 }
+    }
+    "${line[0..ends[low]]}…"
+}
+
+/// Where somebody broke a line a space stands instead, as in a browser.
+priv fn in_one(text: str) -> str {
+    if !text.contains("\n") && !text.contains("\r") { return text.clone() }
+    std.text.join([part.trim() for part in text.replace("\r", "\n").split("\n") if !part.trim().is_empty()], " ")
+}
+
+/// One of `studio.signs`. A screen reader passes over it.
+pub fn sign<Msg>(mut v: ui.View<Msg>, key: str, letter: str, size: f32, ink: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size, SIGNS), color: .Some(ink) })
+    v.text_box(key, letter, .Fixed(size), .Fixed(size), style)
+    v.decorative()
+}
+
+/// A letter in the middle of a small shape.
+pub fn badge<Msg>(mut v: ui.View<Msg>, key: str, letter: str, size: f32, shape: ui.Style, face: u8, pt: f32, ink: ui.Color) {
+    v.col(key, ui.Box { style: v.style(shape), w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+        words(mut v, "letter", letter, face, pt, ink)
+        v.decorative()
+    }
+}

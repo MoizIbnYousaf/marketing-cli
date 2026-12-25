@@ -1,0 +1,280 @@
+/// `mktg outbox`: what this computer is going to post, has posted, and needs a person for. The rules are [[core.sending]]'s.
+namespace mktg.outbox
+
+pub bundle Way = { core.platforms.Platforms, mktg.shell.Here, std.tasks.Tasks }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let what = c.words.get_cloned(0) ?? "list"
+    match what {
+        "list" => return list(c)?
+        "run" => return go(c)?
+        "timer" => return timer(c, c.words.get_cloned(1) ?? "status")?
+        "open" | "browser" | "retry" | "mark-sent" | "cancel" | "take-down" | "results" => {}
+        _ => fail core.invalid("Unknown subcommand ${std.json.encode(what.clone())}", ["mktg outbox list | run | open | browser | retry | mark-sent | cancel | take-down | results | timer"])
+    }
+    let .Some(id) = c.words.get_cloned(1) else { fail core.invalid("Say which post, by its id.", ["Ids: mktg outbox --json"]) }
+    let not_out = c.text("--not-out")
+    if c.has("--not-out") && ground.dates.moment(not_out ?? "") is .None { fail core.invalid("Say what the person looked at: --not-out and the post's changedAt.", ["mktg outbox --json --fields needsYou"]) }
+    let (yes, url) = person(c, what)?
+    if url is .Some(u) {
+        if what != "mark-sent" { fail core.invalid("Only mark-sent takes a link.", []) }
+        if !ground.rx.of(r"^https:\/\/\S+$", "").test(u) || core.address.href(u) == "" { fail core.invalid("The link to the post starts with https://", []) }
+    }
+    let home = mktg.place.home()
+    match what {
+        "browser" => {
+            let o = core.sending.browser(home, id, c.shared.cwd, c.shared.dry)?
+            .{ json: ground.js.compact(ground.js.of(o)), display: .Some(o.words.clone()) }
+        }
+        "open" => {
+            let o = core.sending.open(home, id, c.shared.dry)?
+            // In the middle of the set-up, the set-up asks: there they can also change it, or take it elsewhere.
+            if o.opened && core.sending.one(home, id) is .Some(p) && p.campaign == core.start.CAMPAIGN {
+                let setup = core.start.setup(p.project, home)
+                if setup.step.id == .FirstPost { o.next = core.next.Step { say: o.next.say.clone(), ..setup.next.clone() } }
+            }
+            .{ json: ground.js.compact(ground.js.of(o)), display: .Some(o.next.say ?? o.words) }
+        }
+        "results" => {
+            let (p, reading) = core.sending.results(home, id)?
+            told(p, c, .None, .Some(reading))
+        }
+        "cancel" => {
+            if !c.shared.dry && !c.has("--confirm") { fail core.invalid("The post will not go out. Add --confirm.", ["mktg outbox cancel $id --confirm"]) }
+            told(core.sending.cancel(home, id, not_out, c.shared.dry)?, c, .None, .None)
+        }
+        _ => (Order { to: if what == "retry" { .Retry } else if what == "take-down" { .TakeDown } else { .MarkSent }, home, id: id.clone(), not_out, url }).run(c, yes)?
+    }
+}
+
+// --- What is there
+
+/// A post as it is told. `text` is all of it, since an agent shows it to the person.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shown {
+    id: str, campaign: str, project: str, platform: str, account: str, state: core.sending.State, send_at: str, next_try_at: Option<str>, detail: Option<str>
+    url: Option<str>, changed_at: str, text: str, files: u64, opened_at: Option<str>
+    @std.Json(omit_empty) browser_at: Option<str> = .None
+}
+priv fn shown(p: core.sending.Post) -> Shown {
+    .{
+        id: p.id.clone(), campaign: p.campaign.clone(), project: p.project.clone(), platform: p.platform.clone(), account: p.account.name.clone(), state: p.state
+        send_at: p.send_at.clone(), next_try_at: p.next_try_at.clone(), detail: p.detail.clone(), url: p.url.clone(), changed_at: p.changed_at.clone()
+        text: p.draft.text.clone(), files: p.draft.media.len(), opened_at: p.opened_at.clone(), browser_at: p.browser_at.clone()
+    }
+}
+
+/// A person has to look at these. Nothing happens to them by itself.
+priv fn needs_a_person(p: core.sending.Post) -> bool { p.state is .Failed | .Unclear | .Late | .SignIn }
+
+/// What an agent can do about it, to the letter.
+priv fn next(p: core.sending.Post) -> str {
+    let (id, place) = (p.id.clone(), core.places.name(p.platform))
+    match p.state {
+        .Unclear => "Ask the person to look on $place first. It is there: mktg outbox mark-sent $id --json. It is not: mktg outbox retry $id --not-out ${p.changed_at} --json"
+        .Failed | .SignIn if core.by_hand.destination(p.platform) is .Some(_) => "Check the provider first. Preview the browser handoff with mktg outbox browser $id --dry-run --json"
+        .Failed | .Late => "mktg outbox retry $id --json"
+        .Yours if p.browser_at is .Some(_) => "Check the existing Terminal Browser tab and verify the live post for ${p.account.name} before recording it."
+        .Yours | .SignIn => p.leads_on()
+        _ => "mktg outbox --json"
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct List { posts: Vec<Shown>, needs_you: Vec<Shown>, next_at: Option<str>, timer: core.timer.State, damaged: Vec<str> }
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let all = core.sending.read(home)?
+    let timer = core.timer.state(home)
+    let next_at: Option<i64> = .None
+    let (lines, theirs): (Vec<str>, Vec<core.sending.Post>) = ([], [])
+    for p in all.posts {
+        if p.state == .Scheduled { next_at = .Some(std.num.min(next_at ?? p.leaves_at(), p.leaves_at())) }
+        if p.is_their_turn() { theirs.push(p.clone()) }
+        lines.push(line(c.shared, p))
+    }
+    if lines.is_empty() { lines.push("  Nothing in the outbox.") }
+    for id in all.damaged { lines.push("  ${c.shared.red("x")} ${core.sending.unreadable(home, id)}") }
+    lines.push("\n  ${if timer.problem is .Some(why) { c.shared.yellow("$why: mktg outbox timer on --confirm") } else if timer.on { c.shared.green("The timer is on.") } else { c.shared.dim("The timer is off. Turn it on: mktg outbox timer on --confirm") }}")
+    let out = List {
+        posts: [shown(p) for p in all.posts], needs_you: [shown(p) for p in theirs], timer, damaged: all.damaged.clone()
+        next_at: if next_at is .Some(ns) { .Some(ground.dates.iso(std.time.Timestamp { ns })) } else { .None }
+    }
+    .{ json: ground.js.compact(ground.js.of(out)), display: .Some(std.text.join(lines, "\n")), help: [next(p) for p in theirs] }
+}
+priv fn line(s: mktg.call.Shared, p: core.sending.Post) -> str {
+    let mark = match p.state { .Sent => s.green("\u{2713}"), .Failed => s.red("x"), .Unclear | .Late | .Yours | .SignIn => s.yellow("!"), _ => s.dim("\u{b7}") }
+    let text = core.person.flat(p.draft.text)
+    let short = if std.text.char_count(text) > 60 { "${ground.text.first_units(text, 60)}\u{2026}" } else { text }
+    let said = "${p.state.word()}${if p.detail is .Some(d) { ": $d" } else { "" }}${if p.url is .Some(u) { " $u" } else { "" }}"
+    "  $mark ${s.bold(p.platform)} ${p.account.name}  ${s.dim(p.send_at)}  $short\n    $said  ${s.dim(p.id)}"
+}
+
+// --- Sending
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Went { ran: bool, changed: Vec<Shown>, next_at: Option<str>, damaged: Vec<str>, problems: Vec<str>, dry_run: bool }
+
+const MOST_NOTES: u64 = 3
+
+/// Every post in the outbox was confirmed when it was put in, so this asks nobody.
+priv fn go(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let home = mktg.place.home()
+    if c.shared.dry {
+        let all = core.sending.read(home)?
+        let due: Vec<core.sending.Post> = [p.clone() for p in all.posts if p.state == .Scheduled && p.leaves_in() <= 0]
+        return .{ json: ground.js.compact(ground.js.of(Went { ran: false, changed: [shown(p) for p in due], next_at: .None, damaged: all.damaged.clone(), problems: [], dry_run: true })) }
+    }
+    let timed = c.has("--timer")
+    let went = core.sending.run(home, .None, timed)?
+    let theirs: Vec<core.sending.Post> = [p.clone() for p in went.changed if needs_a_person(p)]
+    if timed {
+        for i in 0..std.num.min(theirs.len(), MOST_NOTES) {
+            let says = match theirs[i].state { .Failed => "did not go out", .Unclear => "may be out", .Late => "is late", _ => "waits for you to sign in again" }
+            core.timer.notify("A post needs you", "The ${theirs[i].platform} post for ${theirs[i].account.name} $says. Ask your agent, or open Marketing Studio.")
+        }
+    }
+    let out = Went { ran: went.ran, changed: [shown(p) for p in went.changed], next_at: went.next_at.clone(), damaged: went.damaged.clone(), problems: went.problems.clone(), dry_run: false }
+    .{ json: ground.js.compact(ground.js.of(out)), help: [next(p) for p in theirs], exit: if out.problems.len() > 0 { 4 } else { 0 } }
+}
+
+// --- One post
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct One { post: Shown, dry_run: bool, @std.Json(omit_empty) reading: Option<core.platforms.Reading>, @std.Json(omit_empty) next: Option<core.next.Step> }
+
+/// The post is told as it is. When it needs a person again, that is not a success.
+priv fn told(p: core.sending.Post, c: mktg.call.Call, after: Option<core.next.Step>, reading: Option<core.platforms.Reading>) -> mktg.output.Done {
+    let is_stuck = needs_a_person(p) && !c.shared.dry
+    .{
+        json: ground.js.compact(ground.js.of(One { post: shown(p), dry_run: c.shared.dry, reading: reading.clone(), next: after.clone() }))
+        help: if is_stuck { [next(p)] } else { [] }, exit: if is_stuck { 4 } else { 0 }
+    }
+}
+
+// --- With the person's yes
+
+/// Keeping a post from going out does not need one.
+@derive(std.Copy, std.Eq)
+enum Move { Retry, MarkSent, TakeDown }
+struct Order { to: Move, home: str, id: str, not_out: Option<str>, url: Option<str> }
+
+/// What the post would be, for the person to see. Changes nothing.
+priv fn Order.seen(o: Order) -> core.sending.Post needs { ground.files.Turns } fails { core.Refusal } {
+    match o.to {
+        .Retry => core.sending.retry_shown(o.home, o.id, o.not_out)?
+        .MarkSent => core.sending.mark_sent(o.home, o.id, o.url, true)?
+        .TakeDown => core.sending.take_down_shown(o.home, o.id)?
+    }
+}
+/// `shown`: what they said yes to. Studio has shown it itself.
+priv fn Order.done(o: Order, shown: Option<core.sending.Post>) -> core.sending.Post needs { Way } fails { core.Refusal } {
+    match o.to {
+        .Retry => core.sending.retry(o.home, o.id, o.not_out, if shown is .Some(p) { .Some(p.account.clone()) } else { .None })?
+        .MarkSent => core.sending.mark_sent(o.home, o.id, o.url, false)?
+        .TakeDown => core.sending.take_down(o.home, o.id)?
+    }
+}
+
+priv fn Order.run(o: Order, c: mktg.call.Call, yes: core.gate.Typed) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let was = core.sending.one(o.home, o.id)
+    if c.shared.dry || was is .None { return told(o.seen()?, c, .None, .None) }
+    let .Some(p) = was else { fail core.not_found(o.id, []) }
+    let (shown, name): (Option<core.sending.Post>, str) = (.None, core.places.name(p.platform))
+    let given = core.gate.Ask {
+        place: .Project { root: if core.disk.is_folder(p.project) { p.project.clone() } else { c.shared.cwd.clone() } }, subject: "outbox ${o.word()} ${o.id}"
+        kind: if o.to == .Retry { .Sends } else { .Changes }
+        say: match o.to {
+            .Retry => "Shall I send this post now, in public?"
+            .TakeDown => "Shall I delete this public post? It can't be undone."
+            .MarkSent => if p.state == .Yours { "Is this post out on $name?" } else { "Did you find this post on $name yourself?" }
+        }
+        about: ["${o.word()} ${o.id}, ${p.platform}${if p.account.name != "" { " as ${p.account.name}" } else { "" }}: ${ground.text.first_units(core.person.flat(p.draft.text), 100)}"]
+    }.granted(yes, { =>
+        let plan = try o.seen()
+        match plan {
+            .Ok(is) => {
+                shown = .Some(is.clone())
+                .Ok(core.gate.Seen { leaves: [.{ what: "post ${o.id}", parts: o.parts(is, p.url) }] })
+            }
+            .Err(r) => .Err(r.clone())
+        }
+    })?
+    let done = try o.done(shown)
+    given.came(match done { .Ok(after) => "The post is ${after.state.word()}${if after.url is .Some(u) { ": $u" } else { "" }}", .Err(r) => r.message.clone() })
+    let after = done?
+    told(after, c, if o.to == .MarkSent && p.state == .Yours { .Some(o.after_theirs(after)?) } else { .None }, .None)
+}
+priv fn Order.word(o: Order) -> str { match o.to { .Retry => "retry", .MarkSent => "mark-sent", .TakeDown => "take-down" } }
+
+priv fn Order.parts(o: Order, p: core.sending.Post, at: Option<str>) -> Map<str, str> {
+    let parts: Map<str, str> = Map.new()
+    parts.insert("does", match o.to { .Retry => "Sent now, in public", .MarkSent => "Written down as out, because you say so", .TakeDown => "Deleted from the platform, for good" })
+    parts.insert("on", p.platform.clone())
+    if p.account.name != "" { parts.insert("as", "${p.account.name} (${p.account.id})") }
+    parts.insert("was for", p.send_at.clone())
+    if at is .Some(url) { parts.insert("at", url.clone()) }
+    if p.draft.title is .Some(title) && title != "" { parts.insert("title", title.clone()) }
+    parts.insert("text", p.draft.text.clone())
+    if p.draft.media.len() > 0 { parts.insert("files", std.text.join(["${m.path} (${m.sha256[0..12]})${if m.alt != "" { ": ${m.alt}" } else { "" }}" for m in p.draft.media], ", ")) }
+    if core.shape.names(p.draft.options).len() > 0 { parts.insert("settings", ground.js.compact(p.draft.options)) }
+    if o.to == .Retry && p.platform == "x" { parts.insert("costs", core.places.X_COSTS.clone()) }
+    parts
+}
+
+/// After a post of theirs is out. The way it goes there is said once, with the first one.
+priv fn Order.after_theirs(o: Order, p: core.sending.Post) -> core.next.Step needs { std.sys.Fs } fails { core.Refusal } {
+    let is_first = !core.sending.read(o.home)?.posts.any({ other => other.id != p.id && other.platform == p.platform && other.state == .Sent })
+    let how = if is_first && core.places.of(p.platform) is .Some(place) { " On ${place.name} it stays like this: I write, you send it." } else { "" }
+    .{ id: "by-hand", who: "agent", say: .Some("Your post is out.$how"), do: [], command: .Some("mktg start --json") }
+}
+
+/// The yes that was passed on, and the link to the post. An agent may give both in one `--input`, so that nothing of the
+/// person's words has to be quoted for a shell. Nobody is asked for their name there.
+priv fn person(c: mktg.call.Call, what: str) -> (core.gate.Typed, Option<str>) needs { ground.text.Icu } fails { core.Refusal } {
+    let yes = c.yes()
+    if !(what == "retry" || what == "mark-sent" || what == "take-down") || yes.passed is .Some(_) { return (yes, c.text("--url")) }
+    let .Some(input) = c.input()? else { return (yes, c.text("--url")) }
+    let f = core.fields.of(input)
+    let (said, by, url) = (f.text("said", "their own words, as they wrote them"), f.optional_text("by"), f.optional_link("url"))
+    let wrong = f.problems()
+    if wrong.len() > 0 { fail core.invalid("${std.text.join(wrong, "; ")}.", []) }
+    yes.passed = .Some(core.gate.Passed { by: by ?? "the owner", said })
+    (yes, url)
+}
+
+// --- The timer
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Timed { timer: core.timer.State, dry_run: bool, @std.Json(omit_empty) command: Option<Vec<str>> }
+
+priv fn timer(c: mktg.call.Call, what: str) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let program = mktg.place.Package.program()
+    let command = core.timer.command(program)
+    let shown: Option<Vec<str>> = if what == "on" { .Some(command.clone()) } else { .None }
+    if what != "on" && what != "off" && what != "status" { fail core.invalid("Unknown: timer $what", ["mktg outbox timer on | off | status"]) }
+    if what == "off" && !c.shared.dry {
+        if !c.has("--confirm") { fail core.invalid("Waiting posts then only go out while Marketing Studio is open. Add --confirm.", ["mktg outbox timer off --confirm"]) }
+        core.timer.turn_off(home)?
+    }
+    if what == "on" && !c.shared.dry {
+        let given = core.gate.Ask {
+            place: .Computer { home: home.clone() }, subject: "timer on", kind: .Changes, say: core.timer.ASKS
+            about: ["This Mac sends waiting posts by itself"]
+        }.granted(c.yes(), { => .Ok(core.gate.Seen { leaves: [core.timer.shown(command)] }) })?
+        let done = try core.timer.turn_on(home, program)
+        given.came(match done { .Ok(_) => "The timer is on", .Err(r) => r.message.clone() })
+        done?
+    }
+    let state = core.timer.state(home)
+    let says = state.problem.clone() ?? if state.on { "The timer is on." } else { "The timer is off." }
+    .{ json: ground.js.compact(ground.js.of(Timed { timer: state, dry_run: c.shared.dry && what != "status", command: shown })), display: .Some(says) }
+}

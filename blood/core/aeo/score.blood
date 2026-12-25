@@ -1,0 +1,239 @@
+/// What one check says. The same answers always give the same numbers.
+namespace core.aeo
+
+/// Named, cited and recommended are three things. `recommended` counts only answers that somebody has read.
+@derive(std.Json)
+pub struct Three { pub named: Count, pub cited: Count, pub recommended: Count }
+@derive(std.Json)
+pub struct Standing {
+    pub name: str
+    pub named: Count
+    pub cited: Count
+    pub recommended: Count
+    /// Of all the times a followed brand was named, the part that was this one. `.None` when nobody was named.
+    pub share: Option<f64>
+    /// The average place among the brands an answer names. 1 is first.
+    pub place: Option<f64>
+}
+@derive(std.Json)
+pub struct OnEngine { pub engine: core.sources.Engine, pub named: Count, pub cited: Count, pub recommended: Count }
+
+/// One question on one engine.
+@derive(std.Json)
+pub struct Cell {
+    pub engine: core.sources.Engine
+    pub answers: u64
+    pub named: u64
+    pub cited: u64
+    /// `.None` until every answer in it is read.
+    pub recommended: Option<u64>
+    /// Whom it recommends, the most often first. Whom it names, until it is read.
+    pub others: Vec<str>
+    /// Why there is no answer.
+    pub say: Option<str>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct QuestionScore { pub id: str, pub text: str, pub stage: Stage, pub buyer: str, pub top: bool, pub not_counted: Option<Aside>, pub cells: Vec<Cell> }
+
+@derive(std.Json)
+pub struct Untracked { pub name: str, pub answers: u64, pub questions: u64 }
+@derive(std.Json)
+pub struct Wrong { pub key: str, pub engine: core.sources.Engine, pub question: str, pub says: str, pub truth: str, pub from: Option<str> }
+@derive(std.Json)
+pub struct Page { pub url: str, pub title: Option<str>, pub answers: u64, pub questions: Vec<str>, pub yours: bool, pub competitor: Option<str> }
+/// Questions asked more than once on one engine, and how many of them named the business only some of the time.
+@derive(std.Json, Copy)
+pub struct Repeated { pub of: u64, pub mixed: u64 }
+
+@derive(std.Json)
+pub struct Score {
+    pub id: str
+    pub asked: u64
+    pub answered: u64
+    /// The engine answered with nothing, such as no AI answer above the results.
+    @std.Json(rename: "none") pub silent: u64
+    pub failed: u64
+    /// Answers to questions that name nobody, which are the only ones counted below.
+    pub counted: u64
+    pub read: u64
+    pub you: Standing
+    pub competitors: Vec<Standing>
+    pub engines: Vec<OnEngine>
+    pub untracked: Vec<Untracked>
+    pub wrong: Vec<Wrong>
+    pub repeated: Repeated
+    /// What the answers rest on, the pages behind the most questions first.
+    pub pages: Vec<Page>
+    pub questions: Vec<QuestionScore>
+}
+
+pub fn Answer.recommends(a: Answer, name: str) -> bool { if a.judged is .Some(j) { j.recommended.any({ s => s.name == name }) } else { false } }
+pub fn Answer.names_brand(a: Answer, name: str) -> bool { a.names.any({ s => s.name == name }) }
+pub fn Answer.cites(a: Answer, domain: str) -> bool needs { ground.text.Icu } {
+    for s in a.sources { if is_on(s.url, domain) { return true } }
+    false
+}
+/// Every brand of an answer in its order: the followed ones and those a reader found.
+priv fn Answer.everyone(a: Answer) -> Vec<Seen> {
+    let out = a.names.clone()
+    if a.judged is .Some(j) {
+        for s in j.recommended {
+            let i: u64 = 0
+            while i < out.len() && out[i].name != s.name { i += 1 }
+            if i < out.len() { out[i] = s.clone() } else { out.push(s.clone()) }
+        }
+    }
+    out.sort_by({ x, y => x.at.cmp(y.at) })
+    out
+}
+
+priv fn three(rows: [Row], b: Brand) -> Three needs { ground.text.Icu } {
+    let (named, cited, read, recommended): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for r in rows {
+        if r.answer.names_brand(b.name) { named += 1 }
+        if r.answer.cites(b.domain) { cited += 1 }
+        if r.answer.judged is .Some(_) { read += 1 }
+        if r.answer.recommends(b.name) { recommended += 1 }
+    }
+    .{ named: count_of(named, rows.len()), cited: count_of(cited, rows.len()), recommended: count_of(recommended, read) }
+}
+priv fn standing(rows: [Row], b: Brand, times_named: u64) -> Standing needs { ground.text.Icu } {
+    let t = three(rows, b)
+    let (sum, n): (u64, u64) = (0, 0)
+    for r in rows {
+        let all = r.answer.everyone()
+        for i in 0..all.len() { if all[i].name == b.name { sum += i + 1; n += 1 } }
+    }
+    .{
+        name: b.name.clone(), named: t.named, cited: t.cited, recommended: t.recommended
+        share: if times_named == 0 { .None } else { .Some(round_to(t.named.n.to_f64() / times_named.to_f64(), 1000.0)) }
+        place: if n == 0 { .None } else { .Some(round_to(sum.to_f64() / n.to_f64(), 10.0)) }
+    }
+}
+
+/// Where each name stands in the order of the alphabet.
+priv fn alphabet(names: Vec<str>) -> Map<str, u64> needs { ground.text.Icu } {
+    let all = names.clone()
+    ground.text.sort_names(mut all)
+    let out: Map<str, u64> = Map.new()
+    for i in 0..all.len() { if !out.contains(all[i]) { out.insert(all[i].clone(), i) } }
+    out
+}
+/// The most first, and of two that are as many the first in the alphabet.
+priv fn more_first(a: u64, b: u64, places: Map<str, u64>, x: str, y: str) -> std.Ordering { if a == b { (places.lookup(x) ?? 0).cmp(places.lookup(y) ?? 0) } else { b.cmp(a) } }
+
+/// Each name once, the most frequent one first.
+priv fn by_count(names: Vec<str>) -> Vec<str> needs { ground.text.Icu } {
+    let times: Map<str, u64> = Map.new()
+    for n in names { times.insert(n.clone(), (times.lookup(n) ?? 0) + 1) }
+    let places = alphabet(names)
+    let out = times.keys()
+    out.sort_by({ a, b => more_first(times.lookup(a) ?? 0, times.lookup(b) ?? 0, places, a, b) })
+    out
+}
+
+priv fn cell(run: Run, engine: core.sources.Engine, rows: [Row], b: Brand, id: str) -> Cell needs { ground.text.Icu } {
+    let is_read = rows.len() > 0 && rows.all({ r => r.answer.judged is .Some(_) })
+    let t = three(rows, b)
+    let others: Vec<str> = []
+    for r in rows {
+        let seen = if is_read && r.answer.judged is .Some(j) { j.recommended.clone() } else { r.answer.names.clone() }
+        for s in seen { if s.name != b.name { others.push(s.name.clone()) } }
+    }
+    let say: Option<str> = .None
+    if rows.len() == 0 { for name in run.answers.keys_view() { if key_of(name) is .Some(k) && k.engine == engine && k.question == id { say = if run.answers.lookup(name) is .Some(a) { a.say.clone() } else { .None }; break } } }
+    .{ engine, answers: rows.len(), named: t.named.n, cited: t.cited.n, recommended: if is_read { .Some(t.recommended.n) } else { .None }, others: by_count(others), say }
+}
+
+priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
+    let (out, at): (Vec<Page>, Map<str, u64>) = ([], Map.new())
+    for r in rows {
+        for p in r.answer.sources {
+            let i = at.lookup(p.url) ?? out.len()
+            if i == out.len() {
+                at.insert(p.url.clone(), i)
+                let theirs: Option<str> = .None
+                for c in s.competitors { if theirs is .None && is_on(p.url, c.domain) { theirs = .Some(c.name.clone()) } }
+                out.push(.{ url: p.url.clone(), title: p.title.clone(), answers: 0, questions: [], yours: is_on(p.url, s.brand.domain), competitor: theirs })
+            }
+            out[i].answers += 1
+            if !out[i].questions.contains(r.key.question) { out[i].questions.push(r.key.question.clone()) }
+        }
+    }
+    let places = alphabet(["${host_of(p.url)} ${p.url}" for p in out])
+    let hosts: Map<str, u64> = Map.new()
+    for p in out { hosts.insert(p.url.clone(), places.lookup("${host_of(p.url)} ${p.url}") ?? 0) }
+    out.sort_by({ a, b => if a.questions.len() == b.questions.len() { more_first(a.answers, b.answers, hosts, a.url, b.url) } else { b.questions.len().cmp(a.questions.len()) } })
+    out
+}
+
+/// The numbers of a check. They come from the check and who is followed now, and from nothing else.
+pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
+    let (rows, aside) = (run.answered(), asides(s))
+    let kinds: Map<str, Option<Aside>> = Map.new()
+    for id in run.questions.keys_view() { kinds.insert(id.clone(), aside.of(run.questions.lookup(id) ?? "")) }
+    let counted: Vec<Row> = [r.clone() for r in rows if (kinds.lookup(r.key.question) ?? .None) is .None]
+    let times_named: u64 = 0
+    for r in counted { times_named += r.answer.names.len() }
+
+    let engines: Vec<core.sources.Engine> = []
+    for k in keys_in(run.asks) { if !engines.contains(k.engine) { engines.push(k.engine) } }
+    let cells: Map<str, Vec<Row>> = Map.new()
+    for r in rows { cells.push_entry("${id_of(r.key.engine)}/${r.key.question}", r.clone()) }
+    let repeated = Repeated { of: 0, mixed: 0 }
+    for name in cells.keys_view() {
+        let of = cells.lookup(name) ?? []
+        if of.len() < 2 || !((kinds.lookup(of[0].key.question) ?? .None) is .None) { continue }
+        repeated.of += 1
+        let first = of[0].answer.names_brand(s.brand.name)
+        if of.any({ r => r.answer.names_brand(s.brand.name) != first }) { repeated.mixed += 1 }
+    }
+
+    let (untracked, asked): (Vec<Untracked>, Map<str, Vec<str>>) = ([], Map.new())
+    let followed = [b.name.clone() for b in s.everyone()]
+    for r in counted { if r.answer.judged is .Some(j) { for seen in j.recommended { if !followed.contains(seen.name) { asked.push_entry(seen.name.clone(), r.key.question.clone()) } } } }
+    for name in asked.keys_view() {
+        let of = asked.lookup(name) ?? []
+        let once: Vec<str> = []
+        for q in of { if !once.contains(q) { once.push(q.clone()) } }
+        untracked.push(.{ name: name.clone(), answers: of.len(), questions: once.len() })
+    }
+    let places = alphabet([u.name.clone() for u in untracked])
+    untracked.sort_by({ a, b => more_first(a.answers, b.answers, places, a.name, b.name) })
+
+    let competitors = [standing(counted, c, times_named) for c in s.competitors]
+    let order = alphabet([c.name.clone() for c in competitors])
+    competitors.sort_by({ a, b => if a.recommended.n == b.recommended.n { more_first(a.named.n, b.named.n, order, a.name, b.name) } else { b.recommended.n.cmp(a.recommended.n) } })
+
+    let on_engines: Vec<OnEngine> = []
+    for engine in engines {
+        let on_it: Vec<Row> = [r.clone() for r in counted if r.key.engine == engine]
+        let t = three(on_it, s.brand)
+        on_engines.push(.{ engine, named: t.named, cited: t.cited, recommended: t.recommended })
+    }
+    let wrong: Vec<Wrong> = []
+    let read: u64 = 0
+    for r in rows {
+        let .Some(j) = r.answer.judged else { continue }
+        read += 1
+        for w in j.wrong { wrong.push(.{ key: r.key.text(), engine: r.key.engine, question: r.key.question.clone(), says: w.says.clone(), truth: w.truth.clone(), from: w.from.clone() }) }
+    }
+    let (silent, failed): (u64, u64) = (0, 0)
+    run.answers.for_each({ _, a => if a.state == .None { silent += 1 } else if a.state == .Failed { failed += 1 } })
+
+    let questions: Vec<QuestionScore> = []
+    for id in run.questions.keys_view() {
+        let q: Option<Question> = .None
+        for one in s.questions { if one.id == id { q = .Some(one.clone()) } }
+        let of: Vec<Cell> = [cell(run, engine, cells.lookup("${id_of(engine)}/$id") ?? [], s.brand, id) for engine in engines]
+        let (stage, buyer, top): (Stage, str, bool) = if q is .Some(one) { (one.stage, one.buyer.clone(), one.top) } else { (.Learn, "a buyer", false) }
+        questions.push(.{ id: id.clone(), text: run.questions.lookup(id) ?? "", stage, buyer, top, not_counted: kinds.lookup(id) ?? .None, cells: of })
+    }
+    let not_about_us: Vec<Row> = [r.clone() for r in rows if (kinds.lookup(r.key.question) ?? .None) != .Some(.You)]
+    .{
+        id: run.id.clone(), asked: run.asks.len(), answered: rows.len(), silent, failed, counted: counted.len(), read
+        you: standing(counted, s.brand, times_named), competitors, engines: on_engines, untracked, wrong, repeated
+        pages: pages(not_about_us, s), questions
+    }
+}

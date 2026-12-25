@@ -1,0 +1,43 @@
+/// `mktg studio read`: what a page of the Studio that is open shows the person, for an agent.
+namespace mktg.read
+
+/// What each page reads. The names are those of `screen.open`, and "home" as listen calls it.
+const PAGES: [(str, str); 19] = [
+    ("home", "cmo/brief"), ("for-you", "cmo/brief"), ("setup", "start"), ("notebook", "notebook"), ("plan", "marketing-plan"), ("posts", "posts"), ("calendar", "posts"), ("made", "made"), ("results", "results")
+    ("seo", "seo"), ("aeo", "aeo"), ("leads", "leads"), ("rules", "post-rules"), ("brand", "brand"), ("accounts", "accounts"), ("activity", "activity"), ("sources", "sources"), ("settings", "settings/env/status")
+    ("screen", "screen")
+]
+/// Pages where one thing has an address of its own, such as posts/7.
+const ONE_OF: [(str, str); 3] = [("posts/", "posts/"), ("made/", "made/"), ("leads/all", "leads/rows")]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
+    for name in c.flags.keys_view() {
+        fail core.Refusal { code: "UNKNOWN_FLAG", exit: 2, message: "Unknown flag for 'mktg studio read': $name", fixes: ["mktg studio --help"] }
+    }
+    for i in 1..c.typed.len() {
+        let a = c.typed[i]
+        if a == "--" { break }
+        if a.len() > 1 && a.byte(0) == '-' && ((a.byte(1) >= 'a' && a.byte(1) <= 'z') || (a.byte(1) >= 'A' && a.byte(1) <= 'Z')) {
+            fail core.Refusal { code: "UNKNOWN_FLAG", exit: 2, message: "Unknown flag for 'mktg studio read': $a", fixes: ["mktg studio --help"] }
+        }
+    }
+    let words = c.rest()
+    let page = words.get_cloned(0) ?? ""
+    let asked = if page.starts_with("/") { page[1..page.len()].clone() } else { page.clone() }
+    let end = asked.find("?") ?? asked.len()
+    let (path, query) = (asked[0..end].clone(), asked[end..asked.len()].clone())
+    let known = address(path)
+    if words.len() > 1 || known is .None {
+        let names: Vec<str> = [n.clone() for (n, _) in PAGES]
+        fail core.invalid(if page == "" { "Say which page" } else { "Studio has no page '${ground.text.first_units(std.text.join(words, " "), 64)}'" }, ["Pages: ${std.text.join(names, ", ")}"])
+    }
+    .{ json: ground.js.compact(mktg.local.call(mktg.local.Ask { path: "/api/${known ?? ""}$query" }, c.shared.cwd)?) }
+}
+
+priv fn address(path: str) -> Option<str> {
+    for (from, to) in ONE_OF { if path.starts_with(from) { return .Some("$to${path[from.len()..path.len()]}") } }
+    let first = path.split("/").get_cloned(0) ?? ""
+    // What a page has open is on the same page.
+    for (name, to) in PAGES { if name == first { return .Some(to.clone()) } }
+    .None
+}

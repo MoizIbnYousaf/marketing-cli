@@ -1,0 +1,141 @@
+/// What a program can read about an app by itself, and where each thing was found.
+namespace core.about
+
+/// Something read, and where. `guess` marks what was worked out and not read.
+@derive(std.Json)
+pub struct Found { pub value: str, pub from: str = "", @std.Json(omit_empty) pub guess: Option<bool> = .None }
+pub fn Found.is_guess(f: Found) -> bool { f.guess == .Some(true) }
+pub fn found(value: str, from: str) -> Option<Found> { if value == "" { .None } else { .Some(.{ value: value.clone(), from: from.clone() }) } }
+pub fn guessed(value: str, from: str) -> Found { .{ value: value.clone(), from: from.clone(), guess: .Some(true) } }
+/// What a thing says, or nothing.
+pub fn said(f: Option<Found>) -> str { if f is .Some(one) { one.value.clone() } else { "" } }
+
+@derive(std.Json)
+pub struct Profile { pub platform: str, pub url: str, pub from: str = "" }
+/// A picture or a type file kept in the project, so it can be used without the site.
+@derive(std.Json)
+pub struct Kept { pub file: str, pub from: str = "" }
+@derive(std.Json)
+pub struct Font { pub file: str, pub from: str = "", pub family: str, pub weight: str = "400" }
+
+@derive(std.Json)
+pub struct Colours {
+    @std.Json(omit_empty) pub primary: Option<Found> = .None
+    @std.Json(omit_empty) pub accent: Option<Found> = .None
+    @std.Json(omit_empty) pub background: Option<Found> = .None
+    @std.Json(omit_empty) pub text: Option<Found> = .None
+}
+@derive(std.Json)
+pub struct Type { pub headings: Option<Found> = .None, pub body: Option<Found> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Facts {
+    pub name: Option<Found> = .None
+    pub description: Option<Found> = .None
+    pub headline: Option<Found> = .None
+    /// The sentence of theirs that says it best, word for word.
+    pub best_line: Option<Found> = .None
+    pub headings: Vec<Found> = []
+    pub colours: Colours = Colours {}
+    /// Other colours in use, the strongest first.
+    pub more_colours: Vec<Found> = []
+    @std.Json(rename: "type") pub letters: Type = Type {}
+    pub font_files: Vec<Font> = []
+    pub icon: Option<Kept> = .None
+    pub logo: Option<Kept> = .None
+    pub pictures: Vec<Found> = []
+    pub prices: Vec<Found> = []
+    pub profiles: Vec<Profile> = []
+    /// Where the app itself can be found.
+    pub address: Option<Found> = .None
+    /// Two letters, as their site says it.
+    pub country: Option<Found> = .None
+}
+
+/// Reading order decides: what the site shows wins, the folder fills the gaps. A guess never beats something read.
+priv fn better(a: Option<Found>, b: Option<Found>) -> Option<Found> {
+    if a is .Some(x) && !(x.is_guess() && b is .Some(y) && !y.is_guess()) { a.clone() } else if b is .Some(_) { b.clone() } else { a.clone() }
+}
+
+/// Each thing once, the first of them, and no more than `most`.
+priv fn once(a: [Found], b: [Found], most: u64) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    for all in [a, b] { for f in all {
+        let key = std.text.ascii_lower_str(f.value)
+        if out.len() < most && !seen.contains(key) { seen.insert(key, true); out.push(f.clone()) }
+    } }
+    out
+}
+
+pub fn joined(first: Facts, second: Facts) -> Facts {
+    let profiles = first.profiles.clone()
+    for p in second.profiles { if profiles.len() < 12 && !profiles.view_of().any({ o => o.platform == p.platform }) { profiles.push(p.clone()) } }
+    let fonts = first.font_files.clone()
+    for f in second.font_files { if fonts.len() < 6 && !fonts.view_of().any({ o => o.file == f.file }) { fonts.push(f.clone()) } }
+    // A palette is one decision. Two halves of two palettes are nobody's brand.
+    let leads = first.colours.primary is .Some(p) && !p.is_guess()
+    let colours = if leads || second.colours.primary is .None { over(second.colours, first.colours, leads) } else { over(first.colours, second.colours, true) }
+    .{
+        name: better(first.name, second.name), description: better(first.description, second.description), headline: better(first.headline, second.headline)
+        best_line: if first.best_line is .Some(_) { first.best_line.clone() } else { second.best_line.clone() }
+        headings: once(first.headings, second.headings, 16), colours, more_colours: once(first.more_colours, second.more_colours, 8)
+        letters: .{ headings: better(first.letters.headings, second.letters.headings), body: better(first.letters.body, second.letters.body) }
+        font_files: fonts
+        icon: if first.icon is .Some(_) { first.icon.clone() } else { second.icon.clone() }
+        logo: if first.logo is .Some(_) { first.logo.clone() } else { second.logo.clone() }
+        pictures: once(first.pictures, second.pictures, 12), prices: once(first.prices, second.prices, 10), profiles
+        address: better(first.address, second.address), country: better(first.country, second.country)
+    }
+}
+/// `top` laid on `under`, where `both` is wanted.
+priv fn over(under: Colours, top: Colours, both: bool) -> Colours {
+    if !both { return top.clone() }
+    .{ primary: either(top.primary, under.primary), accent: either(top.accent, under.accent), background: either(top.background, under.background), text: either(top.text, under.text) }
+}
+pub fn either(a: Option<Found>, b: Option<Found>) -> Option<Found> { if a is .Some(_) { a.clone() } else { b.clone() } }
+
+const MONEY: str = r"(?:US|CA|AU)?[$€£]\s?\d[\d,]*(?:\.\d{1,2})?(?:\s?(?:\/|per |a |an )\s?(?:month|mo|year|yr|week|day|user|seat|person|team|session|class|hour)\b)?(?:\s?(?:\/|per |a )\s?(?:month|mo|year|yr|user|seat)\b)?"
+/// Money that is no price of theirs: "Free shipping on orders $50+", "$5 off", "Gift cards from $10".
+const NO_PRICE: str = r"\b(?:shipping|delivery|postage|orders? (?:over|above|of|from)|gift ?cards?|vouchers?|discount|save|\d%? off)\b"
+
+/// Prices with the words around them, because "$9" alone says nothing. No price is better than a wrong one.
+pub fn prices_in(text: str, from: str) -> Vec<Found> {
+    let (money, none) = (ground.rx.of(MONEY, "i"), ground.rx.of(NO_PRICE, "i"))
+    let out: Vec<Found> = []
+    for line in text.split("\n") {
+        let f = money.first(line, 0) ?? continue
+        let long = ground.text.units(line)
+        if long > 220 || none.test(line) { continue }
+        out.push(.{ value: if long <= 90 { line.clone() } else { f.text(line, 0) }, from: from.clone() })
+    }
+    once(out, [], 8)
+}
+
+/// Somebody telling what happened to them: "I lost a tax refund because one receipt was missing."
+priv fn story_in(text: str) -> str needs { ground.cmem.CMemory, ground.text.Icu } {
+    let (code, one, begins, no) = (ground.rx.of(r"^\s*(?:[$>#|`]|\d+\.)", ""), ground.rx.of(r"[^.!?]+[.!?](?=\s|$)", "g"), ground.rx.of(r"^(?:I|We|My|Our)\b", ""), ground.rx.of(r"https?:|[`{}<>]", ""))
+    for line in text.split("\n") {
+        if code.test(line) { continue }
+        for f in one.all(line) {
+            let s = ground.text.trim(f.text(line, 0))
+            if begins.test(s) && core.html.words_in(s) >= 5 && ground.text.units(s) <= 140 && !no.test(s) { return s }
+        }
+    }
+    ""
+}
+
+/// A site puts its best line on top. In a README it hides in the text.
+pub fn best_line(text: str, headline: Option<Found>, from: str, top_first: bool) -> Option<Found> needs { ground.cmem.CMemory, ground.text.Icu } {
+    let story = found(story_in(text), from)
+    let top: Option<Found> = if headline is .Some(h) && !h.is_guess() && core.html.words_in(h.value) >= 4 && ground.text.units(h.value) <= 140 { headline.clone() } else { .None }
+    if top_first { either(top, story) } else { either(story, top) }
+}
+
+/// Their pages elsewhere, as addresses name them, the first of each place.
+pub fn profiles_in(addresses: [str], from: str) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    for a in addresses { if core.profiles.of(a, false) is .Some(p) && out.len() < 12 && !out.view_of().any({ o => o.platform == p.platform }) { out.push(.{ platform: p.platform, url: p.url, from: from.clone() }) } }
+    out
+}

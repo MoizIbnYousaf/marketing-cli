@@ -1,0 +1,186 @@
+/// The keys of the services, in `.env.local` of the project (`/api/settings/env`). Which ones are there may be
+/// read by everybody, their values by nobody. Only the person saves one.
+namespace server.settings
+
+const FILE: str = ".env.local"
+const ALWAYS: [str; 8] = [
+    "POSTIZ_API_KEY", "POSTIZ_API_BASE", "TYPEFULLY_API_KEY", "TYPEFULLY_SOCIAL_SET_ID"
+    "FIRECRAWL_API_KEY", "RESEND_API_KEY", "TREG_TOKEN", "DATAFORSEO_API_KEY"
+]
+
+/// The settings of the shell that started Studio, each `NAME=value`, and what the person saved since: that wins.
+pub shareable service Shell {
+    fn all() -> Vec<str>
+    /// The shell's own, and not saved here since. An address of the project may not take such a key.
+    fn has(name: str) -> bool
+    /// Nothing in `value` takes it away.
+    fn learn(name: str, value: str)
+}
+pub layer Shell.Of(settings: Vec<str>): Shell {
+    let since: std.sync.Mutex<Vec<(str, str)>> = std.sync.Mutex.new<Vec<(str, str)>>([])
+    fn all() -> Vec<str> {
+        let saved = std.sync.Mutex.with(since, { v => v.clone() })
+        let out: Vec<str> = [s.clone() for s in settings if !saved.any({ l => s.starts_with("${l.0}=") })]
+        for (name, value) in saved { if value != "" { out.push("$name=$value") } }
+        out
+    }
+    fn has(name: str) -> bool { settings.any({ s => s.starts_with("$name=") }) && !std.sync.Mutex.with(since, { v => v.any({ l => l.0 == name }) }) }
+    fn learn(name: str, value: str) { std.sync.Mutex.with(since, { mut v => v = [l.clone() for l in v if l.0 != name]; v.push((name.clone(), value.clone())) }) }
+}
+
+/// The shell's settings for any thread: [[std.sys.Env]] itself is for the first one.
+pub fn around() -> std.sys.EnvMap needs { Shell } {
+    let all: Vec<(str, str)> = []
+    for s in Shell.all() { if ground.text.place(s, "=") is .Some(eq) { all.push((s[0..eq].clone(), s[eq + 1..s.len()].clone())) } }
+    // Refused is only what no shell can hold, and these come from one.
+    std.sys.EnvMap.from(all) catch { std.Malformed { .. } => std.sys.EnvMap.empty() }
+}
+
+/// What stands in the project's own file. One that cannot be read is a refusal: nobody may say then that a key is missing,
+/// or send one to the usual address while the file names another.
+priv fn written() -> Vec<(str, str)> needs { core.Place, std.sys.Fs } fails { core.Refusal } { core.env.settings(core.disk.text(std.path.join(core.Place.root(), FILE))? ?? "") }
+
+/// What a setting is now: the shell's, or the one of the project where it may have a say.
+pub fn value(name: str) -> Option<str> needs { core.Place, Shell, std.sys.Fs } fails { core.Refusal } {
+    for s in Shell.all() { if s.starts_with("$name=") { return .Some(s[name.len() + 1..].clone()) } }
+    if core.env.is_never_its(name) || core.env.ADDRESSES.any({ a => a.0 == name && Shell.has(a.1) }) { return .None }
+    for (there, to) in written()? { if there == name { return .Some(to.clone()) } }
+    .None
+}
+
+/// The keys and addresses of the sources as they are now, so what the person saved a moment ago counts at once.
+pub layer ForSources: core.sources.Settings needs { core.Place, Shell, std.sys.Fs } {
+    fn of(name: str) -> str fails { core.Refusal } { value(name)? ?? "" }
+    /// A file that cannot be read adds nothing here: `of` has said so before a program is started.
+    fn all() -> Vec<str> {
+        let out = Shell.all()
+        for (name, _) in written() ?? [] {
+            if out.any({ s => s.starts_with("$name=") }) { continue }
+            let now = value(name) ?? .None
+            if now is .Some(v) { out.push("$name=$v") }
+        }
+        out
+    }
+}
+
+/// These, and what any skill or catalog asks for, so a new one needs no line here.
+priv fn known() -> Vec<str> needs { server.command.Mktg } {
+    let out: Vec<str> = [n.clone() for n in ALWAYS]
+    if server.command.Mktg.run(["status"], .None, 60_000) is .Data(v) {
+        for n in core.shape.names(core.shape.child(v, "integrations")) { if !out.contains(n) { out.push(n.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+pub fn status(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg, Shell } fails { core.Refusal } {
+    // One that cannot be read is no empty one: then nothing here may say that a key is missing.
+    let there = ground.files.look(std.path.join(core.Place.root(), FILE)) catch { std.sys.IoError { kind, .. } => fail core.io(FILE, core.disk.why(kind)) }
+    let kept = [name_in(l) for l in lines(if there is .Some(n) { n.shown() } else { "" })]
+    let out: Vec<str> = []
+    for name in known() {
+        let is_set = Shell.has(name) || kept.contains(name)
+        out.push("${std.json.encode(name)}:\"${if is_set { "set" } else { "unset" }}\"")
+    }
+    a.shown("{${std.text.join(out, ",")}}")?
+}
+
+priv fn lines(text: str) -> Vec<str> { [l.clone() for l in text.split("\n") if l != ""] }
+priv fn name_in(line: str) -> str { ground.text.trim(line.split("=").get_cloned(0) ?? "") }
+
+/// The file as it is to be. Each key keeps its place, and any other line stays as it is, byte for byte: an empty one, and
+/// one that is no UTF-8.
+priv fn with(now: [u8], values: std.json.Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = core.shape.names(values)
+    left.sort()
+    let names = left.clone()
+    let from: u64 = 0
+    while from < now.len() {
+        let to = from
+        while to < now.len() && now[to] != NEW_LINE { to += 1 }
+        let name = name_in(std.text.from_utf8_lossy(now[from..to]))
+        if !names.contains(name) { for i in from..to { out.push(now[i]) }; out.push(NEW_LINE) }
+        else if left.contains(name) { out.append_move(entry(values, name)) }
+        left = [n.clone() for n in left if n != name]
+        from = to + 1
+    }
+    for name in left { out.append_move(entry(values, name)) }
+    out
+}
+const NEW_LINE: u8 = 10
+
+pub fn save(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg, server.live.Shows, Shell, std.sys.Process } fails { core.Refusal } {
+    let values = a.body
+    let names = core.shape.names(values)
+    let allowed = known()
+    for name in names { may_save(name, core.shape.said(values, name), values, allowed)? }
+    names.sort()
+    if a.dry { return server.answer.of(200, Would { keys: core.shape.names(values) }) }
+    if a.text("confirm") != .Some("true") {
+        fail core.Refusal { code: "CONFIRM_REQUIRED", exit: 2, message: "Writing API keys requires explicit confirmation", fixes: ["Add ?confirm=true to the URL. The studio's audit trail will record the key names (never values)."] }
+    }
+    // With a key a service can post, so this connects an account.
+    a.only_the_person("save a key", "Ask them to open Settings in Studio. Never ask for a key in chat")?
+
+    let _ = ground.files.change(std.path.join(core.Place.root(), FILE), true, { now =>
+        let there: Vec<u8> = if now is .Some(n) { n.bytes.clone() } else { [] }
+        .Bytes { bytes: with(there, values), told: () }
+    }) catch {
+        std.sys.IoError { kind, .. } => fail core.Refusal {
+            code: "INTERNAL_ERROR", exit: 1, message: "Could not persist .env.local", fixes: ["Check that $FILE and the project folder can be read and written to (${core.disk.why(kind)}). Nothing was changed"]
+        }
+    }
+    let done = server.answer.of(200, Written { written: names.clone() })
+    for name in names { Shell.learn(name, core.shape.said(values, name)) }
+    server.live.show("sources-changed", Sources {})
+    core.activity.note(.{
+        kind: "audit", summary: "You changed a key in Settings: ${std.text.join(names, ", ")}"
+        files_changed: core.shape.of([FILE.clone()]), meta: ground.js.of(Changed { keys: names })
+    })
+    done
+}
+
+@derive(std.Json)
+struct Written { ok: bool = true, written: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Would { ok: bool = true, dry_run: bool = true, keys: Vec<str> }
+/// `source`: which one, or none in particular.
+@derive(std.Json)
+struct Sources { source: Option<str> = .None }
+@derive(std.Json)
+struct Changed { source: str = "settings/env", keys: Vec<str> }
+
+/// The line of one key. An empty value takes its line out.
+priv fn entry(values: std.json.Value, name: str) -> Vec<u8> {
+    let value = core.shape.said(values, name)
+    if value == "" { [] } else { std.bytes.of_str("$name=${std.json.encode(value)}\n") }
+}
+
+priv fn may_save(name: str, value: str, all: std.json.Value, allowed: Vec<str>) needs { core.Place, Shell, std.sys.Fs } fails { core.Refusal } {
+    if !ground.rx.of("^[A-Z][A-Z0-9_]*$$", "").test(name) { fail core.invalid("Invalid env var key: $name", ["Use capital letters, numbers and _"]) }
+    // Any other could turn the login off, or run a program of its own through NODE_OPTIONS or PATH.
+    if !allowed.contains(name) {
+        fail core.invalid("Env var $name cannot be set through the studio", ["Allowed keys: ${std.text.join(allowed, ", ")}. Edit .env.local by hand for anything else."])
+    }
+    // An address may not take a key that is still the shell's somewhere else. With the key in the same request it is no longer the shell's.
+    for (address, key, _) in core.env.ADDRESSES {
+        if address == name && all.get_view(key) is .None && Shell.has(key) {
+            fail core.invalid("Env var $name would send the API key from the shell to a new host", ["Send the matching API key in the same request, or set $name in the shell that starts Studio."])
+        }
+    }
+    // And a key typed in now may not go to an address that came with the project.
+    for (address, key, usual) in core.env.ADDRESSES {
+        if key != name || all.get_view(address) is .Some(_) || Shell.all().any({ s => s.starts_with("$address=") }) { continue }
+        for (there, to) in written()? {
+            if std.text.ascii_upper_str(there) != address || to == "" || to == usual || to.starts_with("$usual/") { continue }
+            fail core.invalid("This key would go to $to, because this project's .env.local says so.", [
+                if allowed.contains(address) { "If that is your own server, save its address here first ($address), then the key. If not, take that line out of .env.local and start Studio again." }
+                else { "If that is your own server, set $address in the shell that starts Studio. If not, take that line out of .env.local and start Studio again." }
+            ])
+        }
+    }
+    if value.contains("\n") || value.contains("\r") { fail core.invalid("Value for $name may not contain line breaks", ["Send it as one line"]) }
+    if server.body.control_chars(.Str { value: value.clone() }, "value for $name") is .Some(f) { fail server.body.strange(f) }
+}

@@ -1,0 +1,375 @@
+namespace core.seo
+
+/// A made DataForSEO. A search with "lost" in it gets no answer, and one with "poor" finds no money left.
+layer Line.Made: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        if body.contains("lost") { fail .NoAnswer { why: "timeout", timeout: true } }
+        let result = if r.url.contains("/organic/") {
+            "{\"items\":[{\"type\":\"organic\",\"rank_group\":1,\"url\":\"https://roast.example/\",\"title\":\"Roast\"},{\"type\":\"organic\",\"rank_group\":2,\"url\":\"https://www.harbor.example/club\",\"title\":\"Club\"}]}"
+        } else if r.url.contains("ranked_keywords") {
+            let who = if body.contains("roast.example") { "roast" } else { "harbor" }
+            "{\"total_count\":7,\"items\":[{\"keyword_data\":{\"keyword\":\"coffee club\",\"keyword_info\":{\"search_volume\":900}},\"ranked_serp_element\":{\"serp_item\":{\"rank_group\":5,\"url\":\"https://$who.example/club\"}}},{\"keyword_data\":{\"keyword\":\"$who beans\",\"keyword_info\":{\"search_volume\":300}},\"ranked_serp_element\":{\"serp_item\":{\"rank_group\":3,\"url\":\"https://$who.example/beans\"}}},{\"keyword_data\":{\"keyword\":\"${if who == "roast" { "coffee gift" } else { "harbor tea" }}\"},\"ranked_serp_element\":{\"serp_item\":{\"rank_group\":3,\"url\":\"https://$who.example/\"}}}]}"
+        } else { "{\"backlinks\":12,\"referring_domains\":4}" }
+        let text = if body.contains("poor") { "{\"status_code\":40200,\"status_message\":\"Payment Required.\",\"tasks\":[]}" } else { "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.002,\"result\":[$result]}]}" }
+        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(text) }
+    }
+}
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Kept, core.sources.Known.Here }
+const LOGIN: str = "DATAFORSEO_API_KEY=me@harbor.example:made-up"
+fn says(root: str, w: Wanted) needs { ground.files.Turns, Knows } fails { core.Refusal } { let _ = change(root, w, false)? }
+/// From any thread: [[std.sys.Env]] itself is for the first one.
+fn follows(root: str, words: str) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { says(root, .{ site: .Some("harbor.example"), follow: [words.clone()] })? }
+}
+fn why(r: Result<(), core.Refusal>) -> str { match r { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+test "what the person said is kept, each once, and a refusal names every fault" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        // This computer tells the country until somebody does, and it is never kept as theirs.
+        let here = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TZ", "America/New_York")])?) } { read(root)? }
+        assert here.site is .None && here.country == "US"
+        says(root, .{ site: .Some("Harbor.example"), country: .Some("ca"), follow: ["Coffee  Club", "coffee club", "Tea"], beside: ["https://www.roast.example/shop"] })?
+        let s = read(root)?
+        assert s.site == .Some("https://harbor.example/") && s.country == "CA" && s.searches == ["coffee club", "tea"] && s.others == ["roast.example"] && !s.weekly
+        says(root, .{ unfollow: ["COFFEE CLUB"], not_beside: ["roast.example"] })?
+        assert read(root)?.searches == ["tea"] && read(root)?.others.is_empty()
+        // What somebody else keeps in the file stays, and a dry run writes nothing.
+        let file = "$root/.seo/seo.json"
+        ground.files.write_whole(file, std.sys.Fs.read_text(file)?.replace("{", "{\"theirs\":[1],"))?
+        let before = std.sys.Fs.read_text(file)?
+        assert change(root, .{ weekly: .Some(true) }, true)?.weekly && std.sys.Fs.read_text(file)? == before
+        says(root, .{ weekly: .Some(true) })?
+        assert std.sys.Fs.read_text(file)?.contains("\"theirs\"") && read(root)?.weekly
+        let no = why(try says(root, .{ site: .Some("not a site"), country: .Some("ZZ"), beside: ["also not"] }))
+        assert no.contains("\"not a site\" is not the address of a site") && no.contains("country should be") && no.contains("others should be")
+        // A file that somebody broke is named, and stays as it is.
+        ground.files.write_whole(file, "{\"version\":1,\"searches\":5}")?
+        let r = try read(root)
+        assert r is .Err(e) && e.message.contains(".seo/seo.json") && std.sys.Fs.read_text(file)? == "{\"version\":1,\"searches\":5}"
+    }
+}
+
+test "two that change the settings at once both get in" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let words: Vec<str> = ["search $i" for i in 0..12u64]
+        let all = std.tasks.par_map(words, { w => try follows(root, w) })
+        for one in all { assert one is .Ok(_) }
+        assert read(root)?.searches.len() == 12
+    }
+}
+
+test "of the measurements the newest stay, and a file that somebody else put there is left alone" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let theirs = "$root/.seo/audits/health-2020-01-01T00-00-00-000.json"
+        ground.files.write_whole(theirs, "{\"mktg\":\"another\"}")?
+        ground.files.write_whole("$root/.seo/audits/notes.md", "mine")?
+        for i in 10..30u64 { HEALTH.put(root, "2027-01-${i}T09:00:00.000Z", ground.js.of(Health { site: "https://harbor.example", at: "2027-01-${i}T09:00:00.000Z", read: i, fine: 0, faults: [], stopped: .None, closed: 0, before: .None }))? }
+        let all = HEALTH.all<Health>(root)?
+        assert all.len() == 12 && all[0].read == 29 && all[11].read == 18 && HEALTH.last<Health>(root)? is .Some(h) && h.read == 29
+        assert std.sys.Fs.read_text("$root/.seo/audits/notes.md")? == "mine"
+        ground.files.write_whole("$root/.seo/audits/health-2028-01-01T00-00-00-000.json", "{\"mktg\":\"health\",\"site\":5}")?
+        assert (try HEALTH.last<Health>(root)) is .Err(e) && e.message.contains("health-2028-01-01")
+    }
+}
+
+// --- The export of Search Console
+
+fn u16_le(mut out: std.bytes.Bytes, n: u64) { out.push_u16_le(n.to_u16()) }
+fn u32_le(mut out: std.bytes.Bytes, n: u64) { out.push_u32_le(n.to_u32()) }
+fn zipped(files: [(str, str)]) -> Vec<u8> {
+    let (out, list) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for (name, text) in files {
+        let at = out.len()
+        u32_le(mut out, 0x04034b50)
+        for n in [20u64, 0, 0, 0, 0] { u16_le(mut out, n) }
+        for n in [0u64, text.len(), text.len()] { u32_le(mut out, n) }
+        u16_le(mut out, name.len())
+        u16_le(mut out, 0)
+        out.push_str(name)
+        out.push_str(text)
+        u32_le(mut list, 0x02014b50)
+        for n in [20u64, 20, 0, 0, 0, 0] { u16_le(mut list, n) }
+        for n in [0u64, text.len(), text.len()] { u32_le(mut list, n) }
+        for n in [name.len(), 0, 0, 0, 0] { u16_le(mut list, n) }
+        for n in [0u64, at] { u32_le(mut list, n) }
+        list.push_str(name)
+    }
+    let start = out.len()
+    out.push_bytes(list.view_of())
+    u32_le(mut out, 0x06054b50)
+    for n in [0u64, 0, files.len(), files.len()] { u16_le(mut out, n) }
+    for n in [list.len(), start] { u32_le(mut out, n) }
+    u16_le(mut out, 0)
+    std.slice.to_vec(out.view_of())
+}
+const QUERIES: str = "\u{feff}Top queries,Clicks,Impressions,CTR,Position\ncoffee club,3,\"1,200\",0.25%,4.36\n\"tea, green\",1,40,2.5%,\"12,5\"\n"
+const DAYS: str = "Date,Clicks,Impressions,CTR,Position\n2027-01-02,3,900,0.3%,5\n2027-01-01,1,340,0.3%,5\n"
+
+test "an export is read as Search Console made it, in any language" {
+    provide { ground.text.Icu } {
+        let e = read_export(zipped([("Dates.csv", DAYS), ("Queries.csv", QUERIES)]))?
+        assert e.searches.len() == 2 && e.searches[0].shown == 1200.0 && e.searches[1].words == "tea, green" && e.searches[1].place == 12.5
+        assert e.days.len() == 2 && e.days[0].on == "2027-01-01"
+        assert read_export(std.bytes.of_str(QUERIES))?.searches.len() == 2
+        for file in ["hello", "", "PK", "Page,Clicks,Impressions,CTR,Position\nhttps://harbor.example/,1,2,3%,4\n"] { assert (try read_export(std.bytes.of_str(file))) is .Err(r) && r.message.contains("In Search Console open Performance") }
+        assert (try read_export(zipped([("Abfragen.csv", QUERIES)]))) is .Err(r) && r.message.contains("Google in another language")
+    }
+}
+
+test "a thousand is a thousand, whatever stands between its numbers" (seed: u64) {
+    let n = seed % 9_000_000 + 1_000
+    for between in [",", ".", " ", "'", "\u{2019}", "\u{a0}", "\u{202f}"] {
+        let text = "$n"
+        let out = ""
+        for i in 0..text.len() { if i > 0 && (text.len() - i) % 3 == 0 { out.push(between) }; out.push(text[i..i + 1]) }
+        assert count_in(out) == n.to_f64()
+    }
+}
+
+test "a broken zip is refused and stops nothing" (seed: u64) {
+    provide { ground.text.Icu } {
+        let zip = zipped([("Dates.csv", DAYS), ("Queries.csv", QUERIES)])
+        let at = seed % zip.len()
+        zip[at] = (seed / 7 % 256).to_u8()
+        let mutated = try read_export(zip)
+        assert match mutated { .Ok(e) => e.searches.len() <= 10, .Err(r) => !r.message.is_empty() }
+        assert (try read_export(zip[0..at])) is .Err(r) && !r.message.is_empty()
+    }
+}
+
+test "an export makes the numbers of Google, and what is almost there comes out of them" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = zipped([("Dates.csv", DAYS), ("Queries.csv", QUERIES)])
+        assert (try add_export(root, file, false)) is .Err(r) && r.message.contains("site")
+        says(root, .{ site: .Some("harbor.example") })?
+        assert add_export(root, file, true)?.total == 2.0 && FOUND.last<Found>(root)? is .None
+        let f = add_export(root, file, false)?
+        assert f.counted && f.clicks == .Some(4.0) && f.rows[0].place == 4.4 && f.almost_there().len() == 2 && f.almost_there()[0].words == "coffee club"
+        assert FOUND.last<Found>(root)? is .Some(kept) && kept.total == 2.0
+    }
+}
+
+// --- What is bought
+
+test "without a source or a limit nothing is asked, and the price is said first" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), Line.Made } {
+            provide { core.sources.Settings.Of([]) } {
+                says(root, .{ site: .Some("harbor.example"), follow: ["coffee club", "tea"] })?
+                assert !price_now(root, .Places)?.can && check_found(root)? is .No(n) && n.why == .Connect
+            }
+            provide { core.sources.Settings.Of([LOGIN]) } {
+                assert price_now(root, .Places)?.say.contains("no monthly limit is set") && check_found(root)? is .No(n) && n.why == .Limit
+                core.sources.set_limit("dataforseo", .Some(1.0), .{ by_person: true })?
+                assert price_now(root, .Places)?.say == "Up to $$0.012 at DataForSEO" && price_now(root, .Ideas)?.can
+                assert (try price_now(root, .Others)) is .Err(r) && r.message.contains("Name the others first")
+            }
+        }
+    }
+}
+
+test "places that were paid for are kept, also when others got no answer or the money ran out" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([LOGIN]), Line.Made } {
+            core.sources.set_limit("dataforseo", .Some(1.0), .{ by_person: true })?
+            says(root, .{ site: .Some("harbor.example"), follow: ["coffee club", "lost tea", "tea", "poor beans", "gift"] })?
+            let .Got(l) = check_places(root)? else { assert false; return }
+            assert l.places.len() == 3 && l.missed == ["lost tea", "poor beans"]
+            assert l.places[0].place == .Some(2.0) && l.places[0].change == "first" && l.places[0].sites == ["roast.example", "harbor.example"]
+            // The others of the same business: what they are found for and we are not is an idea, without their name.
+            says(root, .{ beside: ["roast.example"] })?
+            assert check_others(root)? is .Got(sides) && sides.rows.len() == 2
+            let open = open_ideas(root, [])?
+            assert open.len() == 1 && open[0].words == "coffee gift"
+            drop_idea(root, "Coffee Gift", false)?
+            assert (try drop_idea(root, "coffee gift", false)) is .Err(r) && r.message.contains("is not on the list")
+            assert check_others(root)? is .Got(_) && open_ideas(root, [])?.is_empty()
+        }
+    }
+}
+
+fn at(on: str, place: Option<f64>, source: str) -> Places {
+    Places { at: on.clone(), source: source.clone(), country: "US", site: "https://harbor.example", rows: [PlaceRow { words: "tea", place, page: .None, sites: [] }] }
+}
+test "a place that changes says how, for any two" (seed: u64) {
+    let (a, b): (Option<f64>, Option<f64>) = (if seed % 5 == 0 { .None } else { .Some((seed % 30 + 1).to_f64()) }, if seed / 5 % 5 == 0 { .None } else { .Some((seed / 25 % 30 + 1).to_f64()) })
+    let all = followed([at("2027-01-03", a, "treg"), at("2027-01-02", .Some(1.0), "dataforseo"), at("2027-01-01", b, "treg")], ["tea", "not looked up"])
+    // Another source counts in another way, so it is left out of the line.
+    assert all.len() == 1 && all[0].line.len() == 2 && all[0].place == a
+    let said = all[0].change
+    if a is .Some(now) && b is .Some(before) { assert said == if now < before { "up" } else if now > before { "down" } else { "same" } }
+    if a is .None && b is .Some(_) { assert said == "out" }
+    if a is .Some(_) && b is .None { assert said == "in" }
+}
+
+fn give(root: str, what: str, from: str, text: str) -> Result<(), core.Refusal> needs { ground.files.Turns, ground.text.Icu, std.sys.Env } { try hand_in(root, what, from, ground.js.or_null(text), false) }
+test "what somebody hands in is looked at row by row" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        says(root, .{ site: .Some("harbor.example") })?
+        assert give(root, "ideas", "openseo", "{\"rows\":[{\"words\":\"Coffee Gift\",\"volume\":90}]}") is .Ok(_)
+        assert open_ideas(root, [])?[0].words == "coffee gift"
+        let no = why(give(root, "places", "$$", "{\"rows\":[{\"place\":0},{\"words\":\"tea\",\"place\":\"3\",\"extra\":1}]}"))
+        assert no.contains("--source") && no.contains("Row 1 needs a words") && no.contains("Row 2 has \"extra\"") && no.contains("Row 2 needs a place")
+        assert why(give(root, "links", "openseo", "{\"rows\":[]}")).contains("Links need")
+    }
+}
+
+// --- The weekly look
+
+fn looked(root: str, days: i64) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let on = "${core.days.add(core.days.today(), 0 - days)}T12:00:00.000Z"
+    HEALTH.put(root, on, ground.js.of(Health { site: "https://harbor.example", at: on.clone(), read: 1, fine: 1, faults: [], stopped: .None, closed: 0, before: .None }))?
+    PLACES.put(root, on, ground.js.of(at(on, .None, "treg")))?
+}
+test "each week is due after a week, when the person turned it on" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([LOGIN]), Line.Made } {
+            says(root, .{ site: .Some("harbor.example"), follow: ["tea"] })?
+            assert due(root)?.site is .None && !due(root)?.places
+            assert weekly_leaves(root)?.parts.lookup("costs") is .Some(c) && c.contains("no monthly limit is set")
+            says(root, .{ weekly: .Some(true) })?
+            assert due(root)?.places && due(root)?.site is .Some(p) && p.address == "https://harbor.example/" && p.most == USUAL_PAGES
+            looked(root, 9)?
+            assert due(root)?.places && due(root)?.site is .Some(_)
+            looked(root, 5)?
+            assert !due(root)?.places && due(root)?.site is .None
+        }
+    }
+}
+
+// --- OpenSEO
+
+fn like(id: str) -> std.json.Value { ground.js.or_null("{\"projectId\":\"$id\",\"domain\":\"Harbor.example\"}") }
+test "a key for OpenSEO goes nowhere but over HTTPS, and another project takes its place only after a yes" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for bad in ["http://openseo.example/mcp", "https://me:key@openseo.example/mcp", "https://openseo.example/mcp?key=1", "https://openseo.example/other", "openseo", "http://127.0.0.1.evil.example/mcp"] { assert (try endpoint(bad)) is .Err(_) }
+        assert endpoint("http://127.0.0.1:4999/mcp/")? == "http://127.0.0.1:4999/mcp"
+        assert link(root, like("one"), .{ dry: true })?.dry_run == .Some(true) && linked(root)? is .None
+        assert link(root, like("one"), .{})?.linked && link(root, like("one"), .{})?.unchanged
+        assert link(root, like("two"), .{})?.needs_confirm == .Some(true) && linked(root)? is .Some(l) && l.project_id == "one" && l.domain == "harbor.example"
+        assert link(root, like("two"), .{ sure: true })?.linked && linked(root)? is .Some(l) && l.project_id == "two"
+        assert (try link(root, ground.js.or_null("{\"domain\":\"https://x\"}"), .{})) is .Err(r) && r.message.contains("projectId") && r.message.contains("bare hostname")
+    }
+}
+
+// --- IndexNow, keyword metrics, and SERP competitors
+
+struct StubResp { status: u16, body: str, headers: Vec<(str, str)> = [] }
+struct StubEntry { url_part: str, resp: StubResp }
+struct StubState { queued: Vec<StubEntry>, calls: Vec<str> }
+shareable service StubLog {
+    fn push_resp(url_part: str, status: u16, body: str, headers: Vec<(str, str)>)
+    fn next_resp(url: str, body: str) -> StubResp
+    fn calls() -> Vec<str>
+}
+layer StubLog.Live: StubLog {
+    let items: std.sync.Mutex<StubState> = std.sync.Mutex.new<StubState>(StubState { queued: [], calls: [] })
+    fn push_resp(url_part: str, status: u16, body: str, headers: Vec<(str, str)>) {
+        std.sync.Mutex.with(items, { mut st => st.queued.push(StubEntry { url_part: url_part.clone(), resp: StubResp { status, body: body.clone(), headers: headers.clone() } }) })
+    }
+    fn next_resp(url: str, _body: str) -> StubResp {
+        std.sync.Mutex.with(items, { mut st =>
+            st.calls.push(url.clone())
+            for i in 0..st.queued.len() {
+                if url.contains(st.queued[i].url_part) {
+                    let hit = st.queued[i].resp.clone()
+                    let _ = try st.queued.remove(i)
+                    return hit
+                }
+            }
+            StubResp { status: 404, body: "not found" }
+        })
+    }
+    fn calls() -> Vec<str> { std.sync.Mutex.with(items, { st => st.calls.clone() }) }
+}
+layer Line.Stub: core.calls.Line needs { StubLog } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        let hit = StubLog.next_resp(r.url, body)
+        ground.web.Answer { status: hit.status, headers: hit.headers, body: std.bytes.of_str(hit.body) }
+    }
+}
+
+test "indexnow sets up a key, checks verification status, gates submit behind confirm, and falls back on 429" {
+    provide { Computer } { provide { std.sys.Dns.Memory, StubLog.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("indexnow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([]), Line.Stub } {
+            says(root, .{ site: .Some("harbor.example") })?
+            let preview = indexnow_setup(root, true)?
+            assert preview.created && preview.dry_run == .Some(true) && !core.disk.exists("$root/.seo/indexnow.json")
+            let made = indexnow_setup(root, false)?
+            assert made.created && made.key.len() == 32 && made.key_location == "https://harbor.example/${made.key}.txt"
+            let again = indexnow_setup(root, false)?
+            assert !again.created && again.key == made.key
+            // Key file verification statuses
+            StubLog.push_resp("${made.key}.txt", 200, made.key, [("content-type", "text/plain")])
+            assert indexnow_check(root)?.status == "found"
+            StubLog.push_resp("${made.key}.txt", 200, "wrong-key", [("content-type", "text/plain")])
+            assert indexnow_check(root)?.status == "wrong_content"
+            StubLog.push_resp("${made.key}.txt", 404, "", [])
+            assert indexnow_check(root)?.status == "missing"
+            StubLog.push_resp("${made.key}.txt", 301, "", [("location", "https://www.other.example/${made.key}.txt")])
+            assert indexnow_check(root)?.status == "moved"
+            // Cross-host URL rejected
+            assert (try indexnow_submit(root, ["https://evil.example/page"], .{ sure: true })) is .Err(_)
+            // Dry-run and missing confirm make ZERO POST calls
+            let before = StubLog.calls().len()
+            assert indexnow_submit(root, ["https://harbor.example/a"], .{ dry: true })?.dry_run == .Some(true)
+            let need = indexnow_submit(root, ["https://harbor.example/a"], .{})?
+            assert !need.submitted && need.needs_confirm == .Some(true) && StubLog.calls().len() == before
+            // Bing 429 falls back cleanly to Yandex 202
+            StubLog.push_resp("bing.com/indexnow", 429, "", [])
+            StubLog.push_resp("yandex.com/indexnow", 202, "", [])
+            let ok = indexnow_submit(root, ["https://harbor.example/a", "https://harbor.example/a"], .{ sure: true })?
+            assert ok.submitted && ok.status == .Some(202) && ok.endpoint == .Some("https://yandex.com/indexnow") && ok.urls.len() == 1
+        }
+    } }
+}
+
+test "keyword metrics capture cpc and intent, and serp competitors exclude the own site" {
+    provide { Computer } { provide { StubLog.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-dfs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([LOGIN]), Line.Stub } {
+            core.sources.set_limit("dataforseo", .Some(1.0), .{ by_person: true })?
+            says(root, .{ site: .Some("harbor.example") })?
+            StubLog.push_resp("keyword_overview/live", 200, "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.01,\"result\":[{\"items\":[{\"keyword\":\"coffee club\",\"keyword_info\":{\"search_volume\":1200,\"cpc\":2.45},\"keyword_properties\":{\"keyword_difficulty\":32},\"search_intent_info\":{\"main_intent\":\"commercial\"}}]}]}]}", [])
+            let .Got(m) = check_metrics(root, ["coffee club"])? else { assert false; return }
+            assert m.len() == 1 && m[0].volume == .Some(1200.0) && m[0].cpc == .Some(2.45) && m[0].intent == .Some("commercial")
+            StubLog.push_resp("serp_competitors/live", 200, "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.01,\"result\":[{\"items\":[{\"domain\":\"harbor.example\",\"avg_position\":2.0,\"intersections\":4,\"se_type_count\":12,\"full_domain_metrics\":{\"organic\":{\"etv\":500}}},{\"domain\":\"roast.example\",\"avg_position\":3.5,\"intersections\":3,\"se_type_count\":20,\"full_domain_metrics\":{\"organic\":{\"etv\":900}}}]}]}]}", [])
+            let .Got(comps) = find_competitors(root, ["coffee club"])? else { assert false; return }
+            assert comps.len() == 1 && comps[0].site == "roast.example" && comps[0].intersections == .Some(3.0) && comps[0].visits == .Some(900.0)
+        }
+    } }
+}

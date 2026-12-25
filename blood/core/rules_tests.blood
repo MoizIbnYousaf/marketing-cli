@@ -1,0 +1,208 @@
+namespace core.rules
+
+priv fn rule(platform: str) -> str needs { core.World } fails { core.Refusal } {
+    for r in all()? { if r.platform == platform { return "${core.posts.name_of(r.mode)} ${r.adapter ?? "-"} ${r.clean_approvals}" } }
+    "none"
+}
+priv fn yes(id: i64) needs { core.World } fails { core.Refusal } { let _ = core.posts.approve(id, core.posts.Yes { rev: core.posts.load(id)?.rev }, core.YOU)? }
+
+test "a platform starts on ask through this computer, and only who can send there is accepted" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.ready(["threads"])?
+        assert rule("threads")? == "ask direct 0"
+        let _ = set("threads", .None, .To("typefully"), core.YOU)?
+        assert rule("threads")? == "ask typefully 0"
+        let _ = set("threads", .Some(3), .Same, core.YOU)?
+        assert rule("threads")? == "auto typefully 0"
+        let _ = set("threads", .None, .Gone, core.YOU)?
+        assert rule("threads")? == "auto - 0"
+        assert core.no((try set("tiktok", .None, .To("typefully"), core.YOU))) == "INVALID_ARGS Typefully cannot post to TikTok"
+        assert core.no((try set("x", .None, .To("resend"), core.YOU))).starts_with("INVALID_ARGS")
+        assert core.no((try set("x", .None, .Same, core.YOU))).starts_with("INVALID_ARGS")
+        assert core.stored("SELECT platform FROM post_rules")? == "threads"
+    } }
+}
+
+test "a rule that was written past Studio, or on another computer, does not count" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for past in ["mode = 'auto'", "seal = NULL", "adapter = 'typefully'", "platform = 'x'"] {
+            let _ = core.sql.run("DELETE FROM post_rules", [])?
+            let _ = set("threads", .Some(if past == "mode = 'auto'" { 0 } else { 3 }), .To("postiz"), core.YOU)?
+            let _ = core.sql.run("UPDATE post_rules SET $past", [])?
+            assert standing(if past == "platform = 'x'" { "x" } else { "threads" })?.mode == .Ask
+        }
+        let _ = set("threads", .Some(3), .Same, core.YOU)?
+        assert standing("threads")?.mode == .Auto
+        provide { core.Seal.With(std.Redacted.new<str>("another computer")) } { assert standing("threads")?.mode == .Ask }
+        // From before there were numbers: who sends stays as they chose it, and how many is asked anew.
+        let _ = core.sql.run("UPDATE post_rules SET mode = 'auto', per_day = NULL, adapter = 'postiz', seal = ?", [.Text(core.Seal.make("[\"studio-post-seal\",\"rule\",\"threads\",\"auto\",\"postiz\"]"))])?
+        let old = standing("threads")?
+        assert old.mode == .Ask && old.per_day is .None && old.adapter == .Some("postiz")
+    } }
+}
+
+test "a place that can be connected says so" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for p in ["bluesky", "linkedin", "email"] { let _ = set(p, .Some(0), .Same, core.YOU)? }
+        assert std.text.join(["${r.platform} ${r.connects}" for r in all()?], ", ") == "bluesky true, email false, linkedin false"
+    } }
+}
+
+test "a new account sends for this computer, unless the person chose who does" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = set("x", .None, .To("typefully"), core.YOU)?
+        let _ = set("bluesky", .None, .Gone, core.YOU)?
+        let _ = set("threads", .Some(3), .Same, core.YOU)?
+        follow_accounts(["x", "bluesky", "threads", "mastodon"])?
+        assert core.stored("SELECT platform, mode, adapter FROM post_rules ORDER BY platform")? == "bluesky ask none; mastodon ask direct; threads auto direct; x ask typefully"
+        // A yes in advance was for the account that is gone. Another one there starts with asking again.
+        follow_accounts(["bluesky"])?
+        assert core.stored("SELECT platform, mode, adapter FROM post_rules ORDER BY platform")? == "bluesky ask none; x ask typefully"
+        follow_accounts(["bluesky", "threads"])?
+        assert standing("threads")?.mode == .Ask
+    } }
+}
+
+priv fn sends_now() -> str needs { core.World } fails { core.Refusal } {
+    let all: Vec<str> = [std.json.encode(r.sends).replace("\"", "") for r in now()?]
+    std.text.join(all, ", ")
+}
+
+test "says what sends to a place now, and never that it goes by itself where nothing can send" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = set("threads", .None, .To("direct"), core.YOU)?
+        let ways: Vec<(core.Way, str)> = [(.OnceConnected, "not-connected"), (.ThePersonSends, "by-hand"), (.As { id: "t1", name: "harbor", ended: false }, "by-itself")]
+        for (way, word) in ways {
+            core.Street.set(core.Outside { way: way.clone() })
+            assert sends_now()? == word
+        }
+        core.Street.set(core.Outside { way: .OnceConnected })
+        let _ = set("threads", .None, .To("typefully"), core.YOU)?
+        assert sends_now()? == "by-itself"
+        let _ = set("threads", .None, .Gone, core.YOU)?
+        assert sends_now()? == "by-hand"
+        let _ = set("email", .None, .Gone, core.YOU)?
+        assert sends_now()? == "by-itself, by-hand"
+    } }
+}
+
+test "counts approvals in a row without a change to the words" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for _ in 0..3 { let _ = core.approved(["bluesky"])? }
+        assert rule("bluesky")? == "ask direct 3"
+        // A yes taken back is not a yes, and one that an agent passed on was not given here.
+        let undone = core.approved(["bluesky"])?
+        let _ = core.posts.undo(undone.id, core.YOU)?
+        assert rule("bluesky")? == "ask direct 3"
+        let _ = core.posts.approve(undone.id, core.posts.Yes { rev: undone.rev }, core.passed_by("cmo", "fine"))?
+        assert rule("bluesky")? == "ask direct 3"
+        // A new time is no change to the words. An edit is, before the yes or after it.
+        let moved = core.ready(["bluesky"])?
+        let _ = core.posts.moved_to(moved.id, "1970-01-04T09:00:00Z", core.YOU)?
+        yes(moved.id)?
+        assert rule("bluesky")? == "ask direct 4"
+        let _ = core.posts.edit(moved.id, "bluesky", "Mine", moved.rev + 1, core.YOU)?
+        assert rule("bluesky")? == "ask direct 0"
+        let _ = core.approved(["bluesky"])?
+        assert rule("bluesky")? == "ask direct 1"
+        // So is an agent's change after the person's message.
+        let answered = core.ready(["bluesky"])?
+        let _ = core.posts.end(answered.id, .Message { text: "Warmer" }, core.YOU)?
+        let _ = core.posts.update(answered.id, core.posts.Update { agent: "cmo", versions: .Some([core.posts.Draft { platform: "bluesky", text: "Warm and fresh" }]) }, false)?
+        let _ = core.posts.ready(answered.id, "cmo", .None, .None, false)?
+        yes(answered.id)?
+        assert rule("bluesky")? == "ask direct 0"
+    } }
+}
+
+test "results add up per post, and rates do not" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        assert results()?.metric is .None
+        let first = core.posts.create(core.posts.New { title: "Dark roast", ..core.draft(["x", "linkedin"]) }, false)?
+        let second = core.posts.create(core.posts.New { title: "Mugs", ..core.draft(["x"]) }, false)?
+        let said: Vec<(i64, str, str, f64)> = [
+            (first.id, "x", "replies", 7.0), (first.id, "linkedin", "replies", 40.0), (first.id, "x", "replies", 8.0), (second.id, "x", "replies", 41.0)
+            (second.id, "x", "saves", 900.0)
+        ]
+        for (post, platform, metric, value) in said {
+            let _ = measured(Reading { post_id: post, platform: platform.clone(), metric: metric.clone(), value, measured_at: "" }, "cmo", false)?
+        }
+        assert core.no((try measured(Reading { post_id: second.id, platform: "tiktok", metric: "replies", value: 1.0, measured_at: "" }, "cmo", false))).starts_with("INVALID_ARGS")
+        let _ = learned("cmo", "Older", [], false)?
+        let _ = learned("cmo", "Questions got the most replies", ["The next three start with a question"], false)?
+        let r = results()?
+        assert r.metric == .Some("replies") && std.text.join(r.rows.map({ w => "${w.title} ${w.value}" }), ", ") == "Dark roast 48.0, Mugs 41.0"
+        assert r.learned is .Some(l) && l.headline == "Questions got the most replies" && l.changes.len() == 1
+        let _ = core.sql.run("DELETE FROM post_results", [])?
+        let rates: Vec<(str, f64)> = [("x", 2.5), ("linkedin", 4.0)]
+        for (platform, value) in rates { let _ = measured(Reading { post_id: first.id, platform: platform.clone(), metric: "open_rate", value, measured_at: "" }, "cmo", false)? }
+        assert results()?.rows[0].value == 4.0
+    } }
+}
+
+/// One that this computer sent.
+priv fn sent(due: str) -> core.posts.Post needs { core.Asks, core.Street, std.sys.Clock.TestControl } fails { core.Refusal } {
+    let made = core.posts.create(core.posts.New { due_at: .Some(due.clone()), ..core.draft(["bluesky"]) }, false)?
+    let post = core.posts.approve(made.id, core.posts.Yes { rev: 1 }, core.YOU)?
+    let _ = core.hand_over()?
+    core.outside_says(core.outbox_id(core.Street.see().posts.len()), .Sent, .None)
+    core.look_at_outbox()?
+    core.posts.load(post.id)?.shown(core.now())?
+}
+priv fn due_now() -> core.readings.Due needs { core.World } fails { core.Refusal } {
+    match core.readings.next([])? { .Some(due) => due, .None => fail core.conflict("It is time for a reading, and nothing is due", "") }
+}
+const NUMBERS: str = "SELECT metric, value, auto FROM post_results ORDER BY metric"
+
+test "numbers are read after an hour, a day, three days and a week, and once for all that passed" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = sent(core.LATER)?
+        assert core.readings.next([])? is .None
+        let times: Vec<(i64, i64)> = [(1, 1), (23, 2), (48, 3), (96, 4)]
+        for (hours, passed) in times {
+            std.sys.Clock.TestControl.advance(std.time.seconds(hours * 3_600))
+            let due = due_now()?
+            assert due.post == post.id && due.passed == passed
+            // One that just failed waits, and the others go on.
+            assert core.readings.next([due.outbox.clone()])? is .None
+            core.readings.keep(due, core.readings.Numbers { likes: .Some(due.passed.to_f64()), views: .Some(-1.0) })?
+            assert core.readings.next([])? is .None
+        }
+        assert core.stored(NUMBERS)? == "likes 4.0 1"
+        // Studio was closed for a week: one reading for all of them.
+        let late = sent("1970-01-20T09:00:00.000Z")?
+        std.sys.Clock.TestControl.advance(std.time.seconds(200 * 3_600))
+        let due = due_now()?
+        assert due.post == late.id && due.passed == core.readings.ALL
+        core.readings.close(due)?
+        assert core.readings.next([])? is .None && core.stored(NUMBERS)? == "likes 4.0 1"
+    } }
+}
+
+test "a number that an agent reported stays, and one of an older sending is not written" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = sent(core.LATER)?
+        std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
+        let due = due_now()?
+        let _ = measured(Reading { post_id: post.id, platform: "bluesky", metric: "likes", value: 12.0, measured_at: "" }, "cmo", false)?
+        core.readings.keep(due, core.readings.Numbers { likes: .Some(3.0), replies: .Some(2.0) })?
+        assert core.stored(NUMBERS)? == "likes 12.0 0; replies 2.0 1"
+        // What an agent chose to measure goes before what every platform counts.
+        assert results()?.metric == .Some("likes")
+        let _ = core.sql.run("UPDATE post_versions SET delivery_ref = ?, delivery_readings = 0", [.Text(core.outbox_id(9))])?
+        core.readings.keep(due, core.readings.Numbers { replies: .Some(99.0) })?
+        assert core.stored("SELECT delivery_readings FROM post_versions")? == "0" && core.stored(NUMBERS)? == "likes 12.0 0; replies 2.0 1"
+        // An id that no outbox gives out is never asked about.
+        let _ = core.sql.run("UPDATE post_versions SET delivery_ref = '--help'", [])?
+        assert core.readings.next([])? is .None && core.stored("SELECT delivery_readings FROM post_versions")? == "4"
+    } }
+}

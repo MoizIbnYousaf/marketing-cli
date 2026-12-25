@@ -1,0 +1,41 @@
+namespace ground.rx
+
+priv fn where(source: str, flags: str, s: str) -> str {
+    let out = ""
+    for f in of(source, flags).all(s) { out.push("[${f.text(s, 0)}]") }
+    out
+}
+
+test "patterns of the TypeScript program give what JavaScript gives" {
+    // A sentence ends, and a big letter or a digit follows.
+    assert where(r"(?<=[.!?])\s+(?=[\p{Lu}\d])", "gu", "One. Two! three? \u{c9}t\u{e9}") == "[ ][ ]"
+    assert where(r"(?<!\d)'|'(?=\p{L})", "gu", "it's 5'9 'so'") == "[']['][']"
+    assert where(r"(?<!!)\[([^\][]{2,120})\]\((https?:\/\/[^\s)]+)", "g", "![no](https://a.example) [yes](https://b.example/x)") == "[[yes](https://b.example/x]"
+    // Without `u` a letter is ASCII, a space is every space, and the end is the very end.
+    assert where(r"\b\w+\b", "g", "caf\u{e9} \u{663} a_1") == "[caf][a_1]"
+    assert where(r"\S+", "g", "a\u{a0}b\u{3000}c") == "[a][b][c]"
+    assert where(r"a$", "", "a\n") == ""
+    assert where(r"^a.$", "gm", "ab\nac\r\nxd") == "[ab][ac]"
+    assert where(r"<(script|style)\b[\s\S]*?<\/\1\s*>", "gi", "<STYLE>a</script></style >b") == "[<STYLE>a</script></style >]"
+}
+
+test "every match is replaced, also the empty ones" {
+    let dash = of(r"[^\p{L}\p{N}]+", "gu")
+    assert dash.replace_all("H\u{e4}rbor & Coffee", { _f => "-" }) == "H\u{e4}rbor-Coffee"
+    let gap = of("(?=b)", "g")
+    assert gap.replace_all("abcb", { _f => "|" }) == "a|bc|b"
+    let turned = of(r"(\w+) (\w+)", "")
+    let s = "one two"
+    assert turned.replace_all(s, { f => "${f.text(s, 2)} ${f.text(s, 1)}" }) == "two one"
+}
+
+test "a pattern that is none is refused" {
+    assert (try given("(", "")) is .Err(_)
+}
+
+test "a search that would take too long is never taken for nothing found" {
+    // `test`, `first` and `all` stop the program where this fails.
+    let slow = of("(?:a+)+b", "")
+    assert (try slow.m.try_is_match(std.bytes.of_str("a".repeat(60)))).is_err()
+    assert (try slow.m.try_captures_at(std.bytes.of_str("a".repeat(60)), 0)).is_err()
+}

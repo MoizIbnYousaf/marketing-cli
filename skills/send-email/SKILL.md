@@ -1,6 +1,6 @@
 ---
 name: send-email
-description: "Send transactional, notification, or batch emails via the Resend API with deliverability, domain warm-up, webhooks, and suppression hygiene. Answers: is sending config safe and idempotent before hitting production? For writing automated lifecycle sequences, see email-sequences. For editorial newsletters, see newsletter."
+description: "Send email through Resend, or build sending into an app: one email now, a message to all customers, receipts, password resets, bounces and webhooks, and mail that lands in spam. Answers: who gets this, what keeps it from going out twice, and will it arrive? For writing a welcome or win-back series, see email-sequences. For an editorial newsletter, see newsletter."
 category: distribution
 layer: distribution
 tier: must-have
@@ -8,302 +8,136 @@ reads:
   - brand/voice-profile.md
 writes: []
 depends-on: []
-triggers:
-  - send email
-  - transactional email
-  - welcome email
-  - Resend API
-  - password reset email
-  - receipt email
-  - notification email
 allowed-tools:
   - Bash
   - Read
   - Write
 ---
 
-# Send Email with Resend
+# Send email with Resend
 
-This skill is primarily context-independent, but when `brand/voice-profile.md` exists, use it to inform email tone, vocabulary, and personality for any copy written within emails.
+An email cannot be called back. Before each send, know three things: who gets it, what happens when the command runs twice, and whether it will arrive.
 
-## On Activation
+When you write the words yourself, read `brand/voice-profile.md` if it is there. Without it, write short and plain.
 
-1. Detect project language from config files (package.json, requirements.txt, go.mod, etc.).
-2. Install Resend SDK if not present — see [references/installation.md](references/installation.md).
-3. Determine single vs batch send based on the user's needs (see decision matrix below).
-4. Implement with idempotency keys, error handling, and retry logic.
+## Which job is it?
 
-**Output:** Email sending code with production-grade error handling integrated into the user's project.
+| They want | Go to |
+|---|---|
+| One email, or a handful, now | [Send it now](#send-it-now) |
+| The same news to a list | [Batch Email](#batch-email) |
+| Their app to send receipts, resets or alerts | [Build it into an app](#build-it-into-an-app) |
+| Mail that is not arriving | [Deliverability](#deliverability) |
 
-## Overview
+Sending needs `RESEND_API_KEY` and a domain that Resend has verified: `mktg tool resend domains list` shows both. Without them, finish and check the email, say what is missing, and leave the key and the DNS records to the person. A single email they can send from their own mailbox meanwhile: give them the words, ready to paste. Never ask for a key in the chat.
 
-Resend provides two endpoints for sending emails:
+## Send it now
 
-| Approach | Endpoint | Use Case |
-|----------|----------|----------|
-| **Single** | `POST /emails` | Individual transactional emails, emails with attachments, scheduled sends |
-| **Batch** | `POST /emails/batch` | Multiple distinct emails in one request (max 100), bulk notifications |
+**Trigger:** "send this email", "send an email to a customer"
 
-**Choose batch when:**
-- Sending 2+ distinct emails at once
-- Reducing API calls is important (by default, rate limit is 2 requests per second)
-- No attachments or scheduling needed
-
-**Choose single when:**
-- Sending one email
-- Email needs attachments
-- Email needs to be scheduled
-- Different recipients need different timing
-
-## Quick Start
-
-1. **Detect project language** from config files (package.json, requirements.txt, go.mod, etc.)
-2. **Install SDK** (preferred) or use cURL - See [references/installation.md](references/installation.md)
-3. **Choose single or batch** based on the decision matrix above
-4. **Implement best practices** - Idempotency keys, error handling, retries
-
-## Best Practices (Critical for Production)
-
-Always implement these for production email sending. See [references/best-practices.md](references/best-practices.md) for complete implementations.
-
-### Idempotency Keys
-
-Prevent duplicate emails when retrying failed requests.
-
-| Key Facts | |
-|-----------|---|
-| **Format (single)** | `<event-type>/<entity-id>` (e.g., `welcome-email/user-123`) |
-| **Format (batch)** | `batch-<event-type>/<batch-id>` (e.g., `batch-orders/batch-456`) |
-| **Expiration** | 24 hours |
-| **Max length** | 256 characters |
-| **Duplicate payload** | Returns original response without resending |
-| **Different payload** | Returns 409 error |
-
-### Error Handling
-
-| Code | Action |
-|------|--------|
-| 400, 422 | Fix request parameters, don't retry |
-| 401, 403 | Check API key / verify domain, don't retry |
-| 409 | Idempotency conflict - use new key or fix payload |
-| 429 | Rate limited - retry with exponential backoff (by default, rate limit is 2 requests/second) |
-| 500 | Server error - retry with exponential backoff |
-
-### Retry Strategy
-
-- **Backoff:** Exponential (1s, 2s, 4s...)
-- **Max retries:** 3-5 for most use cases
-- **Only retry:** 429 (rate limit) and 500 (server error)
-- **Always use:** Idempotency keys when retrying
-
-## Single Email
-
-**Endpoint:** `POST /emails` (prefer SDK over cURL)
-
-### Required Parameters
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `from` | string | Sender address. Format: `"Name <email@domain.com>"` |
-| `to` | string[] | Recipient addresses (max 50) |
-| `subject` | string | Email subject line |
-| `html` or `text` | string | Email body content |
-
-### Optional Parameters
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `cc` | string[] | CC recipients |
-| `bcc` | string[] | BCC recipients |
-| `reply_to`* | string[] | Reply-to addresses |
-| `scheduled_at`* | string | Schedule send time (ISO 8601) |
-| `attachments` | array | File attachments (max 40MB total) |
-| `tags` | array | Key/value pairs for tracking (see [Tags](#tags)) |
-| `headers` | object | Custom headers |
-
-*Parameter naming varies by SDK (e.g., `replyTo` in Node.js, `reply_to` in Python).
-
-### Minimal Example (Node.js)
-
-```typescript
-import { Resend } from 'resend';
-
-const resend = new Resend(process.env.RESEND_API_KEY);
-
-const { data, error } = await resend.emails.send(
-  {
-    from: 'Acme <onboarding@resend.dev>',
-    to: ['delivered@resend.dev'],
-    subject: 'Hello World',
-    html: '<p>Email body here</p>',
-  },
-  { idempotencyKey: `welcome-email/${userId}` }
-);
-
-if (error) {
-  console.error('Failed:', error.message);
-  return;
-}
-console.log('Sent:', data.id);
+```bash
+mktg tool resend send --from "Harbor Coffee <hello@harborcoffee.example>" --to ana@example.com \
+  --subject "New hours from Monday" --html "$(cat marketing/email/hours.html)" --text "$(cat marketing/email/hours.txt)" \
+  --reply-to hello@harborcoffee.example --idempotency-key "winter-hours/ana" --dry-run
 ```
 
-See [references/single-email-examples.md](references/single-email-examples.md) for all SDK implementations with error handling and retry logic.
+1. Check the file first: `mktg email qa --file marketing/email/hours.html` and `mktg lint copy` on the words.
+2. Read the dry run: sender, address, subject, words. Then run it without `--dry-run`. It answers `NEEDS_YES`: show the person everything in `error.yes.leaves`, and on their yes run `error.yes.command` with their name and their own words.
+3. **One person per email.** Everybody in the same `--to` or `--cc` sees the other addresses.
+4. **Always give a key**, `<what>/<who>`. The same key and the same email within 24 hours is sent once. After a timeout, run the same command again with the same key.
+5. Resend answers with an `id`. That means accepted. `mktg tool resend emails get <id>` says in `last_event` whether it was `delivered` or `bounced`. Say "delivered" only then.
+
+`mktg publish --adapter resend` sends too, one `items[]` entry per person with `metadata.from`, `to` and `subject` (`reply_to`, `cc`, `bcc` and `text` when you have them) and the HTML or the plain words in `content`. Use it for an email that goes out together with posts. It gives every email its key by itself and sends none twice: after a failure run the same command again within a day.
 
 ## Batch Email
 
-**Endpoint:** `POST /emails/batch` (but prefer SDK over cURL)
+**Trigger:** "email all our customers", "tell all our customers by email", "send an email to everyone on the list"
 
-### Limitations
+First settle what kind of message it is, because it decides who may get it:
 
-- **No attachments** - Use single sends for emails with attachments
-- **No scheduling** - Use single sends for scheduled emails
-- **Atomic** - If one email fails validation, the entire batch fails
-- **Max 100 emails** per request
-- **Max 50 recipients** per individual email in the batch
+| | News or an offer | A notice every customer must get |
+|---|---|---|
+| Examples | A new product, a sale, an event | A price change, new terms, an outage |
+| Goes to | Those who agreed to hear from them | Every customer it concerns, also those who unsubscribed |
+| Send it as | A broadcast to a segment | One email each, in batches |
+| Must have | An unsubscribe link, their company name and postal address, and why the reader gets it | The fact, the date, what the reader can do. No promotion, or it is news |
 
-### Pre-validation
+A broadcast leaves out everybody who unsubscribed. That is right for news, and it is how a price notice misses the people most likely to complain. Whether the law wants a notice, and how long before, depends on the country and the contract: say so and let the person check.
 
-Since the entire batch fails on any validation error, validate all emails before sending:
-- Check required fields (from, to, subject, html/text)
-- Validate email formats
-- Ensure batch size <= 100
+**A broadcast.** The person adds their contacts to a segment in Resend (it takes a CSV). Then:
 
-### Minimal Example (Node.js)
-
-```typescript
-import { Resend } from 'resend';
-
-const resend = new Resend(process.env.RESEND_API_KEY);
-
-const { data, error } = await resend.batch.send(
-  [
-    {
-      from: 'Acme <notifications@acme.com>',
-      to: ['delivered@resend.dev'],
-      subject: 'Order Shipped',
-      html: '<p>Your order has shipped!</p>',
-    },
-    {
-      from: 'Acme <notifications@acme.com>',
-      to: ['delivered@resend.dev'],
-      subject: 'Order Confirmed',
-      html: '<p>Your order is confirmed!</p>',
-    },
-  ],
-  { idempotencyKey: `batch-orders/${batchId}` }
-);
-
-if (error) {
-  console.error('Batch failed:', error.message);
-  return;
-}
-console.log('Sent:', data.map(e => e.id));
+```bash
+mktg tool resend segments list
+mktg tool resend broadcasts create --segment-id <id> --name "March menu" --from "Harbor Coffee <news@mail.harborcoffee.example>" \
+  --reply-to hello@harborcoffee.example --subject "The March menu" --html "$(cat marketing/email/march.html)"
+mktg tool resend broadcasts send <broadcast-id>
 ```
 
-See [references/batch-email-examples.md](references/batch-email-examples.md) for all SDK implementations with validation, error handling, and retry logic.
+- The HTML needs `{{{RESEND_UNSUBSCRIBE_URL}}}` as a link. Resend puts in each reader's own and keeps the list. `{{{contact.first_name|there}}}` works here too.
+- Send the finished email to the person's own address before the broadcast, as in [Send it now](#send-it-now).
+- Both commands ask for a yes. Say how many people are in the segment when you ask.
 
-## Large Batches (100+ Emails)
+### Large Batches (100+ Emails)
 
-For sends larger than 100 emails, chunk into multiple batch requests:
+`mktg tool resend batch --emails "$(cat batch-1.json)" --idempotency-key "prices-march/1"` sends up to 100 different emails in one request: a JSON list of `{from, to, subject, html, text, reply_to}`, one person in each `to`.
 
-1. **Split into chunks** of 100 emails each
-2. **Use unique idempotency keys** per chunk: `<batch-prefix>/chunk-<index>`
-3. **Send chunks in parallel** for better throughput
-4. **Track results** per chunk to handle partial failures
+- Take the list from the person's own records. Remove doubles and addresses that bounced before, count, and say the number back to them before anything is written.
+- Cut it into numbered files of at most 100. The number is in the key, so a run that stopped halfway can start again within 24 hours without a second copy to anybody.
+- The file goes in as one argument: keep it under 900 KB on a Mac and 120 KB on Linux ("argument list too long" means it was more). A short notice in plain `text` fits. For a designed one, put fewer people in each file.
+- One wrong address stops its whole batch and sends none of it. Fix it and run that batch again with a new key.
+- Send the first batch, wait an hour and look at the bounces before the rest. A new domain cannot take a thousand on its first day: see the warm-up table in [templates-webhooks-deliverability.md](references/templates-webhooks-deliverability.md).
+- Keep the list out of `brand/`, out of git and out of your answer.
 
-See [references/batch-email-examples.md](references/batch-email-examples.md) for complete chunking implementations.
+## Build it into an app
+
+Look at the project first: its language, how it sends today, where it keeps secrets. Use Resend's SDK for that language. [references/code.md](references/code.md) has it for Node.js, Python, Go and plain HTTP.
+
+Four decisions matter more than the code:
+
+1. **The key comes from the event, not from the attempt:** `receipt/<order-id>`, `reset/<request-id>`. A random key or a timestamp made at each try protects nothing.
+2. **Retry only what can get better:** 429, a server error, a timeout. Wait 1, 2, then 4 seconds, or what `retry-after` says, three to five times, with the same key. 400, 401, 403 and 422 need a repair. A 409 `invalid_idempotent_request` means the same key came with other content.
+3. **Send after the work is saved,** from a queue or a background job when there is one. A slow mail service must not hold up a checkout.
+4. **Listen for bounces and complaints,** or the list gets worse without anybody seeing it: [references/webhooks.md](references/webhooks.md).
+
+Keep receipts and resets on their own subdomain, apart from news, with open and click tracking off.
+
+**Done means:** the test addresses below behave, a second run with the same key sends nothing new, a refused email shows up in the app's log, and no key is in the code.
 
 ## Deliverability
 
-Follow these practices to maximize inbox placement.
+**Trigger:** "our emails end up in spam", "our mails go to the junk folder", "our emails do not arrive"
 
-For more help with deliverability, install the email-best-practices skill with `npx skills add resend/email-best-practices`.
+Find the cause before you change anything. Ask which mail, to which provider and since when, then go down this list and stop at the first fault:
 
-### Required
+1. **Is it signed?** Open one mail that went to spam and read its original source (in Gmail: "Show original"). SPF, DKIM and DMARC must each say pass. `dig +short TXT _dmarc.<domain>` and `mktg tool resend domains list` show the setup. A missing DNS record is the most common cause and the person adds it.
+2. **Is it being sent at all?** `mktg tool resend emails list`. `suppressed` means the address bounced or complained before, and Resend skips it.
+3. **Who is on the list?** Bounces belong under 4% and complaints under 0.08%. Bought lists, and people who opened nothing for six months, cause both. Gmail does not report complaints to Resend: they show only in Google Postmaster Tools.
+4. **Did the volume jump?** A new domain, or ten times the usual number in a day, looks like spam.
+5. **What does the mail look like?** Links to another domain than the sender's, one big picture with no text, a `no-reply@` sender, more than 102 KB (Gmail cuts it there). No command checks links or size, so look at both yourself.
 
-| Practice | Why |
-|----------|-----|
-| **Valid SPF, DKIM, DMARC record** | authenticate the email and prevent spoofing |
-| **Links match sending domain** | If sending from `@acme.com`, link to `https://acme.com` - mismatched domains trigger spam filters |
-| **Include plain text version** | Use both `html` and `text` parameters for accessibility and deliverability (Resend generates a plain text version if not provided) |
-| **Avoid "no-reply" addresses** | Use real addresses (e.g., `support@`) - improves trust signals |
-| **Keep body under 102KB** | Gmail clips larger messages |
-
-### Recommended
-
-| Practice | Why |
-|----------|-----|
-| **Use subdomains** | Send transactional from `notifications.acme.com`, marketing from `mail.acme.com` - protects reputation |
-| **Disable tracking for transactional** | Open/click tracking can trigger spam filters for password resets, receipts, etc. |
-
-## Tracking (Opens & Clicks)
-
-Tracking is configured at the **domain level** in the Resend dashboard, not per-email.
-
-| Setting | How it works | Recommendation |
-|---------|--------------|----------------|
-| **Open tracking** | Inserts 1x1 transparent pixel | Disable for transactional emails - can hurt deliverability |
-| **Click tracking** | Rewrites links through redirect | Disable for sensitive emails (password resets, security alerts) |
-
-**When to enable tracking:**
-- Marketing emails where engagement metrics matter
-- Newsletters and announcements
-
-**When to disable tracking:**
-- Transactional emails (receipts, confirmations, password resets)
-- Security-sensitive emails
-- When maximizing deliverability is priority
-
-Configure via dashboard: Domain → Configuration → Click/Open Tracking
-
-## Webhooks, Tags, Templates, Domain Warm-Up & Suppression
-
-Full Resend webhook setup, tagging, template examples, domain warm-up schedule, and suppression-list hygiene live in [references/templates-webhooks-deliverability.md](references/templates-webhooks-deliverability.md). Load it before configuring production sending.
+Change one thing, send to the same few mailboxes again, and compare.
 
 ## Testing
 
-**WARNING: Never test with fake addresses at real email providers.**
+Invented addresses at real providers (`test@gmail.com`) bounce, and each bounce counts against the domain. Use:
 
-Using addresses like `test@gmail.com`, `example@outlook.com`, or `fake@yahoo.com` will:
-- **Bounce** - These addresses don't exist
-- **Destroy your sender reputation** - High bounce rates trigger spam filters
-- **Get your domain blocklisted** - Providers flag domains with high bounce rates
+| Address | What it does |
+|---|---|
+| `delivered@resend.dev` | Arrives |
+| `bounced@resend.dev` | Bounces |
+| `complained@resend.dev` | Counts as marked as spam |
+| `suppressed@resend.dev` | Is skipped |
 
-### Safe Testing Options
-
-| Method | Address | Result |
-|--------|---------|--------|
-| **Delivered** | `delivered@resend.dev` | Simulates successful delivery |
-| **Bounced** | `bounced@resend.dev` | Simulates hard bounce |
-| **Complained** | `complained@resend.dev` | Simulates spam complaint |
-| **Your own email** | Your actual address | Real delivery test |
-
-**For development:** Use the `resend.dev` test addresses to simulate different scenarios without affecting your reputation.
-
-**For staging:** Send to real addresses you control (team members, test accounts you own).
+A label keeps runs apart: `delivered+signup@resend.dev`. They count toward the quota. For how it looks, `mktg email snapshot --images-off`, then a real send to the person's own mailbox.
 
 ## Anti-Patterns
 
-| Mistake | Fix |
-|---------|-----|
-| Retrying without idempotency key | Always include idempotency key - prevents duplicate sends on retry |
-| Using batch for emails with attachments | Batch doesn't support attachments - use single sends instead |
-| Not validating batch before send | Validate all emails first - one invalid email fails the entire batch |
-| Retrying 400/422 errors | These are validation errors - fix the request, don't retry |
-| Same idempotency key, different payload | Returns 409 error - use unique key per unique email content |
-| Tracking enabled for transactional emails | Disable open/click tracking for password resets, receipts - hurts deliverability |
-| Using "no-reply" sender address | Use real address like `support@` - improves trust signals with email providers |
-| Not verifying webhook signatures | Always verify - attackers can send fake events to your endpoint |
-| Testing with fake emails (test@gmail.com) | Use `delivered@resend.dev` - fake addresses bounce and hurt reputation |
-| Template variable name mismatch | Variable names are case-sensitive - `USER_NAME` ≠ `user_name` |
-| Sending high volume from new domain | Warm up gradually - sudden spikes trigger spam filters |
+| Mistake | What happens |
+|---|---|
+| Sending for the person with a script or `curl` of your own | Nobody is asked, and nothing shows them what left |
+| Trying again after a timeout with a new key, or with none | The reader gets it twice |
+| All customers in one `to` | Everybody sees everybody's address |
+| An offer inside a notice that goes to everyone | It is news now, sent to people who unsubscribed |
+| A paid service that opens your mails to "warm up" the domain | Providers recognise it, and trust the domain less |
 
-## Notes
-
-- The `from` address must use a verified domain
-- If the sending address cannot receive replies, set the `reply_to` parameter to a valid address.
-- Store API key in `RESEND_API_KEY` environment variable
-- Node.js SDK supports `react` parameter for React Email components
-- Resend returns `error`, `data`, `headers` in the response.
-- Data returns `{ id: "email-id" }` on success (single) or array of IDs (batch)
-- For marketing campaigns to large lists, use Resend Broadcasts instead
+Checked against Resend's documentation in December 2026. When an answer differs from this page, the documentation wins: https://resend.com/docs/llms.txt lists every page.

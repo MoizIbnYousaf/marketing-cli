@@ -1,0 +1,32 @@
+namespace core.campaign_tests
+
+const COPY: str = "Put your editor beside the window you use to read the docs."
+
+priv fn post(more: str) -> str { "{\"channel\":\"x\",\"account\":\"@desk\",\"status\":\"scheduled\",$more}" }
+
+priv fn of(root: str, calendar: str) -> core.campaign.Report needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { std.json.Bad, core.Refusal } { core.campaign.review(root, ground.js.parse(calendar)?)? }
+
+priv fn rules(r: core.campaign.Report) -> str { std.text.join(["${i.row ?? 0} ${i.rule}" for i in r.issues], ", ") }
+
+test "the same moment on the same account is one slot, the same words with another link one post, and a day is the calendar's" {
+    provide { std.sys.Host, core.Stock.None, ground.text.Icu } {
+        let first = post("\"scheduledAt\":\"2027-01-02T01:01:00Z\",\"copy\":\"$COPY https://a.example/?from=old\"")
+        let second = post("\"scheduledAt\":\"2027-01-01T20:01-05:00\",\"copy\":\"$COPY https://a.example/?from=new\"")
+        let r = of("/nowhere", "{\"timezone\":\"America/Toronto\",\"posts\":[$first,$second],\"expected\":{\"firstDate\":\"2027-01-01\",\"activeDays\":2}}")?
+        assert rules(r) == "2 duplicate-slot, 2 duplicate-copy, 0 count-mismatch"
+        assert r.scheduled.last_date == .Some("2027-01-01") && !r.ok
+        assert core.days.zone("../../etc/passwd") is .None && core.days.zone("Asia/Tokyo") is .Some(_)
+    }
+}
+
+test "a picture is a file of this project, reached without a link" {
+    provide { std.sys.Host, core.Stock.None, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("calendar")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/project"
+        for file in ["$root/tea.png", "${tmp.path()}/private.png"] { ground.files.write_whole(file, "x")? }
+        std.sys.Fs.symlink("${tmp.path()}/private.png", "$root/link.png")?
+        let r = of(root, "[${post("\"scheduledAt\":\"2027-01-02T01:01:00Z\",\"copy\":[\"$COPY\",\"Two teas\"],\"media\":[\"tea.png\",\"tea.png\",\"link.png\",\"../private.png\",\"none.png\",\".\"]")}]")?
+        assert rules(r) == "1 media-path, 1 media-path, 1 missing-media, 1 missing-media" && r.assets == 1 && r.messages == 2
+    }
+}

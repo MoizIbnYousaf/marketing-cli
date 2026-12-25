@@ -1,0 +1,92 @@
+/// Every platform this computer can post to by itself: what a person does to connect it, and which file does the rest.
+/// A sender knows its own platform and nothing about the outbox. Everybody else asks through `core.platforms.Platforms`.
+namespace core.senders
+
+/// `Browser`: they press Sign in and allow it. `Key`: they paste one key or address. `App`: only with a developer app
+/// of their own, which nobody is led to.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum How { Browser, Key, App }
+
+/// One thing to fill in when connecting. `usual`: used when it is left empty; without it the field is required.
+/// `with_key`: only for the other way in, a key typed here in place of the browser.
+pub struct Field { pub name: str, pub label: str, pub help: str, pub secret: bool = false, pub usual: Option<str> = .None, pub with_key: bool = false }
+
+/// One thing the person does, and the exact page to do it on.
+pub struct Step { pub does: str, pub page: Option<str> = .None }
+
+/// `takes`: what fits in one post, for the agent that writes it. `options`: every name that a draft's options may
+/// hold, and what it does. `key_steps`: for the fields that are only `with_key`, and for an app of their own.
+pub struct About {
+    pub id: str
+    pub name: str
+    pub sign_in: How
+    pub fields: Vec<Field>
+    pub steps: Vec<Step>
+    pub key_steps: Vec<Step> = []
+    pub takes: str
+    pub options: Vec<(str, str)>
+}
+
+/// A choice that this place does not have, or one of `yes_no` that is not true or false.
+pub fn About.odd_option(a: About, options: std.json.Value, yes_no: [str]) -> Option<str> {
+    let known: Vec<str> = [name.clone() for (name, _) in a.options]
+    let odd: Vec<str> = [name.clone() for name in core.shape.names(options) if !known.contains(name)]
+    if odd.len() > 0 { return .Some("${a.name} has no option called ${std.text.join(odd, ", ")}. It knows: ${std.text.join(known, ", ")}.") }
+    for name in yes_no { if options.get_view(name) is .Some(v) && v.as_bool() is .None { return .Some("${a.name}: $name is either true or false.") } }
+    .None
+}
+
+/// A place that lets only an app of the person's own post by itself. Nobody is led there.
+pub fn nothing_to_connect(does: str) -> Vec<Step> { [Step { does: "Nothing to connect. $does" }] }
+/// The steps as one paragraph, for a terminal.
+pub fn paragraph(steps: [Step]) -> str {
+    let all: Vec<str> = ["${s.does}${if s.page is .Some(p) { " ($p)" } else { "" }}." for s in steps]
+    std.text.join(all, " ")
+}
+
+/// In the order that a list of them has.
+pub const ALL: [str; 10] = ["linkedin", "x", "threads", "instagram", "youtube", "bluesky", "mastodon", "discord", "slack", "telegram"]
+
+/// `None`: this version of mktg cannot send there.
+pub fn about(place: str) -> Option<About> needs { std.sys.Env } {
+    match place {
+        "bluesky" => .Some(core.bluesky.about())
+        "instagram" => .Some(core.instagram.about())
+        "linkedin" => .Some(core.linkedin.about())
+        "mastodon" => .Some(core.mastodon.about())
+        "threads" => .Some(core.threads.about())
+        "x" => .Some(core.x.about())
+        "discord" => .Some(core.discord.about())
+        "slack" => .Some(core.slack.about())
+        "telegram" => .Some(core.telegram.about())
+        "youtube" => .Some(core.youtube.about())
+        _ => .None
+    }
+}
+
+// --- What the ones with a link or a key share
+
+pub fn key(k: str) -> Map<str, std.Redacted<str>> {
+    let keys: Map<str, std.Redacted<str>> = Map.new()
+    keys.insert("key", std.Redacted.new<str>(k.clone()))
+    keys
+}
+
+pub fn facts(all: [(str, str)]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for (name, value) in all { out.insert(name.clone(), value.clone()) }
+    out
+}
+
+/// The name of the channel as the person wrote it, unless they pasted the link there as well.
+pub fn channel_name(values: Map<str, str>, key: str) -> str needs { ground.text.Icu } fails { core.accounts.No } {
+    let name = ground.text.first_units(core.calls.one_line(values.get_cloned("channel") ?? ""), 80)
+    if name == "" || ground.rx.of("https?:|webhooks", "i").test(name) || name.contains(key) {
+        fail core.accounts.No { why: "Write the channel's name, for example #launches. The link goes in the other field." }
+    }
+    name
+}
+pub fn works(s: core.platforms.SignIn) fails { core.accounts.No } {
+    match s { .Works => (), .Over { detail } => fail core.accounts.No { why: detail.clone() }, .NobodyKnows { detail } => fail core.accounts.No { why: detail.clone() } }
+}

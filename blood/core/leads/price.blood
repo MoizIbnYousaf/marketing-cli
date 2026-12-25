@@ -1,0 +1,61 @@
+/// What a search or a fill could cost, added up by source and said before anything is asked. As `src/core/leads/price.ts`.
+namespace core.leads
+
+/// What the person gets for connecting a source.
+priv fn adds(source: str) -> str {
+    match source {
+        "treg" => ". It is a paid service that lists companies, their size and whom to write to"
+        "firecrawl" => ". It searches the web by itself, some pages each day for free"
+        _ => ""
+    }
+}
+
+/// The same source can be asked many times: its prices are added up. One that nobody can price stays that way.
+priv fn add_price(mut prices: Vec<Price>, o: core.sources.Offer, times: u64) {
+    let sum: Option<f64> = if o.most is .Some(m) { .Some(m * times.to_f64()) } else { .None }
+    let say = if !o.ready && o.fix is .Some(_) { "${o.say}${adds(o.source)}" } else { o.say.clone() }
+    for i in 0..prices.len() {
+        if prices[i].source != o.source { continue }
+        let had = prices[i].clone()
+        had.most = if had.most is .Some(a) && sum is .Some(b) { .Some(a + b) } else { .None }
+        if had.can { had.say = say }
+        had.can = had.can && o.can
+        if o.fix is .Some(fix) { had.fix = .Some(fix.clone()) }
+        prices[i] = had
+        return
+    }
+    prices.push(Price { source: o.source.clone(), name: o.name.clone(), unit: if o.unit is .Usd { "usd" } else { "credits" }, most: sum, can: o.can, say, fix: o.fix.clone() })
+}
+
+/// What reading the web could cost: the person's account pays when the free pages of the day are used up, so both are
+/// said.
+priv fn add_reading(mut prices: Vec<Price>, q: core.sources.Question, times: u64) needs { core.sources.Asks } fails { core.Refusal } {
+    let offers = core.sources.offers(q, READERS)?
+    let able = offers.any({ o => o.can })
+    for i in 0..offers.len() { if offers[i].can || (!able && i + 1 == offers.len()) { add_price(mut prices, offers[i], times) } }
+}
+
+/// The sums in words, with what is left under the person's limit when that is less.
+priv fn said_prices(prices: [Price]) -> Vec<Price> needs { core.sources.Asks } fails { core.Refusal } {
+    let (open, account) = (core.sources.Id.FirecrawlOpen.id(), core.sources.Id.Firecrawl.id())
+    let free_first = prices.any({ p => p.source == open && p.can }) && prices.any({ p => p.source == account && p.can })
+    let out: Vec<Price> = []
+    for p in prices {
+        if free_first && p.source == open { continue }
+        let said = p.clone()
+        if p.can && p.most is .Some(most) {
+            let unit: core.money.Unit = if core.sources.named(p.source) is .Some(s) { s.unit() } else { .Usd }
+            if most == 0.0 { said.say = "${p.name}: free" } else {
+                let budget = core.spending.budget(p.source)?
+                let left = std.num.max(0.0, (budget.limit ?? 0.0) - budget.used)
+                said.say = "${p.name}: ${if free_first && p.source == account { "free, and when the free pages of today run out, " } else { "" }}up to ${core.money.amount(most, unit)}"
+                if !core.money.fits(most, left, unit) {
+                    said.say = "${said.say}. ${core.money.amount(left, unit)} left this month, and there it stops"
+                    said.fix = .Some("The person raises it in ${core.spending.WHERE_LIMITS}")
+                }
+            }
+        }
+        out.push(said)
+    }
+    out
+}

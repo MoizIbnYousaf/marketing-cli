@@ -1,0 +1,27 @@
+namespace core.start
+
+/// Their own site links to somebody else at this place. Then a post waits until they have said that this account is right.
+pub fn is_stranger(root: str, a: core.accounts.Account) -> bool needs { ground.text.Icu, std.sys.Fs } {
+    // A channel has a title and no handle.
+    let .Some(name) = ground.text.after(a.name, "@") else { return false }
+    // Without a set-up that can be read nothing is known of their site, and `mktg start` says what is wrong with it.
+    let .Some(state) = load(root).state() else { return false }
+    let .Some(read) = state.read else { return false }
+    for p in read.facts.profiles {
+        if p.platform != a.platform { continue }
+        let handle = handle_in(p.url)
+        return handle != "" && !handle.starts_with("did:") && handle != first(name)
+    }
+    false
+}
+/// "@harbor@mastodon.example" and "harbor" are one name.
+priv fn first(name: str) -> str needs { ground.text.Icu } {
+    for part in ground.text.lower(name).split("@") { if part != "" { return part.clone() } }
+    ""
+}
+priv fn handle_in(url: str) -> str needs { ground.text.Icu } {
+    let .Some(f) = ground.rx.of(r"^\w+:\/\/[^\/?#]+([^?#]*)", "").first(url, 0) else { return "" }
+    let last = ""
+    for part in f.text(url, 1).split("/") { if part != "" { last = part.clone() } }
+    first(last)
+}

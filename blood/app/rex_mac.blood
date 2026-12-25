@@ -1,0 +1,419 @@
+/// Full-pixel Marketing Studio inside a macOS Rex pane. Renders Studio's exact
+/// Metal scene offscreen via `ui.Window` (`SurfaceMode.Headless`) with zero OS
+/// windows or focus steal, then hands BGRA8 frames to `RexSurface` (16-slot shm
+/// or file ring, 1-row `a=p` scroll reuse, `q=0` ACK backpressure, CSI u / SGR
+/// pixel mouse, live OSC 10/11 themes, OSC 7501 status, and automatic fallback
+/// to `RexRadar` when a terminal does not support Kitty Graphics).
+namespace studio
+
+priv struct RexWords {
+    text: str = ""
+    high: f64 = 19.6
+}
+
+priv fn rex_utf8(from: [u8]) -> str { std.text.from_utf8_lossy(from) }
+
+priv fn rex_copy_words(text: str, from: u64, mut into: [u8]) -> u64 {
+    let all = std.bytes.of_str(text)
+    let n: u64 = 0
+    while from + n < all.len() && n < into.len() {
+        into[n] = all[from + n]
+        n += 1
+    }
+    n
+}
+
+/// Terminal-safe `MacView` for macOS Rex panes: never initializes AppKit windows,
+/// popovers, color panels or open panels. File choices route to Studio's inline
+/// project picker and clipboard writes still use the local pasteboard.
+pub layer InRexPane: MacView needs { Views } {
+    let edited: std.sync.Mutex<RexWords> = std.sync.Mutex.new<RexWords>(RexWords {})
+
+    fn is_dark() -> bool { false }
+    fn reduce_motion() -> bool { true }
+    fn copy(text: [u8]) { Views.copy(text) }
+    fn go(_port: u16, _path: [u8]) {}
+    fn show(_x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {}
+    fn hide() {}
+    fn write(text: [u8], _name: [u8], _pt: f64, high: f64, _title: bool, _by_hand: bool) {
+        let next = rex_utf8(text)
+        let line_h = if high > 0.0 { high } else { 19.6 }
+        std.sync.Mutex.with(edited, { mut w => w.text = next.clone(); w.high = line_h })
+    }
+    fn lay(_x: f64, _y: f64, _wide: f64, _cx: f64, _cy: f64, _cw: f64, _ch: f64, _ink: u32, _tag: u32) -> f64 {
+        std.sync.Mutex.with(edited, { w =>
+            let count = std.num.max<u64>(1, w.text.split("\n").len())
+            count.to_f64() * w.high
+        })
+    }
+    fn put_away() {}
+    fn words(from: u64, mut into: [u8]) -> u64 {
+        let snap = std.sync.Mutex.with(edited, { w => w.text.clone() })
+        rex_copy_words(snap, from, mut into)
+    }
+    fn close() { std.sync.Mutex.with(edited, { mut w => w.text = "" }) }
+    fn own(_name: [u8], _is_line: bool) {}
+    fn face(_file: [u8]) {}
+    fn day(_x: f64, _y: f64, _wide: f64, _high: f64, _moment: f64) {
+        // Complete the picker immediately so Studio never waits on an AppKit popover.
+        Views.say(std.bytes.of_str("day").view_of())
+    }
+    fn browse(_link: [u8]) {}
+    fn colour(_now: u32) {}
+    fn file(ends: [u8]) {
+        Views.say(std.bytes.of_str("pick-file ${rex_utf8(ends)}").view_of())
+    }
+    fn made_script(_text: [u8]) {}
+    fn made_load(_place: u32, _load: u32, _port: u16, _path: [u8]) {}
+    fn made_lay(_place: u32, _over: bool, _x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64, _zoom: f64) {}
+    fn made_tell(_place: u32, _ask: [u8]) {}
+    fn made_keys(_place: u32, _into: bool) {}
+    fn made_drop(_place: u32) {}
+    fn made_hear(mut _into: [u8]) -> u64 { 0 }
+    fn video_show(_path: [u8], _x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {}
+    fn video_hide() {}
+}
+
+/// Opens a Metal offscreen `ui.Window` matching `sz` (1x, 2x, or 3x) with all 10 Studio fonts.
+/// Returns the window and its base backing scale (`1` or `2`).
+pub fn open_mac_rex_window(sz: RexSize, light: Light, fonts: str) -> (ui.Window, u64) needs { ui.WindowHost } {
+    let theme = if light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let base_scale: u64 = if sz.scale <= 1 { 1 } else { 2 }
+    let backing = if base_scale == 1 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    let w = std.num.max<u64>(sz.wide(), 10).to_f32()
+    let h = std.num.max<u64>(sz.high(), 10).to_f32()
+    let window = ui.Window.open(w, h, "Studio", theme, .Headless { scale: backing })
+    if !window.is_open() { return (move window, base_scale) }
+    if sz.scale >= 3 {
+        // Retina2x (2.0) * 1.5 ui_scale produces exact 3x physical pixels for phone splits.
+        let _ = window.set_ui_scale(1500)
+    }
+    for (face, file) in [
+        (TEXT, "text"), (STRONG, "strong"), (MARK, "mark"), (HELLO, "hello"),
+        (TITLE, "title"), (LEAD, "lead"), (LOUD, "loud"), (SIGNS, "signs"),
+        (SLANT, "slant"), (HIDDEN, "hidden"),
+    ] {
+        // A missing optional face falls back to the system font.
+        let _ = window.font(face, "$fonts/$file.ttf", 1)
+    }
+    (move window, base_scale)
+}
+
+priv fn close_wakes(mut wakes: Vec<ui.FdWake>) needs { ui.WindowHost } {
+    loop {
+        // NotFound means every FD wake has already been closed and removed.
+        let w = wakes.pop() catch { std.NotFound {} => break }
+        w.close()
+    }
+}
+
+priv fn rearm_wakes(wakes: Vec<ui.FdWake>) -> bool needs { ui.WindowHost } {
+    for i in 0..wakes.len() {
+        if !wakes[i].rearm() { return false }
+    }
+    true
+}
+
+priv fn attach_mac_rex_wakes(window: ui.Window, views: i32, mut rex_wakes: Vec<ui.FdWake>, mut views_wake: Vec<ui.FdWake>) -> bool needs { RexSurface, ui.WindowHost } {
+    for fd in RexSurface.sources() {
+        if fd < 0 { continue }
+        let .Some(w) = window.watch_fd(fd, 98u32) else {
+            close_wakes(mut rex_wakes)
+            close_wakes(mut views_wake)
+            return false
+        }
+        rex_wakes.push(move w)
+    }
+    if views >= 0 {
+        let .Some(w) = window.watch_fd(views, 99u32) else {
+            close_wakes(mut rex_wakes)
+            close_wakes(mut views_wake)
+            return false
+        }
+        views_wake.push(move w)
+    }
+    true
+}
+
+/// Drops cached GPU image ids when recreating the offscreen Metal device across 1x <-> 3x changes.
+priv fn reset_picture_ids(mut s: Studio) {
+    for name in s.pictures.keys() {
+        let .Some(p) = s.pictures.lookup(name) else { continue }
+        if p.is == .Held {
+            // Replaces the existing entry so visible pictures re-upload on the new Metal device.
+            let _ = s.pictures.insert(name.clone(), Picture { id: ui.ImageId.none(), is: .Not, ..p })
+        }
+    }
+}
+
+priv fn apply_mac_rex_resize(
+    mut window: ui.Window,
+    mut base_scale: u64,
+    mut rex_wakes: Vec<ui.FdWake>,
+    mut views_wake: Vec<ui.FdWake>,
+    views: i32,
+    sz: RexSize,
+    light: Light,
+    fonts: str,
+    mut s: Studio,
+) -> bool needs { RexSurface, ui.WindowHost } {
+    let need_reopen = (base_scale == 1 && sz.scale >= 3) || (base_scale == 2 && sz.scale <= 1)
+    if need_reopen {
+        close_wakes(mut rex_wakes)
+        close_wakes(mut views_wake)
+        window.close()
+        let (next_w, next_base) = open_mac_rex_window(sz, light, fonts)
+        if !next_w.is_open() { return false }
+        window = move next_w
+        base_scale = next_base
+        reset_picture_ids(mut s)
+        return attach_mac_rex_wakes(window, views, mut rex_wakes, mut views_wake)
+    }
+    let scale_milli: u64 = if base_scale == 1 {
+        if sz.scale >= 2 { 2000u64 } else { 1000u64 }
+    } else {
+        if sz.scale >= 3 { 1500u64 } else { 1000u64 }
+    }
+    // pixel_size() verifies the rendered surface dimensions after resizing.
+    let _ = window.set_ui_scale(scale_milli)
+    window.set_logical_size(std.num.max<u64>(sz.wide(), 10).to_u32(), std.num.max<u64>(sz.high(), 10).to_u32())
+    true
+}
+
+pub struct MacRexPane {
+    pixels: Vec<u8> = []
+    palette: RexPalette = RexPalette {}
+    status: str = ""
+    activity: str = ""
+    count: u64 = 0
+    size: RexSize = RexSize { cols: 80, rows: 24, width: 640, height: 384, scale: 1 }
+    radar: RexRadar = RexRadar {}
+    force_emit: bool = true
+}
+
+pub fn MacRexPane.report(mut p: MacRexPane, s: Studio) -> bool needs { RexSurface } {
+    let (status, count) = s.rex_status()
+    let activity = if s.home.cmo() is .Some(cmo) { cmo.state.clone() } else { "" }
+    if status != p.status || count != p.count || activity != p.activity {
+        if !RexSurface.set_status(status, count, activity) { return false }
+        p.activity = activity
+        p.status = status
+        p.count = count
+    }
+    true
+}
+
+/// Presents the latest offscreen Metal frame through `RexSurface`, or draws `RexRadar`
+/// once the terminal falls back to text mode.
+pub fn MacRexPane.show(
+    mut p: MacRexPane,
+    mut window: ui.Window,
+    decl_bytes: [u8],
+    s: Studio,
+) -> bool needs { RexSurface, ui.WindowHost } {
+    if !p.report(s) { return false }
+    match RexSurface.ready() {
+        .Closed => return false
+        .Waiting => return true
+        .Text => return p.radar.draw(s, p.size)
+        .Pixels => ()
+    }
+    if !window.has_pending_offscreen() && !p.force_emit { return true }
+    if window.has_pending_offscreen() {
+        // flush_offscreen returns GPU microseconds (0 on sub-microsecond frames);
+        // read_pixels below verifies offscreen_fresh and exact BGRA byte count.
+        let _ = window.flush_offscreen(decl_bytes, .Idle, false)
+    }
+    let sz = window.pixel_size()
+    let len = sz.byte_len()
+    if len == 0 || len > 268_435_456 { return false }
+    if p.pixels.len() != len { p.pixels = Vec.zeroed_u8(len) }
+    if window.read_pixels(mut p.pixels.slice_mut(0, len)) != len { return false }
+    p.force_emit = false
+    if !RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), p.pixels.view_of()) { return false }
+    if RexSurface.ready() == .Text { return p.radar.draw(s, p.size) }
+    true
+}
+
+/// Full-pixel macOS Rex event loop: drives Studio offscreen through Metal `ui.WindowHost`
+/// and streams Kitty Graphics frames via `RexSurface`, falling back cleanly to `RexRadar`.
+pub fn live_mac_rex(o: Opening) -> u8 needs { Window, RexSurface, std.sys.Stdio } {
+    provide { InRexPane } { live_mac_rex_run(o) }
+}
+
+priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.Stdio } {
+    let views = Views.open()
+    let s = Studio.from_opening(o)
+    let talk = Talk {}
+    if o.answers is .Some(_) { s.opens() }
+
+    let pane = MacRexPane { size: RexSurface.size(), palette: RexSurface.theme() }
+    s.look = pane.palette.studio_look(o.light)
+    s.reduce_motion = true
+    let wide = std.num.max<u64>(pane.size.wide(), 10).to_f32()
+    let high = std.num.max<u64>(pane.size.high(), 10).to_f32()
+    s.wide = wide
+
+    s.ask_all(mut talk, o.answers)
+    for _ in 0..EARLY {
+        s.ask_all(mut talk, o.answers)
+        s.measure_pictures()
+        s.unpack()
+        if s.is_down || s.knows_home() { break }
+        std.time.sleep(STEP)
+        s.listen(mut talk)
+    }
+
+    let fonts = o.fonts.clone() ?? own_fonts()
+    let (window, base_scale) = open_mac_rex_window(pane.size, s.look.light, fonts)
+    if !window.is_open() { return 1 }
+    let rex_wakes: Vec<ui.FdWake> = []
+    let views_wake: Vec<ui.FdWake> = []
+    defer {
+        close_wakes(mut rex_wakes)
+        close_wakes(mut views_wake)
+        window.close()
+    }
+    if !attach_mac_rex_wakes(window, views, mut rex_wakes, mut views_wake) { return 1 }
+
+    let cur_theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let session = ui.Session.open<Msg>(2_000, wide, high)
+    session.set_motion(.Instant)
+    session.sync_clock(ui.WindowHost.now_ns())
+    let deadlines: Map<str, u64> = Map.new()
+    let has_screen = false
+    let screen_news: u64 = 0
+    let evs: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    let force_draw = true
+
+    loop {
+        let before = s.news
+        let want_theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        if !ui.app.theme_eq(cur_theme, want_theme) {
+            // Theme is stored on the window core; native chrome sync is best-effort offscreen.
+            let _ = window.set_theme(want_theme)
+            cur_theme = want_theme
+            force_draw = true
+        }
+        if RexSurface.ready() != .Text {
+            if force_draw {
+                session.scene.invalidate()
+                force_draw = false
+            }
+            // Window.has_pending_offscreen() records whether a new frame was encoded.
+            let _ = session.scene.step_host_with(s, mut window, draw)
+        }
+        if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
+
+        if !has_screen || s.news != screen_news {
+            server.near.Near.set_screen(std.json.encode(window_in_words_scene(mut session.scene, s)))
+            has_screen = true
+            screen_news = s.news
+        }
+
+        let state = RexSurface.ready()
+        if state == .Closed { return 1 }
+        let wait_ms: u64 = if state == .Waiting { 25u64 } else if state != .Text && session.scene.wants_frame_now() { 8u64 } else { 50u64 }
+        let wait_ns = RexSurface.wait_ns(wait_ms * 1_000_000)
+        let poll_ms: u64 = if wait_ns == 0 { 0u64 } else { (wait_ns + 999_999) / 1_000_000 }
+        let n = window.poll(poll_ms, mut evs)
+
+        let input = RexSurface.read_input(0)
+        if !rearm_wakes(rex_wakes) { return 1 }
+        if input.quit { break }
+        if input.redraw {
+            force_draw = true
+            pane.force_emit = true
+            pane.radar.invalidate()
+        }
+        if input.resized {
+            let sz = RexSurface.size()
+            if sz != pane.size {
+                if !apply_mac_rex_resize(mut window, mut base_scale, mut rex_wakes, mut views_wake, views, sz, s.look.light, fonts, mut s) { return 1 }
+                let nw = std.num.max<u64>(sz.wide(), 10).to_f32()
+                let nh = std.num.max<u64>(sz.high(), 10).to_f32()
+                s.wide = nw
+                s.do_by_hand(mut session.scene, .Cancel)
+                s.do_by_hand(mut session.scene, .Resize { width: nw, height: nh })
+                pane.size = sz
+                force_draw = true
+                pane.force_emit = true
+            }
+        }
+        let palette = RexSurface.theme()
+        if palette != pane.palette {
+            pane.palette = palette
+            s.look = palette.studio_look(o.light)
+            s.news += 1
+            force_draw = true
+        }
+        let text_mode = RexSurface.ready() == .Text
+        let quit_input = for e in input.events {
+            if text_mode {
+                if !pane.radar.input(e, mut s, pane.size) { break true }
+                continue
+            }
+            if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && session.scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None {
+                break true
+            }
+            if e is .Commit { .. } && session.scene.eph.caret is .None { continue }
+            s.do_by_hand(mut session.scene, e)
+        } else { false }
+        if quit_input { break }
+
+        let now = ui.WindowHost.now_ns()
+        if !text_mode && (n > 0 || session.scene.wants_frame_now() || (session.scene.next_deadline_ns() is .Some(due) && now >= due)) {
+            s.do_by_hand(mut session.scene, .Tick { now_ns: now })
+        }
+        let host_quit = for i in 0..n {
+            if evs[i].kind == ui.engine.EV_QUIT { break true }
+        } else { false }
+        if host_quit || session.quit() { break }
+        s.refresh_wakes(mut session, mut deadlines, now)
+
+        // Drain the views pipe and re-arm its wake BEFORE reading Near/Disk so no
+        // studio_ring() issued concurrently with s.listen() or s.unpack() can be lost.
+        let view_lines = heard_views()
+        if !rearm_wakes(views_wake) {
+            std.sys.Stdio.eprintln("Studio lost its window event source.")
+            return 1
+        }
+        for line in view_lines {
+            if line.starts_with("picture ") { s.take_picture(mut window, line); continue }
+            if s.open_inline_picker(line) { continue }
+            // Remaining lines belong to editor, date, colour, or file dialogs.
+            let _ = s.wrote(line) || s.picked_day(line) || s.picked_colour(line) || s.picked_file(line)
+        }
+
+        s.listen(mut talk)
+        s.unpack()
+        s.hand_over()
+        s.arrive()
+        if o.answers is .None { s.recall_read(); s.keep_unsent() }
+        if s.open_post() is .Some(post) && s.picked() is .Some(_) { s.keep_read(post.id) }
+        s.ask_all(mut talk, o.answers)
+        if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+
+        if !text_mode {
+            let at = s.look_around_scene(mut session.scene)
+            s.measure_pictures()
+            s.ask_pictures(mut window)
+            s.lay_words(at.words)
+            s.pick_day(at.day)
+            s.pick_colour()
+            s.look_for_file()
+            s.save_files()
+            s.take_names_apart()
+            s.read_choice()
+        }
+
+        if s.to_copy is .Some(text) { MacView.copy(std.bytes.of_str(text).view_of()); s.to_copy = .None }
+        if s.to_browse is .Some(url) {
+            Disk.want(.Visit { url: url.clone() })
+            s.to_browse = .None
+        }
+        if s.news != before { force_draw = true }
+    }
+    s.hand_over()
+    0
+}

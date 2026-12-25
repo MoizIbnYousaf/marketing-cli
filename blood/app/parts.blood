@@ -1,0 +1,366 @@
+/// What pages are made of: their column and head, blocks, rows, lines that open, bars, chips and
+/// switches. The measures are those of `studio/ui/parts/*.css`.
+namespace studio
+
+/// The middle column of a page.
+pub const COLUMN: f32 = 600.0
+/// A list shows so many rows before "Show all".
+pub const FIRST: u64 = 6
+
+/// The column of a page, which scrolls. `under_line`: the bar above it has a line of its own.
+pub fn page(mut v: ui.View<Msg>, name: str, wide: f32, under_line: bool, body: |mut ui.View<Msg>, f32| -> ()) {
+    let column = std.f32.min(wide - 32.0, COLUMN)
+    let pad = ui.Insets { left: 0.0, top: if under_line { 28.0 } else { 84.0 }, right: 0.0, bottom: v.height() * 0.3 }
+    v.scroll(name, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed(column), h: .Hug, pad }) { mut v => body(mut v, column) }
+        }
+    }
+}
+
+/// Side by side, or under each other. In the braces of a part of this file `v.row` and `v.col` are
+/// refused by the compiler of 0.0.19 as soon as what stands in them uses something from outside.
+pub fn in_row(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.row(key, box) { mut v => body(mut v) } }
+pub fn in_column(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.col(key, box) { mut v => body(mut v) } }
+pub fn in_stack(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.stack(key, box) { mut v => body(mut v) } }
+
+/// The head of a page: what it is about, what is so, and a line under it.
+pub fn top(mut v: ui.View<Msg>, look: Look, about: str, name: str, note: Vec<Bit>, room: f32) {
+    v.col("top", ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        if !about.is_empty() { paragraph(mut v, "about", about, look.ink_3) }
+        title(mut v, "name", name, look.ink)
+        if note.len() > 0 { flow(mut v, "note", note, room, 14.0, LINE) }
+    }
+}
+/// The height of a line of 14 point.
+pub const LINE: f32 = 19.6
+
+/// Words of another size stand in a line as high as every other.
+pub fn one_line(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) { v.row(key, ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => body(mut v) } }
+
+pub fn title(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(26.0, TITLE), color: .Some(ink) }))
+}
+
+/// What was drawn last can have the keyboard, with a ring around it, also when it is nothing to press.
+pub fn holds_keys(mut v: ui.View<Msg>) { v.on_input { move _ => .Pass } }
+
+/// Words that go on over several lines.
+pub fn paragraph(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, TEXT), color: .Some(ink) }))
+}
+
+pub fn strong(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(ink) }))
+}
+
+/// Words of 13 point that go on over several lines.
+pub fn small(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(ink) }))
+}
+
+/// A part of a page with a heading, `over` it so much room, and `gap` between what is in it.
+pub fn block(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, over: f32 = 28.0, gap: f32 = 12.0, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { min_w: THING, w: .Fill, h: .Hug, gap, pad: ui.Insets { left: 0.0, top: over, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, name)
+        v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let shape = v.style(ui.Style { font: ui.Font.sized(16.0, STRONG), color: .Some(look.ink) })
+            if v.measure_text(name, ui.Font.sized(16.0, STRONG)) < std.f32.min(v.vp().w - 32.0, COLUMN) { one_line(mut v, "name") { mut v => v.text_box("is", name, .Fill, .Hug, shape) } }
+                else { v.text_box("name", name, .Fill, .Hug, shape) }
+            if !note.is_empty() { paragraph(mut v, "note", note, look.ink_3) }
+        }
+        body(mut v)
+    }
+}
+
+/// A part of a page with something to press beside its heading, or under it in a small window.
+pub fn block_beside(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, above: Option<f32>, beside: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let is_small = v.vp().w <= SMALL
+    in_column(mut v, key, ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, name)
+        in_column(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let heading = v.style(ui.Style { font: ui.Font.sized(16.0, STRONG), color: .Some(look.ink) })
+            in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                one_line(mut v, "name") { mut v => v.text_box("is", name, .Fill, .Hug, heading) }
+                if !is_small { beside(mut v) }
+            }
+            if !note.is_empty() { paragraph(mut v, "note", note, look.ink_3) }
+            if is_small && above is .Some(top) { in_row(mut v, "beside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v => beside(mut v) } }
+        }
+        body(mut v)
+    }
+}
+
+pub fn line(mut v: ui.View<Msg>, key: str, look: Look) { v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) }) }
+
+/// Rows with a line over the first and under each.
+pub fn rows(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        line(mut v, "over", look)
+        body(mut v)
+    }
+}
+
+/// One of them. Its parts stand side by side.
+pub fn row(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> ()) { row_over(mut v, look, key, body, false) { _ => () } }
+/// `under` draws what is open under it.
+pub fn row_over(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> (), is_open: bool, under: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { min_w: THING, w: .Fill, h: .Hug }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, gap: row_gap(v), align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v => body(mut v) }
+        if is_open { v.col("open", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 18.0 } }) { mut v => under(mut v) } }
+        line(mut v, "under", look)
+    }
+}
+
+/// The room between the parts of a row.
+pub fn row_gap(v: ui.View<Msg>) -> f32 { if v.vp().w <= SMALL { 10.0 } else { 14.0 } }
+
+/// A row of nothing but words.
+pub fn short_row(mut v: ui.View<Msg>, look: Look, key: str, text: str) {
+    v.col(key, ui.Box { min_w: THING, w: .Fill, h: .Hug }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 9.0) }) { mut v => paragraph(mut v, "says", text, look.ink) }
+        line(mut v, "under", look)
+    }
+}
+
+/// The name of a row and a smaller line under it. Both end where `room` does.
+pub fn named(mut v: ui.View<Msg>, look: Look, name: str, note: str, room: f32) {
+    v.col("named", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        cut(mut v, "name", name, room, STRONG, 14.0, look.ink)
+        if !note.is_empty() { one_line(mut v, "note") { mut v => cut(mut v, "is", note, room, TEXT, 13.0, look.ink_3) } }
+    }
+}
+
+/// How many of `n` rows are shown.
+pub fn Studio.shown_of(s: Studio, list: str, n: u64, first: u64) -> u64 { if n <= first || s.opened.contains(list) { n } else { first } }
+
+/// Under a list that starts short.
+pub fn show_all(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, first: u64) {
+    if n <= first { return }
+    link_of(mut v, "all", if s.opened.contains(list) { "Show less" } else { "Show all $n" }, TEXT, 14.0, s.look.ink_2, .Toggle { what: list.clone() })
+}
+
+/// A list that starts short. `draw` draws one row by its place in it.
+pub fn long_list(s: Studio, mut v: ui.View<Msg>, list: str, n: u64, first: u64, draw: |mut ui.View<Msg>, u64| -> ()) {
+    let shown = s.shown_of(list, n, first)
+    let (from, to) = s.part_of(list, shown)
+    v.col(list, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            line(mut v, "over", s.look)
+            for i in from..to { draw(mut v, i) }
+        }
+        other_parts(s, mut v, list, shown)
+        show_all(s, mut v, list, n, first)
+    }
+}
+
+/// One line that opens to say more.
+pub fn fold(s: Studio, mut v: ui.View<Msg>, what: str, name: str, note: str, room: f32, body: |mut ui.View<Msg>| -> ()) {
+    let look = s.look
+    let is_open = s.opened.contains(what)
+    v.col(what, ui.Box { min_w: THING, w: .Fill, h: .Hug }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, min_h: 44.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            v.on_click(.Toggle { what: what.clone() })
+            v.describe(if is_open { ui.EXPANDED } else { 0u8 }, if note.is_empty() { name.clone() } else { "$name, $note" })
+            let aside = v.measure_text(note, ui.Font.sized(13.0, TEXT))
+            v.text_box("name", name, .Fixed(room - 40.0 - aside), .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(look.ink) }))
+            words(mut v, "note", note, TEXT, 13.0, look.ink_3)
+            sign(mut v, "turns", if is_open { studio.signs.UP } else { studio.signs.DOWN }, 16.0, look.ink_3)
+        }
+        if is_open { v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 18.0 } }) { mut v => body(mut v) } }
+        line(mut v, "under", look)
+    }
+}
+
+/// Names at the left and what is so beside each.
+pub fn facts(mut v: ui.View<Msg>, look: Look, of: Vec<Fact>, room: f32) {
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for fact in of {
+            v.row(fact.name, ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed(110.0), h: .Hug }) { mut v =>
+                    if fact.msg is .Some(msg) { link_of(mut v, "is", fact.name, TEXT, 14.0, look.ink_2, msg.clone()) } else { words(mut v, "is", fact.name, TEXT, 14.0, look.ink_3) }
+                }
+                v.col("text", ui.Box { w: .Fixed(room - 122.0), h: .Hug }) { mut v => paragraph(mut v, "is", fact.text, look.ink) }
+            }
+        }
+    }
+}
+pub struct Fact { name: str, msg: Option<Msg> = .None, text: str }
+
+/// How much of a whole, as a bar. `is_mine` is the one that counts.
+pub fn share(mut v: ui.View<Msg>, look: Look, key: str, name: str, much: f32, number: str, is_mine: bool, room: f32, move msg: Msg) {
+    let is_small = v.vp().w <= SMALL
+    let across = if is_small { room } else { room - 200.0 - 150.0 - 32.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.col("name", ui.Box { w: if is_small { .Fill } else { .Fixed(200.0) }, h: .Hug }) { mut v =>
+                v.on_click(move msg)
+                v.text_box("is", name, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(look.ink) }))
+            }
+            if !is_small { track(mut v, look, much, across, is_mine) }
+            v.row("number", ui.Box { w: if is_small { .Hug } else { .Fixed(150.0) }, h: .Hug, justify: .End }) { mut v => words(mut v, "is", number, STRONG, 14.0, look.ink) }
+        }
+        if is_small { track(mut v, look, much, across, is_mine) }
+    }
+}
+
+priv fn track(mut v: ui.View<Msg>, look: Look, much: f32, across: f32, is_mine: bool) {
+    let bar = v.style(ui.Style { bg: .Some(look.softer), radius: 4.0, clip_children: true })
+    let is = v.style(ui.Style { bg: .Some(if is_mine { look.ink } else { look.off_ink }), radii: .Some(ui.CornerRadii.new(0.0, 4.0, 4.0, 0.0)) })
+    v.row("track", ui.Box { style: bar, w: .Fixed(across), h: .Fixed(8.0) }) { mut v => v.rect("is", ui.Box { style: is, w: .Fixed(across * much), h: .Fill }) }
+}
+
+/// The one thing to do next, in a box that stands out.
+pub fn next_box(mut v: ui.View<Msg>, look: Look, name: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+    next_of(mut v, look, name, note) { mut v => below(mut v, body) }
+}
+
+/// The same box with anything under its words, or nothing.
+pub fn next_of(mut v: ui.View<Msg>, look: Look, name: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+    standing_out(mut v, look, "next") { mut v =>
+        strong(mut v, "name", name, look.ink)
+        paragraph(mut v, "note", note, look.ink_3)
+        body(mut v)
+    }
+}
+
+/// The wide, faint shadow of what stands out. It is six points smaller than its box on every side,
+/// so it comes from a box of its own.
+pub fn composer_shadow(look: Look, mut v: ui.View<Msg>, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(look.paper), radius, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if look.light == .Day { 0.11 } else { 0.4 } })
+}
+
+/// Where there is nothing to show.
+pub fn empty(mut v: ui.View<Msg>, look: Look, name: str, room: f32, body: |mut ui.View<Msg>, f32| -> ()) {
+    let wide = std.f32.min(room, 560.0) - 48.0
+    v.row("empty", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(24.0, 57.0) }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(wide), h: .Hug, gap: 6.0 }) { mut v =>
+            title(mut v, "is", name, look.ink)
+            body(mut v, wide)
+        }
+    }
+}
+
+/// A page without its answer yet: nothing at first, then that it takes a moment, or why it cannot be read.
+/// It stands on each page that asks for something, also while an older answer is still shown.
+pub fn unread(s: Studio, mut v: ui.View<Msg>) { if s.here().first() is .Some(first) { unread_of(s, mut v, first, s.is_slow && s.missing() is .Some(_)) } }
+
+/// The same for a part of a page that asks for something of its own.
+pub fn unread_of(s: Studio, mut v: ui.View<Msg>, ask: Ask, is_slow: bool) {
+    let look = s.look
+    let why = s.misread.lookup(ask.path())
+    if why.is_none() && !is_slow { return }
+    v.col("unread", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, if why is .Some(_) { 16.0 } else { 0.0 }) }) { mut v =>
+        if why is .Some(said) {
+            paragraph(mut v, "why", ended(said), look.ink)
+            button(mut v, look, Act { key: "again", name: "Try again", msg: .Again })
+        } else { paragraph(mut v, "takes", "Reading. This takes a moment", look.ink_3) }
+    }
+}
+
+/// How something stands, as a colour.
+@derive(Copy, Eq)
+pub enum Signal { New, Wait, Good, Off }
+
+pub fn dot(mut v: ui.View<Msg>, look: Look, signal: Signal) {
+    let ink = match signal { .New => look.unread, .Wait => hex(WAIT), .Good => look.good, .Off => look.off }
+    v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed(7.0), h: .Fixed(7.0) })
+}
+
+/// A small round label. With something to press it opens or does that.
+pub fn chip(mut v: ui.View<Msg>, look: Look, key: str, msg: Option<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), hover_bg: if msg is .Some(_) { .Some(look.row_on) } else { .None } })
+    v.row(key, ui.Box { style: shape, w: .Hug, h: .Fixed(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+        if msg is .Some(does) { v.on_click(does.clone()) }
+        body(mut v)
+    }
+}
+
+/// On or off.
+pub fn switch_of(mut v: ui.View<Msg>, look: Look, name: str, is_on: bool, move msg: Msg) {
+    let shape = ui.Style { corners: .Capsule, bg: .Some(if is_on { look.ink } else { look.off_switch }) }
+    v.stack(name, ui.Box { w: .Fixed(40.0), h: .Fixed(24.0) }) { mut v =>
+        under_all(mut v, name, shape, move msg)
+        v.describe_switch(is_on)
+        v.row("where", ui.Box { w: .Fill, h: .Fill, justify: if is_on { .End } else { .Start }, pad: ui.Insets.all(2.0) }) { mut v =>
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(look.paper) }), w: .Fixed(20.0), h: .Fixed(20.0) })
+        }
+    }
+}
+
+/// The button under what is drawn over it. A row that can be pressed has no name for a screen reader
+/// and can be no switch: only a button of `ui` has and can, so its name stands here in no ink.
+pub fn under_all(mut v: ui.View<Msg>, name: str, shape: ui.Style, move msg: Msg) {
+    v.button_box("press", name, .Fill, .Fill, v.style(ui.Style { color: .Some(ui.Color.clear()), ..shape }), move msg)
+}
+
+/// The parts of a page, side by side, and how much is in each.
+pub fn sections(mut v: ui.View<Msg>, look: Look, of: Vec<Section>) {
+    v.row("sections", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
+        v.describe(0u8, SECTIONS)
+        for one in of {
+            let shape = v.style(ui.Style { radius: 8.0, bg: if one.is_here { .Some(look.softer) } else { .None }, hover_bg: .Some(if one.is_here { look.softer } else { look.soft }) })
+            v.row(one.name, ui.Box { style: shape, w: .Hug, h: .Fixed(30.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.Go { to: one.to.clone() })
+                v.describe(if one.is_here { ui.SELECTED } else { 0u8 }, if one.count.is_empty() { one.name.clone() } else { "${one.name}, ${one.count}" })
+                words(mut v, "name", one.name, STRONG, 13.0, look.ink)
+                if !one.count.is_empty() { words(mut v, "count", one.count, TEXT, 13.0, if one.is_wrong { look.bad } else { look.ink_3 }) }
+            }
+        }
+    }
+}
+/// `is_wrong`: what is counted has to be put right.
+pub struct Section { name: str, to: str, is_here: bool, count: str = "", is_wrong: bool = false }
+
+/// Two ways to see something, one of them on.
+pub fn either(mut v: ui.View<Msg>, look: Look, name: str, of: [(str, bool, Msg)], is_off: bool) {
+    v.row(name, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+        v.describe(0u8, name)
+        for (one, is_on, msg) in of {
+            let shape = v.style(ui.Style { radius: 8.0, bg: if is_on { .Some(look.softer) } else { .None }, hover_bg: if is_off { .None } else { .Some(if is_on { look.softer } else { look.soft }) } })
+            v.row(one, ui.Box { style: shape, w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                if !is_off { v.on_click(msg.clone()); v.describe(if is_on { ui.SELECTED } else { 0u8 }, one) }
+                words(mut v, "name", one, STRONG, 13.0, if is_off { look.off_ink } else if is_on { look.ink } else { look.ink_2 })
+            }
+        }
+    }
+}
+
+/// A button that is only a sign. Without something to press it stands there, off.
+pub fn tool(mut v: ui.View<Msg>, look: Look, name: str, letter: str, size: f32, msg: Option<Msg>) {
+    let shape = v.style(ui.Style { radius: 8.0, hover_bg: if msg is .Some(_) { .Some(look.softer) } else { .None } })
+    v.row(name, ui.Box { style: shape, w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        if msg is .Some(does) { v.on_click(does.clone()); v.describe(0u8, name) }
+        sign(mut v, name, letter, size, if msg is .Some(_) { look.ink_2 } else { look.off_ink })
+    }
+}
+
+pub fn button_width(mut v: ui.View<Msg>, act: Act) -> f32 {
+    let (pt, side): (f32, f32) = if act.is_small { (13.0, 26.0) } else { (14.0, 32.0) }
+    side + v.measure_text(act.name, ui.Font.sized(pt, STRONG)) + (if act.before.is_empty() { 0.0 } else { 23.0 }) + (if act.after.is_empty() { 0.0 } else { 22.0 }) + (if act.hot is .Some(_) { 18.0 } else { 0.0 })
+}
+
+/// A round button with a sign before its name, after it, or none.
+pub fn button(mut v: ui.View<Msg>, look: Look, act: Act) {
+    let shape = v.style(if act.is_go {
+        ui.Style { corners: .Capsule, bg: .Some(hex(GO)), hover_bg: .Some(hex(GO_PRESS)), pressed_opacity: .Some(0.6) }
+    } else {
+        ui.Style { corners: .Capsule, bg: .Some(look.paper), hover_bg: .Some(look.softer), border: .Some(look.line), border_w: 1.0, pressed_opacity: .Some(0.6) }
+    })
+    let (ink, sign_ink) = if act.is_go { (hex(DAY), hex(DAY_2)) } else if act.is_quiet { (look.ink_2, look.ink_2) } else { (look.ink, look.ink_2) }
+    let (high, pt, side): (f32, f32, f32) = if act.is_small { (30.0, 13.0, 13.0) } else { (32.0, 14.0, if act.is_go { 15.0 } else { 16.0 }) }
+    v.row(act.key, ui.Box { style: shape, w: .Hug, h: .Fixed(high), gap: 8.0, align: .Center, pad: ui.Insets { left: if act.before.is_empty() { side } else { side - 1.0 }, top: 0.0, right: side, bottom: 0.0 } }) { mut v =>
+        v.on_click(act.msg.clone())
+        v.describe(0u8, if act.about.is_empty() { act.name.clone() } else { "${act.name} ${act.about}" })
+        if !act.before.is_empty() { sign(mut v, "before", act.before, 15.0, sign_ink) }
+        words(mut v, "name", act.name, STRONG, pt, ink)
+        if !act.after.is_empty() { sign(mut v, "after", act.after, 14.0, sign_ink) }
+        if act.hot is .Some(key) {
+            let hint = v.style(ui.Style { opacity: 0.45, hover_opacity: .Some(0.85), inherit_hover: true })
+            v.row("hot", ui.Box { style: hint, w: .Hug, h: .Hug }) { mut v =>
+                words(mut v, "key", key.letter(), TEXT, 11.0, if act.is_go { hex(DAY_2) } else { look.ink_3 })
+                v.decorative()
+            }
+        }
+    }
+}

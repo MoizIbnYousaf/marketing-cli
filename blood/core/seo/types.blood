@@ -1,0 +1,95 @@
+/// What is kept in `.seo/` and what a look at it says.
+namespace core.seo
+
+/// `more`: what the page itself says about it. `leads_to`: for a link, the address where nothing is; the page is the one
+/// it stands on.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct At { pub address: str, pub more: Option<str>, @std.Json(omit_empty) pub leads_to: Option<str> = .None }
+
+/// `level`: "stops" keeps people or search engines out, "hurts" costs visitors, "tidy" can wait.
+@derive(std.Json)
+pub struct Fault { pub id: str, pub level: str, pub what: str, pub why: str, pub fix: str, pub pages: Vec<At> }
+
+@derive(std.Json)
+pub struct Before { pub at: str, pub read: u64, pub fine: u64, pub fixed: u64, pub fresh: u64 }
+@derive(std.Json)
+pub struct Page {
+    pub address: str
+    pub title: str
+    pub description: str
+    pub words: u64
+    pub schema: Vec<str>
+    @std.Json(omit_empty) pub og_image: Option<str> = .None
+    pub hreflang: Vec<str> = []
+    pub out_links: u64 = 0
+    pub nofollow_links: u64 = 0
+}
+
+/// One check of the site. `read`: the pages it read, and `fine` how many of them have nothing that stops or hurts.
+/// `stopped`: why it ended before every page was read. `closed`: pages that robots.txt closes, so they were not read.
+@derive(std.Json)
+pub struct Health {
+    pub site: str
+    pub at: str
+    pub read: u64
+    pub fine: u64
+    /// The worst first.
+    pub faults: Vec<Fault>
+    pub stopped: Option<str>
+    pub closed: u64
+    pub pages: Vec<Page> = []
+    /// The time before, on the same site.
+    pub before: Option<Before>
+}
+
+@derive(std.Json)
+pub struct Day { pub on: str, pub clicks: f64, pub shown: f64 }
+/// `shown` and `clicks` were counted by Google, `volume` and `difficulty` are the estimates of a source for a month.
+@derive(std.Json)
+pub struct FoundRow {
+    pub words: str
+    pub place: f64
+    pub page: Option<str>
+    pub shown: Option<f64>
+    pub clicks: Option<f64>
+    pub volume: Option<f64>
+    pub difficulty: Option<f64>
+    @std.Json(omit_empty) pub cpc: Option<f64> = .None
+}
+/// `counted`: true when Google counted it, false when somebody estimates it.
+@derive(std.Json)
+pub struct Found {
+    pub at: str
+    pub source: str
+    pub counted: bool
+    pub site: str
+    pub total: f64
+    pub clicks: Option<f64>
+    pub days: Vec<Day>
+    pub rows: Vec<FoundRow>
+}
+
+/// `place`: `.None` when the site is not in the results that were read. `sites`: who comes up, the first one first.
+@derive(std.Json)
+pub struct PlaceRow { pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str> }
+@derive(std.Json)
+pub struct Places { pub at: str, pub source: str, pub country: str, pub site: str, pub rows: Vec<PlaceRow> }
+@derive(std.Json)
+pub struct Point { pub at: str, pub place: Option<f64> }
+/// `change`: "first", "up", "down", "same", "in" or "out". `line`: the oldest first.
+@derive(std.Json)
+pub struct Followed { pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str>, pub at: str, pub change: str, pub line: Vec<Point> }
+
+/// `from`: the words or the site it was found with.
+@derive(std.Json)
+pub struct Idea { pub words: str, pub volume: Option<f64>, pub difficulty: Option<f64>, pub intent: Option<str>, @std.Json(omit_empty) pub cpc: Option<f64> = .None, pub from: str, pub at: str, pub source: str }
+
+@derive(std.Json)
+pub struct Links { pub links: f64, pub sites: f64, pub broken: Option<f64>, pub at: str, pub source: str, pub site: str, pub rows: Vec<core.searches.Link> }
+
+/// `.None` where the source has nothing on that site. That is not the same as none.
+@derive(std.Json)
+pub struct Side { pub site: str, pub found: Option<f64>, pub visits: Option<f64>, pub links: Option<f64> }
+@derive(std.Json)
+pub struct Sides { pub at: str, pub source: str, pub country: str, pub rows: Vec<Side> }

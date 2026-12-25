@@ -1,0 +1,95 @@
+namespace core.lint
+
+fn said(file: str, text: str, forbidden: Forbidden, options: Options) -> Vec<str> needs { core.Stock, ground.text.Icu } {
+    let out: Vec<str> = []
+    for i in rules().check(file, text, forbidden, options) {
+        out.push("${i.line} ${std.json.encode(i.rule)} ${std.json.encode(i.severity)} ${i.message}".replace("\"", ""))
+    }
+    out
+}
+
+fn rule_of(line: str) -> str needs { core.Stock, ground.text.Icu } {
+    let all = rules().check("a.md", line, forbid([], []), Options {})
+    if all.len() == 0 { "" } else { std.json.encode(all[0].rule).replace("\"", "") }
+}
+
+test "a claim needs its source on the line, and a price, a limit and a target are none" {
+    provide { core.Stock.None, ground.text.Icu } {
+        assert rule_of("Trusted by 5,000 cafes") == "unsupported-claim"
+        assert rule_of("# Trusted by five thousand cafes") == "unsupported-claim"
+        assert rule_of("40 Toronto cafes pay for it") == "unsupported-claim"
+        assert rule_of("Hundreds of small studios") == "unsupported-claim"
+        assert rule_of("Saves cafes 30% on beans") == "unsupported-claim"
+        assert rule_of("Trusted by 5,000 cafes (https://harbor.example/count)") == ""
+        assert rule_of("Interview your first 10 customers") == ""
+        assert rule_of("Used by 3 commands") == ""
+        assert rule_of("Goal: increase trials by 20%") == "unattributed-numeric-claims"
+        assert rule_of("Save 20% when you pay yearly") == ""
+        assert rule_of("$9 a month") == ""
+        assert rule_of("We made $4,000 in a week") == "unattributed-numeric-claims"
+    }
+}
+
+test "each rule says where and why" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let page = "status: final\n# [Draft] Harbor Coffee\n\nWe open early \u{2014} and we roast today. TBD\n\nWe roast every single bean in our own small shop. We roast every single bean in our own small shop!\nLet me explain. The BEST coffee.\r\n"
+        assert said("a.md", page, forbid(["best coffee"], ["today"]), Options { strict: true }) == [
+            "1 draft-prefix-integrity error Document marked status: final still contains [Draft] prefix or [TO FILL OUT] markers"
+            "4 em-dash error Literal em dash (U+2014) found"
+            "4 unresolved-markers error Unresolved marker(s): TBD"
+            "4 ruled-out-word error says \"today\", which the owner ruled out. Reword it, or ask them".replace("\"", "")
+            "6 near-duplicate-sentences warn Near-duplicate sentence repeats line 6"
+            "7 claims-blacklist error Matches Claims Blacklist entry: \"best coffee\"".replace("\"", "")
+            "7 empty-words warn Says nothing, cut or replace: let me explain"
+        ]
+        assert said("a.md", "status: draft\n# [Draft] x", forbid([], []), Options { status: .Some("final") }).len() == 1
+    }
+}
+
+test "only what the reader sees is checked, on the line where it stands" {
+    provide { core.Stock.None, ground.text.Icu } {
+        let page = "<script>\nlet a = 'Trusted by 5,000 cafes'\n</script>\n<meta name=\"robots\" content=\"TODO\">\n<img alt=\"Trusted by 5,000 cafes\">\n<p>Fresh&mdash;daily</p>"
+        assert said("a.html", page, forbid([], []), Options {}) == [
+            "5 unsupported-claim error Customer count or result with no source. Add the source on this line (URL, file, E-### or an epistemic tag) or remove the claim"
+            "6 em-dash error Literal em dash (U+2014) found"
+        ]
+        assert said("a.tsx", "// TODO later\n<p>Fresh</p>", forbid([], []), Options {}).len() == 0
+    }
+}
+
+test "the claims of the table in brand/landscape.md, without its head and its examples" {
+    let page = "# Landscape\n\n## Claims Blacklist\n| Wrong claim | Why | Say |\n|---|---|---|\n| Best coffee in town | nobody measured | Roasted here |\n| <!-- example --> | x | y |\n|  | x | y |\n\n## Next\n| a | b |\n"
+    assert [row[0].clone() for row in blacklist(page)] == ["Best coffee in town", "x"]
+}
+
+test "a sentence that was said before is found as if every one were compared" {
+    provide { ground.text.Icu } {
+        verify.property(seed: 5, trials: 120) { mut t =>
+            // Few words, so that many sentences are nearly the same.
+            let lines: Vec<str> = [std.text.join(["word${"x".repeat(t.pick(3))}${t.pick(9)}" for _ in 0..5 + t.pick(9)], " ") for _ in 0..40]
+            let s = sentences(lines)
+            let same = true
+            for n in 0..lines.len() {
+                let words = words_of(lines[n])
+                let first: Option<u64> = .None
+                for one in s.all { if first is .None && alike(one.words, words) { first = .Some(one.line) } }
+                if earlier(s, words) != first { same = false }
+                if first is .None { keep(mut s, words, n) }
+            }
+            same
+        }
+    }
+}
+
+/// 2,000 sentences, each looked for among all before it. One by one that would be two million times fourteen words.
+@budget(max_steps: 200_000_000)
+fn long_page(lines: Vec<str>) -> u64 needs { ground.text.Icu } {
+    let s = sentences(lines)
+    let twice: u64 = 0
+    for line in lines { let words = words_of(line); if earlier(s, words) is .Some(_) { twice += 1 } else { keep(mut s, words, 1) } }
+    twice
+}
+
+test "a long page takes no longer for each sentence than a short one" {
+    provide { ground.text.Icu } { assert long_page(["the team at table ${1_000 + i} ordered roast ${100_000 + i * 7} with cream ${9_000_000 - i} for the long morning coffee" for i in 0..2_000]) == 0 }
+}

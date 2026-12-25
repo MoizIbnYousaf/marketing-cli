@@ -1,0 +1,91 @@
+/// What the posts and the moves brought, and what was learned from it.
+namespace core.areas
+
+/// A post needs this long before a count says something.
+const COUNT_AFTER_DAYS: i64 = 2
+const PERIOD_DAYS: i64 = 28
+/// Fewer posts than this teach nothing that holds.
+const ENOUGH_TO_LEARN: u64 = 3
+
+priv struct Out { id: i64, title: str, on: str }
+pub struct Count { pub post: i64, pub metric: str, pub value: f64, pub at: str }
+priv struct Lesson { text: str, on: str }
+
+/// Counts on two platforms, or of two posts, add up. A rate does not.
+pub fn is_rate(metric: str) -> bool { ground.rx.of(r"(^|_)(rate|ctr|percent|pct|avg|average)(_|$)", "").test(metric) }
+
+/// A day after `from` and not after `to`.
+priv fn within(day: str, from: str, to: str) -> bool { core.days.is_after(day, from) && !core.days.is_after(day, to) }
+
+/// What the posts of the four weeks up to `until` have together, and `.Null` when nobody counted.
+priv fn summed(sent: Map<i64, str>, counts: [Count], metric: str, until: str) -> std.json.Value {
+    let (total, any): (f64, bool) = (0.0, false)
+    for c in counts {
+        if c.metric == metric && sent.lookup(c.post) is .Some(on) && within(on, core.days.add(until, -PERIOD_DAYS), until) { total += c.value; any = true }
+    }
+    if any { ground.js.number(total) } else { .Null }
+}
+
+/// The two numbers most posts have, over the last four weeks and the four before. `sent`: the day each post went out.
+pub fn two_most_counted(sent: Map<i64, str>, counts: [Count], today: str) -> Vec<AreaNumber> needs { ground.text.Icu, std.sys.Clock } {
+    let names: Vec<(str, u64)> = []
+    for c in counts {
+        if is_rate(c.metric) { continue }
+        let known = false
+        for i in 0..names.len() { if names[i].0 == c.metric { names[i].1 += 1; known = true } }
+        if !known { names.push((c.metric.clone(), 1)) }
+    }
+    names.sort_by({ a, b => if a.1 == b.1 { std.text.cmp(a.0, b.0) } else { if b.1 < a.1 { .Less } else { .Greater } } })
+    let out: Vec<AreaNumber> = []
+    for (name, _) in names {
+        if out.len() == 2 { break }
+        // Not counted is not zero.
+        let now = summed(sent, counts, name, today)
+        if now is .Null { continue }
+        let at = ""
+        for c in counts { if c.metric == name && core.days.is_after(c.at, at) { at = c.at.clone() } }
+        out.push(.{ id: "results.$name", name: "${core.growth.big_first(name.replace("_", " "))}, posts of $PERIOD_DAYS days", value: now, before: summed(sent, counts, name, core.days.add(today, -PERIOD_DAYS)), at: core.days.of(at) })
+    }
+    out
+}
+
+pub fn results(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+    let today = core.days.today()
+    let (outs, counts, lessons): (Vec<Out>, Vec<Count>, Vec<Lesson>) = ([], [], [])
+    if core.studio.ask(root, [
+        "SELECT p.id, p.title, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE v.delivery_state = 'sent' GROUP BY p.id ORDER BY sent"
+        "SELECT * FROM post_results", "SELECT headline, created_at FROM learnings ORDER BY id DESC LIMIT 1"
+    ])? is .Some(all) {
+        for i in 0..all[0].rows.len() { outs.push(Out { id: all[0].int(i, "id"), title: core.say.one_line(all[0].text(i, "title"), 80), on: core.days.of(all[0].text(i, "sent")) }) }
+        for i in 0..all[1].rows.len() { counts.push(.{ post: all[1].int(i, "post_id"), metric: core.say.one_line(all[1].text(i, "metric"), 32), value: all[1].real(i, "value"), at: all[1].text(i, "measured_at") }) }
+        for i in 0..all[2].rows.len() { lessons.push(Lesson { text: core.say.one_line(all[2].text(i, "headline"), 160), on: all[2].text(i, "created_at") }) }
+    }
+    let sent: Map<i64, str> = Map.new()
+    for o in outs { sent.insert(o.id, o.on.clone()) }
+    let uncounted: Vec<Out> = [o.clone() for o in outs if !counts.view_of().any({ c => c.post == o.id }) && within(o.on, core.days.add(today, -PERIOD_DAYS), core.days.add(today, -COUNT_AFTER_DAYS))]
+    let learned = if lessons.get_view(0) is .Some(l) { l.on.clone() } else { "" }
+    let fresh: Set<i64> = Set.new()
+    for c in counts { if core.days.is_after(c.at, learned) { let _new = fresh.insert(c.post) } }
+
+    // A goal's file that cannot be read says so on the page of the plan.
+    let growth = core.growth.load(root) catch { core.Refusal { .. } => core.growth.empty() }
+    for m in growth.moves { if m.result is .Some(r) { lessons.push(Lesson { text: "${m.name}: ${core.say.one_line(r.learned, 160)}", on: r.on.clone() }) } }
+    let newest: Option<Lesson> = .None
+    for l in lessons { if newest is .None || (newest is .Some(n) && core.days.is_after(l.on, n.on)) { newest = .Some(l.clone()) } }
+
+    let next: Vec<AreaStep> = []
+    if uncounted.get_view(0) is .Some(first) {
+        let one = uncounted.len() == 1
+        next.push(for_cmo("result.add", "Count how ${if one { "\"${first.title}\"" } else { "the last ${uncounted.len()} posts" }} did?"
+            "${core.say.count(uncounted.len(), "post", "posts")} went out since ${on_day(first.on)} and nobody counted what ${if one { "it" } else { "they" }} brought"))
+    }
+    if fresh.len() >= ENOUGH_TO_LEARN { next.push(for_cmo("result.learned", "Write down what worked, as a rule for the next posts?", "${fresh.len()} posts have numbers that nobody has learned from yet")) }
+    // Sent from the terminal, or said to be out in the set-up, while Studio was closed.
+    let is_out = outs.len() > 0 || core.start.is_live(root) || core.sending.posting(home, root)?.mine.view_of().any({ p => p.state == .Sent })
+    let empty = !is_out && counts.len() == 0 && lessons.len() == 0
+    .{
+        area: "results", state: if empty { .Empty } else if next.len() > 0 { .Work } else { .Good }
+        now: if newest is .Some(l) { "Learned on ${on_day(l.on)}: ${l.text}" } else if empty { "Nothing is out yet, so there is nothing to count." } else { "Nothing is learned yet." }
+        numbers: two_most_counted(sent, counts, today), next, more: "mktg grow --json", skill: "cmo"
+    }
+}

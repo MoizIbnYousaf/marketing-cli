@@ -1,0 +1,151 @@
+/// What Google brings and who links there. Visits and searches a month are a data provider's estimates, so those findings
+/// are marked as worked out, not seen.
+namespace core.teardown.read
+
+priv fn rows(answer: std.json.Value) -> Vec<std.json.Value> { core.shape.list(core.shape.child(answer, "result"), "data") }
+/// "1.2" and 1.2 are a number here.
+priv fn loose(v: std.json.Value, key: str) -> f64 { core.shape.number(v, key) ?? ground.text.number(core.shape.said(v, key)) ?? 0.0 }
+
+priv fn search_size(answer: std.json.Value, about: About) -> Option<Read> {
+    let own: Option<std.json.Value> = .None
+    let others: Vec<str> = []
+    for r in rows(answer) {
+        let (domain, visits) = (text(r, "domain", 120) ?? "", num(r, "traff"))
+        if own is .None && domain == about.facts.domain { own = .Some(r.clone()); continue }
+        if visits == 0.0 { continue }
+        let name = domain.clone()
+        for b in about.facts.together { if b.domain == domain { name = b.brand.clone(); break } }
+        others.push("$name ${say(visits)}")
+    }
+    let .Some(r) = own else { return .None }
+    let visits = num(r, "traff")
+    if visits == 0.0 { return .None }
+    let before = visits - loose(r, "traff_dynamic")
+    let change = if before > 0.0 { std.f64.round((visits - before) / before * 100.0) } else { 0.0 }
+    let moved = if std.f64.abs(change) >= 10.0 { ", ${std.f64.abs(change).to_i64()}% ${if change > 0.0 { "up" } else { "down" }} in a month" } else { "" }
+    let beside = if others.len() > 0 { ". The others: ${std.text.join(others, ", ")}" } else { "" }
+    let findings: Vec<Draft> = [.{ text: "Google search brings it about ${say(visits)} visits a month from ${count(num(r, "keywords"), "search", "searches")}$moved$beside", seen: false, url: about.look.clone() }]
+    let cited = num(r, "aio_citations")
+    if cited >= 50.0 { findings.push(.{ text: "Google's AI answers cite its pages for about ${say(cited)} searches", seen: false, url: about.look.clone() }) }
+    .Some(.{ findings })
+}
+
+struct Word { words: str, url: str, place: f64, searches: f64 }
+/// The first part of a page's path: "recipes" of /recipes/rye.
+priv fn family_of(url: str) -> str { let all = parts_of(url); if all.len() > 0 { all[0].clone() } else { "" } }
+
+priv fn keywords(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let signs = ground.rx.of(r"[^a-z0-9]", "g")
+    let names: Vec<str> = [signs.replace_all(ground.text.lower(n), { _ => "" }) for n in [about.facts.brand.clone(), short(about.facts)]]
+    let cut = ground.rx.of(r"\s\S$", "")
+    let (found, strangers): (bool, Vec<Word>) = (false, [])
+    for r in rows(answer) {
+        let .Some(url) = link(r, "url") else { continue }
+        let .Some(words) = text(r, "keyword", 80) else { continue }
+        if cut.test(words) { continue }
+        found = true
+        let bare = signs.replace_all(words, { _ => "" })
+        if !names.any({ n => bare.contains(n) || (bare.len() > 4 && n.contains(bare)) }) { strangers.push(.{ words, url, place: num(r, "position"), searches: num(r, "region_queries_count") }) }
+    }
+    if !found { return .None }
+    let findings: Vec<Draft> = []
+    let (pages, families): (Vec<str>, Map<str, f64>) = ([], Map.new())
+    for k in strangers {
+        let is_new = !pages.contains(k.url)
+        pages.push(k.url.clone())
+        if is_new && k.place >= 1.0 && k.place <= 10.0 && findings.len() < 3 { findings.push(.{ text: "It is number ${ground.js.float_text(k.place)} on Google for ${quoted(k.words, QUOTE)}, which is searched about ${say(k.searches)} times a month", seen: false, url: k.url.clone() }) }
+        let family = family_of(k.url)
+        if family != "" { families.insert(family.clone(), (families.lookup(family) ?? 0.0) + 1.0) }
+    }
+    if top(families) is .Some((family, n)) && n >= 5.0 && n * 2.0 > len(strangers) {
+        for k in strangers { if family_of(k.url) == family { findings.push(.{ text: "${say(n)} of its ${say(len(strangers))} strongest searches by people who did not type its name lead to pages under /$family/", seen: false, url: k.url.clone() }); break } }
+    }
+    .Some(.{ findings })
+}
+
+/// The words of a part of an address.
+priv fn words_in(path: str) -> str { flat(core.site.address.decoded(ground.rx.of(r"[-_+/]+", "g").replace_all(path, { _ => " " })), TEXT) ?? "" }
+/// What a page is about, from its address: "Rye bread" of /recipes/rye-bread-123.
+priv fn name_of(url: str) -> str needs { ground.text.Icu } {
+    let all = parts_of(url)
+    let last = if all.len() > 0 { all[all.len() - 1].clone() } else { "" }
+    let words = ground.rx.of(r"\b\d{3,}\b", "g").replace_all(words_in(ground.rx.of(r"\.\w{2,5}$", "").replace_all(last, { _ => "" })), { _ => "" })
+    let clean = flat(ground.rx.of(r"^recipe\b", "i").replace_all(words, { _ => "" }), TEXT) ?? return "Home page"
+    let begin = ground.text.first_units(clean, 1)
+    "${ground.text.upper(begin)}${clean[begin.len()..clean.len()]}"
+}
+
+priv fn top_pages(answer: std.json.Value) -> Option<Read> needs { ground.text.Icu } {
+    let (seen, inside): (Vec<str>, Vec<str>) = ([], [])
+    for r in rows(answer) {
+        let .Some(url) = link(r, "url") else { continue }
+        let key = core.site.address.key(url)
+        if seen.contains(key) { continue }
+        seen.push(key)
+        if path_of(url) != "/" && inside.len() < 3 { inside.push(url) }
+    }
+    if seen.is_empty() { return .None }
+    let named: Vec<str> = [quoted(name_of(url), 80) for url in inside]
+    let findings: Vec<Draft> = if inside.len() > 0 { [.{ text: "After its home page, the pages that bring most people from Google are ${joined(named, 3)}", seen: false, url: inside[0].clone() }] } else { [] }
+    let pieces: Vec<DraftPiece> = []
+    for i in 0..inside.len() { pieces.push(.{ label: "Page people find on Google", title: name_of(inside[i]), url: inside[i].clone(), facts: ["Number ${i + 1} of its pages"] }) }
+    .Some(.{ findings, pieces })
+}
+
+/// Every page on the site by kind, from its own map.
+priv fn site_pages(answer: std.json.Value, about: About) -> Option<Read> {
+    let total = num(answer, "urls")
+    if total == 0.0 { return .None }
+    let families: Vec<str> = []
+    for f in core.shape.list(answer, "families") { if core.shape.text(f, "family") != .Some("/") && num(f, "pages") >= 5.0 { families.push("${say(num(f, "pages"))} under ${text(f, "family", 60) ?? "/"}") } }
+    .Some(.{ findings: [.{ text: "Its site map lists ${count(total, "page", "pages")}${if families.len() > 0 { ", mostly ${joined(families, 4)}" } else { "" }}", seen: true, url: about.look.clone() }] })
+}
+
+priv fn links(answer: std.json.Value, about: About) -> Option<Read> {
+    let sites = num(core.shape.child(core.shape.child(answer, "result"), "data"), "referring_domains")
+    if sites == 0.0 { .None } else { .Some(.{ findings: [.{ text: "${count(sites, "site links", "sites link")} to it", seen: false, url: about.look.clone() }] }) }
+}
+
+struct From { url: str, words: str, since: Option<str> }
+/// The pages whose address speaks of this, those that name the brand first.
+priv fn about_this(all: [From], kind: str, name: str) -> Vec<From> needs { ground.text.Icu } {
+    let find = ground.rx.of(kind, "i")
+    let (named, others): (Vec<From>, Vec<From>) = ([], [])
+    for p in all { if find.test(p.words) { if ground.text.lower(p.words).contains(name) { named.push(p.clone()) } else { others.push(p.clone()) } } }
+    for p in others { named.push(p.clone()) }
+    named
+}
+priv fn who_links(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let all: Vec<From> = []
+    for r in rows(answer) { if link(r, "url_from") is .Some(url) { all.push(.{ url: url.clone(), words: words_in(path_of(url)), since: text(r, "first_seen", 10) }) } }
+    if all.is_empty() { return .None }
+    let reviews = about_this(all, r"\b(?:review|best|top|vs|versus|alternatives?|comparison|compared)\b", short(about.facts))
+    let paid = about_this(all, r"affiliate|giveaway|coupon|promo|sponsor|partner", short(about.facts))
+    let sites: Vec<str> = [core.site.address.site_of(p.url) for p in all]
+    let findings: Vec<Draft> = [.{ text: "The strongest sites that link to it are ${joined(sites, 4)}", seen: false, url: all[0].url.clone() }]
+    if reviews.len() > 0 { findings.push(.{ text: "${say(len(reviews))} of its ${say(len(all))} strongest links ${if reviews.len() == 1 { "is a review or a list of the best, on" } else { "are reviews or lists of the best, such as the one on" }} ${core.site.address.site_of(reviews[0].url)}", seen: false, url: reviews[0].url.clone() }) }
+    if paid.len() > 0 { findings.push(.{ text: "${core.site.address.site_of(paid[0].url)} links to it from a page about ${quoted(paid[0].words, 60)}, which points to people who are paid to send others", seen: false, url: paid[0].url.clone() }) }
+    let pieces: Vec<DraftPiece> = []
+    for i in 0..std.num.min(reviews.len(), 4) { let p = reviews[i].clone(); pieces.push(.{ label: "Page that names it", title: name_of(p.url), url: p.url.clone(), at: p.since.clone(), facts: [core.site.address.site_of(p.url)] }) }
+    .Some(.{ findings, pieces })
+}
+
+/// What an answer engine tells a buyer who has not heard of any brand.
+priv fn ai_answer(engine: str, answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let result = core.shape.child(answer, "result")
+    let words = text(result, "text", 6_000)?
+    let brand = about.facts.brand.clone()
+    let at = ground.rx.of(core.edges.literally(brand), "iu").first(words, 0)
+    let small = ground.text.lower(words)
+    let others: Vec<str> = [b.brand.clone() for b in about.facts.together if b.domain != about.facts.domain && small.contains(ground.text.lower(b.brand))]
+    let sources: Vec<str> = []
+    for s in core.shape.list(result, "sources") { if link(s, "url") is .Some(url) { sources.push(url.clone()) } }
+    let sites: Vec<str> = [core.site.address.site_of(u) for u in sources]
+    let beside = if others.len() > 0 { " and names ${std.text.join(others, " and ")}" } else { "" }
+    let read = if sites.len() > 0 { ". It read ${joined(once(sites), 3)}" } else { "" }
+    let findings: Vec<Draft> = [.{ text: "Asked ${quoted(about.facts.question ?? "", 140)}, $engine ${if at is .Some(_) { "names $brand" } else { "does not name $brand" }}$beside$read", seen: true, url: about.look.clone() }]
+    if at is .Some(f) && f.at(0) is .Some(span) { findings.push(.{ text: "$engine says about it: ${quoted(ground.text.first_units(words[span.lo..words.len()].clone(), 260), 220)}", seen: true, url: about.look.clone() }) }
+    let pieces: Vec<DraftPiece> = []
+    for i in 0..std.num.min(sources.len(), 2) { pieces.push(.{ label: "Page $engine read", title: name_of(sources[i]), url: sources[i].clone(), facts: [core.site.address.site_of(sources[i])] }) }
+    .Some(.{ findings, pieces })
+}

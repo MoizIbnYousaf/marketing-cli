@@ -1,0 +1,87 @@
+namespace core.channels
+
+fn at(id: str) -> core.places.Place fails { core.Refusal } { core.places.of(id) ?? fail core.not_found(id, []) }
+fn account(place: str, id: str, name: str) -> core.accounts.Account {
+    core.accounts.New { id: "$place:$id", name: name.clone(), keys: Map.new() }.account(place)
+}
+
+test "the road that somebody asked for, the one the project takes, the one that is connected, the easiest" {
+    let (bluesky, x, slack) = (at("bluesky")?, at("x")?, at("slack")?)
+    assert road_for(bluesky, .None, false, .None) == .Some(.Direct) && road_for(x, .None, false, .None) == .Some(.Window) && road_for(slack, .None, false, .None) == .Some(.ByHand)
+    // X and Slack have no sign-in that anybody is led to. Who has one all the same uses it.
+    assert road_for(x, .None, false, .Some(.Direct)) == .None && road_for(x, .None, true, .Some(.Direct)) == .Some(.Direct) && road_for(slack, .None, true, .None) == .Some(.Direct)
+    assert road_for(bluesky, .None, true, .Some(.ByHand)) == .Some(.Window)
+    assert road_for(bluesky, .Some(.Window), true, .None) == .Some(.Window) && road_for(bluesky, .Some(.ByHand), true, .None) == .Some(.Direct)
+    assert road_for(x, .Some(.Direct), false, .None) == .Some(.Window)
+}
+
+test "a post without an account goes nowhere by itself, and one that names none is the person's" {
+    let bluesky = at("bluesky")?
+    let one = [account("bluesky", "1", "@harbor.example"), account("x", "9", "@harbor")]
+    let two = [account("bluesky", "1", "@harbor.example"), account("bluesky", "2", "@oda.example")]
+    assert way_out(bluesky, .None, [], .Null) is .SignIn
+    assert way_out(bluesky, .None, one, .Null) is .Goes { account } && account.id == "bluesky:1"
+    assert way_out(bluesky, .Some(.Window), one, .Null) is .Theirs { road: .Window }
+    assert way_out(bluesky, .None, one, .Bool { value: false }) is .Theirs { road: .Window }
+    assert way_out(bluesky, .Some(.Window), one, .Str { value: "@harbor.example" }) is .Goes { .. }
+    assert way_out(bluesky, .None, two, .Null) is .Unclear { why } && why.contains("2 Bluesky accounts are connected")
+    assert way_out(bluesky, .None, two, .Str { value: "bluesky:2" }) is .Goes { account } && account.name == "@oda.example"
+    for odd in [std.json.Value.Str { value: "@nobody" }, ground.js.ours("7"), .Bool { value: true }] { assert way_out(bluesky, .None, two, odd) is .Unclear { .. } }
+    assert way_out(bluesky, .None, [], .Str { value: "@nobody" }) is .Unclear { why } && why.contains("No Bluesky account is connected")
+}
+
+test "a line is written beside the others, only for a project, and never over a file that cannot be read" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-channels")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, file) = (tmp.path(), "${tmp.path()}/$FILE")
+        note(root, "x", .Window, .None)?
+        assert !core.disk.exists(file)
+        choose(root, "bluesky", .Window, .None)?
+        assert used(root, "bluesky") == .Some(.Window)
+        std.sys.Fs.remove(file)?
+        ground.files.write_whole(file, "{\"x\":{\"road\":\"teleport\"},\"mine\":{\"road\":\"by-hand\",\"note\":\"stays\"}}")?
+        assert used(root, "x") is .None && used(root, "mine") == .Some(.ByHand)
+        note(root, "bluesky", .Direct, .Some(core.sending.Name { id: "bluesky:1", name: "@harbor.example" }))?
+        let v = core.disk.json_or_null(file)
+        assert core.shape.said(core.shape.child(v, "mine"), "note") == "stays" && used(root, "bluesky") == .Some(.Direct)
+        assert ground.js.compact(core.shape.child(v, "bluesky")) == "{\"road\":\"direct\",\"name\":\"@harbor.example\",\"account\":\"bluesky:1\",\"since\":\"${core.days.today()}\"}"
+        // The same again writes nothing: the day it began stays.
+        let was = std.sys.Fs.read_text(file)?.replace(core.days.today(), "2026-01-02")
+        ground.files.write_whole(file, was)?
+        note(root, "bluesky", .Direct, .Some(core.sending.Name { id: "bluesky:1", name: "@harbor.example" }))?
+        assert std.sys.Fs.read_text(file)? == was
+        for odd in ["{\"x\"", "[]", "7"] {
+            ground.files.write_whole(file, odd)?
+            assert (try note(root, "x", .Window, .None)) is .Err(_) && std.sys.Fs.read_text(file)? == odd && used(root, "x") is .None
+        }
+    }
+}
+
+fn linked(root: str, url: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.write_whole("$root/${core.start.FILE}", "{\"version\":1,\"startedAt\":\"2026-12-01T00:00:00.000Z\",\"source\":{},\"read\":{\"facts\":{\"profiles\":[{\"platform\":\"mastodon\",\"url\":\"$url\"}]}},\"firstPost\":null,\"live\":null,\"week\":null,\"answers\":[]}")?
+}
+
+test "somebody else than their own site links to waits for a word" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-channels")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let me = account("mastodon", "1", "@harbor@mastodon.example")
+        assert !core.start.is_stranger(root, me)
+        for (url, stranger) in [("https://mastodon.example/@harbor", false), ("https://mastodon.example/@Harbor/?x=1", false), ("https://mastodon.example/@oda", true), ("https://mastodon.example/", false), ("https://bsky.app/profile/did:plc:abc", false), ("no address", false)] {
+            linked(root, url)?
+            assert core.start.is_stranger(root, me) == stranger
+        }
+        linked(root, "https://mastodon.example/@oda")?
+        assert !core.start.is_stranger(root, account("mastodon", "1", "Harbor news")) && !core.start.is_stranger(root, account("x", "1", "@harbor"))
+    }
+}
+
+test "what a place takes, in words" {
+    provide { std.os.Libc, std.sys.Host } {
+        assert at("x")?.takes_on(.Window) == "280 letters" && at("tiktok")?.takes_on(.ByHand) == "a picture or a video with every post"
+        assert at("instagram")?.takes_on(.ByHand) == "2200 letters, with a picture or a video with every post" && at("medium")?.takes_on(.ByHand) == "words, and pictures if you like"
+        for p in core.places.PLACES { assert !p.roads().is_empty() && p.direct == p.roads().any({ w => w.road == .Direct }) }
+    }
+}

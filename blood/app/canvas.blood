@@ -1,0 +1,354 @@
+/// A brand that was taken apart, on one canvas: the person's own piece first, then columns by what the pieces have in
+/// common, then what to take from it with its proof. "together" is the best of all of them.
+namespace studio
+
+@derive(std.Json)
+pub struct CanvasAnswer { data: core.teardown.Canvas }
+/// The canvas that was read last, and whose it is.
+pub struct OnCanvas { name: str, now: core.teardown.Canvas }
+
+const THEIRS: str = "Words and pictures belong to the people who made them. Take the idea, never the words, the pictures or the name."
+
+/// In a window no wider than this the columns stand under each other.
+const NARROW_WALL: f32 = 760.0
+const PIECE_LEAST: f32 = 184.0
+const COLUMN_GAP: f32 = 28.0
+/// The lines of 13 point.
+const SMALL_LINE: f32 = 18.0
+
+pub fn Studio.canvas_of(s: Studio, name: str) -> Option<core.teardown.Canvas> { if s.moves.canvas is .Some(c) && c.name == name { .Some(c.now.clone()) } else { .None } }
+
+/// How the page is laid: its margin at the sides, and what is left between them.
+@derive(Copy)
+priv struct Wall { room: f32, side: f32, is_narrow: bool }
+priv fn wall_in(room: f32, vp: f32) -> Wall { let is_narrow = vp <= NARROW_WALL; Wall { room, side: if is_narrow { 20.0 } else { 48.0 }, is_narrow } }
+priv fn Wall.inside(w: Wall) -> f32 { std.f32.max(w.room - 2.0 * w.side, 0.0) }
+
+pub fn canvas_page(s: Studio, mut v: ui.View<Msg>, name: str, room: f32, has_side: bool) {
+    let look = s.look
+    let on = wall_in(room, v.vp().w)
+    let pad = ui.Insets { left: 0.0, top: if on.is_narrow { 24.0 } else { 40.0 }, right: 0.0, bottom: v.height() * 0.2 }
+    v.col("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bar(s, mut v, has_side) { mut v =>
+            link_of(mut v, "plan", "Plan", TEXT, 14.0, look.ink_2, .Go { to: "/plan" })
+            if name != core.teardown.ALL { link_of(mut v, "all", "All brands", TEXT, 14.0, look.ink_2, .Go { to: "/plan/${core.teardown.ALL}" }) }
+        }
+        v.scroll(name, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+                sided(mut v, "unread", on, 0.0) { mut v => unread(s, mut v) }
+                if s.canvas_of(name) is .Some(now) { on_canvas(s, mut v, name, now, on) }
+            }
+        }
+    }
+}
+
+/// A part of the page between its margins. The columns alone go over them.
+priv fn sided(mut v: ui.View<Msg>, key: str, on: Wall, over: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: on.side, top: over, right: on.side, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+priv fn on_canvas(s: Studio, mut v: ui.View<Msg>, name: str, now: core.teardown.Canvas, on: Wall) {
+    let look = s.look
+    let head = std.f32.min(on.inside(), 640.0)
+    sided(mut v, "head", on, 0.0) { mut v =>
+        flow(mut v, "name", [Bit { text: now.title.clone(), ink: look.ink, face: TITLE }], head, 26.0, 30.0)
+        if now.sells is .Some(sells) {
+            v.spacer("over-in", .Fill, .Fixed(6.0))
+            flow(mut v, "in", [Bit { text: sells.clone(), ink: look.ink_2, face: LEAD }], head, 17.0, 25.0)
+            v.spacer("under-in", .Fill, .Fixed(10.0))
+        }
+        flow(mut v, "facts", [Bit { text: std.text.join(now.facts, " · "), ink: look.ink_3 }], head, 13.0, SMALL_LINE)
+    }
+    v.spacer("over-wall", .Fill, .Fixed(if on.is_narrow { 28.0 } else { 38.0 }))
+    wall(s, mut v, name, now, on)
+    if now.plays.len() > 0 { part_of_canvas(mut v, look, "plays", "What to take from it", on) { mut v => plays(s, mut v, now.plays, on.inside(), if on.is_narrow { 20.0 } else { 24.0 }) } }
+    if now.brands.len() > 0 { part_of_canvas(mut v, look, "each", "Each brand on its own", on) { mut v => each_brand(s, mut v, now.brands, std.f32.min(on.inside(), 720.0)) } }
+    if now.gaps.len() > 0 { part_of_canvas(mut v, look, "gaps", "What we could not see", on) { mut v => gaps(s, mut v, now.gaps, on.inside()) } }
+    if now.found.len() > 0 { part_of_canvas(mut v, look, "found", "Everything we found", on) { mut v => all_found(s, mut v, now.found, on.inside()) } }
+    sided(mut v, "theirs", on, 56.0) { mut v => flow(mut v, "is", [Bit { text: THEIRS.clone(), ink: look.ink_3 }], std.f32.min(on.inside(), 560.0), 13.0, SMALL_LINE) }
+}
+
+priv fn part_of_canvas(mut v: ui.View<Msg>, look: Look, key: str, name: str, on: Wall, body: |mut ui.View<Msg>| -> ()) {
+    sided(mut v, key, on, if on.is_narrow { 52.0 } else { 72.0 }) { mut v =>
+        flow(mut v, "name", [Bit { text: name.clone(), ink: look.ink, face: TITLE }], on.inside(), 20.0, 26.0)
+        body(mut v)
+    }
+}
+
+/// The columns side by side. With more of them than fit they move under the hand.
+priv fn wall(s: Studio, mut v: ui.View<Msg>, name: str, now: core.teardown.Canvas, on: Wall) {
+    let n = now.columns.len() + (if now.you is .Some(_) { 1 } else { 0 })
+    if n == 0 { return }
+    if on.is_narrow {
+        v.col("wall", ui.Box { w: .Fill, h: .Hug, gap: 36.0 }) { mut v =>
+            if now.you is .Some(you) { sided(mut v, "you", on, 0.0) { mut v => yours(s, mut v, name, you, on.inside(), 0.0) } }
+            let from: u64 = 0
+            for i in 0..now.columns.len() {
+                let c = now.columns[i].clone()
+                let wide = v.vp().w * 0.72
+                in_column(mut v, "column-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    sided(mut v, "head", on, 0.0) { mut v => column_head(mut v, s.look, c.title, c.note ?? "", on.inside(), 0.0, 12.0) }
+                    slider(s, mut v, "pieces-$i", on, c.shown.len().to_f32() * (wide + 16.0) - 16.0, 16.0) { mut v => for k in 0..c.shown.len() { a_piece(s, mut v, name, c.shown[k], from + k, wide) } }
+                }
+                from += c.shown.len()
+            }
+        }
+        return
+    }
+    let wide = std.f32.max((on.inside() - COLUMN_GAP * (n - 1).to_f32()) / n.to_f32(), PIECE_LEAST)
+    slider(s, mut v, "wall", on, n.to_f32() * (wide + COLUMN_GAP) - COLUMN_GAP, COLUMN_GAP) { mut v =>
+        if now.you is .Some(you) { in_column(mut v, "you", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => yours(s, mut v, name, you, wide, 2.0 * SMALL_LINE) } }
+        let from: u64 = 0
+        for i in 0..now.columns.len() {
+            let c = now.columns[i].clone()
+            in_column(mut v, "column-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                column_head(mut v, s.look, c.title, c.note ?? "", wide, 2.0 * SMALL_LINE, 16.0)
+                in_column(mut v, "pieces", ui.Box { w: .Fill, h: .Hug, gap: 26.0 }) { mut v => for k in 0..c.shown.len() { a_piece(s, mut v, name, c.shown[k], from + k, wide) } }
+            }
+            from += c.shown.len()
+        }
+    }
+}
+
+/// What stands in it is `across` wide. Where that is more than there is room for, it moves to the left.
+priv fn slider(s: Studio, mut v: ui.View<Msg>, key: str, on: Wall, across: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let most = std.f32.max(across + 2.0 * on.side - on.room, 0.0)
+    let x = std.f32.clamp(s.moves.slid.lookup(key) ?? 0.0, 0.0, most)
+    let clip = v.style(ui.Style { clip_children: true })
+    // A piece with the keyboard has a ring around it, which is not to be cut.
+    in_row(mut v, key, ui.Box { style: clip, w: .Fixed(on.room), h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 11.0 } }) { mut v =>
+        in_row(mut v, "in", ui.Box { w: .Fixed(on.room + x), h: .Hug, gap, pad: ui.Insets { left: on.side, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+    }
+    if most == 0.0 { return }
+    let what = key.clone()
+    v.on_input { move e => match e.kind {
+        // A hand is never quite straight, and the page moves up and down.
+        .Wheel { dx, dy, .. } => if std.f32.abs(dx) > std.f32.abs(dy) { .Send(.Slide { what: what.clone(), by: dx, most }) } else { .Pass }
+        .Key { key: .Right, .. } => .Send(.Slide { what: what.clone(), by: PIECE_LEAST, most })
+        .Key { key: .Left, .. } => .Send(.Slide { what: what.clone(), by: -PIECE_LEAST, most })
+        _ => .Pass
+    } }
+}
+
+/// `least`: a note is so high also when it is shorter, so that the pieces of all columns begin in one line.
+priv fn column_head(mut v: ui.View<Msg>, look: Look, name: str, note: str, room: f32, least: f32, under: f32) {
+    flow(mut v, "name", [Bit { text: name.clone(), ink: look.ink, face: STRONG }], room, 14.0, LINE)
+    v.col("note", ui.Box { w: .Fill, h: .Hug, min_h: least + 2.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => if !note.is_empty() { flow(mut v, "is", [Bit { text: note.clone(), ink: look.ink_3 }], room, 13.0, SMALL_LINE) } }
+    v.spacer("under-note", .Fill, .Fixed(under))
+}
+
+/// What the person says today, to hold everything else against.
+priv fn yours(s: Studio, mut v: ui.View<Msg>, name: str, you: core.teardown.You, room: f32, least: f32) {
+    let look = s.look
+    column_head(mut v, look, you.brand, "Yours, to hold everything else against", room, least, if least == 0.0 { 12.0 } else { 16.0 })
+    v.col("own", ui.Box { style: v.style(ui.Style { bg: .Some(hex(GO)), radius: 8.0 }), w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 18.0, right: 16.0, bottom: 26.0 } }) { mut v =>
+        if s.picture_of(name, YOU) is .Some(p) && p.w > 0.0 {
+            let wide = room - 32.0
+            round_picture(mut v, look, "", p, ui.Size { w: wide, h: wide * p.h / p.w }, 4.0)
+            v.spacer("under-picture", .Fill, .Fixed(14.0))
+        }
+        flow(mut v, "say", [Bit { text: you.say.clone() ?? you.what.clone(), ink: hex(DAY), face: LOUD }], room - 32.0, 22.0, 27.0)
+    }
+    v.spacer("under-own", .Fill, .Fixed(10.0))
+    clamped(mut v, "what", you.what, 5, Letters { face: TEXT, pt: 14.0, line: LINE }, room, look.ink)
+    flow(mut v, "for", [Bit { text: "For ${you.buyers}", ink: look.ink_3 }], room, 13.0, SMALL_LINE)
+}
+
+/// Letters of one size, and how high their lines are.
+@derive(Copy)
+pub struct Letters { face: u8, pt: f32, line: f32 }
+
+/// Words in no more than so many lines. The last one ends in "…" when there are more.
+pub fn clamped(mut v: ui.View<Msg>, key: str, text: str, most: u64, how: Letters, room: f32, ink: ui.Color) {
+    let font = ui.Font.sized(how.pt, how.face)
+    let lines = [std.text.join([part.text.clone() for part in line], "") for line in lay([Bit { text: text.clone(), ink, face: how.face }], room) { t, _ => v.measure_text(t, font) }]
+    if lines.len() <= most { flow(mut v, key, [Bit { text: text.clone(), ink, face: how.face }], room, how.pt, how.line); return }
+    let last = fitted(mut v, "${lines[most - 1]} ${lines[most]}", room, how.face, how.pt)
+    // It is read out whole.
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(most.to_f32() * how.line) }) { mut v =>
+        let unseen = v.style(ui.Style { font, color: .Some(ui.Color.clear()), clip_children: true })
+        v.text_box("whole", text, .Fill, .Fill, unseen)
+        in_column(mut v, "lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..most {
+                let part = if i + 1 == most { last.clone() } else { lines[i].clone() }
+                in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(how.line), align: .Center }) { mut v => words(mut v, "is", part, how.face, how.pt, ink) }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// How high words are in this room.
+priv fn high_of(mut v: ui.View<Msg>, text: str, how: Letters, room: f32) -> f32 {
+    let font = ui.Font.sized(how.pt, how.face)
+    lay([Bit { text: text.clone(), ink: ui.Color.clear(), face: how.face }], room) { t, _ => v.measure_text(t, font) }.len().to_f32() * how.line
+}
+
+/// So many things of at least this width stand side by side.
+priv fn in_a_line(room: f32, least: f32, gap: f32, most: u64) -> u64 { std.num.clamp(((room + gap) / (least + gap)).to_u64(), 1, std.num.max(most, 1)) }
+
+const BODY: Letters = Letters { face: TEXT, pt: 14.0, line: LINE }
+const SMALL_BODY: Letters = Letters { face: TEXT, pt: 13.0, line: SMALL_LINE }
+const CARD_NAME: Letters = Letters { face: STRONG, pt: 16.0, line: 22.0 }
+
+/// The rows of a play: what it is, what to copy, change and leave, and its proof. In one line of plays they begin at the
+/// same height.
+priv fn play_parts(p: core.teardown.ShownPlay) -> Vec<(str, str)> {
+    let out = [("Copy", p.copy.clone()), ("Change", p.change.clone())]
+    if p.leave is .Some(leave) { out.push(("Leave", leave.clone())) }
+    out
+}
+
+priv fn plays(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.ShownPlay>, room: f32, pad: f32) {
+    let look = s.look
+    let across = in_a_line(room, 320.0, 20.0, all.len())
+    let wide = (room - 20.0 * (across - 1).to_f32()) / across.to_f32()
+    let inside = wide - 2.0 * pad
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 20.0 })
+    v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 20.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for row in 0..(all.len() + across - 1) / across {
+            let these = row * across..std.num.min((row + 1) * across, all.len())
+            let (head, copy, proof): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            for i in these {
+                let p = all[i].clone()
+                head = std.f32.max(head, high_of(mut v, p.title, CARD_NAME, inside) + 8.0 + high_of(mut v, p.what, BODY, inside))
+                let parts = play_parts(p)
+                let high: f32 = -8.0
+                for (_, says) in parts { high += 8.0 + std.f32.max(high_of(mut v, says, BODY, inside - 68.0), LINE) }
+                copy = std.f32.max(copy, high)
+                high = if p.proof.len() > 0 { 17.0 - 10.0 } else { 0.0 }
+                for one in p.proof { high += 10.0 + high_of(mut v, one.text, SMALL_BODY, inside) + high_of(mut v, std.text.join([b.text.clone() for b in from_where(look, one)], ""), SMALL_BODY, inside) }
+                proof = std.f32.max(proof, high)
+            }
+            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 20.0 }) { mut v =>
+                for i in these {
+                    let p = all[i].clone()
+                    in_column(mut v, "play-$i", ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 18.0, pad: ui.Insets.all(pad) }) { mut v =>
+                        in_column(mut v, "head", ui.Box { w: .Fill, h: .Hug, min_h: head, gap: 8.0 }) { mut v =>
+                            flow(mut v, "name", [Bit { text: p.title.clone(), ink: look.ink, face: STRONG }], inside, 16.0, 22.0)
+                            flow(mut v, "what", [Bit { text: p.what.clone(), ink: look.ink }], inside, 14.0, LINE)
+                        }
+                        in_column(mut v, "do", ui.Box { w: .Fill, h: .Hug, min_h: copy, gap: 8.0 }) { mut v =>
+                            for (does, says) in play_parts(p) {
+                                in_row(mut v, does, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                                    in_row(mut v, "name", ui.Box { w: .Fixed(56.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", does, TEXT, 14.0, look.ink_3) }
+                                    in_column(mut v, "says", ui.Box { w: .Fixed(inside - 68.0), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: says.clone(), ink: look.ink }], inside - 68.0, 14.0, LINE) }
+                                }
+                            }
+                        }
+                        in_column(mut v, "proof", ui.Box { w: .Fill, h: .Hug, min_h: proof, gap: 10.0 }) { mut v =>
+                            if p.proof.len() == 0 { return }
+                            in_column(mut v, "over", ui.Box { w: .Fill, h: .Hug, min_h: 7.0 }) { mut v => line(mut v, "is", look) }
+                            for k in 0..p.proof.len() { said_line(mut v, look, "said-$k", p.proof[k], inside, SMALL_BODY) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whose it is, whether it was seen, and the page to check it on.
+priv fn from_where(look: Look, one: core.teardown.Said) -> Vec<Bit> {
+    let whose = if one.brand is .Some(brand) { "$brand · " } else { "" }
+    let out: Vec<Bit> = [Bit { text: "$whose${if one.seen { "Seen" } else { "Worked out" }}", ink: look.ink_3 }]
+    if one.site is .Some(site) {
+        out.push(Bit { text: " · ", ink: look.ink_3 })
+        // The address came from a service. Only a web address becomes a link.
+        out.push(if one.url is .Some(url) && site_of(url) is .Some(_) { Bit { text: site.clone(), ink: look.ink_2, msg: .Some(.Browse { url: url.clone() }) } } else { Bit { text: site.clone(), ink: look.ink_3 } })
+    }
+    out.push(Bit { text: " · ${one.day}", ink: look.ink_3 })
+    out
+}
+
+priv fn said_line(mut v: ui.View<Msg>, look: Look, key: str, one: core.teardown.Said, room: f32, how: Letters) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        flow(mut v, "is", [Bit { text: one.text.clone(), ink: look.ink_2 }], room, how.pt, how.line)
+        flow(mut v, "from", from_where(look, one), room, 13.0, SMALL_LINE)
+    }
+}
+
+priv fn each_brand(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.OneBrand>, room: f32) {
+    let on = Sheet { room, is_narrow: v.vp().w <= SMALL, has_margin: false }
+    v.col("rows", ui.Box { w: .Fixed(room), h: .Hug, pad: ui.Insets { left: 0.0, top: 26.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        line(mut v, "over", s.look)
+        up_to_many(s, mut v, "canvas-brands", all.len()) { mut v, i => brand_row(s.look, mut v, "brand-$i", Teardown { brand: all[i].name.clone(), domain: all[i].domain.clone(), why: .None, does: .Some(all[i].say.clone()) }, on) }
+    }
+}
+
+priv fn gaps(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.Unseen>, room: f32) {
+    let look = s.look
+    let across = in_a_line(room, 280.0, 44.0, 64)
+    let wide = (room - 44.0 * (across - 1).to_f32()) / across.to_f32()
+    let (from, to) = s.part_of("canvas-gaps", all.len())
+    v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for row in 0..(to - from + across - 1) / across {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 44.0 }) { mut v =>
+                for i in from + row * across..std.num.min(from + (row + 1) * across, to) {
+                    let one = all[i].clone()
+                    in_column(mut v, "gap-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                        flow(mut v, "what", [Bit { text: one.what.clone(), ink: look.ink }], wide, 14.0, LINE)
+                        let why: Vec<Bit> = [Bit { text: if one.link is .Some(_) { "${one.why}. " } else { one.why.clone() }, ink: look.ink_3 }]
+                        if one.link is .Some(url) { why.push(Bit { text: "Look yourself", ink: look.ink_2, msg: .Some(.Browse { url: url.clone() }) }) }
+                        flow(mut v, "why", why, wide, 13.0, SMALL_LINE)
+                    }
+                }
+            }
+        }
+        other_parts(s, mut v, "canvas-gaps", all.len())
+    }
+}
+
+/// In up to three columns, each about as high as the others, and read from the top of one to the top of the next.
+priv fn all_found(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.SaidOf>, room: f32) {
+    let look = s.look
+    let across = in_a_line(room, 300.0, 44.0, 3)
+    let wide = (room - 44.0 * (across - 1).to_f32()) / across.to_f32()
+    let highs: Vec<f32> = []
+    for f in all {
+        let high: f32 = 32.0 + 22.0 + 13.0
+        let (from, to) = s.part_of("found-${f.title}", f.said.len())
+        for i in from..to { high += 10.0 + high_of(mut v, f.said[i].text, BODY, wide) + SMALL_LINE }
+        highs.push(high)
+    }
+    let ends = in_columns(highs, across)
+    v.row("all", ui.Box { w: .Fill, h: .Hug, gap: 44.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for c in 0..ends.len() {
+            v.col_ix(c, ui.Box { w: .Fixed(wide), h: .Hug, gap: 32.0 }) { mut v =>
+                for i in (if c == 0 { 0 } else { ends[c - 1] })..ends[c] {
+                    let f = all[i].clone()
+                    in_column(mut v, "about-$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                        flow(mut v, "name", [Bit { text: f.title.clone(), ink: look.ink, face: STRONG }], wide, 16.0, 22.0)
+                        in_column(mut v, "over", ui.Box { w: .Fill, h: .Hug, min_h: 3.0 }) { mut v => line(mut v, "is", look) }
+                        up_to_many(s, mut v, "found-${f.title}", f.said.len()) { mut v, k => said_line(mut v, look, "said-$k", f.said[k], wide, BODY) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where each column ends when things of these heights stand in so many of them, none higher than it has to be.
+pub fn in_columns(highs: Vec<f32>, across: u64) -> Vec<u64> {
+    let least: Option<(f32, Vec<u64>)> = .None
+    for from in 0..highs.len() {
+        // The highest column is as high as some run of them.
+        let limit: f32 = 0.0
+        for to in from..highs.len() {
+            limit += highs[to]
+            if least is .Some((best, _)) && limit >= best { break }
+            if filled_up_to(highs, limit, across) is .Some(ends) { least = .Some((limit, ends)); break }
+        }
+    }
+    if least is .Some((_, ends)) { ends } else { [] }
+}
+priv fn filled_up_to(highs: Vec<f32>, limit: f32, across: u64) -> Option<Vec<u64>> {
+    let (ends, high): (Vec<u64>, f32) = ([], 0.0)
+    for i in 0..highs.len() {
+        if highs[i] > limit + 0.01 { return .None }
+        if high + highs[i] > limit + 0.01 { ends.push(i); high = 0.0 }
+        high += highs[i]
+    }
+    ends.push(highs.len())
+    if ends.len() <= across { .Some(ends) } else { .None }
+}

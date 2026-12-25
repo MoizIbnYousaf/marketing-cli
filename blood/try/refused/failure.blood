@@ -1,0 +1,6 @@
+namespace refused
+
+/// A function that is handed over cannot say by name how it fails. `core.change` therefore takes `fails E`.
+pub fn named_failure(body: || -> u64 fails { Oops }) -> u64 fails { Oops } { body()? }
+
+pub struct Oops { pub why: str }

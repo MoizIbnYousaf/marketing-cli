@@ -1,0 +1,174 @@
+/// What the CMO changed since the person last looked: of each line its name, then its words, with what went struck
+/// through and what came on a ground of its own. The core says what is different, see [[core.seen]].
+namespace studio
+
+@derive(std.Json)
+pub struct ChangesAnswer { data: ChangesNow }
+@derive(std.Json)
+pub struct ChangesNow { since: Option<str>, changes: Vec<core.seen.Shift> }
+
+/// One line with its words, compared once when they came in.
+pub struct NewsLine { name: str, pieces: Vec<core.seen.Piece> }
+
+pub fn news_lines(all: Vec<core.seen.Shift>) -> Vec<NewsLine> { [NewsLine { name: one.name.clone(), pieces: core.seen.pieces(one.before.clone() ?? "", one.after.clone() ?? "") } for one in all] }
+
+/// More lines than this that stayed the same are folded.
+const STAYED: u64 = 6
+/// So many changes stand on a page before the rest is asked for.
+const FIRST_CHANGES: u64 = 5
+
+/// A line as it is drawn: its words, or how many lines that stayed are left out here.
+@derive(std.Eq, std.Show)
+pub enum LineNow { Holds { parts: Vec<core.seen.Piece> }, Skips { lines: u64 } }
+
+/// The words in their lines. Of many that stayed, only the ones beside a change.
+pub fn in_lines(pieces: Vec<core.seen.Piece>) -> Vec<LineNow> {
+    let out: Vec<LineNow> = [.Holds { parts: [] }]
+    for i in 0..pieces.len() {
+        let one = pieces[i].clone()
+        let blocks: Vec<str> = if one.is == .Same { blocks_in(one.text) } else { [one.text.clone()] }
+        let above: u64 = if i == 0 { 0 } else { 1 }
+        let below: u64 = if i + 1 == pieces.len() { 0 } else { 1 }
+        let is_long = blocks.len() > STAYED
+        for n in 0..blocks.len() {
+            if is_long && n >= above && n < blocks.len() - below {
+                if n == above {
+                    if out[out.len() - 1] is .Holds { parts } && parts.len() == 0 { let _popped = (try out.pop()).is_ok() }
+                    out.push(.Skips { lines: blocks.len() - above - below })
+                    out.push(.Holds { parts: [] })
+                }
+                continue
+            }
+            let lines = blocks[n].split("\n")
+            for at in 0..lines.len() {
+                if at > 0 { out.push(.Holds { parts: [] }) }
+                if !lines[at].is_empty() { put_in(mut out, core.seen.Piece { text: lines[at].clone(), is: one.is }) }
+            }
+        }
+    }
+    // The last block ends its line, and nothing follows.
+    while out.len() > 1 && out[out.len() - 1] is .Holds { parts } && parts.len() == 0 { let _popped = (try out.pop()).is_ok() }
+    out
+}
+
+priv fn put_in(mut out: Vec<LineNow>, one: core.seen.Piece) {
+    let n = out.len() - 1
+    if out[n] is .Holds { parts } { let all = parts.clone(); all.push(one.clone()); out[n] = .Holds { parts: all } }
+}
+
+/// A line with the empty ones behind it, and its own end.
+priv fn blocks_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for at in 1..text.len() {
+        if text.byte(at - 1) == '\n' && !(text.byte(at) is '\n' | ' ' | '\t' | '\r') { out.push(text[from..at].clone()); from = at }
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+/// The blanks behind words that went or came are neither.
+priv fn bits_of(look: Look, parts: Vec<core.seen.Piece>) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for one in parts {
+        let words = one.text.trim_end().clone()
+        let (ink, mark): (ui.Color, Drawn) = match one.is { .Same => (look.ink, .None), .Out => (look.ink_3, .Went), .In => (look.ink, .Came { ground: look.soft }) }
+        if !words.is_empty() { out.push(Bit { text: words.clone(), ink, mark }) }
+        if words.len() < one.text.len() { out.push(Bit { text: one.text[words.len()..one.text.len()].clone(), ink: look.ink }) }
+    }
+    out
+}
+
+pub fn changed(mut v: ui.View<Msg>, look: Look, all: Vec<NewsLine>, room: f32) {
+    v.col("changed", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        for i in 0..all.len() {
+            v.col("one-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                small(mut v, "name", all[i].name, look.ink_3)
+                let lines = in_lines(all[i].pieces)
+                for n in 0..lines.len() {
+                    match lines[n] {
+                        .Skips { lines } => v.col("skips-$n", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => small(mut v, "is", "and $lines lines as before", look.ink_3) }
+                        .Holds { parts } => if parts.len() == 0 { v.spacer("none-$n", .Fill, .Fixed(LINE)) } else { flow(mut v, "line-$n", bits_of(look, parts), room, 14.0, LINE) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- At the top of the brand and the plan
+
+pub fn Studio.know_changes(mut s: Studio, of: str, said: Said) -> bool {
+    let .Some(answer) = (try std.json.decode<ChangesAnswer>(said.body)).ok() else { return false }
+    let a = answer.data
+    let _ = s.changes.insert(of.clone(), news_lines(a.changes))
+    // The first look is one, and says so once.
+    if a.since is .None && !s.first_looks.contains(of) {
+        s.first_looks.push(of.clone())
+        s.decide(.Seen { of: of.clone(), only: .None, text: .None }, .None)
+    }
+    true
+}
+
+pub fn news(s: Studio, mut v: ui.View<Msg>, of: str, room: f32) {
+    let all = s.changes.lookup(of) ?? []
+    if all.len() == 0 { return }
+    let look = s.look
+    let fold = "news-$of"
+    let is_open = s.opened.contains(fold)
+    let shown = if is_open { all.clone() } else { [one.clone() for one in all.slice(0, std.num.min(all.len(), FIRST_CHANGES))] }
+    standing_out(mut v, look, "news") { mut v =>
+        v.describe(0u8, "What changed")
+        strong(mut v, "name", "Your CMO changed ${many(all.len(), "thing")} since you last looked", look.ink)
+        v.spacer("over", .Fill, .Fixed(4.0))
+        changed(mut v, look, shown, room - 38.0)
+        if all.len() > FIRST_CHANGES {
+            v.spacer("over-rest", .Fill, .Fixed(8.0))
+            link_of(mut v, "rest", if is_open { "Show less" } else { "Show all ${all.len()}" }, TEXT, 14.0, look.ink_2, .Toggle { what: fold.clone() })
+        }
+        below(mut v) { mut v => do_button(s, mut v, "seen", "Got it", false, .Seen { of: of.clone(), only: .None, text: .None }) }
+    }
+}
+
+// --- Under the words of a post
+
+/// Whether its history can say something here: the CMO wrote these words anew.
+pub fn Post.is_written_anew(p: Post, w: Version) -> bool { p.status == .NeedsYou && p.rev > 1 && w.edited_by != "you" && (w.updated_at ?? "") > p.created_at }
+
+/// What is different in the words of each platform since the person last did something with the post.
+pub fn Detail.since(d: Detail) -> Map<str, Vec<NewsLine>> {
+    let deeds: Vec<core.seen.Deed> = []
+    let out: Map<str, Vec<NewsLine>> = Map.new()
+    for e in d.events {
+        let c = e.change.clone() ?? WordsChanged { platform: "", before: "", after: "" }
+        deeds.push(core.seen.Deed { who: e.who.clone(), kind: e.kind.clone(), platform: c.platform.clone(), before: c.before.clone(), after: c.after.clone() })
+        if !c.platform.is_empty() { let _ = out.insert(c.platform.clone(), []) }
+    }
+    for platform in out.keys() { let _ = out.insert(platform.clone(), news_lines(core.seen.since_you(deeds, platform, "${platform_name(platform)} text"))) }
+    out
+}
+
+pub fn since_you(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, room: f32) {
+    if !post.is_written_anew(w) { return }
+    let all: Vec<NewsLine> = if s.since.lookup(post.id) is .Some(by) { by.lookup(w.platform) ?? [] } else { [] }
+    if all.len() == 0 { return }
+    let look = s.look
+    let fold = "since-${post.id}-${w.platform}"
+    v.col("since", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        flow(mut v, "says", [Bit { text: "Changed since you last read it ", ink: look.ink_3 }, Bit { text: "See what changed", ink: look.ink_3, msg: .Some(.Toggle { what: fold.clone() }) }], room - 24.0, 13.0, LINE)
+        if s.opened.contains(fold) { changed(mut v, look, all, room - 24.0) }
+    }
+}
+
+/// Says what the lines under some words are, and hands the phrases that are still there to the CMO.
+pub fn underlined(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, room: f32) {
+    if !post.can_change() { return }
+    let draft = s.draft_of(post)
+    let text = if draft is .Some(d) { d.text.clone() } else { w.text.clone() }
+    let left: Vec<str> = ["\"$phrase\"" for phrase in w.stock if text.contains(phrase)]
+    if left.len() == 0 { return }
+    let look = s.look
+    let says: Vec<Bit> = [Bit { text: "Underlined: phrases people know from AI. ", ink: look.ink_3 }]
+    if draft is .None && post.question is .None { says.push(Bit { text: "Ask for plainer words", ink: look.ink_3, msg: .Some(.Pick { post: post.id, choice: "Say this in plainer words: ${list(left)}." }) }) }
+    v.col("underlined", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => flow(mut v, "is", says, room - 12.0, 13.0, LINE) }
+}

@@ -1,0 +1,153 @@
+/// The queue of `mktg plan`: the step toward the goal first, then brand files, unfinished work and distribution.
+namespace core.tasks
+
+/// Tasks somebody ticked off by hand.
+pub const FILE: str = ".mktg/plan.json"
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Category { Grow, Setup, Populate, Refresh, Execute, Distribute }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Task {
+    pub id: str
+    /// Where it stood when the queue was made, before the ticked ones left it.
+    pub order: u64 = 0
+    pub category: Category
+    pub action: str
+    pub command: str
+    pub reason: str
+    pub blocked: bool = false
+    @std.Json(omit_empty) pub blocked_by: Option<str> = .None
+}
+
+/// A file that cannot be read is a refusal: saving over it would lose what was ticked.
+pub fn ticked(root: str) -> Vec<str> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, FILE)? else { return [] }
+    let .Some(.List { items }) = v.get_view("completed") else { fail core.project.damaged(FILE) }
+    let ids = core.shape.texts(v, "completed")
+    if ids.len() != items.len() { fail core.project.damaged(FILE) }
+    ids
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Ticked { generated_at: str, completed: Vec<str> }
+
+/// Ticks `ids` too, once each. Without any the file is only written as it is today.
+pub fn tick(root: str, ids: [str]) needs { ground.files.Turns } fails { core.Refusal } {
+    let turn = core.project.Turn { lock: ".mktg/ticking", busy: "Somebody else is ticking off a task. Try again in a moment" }
+    turn.run(root, false, { =>
+        let completed: Vec<str> = []
+        for id in ticked(root)? { if !completed.contains(id) { completed.push(id.clone()) } }
+        for id in ids { if !completed.contains(id) { completed.push(id.clone()) } }
+        core.project.write_json(root, FILE, std.json.encode(Ticked { generated_at: core.now(), completed }))?
+    }) catch { r => fail core.io(FILE, core.project.reason(r)) }
+}
+
+const CONTENT: [str; 4] = ["seo-content", "direct-response-copy", "lead-magnet", "creative"]
+const SHARING: [str; 4] = ["content-atomizer", "email-sequences", "social-campaign", "typefully"]
+const VOICE: str = "voice-profile.md"
+
+/// Every task there is, ticked or not. `openseo`: whether the project's search numbers have their key.
+pub fn all(root: str, p: core.assess.Project, setup: core.start.Step, openseo: bool) -> Vec<Task> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Task> = []
+    // Nothing competes with a set-up that is open: it writes the brand and asks for the goal itself.
+    if setup.open || p.health == .NeedsSetup {
+        out.push(.{ id: "init-brand", category: .Setup, action: "Go on with the set-up", command: "mktg start --json", reason: "Next: ${setup.short}" })
+    }
+    if p.health == .NeedsSetup { return out }
+
+    // While moves are out and need time there is nothing to do for the goal, so it goes to the end instead.
+    let growth = core.growth.summary(root)
+    // With a goal, a move decides which brand file to fill and what goes out. A second list of chores would compete with it.
+    let led = growth.goal is .Some(_)
+    let grow = Task {
+        id: "grow-${growth.step}", category: .Grow, action: growth.say.clone(), command: "mktg grow --json"
+        reason: if growth.goal is .Some(g) { "Toward the goal: $g" } else { "Everything else follows from the goal" }
+    }
+    if growth.step != "wait" && !(setup.open && !led) { out.push(grow.clone()) }
+
+    brand(p, setup.open || led, mut out)
+    for s in core.runs.summary(root, { r => r.completed })? {
+        if s.last.result == .Some("success") { continue }
+        let ended = if s.last.result == .Some("failed") { "in failure" } else { "half done" }
+        out.push(.{ id: "finish-${s.skill}", category: .Execute, action: "Finish /${s.skill}", command: "mktg run ${s.skill}", reason: "Its last run ended $ended, ${core.runs.days_text(s.last)} days ago" })
+    }
+
+    // Only finished work counts here: a skill that was opened, or ended half done, has made nothing to share.
+    let done = core.runs.summary(root, { r => r.succeeded() })?
+    let made = done.view_of().any({ s => CONTENT.any({ c => c == s.skill }) }) || core.assess.has_pieces(root)
+    if made && !led && !done.view_of().any({ s => SHARING.any({ c => c == s.skill }) }) {
+        out.push(.{ id: "distribute-content", category: .Distribute, action: "Share what is finished", command: "mktg run content-atomizer", reason: "There is finished work that has not gone out" })
+    }
+    if openseo && !core.disk.is_file("$root/.seo/openseo.json") {
+        out.push(.{
+            id: "seo-link-project", category: .Setup, action: "Link an OpenSEO project to this repo"
+            command: "mktg seo link-project --input '{\"projectId\":\"<id>\",\"domain\":\"<domain>\"}' --json"
+            reason: "OpenSEO is configured but no project is bound - linking unlocks keyword/rank sync (check with `mktg seo status --json`; /openseo finds the id)"
+        })
+    } else if !openseo && p.file("keyword-plan.md") is .Some(f) && f.filled() {
+        out.push(.{
+            id: "seo-connect-openseo", category: .Setup, action: "Connect OpenSEO for measured SEO metrics", command: "mktg catalog info openseo --json --fields missing_envs,mcp"
+            reason: "keyword-plan.md has no measured numbers yet. OpenSEO adds difficulty, volume, results pages, backlinks and Search Console"
+        })
+    }
+    if growth.step == "wait" { out.push(grow) }
+    for i in 0..out.len() { out[i].order = i }
+    out
+}
+
+/// `led`: something else decides which blank file is filled, and when.
+priv fn brand(p: core.assess.Project, led: bool, mut out: Vec<Task>) {
+    let voice = p.file(VOICE) is .Some(v) && v.filled()
+    for f in p.files {
+        if f.file.grows() { continue }
+        let name = f.file.name
+        let short = stem(name)
+        if !f.exists && !p.as_needed {
+            out.push(.{ id: "create-$short", category: .Setup, action: "Create missing brand/$name", command: "mktg init", reason: "$name is missing, and most skills read it" })
+        }
+        if f.blank && !led {
+            // The others of the foundation are written in the voice of the shop.
+            let blocked = !voice && name != VOICE && core.assess.FOUNDATION.any({ n => n == name })
+            out.push(.{
+                id: "populate-$short", category: .Populate, action: "Fill in brand/$name", command: "mktg run ${core.assess.skill_for(name)}"
+                reason: "$name still has the starter text", blocked, blocked_by: if blocked { .Some("populate-voice-profile") } else { .None }
+            })
+        }
+    }
+    for f in p.files {
+        if f.freshness() == .Stale {
+            out.push(.{ id: "refresh-${stem(f.file.name)}", category: .Refresh, action: "Refresh brand/${f.file.name}", command: "mktg run ${core.assess.skill_for(f.file.name)}", reason: "It last changed ${f.age} days ago" })
+        }
+    }
+}
+
+priv fn stem(name: str) -> str { ground.text.without_end(name, ".md") }
+
+const SINGLE: [str; 4] = ["init-brand", "distribute-content", "seo-link-project", "seo-connect-openseo"]
+
+/// Whether some project has a task with this id. One that is done has left the list, so the list cannot tell.
+pub fn is_id(id: str) -> bool {
+    if SINGLE.any({ s => s == id }) { return true }
+    for kind in ["finish-", "grow-"] { if id.starts_with(kind) && id.len() > kind.len() { return true } }
+    for kind in ["create-", "populate-", "refresh-"] {
+        if ground.text.after(id, kind) is .Some(file) { return core.brand.find("$file.md") is .Some(_) }
+    }
+    false
+}
+
+/// Why a task cannot be ticked off by hand yet. `.None` when it can.
+pub fn why_not(root: str, id: str) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    if id.starts_with("grow-") { return .Some("This step is finished by doing it: run mktg grow --json") }
+    for kind in ["create-", "populate-"] {
+        if ground.text.after(id, kind) is .Some(short) && core.brand.find("$short.md") is .Some(file) {
+            let f = core.brand.state(root, file)?
+            if !f.exists { return .Some("brand/$short.md does not exist yet") }
+            if f.blank { return .Some("brand/$short.md is still the blank template") }
+        }
+    }
+    .None
+}

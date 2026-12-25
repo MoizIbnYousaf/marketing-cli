@@ -1,0 +1,95 @@
+/// One change to the store: all of it, or nothing. Every move goes through [[change]].
+namespace core
+
+/// What the screens are told, and only after the change is saved.
+@derive(std.Eq, std.Show)
+pub enum Event {
+    PostChanged { id: i64 }
+    /// How posts go out has changed, for all of them.
+    PostsChanged
+    RequestChanged { id: i64, post: Option<i64> }
+    /// What one of the two said to the other, or how far it is.
+    TalkChanged
+    AgentsChanged
+    CmoChanged { agent: Option<str>, before: Option<str> }
+    RulesChanged
+    ResultsChanged
+    AccountsChanged
+    DoubtsChanged
+    /// `line`: its JSON.
+    ActivityNew { line: str }
+    ActivityDeleted { id: i64 }
+}
+
+/// `{ type, payload }` as the screens of today read it, without `ts`.
+pub fn Event.frame(e: Event) -> (str, str) {
+    match e {
+        .PostChanged { id } => ("post-changed", std.json.encode(Id { id }))
+        .PostsChanged => ("post-changed", "{}")
+        .RequestChanged { id, post } => ("agent-request-changed", std.json.encode(OfRequest { id, post_id: post }))
+        .TalkChanged => ("talk-changed", "{}")
+        .AgentsChanged => ("agents-changed", "{}")
+        .CmoChanged { agent, before } => ("cmo-changed", std.json.encode(Cmo { agent: agent.clone(), before: before.clone() }))
+        .RulesChanged => ("post-rules-changed", "{}")
+        .ResultsChanged => ("post-results-changed", "{}")
+        .AccountsChanged => ("accounts-changed", "{}")
+        .DoubtsChanged => ("doubts-changed", "{}")
+        .ActivityNew { line } => ("activity-new", line.clone())
+        .ActivityDeleted { id } => ("activity-deleted", std.json.encode(Id { id }))
+    }
+}
+
+@derive(std.Json, Copy)
+struct Id { id: i64 }
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+struct OfRequest { id: i64, post_id: Option<i64> }
+@derive(std.Json)
+struct Cmo { agent: Option<str>, before: Option<str> }
+
+/// Who hears what changed: the screens of an open Studio, and the agents that wait for the person there.
+pub shareable service Live {
+    fn tell(e: Event)
+    /// This agent holds a call open until the person says something.
+    fn waits(agent: str) -> bool
+    /// When this Studio was opened. Whoever waited at the one before it has to call this one first.
+    fn opened() -> str
+}
+/// For a command: no Studio is open here.
+pub layer Live.Nobody: Live {
+    fn tell(e: Event) { let _ = e }
+    fn waits(agent: str) -> bool { false }
+    fn opened() -> str { "" }
+}
+
+/// What one change has to tell. The same thing is told once.
+pub struct Told { priv all: Vec<Event> }
+pub fn Told.tell(mut t: Told, e: Event) { if !t.all.any({ x => x == e }) { t.all.push(e.clone()) } }
+
+/// Who asks. A door says `Person` only when it knows: Studio's own screen, or the window on this computer. It says
+/// `PassedOn` only when [[core.gate]] has let their yes to exactly this pass: `who` said `said` to `agent`.
+@derive(std.Eq, std.Show)
+pub enum Who { Person, Agent { name: Option<str> }, PassedOn { agent: str, who: str, said: str } }
+
+/// `dry`: do all of it, refusals included, and take it back, so the answer is the one the real call gets.
+@derive(std.Show)
+pub struct Ask { pub who: Who, pub dry: bool = false }
+/// A yes that an agent passes on, as the history tells it after the agent's name.
+fn Ask.in_their_words(a: Ask) -> Option<str> { if a.who is .PassedOn { who, said, .. } { .Some("passed on a yes from $who: \"$said\"") } else { .None } }
+/// What an agent does with something that is the person's, once they have said yes to it.
+pub fn pass_on(action: str) -> str { "When they said yes to you, pass it on: mktg studio do $action says what to show them first" }
+
+/// Runs `body` in one transaction that keeps other writers out from its first line. A refusal and a dry
+/// run take everything back, and nobody hears of either.
+pub fn change<T, E>(dry: bool, body: |mut Told| -> T fails E) -> T needs { ground.db.Db, Live } fails { Refusal, E } {
+    core.sql.script("BEGIN IMMEDIATE")?
+    let kept = false
+    defer { if !kept { core.sql.back() } }
+    let told = Told { all: [] }
+    let answer = body(mut told)?
+    if dry { return answer }
+    core.sql.script("COMMIT")?
+    kept = true
+    for e in told.all { Live.tell(e) }
+    answer
+}

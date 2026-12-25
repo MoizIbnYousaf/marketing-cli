@@ -1,0 +1,25 @@
+namespace server.screen
+
+test "screen navigation and highlighting advertise every route, including Review" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        assert of(PAGES, "review") == .Some("/review")
+        let table = server.table.read()
+        for name in ["screen.open", "screen.highlight"] {
+            let checked = false
+            for action in table.actions {
+                if action.name != name { continue }
+                let line = ground.js.parse(action.line) ?? .Null
+                let input = line.get("input")?
+                let fields = input.get("properties")?
+                let page = fields.get("page")?
+                let names = core.shape.list(page, "enum")
+                assert names.len() == PAGES.len()
+                for (id, _) in PAGES {
+                    assert names.any({ n => n.as_str() == .Some(id.clone()) })
+                }
+                checked = true
+            }
+            assert checked
+        }
+    }
+}

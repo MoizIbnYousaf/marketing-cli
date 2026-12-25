@@ -1,0 +1,38 @@
+/// The brand of a project as one JSON, to carry into another project.
+namespace core.bundle
+
+@derive(std.Json)
+struct Entry { content: str, sha256: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Bundle { version: u64, exported_at: str, project: str, files: Map<str, Entry> }
+
+pub fn of(root: str) -> str needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let files: Map<str, Entry> = Map.new()
+    for f in core.brand.all(root)? { if f.exists { files.insert(f.file.name.clone(), Entry { content: f.text.clone(), sha256: ground.hash.sha256(f.text) }) } }
+    std.json.encode(Bundle { version: 1, exported_at: core.now(), project: core.assess.name(root), files })
+}
+
+/// The brand files in a bundle. None of it is used when it is no bundle, or when a text in it is not the one that was exported.
+pub fn read(text: str) -> Vec<(str, str)> needs { ground.hash.CommonCrypto } fails { core.Refusal } {
+    let v = ground.js.parse(text) catch { std.json.Bad { .. } => fail bad("it is not valid JSON") }
+    if !core.shape.is_object(v) { fail bad("it is not a JSON object") }
+    if core.shape.number(v, "version") != .Some(1.0) {
+        fail bad("version ${if v.get_view("version") is .Some(n) { ground.js.compact(n.to_owned()) } else { "missing" }} is not supported, only version 1")
+    }
+    let files = core.shape.child(v, "files")
+    let out: Vec<(str, str)> = []
+    let wrong: Vec<str> = []
+    for f in core.brand.files() {
+        let entry = core.shape.child(files, f.name)
+        if entry is .Null && !core.shape.names(files).contains(f.name) { continue }
+        let .Some(content) = core.shape.text(entry, "content") else { wrong.push("${f.name} has no text"); continue }
+        if entry.get_view("sha256") is .Some(sum) && sum.as_str() != .Some(ground.hash.sha256(content)) { wrong.push("${f.name} is not the text that was exported") }
+        out.push((f.name.clone(), content))
+    }
+    if wrong.len() > 0 { fail bad(std.text.join(wrong, ", ")) }
+    if out.len() == 0 { fail bad("it has no brand files") }
+    out
+}
+
+priv fn bad(why: str) -> core.Refusal { core.invalid("Invalid bundle: $why", ["Bundle must be valid JSON from 'mktg brand export --json'"]) }

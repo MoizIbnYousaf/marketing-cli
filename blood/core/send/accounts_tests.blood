@@ -1,0 +1,174 @@
+namespace core.accounts
+
+fn new(id: str, name: str, key: str) -> New {
+    let keys: Map<str, std.Redacted<str>> = Map.new()
+    keys.insert("token", std.Redacted.new<str>(key.clone()))
+    New { id: id.clone(), name: name.clone(), keys }
+}
+fn names(home: str) -> str needs { std.sys.Fs } fails { core.Refusal } { std.text.join(["${a.name}=${a.key("token")}" for a in all(home)?], " ") }
+fn why(r: Result<Vec<Account>, core.Refusal>) -> str { if r is .Err(x) { "${x.code} ${x.exit}: ${x.message}" } else { "" } }
+
+test "an account is added, signs in again and goes, and only its owner reads the file" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        assert all(home)?.is_empty() && !is_exposed(home)
+        let first = save(home, "x", new("x:1", "@harbor.example", "one"))?
+        save(home, "bluesky", new("bluesky:2", "harbor.example", "two"))?
+        let again = save(home, "x", new("x:1", "@harbor.example", "three"))?
+        assert again.connected_at == first.connected_at
+        assert names(home)? == "harbor.example=two @harbor.example=three"
+        assert !is_exposed(home)
+        assert std.sys.Fs.stat(file(home))?.mode & 0o777 == 0o600 && std.sys.Fs.stat("$home/.mktg/send")?.mode & 0o777 == 0o700
+        assert remove(home, "bluesky:2")?.name == "harbor.example"
+        assert core.no((try remove(home, "bluesky:2"))) == "NOT_FOUND No account is connected as bluesky:2."
+        // The turn has gone again.
+        assert std.sys.Fs.list("$home/.mktg/send")?.len() == 1
+    }
+}
+
+test "a file that is damaged stops everything and is not written over" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let good = "{\"id\":\"x:1\",\"platform\":\"x\",\"name\":\"@h\",\"connectedAt\":\"2026-12-01T10:00:00.000Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}}"
+        for text in ["", "{", "[]", "{\"version\":2,\"accounts\":[]}", "{\"version\":1}", "{\"version\":1,\"accounts\":[$good,{}]}"
+            "{\"version\":1,\"accounts\":[${good.replace("\"secrets\":{}", "\"secrets\":{\"token\":1}")}]}", "{\"version\":1,\"accounts\":[${good.replace("\"@h\"", "\"\"")}]}"
+            "{\"version\":1,\"accounts\":[${good.replace("\"signInUntil\":null,", "")}]}"] {
+            ground.files.write_whole(file(home), text)?
+            assert why((try all(home))) == "ACCOUNTS_UNREADABLE 1: ${file(home)} is damaged, so no account can be used. Move it away and connect again."
+            assert (try save(home, "x", new("x:9", "@new", "k"))).is_err()
+            assert std.sys.Fs.read_text(file(home))? == text
+        }
+        ground.files.write_whole(file(home), "{\"version\":1,\"accounts\":[$good]}")?
+        assert all(home)?.len() == 1
+        std.sys.Fs.remove(file(home))?
+        std.sys.Fs.create_dir(file(home))?
+        assert why((try all(home))) == "ACCOUNTS_UNREADABLE 1: Could not read ${file(home)}."
+    }
+}
+
+test "what a newer version wrote beside an account stays, and nothing new is not written" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let old = "{\"version\":1,\"accounts\":[{\"id\":\"x:1\",\"mood\":\"new\",\"platform\":\"x\",\"name\":\"@h\",\"connectedAt\":\"2026-12-01T10:00:00.000Z\",\"signInUntil\":null,\"facts\":{\"a\":\"b\"},\"secrets\":{\"token\":\"one\"}}]}"
+        ground.files.write_whole(file(home), old)?
+        let mine = all(home)?[0].clone()
+        assert end(home, mine)? && end(home, mine)?
+        let now = std.sys.Fs.read_text(file(home))?
+        assert now.contains("\"mood\": \"new\"") && now.contains("\"a\": \"b\"") && now.contains("\"token\": \"one\"")
+        assert all(home)?[0].has_ended()
+        let before = std.sys.Fs.stat(file(home))?
+        assert end(home, all(home)?[0])?
+        keep(home, all(home)?[0])?
+        assert std.sys.Fs.stat(file(home))?.modified.ns == before.modified.ns
+    }
+}
+
+test "a key that was renewed meanwhile is not taken for the old one, and one that was removed stays away" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let tried = save(home, "x", new("x:1", "@h", "old"))?
+        save(home, "x", new("x:1", "@h", "new"))?
+        assert !end(home, tried)?
+        assert !all(home)?[0].has_ended()
+        let _ = remove(home, "x:1")?
+        keep(home, tried)?
+        assert all(home)?.is_empty()
+        // A link that ended is stood in for by the new one of the same channel.
+        let gone = save(home, "slack", new("slack:1", "general", "a"))?
+        let other = save(home, "slack", new("slack:2", "news", "b"))?
+        assert end(home, gone)? && end(home, other)?
+        let fresh = save(home, "slack", new("slack:3", "general", "c"))?
+        assert take_over(home, fresh, { a => a.name == fresh.name })? == ["slack:1"]
+        assert names(home)? == "news=b general=c"
+    }
+}
+
+test "in whatever order renewed keys are written down, the newest ones stay" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        verify.property(seed: 79, trials: 40) { mut t =>
+            let first = new("x:1", "@harbor.example", "key-0")
+            first.sign_in_until = .Some("2027-01-01T00:00:00.000Z")
+            let .Ok(a) = try save(home, "x", first) else { return false }
+            let newest: u64 = 0
+            // Bluesky says only of the key how long it lasts.
+            let is_of_key = t.draw<bool>()
+            for _ in 0..1 + t.pick(5) {
+                let day = 1 + t.pick(28)
+                let next = a.clone()
+                let until = "2027-02-${if day < 10 { "0" } else { "" }}${day}T00:00:00.000Z"
+                if is_of_key { next.facts.insert("tokenUntil", until) } else { next.sign_in_until = .Some(until) }
+                next.keys.insert("token", std.Redacted.new<str>("key-$day"))
+                if (try keep(home, next)) is .Err(_) { return false }
+                newest = std.num.max(newest, day)
+            }
+            let now = (try names(home)).ok() ?? ""
+            now == "@harbor.example=key-$newest"
+        }
+    }
+}
+
+test "eight that sign in at once are all there" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        scope {
+            let a = fork { sign_in(home, 0) }
+            let b = fork { sign_in(home, 1) }
+            let c = fork { sign_in(home, 2) }
+            let d = fork { sign_in(home, 3) }
+            a.join_ok(); b.join_ok(); c.join_ok(); d.join_ok()
+        }
+        assert all(home)?.len() == 8
+    }
+}
+fn sign_in(home: str, n: u64) needs { ground.files.Turns } {
+    for i in 0..2 { let _ = (try save(home, "x", new("x:$n$i", "@h$n$i", "key"))).ok() }
+}
+
+test "the one account that fits is chosen, and nobody guesses" {
+    let one = [plain("x:1", "@harbor")]
+    let two = [plain("x:1", "@harbor"), plain("x:2", "@tea \"shop\"")]
+    assert said((try choose([], "x", "X", .None))) == "No X account is connected. See what comes next with mktg accounts connect x --json."
+    assert said((try choose(one, "x", "X", .None))) == "x:1"
+    assert said((try choose(two, "x", "X", .None))) == "2 X accounts are connected: @harbor (x:1), @tea \"shop\" (x:2). Name one in metadata.account."
+    assert said((try choose(two, "x", "X", .Some("@harbor")))) == "x:1" && said((try choose(two, "x", "X", .Some("x:2")))) == "x:2"
+    assert said((try choose(one, "x", "X", .Some("no \"one\"")))) == "No X account is called \"no \\\"one\\\"\". Connected: @harbor."
+}
+fn plain(id: str, name: str) -> Account { Account { id: id.clone(), platform: "x", name: name.clone(), connected_at: "", sign_in_until: .None, facts: Map.new(), keys: Map.new() } }
+fn said(r: Result<Account, No>) -> str { match r { .Ok(a) => a.id.clone(), .Err(n) => n.why.clone() } }
+
+test "no key can be shown" {
+    let account = plain("x:1", "@h")
+    account.keys.insert("token", std.Redacted.new<str>("a key nobody may see"))
+    assert !std.json.encode(account.shown()).contains("nobody") && !"${account.keys.get_cloned("token")}".contains("nobody")
+    assert account.key("token") == "a key nobody may see" && account.key("other") == ""
+}
+
+test "save refuses mismatched provider prefixes, malformed account IDs and blank names without writing" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-accounts-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for (platform, id, name) in [
+            ("x", "instagram:123", "@harbor"), ("youtube", "x:123", "Harbor"), ("x", "x:", "@harbor")
+            ("x", "x:1 2", "@harbor"), ("x", "x:1\n2", "@harbor"), ("x", "", "@harbor"), ("", "x:1", "@harbor")
+            ("x:y", "x:y:1", "@harbor"), ("x", "x:1", "   ")
+        ] {
+            let refused = (try save(home, platform, new(id, name, "secret"))).err()
+            assert refused is .Some(r) && r.code == "ACCOUNT_MISMATCH"
+        }
+        assert !std.sys.Fs.exists(file(home))? && all(home)?.is_empty()
+    }
+}

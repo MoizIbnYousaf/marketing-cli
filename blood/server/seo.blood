@@ -1,0 +1,209 @@
+/// The Search page: `GET /api/seo` and the actions behind its buttons. The rules are in [[core.seo]], the same ones as for
+/// `mktg seo` in a terminal.
+namespace server.seo
+
+const FIX: str = "GET /api/seo says what is there and what comes next"
+
+// --- The check of the site that goes on
+
+/// How many pages are read, and of how many that are known by now.
+@derive(std.Json, std.Copy)
+pub struct Far { pub read: u64, pub of: u64 }
+
+/// Only one at a time, because a site is asked one page a second. It takes minutes, so the answer does not wait for it
+/// and [[work]] does it.
+pub shareable service Check {
+    /// `false`: one goes on already.
+    fn begin(p: core.seo.Plan) -> bool
+    /// What was begun and nobody does yet.
+    fn take() -> Option<core.seo.Plan>
+    fn reads(far: Far)
+    /// `trouble`: why nothing was found out.
+    fn over(trouble: Option<str>)
+    fn far() -> Option<Far>
+    fn trouble() -> Option<str>
+}
+struct Going { plan: Option<core.seo.Plan>, far: Option<Far>, trouble: Option<str> }
+pub layer Check.One: Check {
+    let one: std.sync.Mutex<Going> = std.sync.Mutex.new<Going>(Going { plan: .None, far: .None, trouble: .None })
+    fn begin(p: core.seo.Plan) -> bool {
+        std.sync.Mutex.with(one, { mut g =>
+            if g.far is .Some(_) { return false }
+            g = Going { plan: .Some(p.clone()), far: .Some(Far { read: 0, of: 0 }), trouble: .None }
+            true
+        })
+    }
+    fn take() -> Option<core.seo.Plan> { std.sync.Mutex.with(one, { mut g => let p = g.plan.clone(); g.plan = .None; p }) }
+    fn reads(far: Far) { std.sync.Mutex.with(one, { mut g => g.far = .Some(far) }) }
+    fn over(trouble: Option<str>) { std.sync.Mutex.with(one, { mut g => g = Going { plan: .None, far: .None, trouble: trouble.clone() } }) }
+    fn far() -> Option<Far> { std.sync.Mutex.with(one, { g => g.far }) }
+    fn trouble() -> Option<str> { std.sync.Mutex.with(one, { g => g.trouble.clone() }) }
+}
+
+pub fn check_site(a: server.asked.Asked) -> http.Response needs { Check, core.World, server.live.Shows, std.sys.Env } fails { core.Refusal } {
+    if Check.far() is .Some(_) { fail busy() }
+    // The person sees the address on the button they press. So for them, and only them, it may be on their own computer.
+    let p = core.seo.plan_check(core.Place.root(), .None, (a.number("pages") ?? 0).to_u64(), a.is_person) catch { r => fail no(r) }
+    if !a.dry {
+        if !Check.begin(p) { fail busy() }
+        server.live.show("seo-checking", Checking { checking: Check.far() })
+    }
+    a.changed(200, std.json.encode(Begun { address: p.address.clone(), most: p.most }))?
+}
+@derive(std.Json)
+struct Begun { address: str, most: u64 }
+@derive(Copy, std.Json)
+struct Checking { checking: Option<Far> }
+priv fn busy() -> core.Refusal { core.Refusal { code: "CONFLICT", exit: 2, message: "The site is being checked already", fixes: ["GET /api/seo says how far it is"] } }
+
+bundle Works = { Check, core.site.visit.Web, core.sources.Asks, server.live.Shows, server.turns.Turns, ground.cmem.CMemory, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+const MINUTE: i64 = 60_000_000_000
+const DAY: i64 = 86_400_000_000_000
+
+/// Until Studio stops: the checks that were asked for, and once a day whether the person's week is over.
+pub fn work() needs { Works } {
+    let next = std.sys.Clock.wall().ns + MINUTE
+    while !std.tasks.scope_cancelled() {
+        if Check.take() is .Some(p) { check(p) }
+        if std.sys.Clock.wall().ns >= next {
+            next = std.sys.Clock.wall().ns + DAY
+            weekly() catch { r => server.sending.say("The weekly look at Search", r) }
+        }
+        std.time.sleep(std.time.millis(100))
+    }
+}
+
+fn check(p: core.seo.Plan) needs { Works } {
+    let last = std.sys.Clock.wall().ns
+    let did = try p.check(core.Place.root(), { read, of =>
+        last = std.sys.Clock.wall().ns
+        Check.reads(Far { read, of })
+        server.live.show("seo-checking", Checking { checking: .Some(Far { read, of }) })
+    })
+    server.turns.Turns.wrote(last)
+    Check.over(if did is .Err(r) { .Some(r.message.clone()) } else { .None })
+    server.live.show("seo-checking", Checking { checking: .None })
+    changed()
+}
+
+/// What the person turned on, when it is a week old. The places are looked up only when their price fits the limit.
+fn weekly() needs { Works } fails { core.Refusal } {
+    let due = core.seo.due(core.Place.root())?
+    if due.site is .Some(p) && Check.begin(p) { let _ = Check.take(); check(p) }
+    if due.places {
+        let from = std.sys.Clock.wall().ns
+        defer server.turns.Turns.wrote(from)
+        match core.seo.check_places(core.Place.root())? {
+            .Got(_) => changed()
+            .No(no) => std.sys.Stdio.eprintln("Your places were not looked up this week: ${no.say}")
+        }
+    }
+}
+
+// --- What is kept in .seo/
+
+priv fn changed() needs { server.live.Shows } { server.live.show("seo-changed", server.live.Nothing {}) }
+/// Nothing in here is a failure of Studio: it is what the caller sent, or a file of theirs.
+priv fn no(r: core.Refusal) -> core.Refusal {
+    if r.code == "IO_ERROR" { return core.invalid(core.project.reason(r), [FIX.clone()]) }
+    let out = r.clone()
+    if out.fixes.len() == 0 { out.fixes.push(FIX.clone()) }
+    out
+}
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { Check, core.seo.Buying } fails { core.Refusal } {
+    let root = core.Place.root()
+    let look = try { let prices = core.seo.prices(root)?; core.seo.look(root, prices)?.json(prices) } catch { r =>
+        fail core.Refusal { code: "INTERNAL_ERROR", exit: 1, message: if r.code == "IO_ERROR" { core.project.reason(r) } else { r.message.clone() }, fixes: ["Fix the file it names, or delete it to start again"] }
+    }
+    let beside = Beside { checking: Check.far(), trouble: Check.trouble(), countries: core.searches.countries() }
+    a.shown(ground.js.compact(core.shape.merged(look, ground.js.of(beside))))?
+}
+/// `trouble`: why the last check found nothing out. `countries`: where search data exists for.
+@derive(std.Json)
+struct Beside { checking: Option<Far>, trouble: Option<str>, countries: Vec<str> }
+
+bundle Keeps = { core.World, ground.files.Turns, server.live.Shows, std.sys.Env }
+priv fn kept<T: std.Json>(a: server.asked.Asked, now: T) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
+    if !a.dry { changed() }
+    a.changed(200, std.json.encode(now))?
+}
+
+pub fn set(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let wanted = core.seo.Wanted {
+        site: a.maybe("site"), country: a.maybe("country"), follow: a.texts("follow") ?? [], unfollow: a.texts("unfollow") ?? []
+        beside: a.texts("beside") ?? [], not_beside: a.texts("notBeside") ?? []
+    }
+    kept(a, core.seo.change(core.Place.root(), wanted, a.dry) catch { r => fail no(r) })?
+}
+/// Off is for everybody. It may buy something each week, so on is the person's.
+pub fn weekly_look(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let on = core.shape.yes(a.body, "on")
+    if on { a.only_the_person("turn on the weekly look", core.pass_on("seo.weekly"))? }
+    kept(a, core.seo.change(core.Place.root(), .{ weekly: .Some(on) }, a.dry) catch { r => fail no(r) })?
+}
+pub fn drop_idea(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    core.seo.drop_idea(core.Place.root(), a.must("words"), a.dry) catch { r => fail no(r) }
+    kept(a, true)?
+}
+pub fn save(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    core.seo.hand_in(core.Place.root(), a.must("what"), a.must("source"), a.body, a.dry) catch { r => fail no(r) }
+    kept(a, true)?
+}
+pub fn add_export(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let file = std.enc.base64_decode_vec_with(std.bytes.of_str(a.must("data")), .Standard, .Lenient) catch { _ => fail core.invalid("The file did not come in base64", [FIX.clone()]) }
+    let found = core.seo.add_export(core.Place.root(), file, a.dry) catch { r => fail no(r) }
+    kept(a, Added { searches: found.total, clicks: found.clicks })?
+}
+@derive(Copy, std.Json)
+struct Added { searches: f64, clicks: Option<f64> }
+
+// --- What is bought
+
+bundle Buys = { core.World, core.seo.Buying, server.live.Shows, std.tasks.Tasks }
+@derive(std.Json)
+struct Answered<T: std.Json> { got: Option<T>, say: Option<str> }
+
+/// A dry run says what it would cost at the most, or what is in the way.
+priv fn price(a: server.asked.Asked, part: core.seo.Part) -> http.Response needs { core.seo.Buying } fails { core.Refusal } {
+    a.shown(std.json.encode(core.seo.price_now(core.Place.root(), part) catch { r => fail no(r) }))?
+}
+priv fn answer<T: std.Json + std.Clone>(a: server.asked.Asked, came: core.seo.Bought<T>) -> http.Response needs { server.live.Shows } fails { core.Refusal } {
+    match came {
+        .Got(got) => {
+            changed()
+            a.shown(std.json.encode(Answered<T> { got: .Some(got.clone()), say: .None }))?
+        }
+        .No(n) => match n.why {
+            .Nothing => a.shown(std.json.encode(Answered<T> { got: .None, say: .Some(n.say.clone()) }))?
+            .Failed => fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: n.say.clone(), fixes: [n.fix.clone() ?? "Try again in a few minutes"] }
+            _ => fail core.Refusal { code: "CONFLICT", exit: 2, message: n.say.clone(), fixes: [n.fix.clone() ?? "Ask the person to look at Search in Studio"] }
+        }
+    }
+}
+
+pub fn check_found(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
+    if a.dry { return price(a, .Found)? }
+    answer(a, core.seo.check_found(core.Place.root()) catch { r => fail no(r) })?
+}
+pub fn check_places(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
+    if a.dry { return price(a, .Places)? }
+    answer(a, core.seo.check_places(core.Place.root()) catch { r => fail no(r) })?
+}
+pub fn find_ideas(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
+    if a.dry { return price(a, .Ideas)? }
+    answer(a, core.seo.find_ideas(core.Place.root(), a.must("words")) catch { r => fail no(r) })?
+}
+pub fn check_others(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
+    if a.dry { return price(a, .Others)? }
+    answer(a, core.seo.check_others(core.Place.root()) catch { r => fail no(r) })?
+}
+pub fn check_links(a: server.asked.Asked) -> http.Response needs { Buys } fails { core.Refusal } {
+    let other: Option<str> = .None
+    if a.maybe("site") is .Some(typed) {
+        let .Some(address) = core.site.address.typed(typed) else { fail core.invalid("\"${ground.text.first_units(typed, 80)}\" is not the address of a site", [FIX.clone()]) }
+        other = .Some(core.site.address.site_of(address))
+    }
+    if a.dry { return price(a, .Links)? }
+    answer(a, core.seo.check_links(core.Place.root(), other) catch { r => fail no(r) })?
+}

@@ -1,0 +1,11 @@
+namespace ground.letters
+
+test "a page is read in the alphabet that it says, by any of its names" {
+    provide { std.os.Libc, ground.text.Icu } {
+        for (name, bytes, want) in [
+            ("windows-1251", [0xcau8, 0xee, 0xf4, 0xe5].to_vec(), "Кофе"), ("x-cp1251", [0xcau8].to_vec(), "К"), ("KOI8-R", [0xebu8, 0xcf, 0xc6, 0xc5].to_vec(), "Кофе"), ("ISO-8859-1", [0x43u8, 0x61, 0x66, 0xe9, 0x80].to_vec(), "Café€")
+            ("latin2", [0xb3u8].to_vec(), "ł"), ("shift_jis", [0x93u8, 0xa4].to_vec(), "豆"), ("gb2312", [0xb6u8, 0xb9].to_vec(), "豆"), ("euc-kr", [0xc4u8, 0xe1].to_vec(), "콩"), ("big5", [0xa8u8, 0xa7].to_vec(), "豆"), ("utf8", [0xc3u8, 0xa9].to_vec(), "é")
+        ] { std.test.assert_eq(name, read(bytes, name), Option<str>.Some(want.clone())) }
+        assert read([65], "no-such-alphabet") is .None && read([65], "") is .None && read([], "windows-1251") == .Some("")
+    }
+}

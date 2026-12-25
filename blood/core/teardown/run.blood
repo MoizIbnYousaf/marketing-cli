@@ -1,0 +1,243 @@
+/// What to ask for one brand, what it costs, and asking it.
+namespace core.teardown
+
+/// Everything known about a brand so far. Without a name, like-yours.json or the address gives one.
+pub fn facts(domain: str, now: Known) -> Facts needs { Reads } fails { core.Refusal } {
+    let (saved, like, ledger) = (known(domain)?, like_yours()?, core.folder.read(folder_of(domain))?)
+    let keep: Vec<Kept> = if like is .Some(l) { l.keep.clone() } else { [] }
+    let kept: Option<Kept> = .None
+    for k in keep { if k.domain == domain { kept = .Some(k.clone()); break } }
+    let own_name = domain[0..ground.text.place(domain, ".") ?? domain.len()].clone()
+    let listed: Option<str> = if kept is .Some(k) { .Some(k.brand.clone()) } else { .None }
+    let brand = now.name.clone() ?? saved.name.clone() ?? listed ?? read.capital(own_name)
+    let search = if kept is .Some(k) && k.search is .Some(s) { s.clone() } else { brand.clone() }
+    let home: Option<HomeFacts> = .None
+    if core.folder.is_answered(folder_of(domain), ledger, "home") {
+        let h = home_in(core.folder.answer(folder_of(domain), "home") ?? .Null, domain)
+        for (n, at) in saved.accounts.entries() { h.accounts.insert(n.clone(), at.clone()) }
+        for (n, at) in now.accounts.entries() { h.accounts.insert(n.clone(), at.clone()) }
+        home = .Some(h)
+    }
+    let together: Vec<Beside> = if kept is .Some(_) { [Beside { brand: k.brand.clone(), domain: k.domain.clone(), search: k.typed() } for k in keep] } else { [.{ brand: brand.clone(), domain: domain.clone(), search: search.clone() }] }
+    let (country, question): (str, Option<str>) = if like is .Some(l) { (l.country.clone(), .Some(l.question.clone())) } else { (core.seo.read(core.Place.root())?.country, .None) }
+    .{ brand, search, domain: domain.clone(), country, question, together, home }
+}
+
+/// Where an answer is kept. A shared one is named after its question, so that other brands or another question are asked
+/// anew.
+priv fn place_of(c: Call, f: Facts, asking: Asking) -> (str, str) needs { ground.hash.CommonCrypto } {
+    if c.shared && asking is .Send { request } { return (TOGETHER.clone(), "${c.id.id()}-${ground.hash.sha256(std.bytes.of_str(ground.js.compact(request.input())))[0..8]}") }
+    (folder_of(f.domain), c.id.id())
+}
+
+/// Open: not asked yet. Waits: it takes the home page first. None: this brand has no such thing. The rest is how it ended.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Standing { Open, Waits, None, Done, Empty, Terms, Failed }
+
+@derive(std.Json)
+pub struct Planned {
+    pub id: Id
+    pub kind: Kind
+    pub what: str
+    pub via: Via
+    /// The tool and what to send it. Null while it depends on the home page, or when there is nothing to ask.
+    pub tool: Option<str>
+    pub input: std.json.Value
+    pub credits: f64
+    pub shared: bool
+    pub state: Standing
+    /// Whether this computer can ask it now.
+    pub here: bool
+    pub note: Option<str>
+    /// Where a person can look instead.
+    pub look: str
+}
+
+pub fn plan_calls(f: Facts, connection: core.firecrawl.Connection) -> Vec<Planned> needs { Reads } fails { core.Refusal } {
+    let (own, shared) = (core.folder.read(folder_of(f.domain))?, core.folder.read(TOGETHER)?)
+    let out: Vec<Planned> = []
+    for c in CALLS {
+        let asking = c.asks(f)
+        let (folder, key) = place_of(c, f, asking)
+        let ledger = if folder == TOGETHER { shared } else { own }
+        let entry = ledger.calls.lookup(key)
+        let is_here = core.folder.is_answered(folder, ledger, key)
+        let state: Standing = match asking { .None { .. } => .None, .Wait => .Waits, _ => .Open }
+        if entry is .Some(e) && (is_here || e.state != .Done) { state = match e.state { .Done => .Done, .Empty => .Empty, .Terms => .Terms, .Failed => .Failed } }
+        let price = if is_here || asking is .None { .. } { 0.0 } else if asking is .Send { request } { core.folder.price(request, c.credits, connection, []) } else if connection.level == .All { c.credits } else { 0.0 }
+        out.push(.{
+            id: c.id, kind: c.kind, what: c.what.clone(), via: c.via, credits: price, shared: c.shared, state, look: c.look(f)
+            tool: if asking is .Send { request: .Tool { tool, .. } } { .Some(tool.clone()) } else { .None }
+            input: match asking {
+                .Collect { args } => object([("args", core.shape.of(args))])
+                .Send { request } => match request { .Tool { input, .. } => input.clone(), .Page { url, country } => object([("url", word(url)), ("country", word(country))]), .Search { query, limit } => object([("query", word(query)), ("limit", ground.js.of(limit))]) }
+                _ => .Null
+            }
+            here: match asking { .Collect { .. } => connection.level != .Pasted, .Send { request } => core.folder.can_send(request, connection), _ => connection.level == .All || (connection.level == .Free && c.via != .Tool) }
+            note: if asking is .None { why } { .Some(why.clone()) } else if entry is .Some(e) { e.say.clone() } else { .None }
+        })
+    }
+    out
+}
+
+// --- Asking
+
+/// What this computer can reach. Whoever says less than it has gets less.
+pub fn connected(level: Option<core.firecrawl.Level>) -> core.firecrawl.Connection needs { core.sources.Asks } fails { core.Refusal } {
+    if level == .Some(.Pasted) { return .{ level: .Pasted, firecrawl: "missing", version: .None, credits_left: .None, say: "Nothing is fetched: only what you save is used", fix: .None } }
+    let found = core.firecrawl.connect()?
+    if level == .Some(.Free) && found.level == .All { found.level = .Free; found.say = "Asked to work without the account, so only pages, search and public records are read" }
+    found
+}
+
+/// Hears each answer as it comes.
+pub shareable service Tells { fn done(line: str) }
+
+@derive(std.Json)
+pub struct Told { pub id: Id, pub what: str, pub state: core.folder.State, pub credits: f64, pub say: Option<str>, pub link: Option<str> }
+@derive(std.Json)
+pub struct LeftOut { pub id: Id, pub what: str, pub because: core.folder.Because, pub credits: f64, pub say: str, pub look: str }
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct Spent { pub now: f64, pub in_all: f64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report { pub asked: Vec<Told>, pub left_out: Vec<LeftOut>, pub spent: Spent, pub limit: f64 }
+
+/// `max`: counts everything that teardowns have cost in this project, so asking twice never passes it. `only`: these
+/// calls, and the home page. `package`: where the collectors lie.
+pub struct Going { pub max: f64, pub connection: core.firecrawl.Connection, pub known: Known, pub only: Option<Vec<str>>, pub package: str }
+
+pub bundle Asks = { core.sources.Asks, std.sys.Env, std.tasks.Tasks, Tells }
+
+/// Asks everything that is still open.
+pub fn run(domain: str, g: Going) -> Report needs { Asks } fails { core.Refusal } { one_at_a_time({ => run_now(domain, g)? })? }
+
+priv fn run_now(domain: str, g: Going) -> Report needs { Asks } fails { core.Refusal } {
+    let before = prepare(domain, g.known)?
+    let already = spent()?
+    let tools: Vec<str> = []
+    for c in CALLS { if c.asks(before) is .Send { request: .Tool { tool, .. } } { tools.push(tool.clone()) } }
+    let caller = core.folder.caller(SPENT_ON, g.max, paid_folders(), tools, g.connection)?
+    let done = Report { asked: [], left_out: [], spent: .{ now: 0.0, in_all: 0.0 }, limit: g.max }
+    ask_one(CALLS[0], before, g, mut caller, mut done)?
+    let f = facts(domain, Known {})?
+    let (first, second, third, asked) = (on_line(.Archive, g), on_line(.Brand, g), on_line(.Records, g), on_line(.Firecrawl, g))
+    let broke: Option<core.Refusal> = .None
+    let (archive, brand, records) = scope {
+        let a = fork { collect_line(first, f, g) }
+        let b = fork { collect_line(second, f, g) }
+        let r = fork { collect_line(third, f, g) }
+        for c in asked { ask_one(c, f, g, mut caller, mut done) catch { r => { broke = .Some(r); break } } }
+        (a.join_ok(), b.join_ok(), r.join_ok())
+    }
+    if broke is .Some(r) { fail r.clone() }
+    for one in [archive, brand, records] {
+        for t in one.asked { done.asked.push(t.clone()) }
+        for l in one.left_out { done.left_out.push(l.clone()) }
+        if one.broke is .Some(r) { fail r.clone() }
+    }
+    done.spent = .{ now: caller.spent(), in_all: core.money.clean(already + caller.spent()) }
+    done
+}
+
+/// The home page was asked first, whatever the line.
+priv fn on_line(line: Line, g: Going) -> Vec<Call> { [c.clone() for c in CALLS if c.id != .Home && c.line == line && (g.only is .None || (g.only ?? []).contains(c.id.id()))] }
+
+/// What came of one line of collectors, and what stopped it.
+struct Lined { asked: Vec<Told> = [], left_out: Vec<LeftOut> = [], broke: Option<core.Refusal> = .None }
+priv fn collect_line(calls: [Call], f: Facts, g: Going) -> Lined needs { core.Place, core.sources.Settings, ground.files.Turns, Tells } {
+    let out = Lined {}
+    for c in calls {
+        let .Collect { args } = c.asks(f) else { continue }
+        if g.connection.level == .Pasted { out.left_out.push(.{ id: c.id, what: c.what.clone(), because: .Here, credits: 0.0, say: g.connection.say.clone(), look: c.look(f) }); continue }
+        let (folder, key) = (folder_of(f.domain), c.id.id())
+        let came = core.folder.free(folder, key, object([("args", core.shape.of(args))]), { => collect(g.package, args) }) catch { core.Refusal { code, exit, message, fixes, yes } => { out.broke = .Some(core.Refusal { code, exit, message, fixes, yes }); return out } }
+        if came is .Kept { entry, now: true } { out.asked.push(told(c, f, entry)) }
+    }
+    out
+}
+
+priv fn ask_one(c: Call, f: Facts, g: Going, mut caller: core.folder.Caller, mut done: Report) needs { Asks } fails { core.Refusal } {
+    let asking = c.asks(f)
+    let .Send { request } = asking else { return }
+    let (folder, key) = place_of(c, f, asking)
+    match caller.ask(.{ folder, key, request: request.clone(), credits: c.credits })? {
+        .Kept { entry, now } => if now { done.asked.push(told(c, f, entry)) }
+        .LeftOut { because, credits, say } => done.left_out.push(.{ id: c.id, what: c.what.clone(), because, credits, say: say.clone(), look: c.look(f) })
+    }
+}
+priv fn told(c: Call, f: Facts, e: core.folder.Entry) -> Told needs { Tells } {
+    let why = if e.say is .Some(s) { " ($s)" } else { "" }
+    let cost = if e.credits > 0.0 { ", ${core.say.commas(e.credits)} ${if e.credits == 1.0 { "credit" } else { "credits" }}" } else { "" }
+    Tells.done("${f.brand}: ${c.what}$why$cost")
+    .{ id: c.id, what: c.what.clone(), state: e.state, credits: e.credits, say: e.say.clone(), link: e.link.clone() }
+}
+
+/// What is known now is written down, so that the next run knows it too.
+priv fn prepare(domain: str, now: Known) -> Facts needs { Reads, ground.files.Turns } fails { core.Refusal } {
+    let (saved, f) = (known(domain)?, facts(domain, now)?)
+    let _ = spent()?
+    keep_raw_out()?
+    let accounts = saved.accounts.clone()
+    for (n, at) in now.accounts.entries() { accounts.insert(n.clone(), at.clone()) }
+    core.project.write_json(core.Place.root(), "${folder_of(domain)}/brand.json", std.json.encode(Known { name: .Some(f.brand.clone()), accounts }))?
+    f
+}
+
+const COLLECTOR: str = "skills/reverse-engineer-marketing/scripts/teardown.mjs"
+priv fn failed(say: str) -> core.firecrawl.Answer { .Failed { say: say.clone(), credits: 0.0, unsure: false, stop: false } }
+/// Runs one free collector: it reads public pages and records, and answers with one JSON.
+priv fn collect(package: str, args: [str]) -> core.firecrawl.Answer needs { core.sources.Settings, std.sys.Fs, std.sys.Process } {
+    let script = "$package/$COLLECTOR"
+    if !core.disk.is_file(script) { return failed("The free collectors are not here ($COLLECTOR). Run mktg update") }
+    let all: Vec<str> = [script]
+    for a in args { all.push(a.clone()) }
+    let env = core.sources.Settings.all()
+    let ran = ground.programs.run(ground.programs.resolve("node", env), all, 300_000, .Some(env))
+    if ran.timed_out { return failed("no answer came back in time") }
+    let .Some(answer) = ground.js.or_none(ran.out) else { return failed(if ran.code is .None { "node is not on this computer" } else { "the collector wrote no answer" }) }
+    if core.shape.text(answer, "error") is .Some(e) { return failed(core.say.one_line(e, 240)) }
+    .Done { answer: answer.clone(), credits: 0.0 }
+}
+
+// --- What somebody else brought
+
+/// What came of a call that somebody else made.
+pub enum Brought { File { path: str }, Empty, Failed { why: str }, Terms { link: str } }
+const MAX_FILE: u64 = 20_000_000
+
+priv fn read_brought(c: Call, b: Brought, credits: f64) -> core.firecrawl.Answer needs { std.sys.Fs } fails { core.Refusal } {
+    let path = match b {
+        .Terms { link } => return .Terms { say: "A person has to accept the provider's terms first", link: .Some(link.clone()) }
+        .Failed { why } => return .Failed { say: why.clone(), credits, unsure: false, stop: false }
+        .Empty => return .Empty { credits, say: "It answered, and there was nothing" }
+        .File { path } => path.clone()
+    }
+    let size = core.disk.size(path) ?? fail core.invalid("$path is not a file", [])
+    if size > MAX_FILE { fail core.invalid("$path is larger than ${MAX_FILE / 1_000_000} MB", []) }
+    match core.firecrawl.read_saved(core.disk.text(path)? ?? "") {
+        .Done { answer, credits: said } => {
+            let whole = if core.shape.text(answer, "text") is .Some(words) && c.from_words(words) is .Some(read) { read.clone() } else { answer.clone() }
+            .Done { answer: whole, credits: if credits > 0.0 { credits } else { said } }
+        }
+        .Empty { credits: said, say } => .Empty { credits: if credits > 0.0 { credits } else { said }, say: say.clone() }
+        .Failed { say, credits: said, unsure, stop } => .Failed { say: say.clone(), credits: if credits > 0.0 { credits } else { said }, unsure, stop }
+        .Terms { say, link } => .Terms { say: say.clone(), link: link.clone() }
+    }
+}
+
+/// Keeps an answer that somebody else fetched: an agent with its own tools, or a person who pasted what they saw.
+pub fn save(domain: str, id: str, b: Brought, credits: f64, by: core.folder.By, now: Known, dry: bool) -> core.folder.State needs { Reads, ground.files.Turns } fails { core.Refusal } {
+    let c = call_named(id) ?? fail core.invalid("There is no call named \"${ground.text.first_units(id, 60)}\". Calls: ${names_of_calls()}", [])
+    let answer = read_brought(c, b, credits)?
+    if answer is .Done { answer: whole, .. } && whole.get_view(c.has) is .None { fail core.invalid("That is not what this call answers with: \"${c.has}\" is not in it. Add what you saw yourself, as findings and pieces: mktg teardown build $domain --input <json>", []) }
+    let state: core.folder.State = match answer { .Done { .. } => .Done, .Empty { .. } => .Empty, .Terms { .. } => .Terms, .Failed { .. } => .Failed }
+    if dry { return state }
+    let f = prepare(domain, now)?
+    let asking = c.asks(f)
+    let (folder, key) = place_of(c, f, asking)
+    let _ = core.folder.bring(folder, key, asking.input(), answer, by, SPENT_ON)?
+    state
+}

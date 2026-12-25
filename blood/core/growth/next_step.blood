@@ -1,0 +1,306 @@
+/// All of the next step: what to do, what to ask, what to read first, and the command that saves it.
+namespace core.growth
+
+@derive(std.Json)
+pub struct Sign { pub stage: Stage, pub sign: str }
+@derive(std.Json)
+pub struct Titled { pub id: str, pub title: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct NextStep {
+    pub step: str
+    /// "owner": show them, and wait.
+    pub who: str
+    pub say: str
+    @std.Json(rename: "do") pub how: Vec<str>
+    @std.Json(omit_empty) pub ask: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub sums: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub stages: Option<Vec<Sign>> = .None
+    @std.Json(omit_empty) pub skills: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub show: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub claims: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub message: Option<Message> = .None
+    @std.Json(omit_empty) pub proof: Option<str> = .None
+    @std.Json(omit_empty) pub limits: Option<str> = .None
+    @std.Json(omit_empty, rename: "move") pub at: Option<str> = .None
+    @std.Json(omit_empty) pub moves: Option<Vec<Titled>> = .None
+    @std.Json(omit_empty) pub until: Option<str> = .None
+    pub command: Option<str> = .None
+}
+
+/// The skills that repair a stage. tests/growth.test.ts looks whether each of them ships.
+priv fn Growth.skills_for(g: Growth, stage: Stage) -> Vec<str> {
+    let all: Vec<str> = match stage {
+        .Reach => ["lead-generation", "social-campaign", "seo-content", "startup-launcher", "off-page-seo", "ads"]
+        .Act => ["page-cro", "positioning-angles", "direct-response-copy", "lead-magnet"]
+        .Buy => ["conversion-flow-cro", "email-sequences", "pricing-strategy", "direct-response-copy"]
+        .Stay => ["churn-prevention", "email-sequences", "referral-program"]
+    }
+    // Ads take money. Where there is none to spend, nobody is sent there.
+    let money = g.business is .Some(b) && (b.monthly_budget ?? 0.0) > 0.0
+    [s.clone() for s in all if money || s != "ads"]
+}
+
+priv fn sign_of(stage: Stage) -> Sign {
+    .{ stage, sign: match stage {
+        .Reach => "Too few of the right people ever see this. Almost every customer came from someone the owner knows."
+        .Act => "The right people arrive and leave without signing up, booking or asking."
+        .Buy => "People try it or ask about it, then do not buy."
+        .Stay => "Customers leave, so new ones only fill the gap."
+    } }
+}
+
+pub fn Growth.next_step(g: Growth, today: str) -> NextStep needs { ground.text.Icu } {
+    let n = g.next(today)
+    let out = NextStep { step: n.step.clone(), who: n.who.clone(), say: n.say.clone(), how: [] }
+    match n.step {
+        "goal" => g.fill_goal(mut out)
+        "gap" => g.fill_gap(mut out, n)
+        "numbers" => g.fill_numbers(mut out, today)
+        "focus" => g.fill_focus(mut out, today)
+        "plan" => g.fill_plan(mut out)
+        "wait" => g.fill_wait(mut out, n)
+        "move" => if n.planned is .Some(id) && g.in_plan(id) is .Some(p) { g.fill_agreed(mut out, p, today) } else { g.fill_move(mut out, today) }
+        _ => { for m in g.moves { if n.at == .Some(m.id.clone()) { g.fill_one(mut out, m, today) } } }
+    }
+    out
+}
+
+priv fn Growth.fill_goal(g: Growth, mut out: NextStep) {
+    out.how = ["Read the project first: README, home page, pricing, docs, and any analytics you can open. Note what you already know."]
+    if g.said_goal is .Some(said) { out.how.push("They already said the goal is \"$said\". Ask only for the number or date that is missing.") }
+    out.how.push("Ask the owner only what you could not find, all in one message.")
+    out.how.push("Save their answers. Never fill a gap with a guess.")
+    out.ask = .Some([
+        "What result do you want, as one number, and by what date?"
+        "How many customers do you have today, where did they come from, and what did the last few do just before they bought?"
+        "In the last 30 days, how many people found you, took the first step, paid, and left? \"I don't know\" is fine."
+        "How many hours a week can you give this, and how much money a month?"
+        "Is there anything I must not say or do?"
+    ])
+    out.command = .Some(Step.Goal.command(.None))
+}
+
+/// The work itself, for whoever does it. After a yes this is all they get: no question.
+priv fn Growth.fill_gap(g: Growth, mut out: NextStep, n: Next) {
+    let .Some(p) = g.in_plan(n.planned ?? "") else { return }
+    let work = p.gap_work()
+    out.how = work.0
+    out.command = .Some(work.1)
+}
+/// What to do about a gap that they said yes to, and the command that says it is there.
+pub fn Planned.gap_work(p: Planned) -> (Vec<str>, str) {
+    let part = if p.gap() is .Some((part, _)) { part } else { "" }
+    ([
+        core.say.sentence(p.ours)
+        "Show it to them when it is there: a page, a picture or a video with mktg show <file> --as <you>. Ask nothing before."
+        "Their part: ${core.say.sentence(p.needs)}"
+        "Something that goes public or to people still needs their yes to the finished thing."
+        if p.once { "Once it is there, say so with the command." } else { "When the first of it is out, the command says how you both see whether it works." }
+    ], if p.once { "mktg notebook done $part --input - --json" } else { "mktg grow --json" })
+}
+
+priv fn Growth.fill_numbers(g: Growth, mut out: NextStep, today: str) needs { ground.text.Icu } {
+    out.how = [
+        "Read the numbers from the tools you can open. Ask the owner for the rest."
+        "Use the same source and the same number of days each time."
+        "Write null for anything nobody knows. Never estimate."
+    ]
+    if g.latest() is .Some(_) { out.sums = .Some(g.sums(today)) }
+    out.command = .Some(Step.Numbers.command(.None))
+}
+
+priv fn Growth.fill_focus(g: Growth, mut out: NextStep, today: str) needs { ground.text.Icu } {
+    out.how = [
+        "Read the sums. Find the first stage that is broken, starting from the end: staying, paying, the first step, being found."
+        "When the counts are too small to judge a rate, the problem is usually being found. Look at where the last customers came from. If nobody knows, say so and go on; do not ask a second time."
+        "Choose one stage. Tell the owner which, with the counts that point to it."
+    ]
+    out.sums = .Some(g.sums(today))
+    out.stages = .Some([sign_of(.Stay), sign_of(.Buy), sign_of(.Act), sign_of(.Reach)])
+    out.command = .Some(Step.Focus.command(.None))
+}
+
+priv fn Growth.fill_plan(g: Growth, mut out: NextStep) {
+    let change = g.planned(.Feedback)
+    if change.len() > 0 {
+        for p in change { if p.answer is .Some(a) { out.how.push("${p.id}: ${a.by} said \"${a.words ?? ""}\"") } }
+        out.how.push("Change only what they asked for, and keep the id. Then show it again. Their yes to the other moves stays.")
+        out.moves = .Some([Titled { id: p.id.clone(), title: p.title.clone() } for p in change])
+        out.command = .Some(Step.Propose.command(.None))
+        return
+    }
+    let waiting = g.planned(.Shown)
+    out.how = ["Show the owner the plan. In Studio they answer with a button: mktg studio do screen.open --as <you> --json '{\"page\":\"plan\"}'. Without Studio it is marketing/plan.html. Say for each move who it worked for, what it takes and when you stop."]
+    for p in waiting { out.how.push("${p.id}: ${p.title}. ${g.takes(p.needs, p.minutes, p.cost)}") }
+    out.how.push("Then wait. Save each answer with their exact words. A yes is theirs to give, and an answer to one move is not an answer to the others.")
+    out.show = .Some(["marketing/plan.html"])
+    out.moves = .Some([Titled { id: p.id.clone(), title: p.title.clone() } for p in waiting])
+    if waiting.get_cloned(0) is .Some(first) { out.command = .Some(Step.Answer.command(.Some(first.id.clone()))) }
+}
+
+priv fn news_line(id: str) -> str { "When the owner has news about what is out, save it: ${Step.Progress.command(.Some(id.clone()))}" }
+
+/// `.None` when nobody has said how many hours there are.
+priv fn Growth.hours_left(g: Growth, today: str) -> Option<f64> {
+    let .Some(b) = g.business else { return .None }
+    let .Some(hours) = b.hours_per_week else { return .None }
+    .Some(std.num.max(0.0, to_a_tenth(hours - g.minutes_this_week(today) / 60.0)))
+}
+
+priv fn Growth.fill_move(g: Growth, mut out: NextStep, today: str) needs { ground.text.Icu } {
+    let .Some(b) = g.business else { return }
+    let .Some(focus) = g.focus else { return }
+    let hours = b.hours_per_week ?? 0.0
+    let time = match g.hours_left(today) {
+        .None => "the time they have (nobody has said how much, so ask)"
+        .Some(left) => if left < hours { "the ${said_number(left)} hours left this week" } else { "${said_number(left)} hours a week" }
+    }
+    let money = match b.monthly_budget {
+        .None => "no money until they say what may be spent", .Some(n) if n > 0.0 => "a budget of ${b.currency}${said_number(n)} a month", _ => "no budget"
+    }
+    let live = g.live()
+    for m in live { out.how.push(news_line(m.id)) }
+    if g.moves.view_of().any({ m => m.result is .Some(_) }) { out.how.push("Read what was already tried in marketing/GROWTH.md, and brand/learnings.md. Do not repeat a move that fell short without changing it.") }
+    if live.len() > 0 { out.how.push("Count something only the new move can change, so you can tell the two apart.") }
+    out.how.push("Think of three moves that fit $time and $money. Doing it by hand counts: introductions, visits, calls.")
+    out.how.push("Let one of the three use what is known about the people who already bought: ${core.say.sentence(b.customers)}")
+    out.how.push("When the sums say the goal is far off its pace, tell the owner, and prefer a move big enough to matter.")
+    out.how.push("Recommend the one most likely to change the number soonest. Say in one line why the other two lost, and save that with it.")
+    out.how.push("Look for the strongest reason it would fail. If the move costs money or takes more than a week of the owner's hours, have a new agent argue against it first.")
+    out.how.push("Set the number that means it worked, the date, and what would make you stop. Write the three lines of its message, so the owner has something to say yes to.")
+    out.sums = .Some(g.sums(today))
+    out.skills = .Some(g.skills_for(focus.stage))
+    out.command = .Some(Step.Move.command(.None))
+}
+
+/// The owner chose this one in the plan, so nothing is weighed again.
+priv fn Growth.fill_agreed(g: Growth, mut out: NextStep, p: Planned, today: str) needs { ground.text.Icu } {
+    for m in g.live() { out.how.push(news_line(m.id)) }
+    out.how.push("Read it in marketing/plan.json, and open every link in its proof. It differs from theirs like this: ${core.say.sentence(p.ours)}")
+    out.how.push("Give it a number and a date that match its sign: ${core.say.sentence(p.sign)} Stop when: ${core.say.sentence(p.stop)}")
+    out.how.push("Write the three lines of its message. Take the idea, never their words, pictures, name or claims.")
+    out.how.push("If something has made it the wrong move since they agreed, say so and show the changed one with mktg grow propose. Do not start it.")
+    out.sums = .Some(g.sums(today))
+    out.skills = .Some(g.skills_for(p.stage))
+    out.command = .Some(Step.Move.command(.Some(p.id.clone())))
+}
+
+priv fn Growth.fill_wait(g: Growth, mut out: NextStep, n: Next) {
+    out.until = n.until.clone()
+    out.how = ["Do not start another move now."]
+    if n.at is .Some(id) {
+        out.how.push("Answer replies and fix anything broken in what is already out.")
+        out.how.push("When the owner has news, save it with the command below. It is not a verdict; the result is judged on its date, or as soon as the target is reached.")
+        if n.other_stage { out.how.push("If they have hours left and want to go on, work on a different stage: save a new focus with mktg grow focus.") }
+        out.at = .Some(id.clone())
+        out.command = .Some(Step.Progress.command(.Some(id.clone())))
+    }
+    out.how.push("If the owner asks for one more thing anyway, make it.")
+}
+
+// --- One move, from agreeing what it says to reading what it did
+
+/// What the owner ruled out, as one instruction.
+priv fn Business.ruled(b: Business) -> Option<str> {
+    let parts: Vec<str> = []
+    if b.limits is .Some(l) && l != "" { parts.push(core.say.sentence(l)) }
+    if b.never_say.len() > 0 { parts.push("Never use: ${std.text.join(b.never_say, ", ")}.") }
+    if parts.len() == 0 { .None } else { .Some(std.text.join(parts, " ")) }
+}
+
+priv fn Growth.fill_one(g: Growth, mut out: NextStep, m: Move, today: str) {
+    let .Some(b) = g.business else { return }
+    out.at = .Some(m.id.clone())
+    match out.step {
+        "agree" => m.fill_agree(mut out, b), "approve" => m.fill_approve(mut out, b), "publish" => m.fill_publish(mut out, today)
+        "measure" => m.fill_measure(mut out, today), _ => m.fill_make(mut out, b)
+    }
+    if out.step is "agree" | "approve" | "make" { out.limits = b.ruled() }
+}
+
+priv fn Move.fill_agree(m: Move, mut out: NextStep, b: Business) {
+    // The weeks it really takes, when that is more than one.
+    let weeks = if b.hours_per_week is .Some(h) && h > 0.0 { std.f64.ceil(m.minutes / 60.0 / h) } else { 1.0 }
+    let time = "${said_number(m.minutes)} minutes of their time${if weeks > 1.0 { ", which is ${said_number(weeks)} weeks at ${said_number(b.hours_per_week ?? 0.0)} hours a week" } else { "" }}"
+    let money = if m.cost > 0.0 { " and ${b.currency}${said_number(m.cost)}" } else { "" }
+    let e = m.expect
+    out.message = .Some(m.message.clone())
+    out.how = [
+        "Show the owner the three lines in message: who it is for, the one thing it says, and what proves it."
+        "Add what it takes: $time$money. It worked if \"${e.what}\" goes from ${core.say.of_total(e.from, e.out_of)} to ${core.say.commas(e.to)} by ${e.by}. Then wait."
+        "When there is no proof yet, say \"none yet\". The finished work may then not claim it."
+    ]
+    if b.ruled() is .Some(_) { out.how.push("Check the three lines against their limits before you show them.") }
+    out.how.push("Save it only after they say yes. If they want other words, save those with mktg grow message ${m.id} and show them again.")
+    out.command = .Some(Step.Agree.command(.Some(m.id.clone())))
+}
+
+priv fn Move.fill_make(m: Move, mut out: NextStep, b: Business) {
+    out.how = [
+        if m.skill is .Some(s) {
+            "Load the skill: mktg run $s --with-context --json. Its brief field holds the agreed message, the proof, the owner's limits and the lessons from earlier moves. Where the skill and the brief disagree, the brief wins."
+        } else { "Write down exactly what will be said or done, so it can be checked." }
+        "Save new pieces in marketing/${m.id}/. When the work changes a file the project already has, such as its home page, edit that file itself and list it, without publishing it. Then the file they approve is the file that goes out. When mktg publish sends it, its publish.json and pictures are files of the move too, so that their yes covers them."
+        "Make only what this move needs. Show the real product or a real example; ask the owner for one when you have none."
+        "Claim only what the agreed proof supports: ${core.say.sentence(m.message.proof)}"
+    ]
+    if b.ruled() is .Some(limits) { out.how.push("The owner's limits: $limits") }
+    out.how.push("If a brand file the skill reads is still blank, fill in only the part this move needs, from facts you can point to.")
+    out.how.push("Have someone who did not write it read it: a new agent given only the file, the agreed message, the proof and the limits. Fix what they find, and save who read it and what they found.")
+    if m.skill is .Some(s) { out.skills = .Some([s.clone()]) }
+    out.command = .Some(Step.Made.command(.Some(m.id.clone())))
+}
+
+priv fn Move.fill_approve(m: Move, mut out: NextStep, b: Business) {
+    if m.review is .Some(r) { out.how.push("${r.by} read it and found: ${core.say.sentence(r.found)} Tell the owner.") }
+    out.how.push("Show the owner the exact final text and pictures, in full, and where they will go. Then wait.")
+    let shows = ground.rx.of(r"\.(?:html?|png|jpe?g|webp|gif|svg|avif|mp4|webm|mov|m4v)$", "i")
+    let seen: Vec<str> = [f.clone() for f in m.files if shows.test(f)]
+    if seen.len() > 0 { out.how.push("While Studio is open, they see ${std.text.join(seen, ", ")} there: mktg show <file> --as <you>. When faults come back, they have not seen it. Put those right first.") }
+    if m.claims.len() > 0 { out.how.push("Put the claims beside the proof and say which ones it does not cover. The copy check cannot tell whether they are true."); out.claims = .Some(m.claims.clone()) }
+    let unread: Vec<str> = [f.clone() for f in m.files if !core.readable.can_read(f)]
+    if unread.len() > 0 { let files = std.text.join(unread, ", "); out.how.push("No copy check has read $files. Read the words in it against the proof yourself.") }
+    if b.ruled() is .Some(_) { out.how.push("Read every line against the owner's limits. Tell them it holds, or fix it first.") }
+    out.how.push("Save the yes only when they give it. If they want changes, edit the files and save made again. If they want it to say something else, save the new message. If they rule out a word or a name, save it with mktg grow avoid.")
+    out.show = .Some(m.files.clone())
+    out.proof = .Some(m.message.proof.clone())
+    out.command = .Some(Step.Approve.command(.Some(m.id.clone())))
+}
+
+priv fn Move.fill_publish(m: Move, mut out: NextStep, today: str) {
+    if m.done_by == "owner" {
+        out.how = [
+            "Give the owner the approved files, ready to use, and one line on what to do with them. Then wait."
+            "Tell them what to notice on the way: what people ask, and what makes them say yes or no."
+            "When it is done, save where and when. Then save what they heard with mktg grow progress."
+        ]
+        out.ask = .Some(["Where and when did it go out?", "What have you heard so far?"])
+    } else {
+        if m.long_approved(today) is .Some(_) { out.how.push("Ask that first, and wait. When it is out, save where and when with the command below, and publish nothing.") }
+        out.how.append_move([
+            "Run mktg grow --json again right before you publish. It checks the files are still the ones the owner approved."
+            "Publish exactly what was approved, with mktg publish or the project's own deploy."
+            "Open it where people will see it, and read it there. If it is not what was approved, fix that first."
+            "Save the link and what you saw. Commit marketing/ with the project, so the record is not lost."
+        ])
+    }
+    out.show = .Some(m.files.clone())
+    out.command = .Some(Step.Live.command(.Some(m.id.clone())))
+}
+
+priv fn Move.fill_measure(m: Move, mut out: NextStep, today: str) {
+    let e = m.expect
+    out.how = ["Count \"${e.what}\" the same way as before. It was ${core.say.of_total(e.from, e.out_of)}; ${core.say.commas(e.to)} means it worked. Ask the owner what only they can see."]
+    if m.so_far is .Some(n) {
+        let (got, count) = (if n.got is .Some(x) { said_number(x) } else { "no count" }, if n.count is .Some(x) { said_number(x) } else { "an unknown number" })
+        out.how.push("The last news, on ${core.days.plain(n.on, today)}: $got from $count. ${n.note}")
+    }
+    out.how.push("You agreed to stop if: ${m.stop_if}")
+    out.how.push("Say what you learned as an instruction the next piece of work can follow. A result resting on a handful of people is an early sign, not a rule.")
+    let ask: Vec<str> = ["What is \"${e.what}\" now, and out of how many people or visits?", "Did anyone say why they did it, or why not?"]
+    if !(m.stage is .Buy | .Stay) { ask.push("How many of them went on to pay?") }
+    out.ask = .Some(ask)
+    out.command = .Some(Step.Measure.command(.Some(m.id.clone())))
+}

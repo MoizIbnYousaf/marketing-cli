@@ -1,0 +1,300 @@
+/// `mktg seo`: what is wrong with the site, what people find it for, who links to it and how the others do. The rules
+/// are in [[core.seo]].
+namespace mktg.seo
+
+const NAMES: [str; 16] = ["health", "overview", "fixes", "set", "found", "ideas", "metrics", "places", "links", "others", "save", "indexnow", "status", "link-project", "sync-keywords", "open"]
+/// These take a word after their name.
+const WITH_WORD: [str; 7] = ["health", "fixes", "ideas", "metrics", "links", "save", "indexnow"]
+const NEXT: str = "mktg seo overview --json says what comes next"
+const MOST_FILE: u64 = 20_000_000
+
+/// What a command needs to read a site or to ask a paid source. AI answers, the teardown and leads need the same.
+pub bundle Outside = { mktg.local.Near, core.sources.Asks, core.site.visit.Web, std.tasks.Tasks }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+    let step = c.words.get_cloned(0) ?? "(missing)"
+    if !NAMES.any({ n => n == step }) { fail core.invalid("Unknown seo subcommand: '$step'", ["Available: ${std.text.join(NAMES.to_vec(), ", ")}"]) }
+    c.no_more_than(if WITH_WORD.any({ n => n == step }) { 2 } else { 1 })?
+    let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    provide {
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.calls.Https, core.calls.Kept, core.sources.Settings.Of(settings), core.sources.Known.Here
+    } { go(c, step, c.words.get_cloned(1))? } catch { r => fail plainly(r) }
+}
+
+/// A file of the project that cannot be used is the caller's to mend, like everything else that is refused here.
+priv fn plainly(r: core.Refusal) -> core.Refusal {
+    if r.code == "IO_ERROR" { return core.invalid(core.project.reason(r), [NEXT.clone()]) }
+    let out = r.clone()
+    if out.fixes.len() == 0 { out.fixes.push(NEXT.clone()) }
+    out
+}
+
+priv fn go(c: mktg.call.Call, step: str, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    match step {
+        "health" => health(c, word)?
+        "overview" => overview(root)?
+        "fixes" => fixes(root, word)?
+        "set" => set(c)?
+        "found" => found(c)?
+        "ideas" => ideas(c, word)?
+        "metrics" => metrics(c, word)?
+        "places" => if dry { price(root, .Places, "places")? } else { of_places(core.seo.check_places(root)?)? }
+        "links" => links(c, word)?
+        "others" => others(c)?
+        "save" => save(c, word)?
+        "indexnow" => indexnow(c, word)?
+        "status" => .{ json: json(core.seo.status(root, mktg.catalogs.all(root))?) }
+        "link-project" => link(c)?
+        "sync-keywords" => sync(c)?
+        _ => .{ json: json(core.seo.open(root)?) }
+    }
+}
+
+priv fn json<T: std.Json>(t: T) -> str { ground.js.compact(ground.js.of(t)) }
+
+// --- What a person at a screen reads
+
+priv fn number(n: Option<f64>) -> str { if n is .Some(v) { core.say.commas(v) } else { "unknown" } }
+/// The first twenty.
+priv fn rows(all: Vec<str>) -> str {
+    let out = all.clone()
+    out.truncate(20)
+    if all.len() > 20 { out.push("and ${all.len() - 20} more") }
+    std.text.join(out, "\n")
+}
+priv fn at(place: Option<f64>) -> str { if place is .Some(p) { core.say.commas(p) } else { "not found" } }
+
+// --- What costs money: the price first, with --dry-run
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Costs { dry_run: bool, can: bool, say: str, fix: Option<str> }
+priv fn price(root: str, part: core.seo.Part, command: str) -> mktg.output.Done needs { core.sources.Asks, std.sys.Env } fails { core.Refusal } {
+    let p = core.seo.price_now(root, part)?
+    .{ json: json(Costs { dry_run: true, can: p.can, say: p.say.clone(), fix: p.fix.clone() }), display: .Some(p.say.clone()), help: if p.can { ["mktg seo $command --json"] } else { [] } }
+}
+
+@derive(std.Json)
+struct Nothing { got: Option<str>, say: str }
+/// To be asked and to have nothing is an answer. The rest is not.
+priv fn nobody(no: core.seo.No) -> mktg.output.Done fails { core.Refusal } {
+    let fixes: Vec<str> = if no.fix is .Some(f) { [f.clone()] } else { [] }
+    match no.why {
+        .Nothing => .{ json: json(Nothing { got: .None, say: no.say.clone() }), display: .Some(no.say.clone()) }
+        .Failed => fail core.Refusal { code: "SOURCE_FAILED", exit: 5, message: no.say.clone(), fixes }
+        .Limit => fail core.Refusal { code: "OVER_LIMIT", exit: 3, message: no.say.clone(), fixes }
+        .Connect => fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: no.say.clone(), fixes }
+    }
+}
+priv fn of_places(b: core.seo.Bought<core.seo.Looked>) -> mktg.output.Done fails { core.Refusal } {
+    match b {
+        .No(no) => nobody(no)?
+        .Got(l) => .{ json: json(l), display: .Some(rows(["${at(p.place)}  ${p.words}  ${p.change}" for p in l.places])), help: ["mktg seo fixes --json"] }
+    }
+}
+priv fn of_sides(b: core.seo.Bought<core.seo.Sides>) -> mktg.output.Done fails { core.Refusal } {
+    match b {
+        .No(no) => nobody(no)?
+        .Got(s) => .{ json: json(s), display: .Some(rows(["${r.site}  ${number(r.found)}  ${number(r.links)}" for r in s.rows])) }
+    }
+}
+priv fn of_ideas(all: Vec<core.seo.Idea>) -> mktg.output.Done { .{ json: json(all), display: .Some(rows(["${i.words}  ${number(i.volume)}  ${number(i.difficulty)}${if i.cpc is .Some(v) { "  $$${std.text.fmt_f64_fixed(v, 2)}" } else { "" }}" for i in all])) } }
+
+priv fn metrics(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let root = c.shared.cwd
+    if c.shared.dry { return price(root, .Metrics, "metrics")? }
+    let raw: Vec<str> = []
+    if word is .Some(w) { for part in w.split(",") { if ground.text.trim(part) != "" { raw.push(ground.text.trim(part)) } } }
+    match core.seo.check_metrics(root, raw)? { .No(no) => nobody(no)?, .Got(all) => of_ideas(all) }
+}
+
+priv fn others(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    if c.has("--find") {
+        if dry { return price(root, .Competitors, "others --find")? }
+        let seeds = each(c, "--seeds")
+        return match core.seo.find_competitors(root, seeds)? {
+            .No(no) => nobody(no)?
+            .Got(list) => .{ json: json(list), display: .Some(rows(["${r.site}  ${number(r.intersections)}  ${number(r.keywords)}  ${number(r.visits)}" for r in list])) }
+        }
+    }
+    if dry { price(root, .Others, "others")? } else { of_sides(core.seo.check_others(root)?)? }
+}
+
+priv fn indexnow(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    let action = word ?? "check"
+    match action {
+        "setup" => {
+            let r = core.seo.indexnow_setup(root, dry)?
+            .{ json: json(r), display: .Some(r.instruction.clone()) }
+        }
+        "check" => {
+            let r = core.seo.indexnow_check(root)?
+            .{ json: json(r), display: .Some("${r.status}: ${r.message}") }
+        }
+        "submit" => {
+            let urls = each(c, "--urls")
+            let r = core.seo.indexnow_submit(root, urls, .{ sure: c.has("--confirm"), dry })?
+            .{ json: json(r), display: .Some(r.message.clone()), help: if r.needs_confirm is .Some(_) { ["mktg seo indexnow submit --urls ... --confirm --json"] } else { [] } }
+        }
+        _ => fail core.invalid("Unknown indexnow action: '$action'", ["Use one of: setup, check, submit"])
+    }
+}
+
+priv fn found(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    if !c.has("--file") {
+        if dry { return price(root, .Found, "found")? }
+        return match core.seo.check_found(root)? {
+            .No(no) => nobody(no)?
+            .Got(f) => .{ json: json(f), display: .Some(rows(["${core.say.commas(r.place)}  ${r.words}  ${number(r.volume)}" for r in f.rows])), help: ["mktg seo fixes --json"] }
+        }
+    }
+    let file = c.text("--file") ?? ""
+    let path = core.project.resolve(root, file)
+    let is_small = core.disk.size(path) is .Some(n) && n <= MOST_FILE
+    let bytes: Option<Vec<u8>> = if is_small { core.disk.bytes_or_none(path) } else { .None }
+    let .Some(all) = bytes else { fail core.invalid("${core.say.one_line(file, 200)} cannot be read", ["Give the path of the file that Search Console made"]) }
+    let f = core.seo.add_export(root, all, dry)?
+    if dry { return .{ json: json(Costs { dry_run: true, can: true, say: "Keeps ${core.say.commas(f.total)} searches in .seo/found/. Free", fix: .None }) } }
+    .{ json: json(f), display: .Some(rows(["${core.say.commas(r.place)}  ${r.words}  ${number(r.clicks)}" for r in f.rows])), help: ["mktg seo fixes --json"] }
+}
+
+priv fn ideas(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let .Some(words) = word else { return of_ideas(core.seo.open_ideas(root, core.seo.read(root)?.searches)?) }
+    if ground.text.trim(words) == "" || ground.text.units(words) > core.seo.LONGEST { fail core.invalid("Use up to ${core.seo.LONGEST} letters", ["mktg seo ideas \"coffee beans\" --dry-run --json"]) }
+    if c.shared.dry { return price(root, .Ideas, "ideas ${core.say.shell_word(words)}")? }
+    match core.seo.find_ideas(root, words)? { .No(no) => nobody(no)?, .Got(all) => of_ideas(all) }
+}
+
+priv fn links(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let other: Option<str> = .None
+    if word is .Some(typed) {
+        let .Some(address) = core.site.address.typed(typed) else { fail core.invalid("\"${ground.text.first_units(typed, 80)}\" is not the address of a site", ["mktg seo links other.com --dry-run --json"]) }
+        other = .Some(core.site.address.site_of(address))
+    }
+    if c.shared.dry { return price(root, .Links, if other is .Some(site) { "links $site" } else { "links" })? }
+    match core.seo.check_links(root, other)? {
+        .No(no) => nobody(no)?
+        .Got(l) => .{ json: json(l), display: .Some("${core.say.commas(l.sites)} sites link to ${l.site}\n${rows([r.from.clone() for r in l.rows])}") }
+    }
+}
+
+// --- What is there
+
+priv fn overview(root: str) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let prices = core.seo.prices(root)?
+    let l = core.seo.look(root, prices)?
+    let k = l.kept
+    let out: Vec<str> = [k.site.clone() ?? "No site yet", if k.better.why == "" { k.better.say.clone() } else { "${k.better.say}. ${k.better.why}" }]
+    if k.next is .Some(n) { out.push("\nNext: ${n.say}\n  ${n.why}") }
+    if k.near.len() > 0 { out.push("\nAlmost there\n${rows(["  ${core.say.commas(r.place)}  ${r.words}" for r in k.near])}") }
+    if k.places.len() > 0 { out.push("\nYour searches\n${rows(["  ${at(r.place)}  ${r.words}  ${r.change}" for r in k.places])}") }
+    if k.ideas.len() > 0 { out.push("\nWorth going after\n${rows(["  ${i.words}  ${number(i.volume)}" for i in k.ideas])}") }
+    .{ json: ground.js.compact(l.json(prices)), display: .Some(std.text.join(out, "\n")), help: if k.next is .Some(n) && n.act == .Some("plan.propose") { ["mktg seo fixes --json"] } else { [] } }
+}
+
+const MOST_IDEAS: u64 = 10
+@derive(std.Json)
+struct Fixes { fixes: Vec<core.seo.Fix>, more: u64, planned: Option<core.proposals.Planned> }
+
+priv fn fixes(root: str, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let l = core.seo.standing(root)?
+    let about = ground.text.lower(ground.text.trim(word ?? ""))
+    let shown: Vec<core.seo.Fix> = []
+    let (ideas, more): (u64, u64) = (0, 0)
+    for f in l.fixes {
+        if about != "" && !ground.text.lower("${f.id} ${f.name}").contains(about) { continue }
+        if f.id.starts_with("idea/") { ideas += 1; if ideas > MOST_IDEAS { more += 1; continue } }
+        shown.push(f.clone())
+    }
+    let help: Vec<str> = []
+    if l.kept.planned is .None { for f in shown { if help.len() == 0 && f.in_plan is .None { help.push(f.r#move.command()) } } }
+    let lines = [if f.in_plan is .Some(state) { "${f.name} (${core.growth.state_says(state)})" } else { f.name.clone() } for f in shown]
+    .{ json: json(Fixes { fixes: shown, more, planned: l.kept.planned.clone() }), display: .Some(if lines.len() == 0 { "Nothing to do about search" } else { rows(lines) }), help }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WouldSet { dry_run: bool, would: core.seo.Settings }
+/// Every value of a flag that may hold several, with a comma between them.
+priv fn each(c: mktg.call.Call, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in c.each(name) { for part in given.split(",") { if ground.text.trim(part) != "" { out.push(ground.text.trim(part)) } } }
+    out
+}
+priv fn set(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    let wanted = core.seo.Wanted {
+        site: c.text("--site"), country: c.text("--country"), follow: each(c, "--follow"), unfollow: each(c, "--unfollow"), beside: each(c, "--beside"), not_beside: each(c, "--not-beside")
+    }
+    // Everything is looked at before the first thing is written.
+    let would = core.seo.change(root, wanted, true)?
+    if c.text("--drop") is .Some(idea) { core.seo.drop_idea(root, idea, dry)? }
+    if dry { return .{ json: json(WouldSet { dry_run: true, would }) } }
+    .{ json: json(core.seo.change(root, wanted, false)?), help: ["mktg seo overview --json --fields better,next"] }
+}
+
+@derive(std.Json)
+struct Kept { saved: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Would { dry_run: bool, would: str }
+priv fn save(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let what = word ?? ""
+    if !core.seo.HAND_INS.any({ h => h == what }) { fail core.invalid("What is it?", ["One of ${std.text.join(core.seo.HAND_INS.to_vec(), ", ")}"]) }
+    let like = "mktg seo save $what --source openseo --input '{\"rows\":[...]}' --json. Each row holds ${core.seo.row_says(what)}"
+    if c.shared.input is .None { fail core.invalid("Send the numbers with --input", [like.clone()]) }
+    let .Some(given) = c.any_input("--input is not valid JSON: ", [like.clone()])? else { fail core.invalid("Send the numbers with --input", [like]) }
+    core.seo.hand_in(c.shared.cwd, what, c.text("--source") ?? "", given, c.shared.dry)?
+    if c.shared.dry { return .{ json: json(Would { dry_run: true, would: "Keep these $what" }) } }
+    .{ json: json(Kept { saved: what.clone() }) }
+}
+
+// --- The check of a site
+
+priv fn health(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let most: u64 = if c.has("--pages") { ground.text.count(c.text("--pages") ?? "") ?? 0 } else { core.seo.USUAL_PAGES }
+    let strict = c.has("--strict")
+    let plan = core.seo.plan_check(c.shared.cwd, word, most, c.has("--local"))?
+    if c.shared.dry {
+        let what = if plan.yours is .Some(site) { "save nothing, because your site is $site" } else { "save the result in .seo/audits/" }
+        return .{ json: json(Would { dry_run: true, would: "Read up to $most pages of ${plan.address}, one a second, and $what. Free" }) }
+    }
+    let on_screen = !c.shared.json
+    let h = plan.check_with(c.shared.cwd, strict, { read, known => if on_screen && read % 10 == 0 { mktg.output.aside("Read $read of $known pages") } })?
+    let out: Vec<str> = ["${h.fine} of ${h.read} pages are fine on ${h.site}"]
+    if h.before is .Some(b) { out.push("Since ${core.days.said(b.at)}: ${b.fixed} fixed, ${b.fresh} new") }
+    if h.stopped is .Some(why) { out.push(why.clone()) }
+    let whole = ground.js.of(h)
+    if plan.yours is .Some(site) && core.site.address.read(plan.address) is .Some(u) {
+        let note = "Your site is still $site, so this is only shown. Is this one yours? mktg seo set --site ${core.site.address.place(u)}"
+        out.push(note.clone())
+        whole = core.shape.with(whole, "note", ground.js.of(note))
+    }
+    for f in h.faults {
+        out.push("\n${f.what} (${f.pages.len()}, ${f.level})\n  ${f.fix}")
+        for i in 0..std.num.min(3u64, f.pages.len()) { out.push("  ${f.pages[i].address}${if f.pages[i].more is .Some(m) { ": $m" } else { "" }}") }
+    }
+    .{ json: ground.js.compact(whole), display: .Some(std.text.join(out, "\n")), help: if plan.yours is .None && h.faults.len() > 0 { ["mktg seo fixes --json"] } else { [] } }
+}
+
+// --- OpenSEO
+
+priv fn link(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let .Some(given) = c.input()? else {
+        fail core.invalid("Missing --input with binding JSON", [
+            "Usage: mktg seo link-project --input '{\"projectId\":\"proj_123\",\"domain\":\"example.com\"}' --confirm --json"
+            "Optional: mcpUrl (HTTPS, or loopback HTTP for Docker; defaults to hosted MCP)"
+        ])
+    }
+    .{ json: json(core.seo.link(c.shared.cwd, given, .{ sure: c.has("--confirm"), dry: c.shared.dry })?) }
+}
+priv fn sync(c: mktg.call.Call) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
+    let s = core.seo.sync(c.shared.cwd, .{ sure: c.has("--confirm"), dry: c.shared.dry })?
+    .{ json: json(s), help: if s.needs_confirm is .Some(_) { ["mktg seo sync-keywords --confirm --json"] } else { [] } }
+}

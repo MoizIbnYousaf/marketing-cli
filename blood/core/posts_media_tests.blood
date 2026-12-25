@@ -1,0 +1,52 @@
+namespace core.posts
+
+priv fn said(path: str, kind: str) -> str needs { core.Place, std.sys.Fs } {
+    try { checked([Media { path: path.clone(), kind: kind.clone(), alt: "" }])?[0].path.clone() } catch { core.Refusal { code, message, .. } => "$code $message" }
+}
+
+test "a post shows only pictures and videos inside the project" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("core-media")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.join("project")?
+        for folder in ["", "/pictures", "/.private", "/pictures/folder.png"] { std.sys.Fs.create_dir("$root$folder")? }
+        for file in ["project/pictures/roast.png", "project/pictures/roast.mp4", "project/.private/key.png", "outside.png", "project/pictures/notes.md", "project/pictures/x.zip"] {
+            ground.files.write_whole(tmp.join(file)?, "png")?
+        }
+        std.sys.Fs.symlink("$root/.private/key.png", "$root/pictures/linked.png")?
+        std.sys.Fs.symlink(tmp.join("outside.png")?, "$root/pictures/away.png")?
+        std.sys.Fs.symlink("$root/nowhere.png", "$root/pictures/dangling.png")?
+        std.sys.Fs.symlink("$root/pictures/roast.png", "$root/pictures/again.png")?
+        provide { core.Place.At(root, tmp.path()) } {
+            assert said("./pictures/roast.png", "image") == "pictures/roast.png"
+            assert said("pictures/../pictures//again.png", "image") == "pictures/again.png"
+            assert said("pictures/roast.mp4", "video") == "pictures/roast.mp4"
+            assert said("/etc/hosts.png", "image") == "PATH_TRAVERSAL media: absolute paths are not allowed"
+            assert said("../outside.png", "image") == "PATH_TRAVERSAL media: path escapes the project root"
+            assert said(".private/key.png", "image") == "PATH_TRAVERSAL media: .private/key.png is not a servable content path (hidden files and directories are excluded)"
+            assert said("pictures/linked.png", "image") == "PATH_TRAVERSAL media: pictures/linked.png is not a servable content path (hidden files and directories are excluded)"
+            for away in ["pictures/away.png", "pictures/dangling.png"] {
+                assert said(away, "image") == "PATH_TRAVERSAL media: path resolves outside the project root through a symbolic link"
+            }
+            assert said("pictures/none.png", "image") == "INVALID_ARGS media: pictures/none.png does not exist"
+            assert said("pictures/none/at/all.png", "image") == "INVALID_ARGS media: pictures/none/at/all.png does not exist"
+            assert said("pictures/folder.png", "image") == "INVALID_ARGS media: pictures/folder.png is not a file"
+            assert said("pictures/roast.mp4", "image") == "INVALID_ARGS media: pictures/roast.mp4 is not an image"
+            assert said("pictures/notes.md", "video") == "INVALID_ARGS media: pictures/notes.md is not a video"
+            assert said("pictures/x.zip", "image") == "INVALID_ARGS media: pictures/x.zip is not a servable content type"
+
+            let cup = Media { path: "pictures/roast.png", kind: "image", alt: "" }
+            let before = mark(cup)
+            let was = std.sys.Fs.stat("$root/pictures/roast.png")?
+            assert before is .Some(m) && m.starts_with("sha256:") && m.len() == 71 && media_problem([cup.clone()]) is .None
+            // Same length and same modification time, different bytes: still a different mark.
+            ground.files.write_whole("$root/pictures/roast.png", "jpg")?
+            std.sys.Fs.set_times("$root/pictures/roast.png", std.sys.FileTime.At(was.modified), std.sys.FileTime.At(was.modified))?
+            assert mark(cup) != before
+            ground.files.write_whole("$root/pictures/roast.png", "another")?
+            assert mark(cup) != before && mark(cup) is .Some(m) && m.starts_with("sha256:")
+            std.sys.Fs.remove("$root/pictures/roast.png")?
+            assert mark(cup) is .None && media_problem([cup.clone()]) == .Some("pictures/roast.png does not exist")
+        }
+    }
+}

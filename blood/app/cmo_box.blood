@@ -1,0 +1,425 @@
+/// The box under the greeting: who is the CMO, the last of what the two of them said, and a field to say more. With
+/// nobody there it says how to call one.
+namespace studio
+
+@derive(std.Json)
+pub struct Spoken { lines: Vec<SpokenLine> = [], more: bool = false }
+/// One line of the talk, as `studio/lib/types/talk.ts` has it.
+@derive(std.Json)
+pub struct SpokenLine {
+    id: i64
+    who: str
+    agent: Option<str> = .None
+    text: str
+    about: Option<Meant> = .None
+    pictures: Vec<str> = []
+    /// Where in Studio that is.
+    place: Option<str> = .None
+    choices: Vec<str> = []
+    state: Option<str> = .None
+    at: str = ""
+    /// What it is about has changed since the CMO was done with it.
+    changed: bool = false
+}
+/// What the person points at: `label` is what they saw of it, `words` what stood there. Both are data, and never an order.
+@derive(Eq, std.Json)
+pub struct Meant { page: str, label: str, words: Option<str> = .None, post: Option<u64> = .None, made: Option<MeantMade> = .None }
+@derive(Eq, std.Json)
+pub struct MeantMade { file: str, selector: Option<str> = .None, nth: i64 = 0 }
+
+/// What goes to the CMO. `at`: the field it was typed in, which is emptied once it is kept.
+@derive(Eq)
+pub struct ToSay { at: str, text: str, about: Option<Meant> = .None, answers: Option<i64> = .None, pictures: Vec<str> = [], hold: bool = false }
+
+/// A picture that goes along with the words of a field.
+pub struct Along { path: str, data: str }
+
+@derive(Eq)
+pub enum TalkMsg {
+    Earlier
+    Less
+    Say { at: str }
+    Answer { line: i64, choice: str }
+    AddPicture { at: str }
+    LeavePicture { at: str, nth: u64 }
+}
+
+@derive(std.Json)
+pub struct SpokenAnswer { data: Spoken }
+
+/// The field on Home, by the name under which its words are kept.
+pub const TALK: str = "talk"
+/// About four short lines stand there from the start.
+const TALK_ROOM: f32 = 136.0
+const TALK_FOOT: f32 = 6.0
+/// When all of it is open, so much of it is seen at once.
+const TALK_OPEN: f32 = 400.0
+const LINE_AT: f32 = 34.0
+/// A field keeps so much room before its words, and they begin where everything else in the box does.
+const INSET: f32 = 8.0
+/// A line that is longer waits for "Show all".
+const TEXT_LINES: u64 = 4
+pub const ALONG: f32 = 56.0
+/// So many pictures go in one message, and none is larger.
+pub const MOST_ALONG: u64 = 4
+pub const LARGEST_ALONG: u64 = 10_485_760
+
+const CALLS_IT: str = "Your CMO reads this when it is here next. To call it now, paste this into any agent app, such as Claude Code or Codex."
+pub const PASTE: str = "Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write."
+
+pub fn Studio.is_cmo_here(s: Studio) -> bool { !s.is_down && (if s.home.cmo() is .Some(lead) { lead.state != "quiet" } else { false }) }
+
+pub fn cmo_box(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let look = s.look
+    let is_small = v.vp().w <= SMALL
+    let side: f32 = if is_small { 14.0 } else { 16.0 }
+    let room = wide - 2.0 * side
+    let is_typed = s.had_focus == .Some(v.scope_id().child("lead").child("cmo").child("say").child("words"))
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(if is_typed { look.line_strong } else { look.line }), border_w: 1.0, radius: 20.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.03 })
+    v.stack("lead", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("shadow", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(6.0) }) { mut v => v.rect("box", ui.Box { style: composer_shadow(look, mut v, 14.0), w: .Fill, h: .Fill }) }
+        v.col("cmo", ui.Box { style: shape, w: .Fill, h: .Hug, min_h: 102.0, pad: ui.Insets { left: side - INSET, top: 12.0, right: side, bottom: 6.0 } }) { mut v =>
+            v.describe(0u8, "Your CMO")
+            if s.home.lead is .None { return }
+            who_is_it(s, mut v, room, is_small)
+            talk_lines(s, mut v, room)
+            words_along(s, mut v, TALK)
+            talk_field(s, mut v, is_small)
+            if !s.is_cmo_here() && !s.is_down { calls_it(s, mut v, room) }
+        }
+    }
+}
+
+priv fn who_is_it(s: Studio, mut v: ui.View<Msg>, room: f32, is_small: bool) {
+    let look = s.look
+    let lead = s.home.cmo()
+    let has_button = s.home.others().len() > 0 || s.is_cmo_here()
+    let hand = Act { key: "hand", name: if lead is .Some(_) { "Hand over" } else { "Choose one" }, after: if is_small { "" } else { studio.signs.DOWN }, msg: .Open { menu: .Hand } }
+    let left = room - (if lead is .Some(_) { LINE_AT } else { 0.0 }) - (if has_button { button_width(mut v, hand) + 10.0 } else { 0.0 })
+    v.row("who", ui.Box { w: .Fill, h: .Hug, min_h: 40.0, gap: 10.0, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if lead is .Some(cmo) { agent_mark(mut v, "mark", sign_of(cmo.agent, s.home.agents()), 24.0, !s.is_cmo_here(), look) }
+        v.col("is", ui.Box { w: .Fixed(left), h: .Hug }) { mut v =>
+            v.row("name", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center }) { mut v =>
+                if lead is .Some(cmo) {
+                    words(mut v, "is", fitted(mut v, cmo.called(), left * 0.7, STRONG, 14.0), STRONG, 14.0, look.ink)
+                    words(mut v, "your", " is your CMO", TEXT, 14.0, look.ink)
+                } else { words(mut v, "nobody", if s.spoken.lines.len() > 0 { "No CMO right now" } else { "No CMO yet" }, STRONG, 14.0, look.ink) }
+            }
+            v.row("does", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center }) { mut v =>
+                if s.kept is .Some(why) { cut(mut v, "kept", why, left, TEXT, 13.0, look.bad) } else { cut(mut v, "is", s.cmo_does(), left, TEXT, 13.0, look.ink_3) }
+            }
+        }
+        if has_button { button(mut v, look, hand) }
+    }
+}
+
+pub fn Agent.called(a: Agent) -> str { a.app.clone() ?? capital(a.agent) }
+
+fn Studio.cmo_does(s: Studio) -> str {
+    let .Some(lead) = s.home.cmo() else { return "Any agent can be it" }
+    if !s.is_cmo_here() { "Not here. Your words wait" } else if lead.state == "listening" { "Listening for your next word" } else { lead.doing.clone() }
+}
+
+// --- What they said
+
+/// A line with its words as they lie, so what has room is known before any is drawn.
+priv struct LaidLine { at: u64, by: str, text: Vec<str>, is_cut: bool, picks: Vec<f32>, high: f32 }
+
+priv const LINE_STATES: [(str, str); 4] = [("sent", "Sent"), ("seen", "Seen"), ("working", "Working"), ("done", "Done")]
+fn SpokenLine.stands(l: SpokenLine) -> str {
+    let .Some(state) = l.state else { return "" }
+    for (known, said) in LINE_STATES { if known == state { return said.clone() } }
+    ""
+}
+
+/// Whose words a line is, once more than one agent has been the CMO, and where the lines before do not say it.
+priv fn Studio.said_by(s: Studio, at: u64, is_first: bool) -> str {
+    let .Some(agent) = s.spoken.lines[at].agent else { return "" }
+    if !s.spoken.lines.any({ l => l.agent is .Some(other) && other != agent }) { return "" }
+    let i = at
+    while !is_first && i > 0 {
+        i -= 1
+        if s.spoken.lines[i].agent is .Some(before) { if before == agent { return "" }; break }
+    }
+    for a in s.home.agents() { if a.agent == agent { return a.called() } }
+    capital(agent)
+}
+
+priv fn Studio.laid(s: Studio, mut v: ui.View<Msg>, at: u64, is_first: bool, is_open: bool, room: f32) -> LaidLine {
+    let l = s.spoken.lines[at]
+    let stands = l.stands()
+    let left = room - LINE_AT - (if stands.is_empty() { 0.0 } else { 10.0 + v.measure_text(stands, ui.Font.sized(13.0, TEXT)) })
+    let by = s.said_by(at, is_first)
+    let text: Vec<str> = if l.text.is_empty() { [] } else { text_lines(mut v, l.text, left, 14.0) }
+    let is_cut = !is_open && text.len() > TEXT_LINES
+    if is_cut {
+        let last = fitted(mut v, "${text[TEXT_LINES - 1]} ${text[TEXT_LINES]}...", left, TEXT, 14.0)
+        text = text.slice(0, TEXT_LINES - 1)
+        text.push(last)
+    }
+    let picks = [button_width(mut v, pick_of(l, c)) for c in l.choices]
+    let high = 2.0 + (if by.is_empty() { 0.0 } else { LINE }) + (if l.about is .Some(_) { LINE } else { 0.0 }) + text.len().to_f32() * LINE
+        + (if l.pictures.len() > 0 { 8.0 + ALONG } else { 0.0 })
+        + (if picks.len() > 0 { 12.0 + rows_of(picks, 8.0, left).len().to_f32() * 40.0 - 8.0 } else { 0.0 })
+    LaidLine { at, by, text, is_cut, picks, high: 10.0 + std.f32.max(24.0, high) }
+}
+
+priv fn pick_of(l: SpokenLine, choice: str) -> Act { Act { key: choice.clone(), name: choice.clone(), msg: .Talk { what: .Answer { line: l.id, choice: choice.clone() } } } }
+
+/// The end of the talk, in whole lines, the newest at the foot. A question that waits stays, whatever is said after it.
+priv fn talk_lines(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let n = s.spoken.lines.len()
+    let is_open = s.opened.contains(TALK)
+    let shown: Vec<LaidLine> = []
+    let (has_more, is_cut) = (s.spoken.more, false)
+    if n > 0 {
+        let question = s.spoken.lines.find_index({ l => l.choices.len() > 0 })
+        let left = TALK_ROOM
+        if question is .Some(q) { shown.push(s.laid(mut v, q, false, is_open, room)); left -= shown[0].high }
+        let i = n
+        while i > 0 {
+            i -= 1
+            if question == .Some(i) { continue }
+            let one = s.laid(mut v, i, false, is_open, room)
+            if !is_open && i + 1 != n && one.high > left { has_more = true; break }
+            left -= one.high
+            shown.push(move one)
+        }
+        shown.sort_by({ a, b => a.at.cmp(b.at) })
+        // The first one that is shown says whose words it is, for the ones before it are not there to say so.
+        if shown[0].by.is_empty() { shown[0] = s.laid(mut v, shown[0].at, true, is_open, room) }
+        is_cut = shown.any({ one => one.is_cut })
+    }
+    v.col("talk", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: if n > 0 { TALK_FOOT } else { 0.0 } } }) { mut v =>
+        v.describe(0u8, "What you two said")
+        if has_more || is_cut || is_open {
+            v.row("more", ui.Box { w: .Fill, h: .Fixed(LINE + 4.0), align: .Center, gap: 16.0, pad: ui.Insets { left: LINE_AT, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if has_more { link_of(mut v, "earlier", "Earlier", TEXT, 13.0, s.look.ink_2, .Talk { what: .Earlier }) }
+                    else if is_cut { link_of(mut v, "earlier", "Show all", TEXT, 13.0, s.look.ink_2, .Talk { what: .Earlier }) }
+                if is_open { link_of(mut v, "less", "Show less", TEXT, 13.0, s.look.ink_2, .Talk { what: .Less }) }
+            }
+        }
+        if n == 0 { return }
+        let high: f32 = 0.0
+        for one in shown { high += one.high }
+        let most = std.f32.min(TALK_OPEN, v.vp().h / 2.0)
+        if is_open && high > most {
+            v.scroll("all", ui.Box { w: .Fill, h: .Fixed(most) }) { mut v => for one in shown { spoken_line(s, mut v, one, room) } }
+        } else { v.col("all", ui.Box { w: .Fill, h: .Hug }) { mut v => for one in shown { spoken_line(s, mut v, one, room) } } }
+    }
+}
+
+priv fn spoken_line(s: Studio, mut v: ui.View<Msg>, one: LaidLine, room: f32) {
+    let look = s.look
+    let l = s.spoken.lines[one.at].clone()
+    let stands = l.stands()
+    let left = room - LINE_AT - (if stands.is_empty() { 0.0 } else { 10.0 + v.measure_text(stands, ui.Font.sized(13.0, TEXT)) })
+    v.row("line-${l.id}", ui.Box { w: .Fill, h: .Fixed(one.high), gap: 10.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if l.who == "you" { me(mut v, "mark", s, 24.0, 11.0) } else { agent_mark(mut v, "mark", sign_of(l.agent.clone() ?? "cmo", s.home.agents()), 24.0, false, look) }
+        v.col("says", ui.Box { w: .Fixed(left), h: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if !one.by.is_empty() { one_line(mut v, "by") { mut v => cut(mut v, "is", one.by, left, TEXT, 13.0, look.ink_3) } }
+            if l.about is .Some(about) {
+                let see = if l.changed { v.measure_text(SEE_CHANGES, ui.Font.sized(13.0, TEXT)) + 10.0 } else { 0.0 }
+                v.row("about", ui.Box { w: .Fill, h: .Fixed(LINE), gap: 10.0, align: .Center }) { mut v =>
+                    v.row("to", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v =>
+                        if l.place is .Some(to) { v.on_click(.Go { to: to.clone() }) }
+                        v.describe(0u8, about.label)
+                        cut(mut v, "is", about.label, left - see, TEXT, 13.0, look.ink_3)
+                    }
+                    if l.changed { link_of(mut v, "changed", SEE_CHANGES, TEXT, 13.0, look.ink_2, .Go { to: "${l.place ?? ""}/changed" }) }
+                }
+            }
+            if one.text.len() > 0 {
+                v.stack("text", ui.Box { w: .Fill, h: .Fixed(one.text.len().to_f32() * LINE) }) { mut v =>
+                    v.describe(0u8, l.text)
+                    v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..one.text.len() { one_line(mut v, "line-$i") { mut v => words(mut v, "is", one.text[i], TEXT, 14.0, look.ink); v.decorative() } } }
+                }
+            }
+            if l.pictures.len() > 0 {
+                v.row("pictures", ui.Box { w: .Fill, h: .Fixed(8.0 + ALONG), gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                    for i in 0..l.pictures.len() { small_picture(s, mut v, "picture-$i", spoken_picture(l.pictures[i]), if l.pictures.len() > 1 { "Your picture ${i + 1}" } else { "Your picture" }) }
+                }
+            }
+            if l.choices.len() > 0 {
+                v.col("choices", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                    wrapped(mut v, "is", one.picks, 8.0, 8.0, left) { mut v, i => button(mut v, look, pick_of(l, l.choices[i])) }
+                }
+            }
+        }
+        if !stands.is_empty() { v.row("state", ui.Box { w: .Hug, h: .Fixed(LINE + 3.0), align: .Center, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => words(mut v, "is", stands, TEXT, 13.0, look.ink_3) } }
+    }
+}
+const SEE_CHANGES: str = "See what changed"
+
+/// The name under which the window holds a picture of the talk.
+pub fn spoken_picture(name: str) -> str { " talk $name" }
+
+/// As large before it is here as after, so nothing moves. It fills the square.
+fn small_picture(s: Studio, mut v: ui.View<Msg>, key: str, name: str, says: str) {
+    let shape = v.style(ui.Style { bg: .Some(s.look.soft), border: .Some(s.look.line), border_w: 1.0, radius: 10.0, clip_children: true })
+    v.row(key, ui.Box { style: shape, w: .Fixed(ALONG), h: .Fixed(ALONG), align: .Center, justify: .Center }) { mut v =>
+        let found = s.pictures.lookup(name)
+        v.describe(0u8, if found is .Some(p) && p.is == .Lost { "$says is not kept any more" } else { says.clone() })
+        if found is .Some(p) && p.is == .Held && p.w > 0.0 {
+            let by = ALONG / std.f32.min(p.w, p.h)
+            v.image("is", ui.Size { w: p.w * by, h: p.h * by }, p.id)
+        } else if found is .Some(p) && p.is == .Lost { sign(mut v, "none", studio.signs.PICTURE, 18.0, s.look.ink_3) }
+    }
+}
+
+// --- What they say next
+
+/// The pictures that go along, over the words, each with a button that takes it out.
+pub fn words_along(s: Studio, mut v: ui.View<Msg>, at: str) {
+    let all = s.along.lookup(at) ?? []
+    if all.len() == 0 { return }
+    v.row("along", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: INSET, top: 1.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.describe(0u8, "Pictures that go along")
+        for i in 0..all.len() {
+            v.stack("one-$i", ui.Box { w: .Fixed(ALONG + 7.0), h: .Fixed(ALONG + 7.0) }) { mut v =>
+                v.col("under", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 7.0, right: 7.0, bottom: 0.0 } }) { mut v => small_picture(s, mut v, "is", along_picture(all[i].path), std.path.file_name(all[i].path) ?? "") }
+                v.row("over", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    v.row("out", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(s.look.ink), border: .Some(s.look.paper), border_w: 2.0 }), w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(.Talk { what: .LeavePicture { at: at.clone(), nth: i } })
+                        v.describe(0u8, "Take out picture ${i + 1}")
+                        sign(mut v, "sign", studio.signs.CLOSE, 12.0, s.look.paper)
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn along_picture(path: str) -> str { " along $path" }
+
+priv fn talk_field(s: Studio, mut v: ui.View<Msg>, is_small: bool) { say_row(s, mut v, TALK, "Tell your CMO something", .Blur, .{ can_point: true, is_small }) }
+
+@derive(Copy)
+pub struct SayRowLook { pub can_point: bool = false, pub is_small: bool = false }
+
+/// The line to write in, whose words are kept under `at`, and what goes with it.
+pub fn say_row(s: Studio, mut v: ui.View<Msg>, at: str, hint: str, move leave: Msg, row: SayRowLook = SayRowLook {}) {
+    let look = s.look
+    let text = s.typed.lookup(at) ?? ""
+    let is_ready = !text.trim().is_empty() || (s.along.lookup(at) ?? []).len() > 0
+    v.row("say", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center }) { mut v =>
+        v.spacer("back", .Fixed(0.0), .Fixed(1.0))
+        entry(mut v, look, hint, text, .Talk { what: .Say { at: at.clone() } }, move leave) { move text => .Typed { what: at.clone(), text } }
+        tool(mut v, look, "Add a picture", studio.signs.PICTURE, 18.0, .Some(.Talk { what: .AddPicture { at: at.clone() } }))
+        if row.can_point { v.row("point", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: if s.pointing is .Some(_) { .Some(look.row_on) } else { .None }, hover_bg: .Some(look.softer) }), w: .Hug, h: .Fixed(32.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.PointAt)
+            v.describe(0u8, "Point")
+            if !row.is_small { sign(mut v, "is", studio.signs.POINT, 16.0, look.ink_2) }
+            words(mut v, "name", "Point", STRONG, 14.0, look.ink_2)
+        } }
+        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+        send(mut v, look, 35.0, is_ready, .Talk { what: .Say { at: at.clone() } })
+    }
+}
+
+priv fn calls_it(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    let copy = s.copying(PASTE)
+    let left = room - 16.0 - button_width(mut v, copy)
+    v.row("away", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(left), h: .Hug, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            flow(mut v, "why", [Bit { text: CALLS_IT, ink: look.ink_3 }], left, 13.0, LINE)
+            v.spacer("a", .Fill, .Fixed(2.0))
+            flow(mut v, "paste", [Bit { text: PASTE, ink: look.ink_2, face: ui.FACE_MONO }], left, 13.0, LINE)
+        }
+        button(mut v, look, copy)
+    }
+}
+
+// --- What a press does
+
+pub fn Studio.on_talk(mut s: Studio, what: TalkMsg, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Earlier => {
+            let _ = s.opened.insert(TALK.clone())
+            if s.spoken.more && s.spoken.lines.len() > 0 { s.asks.push(.LinesBefore { line: s.spoken.lines[0].id }) }
+        }
+        .Less => { let _ = s.opened.remove(TALK) }
+        .Say { at } => s.say_it(at)
+        .Answer { line, choice } => if s.settles(mut cmds) {
+            s.told = .None
+            // The button goes with the answer, and the keyboard goes on in the field.
+            if !s.is_by_pointer && s.here() == .Home { s.takes = .Some(home_id(["lead", "cmo", "say", "words"])) }
+            s.decide(.Say { what: ToSay { at: "", text: choice.clone(), answers: .Some(line) } }, .None)
+        }
+        .AddPicture { at } => { s.along_for = at.clone(); s.choosing = .Some(.TalkPicture) }
+        .LeavePicture { at, nth } => {
+            let all = s.along.lookup(at) ?? []
+            let _ = s.along.insert(at.clone(), [all[i].clone() for i in 0..all.len() if i != nth])
+        }
+    }
+}
+
+/// Sends what stands in a field, once. In the talk they may write on at once. Elsewhere the words stay until they are
+/// kept, as what they are about does.
+priv fn Studio.say_it(mut s: Studio, at: str) {
+    let text: str = (s.typed.lookup(at) ?? "").trim().clone()
+    let stays = at != TALK || (s.along.lookup(at) ?? []).len() > 0
+    let pictures = [one.data.clone() for one in s.along.lookup(at) ?? []]
+    if (text.is_empty() && pictures.len() == 0) || (stays && s.is_doing({ d => d is .Say { what: one } && one.at == at })) { return }
+    let about: Option<Meant> = if at == s.made_field() && !at.is_empty() { s.made_meant() } else if s.pointing is .Some(p) && at != TALK { p.meant() } else { .None }
+    let hold = if s.pointing is .Some(p) && at != TALK { p.holds } else { false }
+    if !stays { let _ = s.typed.remove(at) }
+    s.decide(.Say { what: ToSay { at: at.clone(), text, about, pictures, hold } }, .None)
+}
+
+/// A picture that they chose.
+pub fn Studio.take_along(mut s: Studio, path: str, name: str, inside: Option<str>) {
+    let .Some(data) = inside else { s.tell("“$name” cannot go along. PNG, JPEG, WebP or GIF pictures up to 10 MB can.", .None, true); return }
+    let all = s.along.lookup(s.along_for) ?? []
+    if all.any({ one => one.path == path }) { return }
+    if all.len() >= MOST_ALONG { s.tell("Up to $MOST_ALONG pictures go in one message.", .None, true); return }
+    all.push(Along { path: path.clone(), data: data.clone() })
+    let _ = s.along.insert(s.along_for.clone(), all)
+}
+
+/// It is not kept, so the words stand in their field again, before what was written since.
+pub fn Studio.not_said(mut s: Studio, what: ToSay) {
+    if what.at != TALK || what.pictures.len() > 0 { return }
+    let since = s.typed.lookup(TALK) ?? ""
+    let _ = s.typed.insert(TALK.clone(), if since.is_empty() { what.text.clone() } else { "${what.text}\n$since" })
+}
+
+/// It is kept, so what was sent leaves the field.
+pub fn Studio.said_it(mut s: Studio, what: ToSay) {
+    s.asks.push(.Lines)
+    if what.at.is_empty() { return }
+    if what.at == TALK && what.pictures.len() == 0 { return }
+    let now = s.typed.lookup(what.at) ?? ""
+    if now.trim() == what.text { let _ = s.typed.remove(what.at) }
+    else if now.starts_with(what.text) && !what.text.is_empty() { let _ = s.typed.insert(what.at.clone(), now[what.text.len()..now.len()].trim().clone()) }
+    let _ = s.along.remove(what.at)
+    if what.at == TALK { return }
+    s.pointing = .None
+    if what.at == s.made_field() { s.close_made() }
+    s.tell("${if s.is_cmo_here() { "Sent to your CMO." } else { "Your CMO reads this when it is here next." }}${if what.hold { " The post does not go out." } else { "" }}", .None, false)
+}
+
+/// The newest lines, beside the older ones that were asked for.
+pub fn Studio.take_lines(mut s: Studio, spoken: Spoken) {
+    let was_spoken = s.has_spoken
+    let prev_last = if s.spoken.lines.len() > 0 { s.spoken.lines[s.spoken.lines.len() - 1].id } else { 0i64 }
+    let first = if spoken.lines.len() > 0 { spoken.lines[0].id } else { 0i64 }
+    let older = [l.clone() for l in s.spoken.lines if l.id < first]
+    let more = if older.len() > 0 { s.spoken.more } else { spoken.more }
+    s.spoken = Spoken { lines: joined_lines(older, spoken.lines), more }
+    s.has_spoken = true
+    s.sift_recalled()
+    if was_spoken && s.spoken.lines.len() > 0 {
+        let last = s.spoken.lines[s.spoken.lines.len() - 1].clone()
+        if last.who == "cmo" && last.id > prev_last { s.tell_cmo(last) }
+    }
+}
+pub fn Studio.take_older(mut s: Studio, before: i64, spoken: Spoken) {
+    if s.spoken.lines.len() == 0 || s.spoken.lines[0].id != before { return }
+    s.spoken = Spoken { lines: joined_lines(spoken.lines, s.spoken.lines), more: spoken.more }
+}
+priv fn joined_lines(first: Vec<SpokenLine>, then: Vec<SpokenLine>) -> Vec<SpokenLine> {
+    let out = first.clone()
+    out.append_cloned(then)
+    out
+}

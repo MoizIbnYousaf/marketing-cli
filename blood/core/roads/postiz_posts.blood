@@ -1,0 +1,151 @@
+/// What Postiz says about posts it already has, and taking one back. Deleting a post there does not take it off the
+/// platform, so its state is read first, and only posts that this project scheduled are touched.
+/// https://docs.postiz.com/public-api/posts/delete
+namespace core.postiz_posts
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum State { Queue, Published, Error, Draft }
+pub struct Post { pub id: str, pub state: State, pub at: Option<std.time.Timestamp>, pub url: str, pub error: str }
+pub struct No { pub why: str }
+
+const DAY_NS: i64 = 86_400_000_000_000
+/// Too close to its time to be sure which comes first.
+const LEAVING_NS: i64 = 30_000_000_000
+
+/// It goes into an address, so only a plain one is an id.
+pub fn is_id(id: str) -> bool { ground.rx.of("^[A-Za-z0-9_-]{1,128}$", "").test(id) }
+
+/// Postiz works in UTC. A date without a zone is one of its own.
+pub fn utc(date: str) -> Option<std.time.Timestamp> {
+    let t = date.replace(" ", "T")
+    ground.dates.moment(if ground.rx.of(r"(Z|[+-]\d{2}:?\d{2})$", "").test(t) { t } else { "${t}Z" })
+}
+priv fn line(v: std.json.Value, name: str) -> str {
+    ground.text.first_units(ground.text.trim(ground.rx.of(r"[\p{Cc}\p{Cf}]+", "gu").replace_all(core.shape.said(v, name), { _ => " " })), 300)
+}
+priv fn post(v: std.json.Value) -> Option<Post> {
+    let id = core.shape.said(v, "id")
+    let state: State = match core.shape.said(v, "state") { "QUEUE" => .Queue, "PUBLISHED" => .Published, "ERROR" => .Error, "DRAFT" => .Draft, _ => return .None }
+    if !is_id(id) { return .None }
+    let error = line(v, "error")
+    .Some(Post { id, state, at: utc(core.shape.said(v, "publishDate")), url: line(v, "releaseURL"), error: if error == "" { "it gives no reason" } else { error } })
+}
+
+priv fn between(mut d: core.postiz_client.Door, from: i64, to: i64, ids: Vec<str>) -> Vec<Post> needs { core.calls.Calls, ground.text.Icu } fails { No } {
+    let (start, end) = (ground.dates.iso(std.time.Timestamp { ns: from }), ground.dates.iso(std.time.Timestamp { ns: to }))
+    let v = d.read("/public/v1/posts?startDate=${core.content.encoded(start)}&endDate=${core.content.encoded(end)}") catch { no => fail No { why: no.words() } }
+    if !(core.shape.child(v, "posts") is .List { .. }) { fail No { why: "Postiz answered without a list of posts." } }
+    let out: Vec<Post> = []
+    for p in core.shape.list(v, "posts") { if post(p) is .Some(is) && ids.contains(is.id) { out.push(is) } }
+    if out.is_empty() && core.shape.yes(v, "hasMore") { fail No { why: "Postiz did not list all of its posts." } }
+    out
+}
+/// As Postiz has them around the time they should go out.
+pub fn near(mut d: core.postiz_client.Door, ids: Vec<str>, at: std.time.Timestamp) -> Vec<Post> needs { core.calls.Calls, ground.text.Icu } fails { No } { between(mut d, at.ns - DAY_NS, at.ns + DAY_NS, ids)? }
+/// Then anywhere from last month to next year: somebody may have moved them in Postiz.
+priv fn look(mut d: core.postiz_client.Door, ids: Vec<str>, at: Option<std.time.Timestamp>) -> Vec<Post> needs { core.calls.Calls, ground.text.Icu, std.sys.Clock } fails { No } {
+    if at is .Some(t) { let there = near(mut d, ids, t)?; if !there.is_empty() { return there } }
+    let now = std.sys.Clock.wall().ns
+    between(mut d, now - 35 * DAY_NS, now + 400 * DAY_NS, ids)?
+}
+
+// --- Taking one back
+
+/// `cancelled`: it will not go out. `skipped`: a dry run that found nothing in the way.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub enum End { Cancelled, Skipped, Failed }
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Back { pub adapter: str = "postiz", pub post_id: str, pub status: End, pub detail: str, pub dry_run: bool }
+
+pub fn cancel(root: str, id: str, confirm: bool) -> Back needs { core.roads.Goes } {
+    let (status, detail) = back(root, id, confirm) catch { No { why } => (End.Failed, why) }
+    Back { post_id: id.clone(), status, detail, dry_run: !confirm }
+}
+
+priv fn back(root: str, id: str, confirm: bool) -> (End, str) needs { core.roads.Goes } fails { No } {
+    if !is_id(id) { fail No { why: "That is not a Postiz post id. Nothing was cancelled." } }
+    let campaign = who_made(root, id)?
+    if !confirm { return take_back(root, campaign, id, false)? }
+    // The turn of its book, so a run that hands over the same campaign and this never write at once.
+    let held = core.turns.hold_for("$root/${core.book.file_of(campaign, "postiz")}", "Postiz", 0) catch { no => fail No { why: no.why().replace("Nothing was sent.", "Nothing was cancelled.") } }
+    defer held.release()
+    take_back(root, campaign, id, true)?
+}
+
+priv fn made_it(b: core.book.Book, id: str) -> Option<(str, core.book.Entry)> {
+    let taken_back: Option<(str, core.book.Entry)> = .None
+    for (key, e) in b.entries() {
+        if !(e.remote_ids is .Some(ids) && ids.contains(id)) { continue }
+        if e.cancelled_at is .None { return .Some((key.clone(), e.clone())) }
+        taken_back = .Some((key.clone(), e.clone()))
+    }
+    taken_back
+}
+/// The campaign that wrote down that it made this post. The id stays there when it is taken back, so one that still
+/// stands comes first.
+priv fn who_made(root: str, id: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { No } {
+    let broken: Vec<str> = []
+    let before = ""
+    for name in core.disk.names_or_none("$root/.mktg/publish") {
+        if !name.ends_with("-postiz.json") { continue }
+        let file = ".mktg/publish/$name"
+        let campaign = core.shape.said(core.disk.json_or_null("$root/$file"), "campaign")
+        let book = core.book.open(root, campaign, "postiz") catch { core.book.Broken { .. } => { broken.push(file); continue } }
+        if campaign == "" || book.file != file { broken.push(file); continue }
+        let .Some((_, e)) = made_it(book, id) else { continue }
+        if e.cancelled_at is .None { return campaign }
+        before = campaign
+    }
+    if before != "" { return before }
+    let unread = if broken.is_empty() { "" } else { " It cannot read ${std.text.join(broken, ", ")}." }
+    fail No { why: "mktg has no record of scheduling post $id from this project, so it leaves it alone.$unread Cancel it in Postiz." }
+}
+
+priv fn take_back(root: str, campaign: str, id: str, confirm: bool) -> (End, str) needs { core.roads.Goes } fails { No } {
+    let book = core.book.open(root, campaign, "postiz") catch { core.book.Broken { why } => fail No { why: "$why. Nothing was cancelled." } }
+    let .Some((key, e)) = made_it(book, id) else { fail No { why: "The record of post $id is gone. Nothing was cancelled." } }
+    if e.cancelled_at is .Some(_) { return (if confirm { .Cancelled } else { .Skipped }, "Already cancelled on Postiz (post $id)") }
+
+    let d = core.postiz_client.ours()
+    let ids = e.remote_ids ?? [id.clone()]
+    let at = ground.dates.moment(e.publish_at ?? "")
+    let there = look(mut d, ids, at) catch { No { why } => fail No { why: "Postiz did not say where post $id is. $why Nothing was cancelled." } }
+    if too_late(there, e.publish_at == .Some("now"), at) is .Some(why) { fail No { why } }
+    if there.is_empty() { is_same_account(mut d, e.channels ?? [])? }
+
+    let which = "${std.text.join(e.providers, ", ")} (post ${std.text.join(ids, ", ")})"
+    let gone = "Postiz has no post $id any more, so nothing is scheduled there"
+    if !confirm { return (.Skipped, "[dry-run] ${if there.is_empty() { gone } else { "would cancel on Postiz: $which" }}") }
+    for one in ids.view_of() { remove(mut d, one, at)? }
+    // The record stays and says that it was taken back, so the same item may be sent again.
+    let note = try { book.put(key, .{ cancelled_at: .Some(core.now()), ..e.clone() })?; "" } catch { no => ". That could not be recorded in ${book.path()} (${core.project.reason(no)})" }
+    (.Cancelled, "${if there.is_empty() { gone } else { "Cancelled on Postiz: $which" }}$note")
+}
+
+/// Why they have to be left alone.
+priv fn too_late(there: Vec<Post>, was_now: bool, at: Option<std.time.Timestamp>) -> Option<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    for p in there.view_of() { if p.state == .Published { return .Some("Post ${p.id} is already out${if p.url == "" { "" } else { ": ${p.url}" }}. Take it down on the platform itself.") } }
+    for p in there.view_of() { if p.state == .Error { return .Some("Postiz tried to publish post ${p.id} and reports an error: ${p.error}. Look at it in Postiz.") } }
+    for p in there.view_of() { if p.state == .Queue && p.at is .Some(t) && t.ns <= now + LEAVING_NS { return .Some("Post ${p.id} is going out right now. Look on Postiz in a minute.") } }
+    if there.is_empty() && (was_now || (at is .Some(t) && t.ns <= now)) { return .Some("Postiz does not list this post any more and its time has passed, so it may have gone out. Look on the platform itself.") }
+    .None
+}
+/// One that is not listed is gone only when this is still the account that it was scheduled on.
+priv fn is_same_account(mut d: core.postiz_client.Door, channels: Vec<str>) needs { core.calls.Calls, ground.text.Icu } fails { No } {
+    let v = d.read("/public/v1/integrations") catch { no => fail No { why: "Postiz did not say which channels it has. ${no.words()}" } }
+    let ids: Vec<str> = [core.shape.said(c, "id") for c in core.shape.items(v)]
+    if channels.is_empty() || channels.view_of().any({ c => !ids.contains(c) }) { fail No { why: "The Postiz account that is connected now does not have the channel this post was scheduled on, so it may still go out from the other one." } }
+}
+priv fn remove(mut d: core.postiz_client.Door, id: str, at: Option<std.time.Timestamp>) needs { core.calls.Calls, ground.text.Icu, std.sys.Clock } fails { No } {
+    let _ = d.make("DELETE", "/public/v1/posts/$id", .Nothing) catch { no => {
+        if no.status == 404 || (no.status >= 200 && no.status < 300) { return }
+        if no.is_sure() { fail No { why: "Postiz did not cancel it. ${no.words()}" } }
+        // Postiz also answers 500 for a post that it no longer has, so it is asked.
+        let left = look(mut d, [id.clone()], at) catch { No { .. } => fail No { why: "Postiz gave no clear answer (${no.words()}), so it may still go out. Check Postiz." } }
+        if !left.is_empty() { fail No { why: "Postiz did not cancel it, and it is still scheduled there. ${no.words()}" } }
+        return
+    } }
+}

@@ -1,0 +1,148 @@
+/// Which skills an agent app on this computer can load: from its own folder of skills, or from the
+/// marketing-cli plugin. Reads what each app's installer wrote, and never runs the app.
+namespace core.plugins
+
+/// `at`: its folder of skills from the home folder. `also`: more that the app reads.
+pub struct App { pub id: str, pub copies: str, pub also: Vec<str> }
+
+pub fn apps() -> Vec<App> {
+    [
+        App { id: "claude", copies: ".claude/skills", also: [] }
+        App { id: "codex", copies: ".agents/skills", also: [".codex/skills"] }
+        App { id: "antigravity", copies: ".agents/skills", also: [] }
+        App { id: "cursor", copies: ".cursor/skills", also: [] }
+        App { id: "opencode", copies: ".config/opencode/skills", also: [] }
+        App { id: "pi", copies: ".pi/agent/skills", also: [] }
+        App { id: "cline", copies: ".cline/skills", also: [] }
+        App { id: "windsurf", copies: ".codeium/windsurf/skills", also: [] }
+    ]
+}
+
+const NAME: str = "marketing-cli"
+
+/// The plugin in one app. One that a person switched off is `installed` and not `on`. `version`: `.None` when the app
+/// writes down none that we can read. `skills`: its folder of skills, when that can be known.
+pub struct Plugin { pub installed: bool = false, pub on: bool = false, pub version: Option<str> = .None, pub skills: Option<str> = .None, priv unseen: bool = false }
+
+/// The plugins that count, in the order of [[apps]].
+pub fn on(home: str) -> Vec<Plugin> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Plugin> = []
+    for a in apps() {
+        let p = of(a.id, home, true)
+        if p.on && (p.skills is .Some(_) || p.unseen) { out.push(p) }
+    }
+    out
+}
+
+/// `moved`: also where CLAUDE_CONFIG_DIR and CODEX_HOME put the folders of those two apps.
+pub fn of(app: str, home: str, moved: bool) -> Plugin needs { std.sys.Env, std.sys.Fs } {
+    match app {
+        "claude" => claude(if moved { std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "$home/.claude" } else { "$home/.claude" })
+        "codex" => codex(if moved { std.sys.Env.var_non_empty("CODEX_HOME") ?? "$home/.codex" } else { "$home/.codex" })
+        "antigravity" => antigravity(home)
+        "cursor" => in_folder("$home/.cursor/plugins/local/$NAME", [".cursor-plugin/plugin.json"], true)
+        "opencode" => opencode(home)
+        "pi" => pi(home)
+        _ => .{}
+    }
+}
+
+/// Whether the app finds this skill in its plugin. OpenCode keeps its packages where nobody can look, so its word counts.
+pub fn Plugin.has(p: Plugin, skill: str) -> bool needs { std.sys.Fs } {
+    if !p.on { return false }
+    if p.skills is .Some(dir) { core.disk.exists("$dir/$skill/SKILL.md") } else { p.unseen }
+}
+
+/// Another first or second number: a skill may name a command that the other one does not have.
+pub fn far_apart(a: str, b: str) -> bool {
+    let (x, y) = (core.semver.numbers(a), core.semver.numbers(b))
+    x.get_cloned(0) != y.get_cloned(0) || x.get_cloned(1) != y.get_cloned(1)
+}
+
+/// The version in the file that describes a plugin, when it is one.
+priv fn version_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let v = core.shape.text(core.disk.json_or_null(path), "version")
+    if v is .Some(text) && core.semver.numbers(text).len() == 3 { v } else { .None }
+}
+
+priv fn in_folder(dir: str, manifests: [str], on: bool) -> Plugin needs { std.sys.Fs } {
+    for m in manifests { if core.disk.exists("$dir/$m") { return .{ installed: true, on, version: version_in("$dir/$m"), skills: .Some("$dir/skills") } } }
+    .{}
+}
+
+priv fn claude(root: str) -> Plugin needs { std.sys.Fs } {
+    let installs = core.shape.child(core.disk.json_or_null("$root/plugins/installed_plugins.json"), "plugins")
+    let switches = core.shape.child(core.disk.json_or_null("$root/settings.json"), "enabledPlugins")
+    for id in core.shape.names(installs) {
+        if !id.starts_with("$NAME@") { continue }
+        // An install for one project does not stand for all of them.
+        for e in core.shape.list(installs, id) {
+            let scope = core.shape.text(e, "scope")
+            if scope != .Some("user") && scope != .Some("managed") { continue }
+            let .Some(path) = core.shape.text(e, "installPath") else { break }
+            let off = switches.get_view(id) is .Some(b) && b.as_bool() == .Some(false)
+            return .{ installed: true, on: !off, version: core.shape.text(e, "version"), skills: .Some(std.path.join(path, "skills")) }
+        }
+    }
+    .{}
+}
+
+priv fn codex(root: str) -> Plugin needs { std.sys.Fs } {
+    let start = "[plugins.\"$NAME@"
+    let market: Option<str> = .None
+    let on = true
+    for raw in (core.disk.text_or_none("$root/config.toml") ?? "").split("\n") {
+        let line = ground.text.trim(raw)
+        if market is .Some(_) {
+            if line.starts_with("[") { break }
+            if ground.rx.of("^enabled\\s*=\\s*false\\b", "").test(line) { on = false }
+        } else if line.starts_with(start) {
+            let rest: str = line[start.len()..line.len()].clone()
+            market = .Some(if ground.text.place(rest, "\"") is .Some(end) { rest[0..end].clone() } else { rest })
+        }
+    }
+    let .Some(m) = market else { return .{} }
+    let cache = "$root/plugins/cache/$m/$NAME"
+    let newest: Option<str> = .None
+    for version in core.disk.names_or_none(cache) {
+        if !core.disk.exists("$cache/$version/.codex-plugin/plugin.json") { continue }
+        if newest is .Some(n) && core.semver.compare(version, n) == .Less { continue }
+        newest = .Some(version.clone())
+    }
+    // Codex fills that folder on its next start, and until then has nothing to load.
+    let .Some(n) = newest else { return .{ installed: true, on } }
+    .{ installed: true, on, version: version_in("$cache/$n/.codex-plugin/plugin.json"), skills: .Some("$cache/$n/skills") }
+}
+
+priv fn antigravity(home: str) -> Plugin needs { std.sys.Fs } {
+    let config = "$home/.gemini/config"
+    let entry = core.shape.child(core.shape.child(core.disk.json_or_null("$config/config.json"), "plugins"), NAME)
+    let off = entry.get_view("enabled") is .Some(b) && b.as_bool() == .Some(false)
+    in_folder("$config/plugins/$NAME", [".antigravity-plugin/plugin.json", "plugin.json"], !off)
+}
+
+/// `"plugins"` in version 2 and `"plugin"` before, in JSON that may hold comments.
+priv fn opencode(home: str) -> Plugin needs { std.sys.Fs } {
+    let list = ground.rx.of("\"plugins?\"\\s*:\\s*\\[([\\s\\S]*?)\\]", "")
+    let quoted = ground.rx.of("\"([^\"]*)\"", "g")
+    let ours = ground.rx.of("^(?:[^-].*[/:]|[/:])?marketing-cli(?:\\.git)?(?:[@#].*)?$", "")
+    for file in ["opencode.json", "opencode.jsonc"] {
+        let text = ground.rx.of("^\\s*\\/\\/.*$", "gm").replace_all(core.disk.text_or_none("$home/.config/opencode/$file") ?? "") { _ => "" }
+        let .Some(found) = list.first(text, 0) else { continue }
+        let inside = found.text(text, 1)
+        for q in quoted.all(inside) { if ours.test(q.text(inside, 1)) { return .{ installed: true, on: true, unseen: true } } }
+    }
+    .{}
+}
+
+priv fn pi(home: str) -> Plugin needs { std.sys.Fs } {
+    let root = "$home/.pi/agent"
+    let ours = ground.rx.of("(?:^npm:|\\/)marketing-cli(?:\\.git)?(?:@.*)?$", "")
+    for p in core.shape.list(core.disk.json_or_null("$root/settings.json"), "packages") {
+        let source = p.as_str() ?? core.shape.said(p, "source")
+        if !ours.test(source) { continue }
+        let dir = if source.starts_with("npm:") { "$root/npm/node_modules/$NAME" } else { "$root/git/github.com/MoizIbnYousaf/$NAME" }
+        return .{ installed: true, on: true, version: version_in("$dir/package.json"), skills: .Some("$dir/skills") }
+    }
+    .{}
+}

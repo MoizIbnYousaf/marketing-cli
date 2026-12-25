@@ -1,0 +1,53 @@
+/// The country a business is in, worked out from what is known already: its site, its prices, and where this computer
+/// is. Whoever knows better says so.
+namespace core.about
+
+/// Two letters, and which of them told: "your site", "your prices" or "this computer". Nothing told of the US, which
+/// has the most of this data.
+pub struct Home { pub country: str, pub from: Option<str> }
+
+/// What the set-up read, as far as it is about the place: the site it was given, and what that said.
+pub struct Told { pub url: Option<str> = .None, pub country: Option<str> = .None, pub prices: Vec<str> = [] }
+
+/// `.co` stands for a company everywhere, not for Colombia.
+priv fn of_address(site: str) -> Option<str> needs { ground.text.Icu } {
+    let parts = core.site.address.read(site)?.host.split(".")
+    let last = parts[parts.len() - 1].clone()
+    if last.len() != 2 || last == "co" { .None } else { country_in(last) }
+}
+
+/// The money of a country with search data, by the letters that follow a number. The first two are the country. Two
+/// are left out, because a page in capitals has them as words: ALL, and TRY as in "$5, TRY IT".
+const MONEY_OF: str = "AED AMD AOA ARS AUD AZN BAM BDT BGN BHD BOB BRL CAD CHF CLP COP CRC CZK DKK DZD EGP GBP GHS GTQ HKD HUF IDR ILS INR JOD JPY KES KHR KRW KZT LKR MAD MDL MKD MMK MXN MYR NGN NIO NOK NZD PEN PHP PKR PLN PYG RON RSD SAR SEK SGD THB TND TWD UAH USD UYU VES VND ZAR"
+/// "£45" and "45 GBP". A bare $ or € says too little.
+pub fn of_price(price: str) -> Option<str> {
+    if price.contains("£") { return .Some("GB") }
+    if ground.rx.of(r"\b(CA|AU|US)\$", "").first(price, 0) is .Some(f) { return .Some(f.text(price, 1)) }
+    let after = ground.rx.of(r"\d\s?([A-Z]{3})\b", "g")
+    for f in after.all(price) {
+        let code = f.text(price, 1)
+        if MONEY_OF.split(" ").contains(code) { return .Some(code[0..2].clone()) }
+    }
+    .None
+}
+
+pub fn home(site: Option<str>, told: Told) -> Home needs { ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    let said: Option<str> = if told.country is .Some(c) { country_in(c) } else { .None }
+    let by_site: Option<str> = if said is .Some(_) { said } else if site is .Some(s) { of_address(s) } else { .None }
+    if by_site is .Some(country) { return .{ country, from: .Some("your site") } }
+    for p in told.prices { if of_price(p) is .Some(country) { return .{ country, from: .Some("your prices") } } }
+    if ground.dates.zone_country() is .Some(code) && country_in(code) is .Some(country) { return .{ country, from: .Some("this computer") } }
+    .{ country: "US", from: .None }
+}
+
+/// From the file of the set-up. One that is missing or damaged tells nothing here, and says so where it is worked with.
+pub fn told(root: str) -> Told needs { std.sys.Fs } {
+    let file = core.project.read_json(root, core.start.FILE) catch { core.Refusal { .. } => return Told {} } ?? return Told {}
+    if core.shape.child(file, "version").as_i64() != .Some(1) { return Told {} }
+    let facts = core.shape.child(core.shape.child(file, "read"), "facts")
+    .{
+        url: core.shape.text(core.shape.child(file, "source"), "url")
+        country: core.shape.text(core.shape.child(facts, "country"), "value")
+        prices: [core.shape.said(p, "value") for p in core.shape.list(facts, "prices")]
+    }
+}

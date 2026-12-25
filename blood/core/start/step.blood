@@ -1,0 +1,152 @@
+/// What every step does around its own work. It runs alone, starts from what the files say at that moment, and ends by
+/// handing over what waits for Marketing Studio and naming the next step. So any agent can stop after any step, and any
+/// other can go on.
+namespace core.start
+
+/// What the set-up asks of the programs around it: the Studio that is open on this computer, and this program itself.
+pub service Beside {
+    fn ask(method: str, path: str, body: Option<std.json.Value>) -> std.json.Value fails { core.Refusal }
+    /// Opens Studio's page in front of the person, and waits for nothing. What the agent has to know about it, if anything.
+    fn show() -> Option<str>
+    /// Runs this program once more, which goes on when this run is over.
+    fn behind(args: Vec<str>)
+}
+
+/// All but what [[Beside]] is made of.
+pub bundle Ground = { Looks, core.Place, core.Stock, core.direct.Sends, core.notebook.Changes }
+pub bundle Walks = { Beside, Ground }
+
+/// `problem`: one is open, and it still cannot be used for this project.
+pub struct Studio { pub open: bool = false, pub problem: Option<str> = .None }
+pub struct Done { pub setup: Setup, pub known: Known, pub notes: Vec<str>, pub studio: Studio = Studio {} }
+
+const NOT_READ: str = "Nothing has been read yet"
+fn stop(why: str) -> core.Refusal { core.invalid(why, []) }
+
+/// Everything lands in the folder that this runs in. A whole home folder or disk is never one project.
+priv fn in_a_project() needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let here = ground.files.real(core.Place.root())
+    if here != "/" && here != ground.files.real(core.Place.home()) { return }
+    fail core.invalid("$here is not a project, and the brand is written into the folder you run this in", ["Make a folder for it and run it there: mkdir my-app-marketing && cd my-app-marketing"])
+}
+
+/// One step, while nobody else does one. A dry run leaves nothing behind, not even the lock.
+fn step_with(dry: bool, work: |Loaded| -> Done from { work } fails E) -> Done needs { core.Place, ground.files.Turns } fails { core.Refusal, E } {
+    in_a_project()?
+    let root = core.Place.root()
+    if dry { return work(load(root))? }
+    one_at_a_time(root, false, { =>
+        whole_again(root)?
+        let now = load(root)
+        work(now)?
+    })?
+}
+/// What a run that stopped in the middle had begun in brand/.
+priv fn whole_again(root: str) needs { ground.files.Turns } fails { core.Refusal } {
+    if !core.brand.is_halfway(root) { return }
+    ground.files.in_turn("$root/brand", { => core.brand.put_back(root)? }) catch { std.sys.IoError { kind, .. } => fail core.io("brand/", "the brand files could not go back to brand/ (${core.disk.why(kind)})") }
+}
+
+fn look_now(s: Option<State>) -> Known needs { Walks } { known_with(core.Place.root(), core.Place.home(), s, false) }
+
+/// Where things stand, with nothing written: for a dry run, and for whoever only looks.
+fn look_only(notes: Vec<str>, talk: Talk) -> Done needs { Walks } {
+    let k = known(core.Place.root(), core.Place.home())
+    .{ setup: next_of(k, talk), known: k, notes: notes.clone() }
+}
+
+fn finish(kept: Option<State>, talk: Talk, notes: Vec<str>) -> Done needs { Walks } fails { core.Refusal } {
+    let studio = open_here()
+    let all = notes.clone()
+    if studio.problem is .Some(why) { all.push(why.clone()) }
+    let state = kept.clone()
+    if studio.open && state is .Some(s) {
+        let handing = s.clone()
+        for why in handing.hand_over()? { all.push(why.clone()) }
+        state = .Some(handing)
+    }
+    let k = look_now(state)
+    let setup = next_of(k, talk)
+    if setup.step.id == .FirstPost && k.lay_out() is .Some(id) && state is .Some(s) && s.first_post is .Some(first) {
+        let laid = s.clone()
+        laid.first_post = .Some(First { id: .Some(id), ..first.clone() })
+        state = .Some(laid)
+        k = look_now(state)
+        setup = next_of(k, talk)
+    }
+    if state is .Some(s) {
+        let told = s.clone()
+        told.last_talked = .Some(core.now())
+        if setup.next.say is .Some(say) {
+            let shown: Option<str> = if s.last_told is .Some(last) { last.shown.clone() } else { .None }
+            if k.post is .Some(p) && say.contains(p.text.split("\n")[0]) { shown = .Some(shown_key(p.text, .None, .None)) }
+            told.last_told = .Some(.{ id: setup.step.id.word(), say: ground.text.first_units(say, 200), shown })
+        }
+        save(core.Place.root(), told)?
+        k.state = .Some(told)
+    }
+    let once: Vec<str> = []
+    for n in all { if !once.contains(n) { once.push(n.clone()) } }
+    .{ setup, known: k, notes: once, studio }
+}
+
+/// A folder inside Studio's project is another business: its posts must not land there.
+priv fn open_here() -> Studio needs { Beside, core.Place, std.sys.Fs } {
+    let there = Beside.ask("GET", "/api/project/current", .None) catch {
+        // None at all, or one of another project: this one gets its own.
+        core.Refusal { code: "STUDIO_NOT_OPEN" | "OTHER_PROJECT", .. } => return Studio {}
+        core.Refusal { message, fixes, .. } => return Studio { problem: .Some((core.Refusal { code: "", exit: 0, message, fixes }).in_a_line()) }
+    }
+    let root = ground.files.real(core.shape.said(there, "root"))
+    if root == ground.files.real(core.Place.root()) { Studio { open: true } } else { Studio { problem: .Some("The Marketing Studio that is open works on $root, not on this project") } }
+}
+
+// --- A post that they press themselves
+
+/// The name that the first post has in the outbox.
+/// What the first post is called in the outbox.
+pub const CAMPAIGN: str = "first-post"
+
+/// `account`: `false` where the person sends it, whatever is connected.
+@derive(std.Json)
+struct Going { publish_at: str, platforms: Vec<str>, account: std.json.Value }
+fn put_in_outbox(text: str, g: Going) -> core.roads.Told needs { Walks } {
+    let item = core.roads.Item { content: text.clone(), metadata: ground.js.of(g) }
+    core.direct.publish(core.Place.home(), .{ root: core.Place.root(), campaign: CAMPAIGN, items: [item], confirm: true }, .None, { _ => () }).results[0].clone()
+}
+fn core.roads.Told.id(t: core.roads.Told) -> Option<str> { if t.posts is .Some(all) && all.get_cloned(0) is .Some(p) { .Some(p.id.clone()) } else { .None } }
+
+/// Lies in the outbox like every other post of theirs, so that its page can be opened with the words in it. Nothing
+/// leaves this computer. `.None` when they do not send it themselves, it lies there already, or the outbox does not take
+/// it: then they hear what to paste.
+priv fn Known.lay_out(k: Known) -> Option<str> needs { Walks } {
+    let p = k.post ?? return .None
+    let at = p.place ?? return .None
+    if at.road == .Direct || p.id is .Some(_) || k.too_long is .Some(_) { return .None }
+    put_in_outbox(p.text, Going { publish_at: "now", platforms: [at.id.clone()], account: .Bool { value: false } }).id()
+}
+
+// --- After the step
+
+/// What shows that their first post is out: its link, or their word for it.
+priv fn Known.proof(k: Known) -> Option<core.notebook.Proof> needs { std.sys.Clock } {
+    let live = k.live ?? return .None
+    if k.stands() != .Out { return .None }
+    let at = core.days.of(live.on)
+    // A link that a place gave us was seen by this program. One that they sent was not.
+    let direct = k.post is .Some(p) && p.place is .Some(to) && to.road == .Direct
+    if live.link is .Some(url) { return .Some(.Look { text: "The first post is out.", url: url.clone(), at, checked: direct }) }
+    if live.said is .Some(words) { .Some(.Person { by: "The owner", words: words.clone(), at }) } else { .None }
+}
+
+/// Once the answer is there, whoever sent the post. Not in [[finish]]: one run may work out two answers, and only the last
+/// is read.
+fn Done.note_after(d: Done) needs { Walks } fails { core.Refusal } {
+    let root = core.Place.root()
+    if d.known.proof() is .Some(proof) { core.notebook.note_first_post(root, core.Place.home(), proof)? }
+    let s = d.known.state ?? return
+    if s.gap_shown || !d.known.is_posted() || (d.setup.step.open && d.setup.step.id != .FirstGap) || std.sys.Env.var("MKTG_START_KEEP_GAP") == .Some("1") { return }
+    one_at_a_time(root, false, { =>
+        if load(root).state() is .Some(now) { let shown = now.clone(); shown.gap_shown = true; save(root, shown)? }
+    })?
+}

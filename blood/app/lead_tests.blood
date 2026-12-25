@@ -1,0 +1,63 @@
+/// The window follows the CMO, and never takes words away from the person.
+namespace studio
+
+priv fn hears(mut s: Studio, line: str) { s.take_in(Said { ask: .Hear, status: 200, body: line.clone() }) }
+
+test "the CMO opens a page of the window, and no other" {
+    let s = studio()
+    hears(mut s, "{\"type\":\"navigate\",\"payload\":{\"page\":\"calendar\",\"post\":null}}")
+    assert s.path == "/calendar"
+    s.path = HOME
+    for page in ["", "nowhere", "../secret", "https://harbor.example/", "/calendar"] {
+        hears(mut s, "{\"type\":\"navigate\",\"payload\":{\"page\":\"$page\",\"post\":null}}")
+        assert s.path == HOME && s.told is .None
+    }
+    hears(mut s, "{\"type\":\"navigate\",\"payload\":{\"page\":\"posts\",\"post\":7}}")
+    assert s.path == "/posts/7"
+}
+
+test "while the person writes, the window stays and says where the CMO is" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    let _ = s.desk.writing.insert(1, "Make it")
+    hears(mut s, "{\"type\":\"navigate\",\"payload\":{\"page\":\"brand\",\"post\":null}}")
+    let .Some(told) = s.told else { assert false; return }
+    assert s.path == HOME && told.text == "Your CMO wants to show you Brand." && (if told.press is .Some(press) { press.msg is .Go { to } && to == "/brand" } else { false })
+}
+
+test "a post in the feed is pointed at where it stands, another one is opened" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    hears(mut s, "{\"type\":\"highlight\",\"payload\":{\"page\":null,\"post\":1,\"reason\":\"This one goes out today.\"}}")
+    assert s.path == HOME && s.pointed == .Some(1) && s.reveal == .Some(card_id(1))
+    assert (if s.told is .Some(told) { told.text == "This one goes out today." } else { false })
+    hears(mut s, "{\"type\":\"highlight\",\"payload\":{\"page\":null,\"post\":9,\"reason\":null}}")
+    assert s.path == "/posts/9"
+}
+
+test "a web screen follows by itself, so the window does nothing twice" {
+    let s = studio()
+    s.path = "/somewhere"
+    hears(mut s, "{\"type\":\"navigate\",\"payload\":{\"page\":\"calendar\",\"post\":null}}")
+    assert s.path == "/somewhere"
+}
+
+test "in a narrow window the side bar comes over the page and goes with a press" {
+    let s = studio()
+    let cmds = ui.Cmds.new<Msg>()
+    s.wide = 700.0
+    on(mut s, .ToggleSide, mut cmds)
+    assert s.is_side_over && s.is_side_open && drawn(s, 700.0) == 1
+    on(mut s, .Go { to: "/calendar" }, mut cmds)
+    assert !s.is_side_over && s.path == "/calendar"
+}
+
+test "a radar jump to the Review Stage follows the same unsaved words rule" {
+    let s = studio()
+    let notice = "{\"type\":\"navigate\",\"payload\":{\"page\":\"review\",\"path\":\"/review\"}}"
+    hears(mut s, notice)
+    assert s.here() == .Review
+    s.path = "/calendar"
+    let _ = s.desk.writing.insert(1, "Keep my caption")
+    hears(mut s, notice)
+    assert s.path == "/calendar"
+    assert s.told is .Some(told) && told.text == "Your CMO wants to show you Review Stage."
+}

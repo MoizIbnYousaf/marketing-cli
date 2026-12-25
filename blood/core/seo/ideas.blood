@@ -1,0 +1,112 @@
+/// Searches worth going after. The person or the CMO starts with a few words, a source says what else people search
+/// for, and the list stays until it is used. In `.seo/ideas.json`.
+namespace core.seo
+
+const IDEAS: str = ".seo/ideas.json"
+/// As many as the list holds.
+const MOST_KEPT: u64 = 200
+
+@derive(std.Json)
+struct List { priv ideas: Vec<Idea>, priv dropped: Vec<str> }
+struct Listed { priv ours: List, priv file: std.json.Value }
+
+priv fn listed(root: str) -> Listed needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(file) = core.project.read_json(root, IDEAS)? else {
+        let new = std.json.object()
+        new.push("version", ground.js.of(1u64))
+        return .{ ours: List { ideas: [], dropped: [] }, file: new.finish() }
+    }
+    let whole = file.get_view("version") is .Some(v) && v.as_i64() == .Some(1) && core.shape.child(file, "ideas") is .List { .. } && core.shape.child(file, "dropped") is .List { .. }
+    let read: Option<List> = if whole { ground.js.decoded<List>(ground.js.compact(file)) } else { .None }
+    let .Some(ours) = read else { fail core.invalid("$IDEAS is not a list of ideas. Fix it, or delete it to start again", []) }
+    .{ ours, file }
+}
+priv fn Listed.save(l: Listed, root: str) needs { std.sys.Fs } fails { core.Refusal } { core.project.write_json(root, IDEAS, ground.js.compact(core.shape.merged(l.file, ground.js.of(l.ours))))? }
+
+/// Many people and little competition first. Where nobody knows how hard it is, half way.
+priv fn Idea.worth(i: Idea) -> f64 { (i.volume ?? 0.0) * (1.0 - (i.difficulty ?? 50.0) / 100.0) }
+priv fn best_first(mut ideas: Vec<Idea>) { ideas.sort_by({ a, b => by_most(a.worth(), b.worth()) }) }
+
+/// The ideas that are still open: not dropped, and not followed yet. The best first.
+pub fn open_ideas(root: str, followed: [str]) -> Vec<Idea> needs { std.sys.Fs } fails { core.Refusal } {
+    let l = listed(root)?.ours
+    let out = [i.clone() for i in l.ideas if !l.dropped.contains(i.words) && !followed.any({ f => f == i.words })]
+    best_first(mut out)
+    out
+}
+
+/// The newest first. What is known about the same words is replaced.
+priv fn add_ideas(root: str, fresh: Vec<Idea>) needs { ground.files.Turns } fails { core.Refusal } {
+    if fresh.len() == 0 { return }
+    TURN.run(root, false, { =>
+        let l = listed(root)?
+        let (all, seen): (Vec<Idea>, Set<str>) = ([], Set.new())
+        for i in fresh { if seen.insert(i.words.clone()) { all.push(i.clone()) } }
+        for i in l.ours.ideas { if seen.insert(i.words.clone()) { all.push(i.clone()) } }
+        all.truncate(MOST_KEPT)
+        l.ours.ideas = all
+        l.save(root)?
+    })?
+}
+
+/// What else people search for who search for this. The answer goes on the list.
+pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    let words = as_search(typed)
+    match bought(core.sources.ask(ideas_for(words, s.country), FROM, 30, { v => core.searches.read_ideas(v) })?) {
+        .No(no) => .No(no)
+        .Got(got) => {
+            let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: words.clone(), at: got.at.clone(), source: got.source.id() } for i in got.value]
+            add_ideas(root, out)?
+            best_first(mut out)
+            .Got(out)
+        }
+    }
+}
+
+/// Fetches batch metrics (volume, difficulty, CPC, intent) for specific keywords and updates `.seo/ideas.json`.
+pub fn check_metrics(root: str, raw: [str]) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    let words: Vec<str> = []
+    for t in raw {
+        let w = as_search(t)
+        if w != "" && ground.text.units(w) <= LONGEST && !words.contains(w) { words.push(w) }
+    }
+    if words.len() == 0 {
+        for t in s.searches {
+            let w = as_search(t)
+            if w != "" && !words.contains(w) { words.push(w) }
+        }
+    }
+    if words.len() == 0 { fail core.invalid("Give keywords to look up, or follow some first", ["mktg seo metrics \"coffee beans,espresso\" --dry-run --json"]) }
+    words.truncate(100)
+    match bought(core.sources.ask(metrics_for(words, s.country), FROM, 30, { v => core.searches.read_keyword_metrics(v) })?) {
+        .No(no) => .No(no)
+        .Got(got) => {
+            let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: "metrics", at: got.at.clone(), source: got.source.id() } for i in got.value]
+            add_ideas(root, out)?
+            best_first(mut out)
+            .Got(out)
+        }
+    }
+}
+
+/// Whether it was on the list. The oldest that were dropped are forgotten first.
+priv fn List.drop(mut l: List, words: str) -> bool {
+    let left = [i.clone() for i in l.ideas if i.words != words]
+    if left.len() == l.ideas.len() { return false }
+    l.ideas = left
+    if !l.dropped.contains(words) { l.dropped.push(words.clone()) }
+    if l.dropped.len() > MOST_KEPT { l.dropped = l.dropped.slice(l.dropped.len() - MOST_KEPT, l.dropped.len()) }
+    true
+}
+
+/// Not for us: it does not come back when the same words are asked again.
+pub fn drop_idea(root: str, typed: str, dry: bool) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let words = as_search(typed)
+    TURN.run(root, dry, { =>
+        let l = listed(root)?
+        if !l.ours.drop(words) { fail core.invalid("\"${ground.text.first_units(words, 80)}\" is not on the list", ["mktg seo overview --json shows the ideas"]) }
+        if !dry { l.save(root)? }
+    })?
+}

@@ -1,0 +1,306 @@
+namespace core.sending
+
+/// One post as everybody sees it out there.
+struct Seen { place: str, account: str, text: str, key: str }
+/// What the platforms answer next, and what they show. `out` puts a post out and says so, `lost` does and says nothing,
+/// `silent` does not and says nothing, `no`, `later` and `sign-in` refuse. After the last word everything goes out.
+shareable service Town {
+    fn next(words: [str])
+    fn shown() -> Vec<Seen>
+    fn sends() -> u64
+    fn puts_out(p: Post)
+}
+fn count(all: [Seen], which: |Seen| -> bool from { which }) -> u64 { let n: u64 = 0; for s in all { if which(s) { n += 1 } }; n }
+fn told_of<T>(move answer: T) -> core.platforms.Told<T> { core.platforms.Told { answer, renewed: .None } }
+
+/// Mastodon knows a repeat by its key, Threads can be asked for a post, X neither.
+layer Harbor: core.platforms.Platforms, Town {
+    let words: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    let public: std.sync.Mutex<Vec<Seen>> = std.sync.Mutex.new<Vec<Seen>>([])
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+    fn problem(_: str, _: Draft, _: Option<core.accounts.Account>) -> Option<str> { .None }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> core.platforms.Size { core.platforms.Size { letters: std.text.char_count(text), most: .None } }
+    fn repeats(place: str) -> bool { place == "mastodon" }
+    fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> {
+        std.sync.Mutex.with(calls, { mut n => n += 1 })
+        let word = std.sync.Mutex.with(words, { mut w => (try w.remove(0)).ok() ?? "out" })
+        if word == "out" || word == "lost" { std.sync.Mutex.with(public, { mut all => show(mut all, job.account.platform, job.account.id, job.draft.text, job.key) }) }
+        told_of(match word {
+            "out" => .Out { id: job.key.clone(), url: .Some("https://harbor.example/${job.key}") }
+            "lost" | "silent" => .MayBeOut { detail: "It did not answer in time." }
+            "later" => core.platforms.no_yet("Too many posts.", 5_000)
+            "sign-in" => core.platforms.signed_out("The sign-in is over.")
+            _ => core.platforms.no("It took offence.")
+        })
+    }
+    fn look_up(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> {
+        if job.account.platform != "threads" { return told_of(.NobodyKnows { detail: "Nobody can ask there." }) }
+        let is_there = std.sync.Mutex.with(public, { all => all.any({ s => s.key == job.key }) })
+        told_of(if is_there { .There { id: job.key.clone(), url: .None } } else { .NotThere })
+    }
+    fn take_down(_: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> {
+        let was = std.sync.Mutex.with(public, { mut all => { let n = all.len(); all.retain({ s => s.key != id }); n - all.len() } })
+        told_of(if was > 0 { .None } else { .Some(core.platforms.Cannot { detail: "There is no such post." }) })
+    }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { told_of(core.platforms.Reading { likes: .Some(3) }) }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { told_of(.Works) }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+    fn next(w: [str]) { std.sync.Mutex.with(words, { mut all => { all.clear(); for one in w { all.push(one.clone()) } } }) }
+    fn shown() -> Vec<Seen> { std.sync.Mutex.with(public, { all => all.clone() }) }
+    fn sends() -> u64 { std.sync.Mutex.with(calls, { n => n }) }
+    fn puts_out(p: Post) { std.sync.Mutex.with(public, { mut all => show(mut all, p.platform, p.account.id, p.draft.text, p.id) }) }
+}
+fn show(mut all: Vec<Seen>, place: str, account: str, text: str, key: str) {
+    if place == "mastodon" && all.any({ s => s.key == key }) { return }
+    all.push(Seen { place: place.clone(), account: account.clone(), text: text.clone(), key: key.clone() })
+}
+
+fn signed_in(home: str, place: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let _ = core.accounts.save(home, place, core.accounts.New { id: "$place:1", name: "@harbor.example", keys: Map.new() })?
+}
+fn to(home: str, place: str, text: str, at: str) -> New { New { project: "$home/shop", campaign: "launch", platform: place.clone(), account: Name { id: "$place:1", name: "@harbor.example" }, draft: draft(text), send_at: at.clone(), state: .Scheduled } }
+/// The wait after a try is over.
+fn waited(home: str, id: str) -> Post needs { ground.files.Turns } fails { core.Refusal } { changed(home, id, { mut p => p.next_try_at = .None })? }
+
+test "each answer leaves the post as what is known of it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for place in ["x", "threads", "mastodon"] { signed_in(home, place)? }
+        let cases: [(str, str, State, bool, str)] = [
+            ("x", "out", .Sent, false, ""), ("x", "lost", .Unclear, true, "It did not answer in time."), ("x", "silent", .Unclear, true, "It did not answer in time."), ("x", "no", .Failed, false, "It took offence.")
+            ("x", "later", .Scheduled, false, "Too many posts."), ("threads", "lost", .Sent, false, FOUND), ("threads", "silent", .Unclear, true, "It did not answer in time.")
+            ("mastodon", "lost", .Scheduled, true, "It did not answer in time."), ("mastodon", "silent", .Scheduled, true, "It did not answer in time."), ("x", "sign-in", .SignIn, false, "The sign-in is over.")
+        ]
+        let n: u64 = 0
+        for (place, word, state, doubt, detail) in cases {
+            n += 1
+            let p = put(home, to(home, place, "Tea $n", in_hours(0)))?
+            Town.next([word.clone()])
+            let ran = run(home, .None, false)?
+            let after = one(home, p.id) ?? p
+            assert ran.ran && ran.problems.is_empty() && ran.changed.len() == 1 && after.tries == 1
+            assert after.state == state && after.may_be_out == doubt && (after.detail ?? "") == detail
+            assert (after.state == .Scheduled) == (after.next_try_at is .Some(_)) && (after.state == .Scheduled) == (ran.next_at is .Some(_))
+            // Nothing of it happens twice, however often one looks.
+            assert run(home, .None, false)?.changed.is_empty()
+            let _ = changed(home, p.id, { mut p => { p.state = .Cancelled; p.may_be_out = false } })?
+        }
+        assert Town.sends() == n
+    }
+}
+
+test "a wait grows with each try, is never shorter than the platform asks, and ends with the eighth" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "mastodon")?
+        let p = put(home, to(home, "mastodon", "Tea", in_hours(0)))?
+        Town.next(["later", "later", "later", "later", "later", "later", "lost", "later", "out"])
+        let last: i64 = 0
+        for i in 1..8 {
+            let _ = run(home, .None, false)?
+            let now = one(home, p.id) ?? p
+            let wait = now.leaves_in() / SECOND
+            assert now.state == .Scheduled && now.tries == i && wait >= std.num.min(last, 1_700) && wait <= 1_801
+            last = wait
+            let _ = waited(home, p.id)?
+        }
+        // An earlier try may be out, so the eighth no does not say that it is not.
+        let _ = run(home, .None, false)?
+        let end = one(home, p.id) ?? p
+        assert end.state == .Unclear && end.tries == 8 && end.detail == .Some("Too many posts. $LOOK") && Town.shown().len() == 1
+        let waits: [(u64, i64, i64)] = [(1, 90 * 60_000, 90 * 60_000), (7, 1, 30 * 60_000), (1, 1 << 60, 24 * HOUR_MS)]
+        for (tries, asked, wait) in waits { end.tries = tries; assert end.wait_ms(asked) == wait }
+    }
+}
+
+test "what a stopped run left behind is looked up, repeated only where that is harmless, and otherwise asked about" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for place in ["x", "threads", "mastodon"] { signed_in(home, place)? }
+        let n: u64 = 0
+        let cases: [(str, bool, State, u64)] = [("x", true, .Unclear, 0), ("x", false, .Unclear, 0), ("threads", true, .Sent, 0), ("threads", false, .Unclear, 0), ("mastodon", true, .Sent, 1), ("mastodon", false, .Sent, 1)]
+        for (place, was_out, state, sends) in cases {
+            n += 1
+            let p = put(home, to(home, place, "Tea $n", in_hours(0)))?
+            let left = changed(home, p.id, { mut p => { p.state = .Sending; p.tries += 1 } })?
+            if was_out { Town.puts_out(left) }
+            let before = Town.sends()
+            let _ = run(home, .None, false)?
+            assert (one(home, p.id) ?? p).state == state && Town.sends() - before == sends
+            assert count(Town.shown(), { s => s.text == "Tea $n" }) == if was_out || sends == 1 { 1 } else { 0 }
+        }
+        // It comes before everything else for that account, however late its own time is.
+        let first = put(home, to(home, "mastodon", "Now", in_hours(0)))?
+        let left = put(home, to(home, "mastodon", "Later", in_hours(1)))?
+        let _ = changed(home, left.id, { mut p => { p.state = .Sending; p.tries += 1 } })?
+        assert jobs(home, .None, [])?.get_cloned(0) is .Some(j) && j.ids == [left.id.clone(), first.id.clone()]
+    }
+}
+
+test "what is not the thing they said yes to, or comes too late, does not leave" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        ground.files.write_whole("$home/shop/tea.png", "a picture")?
+        let with_picture = to(home, "x", "Tea", in_hours(0))
+        with_picture.draft.media = [Media { path: "$home/shop/tea.png", mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }]
+        let p = put(home, with_picture)?
+        ground.files.write_whole("${folder_of(home, p.id)}/1.png", "another one")?
+        let late = put(home, to(home, "x", "Cake", in_hours(-4)))?
+        let early = put(home, to(home, "x", "Pie", in_hours(1)))?
+        let nobody = put(home, to(home, "linkedin", "Jam", in_hours(0)))?
+        let ran = run(home, .None, false)?
+        assert Town.sends() == 0 && ran.changed.len() == 3 && ran.next_at == .Some(early.send_at.clone())
+        assert (one(home, p.id) ?? p).detail == .Some("The file 1.png is gone or was changed since the yes, so nothing was sent.")
+        assert (one(home, late.id) ?? late).state == .Late && (one(home, late.id) ?? late).detail == .Some("This computer was off or asleep at its time. Should it still go?")
+        assert (one(home, nobody.id) ?? nobody).state == .Failed && (one(home, nobody.id) ?? nobody).detail == .Some("@harbor.example is no longer connected on LinkedIn. Connect it again, then try again.")
+        // The person says that the late one may still go: then only that one does.
+        assert retry(home, late.id, .None, .None)?.state == .Sent && Town.sends() == 1 && (one(home, early.id) ?? early).state == .Scheduled
+    }
+}
+
+/// A place that looks into the outbox while it is asked. `out`: only when the post says by then that it is being sent.
+layer Witness(home: str): core.platforms.Platforms needs { std.sys.Fs } {
+    fn problem(_: str, _: Draft, _: Option<core.accounts.Account>) -> Option<str> { .None }
+    fn size(_: str, _: str, _: Option<core.accounts.Account>) -> core.platforms.Size { core.platforms.Size { letters: 0, most: .None } }
+    fn repeats(_: str) -> bool { false }
+    fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> {
+        let is_marked = one(home, job.key) is .Some(p) && p.state == .Sending && p.tries == 1
+        told_of(if is_marked { .Out { id: "7", url: .None } } else { core.platforms.no("Nobody wrote down that it leaves.") })
+    }
+    fn look_up(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> { told_of(.NotThere) }
+    fn take_down(_: core.accounts.Account, _: str) -> core.platforms.Told<Option<core.platforms.Cannot>> { told_of(.None) }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { told_of(core.platforms.Reading {}) }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { told_of(.Works) }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+}
+
+test "that it leaves is written down before it does" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        signed_in(home, "x")?
+        let p = put(home, to(home, "x", "Tea", in_hours(0)))?
+        provide { Witness(home.clone()) } { let _ = run(home, .None, false)? }
+        assert (one(home, p.id) ?? p).state == .Sent
+    }
+}
+
+test "eight runs at once send each post once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        for place in ["x", "threads", "mastodon"] { signed_in(home, place)?; for i in 0..6 { let _ = put(home, to(home, place, "Tea $i", in_hours(0)))? } }
+        let went: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+        scope {
+            let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..8 { all.push(fork { counted(home, went) }) }
+            for t in move all { t.join_ok() }
+        }
+        let changes = std.sync.Mutex.into_inner(move went)
+        assert Town.sends() == 18 && Town.shown().len() == 18 && changes == 18
+        assert read(home)?.posts.all({ p => p.state == .Sent && p.tries == 1 })
+    }
+}
+fn counted(home: str, went: std.sync.Mutex<u64>) needs { Loop } {
+    let n = if (try run(home, .None, false)) is .Ok(r) { r.changed.len() } else { 0 }
+    std.sync.Mutex.with(went, { mut all => all += n })
+}
+
+/// The walk of `.claude/skills/verify-outbox/Outbox.tla` with the real files: runs, programs that stop halfway, answers
+/// that get lost, and a person who says what they see. In every order nothing is out twice, nothing says that it is not
+/// out while it is, and what was cancelled stays here.
+test "in every order of events nothing goes out twice and nobody is told something untrue" (seed: u64) {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let round: u64 = 0
+        verify.property(seed: seed, trials: 5) { mut t =>
+            round += 1
+            let home = "$base/$round"
+            let story: Vec<str> = []
+            let dice = Dice { all: [t.pick(5_040) for _ in 0..90], at: 0 }
+            let fine = walked(home, mut dice, mut story) catch { r => { story.push(r.message.clone()); false } }
+            if !fine { std.sys.Stdio.eprintln(std.text.join(story, "\n")) }
+            fine
+        }
+    }
+}
+const PLACES: [str; 3] = ["x", "threads", "mastodon"]
+const WORDS: [str; 6] = ["out", "lost", "silent", "no", "later", "sign-in"]
+
+struct Dice { all: Vec<u64>, at: u64 }
+fn Dice.pick(mut d: Dice, n: u64) -> u64 { d.at += 1; (d.all.get_cloned(d.at % d.all.len()) ?? 0) % n }
+
+fn walked(home: str, mut dice: Dice, mut story: Vec<str>) -> bool needs { Loop, Town } fails { core.Refusal } {
+    for place in PLACES { signed_in(home, place)? }
+    let (cancelled, looked): (Vec<str>, Map<str, str>) = ([], Map.new())
+    // Few posts, so that more happens to each.
+    let place = PLACES[dice.pick(3)].clone()
+    for _ in 0..18 {
+        let all = read(home)?.posts
+        let what = dice.pick(10)
+        if what == 0 || what == 9 || all.is_empty() {
+            // Published as `mktg publish` does: not while the same words are out or on their way.
+            let n = to(home, place, if dice.pick(4) == 0 { "Cake" } else { "Tea" }, in_hours(0))
+            let a = adding(home) catch { no => fail refused(no.why()) }
+            defer a.release()
+            if already_there(a.there()?, n.campaign, n.platform, n.account, n.draft) is .None { let _ = a.add(n)? }
+            story.push("publish ${n.platform} ${n.draft.text}")
+        } else {
+            let p = all[dice.pick(all.len())].clone()
+            let is_shown = Town.shown().any({ s => s.key == p.id })
+            story.push("$what ${p.platform} ${p.draft.text} ${p.state.word()} ${p.may_be_out} ${p.id} shown $is_shown")
+            match what {
+                1 | 2 => {
+                    let words: Vec<str> = [WORDS[dice.pick(6)].clone() for _ in 0..3]
+                    story.push(std.text.join(words, " "))
+                    Town.next(words)
+                    for q in all { if q.next_try_at is .Some(_) { let _ = waited(home, q.id)? } }
+                    let _ = run(home, .None, false)?
+                }
+                // A program is stopped after it wrote down that it sends, before or after the platform took it.
+                3 => if p.state == .Scheduled {
+                    let left = changed(home, p.id, { mut p => { p.state = .Sending; p.tries += 1; p.next_try_at = .None } })?
+                    if dice.pick(2) == 0 { Town.puts_out(left) }
+                }
+                4 => if (try cancel(home, p.id, if is_shown { .None } else { .Some(p.changed_at.clone()) }, false)) is .Ok(_) { cancelled.push(p.id.clone()) }
+                // Somebody who did not look, or who looked at an earlier try.
+                5 | 6 => { Town.next([WORDS[dice.pick(4)].clone()]); let _ = try retry(home, p.id, looked.get_cloned(p.id), .None) }
+                // Somebody who looks, and says what they see.
+                7 => {
+                    if is_shown { let _ = try mark_sent(home, p.id, .None, false) } else {
+                        looked.insert(p.id.clone(), p.changed_at.clone())
+                        Town.next([WORDS[dice.pick(4)].clone()])
+                        let _ = try retry(home, p.id, .Some(p.changed_at.clone()), .None)
+                    }
+                }
+                _ => { signed_in(home, p.platform)?; if p.state == .Sent && p.remote_id is .Some(_) && dice.pick(3) == 0 { let _ = try take_down(home, p.id) } }
+            }
+        }
+        let shown = Town.shown()
+        for p in read(home)?.posts {
+            let mine = count(shown, { s => s.key == p.id })
+            let same = count(shown, { s => s.place == p.platform && s.text == p.draft.text && is_there(home, s.key) })
+            let says_not_out = p.state is .Failed | .Late | .Cancelled | .SignIn || (p.state == .Scheduled && !p.may_be_out)
+            if mine > 1 || same > 1 || (says_not_out && mine > 0) || (p.state == .Sent && mine == 0) || (cancelled.contains(p.id) && p.state != .Cancelled) {
+                story.push("then ${p.platform} ${p.draft.text} ${p.state.word()} ${p.id}: $mine of it, $same of the same words")
+                return false
+            }
+        }
+    }
+    true
+}

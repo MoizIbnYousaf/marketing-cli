@@ -1,0 +1,55 @@
+/// The description of every command, inside the program: what it is for, its flags, its subcommands,
+/// what it answers. The help, `mktg schema` and the check of the flags all read this and nothing else.
+namespace mktg.inside
+
+pub shareable extern service Files {
+    fn start() -> u64 = "mktg_inside_start"
+    fn size() -> u64 = "mktg_inside_size"
+}
+
+pub fn files() -> ground.pack.Pack needs { ground.cmem.CMemory, Files } {
+    let pack = ground.pack.open(Files.start(), Files.size())
+    assert pack is .Some(_)
+    pack ?? ground.pack.empty()
+}
+
+/// The names of the commands, in the order that the help shows them.
+pub fn commands(p: ground.pack.Pack) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in p.names { if ground.text.after(name, "commands/") is .Some(n) { out.push(n) } }
+    out
+}
+
+/// `.None` when there is no such command.
+pub fn command(p: ground.pack.Pack, name: str) -> Option<std.json.Value> needs { ground.cmem.CMemory } {
+    let .Some(text) = p.text("commands/$name") else { return .None }
+    .Some(ground.js.ours(text))
+}
+
+/// The text that a brand file starts with.
+pub fn blank(p: ground.pack.Pack, name: str) -> str needs { ground.cmem.CMemory } { p.text("brand/$name") ?? "" }
+
+pub fn blanks(p: ground.pack.Pack) -> Vec<(str, str)> needs { ground.cmem.CMemory } { [(f.name.clone(), blank(p, f.name)) for f in core.brand.files()] }
+
+/// The brand files and the page that says what belongs in each: what `mktg init` puts there.
+pub fn beginning(p: ground.pack.Pack) -> Vec<(str, str)> needs { ground.cmem.CMemory } {
+    let out = blanks(p)
+    out.push(("SCHEMA.md", blank(p, "SCHEMA.md")))
+    out
+}
+
+pub fn version(p: ground.pack.Pack) -> str needs { ground.cmem.CMemory } { p.text("version") ?? "" }
+
+// --- Reading a description
+
+pub fn subcommand(command: std.json.Value, name: str) -> Option<std.json.Value> {
+    for s in core.shape.list(command, "subcommands") { if core.shape.said(s, "name") == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// The steps of a subcommand that a flag belongs to: its description starts with them, as "add, update: name of the reference".
+pub fn steps(flag: std.json.Value) -> Vec<str> {
+    let about = core.shape.said(flag, "description")
+    let all = about[0..about.find(": ") ?? 0].clone()
+    [s.clone() for s in all.split(", ")]
+}

@@ -1,0 +1,34 @@
+/// One shape for "what now", for every command that leads a person through something. An agent copies it as it stands.
+namespace core.next
+
+/// `label`: at most five words. `input` goes in over the standard input, apart from the command.
+@derive(std.Eq, std.Json)
+pub struct Answer { pub label: str, pub means: str, pub command: str, @std.Json(omit_empty) pub input: Option<std.json.Value> = .None }
+
+/// Two or three answers, the advised one first. `header`: at most twelve letters, since some apps cut it there. No answer
+/// is never a yes.
+@derive(std.Eq, std.Json)
+pub struct Question { pub header: str, pub ask: str, pub answers: Vec<Answer> }
+
+/// Either a question or a command. `who`: "person" or "agent". `say`: said before the command runs. `example`: the shape of
+/// what the agent has to write.
+@derive(std.Eq, std.Json)
+pub struct Step {
+    pub id: str, pub who: str, pub say: Option<str>, pub do: Vec<str>, pub example: std.json.Value = .Null
+    pub question: Option<Question> = .None, pub command: Option<str> = .None
+}
+impl std.Show for Step { fn show(x: Step, mut s: str) { s.push(std.json.encode(x)) } }
+
+/// What an agent could trip over. Empty when the step is fine; the tests of whoever makes steps ask here.
+pub fn Step.faults(s: Step) -> Vec<str> {
+    let out: Vec<str> = []
+    if (s.question is .Some(_)) == (s.command is .Some(_)) { out.push("needs either a question or a command, and not both") }
+    let .Some(q) = s.question else { return out }
+    if ground.text.units(q.header) > 12 { out.push("the heading \"${q.header}\" is longer than 12 letters") }
+    if q.answers.len() < 2 || q.answers.len() > 3 { out.push("has ${q.answers.len()} answers instead of two or three") }
+    for a in q.answers {
+        if a.label.split(" ").len() > 5 { out.push("the answer \"${a.label}\" is longer than five words") }
+        if (a.input is .Some(_)) != a.command.contains("--input -") { out.push("the answer \"${a.label}\" has an input that its command does not read, or the other way round") }
+    }
+    out
+}

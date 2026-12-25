@@ -1,0 +1,69 @@
+namespace core.media
+
+priv fn box(kind: str, size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(size.to_u32())
+    b.push_str(kind)
+    for _i in 8..std.num.min(size, 64) { b.push_byte(0) }
+    b.into_vec()
+}
+priv fn boxes(all: [Vec<u8>]) -> Vec<u8> { let b = std.bytes.Bytes.new(); for x in all { b.push_bytes(x) }; b.into_vec() }
+
+test "a film can start early when the list of its parts comes first" {
+    assert moov_first(boxes([box("ftyp", 32), box("moov", 40), box("mdat", 48)])) == .Some(true)
+    assert moov_first(boxes([box("ftyp", 32), box("free", 8), box("mdat", 48)])) == .Some(false)
+    // The film itself may be larger than what 32 bits can say.
+    assert moov_first(boxes([box("ftyp", 32), box("mdat", 1)])) == .Some(false)
+    for other in [boxes([]), boxes([box("ftyp", 0)]), std.bytes.of_str("#EXTM3U\nhttp://harbor.example/a.ts"), boxes([box("ftyp", 4_000_000_000)])] { assert moov_first(other) is .None }
+}
+
+test "any bytes at all have an answer" {
+    verify.property(seed: 61, trials: 400) { mut t =>
+        let kinds: [str; 5] = ["moov", "mdat", "ftyp", "free", "\0\0\0\0"]
+        let all: Vec<Vec<u8>> = [box(kinds[t.pick(5)], [0u64, 1, 7, 8, 40, 64, 4_294_967_295][t.pick(7)]) for _ in 0..t.pick(6)]
+        let whole = boxes(all)
+        let cut = whole[0..t.pick(whole.len() + 1)]
+        // Cutting the end off can only take the answer away, never turn it round.
+        let (some, full) = (moov_first(cut), moov_first(whole))
+        some is .None || some == full
+    }
+}
+
+test "the pace as ffprobe writes it" {
+    assert rate("30/1") == .Some(30.0) && rate("30000/1001") == .Some(29.97) && rate("25") == .Some(25.0)
+    for none in ["0/0", "", "a/b", "30/0"] { assert rate(none) is .None }
+}
+
+const FILM: str = r#"{"streams":[{"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"bit_rate":"0","duration":"1.301"},
+{"codec_type":"video","codec_name":"h264","width":321,"height":180,"pix_fmt":"yuv420p","r_frame_rate":"120/1","color_transfer":"smpte2084","side_data_list":[{"a":1},{"rotation":-90}],"bits_per_raw_sample":"8","duration":"1.5"}],
+"format":{"format_name":"mov,mp4","duration":"1.504999"}}"#
+
+test "what ffprobe says is read, whichever way it writes a number" {
+    let p = told("/film.mp4", 3_145_728, .Some(true), ground.js.ours(FILM))
+    let .Some(v) = p.video else { assert false; return }
+    let .Some(a) = p.audio else { assert false; return }
+    assert v.width == 321 && v.fps == .Some(120.0) && v.rotation == .Some(-90.0) && v.bit_depth == .Some(8.0) && v.color_space is .None && p.is_hdr
+    assert a.sample_rate == .Some(48000.0) && a.channels == .Some(2.0) && a.bitrate is .None && a.duration_sec == .Some(1.3)
+    assert p.mib == 3.0 && p.duration_sec == .Some(1.5) && p.container == .Some("mov,mp4") && !p.has_embedded_subtitles
+    let r = checked(p, "x", 2_097_152.0, .NotAsked, false)
+    assert [c.name.clone() for c in r.checks if !c.pass] == ["size-limit", "even-dimensions", "fps-limit", "bt709-color-tags", "hdr-mismatch", "av-duration-skew"]
+    assert !r.ok && r.error_count == 2 && r.warning_count == 4 && r.checks[0].detail == "3 MiB (limit 2 MiB)"
+}
+
+test "a file without a picture fails every check of one, and a sound that nobody can hear is a fault where one is needed" {
+    let p = told("/a.wav", 10, .None, ground.js.ours(r#"{"streams":[{"codec_type":"audio"}]}"#))
+    let silent = core.loudness.found("size=1\n{\n\t\"input_i\" : \"-inf\",\n\t\"input_tp\" : \"-inf\"\n}\n") ?? { assert false; return }
+    assert !silent.is_heard()
+    let r = checked(p, "both", 100.0, .Is(silent), true)
+    assert [c.name.clone() for c in r.checks if !c.pass && c.severity == .Error] == ["h264-codec", "pix-fmt-yuv420p", "mp4-faststart", "even-dimensions", "audible-track"]
+    assert r.checks[1].detail == "no video stream" && core.loudness.found("no sound") is .None
+}
+
+test "each fault of an order is named at once" {
+    let o = core.encode.Order { source: "/a.mp4", out: "/a.mov", preset: "tv", fps: .Some(45.0), crf: .Some(20.5), two_pass: true, max_mib: 0.0, preview: .Some(0.0), mute: true, loudnorm: true }
+    assert o.faults().len() == 8
+    let good = core.encode.Order { source: "/a.mp4", out: "/b.MP4" }
+    assert good.faults().is_empty()
+    good.audio = .Some("/b.MP4")
+    assert good.faults() == ["Choose an output different from both inputs."]
+}

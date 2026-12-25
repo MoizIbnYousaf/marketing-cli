@@ -1,0 +1,496 @@
+/// After the hand-over: what went wrong, what may be out, what a service has, and in whose name.
+namespace core.posts
+
+const SENT: str = "SELECT p.status, v.platform, v.delivery_state, v.delivery_needs, v.delivery_ref FROM posts p JOIN post_versions v ON v.post_id = p.id ORDER BY p.id, v.position"
+
+/// The next hand-over is answered with this one.
+priv fn next_answer(a: core.Answer) needs { core.Street } {
+    let o = core.Street.see()
+    o.answers.push(a.clone())
+    core.Street.set(o)
+}
+/// One that the outbox took in and could not send, for certain or not.
+priv fn stuck(state: core.Stage, detail: str) -> Post needs { core.Asks, core.Street, std.sys.Clock.TestControl } fails { core.Refusal } {
+    let post = core.approved(["discord"])?
+    let _ = core.hand_over()?
+    core.outside_says(core.outbox_id(core.Street.see().posts.len()), state, .Some(detail.clone()))
+    core.look_at_outbox()?
+    load(post.id)?.shown(core.now())?
+}
+priv fn lost() -> Post needs { core.Asks, core.Street, std.sys.Clock.TestControl } fails { core.Refusal } { stuck(.Unclear, "The answer of Discord was lost.")? }
+priv fn failed() -> Post needs { core.Asks, core.Street, std.sys.Clock.TestControl } fails { core.Refusal } { stuck(.Failed, "Discord said no.")? }
+priv fn asked() -> str needs { core.Street } { std.text.join(core.Street.see().asked, ", ") }
+priv fn in_outbox() -> str needs { core.Street } {
+    let all: Vec<str> = []
+    for w in core.Street.see().posts { all.push(name_of(w.state)) }
+    std.text.join(all, " ")
+}
+
+test "one that did not go out goes again with a new yes, and the old one is let go of" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = failed()?
+        assert core.stored(SENT)? == "failed discord failed retry ${core.outbox_id(1)}"
+        // Its time passes. It goes all the same, because the person says so now.
+        std.sys.Clock.TestControl.advance(std.time.seconds(172800))
+        let again = approve(post.id, Yes { rev: post.rev }, core.YOU)?
+        assert again.can_undo && core.stored(SENT)? == "scheduled discord waiting retry ${core.outbox_id(1)}"
+        assert core.hand_over()? == 1
+        assert core.Street.see().sent[1].replaces == .Some(core.outbox_id(1))
+        assert core.Street.see().sent[1].campaign != core.Street.see().sent[0].campaign
+        assert core.stored(SENT)? == "scheduled discord handed_over - ${core.outbox_id(2)}" && in_outbox() == "cancelled scheduled"
+    } }
+}
+
+test "again is the same post in the outbox, once, and never for an agent" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = failed()?
+        assert core.no((try again(post.id, "discord", .None, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        let _ = again(post.id, "discord", .None, core.YOU)?
+        assert core.stored(SENT)? == "posted discord sent - ${core.outbox_id(1)}"
+        assert core.Street.see().sent.len() == 1 && asked() == "retry ${core.outbox_id(1)}"
+        assert core.no((try again(post.id, "discord", .None, core.YOU))) == "CONFLICT There is nothing to try again for Discord"
+        assert core.no((try again(post.id, "x", .None, core.YOU))).starts_with("INVALID_ARGS")
+
+        // After a change to the words the new ones go, and never the old ones.
+        let other = failed()?
+        let _ = edit(other.id, "discord", "New words", other.rev, core.YOU)?
+        let _ = again(other.id, "discord", .None, core.YOU)?
+        assert core.hand_over()? == 1
+        assert core.Street.see().sent[2].text == "New words" && in_outbox() == "sent cancelled scheduled"
+        // And after an agent's change only a new yes does.
+        let third = failed()?
+        let _ = update(third.id, Update { agent: "cmo", versions: .Some([Draft { platform: "discord", text: "Shorter" }]) }, false)?
+        assert core.no((try again(third.id, "discord", .None, core.YOU))) == "CONFLICT This post changed after your yes, so it needs a new one"
+        // A rule on auto still asks after a failure.
+        let _ = core.rules.set("discord", .Some(3), .Same, core.YOU)?
+        assert ready(third.id, "cmo", .None, .None, false)?.status == .NeedsYou
+        assert core.hand_over()? == 0
+    } }
+}
+
+test "one that did not go out can be left out and taken back" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = failed()?
+        assert skip(post.id, [], core.YOU)?.can_undo && in_outbox() == "cancelled"
+        // The failure stays on show until the next yes. Only the outbox forgot it.
+        assert core.stored(SENT)? == "idea discord failed retry -"
+        assert undo(post.id, core.YOU)?.status == .Failed
+        let _ = again(post.id, "discord", .None, core.YOU)?
+        assert core.hand_over()? == 1 && in_outbox() == "cancelled scheduled"
+        // Deleting one lets go of it too.
+        let other = failed()?
+        remove(other.id, core.YOU)?
+        assert in_outbox() == "cancelled scheduled cancelled"
+        assert core.stored("SELECT COUNT(*) FROM posts")? == "1"
+    } }
+}
+
+test "beside one that is out, leaving out the failed one finishes the post" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.approved(["bluesky", "discord"])?
+        next_answer(.Out { reference: .Some(core.outbox_id(7)), detail: "It is out.", url: .None })
+        next_answer(.NotSent { detail: "Discord said no." })
+        assert core.hand_over()? == 2 && load(post.id)?.status == .Failed
+        assert skip(post.id, [], core.YOU)?.status == .Posted
+        assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "sent; none"
+    } }
+}
+
+test "one that may be out is touched by nobody before the person has looked" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = lost()?
+        assert core.stored(SENT)? == "failed discord failed look ${core.outbox_id(1)}"
+        let look = "CONFLICT The Discord version may be out already. Look there first, then say if it is there"
+        let before = core.everything_stored()?
+        assert core.no((try approve(post.id, Yes { rev: post.rev }, core.YOU))) == look
+        assert core.no((try again(post.id, "discord", .None, core.YOU))) == look
+        assert core.no((try skip(post.id, [], core.YOU))) == look
+        assert core.no((try edit(post.id, "discord", "Other", post.rev, core.YOU))) == look
+        assert core.no((try moved_to(post.id, "1970-01-09T09:00:00Z", core.YOU))) == look
+        assert core.no((try remove(post.id, core.YOU))) == look
+        let theirs = "CONFLICT This post may be out already, and only the person can say"
+        assert core.no((try update(post.id, Update { agent: "cmo", versions: .Some([Draft { platform: "discord", text: "Other" }]) }, false))) == theirs
+        assert core.no((try ready(post.id, "cmo", .None, .None, false))) == theirs
+        assert core.no((try delivered(post.id, Report { agent: "cmo", platform: "discord", state: .Sent }, false))) == theirs
+        assert core.no((try found(post.id, "discord", .None, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        // Not one of these asked the outbox for anything, and nothing changed.
+        assert core.everything_stored()? == before && asked() == ""
+        let _ = found(post.id, "discord", .Some("https://example.com/1"), core.YOU)?
+        assert core.stored(SENT)? == "posted discord sent - ${core.outbox_id(1)}" && in_outbox() == "sent"
+        assert core.stored("SELECT delivery_url FROM post_versions")? == "https://example.com/1"
+        assert core.no((try found(post.id, "discord", .None, core.YOU))).starts_with("CONFLICT")
+        assert core.Street.see().sent.len() == 1
+    } }
+}
+
+test "a word counts for the platform and the try that the person looked at" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = lost()?
+        let seen = (post.delivery[0].at ?? "").clone()
+        for wrong in [NotOut { platform: "bluesky", at: seen.clone() }, NotOut { platform: "discord", at: "1970-01-01T00:00:01.000Z" }] {
+            assert core.no((try skip(post.id, [wrong.clone()], core.YOU))).starts_with("CONFLICT The Discord version may be out")
+        }
+        assert core.no((try again(post.id, "discord", .Some("1970-01-01T00:00:01.000Z"), core.YOU))).starts_with("CONFLICT The Discord version may be out")
+        assert asked() == ""
+        // Another program tried it again after they looked. Their word is about the try before.
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        core.outside_says(core.outbox_id(1), .Unclear, .Some("Lost once more."))
+        let _ = (try again(post.id, "discord", .Some(seen.clone()), core.YOU)).ok()
+        assert in_outbox() == "unclear" && core.Street.see().sent.len() == 1
+        assert core.stored("SELECT delivery_needs FROM post_versions")? == "look"
+        assert core.no((try again(post.id, "discord", .Some(seen.clone()), core.YOU))).starts_with("CONFLICT The Discord version may be out")
+        // They looked again. Now it goes, and once.
+        let now = (load(post.id)?.versions[0].delivery.at ?? "").clone()
+        assert again(post.id, "discord", .Some(now), core.YOU)?.status == .Posted
+        // And one that they leave out is let go of.
+        let other = lost()?
+        let _ = skip(other.id, [NotOut { platform: "discord", at: (other.delivery[0].at ?? "").clone() }], core.YOU)?
+        assert in_outbox() == "sent cancelled" && load(other.id)?.status == .Idea
+    } }
+}
+
+test "what happens outside Studio shows up, and nothing goes in again by itself" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.approved(["bluesky"])?
+        let _ = core.hand_over()?
+        core.outside_says(core.outbox_id(1), .Cancelled, .None)
+        core.look_at_outbox()?
+        assert core.stored("SELECT p.status, v.delivery_needs, v.delivery_detail FROM posts p JOIN post_versions v")? == "failed retry It was cancelled outside Studio. Try again if it should still go out."
+        assert core.stored("SELECT who || ' ' || text FROM post_events ORDER BY id DESC LIMIT 1")? == "Studio saw that the Bluesky version was cancelled outside Studio"
+        // Reading the same list once more changes nothing.
+        let before = core.everything_stored()?
+        core.look_at_outbox()?
+        assert core.everything_stored()? == before && core.hand_over()? == 0
+        let _ = again(post.id, "bluesky", .None, core.YOU)?
+        assert core.hand_over()? == 1 && in_outbox() == "cancelled scheduled"
+        core.outside_says(core.outbox_id(2), .Sent, .None)
+        core.look_at_outbox()?
+        assert core.stored(SENT)? == "posted bluesky sent - ${core.outbox_id(2)}"
+        // A post that the outbox lost may be out, so the person looks.
+        let gone = core.approved(["bluesky"])?
+        let _ = core.hand_over()?
+        core.outbox.follow(core.outbox.Listed { posts: [], since: core.THE_END })?
+        assert core.stored("SELECT delivery_needs, delivery_detail FROM post_versions WHERE post_id = ${gone.id}")? == "look ${core.outbox.GONE}"
+    } }
+}
+
+test "a hand-over that nobody saw the end of is looked up, and not repeated" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let there = core.approved(["bluesky"])?
+        let never = core.approved(["bluesky"])?
+        std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        // Both are claimed. The first one arrives, and Studio stops before it writes that down.
+        let a = core.outbox.claim(core.now())?
+        std.sys.Clock.TestControl.advance(std.time.millis(1))
+        let _ = core.outbox.claim(core.now())?
+        if a is .Some(c) { let _ = core.Sender.send(c.job) }
+        // Another Studio that is open sees that somebody is at it.
+        core.outbox.cut_off([])?
+        core.outbox.follow(core.outbox.Listed { posts: core.Sender.outbox()?, since: core.THE_END })?
+        assert core.outbox.claims()?.len() == 2 && core.outbox.claim(core.now())? is .None
+        core.look_at_outbox()?
+        assert core.stored("SELECT delivery_state, delivery_ref FROM post_versions WHERE post_id = ${there.id}")? == "handed_over ${core.outbox_id(1)}"
+        assert core.hand_over()? == 1
+        assert core.stored("SELECT delivery_state, delivery_ref FROM post_versions WHERE post_id = ${never.id}")? == "handed_over ${core.outbox_id(2)}"
+        assert core.Street.see().sent.len() == 2
+
+        // Through a service nobody can look it up, so the person does.
+        let _ = core.rules.set("linkedin", .None, .To("typefully"), core.YOU)?
+        let served = core.approved(["linkedin"])?
+        std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        let _ = core.outbox.claim(core.now())?
+        core.outbox.cut_off([])?
+        assert core.outbox.claims()?.len() == 1
+        core.look_at_outbox()?
+        assert core.stored("SELECT p.status, v.delivery_state, v.delivery_detail FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${served.id}")? == "failed failed Studio stopped while Typefully was answering. Check Typefully before you try again, it may be there already."
+        assert core.outbox.claim(core.now())? is .None
+    } }
+}
+
+test "a time that passes is not sent late" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.approved(["bluesky"])?
+        std.sys.Clock.TestControl.advance(std.time.seconds(172800))
+        assert core.outbox.claim(core.now())? is .None
+        assert core.stored("SELECT p.status, p.approved_at, p.undo, p.choices, v.delivery_state FROM posts p JOIN post_versions v")? == "needs_you - - [\"Same time tomorrow\",\"Leave it out\"] none"
+        assert core.stored("SELECT question FROM posts")?.ends_with("When should it go?")
+        assert core.Street.see().sent.len() == 0
+    } }
+}
+
+test "what a service has is changed there, and an agent can say that it took it back" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("linkedin", .None, .To("typefully"), core.YOU)?
+        let post = core.approved(["linkedin"])?
+        next_answer(.Kept { reference: "9", detail: "Typefully has it.", url: .None, needs: .None })
+        assert core.hand_over()? == 1
+        assert core.Street.see().sent[0].adapter == "typefully"
+        let before = core.everything_stored()?
+        let new: Vec<Draft> = [Draft { platform: "linkedin", text: "New" }]
+        assert core.no((try edit(post.id, "linkedin", "New", post.rev, core.YOU))).contains("already scheduled on Typefully")
+        assert core.no((try moved_to(post.id, "1970-01-09T09:00:00Z", core.YOU))).starts_with("CONFLICT")
+        assert core.no((try skip(post.id, [], core.YOU))) == "CONFLICT This post is already scheduled on Typefully, so it cannot be stopped here. Cancel it in Typefully, or send feedback and your agent will do it there"
+        assert core.no((try undo(post.id, core.YOU))).starts_with("CONFLICT")
+        assert core.no((try approve(post.id, Yes { rev: post.rev }, core.YOU))).starts_with("CONFLICT")
+        assert core.no((try remove(post.id, core.YOU))).starts_with("CONFLICT")
+        assert core.no((try update(post.id, Update { agent: "cmo", versions: .Some(new.clone()) }, false))).starts_with("CONFLICT")
+        assert core.no((try ready(post.id, "cmo", .None, .None, false))).starts_with("CONFLICT")
+        assert core.everything_stored()? == before
+        // Feedback still reaches the agent.
+        assert !end(post.id, .Message { text: "Pull this one" }, core.YOU)?.post.can_undo
+        assert core.stored("SELECT state, post_id, text FROM agent_requests")? == "open ${post.id} Pull this one"
+        assert core.no((try delivered(post.id, Report { agent: "cmo", platform: "tiktok", state: .Sent }, false))).starts_with("INVALID_ARGS")
+        assert delivered(post.id, Report { agent: "cmo", platform: "linkedin", state: .Failed, detail: .Some("Taken off the schedule") }, false)?.status == .Failed
+        assert update(post.id, Update { agent: "cmo", versions: .Some(new) }, false)?.status == .NeedsYou
+
+        // An agent that sends a waiting one itself stops Studio from sending it.
+        let other = core.approved(["linkedin"])?
+        let _ = delivered(other.id, Report { agent: "cmo", platform: "linkedin", state: .HandedOver, adapter: .Some("buffer") }, false)?
+        assert core.hand_over()? == 0 && core.Street.see().sent.len() == 1
+        let _ = delivered(other.id, Report { agent: "cmo", platform: "linkedin", state: .Sent, url: .Some("https://example.com/post/1") }, false)?
+        assert core.stored("SELECT p.status, v.delivery_adapter, v.delivery_url FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${other.id}")? == "posted buffer https://example.com/post/1"
+    } }
+}
+
+test "a post that nothing can send is stopped, and undo brings it back" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("facebook", .None, .Gone, core.YOU)?
+        let _ = core.rules.set("instagram", .None, .To("mktg-native"), core.YOU)?
+        let post = core.approved(["facebook"])?
+        let kept = core.approved(["instagram"])?
+        assert core.hand_over()? == 0
+        assert core.stored("SELECT delivery_state, delivery_detail FROM post_versions WHERE post_id = ${kept.id}")?.ends_with("Nothing sends them.")
+        assert core.stored("SELECT delivery_state FROM post_versions WHERE post_id = ${post.id}")? == "no_account"
+        assert skip(post.id, [], core.YOU)?.due_at is .None
+        let back = undo(post.id, core.YOU)?
+        assert back.status == .Scheduled && back.due_at == .Some(core.LATER) && back.delivery[0].state == .NoAccount
+    } }
+}
+
+test "half with a service: the other half is stopped here, and a new yes sends only that" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for p in ["linkedin", "x"] { let _ = core.rules.set(p, .None, .To("typefully"), core.YOU)? }
+        let post = core.approved(["linkedin", "x"])?
+        next_answer(.Kept { reference: "1", detail: "", url: .None, needs: .None })
+        next_answer(.NotSent { detail: "Typefully is busy." })
+        assert core.hand_over()? == 2
+        assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; failed"
+        let _ = approve(post.id, Yes { rev: post.rev }, core.YOU)?
+        assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; waiting"
+        let _ = skip(post.id, [], core.YOU)?
+        assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; none"
+        assert core.stored("SELECT text FROM post_events ORDER BY id DESC LIMIT 1")? == "left out the X version. The rest is with Typefully: cancel it there"
+        assert core.hand_over()? == 0
+        let _ = approve(post.id, Yes { rev: post.rev }, core.YOU)?
+        next_answer(.Kept { reference: "2", detail: "", url: .None, needs: .None })
+        assert core.hand_over()? == 1
+        assert std.text.join(core.Street.see().sent.map({ j => j.platform.clone() }), " ") == "linkedin x x"
+    } }
+}
+
+test "what Postiz has is taken back there first, and stays when Postiz keeps it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("x", .None, .To("postiz"), core.YOU)?
+        let post = core.approved(["x"])?
+        next_answer(.Kept { reference: "group-1", detail: "", url: .None, needs: .None })
+        let _ = core.hand_over()?
+        let o = core.Street.see()
+        o.keeps = .Some("Postiz said no.")
+        core.Street.set(o)
+        assert core.no((try skip(post.id, [], core.YOU))) == "CONFLICT The X version could not be stopped. Postiz said no. Check Postiz, it may still go out."
+        assert core.stored(SENT)? == "scheduled x handed_over - group-1"
+        assert core.stored("SELECT who, kind FROM post_events ORDER BY id DESC LIMIT 1")? == "Studio error"
+        let p = core.Street.see()
+        p.keeps = .None
+        core.Street.set(p)
+        assert skip(post.id, [], core.YOU)?.can_undo
+        assert core.stored(SENT)? == "idea x none - -" && asked() == "postiz group-1, postiz group-1"
+        assert core.hand_over()? == 0
+    } }
+}
+
+priv fn last_account() -> Option<core.Account> needs { core.Street } {
+    let sent = core.Street.see().sent
+    if sent.len() == 0 { .None } else { .Some(sent[sent.len() - 1].account.clone()) }
+}
+/// Now a post would leave this way.
+priv fn way_is(w: core.Way, others: Vec<core.Way>) needs { core.Street } {
+    let o = core.Street.see()
+    o.way = w.clone()
+    o.others = others.clone()
+    if w is .As { id, name, .. } { o.names.push((id.clone(), name.clone())) }
+    core.Street.set(o)
+}
+priv fn account(id: str, name: str) -> core.Way { .As { id: id.clone(), name: name.clone(), ended: false } }
+priv fn line(id: i64) -> str needs { core.World } fails { core.Refusal } { (load(id)?.shown(core.now())?.versions[0].goes_out ?? "-").clone() }
+
+test "each card says in whose name it leaves" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["bluesky"])?
+        for (way, said) in [
+            (account("a1", "@harbor"), "Goes out as @harbor"), (core.Way.ThePersonSends, "You post it yourself"), (core.Way.OnceConnected, "Goes out once Bluesky is connected")
+            (core.Way.As { id: "a1", name: "@harbor", ended: true }, "Goes out as @harbor, once you sign in again"), (core.Way.Unknown, "-")
+        ] {
+            way_is(way, [])
+            assert line(post.id)? == said
+        }
+        let _ = core.rules.set("threads", .None, .Gone, core.YOU)?
+        let _ = core.rules.set("x", .None, .To("postiz"), core.YOU)?
+        assert line(core.ready(["threads"])?.id)? == "-" && line(core.ready(["x"])?.id)? == "Goes out through Postiz"
+    } }
+}
+
+test "another account after the yes needs a new yes, and says why" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let cases: Vec<(core.Way, core.Way, str)> = [
+            (account("a1", "@harbor"), account("a2", "@mira"), "This was to go out as @harbor. Now it goes out as @mira. Is that right?")
+            (account("a1", "@harbor"), .OnceConnected, "This was to go out as @harbor. Now it goes out once Bluesky is connected. Is that right?")
+            (.ThePersonSends, account("a1", "@harbor"), "You were to post this one yourself. Now it goes out as @harbor. Is that right?")
+        ]
+        for (before, after, why) in cases {
+            way_is(before, [])
+            let post = core.approved(["bluesky"])?
+            way_is(after, [])
+            assert core.hand_over()? == 0
+            assert core.stored("SELECT p.status, p.approved_at, p.question, p.say, v.delivery_state FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${post.id}")? == "needs_you - - $why none"
+            // The new yes is for the new way.
+            let _ = approve(post.id, Yes { rev: post.rev }, core.YOU)?
+            assert core.hand_over()? == 1
+        }
+        // What the yes covers already goes: the person sends it now, or an account came for "once it is connected".
+        for (before, after, to) in [
+            (account("a1", "@harbor"), core.Way.ThePersonSends, core.Account.ThePersonSends), (core.Way.OnceConnected, account("a2", "@mira"), core.Account.Id("a2"))
+            (account("a1", "@harbor"), core.Way.As { id: "a1", name: "@harbor", ended: true }, core.Account.Id("a1"))
+        ] {
+            way_is(before, [])
+            let _ = core.approved(["bluesky"])?
+            way_is(after, [])
+            assert core.hand_over()? == 1
+            assert last_account() == .Some(to.clone())
+        }
+        // One more account beside it changes nothing: it leaves as the one of the yes.
+        way_is(account("a1", "@harbor"), [])
+        let _ = core.approved(["bluesky"])?
+        way_is(account("a2", "@mira"), [account("a1", "@harbor")])
+        assert core.hand_over()? == 1 && last_account() == .Some(core.Account.Id("a1"))
+    } }
+}
+
+test "a page that shows the old account cannot say yes to the new one" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        way_is(account("a2", "@mira"), [])
+        let post = core.ready(["bluesky"])?
+        assert core.no((try approve(post.id, Yes { rev: 1, goes_out: [("bluesky", .Some("Goes out as @harbor"))] }, core.YOU))).starts_with("CONFLICT")
+        assert core.stored("SELECT approved_at FROM posts")? == "-"
+        let _ = approve(post.id, Yes { rev: 1, goes_out: [("bluesky", .Some("Goes out as @mira"))] }, core.YOU)?
+        assert core.stored("SELECT status FROM posts")? == "scheduled"
+    } }
+}
+
+test "a choice is part of the yes, and a service that cannot do it does not get the post" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let everyone = Draft { platform: "threads", text: "Hi", options: .Some(std.json.decode<std.json.Value>("{\"topic\":\"Coffee\",\"who_can_reply\":\"everyone\"}")?) }
+        let turned = Draft { options: .Some(std.json.decode<std.json.Value>("{\"who_can_reply\":\"everyone\",\"topic\":\"Coffee\"}")?), ..everyone.clone() }
+        let named = Draft { options: .Some(std.json.decode<std.json.Value>("{\"who_can_reply\":\"mentioned_only\"}")?), ..everyone.clone() }
+        let made = create(New { versions: [everyone.clone()], ..core.draft([]) }, false)?
+        let _ = ready(made.id, "cmo", .None, .None, false)?
+        let _ = approve(made.id, Yes { rev: 1 }, core.YOU)?
+        assert update(made.id, Update { agent: "cmo", versions: .Some([turned]) }, false)?.status == .Scheduled
+        let other = update(made.id, Update { agent: "cmo", versions: .Some([named]) }, false)?
+        assert other.status == .NeedsYou && other.rev == 2
+        assert core.stored("SELECT COUNT(*) FROM post_events WHERE text = 'changed the Threads options: Only accounts it names can reply'")? == "1"
+        // Left out they stay, and {} takes them away.
+        let _ = update(made.id, Update { agent: "cmo", versions: .Some([Draft { platform: "threads", text: "Hello" }]) }, false)?
+        assert core.stored("SELECT text, options FROM post_versions")? == "Hello {\"who_can_reply\":\"mentioned_only\"}"
+        // The outbox gets them with the post. After that they can no longer change.
+        let _ = approve(made.id, Yes { rev: 3 }, core.YOU)?
+        assert core.hand_over()? == 1
+        assert core.Street.see().sent[0].options == "{\"who_can_reply\":\"mentioned_only\"}"
+        let none = Draft { platform: "threads", text: "Hello", options: .Some(std.json.decode<std.json.Value>("{}")?) }
+        assert core.no((try update(made.id, Update { agent: "cmo", versions: .Some([none.clone()]) }, false))).starts_with("CONFLICT")
+
+        let _ = core.rules.set("threads", .None, .To("typefully"), core.YOU)?
+        let served = create(New { versions: [everyone], ..core.draft([]) }, false)?
+        assert core.no((try ready(served.id, "cmo", .None, .None, false))) == "INVALID_ARGS Typefully posts the Threads version, and takes no options from Studio"
+        assert load(served.id)?.status == .Working
+    } }
+}
+
+test "one that the platform would refuse does not reach the person" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["bluesky"])?
+        let made = create(core.draft(["bluesky"]), false)?
+        let o = core.Street.see()
+        o.problems = ["Bluesky takes 300 letters, and this has 301."]
+        core.Street.set(o)
+        let no = "INVALID_ARGS Bluesky takes 300 letters, and this has 301."
+        assert core.no((try ready(made.id, "cmo", .Some("All done"), .None, false))) == no
+        assert core.stored("SELECT status, say FROM posts WHERE id = ${made.id}")? == "working -"
+        let long: Vec<Draft> = [Draft { platform: "bluesky", text: "Long" }]
+        assert core.no((try update(post.id, Update { agent: "cmo", versions: .Some(long.clone()) }, false))) == no
+        assert core.stored("SELECT rev FROM posts WHERE id = ${post.id}")? == "1"
+        // Back at work it may be anything. The person's own words are kept, with what is wrong with them.
+        assert update(made.id, Update { agent: "cmo", versions: .Some(long) }, false)?.rev == 2
+        let after = edit(post.id, "bluesky", "Mine and long", 1, core.YOU)?
+        assert after.versions[0].text == "Mine and long" && can_misfit(post.id, "bluesky")? && misfit(post.id, "bluesky")? == .Some("Bluesky takes 300 letters, and this has 301.")
+    } }
+}
+
+test "a word that a newer version wrote costs no other post its place, and what it stands on may be out" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        // The table of a newer version takes more words.
+        core.sql.script("PRAGMA ignore_check_constraints = ON")?
+        for state in [Status.Idea, .Working, .NeedsYou, .Scheduled, .Posted, .Failed] { assert KNOWN.contains("'${name_of(state)}'") }
+        for needs in [Needs.Retry, .Look, .Post, .Connect] { assert KNOWN.contains("'${name_of(needs)}'") }
+        for strange in ["posts SET status = 'archived' WHERE id", "post_versions SET delivery_state = 'boosted' WHERE post_id", "post_versions SET delivery_needs = 'praise' WHERE post_id"
+            // So do files and options that nobody can read: the yes was for all of it.
+            "posts SET media = 'oops' WHERE id", "posts SET media = '[{\"file\":7}]' WHERE id", "posts SET media = '[\"a.png\"]' WHERE id", "posts SET media = '{}' WHERE id", "post_versions SET options = 'oops' WHERE post_id"
+        ] {
+            core.sql.script("DELETE FROM posts")?
+            let odd = core.approved(["discord"])?
+            let good = core.approved(["discord"])?
+            core.sql.script("UPDATE $strange = ${odd.id}")?
+            let all = list(Filter {})?
+            assert all.len() == 2
+            for p in all {
+                let d = p.delivery[0]
+                if p.id == good.id { assert p.status == .Scheduled && d.state == .Waiting } else { assert d.state == .Failed && d.needs == .Some(.Look) && d.detail == .Some(LOOK_FIRST) }
+            }
+            // The next one does not wait behind it, and a new yes does not send it.
+            assert core.hand_over()? == 1 && load(good.id)?.versions[0].delivery.state == .HandedOver
+            assert (try approve(odd.id, Yes { rev: load(odd.id)?.rev }, core.YOU)) is .Err(core.Refusal { .. }) || core.hand_over()? == 0
+        }
+    } }
+}
+
+test "a clock that went back gives the time to undo again, and a post at the end of all numbers is refused and lives on" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.approved(["discord"])?
+        assert !core.outbox.starts_again()?
+        core.sql.script("UPDATE posts SET leaves_at = '1970-01-02T00:00:00.000Z'")?
+        assert core.outbox.starts_again()? && core.stored("SELECT leaves_at FROM posts")? < "1970-01-01T00:01" && !core.outbox.starts_again()?
+        core.sql.script("UPDATE posts SET rev = 9223372036854775807, approved_rev = 9223372036854775807")?
+        assert (try edit(post.id, "discord", "New words", 9223372036854775807, core.YOU)) is .Err(core.Refusal { code: "CONFLICT", .. })
+        assert load(post.id)?.versions[0].text != "New words"
+    } }
+}

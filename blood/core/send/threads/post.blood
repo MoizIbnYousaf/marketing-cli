@@ -1,0 +1,131 @@
+/// Threads, the person's own account, with a key from their own Meta app.
+///
+/// Facts, read on 2026-12-22 at developers.facebook.com/documentation/threads: get-started,
+/// get-started/create-an-app, get-started/long-lived-tokens, troubleshooting, troubleshooting/debug-access-token, posts,
+/// posts/accessibility, posts/delete-posts, insights, reference/publishing, reference/user and
+/// reference/media-retrieval.
+///
+/// Why a key and not a sign-in page: Meta's own sample (github.com/fbsamples/threads_api) says that Threads does not
+/// come back to localhost after a sign-in, and that it wants https. A person can make a key in the dashboard.
+///
+/// Meta fetches pictures and videos from a public address and has no way to take a file. What a video may be is under
+/// "Video Specifications" in posts. Publishing the same prepared post twice gives the first one back, but a new try
+/// prepares a new one, so nothing here is safe to repeat.
+namespace core.threads
+
+const NAME: str = "Threads"
+const LETTERS: u64 = 500
+const DESCRIPTION: u64 = 1000
+const LINKS: u64 = 5
+const REPLIES: [str; 5] = ["everyone", "accounts_you_follow", "mentioned_only", "parent_post_author_only", "followers_only"]
+const RIGHTS: [str; 2] = ["threads_basic", "threads_content_publish"]
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "threads", name: NAME, sign_in: .App, takes: "500 letters, with up to 20 pictures or one video of up to 5 minutes, already online"
+        fields: [
+            .{ name: "key", label: "Access token", help: "From the User Token Generator in your own Meta app. Not your password.", secret: true }
+            .{ name: "app_secret", label: "Threads app secret", help: "Only needed when the key works for one hour. It is used once and not kept.", secret: true, usual: .Some("") }
+        ]
+        steps: core.senders.nothing_to_connect("$NAME opens with the post in it, and you press Post")
+        key_steps: [
+            .{ does: "Press Create App and choose \"Access the Threads API\"", page: .Some("https://developers.facebook.com/apps") }
+            .{ does: "Under Use cases, open the Threads API and press Add beside threads_content_publish, threads_delete and threads_manage_insights" }
+            .{ does: "Under Settings there, press \"Add or Remove Threads Test Users\", then Add People, and add yourself as a Threads tester" }
+            .{ does: "Accept the invitation in Threads, under Website permissions", page: .Some("https://www.threads.com/settings/account") }
+            .{ does: "Back in Settings, press Generate Access Token beside your name and paste the key here. If you do not see that button, make a key in Meta's Graph API Explorer instead: it works for one hour, so fill in the Threads app secret from Settings as well, and it is traded for one of 60 days", page: .Some("https://developers.facebook.com/tools/explorer/") }
+        ]
+        options: [
+            ("link", "a page to preview under the text, without pictures or a video")
+            ("picture_urls", "up to 20 public https addresses of JPG or PNG pictures. Threads takes no file from this computer")
+            ("picture_descriptions", "one for each picture, for people who cannot see it")
+            ("video_url", "the public https address of one MP4 or MOV video, up to 5 minutes and 1 GB, without pictures")
+            ("video_description", "what the video shows, for people who cannot see it")
+            ("topic", "one topic, up to 50 letters")
+            ("who_can_reply", "\"everyone\", \"accounts_you_follow\", \"mentioned_only\", \"parent_post_author_only\" or \"followers_only\"")
+            ("made_with_ai", "true: Threads labels it as made with AI")
+        ]
+    }
+}
+
+// --- What it takes
+
+/// An emoji counts as its bytes, and everything else as one letter.
+pub fn size(text: str) -> core.platforms.Size needs { ground.text.Icu } { .{ letters: core.places.with_emoji_in_full(text), most: .Some(LETTERS) } }
+
+pub fn problem(d: core.sending.Draft) -> Option<str> needs { ground.text.Icu } {
+    if about().odd_option(d.options, ["made_with_ai"]) is .Some(wrong) { return .Some(wrong) }
+    if core.meta.picture_problem(NAME, d, 20, ["jpg", "jpeg", "png"]) is .Some(wrong) { return .Some(wrong) }
+    if core.meta.video_problem(NAME, d) is .Some(wrong) { return .Some(wrong) }
+    let o = d.options.clone()
+    let (link, topic, shown) = (o.get_view("link"), o.get_view("topic"), o.get_view("video_description"))
+    let (has_pictures, has_video) = (o.get_view("picture_urls") is .Some(_), o.get_view("video_url") is .Some(_))
+    if shown is .Some(_) && !has_video { return .Some("$NAME: video_description goes with video_url.") }
+    if shown is .Some(v) && (v.as_str() is .None || ground.text.units(v.as_str() ?? "") > DESCRIPTION) { return .Some("$NAME: video_description is a text of up to $DESCRIPTION letters.") }
+    if ground.text.trim(d.text) == "" && !has_pictures && !has_video { return .Some("This post has no text and no picture.") }
+    let n = size(d.text).letters
+    if n > LETTERS { return .Some("$NAME takes $LETTERS letters, and this has $n. An emoji counts as 3 or more.") }
+    let links: Vec<str> = []
+    for l in core.links.of(d.text) { if !links.contains(l.value) { links.push(l.value.clone()) } }
+    if link is .Some(l) {
+        let url = l.as_str() ?? ""
+        if !core.meta.is_open(url, false) { return .Some("$NAME: link is a public web address, such as https://harbor.example/news.") }
+        if has_pictures || has_video { return .Some("$NAME shows a link preview only without pictures or a video. Leave out link or ${if has_pictures { "picture_urls" } else { "video_url" }}.") }
+        if !links.contains(url) { links.push(url) }
+    }
+    if links.len() > LINKS { return .Some("$NAME takes $LINKS links, and this has ${links.len()}.") }
+    if topic is .Some(t) && !(ground.rx.of("^[^.&]{1,50}$", "u").test(t.as_str() ?? "") && ground.text.trim(t.as_str() ?? "") != "") { return .Some("$NAME: topic is 1 to 50 letters without a full stop or an &.") }
+    if o.get_view("who_can_reply") is .Some(w) && !REPLIES.any({ r => r == (w.as_str() ?? "") }) { return .Some("$NAME: who_can_reply is one of ${std.text.join(REPLIES.to_vec(), ", ")}.") }
+    .None
+}
+
+// --- A post
+
+fn home() -> str needs { std.sys.Env } { core.calls.base("threads", "https://graph.threads.com") }
+fn desk(key: str, user: str) -> core.meta.Desk needs { std.sys.Env } { .{ name: NAME, base: "${home()}/v1.0", key: key.clone(), make: "/$user/threads", publish: "/$user/threads_publish" } }
+fn desk_of(a: core.accounts.Account) -> core.meta.Desk needs { std.sys.Env } { desk(a.key("key"), a.fact("user")) }
+fn renewing() -> str needs { std.sys.Env } { "${home()}/refresh_access_token?grant_type=th_refresh_token&access_token=" }
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> needs { core.steps.Sends } {
+    let now = core.meta.fresh(job.account, renewing())
+    let answer = put(desk_of(now), job.draft) catch { stopped => stopped.sent.clone() }
+    .{ answer, renewed: core.steps.changed(job.account, now) }
+}
+priv fn put(desk: core.meta.Desk, d: core.sending.Draft) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let whole: Vec<(str, str)> = []
+    for (name, value) in [("text", d.text.clone()), ("link_attachment", core.shape.said(d.options, "link")), ("topic_tag", core.shape.said(d.options, "topic")), ("reply_control", core.shape.said(d.options, "who_can_reply"))] {
+        if value != "" { whole.push((name.clone(), value.clone())) }
+    }
+    if core.shape.yes(d.options, "made_with_ai") { whole.push(("is_made_with_ai", "true")) }
+    let video = core.shape.said(d.options, "video_url")
+    let made: str = if video == "" {
+        core.meta.make_post(desk, d, whole, [("media_type", if d.options.get_view("picture_urls") is .None { "TEXT" } else { "IMAGE" })])?
+    } else {
+        whole.push(("media_type", "VIDEO"))
+        whole.push(("video_url", core.address.href(video)))
+        let words = core.shape.said(d.options, "video_description")
+        if words != "" { whole.push(("alt_text", words)) }
+        core.meta.make_video(desk, whole)?
+    }
+    let out = core.meta.publish(desk, made)?
+    // It is out. Asking again for the same prepared post gives its number and makes no second one.
+    let id = out.id ?? core.meta.number_in(desk.post(desk.publish, [("creation_id", made)]), "id") ?? return core.meta.out_somewhere(NAME)
+    .Out { url: core.meta.field(desk.get("/$id?fields=permalink"), ["permalink"]), id }
+}
+
+// --- A post that is out
+
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Found needs { core.steps.Sends } { core.meta.look_up(desk_of(job.account), "/${job.account.fact("user")}/threads", "text", job) }
+
+pub fn take_down(a: core.accounts.Account, id: str) -> Option<core.platforms.Cannot> needs { core.steps.Sends } {
+    if !core.meta.is_number(id) { return .Some(.{ detail: "$NAME has no post called $id." }) }
+    let came = desk_of(a).delete("/$id")
+    if core.meta.good(came) is .Some(json) && core.shape.yes(json, "success") { .None } else { .Some(.{ detail: core.meta.failed(NAME, came, true).why() }) }
+}
+
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Reading needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    if !core.meta.is_number(id) { fail core.platforms.Cannot { detail: "$NAME has no post called $id." } }
+    let came = desk_of(a).get("/$id/insights?metric=likes,replies,reposts,views")
+    let .Some(n) = core.meta.good(came) else { fail core.platforms.Cannot { detail: core.meta.failed(NAME, came, true).why() } }
+    .{ likes: core.meta.insight(n, "likes"), replies: core.meta.insight(n, "replies"), reposts: core.meta.insight(n, "reposts"), views: core.meta.insight(n, "views") }
+}

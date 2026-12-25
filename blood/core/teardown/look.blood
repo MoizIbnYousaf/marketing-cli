@@ -1,0 +1,87 @@
+/// What an agent chose by eye. The counts come from the answers. What the pieces have in common, and what is worth
+/// copying, needs somebody to look.
+namespace core.teardown
+
+const TEXT: u64 = 260
+const SHORT: u64 = 120
+const LOOK_INPUT: str = r#"{"in":"<how this brand sells, in one line>","findings":[{"kind":"<offer|ads|search|links|ai|social|email|growth|people>","text":"<what you saw>","seen":true,"url":"<https://where it stands>"}],"pieces":[{"kind":"email","label":"Email","title":"<its name>","words":null,"url":"<https://where it stands>","picture":"<https picture or null>"}],"columns":[{"title":"<what these have in common>","note":"<one plain sentence>","pieces":[{"id":"<id of a piece>","why":"<why it is here>"}]}],"plays":[{"title":"<the play>","what":"<what they do>","proof":["<id of a finding>"],"copy":"<the idea to take>","change":"<what has to be yours>","leave":"<what not to do, or null>"}]}"#
+/// `domain`: "" for the canvas of all brands.
+priv fn look_command(domain: str) -> str { "mktg teardown build${if domain == "" { "" } else { " $domain" }} --input '$LOOK_INPUT' --json" }
+
+/// What the counts found, and may be pointed to.
+struct Found { findings: Vec<Finding>, pieces: Vec<Piece> }
+
+/// Every piece and every proof has to exist, so that nothing stands on the canvas or in a play that nobody can check.
+priv fn read_look(input: std.json.Value, there: Found) -> Look needs { ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let today = core.days.today()
+    let missing: Vec<str> = []
+    let sells = f.text_within("in", "how this brand sells, in one line", TEXT)
+    let finding_ids: Vec<str> = [x.id.clone() for x in there.findings]
+    let piece_ids: Vec<str> = [p.id.clone() for p in there.pieces]
+    let (findings, pieces, columns, plays): (Vec<Finding>, Vec<Piece>, Vec<Column>, Vec<Play>) = ([], [], [], [])
+    for i in 0..f.objects("findings", "what you saw yourself", 0, 20) {
+        f.item("findings", i)
+        findings.push(.{
+            id: "eye-${i + 1}", kind: kind(f.choice("kind", KINDS)), text: f.text_within("text", "what you saw", TEXT)
+            seen: f.flag("seen", "true for what stands at the link, false for what you worked out"), url: f.link("url", "where it stands"), at: today.clone(), call: "eye"
+        })
+        f.leave()
+        finding_ids.push("eye-${i + 1}")
+    }
+    for i in 0..f.objects("pieces", "what else belongs on the canvas", 0, 20) {
+        f.item("pieces", i)
+        pieces.push(.{
+            id: "eye-p${i + 1}", kind: kind(f.choice("kind", KINDS)), label: f.text("label", "what it is, such as Email"), title: f.text_within("title", "its name", SHORT)
+            words: f.optional_text("words"), url: f.link("url", "where it stands"), picture: f.optional_link("picture"), at: if f.has("at") { .Some(f.date("at")) } else { .None }, call: "eye"
+        })
+        f.leave()
+        piece_ids.push("eye-p${i + 1}")
+    }
+    for i in 0..f.objects("columns", "pieces that have something in common", 0, 5) {
+        f.item("columns", i)
+        let c = Column { title: f.text_within("title", "what these have in common", 60), note: f.text_within("note", "one plain sentence", SHORT), pieces: [] }
+        for j in 0..f.objects("pieces", "the pieces, best first", 1, 6) {
+            f.item("pieces", j)
+            let id = f.text("id", "a piece's id")
+            must(piece_ids, id, "piece", mut missing)
+            c.pieces.push(.{ id, why: f.text_within("why", "why it is here", SHORT) })
+            f.leave()
+        }
+        f.leave()
+        columns.push(c)
+    }
+    for i in 0..f.objects("plays", "what is worth copying", 0, 5) {
+        f.item("plays", i)
+        let p = Play {
+            title: f.text_within("title", "the play", 80), what: f.text_within("what", "what they do", TEXT), proof: f.list("proof", "ids of findings that show it")
+            copy: f.text_within("copy", "the idea to take", TEXT), change: f.text_within("change", "what has to be yours", TEXT), leave: f.optional_text("leave")
+        }
+        for id in p.proof { must(finding_ids, id, "finding", mut missing) }
+        f.leave()
+        plays.push(p)
+    }
+    refuse(f.problems(), missing, 12, [])?
+    .{ sells, findings, pieces, columns, plays }
+}
+priv fn must(there: [str], id: str, what: str, mut missing: Vec<str>) { if id != "" && !there.any({ t => t == id }) { missing.push("there is no $what \"${ground.text.first_units(id, 60)}\"") } }
+
+/// How many things that were chosen are not there any more, because the brand was read again.
+priv fn gone_from(look: Look, there: Found) -> u64 {
+    let ids: Vec<str> = []
+    for x in there.findings { ids.push(x.id.clone()) }
+    for x in look.findings { ids.push(x.id.clone()) }
+    for x in there.pieces { ids.push(x.id.clone()) }
+    for x in look.pieces { ids.push(x.id.clone()) }
+    let n = 0
+    for c in look.columns { for p in c.pieces { if !ids.contains(p.id) { n += 1 } } }
+    for p in look.plays { for id in p.proof { if !ids.contains(id) { n += 1 } } }
+    n
+}
+
+/// `.None` while nobody has looked.
+priv fn saved_look(file: str) -> Option<Look> needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(core.Place.root(), file)? else { return .None }
+    if ground.js.decoded<Look>(ground.js.compact(v)) is .Some(look) { return .Some(look) }
+    fail core.io(file, "$file is not in a shape this can read. Save it again with mktg teardown build --input")
+}

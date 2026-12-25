@@ -1,0 +1,93 @@
+/// Connecting a place on its own page. What is asked for, shown and kept belongs to whoever leads the person through
+/// it; here each place only says yes or no.
+namespace core.signins
+
+/// What came of asking a place for its page.
+pub enum Page {
+    /// `kept`: to be handed back with the answer. Nobody else may see it.
+    Open { url: str, kept: Map<str, std.Redacted<str>> }
+    /// `down`: it does not answer now, and may later. `asks`: this field does not fit, so the person is asked for it again.
+    Shut { detail: str, down: bool, asks: Option<str> }
+}
+pub fn shut(detail: str) -> Page { .Shut { detail: detail.clone(), down: false, asks: .None } }
+
+/// What the page sent back. `iss`: which server speaks, where it says so. `back`: the address it came to, as it was given.
+pub struct Back { pub code: str, pub iss: str = "", pub back: str }
+
+/// `values`: what the person typed, by the names in [[core.senders.About]].
+pub shareable service SignIns {
+    fn open(place: str, values: Map<str, str>, back: str, state: str) -> Page
+    fn finish(place: str, kept: Map<str, std.Redacted<str>>, came: Back) -> core.accounts.New fails { core.accounts.No }
+    /// With a key. Asks the place who it is, and posts nothing.
+    fn connect(place: str, values: Map<str, str>) -> core.accounts.New fails { core.accounts.No }
+}
+
+/// One of them without the spaces around it. "" when it is not there.
+pub fn typed(values: Map<str, str>, name: str) -> str { ground.text.trim(values.lookup(name) ?? "") }
+pub fn held(kept: Map<str, std.Redacted<str>>, name: str) -> str { if kept.lookup(name) is .Some(v) { v.expose().to_owned() } else { "" } }
+/// The same for a key: from now on no answer may show it.
+pub fn held_key(kept: Map<str, std.Redacted<str>>, name: str) -> str needs { core.calls.Keys } {
+    let key = held(kept, name)
+    core.calls.Keys.remember(key)
+    key
+}
+pub fn keys(all: [(str, str)]) -> Map<str, std.Redacted<str>> {
+    let out: Map<str, std.Redacted<str>> = Map.new()
+    for (name, key) in all { out.insert(name.clone(), std.Redacted.new<str>(key.clone())) }
+    out
+}
+pub fn no(why: str) -> core.accounts.No { .{ why: why.clone() } }
+
+/// Where a page sends the browser when it is done. `MKTG_SIGN_IN_PORT` names another port.
+pub const PORT: str = "18423"
+pub fn back() -> str needs { std.sys.Env } { address(std.sys.Env.var_non_empty("MKTG_SIGN_IN_PORT") ?? PORT) }
+/// Where a page shows the code instead, for a computer that no page can come back to.
+pub const SHOWN: str = "urn:ietf:wg:oauth:2.0:oob"
+pub fn address(port: str) -> str { "http://127.0.0.1:$port/signed-in" }
+
+/// The real places, one line for each. A place may say anything in its answer, also a key of an account that is
+/// connected already. `env`: the settings this program was started with.
+pub layer Direct(env: std.sys.EnvMap): SignIns needs { core.platforms.Outside } {
+    fn open(place: str, values: Map<str, str>, back: str, state: str) -> Page {
+        core.calls.know_everybody(core.Place.home())
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match place {
+                "bluesky" => core.bluesky.open(values, back, state)
+                "linkedin" => core.linkedin.open(values, back, state)
+                "mastodon" => core.mastodon.open(values, back, state)
+                "youtube" => core.youtube.open(values, back, state)
+                "x" => core.x.open(values, back, state)
+                _ => shut(core.platforms.unknown(place))
+            }
+        }
+    }
+    fn finish(place: str, kept: Map<str, std.Redacted<str>>, came: Back) -> core.accounts.New fails { core.accounts.No } {
+        core.calls.Keys.remember(came.code)
+        core.calls.know_everybody(core.Place.home())
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match place {
+                "bluesky" => core.bluesky.finish(kept, came)?
+                "linkedin" => core.linkedin.finish(kept, came)?
+                "mastodon" => core.mastodon.finish(kept, came)?
+                "youtube" => core.youtube.finish(kept, came)?
+                "x" => core.x.finish(kept, came)?
+                _ => fail no(core.platforms.unknown(place))
+            }
+        }
+    }
+    fn connect(place: str, values: Map<str, str>) -> core.accounts.New fails { core.accounts.No } {
+        core.calls.know_everybody(core.Place.home())
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            match place {
+                "bluesky" => core.bluesky.connect(values)?
+                "instagram" => core.instagram.connect(values)?
+                "mastodon" => core.mastodon.connect(values)?
+                "threads" => core.threads.connect(values)?
+                "discord" => core.discord.connect(values)?
+                "slack" => core.slack.connect(values)?
+                "telegram" => core.telegram.connect(values)?
+                _ => fail no(core.platforms.unknown(place))
+            }
+        }
+    }
+}

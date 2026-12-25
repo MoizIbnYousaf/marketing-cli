@@ -1,0 +1,306 @@
+namespace core.sending
+
+fn in_state(home: str, place: str, text: str, state: State) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    let p = put(home, to(home, place, text, in_hours(0)))?
+    changed(home, p.id, { mut p => { p.state = state; p.may_be_out = state == .Unclear } })?
+}
+const ALL: [State; 9] = [.Scheduled, .Sending, .Sent, .Failed, .Unclear, .Late, .Cancelled, .Yours, .SignIn]
+
+test "the browser takes only a due and definitely unsent post in this project, once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-states")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = ground.files.real(tmp.path())
+        let shop = "$home/shop"
+        for i in 0..ALL.len() {
+            let state = ALL[i]
+            let p = in_state(home, "x", "Tea $i", state)?
+            let file = std.sys.Fs.read_text(file_of(home, p.id))?
+            let able = state is .Failed | .SignIn | .Yours
+            assert (try reserve_browser(home, p.id, "$home/other", false)) is .Err(_)
+            let shown = try browser(home, p.id, shop, true)
+            assert (shown is .Ok(_)) == able
+            if shown is .Ok(o) {
+                assert !o.opened && !o.copied && o.next.who == "agent" && o.next.faults().is_empty()
+                assert o.link == .Some("https://x.com/intent/post?text=")
+                assert o.handoff is .Some(h) && h.expected_account == "@harbor.example" && h.draft.text == "Tea $i" && h.dry_run && h.receipt_required && !h.automatic_retry
+            }
+            assert std.sys.Fs.read_text(file_of(home, p.id))? == file
+            let real = try reserve_browser(home, p.id, shop, false)
+            assert (real is .Ok(_)) == able
+            if !able { assert std.sys.Fs.read_text(file_of(home, p.id))? == file; continue }
+            let saved = one(home, p.id) ?? p
+            assert saved.state == .Yours && saved.browser_at is .Some(_) && saved.next_try_at is .None && saved.opened_at is .None
+            assert (try reserve_browser(home, p.id, shop, false)) is .Err(_)
+            assert (try open(home, p.id, true)) is .Err(_)
+            assert (try retry_shown(home, p.id, .None)) is .Err(_)
+            assert mark_sent(home, p.id, .Some("https://x.example/$i"), false)?.state == .Sent
+            assert (try reserve_browser(home, p.id, shop, true)) is .Err(_)
+        }
+    }
+}
+
+test "the browser respects evidence of delivery, retries, the post lock, local profiles and the approved files" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = ground.files.real(tmp.path())
+        let shop = "$home/shop"
+        for i in 0..8 {
+            let f = in_state(home, "x", "Tea $i", .Failed)?
+            let p = changed(home, f.id, { mut w => match i {
+                0 => w.send_at = FAR.clone()
+                1 => w.may_be_out = true
+                2 => w.remote_id = .Some("1")
+                3 => w.url = .Some("https://x.example/1")
+                4 => w.next_try_at = .Some(FAR.clone())
+                5 => w.opened_at = .Some(w.created_at.clone())
+                6 => w.tries = MOST_TRIES
+                _ => w.account = nobody("x")
+            } })?
+            assert (try reserve_browser(home, p.id, shop, false)) is .Err(_)
+        }
+        let f = in_state(home, "x", "Same", .Failed)?
+        let _ = in_state(home, "x", "Same", .Sent)?
+        assert no(try reserve_browser(home, f.id, shop, false)).contains("Another copy")
+        let file = "$shop/tea.png"
+        ground.files.write_whole(file, "a picture")?
+        let n = to(home, "instagram", "Ice", in_hours(0))
+        n.draft.media = [Media { path: file, mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }]
+        n.state = .SignIn
+        let p = put(home, n)?
+        let held = mine(home, p.id, 0) catch { why => fail core.conflict(why.why(), "") }
+        let busy = try reserve_browser(home, p.id, shop, false)
+        held.release()
+        assert no(busy) == BUSY
+        assert (try reserve_browser(home, p.id, shop, true)) is .Ok(_)
+        ground.files.write_whole("${folder_of(home, p.id)}/1.png", "changed")?
+        assert no(try reserve_browser(home, p.id, shop, false)).contains("approved file")
+        assert (one(home, p.id) ?? p).state == .SignIn
+
+        // Local profile verification: single profile resolves unnamed account, mismatch or ambiguity refuses.
+        let unnamed = in_state(home, "instagram", "Latte", .Failed)?
+        let _ = changed(home, unnamed.id, { mut w => w.account = nobody("instagram") })?
+        assert no(try reserve_browser(home, unnamed.id, shop, true)).contains("no identified account")
+        let providers = "$shop/.mktg/native-publish/providers.json"
+        ground.files.write_whole(providers, "{broken")?
+        assert no(try reserve_browser(home, unnamed.id, shop, true)).contains("unreadable")
+        ground.files.write_whole(providers, "{\"version\":1,\"providers\":[{\"id\":\"p1\",\"identifier\":\"instagram\",\"name\":\"Harbor\",\"picture\":\"\",\"disabled\":false,\"profile\":\"harbor\",\"connectionMethod\":\"manual\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}]}")?
+        let resolved = reserve_browser(home, unnamed.id, shop, true)?
+        assert resolved.0.account.name == "@harbor"
+        let mismatch = in_state(home, "instagram", "Mocha", .Failed)?
+        assert no(try reserve_browser(home, mismatch.id, shop, true)).contains("differs from the project's profile")
+        ground.files.write_whole(providers, "{\"version\":1,\"providers\":[{\"id\":\"p1\",\"identifier\":\"instagram\",\"name\":\"One\",\"picture\":\"\",\"disabled\":false,\"profile\":\"harbor\",\"connectionMethod\":\"manual\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"},{\"id\":\"p2\",\"identifier\":\"instagram\",\"name\":\"Two\",\"picture\":\"\",\"disabled\":false,\"profile\":\"other\",\"connectionMethod\":\"manual\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}]}")?
+        assert no(try reserve_browser(home, unnamed.id, shop, true)).contains("Several profiles")
+    }
+}
+
+test "a browser handoff survives reconnection and leaves the next approved post alone" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-resume")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = ground.files.real(tmp.path())
+        let shop = "$home/shop"
+        let p = in_state(home, "x", "Tea", .SignIn)?
+        let other = in_state(home, "x", "Coffee", .SignIn)?
+        let _ = reserve_browser(home, p.id, shop, false)?
+        assert (one(home, other.id) ?? p).state == .SignIn
+        signed_in(home, "x")?
+        let took = to_account(home, p.account, "x", shop, .None, true, [])?
+        assert took.len() == 1 && took[0] == other.id
+        let _ = run(home, .Some(p.id.clone()), false)?
+        assert Town.sends() == 0 && (one(home, p.id) ?? p).state == .Yours
+        assert cancel(home, p.id, .None, false)?.state == .Cancelled
+    }
+}
+
+test "a browser receipt binds the post, account, public link and observed time without a second delivery" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-receipt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = ground.files.real(tmp.path())
+        let shop = "$home/shop"
+        let original = in_state(home, "instagram", "Ice", .Failed)?
+        let (p, _) = reserve_browser(home, original.id, shop, false)?
+        let proof = BrowserReceipt {
+            id: p.id.clone(), agent: "codex", account: p.account.name.clone(), platform: p.platform.clone()
+            reserved_at: p.browser_at.clone() ?? "", verified_at: core.now(), url: "https://www.instagram.com/p/test_123/"
+        }
+        let file = std.sys.Fs.read_text(file_of(home, p.id))?
+        assert receipt(home, shop, proof, true)? == proof
+        for wrong in [
+            BrowserReceipt { account: "@other", ..proof.clone() }
+            BrowserReceipt { platform: "x", url: "https://x.com/other/status/42", ..proof.clone() }
+            BrowserReceipt { reserved_at: in_hours(-1), ..proof.clone() }
+            BrowserReceipt { verified_at: in_hours(-1), ..proof.clone() }
+            BrowserReceipt { verified_at: FAR.clone(), ..proof.clone() }
+            BrowserReceipt { url: "https://www.instagram.com/harbor/", ..proof.clone() }
+            BrowserReceipt { url: "https://www.instagram.com.example/p/123/", ..proof.clone() }
+            BrowserReceipt { url: "https://www.instagram.com/p/123/?code=ignore", ..proof.clone() }
+        ] { assert (try receipt(home, shop, wrong, false)) is .Err(_) }
+        assert (try receipt(home, home, proof, false)) is .Err(_)
+        assert std.sys.Fs.read_text(file_of(home, p.id))? == file
+        assert receipt(home, shop, proof, false)? == proof
+        let written = std.sys.Fs.read_text(file_of(home, p.id))?
+        assert receipt(home, shop, proof, false)? == proof
+        assert std.sys.Fs.read_text(file_of(home, p.id))? == written
+        let sent = one(home, p.id) ?? p
+        assert sent.state == .Sent && sent.browser_receipt == .Some(proof.clone()) && sent.url == .Some(proof.url.clone())
+        let second = in_state(home, "instagram", "Two", .Yours)?
+        assert (try receipt(home, shop, BrowserReceipt { id: second.id.clone(), ..proof.clone() }, false)) is .Err(_)
+        let (q, _) = reserve_browser(home, second.id, shop, false)?
+        let other = BrowserReceipt { id: q.id.clone(), reserved_at: q.browser_at.clone() ?? "", verified_at: core.now(), ..proof.clone() }
+        assert no(try receipt(home, shop, other, false)).contains("already has")
+        assert (one(home, q.id) ?? q).state == .Yours
+        let x = BrowserReceipt { platform: "x", account: "@harbor", url: "https://x.com/harbor/status/12345", ..proof.clone() }
+        assert x.permalink() && !(BrowserReceipt { account: "@another", ..x }).permalink()
+        assert (BrowserReceipt { platform: "youtube", url: "https://www.youtube.com/watch?v=abc12345678", ..proof.clone() }).permalink()
+        assert (BrowserReceipt { platform: "linkedin", url: "https://www.linkedin.com/feed/update/urn:li:activity:1234/", ..proof }).permalink()
+    }
+}
+/// What is on disk after a move, or why it was refused.
+fn after<T>(home: str, p: Post, r: Result<T, core.Refusal>) -> str needs { std.sys.Fs } {
+    if r is .Err(why) { return why.message.clone() }
+    if one(home, p.id) is .Some(now) { now.state.word() } else { "gone" }
+}
+
+test "only what has surely not left is cancelled, and a dry run of it changes nothing" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let look = "This post may be out on X. Look there first. If it is not there, add --not-out "
+        for i in 0..ALL.len() {
+            let state = ALL[i]
+            let p = in_state(home, "x", "Tea $i", state)?
+            let file = std.sys.Fs.read_text(file_of(home, p.id))?
+            let dry = try cancel(home, p.id, .None, true)
+            assert std.sys.Fs.read_text(file_of(home, p.id))? == file
+            let said = after(home, p, (try cancel(home, p.id, .None, false)))
+            assert said == match state {
+                .Sending => BUSY.clone(), .Sent => "This post is out. To take it off the platform: mktg outbox take-down", .Unclear => "$look${p.changed_at}", .Cancelled => "This post was cancelled before.", _ => "cancelled"
+            }
+            // The dry run said the same.
+            assert if dry is .Ok(d) { said == d.state.word() } else { said == no(dry) }
+            if state != .Unclear { continue }
+            assert after(home, p, (try cancel(home, p.id, .Some(FAR.clone()), false))) == "This post may be out on X, from a try after the one you looked at. Look there first. If it is not there, add --not-out ${p.changed_at}"
+            assert after(home, p, (try cancel(home, p.id, .Some(p.changed_at.clone()), false))) == "cancelled"
+        }
+    }
+}
+
+test "a person's word that it is not out counts for the try they looked at, and for no later one" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        let p = in_state(home, "x", "Tea", .Unclear)?
+        Town.next(["lost"])
+        assert retry(home, p.id, .Some(p.changed_at.clone()), .None)?.state == .Unclear && Town.shown().len() == 1
+        let again = after(home, p, (try retry(home, p.id, .Some(p.changed_at.clone()), .None)))
+        assert again.starts_with("This post may be out on X, from a try after the one you looked at.") && Town.sends() == 1
+        assert mark_sent(home, p.id, .Some("https://x.example/7"), false)?.url == .Some("https://x.example/7") && after(home, p, (try retry(home, p.id, .None, .None))) == "This post is out, or on its way."
+    }
+}
+
+test "the same words go out once, also when an older post of them is tried again" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        let first = in_state(home, "x", "Tea", .Failed)?
+        let second = put(home, to(home, "x", "Tea", in_hours(1)))?
+        assert after(home, first, (try retry(home, first.id, .None, .None))) == "The same post is in the outbox as ${second.id} (scheduled). Sending this one too would post it twice." && Town.sends() == 0
+        let _ = cancel(home, second.id, .None, false)?
+        assert retry(home, first.id, .None, .None)?.state == .Sent && after(home, second, (try retry(home, second.id, .None, .None))).starts_with("The same post is in the outbox as ${first.id} (sent).")
+        let alone = in_state(home, "x", "Cake", .Cancelled)?
+        assert after(home, alone, (try retry(home, alone.id, .None, .None))) == "This post was cancelled. Make a new one."
+    }
+}
+
+test "a post goes to the account that the person was shown, or stays here" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let p = put(home, New { account: nobody("x"), state: .SignIn, ..to(home, "x", "Tea", in_hours(0)) })?
+        assert after(home, p, (try retry(home, p.id, .None, .None))) == "X is not connected yet: mktg accounts connect x --post ${p.id} --json"
+        signed_in(home, "x")?
+        let shown = retry_shown(home, p.id, .None)?
+        assert shown.account.name == "@harbor.example" && (one(home, p.id) ?? shown).state == .SignIn
+        // Another one is there by the time they said yes.
+        let _ = core.accounts.save(home, "x", core.accounts.New { id: "x:2", name: "@other.example", keys: Map.new() })?
+        assert after(home, p, (try retry(home, p.id, .None, .Some(shown.account.clone())))) == "It would go to @other.example now, and they said yes to @harbor.example. Show them again." && Town.sends() == 0
+        assert retry(home, p.id, .None, .Some(Name { id: "x:2", name: "@other.example" }))?.account.id == "x:2" && Town.shown()[0].account == "x:2"
+    }
+}
+
+test "a post in the person's hands is never sent from here, and what may be out is not given to them" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        std.sys.Fs.make_dir_all("$home/shop")?
+        let shop = ground.files.real("$home/shop")
+        let made: Vec<Post> = []
+        for i in 0..ALL.len() { made.push(in_state(home, "x", "Tea $i", ALL[i])?) }
+        let doubt = in_state(home, "x", "Jam", .Scheduled)?
+        let _ = changed(home, doubt.id, { mut p => p.may_be_out = true })?
+        for p in read(home)?.posts { let _ = changed(home, p.id, { mut p => p.project = shop.clone() })? }
+        let moved = to_hand(home, "x", shop, .None, true)?
+        for i in 0..ALL.len() { assert moved.contains(made[i].id) == (ALL[i] is .Scheduled | .SignIn) }
+        assert !moved.contains(doubt.id) && to_hand(home, "x", shop, .Some(made[3].id.clone()), false)?.len() == 1 && to_hand(home, "x", shop, .Some(made[4].id.clone()), true)?.is_empty()
+        let theirs = one(home, made[0].id) ?? doubt
+        assert theirs.is_nobodys() && after(home, theirs, (try retry(home, theirs.id, .None, .None))) == "The person sends this one themselves: ${theirs.leads_on()}"
+        let before = Town.sends()
+        let _ = run(home, .None, false)?
+        assert Town.shown().all({ s => s.text == "Jam" }) && Town.sends() - before <= 1
+    }
+}
+
+test "signing in lets go what waited for that account, and nothing that is already on its way elsewhere" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/shop")?
+        let shop = ground.files.real("$home/shop")
+        let mine = Name { id: "x:1", name: "@harbor.example" }
+        let first = put(home, New { project: shop.clone(), account: nobody("x"), state: .SignIn, ..to(home, "x", "Tea", in_hours(-9)) })?
+        let own = put(home, New { project: "$home/other", account: mine.clone(), state: .SignIn, ..to(home, "x", "Cake", in_hours(-9)) })?
+        let other = put(home, New { project: shop.clone(), account: Name { id: "x:9", name: "@other.example" }, state: .SignIn, ..to(home, "x", "Pie", in_hours(-9)) })?
+        let _ = put(home, New { project: shop.clone(), ..to(home, "x", "Jam", in_hours(1)) })?
+        let twin = put(home, New { project: shop.clone(), account: nobody("x"), state: .SignIn, ..to(home, "x", "Jam", in_hours(-9)) })?
+        assert waiting_for(home, "x", shop, .None)?.len() == 3 && waiting_for(home, "x", shop, .Some("x:1"))?.len() == 3
+        let gone = to_account(home, mine, "x", shop, .None, true, [])?
+        assert gone.len() == 2 && gone.contains(first.id) && gone.contains(own.id)
+        let now = one(home, first.id) ?? first
+        // It is late from when they pressed, and not from a time at which nobody could send it.
+        assert now.state == .Scheduled && now.account == mine && now.pressed_at is .Some(_) && !now.is_late()
+        assert (one(home, other.id) ?? other).state == .SignIn && (one(home, twin.id) ?? twin).state == .SignIn
+        assert to_account(home, mine, "x", shop, .None, true, ["x:9"])? == [other.id.clone()]
+    }
+}
+
+test "a post is taken off once, its record says so, and only where that is possible" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-manage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for place in ["x", "instagram"] { signed_in(home, place)? }
+        let (p, q) = (put(home, to(home, "x", "Tea", in_hours(0)))?, put(home, to(home, "instagram", "Tea", in_hours(0)))?)
+        assert after(home, p, (try take_down(home, p.id))) == "This post is not out."
+        let _ = run(home, .None, false)?
+        assert results(home, p.id)?.1.likes == .Some(3)
+        assert after(home, q, (try take_down(home, q.id))) == "Instagram does not let mktg take a post down. Do it there: https://harbor.example/${q.id}"
+        assert take_down(home, p.id)?.detail == .Some("Taken off X again.") && Town.shown().len() == 1
+        assert after(home, p, (try take_down(home, p.id))) == "This post is not out." && no((try results(home, p.id))) == "This post is not out."
+        // The person's own post has no name out there that mktg knows.
+        let theirs = in_state(home, "x", "Jam", .Yours)?
+        let _ = mark_sent(home, theirs.id, .None, false)?
+        assert after(home, theirs, (try take_down(home, theirs.id))) == "The person posted this one, or found it there, so only X itself can show it."
+    }
+}

@@ -1,0 +1,38 @@
+namespace core.areas
+
+priv fn number(n: f64) -> std.json.Value { ground.js.or_none(ground.js.float_text(n)) ?? .Null }
+priv fn share(a: u64, b: u64) -> std.json.Value { .Str { value: "$a of $b" } }
+
+test "a number went up or down by its size, and a share by its part of the whole" {
+    verify.property(seed: 41, trials: 2000) { mut t =>
+        let (a, b, x, y) = (t.pick(90), t.pick(90), 1 + t.pick(90), 1 + t.pick(90))
+        let plain = change_of(number(a.to_f64()), number(b.to_f64()))
+        let parts = change_of(share(a, x), share(b, y))
+        let back = change_of(share(b, y), share(a, x))
+        // The next check may ask more: 16 of 69 is less than 16 of 60.
+        let right = if a * y > b * x { parts == .Up && back == .Down } else if a * y < b * x { parts == .Down && back == .Up } else { parts == .Same && back == .Same }
+        right && plain == (if a > b { .Up } else if a < b { .Down } else { .Same })
+    }
+    assert change_of(number(3.0), .Null) == .First && change_of(.Str { value: "live" }, .Str { value: "waiting" }) == .Same
+    assert change_of(share(0, 0), share(0, 0)) == .Same
+}
+
+test "what the work brought: a goal without a count is no zero, and what was learned stands with the newest first" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("brought")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let nothing = brought(root, root, [])?
+        assert nothing.say == "Nothing is measured yet" && nothing.goal is .None && nothing.moved.is_empty() && nothing.unknown.len() == 4
+
+        let goal = "\"goal\":{\"outcome\":\"30 cafes\",\"metric\":\"paying cafes\",\"start\":14,\"target\":30,\"by\":\"2099-06-01\",\"setOn\":\"2026-03-01\"},\"business\":null,\"focus\":null,\"plan\":null"
+        let was = "{\"id\":\"m\",\"name\":\"Six visits\",\"stage\":\"reach\",\"minutes\":60,\"expect\":{\"from\":0,\"to\":3,\"by\":\"2026-03-24\"},\"state\":\"measured\",\"message\":{\"for\":\"owners\",\"say\":\"Look\",\"proof\":\"14\"},\"result\":{\"on\":\"2026-03-20\",\"verdict\":\"worked\",\"strength\":\"clear\",\"learned\":\"They want to taste it\"}}"
+        ground.files.write_whole("$root/${core.growth.FILE}", "{\"version\":1,$goal,\"readings\":[],\"moves\":[$was]}")?
+        let taught: Vec<Learned> = [.{ id: "p2", text: "newer", changes: [], at: "2026-03-22" }, .{ id: "p1", text: "older", changes: [], at: "2026-03-02" }]
+        let uncounted = brought(root, root, taught)?
+        assert uncounted.say == "Nobody has counted this yet: paying cafes" && uncounted.goal is .Some(g) && g.now is .None && g.target == 30.0
+        assert std.text.join([l.text.clone() for l in uncounted.learned], ", ") == "newer, Six visits: They want to taste it, older"
+        ground.files.write_whole("$root/${core.growth.FILE}", "{\"version\":1,$goal,\"readings\":[{\"on\":\"2026-03-08\",\"metric\":\"paying cafes\",\"now\":31}],\"moves\":[]}")?
+        assert brought(root, root, [])?.say == "You reached your goal"
+    }
+}

@@ -1,0 +1,58 @@
+/// The person's yes to something that is theirs to do, passed on by an agent. There is one road for every action in
+/// [[server.theirs]], and it is the same one as for all that leaves this computer ([[core.gate]]): they see it first, a
+/// yes is good for one go, and it is written down before anything happens. Activity shows it afterwards, with a way back
+/// where there is one.
+namespace server.their_yes
+
+pub bundle Passes = { server.addresses.Others, server.theirs.Shows, core.gate.Asking }
+
+/// The code of a refusal that tells an agent what to show them. A command has the same one as `NEEDS_YES`.
+pub const NOT_YET: str = "THEIR_YES"
+
+/// `runs`: which list has the action. `.None`: this needs nobody's yes.
+pub fn passed_on(name: str, a: server.asked.Asked, does: str, runs: server.addresses.Runs, app: server.routes.App) -> Option<server.addresses.Did> needs { Passes } fails { core.Refusal } {
+    let .Some(t) = needs(name, a)? else { return .None }
+    let place: core.yes.Place = if t.everywhere { .Computer { home: core.Place.home() } } else { .Project { root: core.Place.root() } }
+    let command = "mktg studio do $name --as ${core.say.shell_word(a.must("agent"))} --json ${core.say.shell_word(ground.js.compact(a.input()))} ${core.gate.WITH_YES}"
+    let shown: Vec<core.yes.Leaving> = []
+    let yes = core.gate.Ask { place, subject: subject(name, a), kind: t.kind, say: t.say.clone(), about: [does.clone()], command: .Some(command), talk_counts: t.talk_counts }
+        .granted(.{ argv: ["studio do", name.clone()], input: .None, is_json: true, passed: a.typed.clone(), dry: a.dry }, { =>
+            shown = would_go(name, a, runs, app) catch { r => return .Err(r) }
+            .Ok(core.gate.Seen { leaves: shown.clone() })
+        }) catch { r =>
+            fail if r.code == "NEEDS_YES" { core.Refusal { code: NOT_YET, ..r } } else { r }
+        }
+    let .Some(words) = yes.words() else {
+        yes.came("There was nothing to show")
+        fail core.conflict("There is nothing to show the person, so there is nothing they could say yes to", "Look at it again in a moment")
+    }
+    let sure = a.clone()
+    sure.theirs = .Some(words.clone())
+    let did = try { let back = if a.dry { Option<core.activity.Back>.None } else { server.theirs.back(name, a)? }; (server.routes.by(runs, .{ name: name.clone(), asked: .Some(sure) }, app)?, back) }
+    yes.came(match did { .Ok(_) => "It is done", .Err(r) => r.message.clone() })
+    let (answer, back) = did?
+    if !a.dry { core.activity.passed_on(.{ agent: a.must("agent"), who: words.by.clone(), said: words.said.clone(), back }, shown, a.number("id")) }
+    .Some(answer)
+}
+
+/// All that they have to see. Refused as it would be with their yes: nobody is asked about what cannot be done.
+priv fn would_go(name: str, a: server.asked.Asked, runs: server.addresses.Runs, app: server.routes.App) -> Vec<core.yes.Leaving> needs { Passes } fails { core.Refusal } {
+    let try_it = a.clone()
+    try_it.dry = true
+    try_it.theirs = .Some(core.gate.Passed { by: "The person, in Studio", said: a.typed_words() })
+    let _ = server.routes.by(runs, .{ name: name.clone(), asked: .Some(try_it) }, app)?
+    server.theirs.shows(name, a)?
+}
+
+/// Whether an agent asks for something that is the person's. A person asks nobody.
+pub fn needs(name: str, a: server.asked.Asked) -> Option<server.theirs.Theirs> needs { core.World } fails { core.Refusal } {
+    if a.is_person { .None } else { server.theirs.needs_yes(name, a)? }
+}
+
+/// The same when it is asked again, also with other words in it.
+priv fn subject(name: str, a: server.asked.Asked) -> str {
+    let words: Vec<str> = ["studio", name.clone()]
+    if a.name != "" { words.push(a.name.clone()) }
+    for field in ["platform", "part"] { if a.maybe(field) is .Some(value) { words.push(value) } }
+    std.text.join(words, " ")
+}

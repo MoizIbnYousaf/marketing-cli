@@ -1,0 +1,98 @@
+/// Changes the words of a post, or of the brand, where they are read. `editor.m` holds them while they change.
+namespace studio
+
+/// The place of the words in the window.
+pub const WORDS: u32 = 2
+
+/// Whose words stand open in the text view.
+@derive(Eq)
+pub enum Writes {
+    Nothing
+    Post { id: u64 }
+    /// A line of the brand, while its page is open: which one that was begun.
+    Line { edit: u64 }
+    /// The answer to a question, which the person pastes.
+    Answer { question: str }
+}
+
+priv fn Studio.now_written(s: Studio) -> Writes {
+    match s.here() {
+        .Brand => if s.open_line() is .Some(edit) { return .Line { edit: edit.id } }
+        .Aeo { .. } => if s.pasting.clone() is .Some(question) { return .Answer { question } }
+        _ => ()
+    }
+    if s.desk.draft is .Some(draft) { .Post { id: draft.post } } else { .Nothing }
+}
+
+/// Keeps the text view over its place, for as long as somebody writes there.
+pub fn Studio.lay_words(mut s: Studio, over: Option<ui.engine.SurfacePlacement>) needs { MacView } {
+    // A line of the brand is saved when they leave it, also with its page.
+    if s.here() != .Brand { s.leave_line() }
+    let writes = s.now_written()
+    if writes != s.writes {
+        if s.writes != .Nothing { MacView.close(); s.words_high = 0.0 }
+        s.open_view(writes)
+        s.writes = writes
+    }
+    if s.writes == .Nothing { return }
+    let .Some(place) = over else { MacView.put_away(); return }
+    let (at, seen) = (place.rect, place.clip)
+    let (ink, tag) = if s.writes is .Post { .. } && s.desk.draft is .Some(draft) { s.inks_of(s.type_there(draft)) } else { (s.look.inks[0], s.look.inks[1]) }
+    let high = MacView.lay(at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), seen.x.to_f64(), seen.y.to_f64(), seen.w.to_f64(), seen.h.to_f64(), ink, tag).to_f32()
+    if high != s.words_high { s.words_high = high; s.news += 1 }
+}
+
+priv fn Studio.open_view(s: Studio, writes: Writes) needs { MacView } {
+    match writes {
+        .Nothing => ()
+        .Post { .. } => if s.desk.draft.clone() is .Some(draft) {
+            let kind = s.type_there(draft)
+            MacView.write(std.bytes.of_str(draft.text).view_of(), std.bytes.of_str(s.name_before(draft.platform)).view_of(), kind.pt.to_f64(), kind.high.to_f64(), kind.is_title, draft.is_by_hand)
+            if kind.is_own { MacView.own(std.bytes.of_str("The words of the post").view_of(), false) }
+        }
+        .Line { .. } => if s.open_line() is .Some(edit) { open_own(edit.text, edit.line.name, true, edit.is_by_hand) }
+        .Answer { question } => open_own(s.typed.lookup(paste_field(question)) ?? "", "The whole answer", false, false)
+    }
+}
+
+/// Words that are not those of a post have the letters of the window, and a name for a screen reader.
+priv fn open_own(text: str, name: str, is_line: bool, is_by_hand: bool) needs { MacView } {
+    MacView.write(std.bytes.of_str(text).view_of(), std.bytes.of_str("").view_of(), 14.0, LINE.to_f64(), false, is_by_hand)
+    MacView.own(std.bytes.of_str(name).view_of(), is_line)
+}
+
+/// What the text view said. False when it was somebody else.
+pub fn Studio.wrote(mut s: Studio, line: str) -> bool needs { MacView } {
+    if !(line is "words" | "save" | "drop" | "left") { return false }
+    s.news += 1
+    // Whoever is done with a key goes on from there.
+    if (line is "save" | "drop") && !(s.writes is .Post { .. }) { s.takes = .Some(s.wrote_from) }
+    match s.writes.clone() {
+        .Nothing => ()
+        .Post { .. } => s.wrote_post(line)
+        .Line { .. } => match line { "words" => s.typed_line(words_now()), "drop" => s.drop_line(), "save" => if s.open_line() is .Some(edit) { s.save_line(edit) }, _ => s.leave_line() }
+        .Answer { question } => match line { "words" => { let _ = s.typed.insert(paste_field(question), words_now()) }, "save" => s.keep_answer(question), _ => s.pasting = .None }
+    }
+    true
+}
+
+priv fn Studio.wrote_post(mut s: Studio, line: str) needs { MacView } {
+    let .Some(draft) = s.desk.draft.clone() else { return }
+    match line {
+        "words" => s.desk.draft = .Some(Draft { text: words_now(), ..draft })
+        "save" => s.save()
+        "drop" => { s.to_post(draft.post); s.desk.draft = .None }
+        // The hand went elsewhere. Without a change there is nothing to keep open.
+        _ => if s.post(draft.post) is .Some(post) && !draft.is_changed(post) { s.desk.draft = .None }
+    }
+}
+
+priv fn words_now() -> str needs { MacView } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let bite: [u8; 4096] = [0; 4096]
+        let got = MacView.words(all.len(), mut bite)
+        if got == 0 { return all.into_str_lossy() }
+        all.push_bytes(bite[0..got])
+    }
+}

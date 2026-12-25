@@ -1,0 +1,76 @@
+/// `mktg index`: the files this project keeps about its marketing, listed, checked and searched. The rules are
+/// [[core.index]].
+namespace mktg.index
+
+const MOST: u64 = 20
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Checked { up_to_date: bool, root_hash: str, summary: core.index.Summary, unreadable: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Saved { path: str, built_at: str, root_hash: str, summary: core.index.Summary, unreadable: Vec<str>, @std.Json(omit_empty) dry_run: Option<bool> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Nothing { exists: bool = false, root_hash: Option<str> = .None, built_at: Option<str> = .None, summary: Option<core.index.Summary> = .None }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Standing { exists: bool = true, up_to_date: bool, built_at: str, root_hash: str, summary: core.index.Summary, unreadable: Vec<str> }
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Match { read_full: bool = true }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Matches { query: str, count: u64, matches: Vec<std.json.Value>, read_full: bool = true, unreadable: Vec<str> }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? "build"
+    if what == "query" { return query(c)? }
+    if !(what is "build" | "status") { fail core.invalid("Unknown index subcommand: $what", ["Usage: mktg index <build|query|status> [args] --json"]) }
+    c.no_more_than(1)?
+    let root = c.shared.cwd.clone()
+    let before = core.index.saved(root)
+    if what == "status" && before is .None { return .{ json: std.json.encode(Nothing {}), help: ["mktg index build --json"] } }
+    let b = core.index.build(root, mktg.skills.all(root)?)
+    let (hash, summary, unreadable) = (b.index.root_hash.clone(), b.index.summary.clone(), b.unreadable.clone())
+    let again = "mktg index build --json"
+    if what == "status" {
+        let (old, built_at) = before ?? ("", "")
+        return .{ json: std.json.encode(Standing { up_to_date: old == hash, built_at, root_hash: old.clone(), summary, unreadable }), help: if old == hash { [] } else { [again] } }
+    }
+    if c.has("--check") {
+        let (old, _) = before ?? fail stale("${core.index.FILE} does not exist or cannot be read")
+        if old != hash { fail stale("${core.index.FILE} is stale (indexed=${ground.text.first_units(old, 12)}, current=${ground.text.first_units(hash, 12)})") }
+        return .{ json: std.json.encode(Checked { up_to_date: true, root_hash: hash, summary, unreadable }) }
+    }
+    if !c.shared.dry { b.index.save(root)? }
+    let s = Saved { path: core.index.FILE, built_at: b.index.built_at.clone(), root_hash: hash, summary, unreadable, dry_run: if c.shared.dry { .Some(true) } else { .None } }
+    .{ json: std.json.encode(s), help: ["mktg index query <words> --json"] }
+}
+
+priv fn stale(why: str) -> core.Refusal { .{ code: "INDEX_STALE", exit: 1, message: why.clone(), fixes: ["Run: mktg index build"] } }
+
+priv fn query(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let kinds = std.text.join([k.clone() for k in core.index.TYPES], "|")
+    let term = ground.text.lower(ground.text.trim(std.text.join([c.words[i].clone() for i in 1..c.words.len()], " ")))
+    if term == "" { fail core.invalid("Usage: mktg index query <term> [--type $kinds] [--json]", ["mktg index query voice --type brand --json"]) }
+    let kind = c.text("--type") ?? ""
+    if kind != "" && !core.index.TYPES.any({ k => k == kind }) { fail core.invalid("Unknown --type: $kind. Use ${std.text.join([k.clone() for k in core.index.TYPES], ", ")}.", ["mktg index query $term --type brand --json"]) }
+    let most = if c.text("--limit") is .Some(n) { ground.text.count(n) ?? 0 } else { MOST }
+    if most == 0 { fail core.invalid("--limit takes a whole number from 1", ["mktg index query $term --limit $MOST --json"]) }
+    let root = c.shared.cwd.clone()
+    let all = mktg.skills.all(root)?
+    let b = core.index.build(root, all)
+    let old = if core.index.saved(root) is .Some(s) { s.0 } else { "" }
+    if !c.shared.dry && old != b.index.root_hash { b.index.save(root)? }
+
+    let about: Vec<str> = [s.file.clone() for s in core.rank.pages(term, core.known.sections(root))]
+    let skills = core.library.skills(all, core.skills.finder(mktg.place.home(), mktg.place.Package.root()), root)
+    let places = core.rank.skills(term, skills)
+    for i in 0..std.num.min(3u64, places.len()) {
+        let name = skills[places[i].skill].name
+        if all.find(name) is .Some(e) { about.push(core.index.skill_file(name, e)) }
+    }
+    let matches = [core.shape.merged(ground.js.of(i), ground.js.of(Match {})) for i in b.index.find(term, kind, c.text("--category") ?? "", about, most)]
+    .{ json: std.json.encode(Matches { query: term, count: matches.len(), matches, unreadable: b.unreadable.clone() }) }
+}

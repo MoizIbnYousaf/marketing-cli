@@ -1,0 +1,197 @@
+/// May this page stand? Every fault at once, each with its place and what to do. What depends on the world outside the
+/// file is settled in [[write]].
+namespace core.notebook
+
+const MOST_OFFERS: u64 = 3
+const MOST_BLOCKS: u64 = 6
+const MOST_PROOFS: u64 = 60
+const MOST_BYTES: u64 = 25_000
+const MOST_QUOTED: u64 = 240
+/// After a no, a number of theirs may open the gap again, and not before this.
+const DAYS_AFTER_NO: i64 = 90
+const PAGES_FOR_MANY: u64 = 3
+
+fn tag_or_link() -> ground.rx.Pattern { ground.rx.of(r"<\/?[a-z][^>]*>|\]\(|https?:\/\/", "i") }
+priv fn many() -> ground.rx.Pattern { ground.rx.of(r"\b(?:most|mostly|usually|often|everybody|everyone|always|many)\b", "i") }
+
+/// Every proof that a sentence of it leans on.
+priv fn Page.leans_on(p: Page) -> Vec<str> {
+    let out = p.headline.proof.clone()
+    for (_, j) in p.parts.entries() { out.append_cloned(j.proof) }
+    for b in p.blocks {
+        match b {
+            .Words { lines, .. } => for l in lines { out.append_cloned(l.proof) }
+            .Heard { quotes, .. } => out.append_cloned(quotes)
+            .Beside { rows, .. } => for r in rows {
+                if r.you is .Some(c) { out.push(c.proof.clone()) }
+                for one in r.them { if one is .Some(c) { out.push(c.proof.clone()) } }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+/// Without the proofs that nothing leans on.
+pub fn Page.without_unused(p: Page) -> Page {
+    let (used, proof): (Vec<str>, ground.by_name.ByName<Proof>) = (p.leans_on(), ground.by_name.ByName.new())
+    for (id, one) in p.proof.entries() { if used.contains(id) { proof.insert(id.clone(), one.clone()) } }
+    Page { proof, ..p.clone() }
+}
+
+/// Whether this proof is a reason to ask again about something they put off or refused.
+priv fn Proof.opens_again(p: Proof, a: Answer, today: str) -> bool {
+    match p {
+        .Person { words, at, .. } => core.days.is_after(at, a.on) && !(a.said is .Some(said) && said == words)
+        .Number { number, was, .. } => !(a.numbers.lookup(number) is .Some(then) && then == was) && (a.choice == .Later || core.days.between(a.on, today) >= DAYS_AFTER_NO)
+        _ => false
+    }
+}
+
+priv fn listed(ids: [str]) -> str { let all: Vec<str> = ["\"$id\"" for id in ids]; std.text.join(all, ", ") }
+
+/// What the page is held against. `before`: the page as it is saved. `unread`: proofs that were sent and could not be
+/// read, whose own fault is told already.
+pub struct Known { pub before: Option<Page>, pub today: str, pub growth: core.growth.Growth, pub unread: Vec<str> }
+
+priv struct Check { page: Page, known: Known, found: Vec<str> = [], tags: ground.rx.Pattern, many: ground.rx.Pattern, numbers: core.numbers.Finder }
+priv fn Check.say(mut c: Check, at: str, what: str) { c.found.push("$at: $what") }
+priv fn Check.proofs(c: Check, ids: [str]) -> Vec<Proof> {
+    let out: Vec<Proof> = []
+    for id in ids { if c.page.proof.lookup(id) is .Some(p) { out.push(p) } }
+    out
+}
+
+priv fn Check.sentence(mut c: Check, at: str, text: str, most: u64) {
+    let n = ground.text.units(text)
+    if n > most { c.say(at, "is $n characters; keep it under $most") }
+    if c.tags.test(text) { c.say(at, "holds a tag or a link. Write words; a link belongs in the proof") }
+    if text.contains("\u{2014}") { c.say(at, "holds an em dash. Write two sentences, or use a comma") }
+}
+
+priv fn Check.rests_on(mut c: Check, at: str, text: str, ids: [str]) {
+    if ids.len() == 0 { c.say(at, "rests on nothing. Name the proof, or leave it out"); return }
+    let proofs = c.proofs(ids)
+    if proofs.len() < ids.len() {
+        let gone: Vec<str> = [id.clone() for id in ids if !c.page.proof.contains(id) && !c.known.unread.contains(id)]
+        if gone.len() > 0 { c.say(at, "there is no proof ${listed(gone)}. Send it along, or name another") }
+        return
+    }
+    let proven: Vec<f64> = []
+    for p in proofs { for n in c.numbers.within(p.words()) { proven.push(n) } }
+    let loose: Vec<str> = [core.growth.said_number(n) for n in c.numbers.within(text) if !proven.view_of().any({ p => p == n })]
+    if loose.len() > 0 { c.say(at, "says ${std.text.join(loose, " and ")}, and that is in none of its proof (${std.text.join([id.clone() for id in ids], ", ")})") }
+    if c.many.first(text, 0) is .Some(f) && proofs.len() < PAGES_FOR_MANY && proofs.view_of().all({ p => p is .Page { .. } | .Nothing { .. } }) {
+        c.say(at, "says \"${f.text(text, 0)}\" and rests on ${if proofs.len() == 1 { "one page" } else { "two pages" }}. Name three, or a count, or say what you saw")
+    }
+}
+
+priv fn Check.between(mut c: Check, at: str, n: u64, most: u64, what: str) { if n < 1 || n > most { c.say(at, "holds $n $what; 1 to $most fit") } }
+
+priv fn Check.block(mut c: Check, at: str, b: Block) {
+    match b {
+        .Words { title, lines } => {
+            c.sentence("$at.title", title, 40)
+            for i in 0..lines.len() { c.sentence("$at.lines[$i]", lines[i].text, 200); c.rests_on("$at.lines[$i]", lines[i].text, lines[i].proof) }
+        }
+        .Numbers { title, show } => { c.sentence("$at.title", title, 40); c.between(at, show.len(), 4, "numbers") }
+        .Line { title, marks, .. } => {
+            c.sentence("$at.title", title, 40)
+            for i in 0..marks.len() {
+                c.sentence("$at.marks[$i]", marks[i].text, 60)
+                if core.days.is_after(marks[i].on, c.known.today) { c.say("$at.marks[$i]", "${marks[i].on} is still to come") }
+            }
+        }
+        .Heard { title, quotes } => {
+            c.sentence("$at.title", title, 40)
+            c.between(at, quotes.len(), 3, "quotes")
+            let not_said: Vec<str> = [id.clone() for id in quotes if !c.known.unread.contains(id) && !(c.page.proof.lookup(id) is .Some(.Page { .. } | .Person { .. }))]
+            if not_said.len() > 0 { c.say(at, "${listed(not_said)} is not something that somebody wrote or said") }
+        }
+        .Beside { title, them, rows } => {
+            c.sentence("$at.title", title, 40)
+            c.between(at, them.len(), 3, "others")
+            for i in 0..rows.len() { c.row("$at.rows[$i]", rows[i], them.len()) }
+        }
+        .Doing { title } => c.sentence("$at.title", title, 40)
+    }
+}
+priv fn Check.row(mut c: Check, at: str, r: Row, others: u64) {
+    c.sentence("$at.name", r.name, 24)
+    if r.them.len() != others { c.say(at, "has ${r.them.len()} answers for $others others. Write null where nobody could look") }
+    c.cell("$at.you", r.you)
+    for j in 0..r.them.len() { c.cell("$at.them[$j]", r.them[j]) }
+}
+priv fn Check.cell(mut c: Check, at: str, cell: Option<Cell>) {
+    let .Some(one) = cell else { return }
+    c.sentence(at, one.text, 48)
+    c.rests_on(at, one.text, [one.proof.clone()])
+}
+
+priv fn Check.judgement(mut c: Check, part: str, j: Judgement) {
+    let at = "parts.$part"
+    c.sentence(at, j.why, 160)
+    // "Nobody could look" needs no proof, as long as it claims no number.
+    if j.verdict != .NotLooked || j.proof.len() > 0 || c.numbers.within(j.why).len() > 0 { c.rests_on(at, j.why, j.proof) }
+    if j.costs is .Some(costs) { c.sentence("$at.costs", costs, 160); if j.proof.len() > 0 { c.rests_on("$at.costs", costs, j.proof) } }
+    if j.until is .Some(until) { c.sentence("$at.until", until, 160) }
+    if j.needs is .Some(needs) { c.sentence("$at.needs", needs, 120) }
+    if j.verdict == .NotLooked && j.needs is .None { c.say(at, "could not look, so say in \"needs\" what would make it possible") }
+    if j.verdict == .NotForYou && j.until is .None { c.say(at, "is not for them, so say in \"until\" what would bring it back") }
+    let proofs = c.proofs(j.proof)
+    if j.verdict == .Works && proofs.len() > 0 && !proofs.view_of().any({ p => p is .Number { .. } | .Page { .. } | .Person { .. } }) {
+        c.say(at, "says \"works\" and shows no result. Name a number, a page or what they said")
+    }
+    let .Some(before) = c.known.before.clone() else { return }
+    let .Some(old) = before.parts.lookup(part) else { return }
+    if old.verdict == j.verdict || j.proof.view_of().any({ id => c.known.unread.contains(id) }) { return }
+    let rested: Vec<Proof> = []
+    for id in old.proof { if before.proof.lookup(id) is .Some(p) { rested.push(p) } }
+    let has_new = proofs.view_of().any({ p => !core.days.is_after(old.on, p.day()) && !rested.view_of().any({ r => r.same_fact(p) }) })
+    if !has_new { c.say(at, "was \"${old.verdict.name()}\" on ${old.on} and nothing in its proof is newer. What changed?") }
+}
+
+priv fn Check.offer(mut c: Check, at: str, o: Offer) needs { ground.text.Icu } {
+    c.sentence("$at.title", o.title, 60)
+    c.sentence("$at.ours", o.ours, 200)
+    c.sentence("$at.needs", o.needs, 120)
+    c.sentence("$at.sign", o.sign, 140)
+    c.sentence("$at.stop", o.stop, 140)
+    let name = name_of(o.part)
+    let about = c.page.parts.lookup(o.part)
+    let .Some(about) = about else { c.say(at, "\"$name\" is not judged as leaks or missing. Judge it first, with its proof"); return }
+    if !(about.verdict is .Leaks | .Missing) { c.say(at, "\"$name\" is not judged as leaks or missing. Judge it first, with its proof"); return }
+    let proofs = c.proofs(about.proof)
+    if proofs.len() > 0 && proofs.view_of().all({ p => p is .Page { .. } && !p.is_checked() }) { c.say(at, "rests only on pages the program could not read itself. Add one it can read, a count, or what they told you") }
+    if c.page.is_agreed(c.known.growth, o.part) { c.say(at, "they said yes to a gap of \"$name\" already. It is in the plan until it is done"); return }
+    let in_plan = c.known.growth.fault_of_gap(o.gap(), .{ brand: .None, text: about.why.clone(), url: .None, at: c.known.today.clone(), seen: true })
+    if in_plan.len() > 0 { c.say(at, "would not fit into the plan: ${std.text.join(in_plan, "; ")}") }
+    let .Some(answer) = c.page.last_word(c.known.growth, o.part) else { return }
+    if (answer.until is .Some(until) && !core.days.is_after(until, c.known.today)) || proofs.view_of().any({ p => p.opens_again(answer, c.known.today) }) { return }
+    let said = "on ${answer.on}${if answer.said is .Some(words) { ": \"$words\"" } else { "" }}"
+    c.say(at, if answer.choice == .Later { "they said later, until ${answer.until ?? ""} $said. Wait for the day, or for a new number or new words from them" }
+        else { "they said not for us $said. Only new words from them open it again, or after $DAYS_AFTER_NO days a new number of theirs" })
+}
+
+pub fn Page.faults(p: Page, known: Known) -> Vec<str> needs { ground.text.Icu } {
+    let c = Check { page: p.clone(), known: known.clone(), tags: tag_or_link(), many: many(), numbers: core.numbers.finder() }
+    c.sentence("headline", p.headline.text, 120)
+    c.rests_on("headline", p.headline.text, p.headline.proof)
+    if p.blocks.len() > MOST_BLOCKS { c.say("blocks", "there are ${p.blocks.len()}; six is the most. Take one away") }
+    for i in 0..p.blocks.len() { c.block("blocks[$i]", p.blocks[i]) }
+    for one in PARTS { if p.parts.lookup(one.part) is .Some(j) { c.judgement(one.part, j) } }
+    if p.offers.len() > MOST_OFFERS { c.say("offers", "${p.offers.len()} are put forward; three is the most. Keep the three that matter most") }
+    let put: Vec<str> = []
+    for i in 0..p.offers.len() {
+        if put.contains(p.offers[i].part) { c.say("offers[$i]", "\"${name_of(p.offers[i].part)}\" is put forward twice") }
+        put.push(p.offers[i].part.clone())
+        c.offer("offers[$i]", p.offers[i])
+    }
+    if p.proof.len() > MOST_PROOFS { c.say("proof", "${p.proof.len()} are used; sixty is the most. Say less") }
+    for (id, one) in p.proof.entries() {
+        let n = ground.text.units(one.words())
+        if n > MOST_QUOTED { c.say("proof.$id", "is $n characters; keep it under $MOST_QUOTED. Take the words that matter") }
+    }
+    let bytes = core.project.pretty(std.json.encode(p)).len()
+    if bytes > MOST_BYTES { c.say("the page", "is ${(bytes + 999) / 1_000} KB; keep it under ${MOST_BYTES / 1_000}. Say less") }
+    c.found
+}

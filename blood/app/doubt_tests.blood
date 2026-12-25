@@ -1,0 +1,45 @@
+/// What the CMO is not sure of, on a page.
+namespace studio
+
+priv fn doubt(id: i64, post: i64) -> core.doubts.Doubt {
+    core.doubts.Doubt { id, agent: "codex", post: .Some(post), file: .None, plan: .None, words: "Winter menu $id", why: "Is that its name?", answer: .None, said: .None, created_at: "2026-12-23T14:30:00.000Z", answered_at: .None }
+}
+priv fn notes_of(s: Studio) -> u64 { s.doubts_on_post(7).len() }
+
+test "a press takes the note away at once, and it stands there again when it was not kept" {
+    let s = studio()
+    s.doubts = [doubt(1, 7), doubt(2, 7), doubt(3, 8)]
+    assert notes_of(s) == 2
+    s.on_doubt(.Right { id: 1 })
+    assert notes_of(s) == 1 && s.decided.len() == 1
+    // The second press on the same one is none.
+    s.on_doubt(.Right { id: 1 })
+    assert s.decided.len() == 1
+    s.decided = []
+    s.doubt_settled(1, false)
+    assert notes_of(s) == 2
+    s.doubt_settled(1, true)
+    assert notes_of(s) == 1
+}
+
+test "their own words go along, empty ones do not, and what was refused still stands in the field" {
+    let s = studio()
+    s.doubts = [doubt(1, 7)]
+    s.on_doubt(.Write { id: 1, at: ui.Id.none() })
+    s.on_doubt(.Say { id: 1 })
+    assert s.decided.len() == 0
+    let _ = s.typed.insert("doubt 1", "  The January menu ")
+    s.on_doubt(.Say { id: 1 })
+    assert s.decided[0].what == .Doubt { id: 1, answer: "said", words: "The January menu" }
+    s.decided = []
+    s.doubt_settled(1, false)
+    assert notes_of(s) == 1 && s.typed.lookup("doubt 1") is .Some(_)
+    s.doubt_settled(1, true)
+    assert notes_of(s) == 0 && s.typed.lookup("doubt 1") is .None
+}
+
+test "ten thousand elsewhere put nothing on this post" {
+    let s = studio()
+    s.doubts = [doubt(n.to_i64(), 8) for n in 0..10000]
+    assert notes_of(s) == 0
+}

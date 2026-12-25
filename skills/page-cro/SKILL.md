@@ -1,255 +1,125 @@
 ---
 name: page-cro
-description: "Audit an existing landing page for conversion rate optimization, scoring hero, CTA, proof, objections, and form friction 1-10 with concrete before/after rewrites. Answers: why isn't this page converting and which P0 fix matters most? For multi-step signup/checkout flows, see conversion-flow-cro. For A/B test sizing and stopping rules, see ab-testing."
+description: "Find out why people visit a page and leave without buying, booking or calling, and fix it: homepage, pricing page, product page, landing page, a form or a popup. Looks at it on a phone as a stranger would, picks the one fix that matters most, and writes the new words ready to use. For steps in a row such as signup or checkout, see conversion-flow-cro. For proof that a change worked, see ab-testing."
 allowed-tools: []
 ---
 
-# Page CRO (Conversion Rate Optimization)
+# Fix a page that loses visitors
 
-## Purpose
+You get one page. You give back what stops people on it, and the first change, finished. Any page has thirty faults. The owner needs the one that costs the most, so most of this job is choosing.
 
-Take any landing page and audit it for conversion leaks. Score each element, prioritize fixes by impact, and provide ready-to-implement copy and layout changes. No vague advice — specific rewrites and structural fixes.
+## On Activation
 
-## Reads
-
-- `brand/audience.md` — Target personas, pain points, buying triggers
-- `brand/positioning.md` — Value props, differentiators, proof points
-- `brand/voice-profile.md` — Brand voice for copy rewrites
-
-## Brand Integration
-
-- **audience.md** — Scoring thresholds shift by persona. A developer audience tolerates minimal social proof; a non-technical buyer needs more hand-holding. Pain points from audience.md inform which objections the page should address — unaddressed objections are the most common conversion killer.
-- **positioning.md** — Every copy rewrite must reinforce the positioning angle. If the brand differentiates on speed, the hero rewrite should lead with speed. Proof points from positioning.md become the social proof recommendations.
-- **voice-profile.md** — All before/after copy rewrites match the brand voice. A playful brand gets different CTA copy than a professional brand.
+1. Read `brand/audience.md` (who comes, what worries them), `brand/positioning.md` (the promise and its proof) and `brand/voice-profile.md` when they exist. Without them, take it from the page and say so.
+2. Came here from `mktg run page-cro --with-context --json`? Its `brief` holds the agreed message and the limits. Those win over this page.
+3. Settle one thing first: **what should a visitor do here?** Buy, book, call, write, sign up, come by. One action per page. Read it from the page or the goal in `mktg grow --json`. Ask only when both leave it open.
 
 ## Workflow
 
 ### Step 1: Capture the Page
 
-Get the page content. Try these in order:
-1. **User provides URL** — Use WebFetch or browser tool to get the rendered page
-2. **User provides HTML/markdown** — Work with what's given
-3. **User describes the page** — Ask for the actual page content before auditing; descriptions alone produce weak audits
+Take the first that works:
 
-If the page is behind authentication, ask the user to paste the HTML or provide screenshots.
+1. The page is in this project: run it and open it.
+2. A public address: `firecrawl_scrape` (no key needed) for the text, or the host's own page reading.
+3. Behind a login: ask for screenshots or the HTML.
 
-**Look at it at phone width before you judge it.** When a browser is available, open the page at 390px wide and take a screenshot, then do the same at desktop width. At 390px, note what is visible before the first scroll, whether the headline, CTA and one proof point are in it, and anything cut off, overlapping or scrolling sideways. Score the hero on both widths; the lower one counts, because HTML alone does not show what a phone visitor sees.
+A description alone is not enough: ask for the page.
 
-When no browser is available, say so at the top of the audit: "Not checked at phone width: no browser available. Layout points below come from the HTML only." Ask for a phone screenshot, and do not score the layout as if you had seen it.
+**Look at it at phone width before you judge it.** When a browser is available, open it at 390px wide and take a screenshot of the first screen and of the whole page, then do the same at desktop width. Note what a visitor sees before scrolling, and what is cut off, overlaps or scrolls sideways.
 
-Extract and map:
-- Hero section (headline, subheadline, CTA)
-- Navigation and header
-- Each content section in scroll order
-- All CTAs (primary, secondary, inline)
-- Social proof elements (testimonials, logos, stats)
-- Forms and their fields
-- Footer and secondary navigation
-- Page load performance indicators
+When no browser is available, say so at the top: "Not checked at phone width: no browser available. Layout points come from the HTML." Ask for a phone screenshot, and do not judge the layout as if you had seen it.
+
+Then get two facts that the page cannot tell you:
+
+- **Where do they come from?** The words of the advert, search result, post or friend that sent them. When the headline does not answer them, the visitor thinks they clicked wrong. That can be the whole fault, and the page alone does not show it.
+- **How many come, and how many act?** `mktg tool plausible` or `mktg tool ga4`, their own counter, or their memory. "2 of 14" is an answer. With hardly any visitors the page is not what holds them back: say so, and hand back to `/cmo`.
 
 ### Step 2: Run the Audit
 
-Score each element 1-10 with specific reasoning.
+**Trigger:** "visitors leave our page", "people visit but do not buy", "the homepage does not convince anyone", "what should change on this page", "our homepage is boring", "the website brings no calls", "the phone never rings"
 
-#### Hero Section Audit
+Go through the page once as the person who just arrived, in this order, and mark every place where they would leave.
 
-| Check | What to look for |
-|-------|-----------------|
-| Headline clarity | Does it pass the 5-second test? Can a stranger understand what you do? |
-| Specificity | Numbers, outcomes, timeframes > vague claims |
-| Subheadline | Expands on HOW, not just restates the headline |
-| Hero CTA | Single, clear, action-oriented. Not "Submit" or "Learn More" |
-| Visual | Supports the message, not decorative stock photos |
-| Above-fold completeness | Headline + value prop + CTA + credibility signal all visible without scrolling |
+| Ask as the visitor | It fails when |
+|---|---|
+| Does it work? | A link, button, form or picture is broken, it is slow on a phone, a banner covers it |
+| Am I in the right place? | After five seconds a stranger cannot say what this is and whom it is for |
+| What do I do? | The action is not on the first screen, there are several of the same weight, or the button does not say what happens next |
+| What does it cost me? | Price, time, place or conditions are missing, or found only at the end |
+| Why should I believe it? | Claims without a name, number, picture or link. Praise from nobody |
+| What about my worry? | The question buyers always ask is not answered. Take it from `brand/audience.md`, reviews and their mail |
+| Is the form worth it? | It asks for something they do not need yet, or hides a mistake until the end |
 
-**5-Second Test:** If someone sees only the above-fold content for 5 seconds, can they answer:
-1. What does this product do?
-2. Who is it for?
-3. Why should I care?
-4. What do I do next?
+Quote the exact words of the page for each fault. Say what works too, so that nobody "improves" it.
 
-#### CTA Audit
+#### Above-the-Fold Checklist
 
-| Check | What to look for |
-|-------|-----------------|
-| Primary CTA count | One primary action per page. Multiple = decision paralysis |
-| CTA copy | Action verb + outcome. "Start free trial" > "Sign up" > "Submit" |
-| CTA contrast | Visually dominant, not competing with other elements |
-| CTA frequency | Appears after every major content section |
-| CTA anxiety reducers | "No credit card required", "Cancel anytime", "2-minute setup" |
-| Secondary CTA | Lower-commitment alternative for not-ready visitors |
+On the first screen of a phone, without scrolling: what it is and for whom, the action, one reason to believe it, and a picture of the real thing. A clear plain headline beats a clever one.
 
-#### Social Proof Audit
+#### Forms and popups
 
-| Check | What to look for |
-|-------|-----------------|
-| Testimonial specificity | Named person + role + company + specific result > anonymous quote |
-| Logo bar | Recognizable brands, 5-8 logos, "Trusted by" framing |
-| Stats | Specific numbers ("12,847 teams" not "thousands of teams") |
-| Case studies | At least one detailed success story linked |
-| Review scores | G2, Capterra, Product Hunt badges if applicable |
-| Placement | Social proof appears before the main CTA, not buried at bottom |
+**Trigger:** "nobody fills in the form"
 
-#### Objection Handling Audit
+- Ask only for what the next step needs. Everything else can wait until they have answered once.
+- Label above the field, the right keyboard on a phone, autofill on, the mistake named beside the field.
+- Say what happens after sending, and how soon.
+- A popup comes after they have read something, closes with a thumb, and stays closed. On arrival it stands before what they came for.
 
-| Check | What to look for |
-|-------|-----------------|
-| Price objection | ROI framing, comparison anchoring, money-back guarantee |
-| Trust objection | Security badges, compliance logos, data handling statement |
-| Effort objection | "Setup in 5 minutes", migration assistance, onboarding help |
-| Switching objection | Import tools, comparison with current solution |
-| FAQ section | Addresses top 5-7 real objections, not softballs |
+### Step 3: Choose
 
-#### Form Friction Audit
+Take at most three. A later repair does nothing until the earlier one is made, so this is the order:
 
-| Check | What to look for |
-|-------|-----------------|
-| Field count | Every field above 3 reduces conversion. Justify each field |
-| Required vs optional | Mark optional fields or remove them |
-| Field labels | Above the field, not placeholder text that disappears |
-| Error handling | Inline validation, specific error messages |
-| Multi-step | If >4 fields, break into steps with progress indicator |
-| Social login | Google/GitHub/SSO options reduce friction |
+broken → wrong people or wrong promise → unclear → no way to act → not believed → worry not answered → slow to use → prettier
 
-### Step 3: Score and Prioritize
+Between equals, take what most visitors meet and what can be changed today. The rest is one line: "seen, and left for later".
 
-Generate a priority matrix. Score each of the 5 audit areas 1-10 (hero, CTA, social proof, objection handling, form friction). Sum them, multiply by 2 to get a /100 score. Then assign priority based on impact and effort:
+### Step 4: Write the change
 
-```
-## CRO Audit Score: [X]/100
-
-| Element | Score | Impact | Effort | Priority |
-|---------|-------|--------|--------|----------|
-| Hero headline | 4/10 | High | Low | P0 |
-| CTA copy | 3/10 | High | Low | P0 |
-| Social proof | 5/10 | High | Medium | P1 |
-| Form friction | 6/10 | Medium | Medium | P2 |
-| Objection handling | 2/10 | High | Medium | P1 |
-
-Priority ranking: High impact + Low effort = P0, High impact + Medium effort = P1, everything else = P2
-```
-
-### Step 4: Generate Recommendations
-
-For each P0 and P1 issue, provide:
+For each of the three:
 
 ```markdown
-### Issue: [Element] — Score [X/10]
+### <what is wrong, in a few plain words>
 
-**Problem:** [Specific description of what's wrong]
-
-**Before:**
-> [Exact current copy/structure]
-
-**After:**
-> [Rewritten copy/structure]
-
-**Why this should help:** [The principle behind the change]
-
-**Evidence:** [What shows this is a problem on this page: the 390px screenshot, the user's analytics, a customer quote, a recording. Write "none yet" when there is none]
-
-**Measure:** [The one number to watch, its value today if known, and where to read it]
+**Now:** > <the exact words or layout>
+**Change to:** > <the finished words or layout, in their voice>
+**Why:** <what it does for the visitor>
+**Evidence:** [the phone screenshot, their numbers, a buyer's own words, a recording. "None yet" when there is none]
+**Measure:** [the one count to watch, what it is today, where to read it, and when to look]
 ```
 
-### Step 5: Provide Implementation Checklist
+- Use only proof they really have. With none, describe what the product does, or tell them which customer to ask and for what.
+- Check the words with `mktg lint copy <file> --json`. `node scripts/screen-counts.mjs before.txt after.txt`, in this skill's folder, counts the words of a screen and names empty words and weak button labels.
 
-```markdown
-## Implementation Priority
+### Step 5: Put it in, and see
 
-### This Week (P0 — High Impact, Low Effort)
-- [ ] Rewrite hero headline to [specific suggestion]
-- [ ] Change CTA from "[current]" to "[suggested]"
-- [ ] Add anxiety reducer below primary CTA
+- In this project: make the first change, look at it again at 390px and desktop, click the action through to the end without sending real data, and show both pictures, before and after.
+- In a site builder: give the words in the order of the page, ready to paste.
+- Nothing goes live before the owner has seen it and said yes.
+- Change one thing at a time on a page everybody passes, or nobody knows what helped.
+- Not in the plan yet? `mktg grow propose --input` saves it: source `results`, stage `act`, its proof and its sign. Begun as a gap in the Notebook? End with `mktg notebook done page --input '{"what":"<what is there now>"}'`.
 
-### Next Sprint (P1 — High Impact, Medium Effort)
-- [ ] Add 3 specific testimonials with results
-- [ ] Create FAQ section addressing [top objections]
-- [ ] Add logo bar above the fold
+## Pages that need something more
 
-### Backlog (P2 — Medium Impact)
-- [ ] Reduce form fields from [X] to [Y]
-- [ ] Add secondary CTA for lower-commitment action
-- [ ] Implement exit-intent offer
-```
-
-## Key Frameworks
-
-### AIDA (Attention-Interest-Desire-Action)
-- **Attention:** Headline that stops the scroll
-- **Interest:** Subheadline that creates curiosity
-- **Desire:** Benefits, social proof, and outcomes that build want
-- **Action:** Clear, low-friction CTA
-
-### PAS (Problem-Agitate-Solve)
-- **Problem:** Name the specific pain point
-- **Agitate:** Amplify the consequences of not solving it
-- **Solve:** Present your product as the resolution
-
-### Above-the-Fold Checklist
-Everything visible without scrolling must include:
-1. Clear headline (what you do)
-2. Subheadline (how/why it matters)
-3. Primary CTA (what to do next)
-4. One credibility signal (logo bar, stat, or testimonial)
-5. Relevant visual (product screenshot > stock photo)
-
-## CTA Copy Formulas
-
-| Pattern | Example |
-|---------|---------|
-| Action + Outcome | "Start saving 10 hours/week" |
-| Action + Timeframe | "Get started in 2 minutes" |
-| Action + Risk Reversal | "Try free for 14 days" |
-| Action + Specificity | "Build your first workflow" |
-
-## Worked Example
-
-- **Hero: 7/10** — Headline is benefit-focused but subhead is too long. Recommend: cut to 8 words.
-- **CTA: 5/10** — Generic 'Sign Up' button. Recommend: 'Start your free trial' with benefit reinforcement.
-- **Social Proof: 3/10** — No testimonials above fold. Recommend: add 1-2 customer quotes near CTA.
+| Page | Also look for |
+|---|---|
+| Homepage | Several kinds of visitor: one clear road for the main one, and a visible second one |
+| Pricing | What is in each plan in the buyer's words, which one is for whom, what happens at the end of a trial, the full price |
+| Product in a shop | Real photos, size and fit, delivery time and cost, returns, reviews with their bad ones |
+| Local business | Phone number that dials, address, hours, area served, prices or "from", photos of the real place |
+| Article | The next step fits what they just read. Judge it as an article |
 
 ## Anti-Patterns
 
-- Don't suggest a complete page redesign — focus on conversion fixes within the existing structure
-- Don't critique branding, aesthetics, or color choices unless they directly impact conversion (e.g., CTA blends into background)
-- Don't provide vague advice ("improve the headline") — every recommendation must include specific rewrite copy
-- Don't audit content/blog pages as if they were landing pages — different goals, different criteria
-- Don't recommend tools or integrations the agent can't implement — stay within copy and structural changes
-- Don't estimate a lift ("+20% signups"): nobody has measured it on this page, so the number is invented and gets repeated as a promise. Give the evidence and what to measure instead
-- Don't judge from HTML or a desktop view alone: most of what breaks a page on a phone (order, cut-off text, a CTA below the fold) shows only at phone width
+- **Promising a lift** ("+20% signups"): nobody has measured it on this page, so the number is invented and comes back as a promise. Outside figures and how far they carry are in [references/cro-benchmarks.md](references/cro-benchmarks.md).
+- **A score out of 100:** the next reader gives another one, and nobody can act on it.
+- **Inventing proof:** made-up customers, counts, badges or a false "only 2 left" break trust and, in many places, the law.
+- **A new design as the answer:** it changes everything at once, and the fault is usually in the words.
+- **Judging from the HTML or a wide screen alone:** order, cut-off text and a hidden button show only on a phone.
 
-## Edge Cases
+## Related Skills
 
-- **Page behind auth:** Ask user to paste HTML or provide screenshots. Don't attempt to bypass login.
-- **Blog/content page:** Shift criteria — evaluate for CTA to next step (newsletter, lead magnet), not for direct conversion. Skip form friction audit.
-- **No clear CTA:** Flag as P0. The page needs a CTA before anything else matters.
-- **Mobile-only page:** Prioritize tap target sizes, scroll depth, and thumb-zone placement in recommendations.
-
-See `references/cro-benchmarks.md` for industry conversion rates, element-specific impact data, and A/B test planning benchmarks. Use these to rank what to fix first. They come from other sites, so never quote one as the lift this page will get.
-
-## Recommendation Psychology
-
-Ground every recommendation in conversion psychology: social proof leverages conformity bias, anxiety reducers counter loss aversion, benefit-focused CTAs activate approach motivation. The 5-second test works because users form lasting first impressions in 50ms — if the value prop isn't instant, bounce rates spike.
-
-## Output
-
-The audit produces:
-- Scored element breakdown with specific reasoning
-- Prioritized recommendation list (P0/P1/P2)
-- Before/after copy rewrites for every P0 and P1 item
-- Implementation checklist ordered by impact/effort
-- Framework references for each recommendation
-
-## Quality Checks
-
-- [ ] Every P0/P1 issue has a specific before/after rewrite, not vague advice
-- [ ] Copy rewrites match brand voice (if voice-profile.md exists)
-- [ ] Recommendations are achievable without a full redesign
-- [ ] Page viewed at 390px wide, or the audit says it was not and why
-- [ ] Every P0/P1 issue names its evidence and what to measure; no estimated lift anywhere
-- [ ] Prioritization reflects actual impact/effort, not just opinion
-- [ ] Social proof recommendations reference specific proof types available to the brand
-
-## Automated Screen Copy Counts
-
-Run `node skills/page-cro/scripts/screen-counts.mjs <file>` to count words, CTAs, and jargon per screen (MIT, includes 5dive notice in `THIRD_PARTY_NOTICES.md`).
+- **conversion-flow-cro**: the loss is between steps, after this page.
+- **positioning-angles**: the page is clear and the promise itself is weak. **direct-response-copy**: a whole page to write.
+- **conversion-tracking**: the action is not counted. **ab-testing**: enough visitors for a split test.
+- **marketing-psychology**: the page is clear, and people still hesitate. **ads**: more strangers, once the page sells.

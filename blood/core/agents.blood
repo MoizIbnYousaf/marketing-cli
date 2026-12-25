@@ -1,0 +1,292 @@
+/// Which agents are here, what each one is on, and who is the CMO.
+namespace core.agents
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Presence { Working, Listening, Quiet }
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Agent {
+    pub agent: str, pub app: Option<str>, pub doing: str, pub post_id: Option<i64>, pub last_seen_at: str, pub state: Presence
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Cmo { pub agent: str, pub app: Option<str>, pub since: str, pub state: Presence, pub doing: str }
+/// `agents`: everyone heard from in the last week, newest first, the CMO too.
+@derive(std.Eq, std.Json, std.Show)
+pub struct CmoNow { pub cmo: Option<Cmo>, pub agents: Vec<Cmo> }
+
+/// Between two long calls an agent is still listening.
+const LISTENING_MS: i64 = 60_000
+const WORKING_MS: i64 = 30 * 60_000
+const A_WEEK_MS: i64 = 7 * 86_400_000
+
+// --- Who is here. Only from the calls that agents make, so nothing is guessed.
+
+pub fn all() -> Vec<Agent> needs { core.World } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM agent_presence ORDER BY last_seen_at DESC", [])?
+    let out: Vec<Agent> = []
+    for i in 0..r.rows.len() {
+        out.push(Agent {
+            agent: r.text(i, "agent"), app: r.maybe(i, "app"), doing: r.text(i, "doing"), post_id: r.maybe_int(i, "post_id")
+            last_seen_at: r.text(i, "last_seen_at"), state: presence(r, i)?
+        })
+    }
+    out
+}
+
+/// What `listening` in the store says: how an agent hears the person.
+priv const WORKS: i64 = 0
+priv const CALLS: i64 = 1
+/// It follows, so its open line says whether it is here, and what it was given and did not answer, whether it is at work.
+priv const FOLLOWS: i64 = 2
+
+priv fn presence(r: ground.db.Rows, i: u64) -> Presence needs { core.Live, ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    if r.int(i, "listening") == FOLLOWS {
+        if !core.Live.waits(r.text(i, "agent")) { return .Quiet }
+        return if core.requests.has_in_hand(r.text(i, "agent"))? { .Working } else { .Listening }
+    }
+    let seen = r.text(i, "last_seen_at")
+    let age = age_ms(seen)
+    if r.int(i, "listening") != CALLS { return if age < WORKING_MS { .Working } else { .Quiet } }
+    // Both times are written the same way, so the later one is the greater text.
+    if core.Live.waits(r.text(i, "agent")) || (age < LISTENING_MS && seen >= core.Live.opened()) { .Listening } else { .Quiet }
+}
+
+priv fn age_ms(iso: str) -> i64 needs { std.sys.Clock } {
+    let at = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return A_WEEK_MS }
+    (std.sys.Clock.wall().ns - at.ns) / 1_000_000
+}
+
+fn is_quiet(agent: str) -> bool needs { core.Live, ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM agent_presence WHERE agent = ?", [.Text(agent.clone())])?
+    r.rows.len() == 0 || presence(r, 0)? == .Quiet
+}
+
+/// It does something that no move here says by itself. The server calls this for those.
+pub fn worked(agent: str, doing: str, post: Option<i64>) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => works(agent, doing, post, mut told)? }?
+}
+
+/// It put something on the person's screen. That is no work on what they asked for.
+pub fn showed(agent: str, doing: str) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => note(agent, doing, .None, false, .None, mut told)? }?
+}
+
+/// The CMO did something, by a command that does not say who typed it: it has read a message, and waits for nothing.
+pub fn command_ran(doing: str) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told => {
+        let .Some(t) = now_in_role()? else { return }
+        if core.Live.waits(t.agent) { return }
+        let read = core.sql.rows("SELECT 1 FROM agent_requests WHERE state = 'open' AND seen_by = ? COLLATE NOCASE LIMIT 1", [.Text(t.agent.clone())])?
+        if read.rows.len() > 0 { works(t.agent, doing, .None, mut told)? }
+    } }?
+}
+
+/// It waits for the person now. Refuses an agent that is not the CMO while somebody is.
+pub fn listens(agent: str) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told =>
+        core.posts.signs(agent)?
+        for_the_cmo(agent)?
+        note(agent, "Waiting for you", .None, true, .None, mut told)?
+    }?
+}
+
+/// It follows from now on, see [[core.stream]].
+fn follows(agent: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    // Restarting with `--since` while open messages are already marked "Seen" must not reset status to "Waiting for you".
+    let doing = if core.requests.has_in_hand(agent)? { "Read your message" } else { "Waiting for you" }
+    note(agent, doing, .None, true, .None, mut told)?
+    let _one = core.sql.run("UPDATE agent_presence SET listening = ? WHERE agent = ?", [.Int(FOLLOWS), .Text(agent.clone())])?
+}
+
+/// What an agent hears when it asks for the requests. `approved`: what the person asked for and did not wait for,
+/// because they approved the post as it was. It hears that once.
+pub struct Heard { pub requests: Vec<core.requests.Request>, pub approved: Vec<core.requests.Request> }
+
+/// The agent gets what waits into its hands. What the CMO has got can no longer be taken back. Nothing is written while
+/// there is nothing to hear.
+pub fn hears(agent: str, state: Option<core.requests.State>) -> Heard needs { core.World } fails { core.Refusal } {
+    let now = core.requests.list(state)?
+    if !now.any({ r => r.state == .Open }) && !core.requests.any_settled()? { return Heard { requests: now, approved: [] } }
+    core.change<Heard, core.Refusal>(false) { mut told => hand_over(agent, state, mut told)? }?
+}
+
+priv fn hand_over(agent: str, state: Option<core.requests.State>, mut told: core.Told) -> Heard needs { core.World } fails { core.Refusal } {
+    let requests = core.requests.list(state)?
+    let approved = core.requests.hear_settled(agent)?
+    let open: Vec<core.requests.Request> = []
+    for r in requests { if r.state == .Open { open.push(r.clone()) } }
+    if open.len() > 0 { note(agent, "Read your message", .None, false, .None, mut told)? }
+    if now_in_role()? is .Some(t) && same(t.agent, agent) { core.requests.mark_seen(agent, open, mut told)? }
+    Heard { requests, approved }
+}
+
+/// Seen while it works, and what it had read of the person before that is being worked on now.
+fn works(agent: str, doing: str, post: Option<i64>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    note(agent, doing, post, false, .None, mut told)?
+    core.requests.begins(agent, mut told)?
+}
+
+fn note_seen(agent: str, doing: str, post: Option<i64>, app: Option<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    note(agent, doing, post, false, app, mut told)?
+}
+
+/// The screens hear of it only when it is news.
+priv fn note(agent: str, doing: str, post: Option<i64>, listening: bool, app: Option<str>, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let old = core.sql.rows("SELECT * FROM agent_presence WHERE agent = ?", [.Text(agent.clone())])?
+    // Whoever follows does so whatever it works on, until it calls in the other way.
+    let flag = if listening { CALLS } else if old.rows.len() > 0 && old.int(0, "listening") == FOLLOWS { FOLLOWS } else { WORKS }
+    let _ = core.sql.run("INSERT INTO agent_presence (agent, app, doing, post_id, listening, last_seen_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (agent) DO UPDATE SET app = COALESCE(excluded.app, app), doing = excluded.doing, post_id = excluded.post_id, listening = excluded.listening, last_seen_at = excluded.last_seen_at",
+        [.Text(agent.clone()), core.sql.maybe(app), .Text(doing.clone()), if post is .Some(id) { .Int(id) } else { .Null }, .Int(flag), .Text(core.now())])?
+    if old.rows.len() == 0 || age_ms(old.text(0, "last_seen_at")) > LISTENING_MS || old.text(0, "doing") != doing || old.maybe_int(0, "post_id") != post || old.int(0, "listening") != flag {
+        told.tell(.AgentsChanged)
+    }
+}
+
+// --- The CMO. An agent's name is what it sends, and nothing here proves it: every agent on this
+// computer holds the same token. This keeps agents that say who they are out of each other's way.
+
+priv struct Term { id: i64, agent: str, app: Option<str>, since: str, until: Option<str>, ended: Option<str> }
+/// Who had the role, and how that ended.
+@derive(std.Json)
+pub struct Before { agent: str, app: Option<str>, since: str, until: Option<str>, ended: Option<str> }
+pub fn before() -> Option<Before> needs { ground.db.Db } fails { core.Refusal } {
+    let .Some(t) = term("WHERE until IS NOT NULL ORDER BY id DESC LIMIT 1", [])? else { return .None }
+    .Some(Before { agent: t.agent, app: t.app, since: t.since, until: t.until, ended: t.ended })
+}
+
+priv fn term(which: str, values: Vec<ground.db.Value>) -> Option<Term> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM cmo_terms $which", values)?
+    if r.rows.len() == 0 { return .None }
+    .Some(Term { id: r.int(0, "id"), agent: r.text(0, "agent"), app: r.maybe(0, "app"), since: r.text(0, "since"), until: r.maybe(0, "until"), ended: r.maybe(0, "ended") })
+}
+priv fn now_in_role() -> Option<Term> needs { ground.db.Db } fails { core.Refusal } { term("WHERE until IS NULL", [])? }
+
+fn same(a: str, b: str) -> bool needs { ground.text.Icu } { ground.text.lower(a) == ground.text.lower(b) }
+
+pub fn cmo() -> CmoNow needs { core.World } fails { core.Refusal } {
+    let held = now_in_role()?
+    let agents: Vec<Cmo> = []
+    let here: Option<Cmo> = .None
+    for a in all()? {
+        let one = Cmo { agent: a.agent.clone(), app: a.app.clone(), since: a.last_seen_at.clone(), state: a.state, doing: a.doing.clone() }
+        if held is .Some(t) && here is .None && same(a.agent, t.agent) {
+            one = Cmo { agent: t.agent.clone(), app: if t.app is .Some(_) { t.app.clone() } else { one.app.clone() }, since: t.since.clone(), ..one }
+            here = .Some(one.clone())
+        }
+        if age_ms(a.last_seen_at) < A_WEEK_MS { agents.push(one) }
+    }
+    let cmo: Option<Cmo> = match held {
+        .Some(t) => match here {
+            .Some(c) => .Some(c)
+            .None => .Some(Cmo { agent: t.agent.clone(), app: t.app.clone(), since: t.since.clone(), state: .Quiet, doing: "Has not called yet" })
+        }
+        .None => .None
+    }
+    CmoNow { cmo, agents }
+}
+
+/// Any agent, at any moment. Taking it twice changes nothing.
+pub fn take(agent: str, app: Option<str>, because: Option<str>, dry: bool, now: Option<str> = .None) -> CmoNow needs { core.World } fails { core.Refusal } {
+    core.change<CmoNow, core.Refusal>(dry) { mut told =>
+        core.posts.signs(agent)?
+        let doing = "Is the CMO"
+        if now_in_role()? is .Some(t) && same(t.agent, agent) {
+            if app is .Some(name) { let _ = core.sql.run("UPDATE cmo_terms SET app = ? WHERE id = ?", [.Text(name.clone()), .Int(t.id)])? }
+        } else {
+            begin(agent, app, because, false, mut told)?
+            doing = "Just became the CMO"
+        }
+        note_seen(agent, now ?? doing, .None, app, mut told)?
+        cmo()?
+    }?
+}
+
+/// Only the person.
+pub fn give(to: str, app: Option<str>, ask: core.Ask) -> CmoNow needs { core.World } fails { core.Refusal } {
+    if ask.who != .Person {
+        fail core.only_the_person("hand the role to an agent", "An agent takes it with POST /api/cmo/take, or gives it up with POST /api/cmo/leave")
+    }
+    core.change<CmoNow, core.Refusal>(ask.dry) { mut told =>
+        core.posts.signs(to)?
+        if !(now_in_role()? is .Some(t) && same(t.agent, to)) {
+            let known = core.sql.rows("SELECT app FROM agent_presence WHERE agent = ? COLLATE NOCASE", [.Text(to.clone())])?
+            begin(to, if app is .Some(_) || known.rows.len() == 0 { app.clone() } else { known.maybe(0, "app") }, .None, true, mut told)?
+        }
+        cmo()?
+    }?
+}
+
+/// Nobody has it after this, and what is open waits for the next one. Leaving when somebody else has it
+/// takes nothing from them.
+pub fn leave(agent: str, dry: bool) -> CmoNow needs { core.World } fails { core.Refusal } {
+    core.change<CmoNow, core.Refusal>(dry) { mut told =>
+        core.posts.signs(agent)?
+        if now_in_role()? is .Some(t) && same(t.agent, agent) {
+            end(t.id, "left")?
+            core.requests.pass_on("", mut told)?
+            note_seen(agent, "Left the CMO role", .None, .None, mut told)?
+            told.tell(.CmoChanged { agent: .None, before: .Some(t.agent.clone()) })
+        }
+        cmo()?
+    }?
+}
+
+priv fn end(id: i64, how: str) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let _ = core.sql.run("UPDATE cmo_terms SET until = ?, ended = ? WHERE id = ?", [.Text(core.now()), .Text(how.clone()), .Int(id)])?
+}
+
+/// The work belongs to the role: with it go the open requests, those the last one had begun, and the
+/// posts it was writing. A post that is approved or on its way is not touched.
+priv fn begin(agent: str, app: Option<str>, because: Option<str>, given: bool, mut told: core.Told) needs { ground.db.Db, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    if now_in_role()? is .Some(t) { end(t.id, "replaced")? }
+    let before = term("WHERE until IS NOT NULL ORDER BY id DESC LIMIT 1", [])?
+    let _ = core.sql.run("INSERT INTO cmo_terms (agent, app, because, given, since) VALUES (?, ?, ?, ?, ?)",
+        [.Text(agent.clone()), core.sql.maybe(app), core.sql.maybe(because), .Int(if given { 1 } else { 0 }), .Text(core.now())])?
+    core.requests.pass_on(agent, mut told)?
+    if before is .Some(b) && !same(b.agent, agent) {
+        let posts = core.sql.rows("SELECT id FROM posts WHERE status = 'working' AND agent = ? COLLATE NOCASE", [.Text(b.agent.clone())])?
+        for i in 0..posts.rows.len() {
+            let id = posts.int(i, "id")
+            let _ = core.sql.run("UPDATE posts SET agent = ? WHERE id = ?", [.Text(agent.clone()), .Int(id)])?
+            let _ = core.posts.tell(id, agent, "action", "took this over from ${b.agent}", .None, core.now(), mut told)?
+        }
+    }
+    told.tell(.CmoChanged { agent: .Some(agent.clone()), before: if before is .Some(b) { .Some(b.agent.clone()) } else { .None } })
+}
+
+/// Refuses an agent that was the CMO and was replaced: it hears so on every call.
+pub fn stop_for(agent: str) needs { core.World } fails { core.Refusal } {
+    let .Some(t) = now_in_role()? else { return }
+    if same(t.agent, agent) { return }
+    if term("WHERE agent = ? ORDER BY id DESC LIMIT 1", [.Text(agent.clone())])? is .Some(last) && last.ended == .Some("replaced") {
+        fail core.Refusal {
+            code: "REPLACED", exit: 2, message: "${t.agent} is the CMO now. Stop here and end your turn."
+            fixes: ["Everything open went to ${t.agent}. Tell the person that, and take the role back only when they ask you to: mktg cmo take --as $agent"]
+        }
+    }
+}
+
+/// Every change that an agent signs begins with this, inside the change, so the role cannot go to
+/// somebody else in between.
+fn may_sign(agent: str) needs { core.World } fails { core.Refusal } {
+    core.posts.signs(agent)?
+    stop_for(agent)?
+}
+
+/// What the person asks goes to the CMO. With nobody there, to whoever listens.
+pub fn for_the_cmo(agent: str) needs { core.World } fails { core.Refusal } {
+    let .Some(t) = now_in_role()? else { return }
+    if same(t.agent, agent) { return }
+    stop_for(agent)?
+    fail core.conflict("${t.agent} is the CMO, and what the person asks goes to the CMO"
+        "Leave it to ${t.agent}, or take the role when the person wants you to have it: mktg cmo take --as $agent")
+}
+
+/// What only the one in the role may do, so with nobody there nobody may.
+pub fn only_the_cmo(agent: str) needs { core.World } fails { core.Refusal } {
+    if now_in_role()? is .None { fail core.Refusal { code: "NO_CMO", exit: 2, message: "Nobody is the CMO now", fixes: ["Take the role first: mktg cmo take --as $agent"] } }
+    for_the_cmo(agent)?
+}

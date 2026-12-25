@@ -1,0 +1,345 @@
+/// Firecrawl through its own command line, signed in by the person: pages and search without an account, for free, and
+/// everything with it. mktg holds no key of it.
+namespace core.firecrawl
+
+// --- What this computer can reach
+
+/// `All`: signed in, everything. `Free`: pages and search without an account. `Pasted`: nothing is fetched, only what
+/// somebody puts in.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Level { All, Free, Pasted }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Connection {
+    pub level: Level
+    /// ready, signed out, old or missing.
+    pub firecrawl: str
+    pub version: Option<str>
+    /// What is left on the account, when it says.
+    pub credits_left: Option<f64>
+    pub say: str
+    /// What gets everything. `.None` when nothing is missing.
+    pub fix: Option<str>
+}
+
+/// The first version with the data tools.
+const NEEDS: str = "1.32.0"
+pub const UPDATE: str = "npm install -g firecrawl-cli@latest"
+pub const SIGN_IN: str = "firecrawl login --browser"
+
+/// Starting the command line takes about a second, so it is asked once a minute.
+pub fn connect() -> Connection needs { core.sources.Asks } fails { core.Refusal } {
+    // Another key is another account.
+    let name = "firecrawl ${ground.hash.sha256(std.bytes.of_str("${core.sources.Settings.of("PATH")?} ${core.sources.Settings.of("FIRECRAWL_API_KEY")?}"))}"
+    if core.sources.Known.get(name) is .Some(text) && ground.js.decoded<Connection>(text) is .Some(c) { return c }
+    let c = looked()?
+    core.sources.Known.keep(name, std.json.encode(c), 60_000)
+    c
+}
+priv fn free(state: str, version: Option<str>, say: str, fix: str) -> Connection {
+    Connection { level: .Free, firecrawl: state.clone(), version: version.clone(), credits_left: .None, say: say.clone(), fix: .Some(fix.clone()) }
+}
+priv fn looked() -> Connection needs { core.sources.Settings, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let asked = run(["--version"], 15_000)?
+    if asked.code is .None && !asked.timed_out {
+        return free("missing", .None, "Firecrawl is not set up on this computer", "$UPDATE, then $SIGN_IN")
+    }
+    let version: Option<str> = if ground.rx.of(r"\d+\.\d+\.\d+", "").first(asked.out, 0) is .Some(f) { .Some(f.text(asked.out, 0)) } else { .None }
+    if version is .None || core.semver.compare(version ?? "", NEEDS) == .Less {
+        return free("old", version, "Firecrawl on this computer is too old: it is ${version ?? "a version that does not say its number"}, and $NEEDS or newer is needed", UPDATE)
+    }
+    let status = ground.js.or_null(run(["status", "--json"], 20_000)?.out)
+    if !core.shape.yes(status, "authenticated") { return free("signed out", version, "Nobody is signed in to Firecrawl here, so only pages and search can be read", SIGN_IN) }
+    let left = core.shape.number(core.shape.child(status, "credits"), "remaining")
+    Connection { level: .All, firecrawl: "ready", version, credits_left: left, say: "Signed in to Firecrawl, so everything can be read", fix: .None }
+}
+/// The one that the settings' own `PATH` leads to, which a project cannot say.
+priv fn run(args: [str], ms: u64) -> ground.programs.Ran needs { core.sources.Settings, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let .Some(program) = core.disk.program_in(core.sources.Settings.of("PATH")?, "firecrawl") else { return ground.programs.Ran { code: .None, out: "", err: "", timed_out: false } }
+    ground.programs.run(program, args, ms, .Some(core.sources.Settings.all()))
+}
+
+// --- One call
+
+pub enum Request {
+    Page { url: str, country: str }
+    Search { query: str, limit: u64 }
+    /// `tool` is provider/capability, such as serpstat/domains/info.
+    Tool { tool: str, input: std.json.Value }
+}
+
+/// As a file keeps it, and as a request's number is made from it.
+pub fn Request.input(r: Request) -> std.json.Value {
+    match r {
+        .Page { url, country } => ground.js.of(PageAsk { url: url.clone(), country: country.clone() })
+        .Search { query, limit } => ground.js.of(SearchAsk { query: query.clone(), limit })
+        .Tool { tool, input } => ground.js.of(ToolAsk { tool: tool.clone(), input: input.clone() })
+    }
+}
+@derive(std.Json)
+struct PageAsk { via: str = "page", url: str, country: str }
+@derive(std.Json)
+struct SearchAsk { via: str = "search", query: str, limit: u64 }
+@derive(std.Json)
+struct ToolAsk { via: str = "tool", tool: str, input: std.json.Value }
+
+/// What it answered, whoever asked it. `credits` is what it says it cost.
+pub enum Answer {
+    Done { answer: std.json.Value, credits: f64 }
+    /// It answered, and there was nothing. That is worth knowing too.
+    Empty { credits: f64, say: str }
+    /// The provider asks a person to accept its terms. Nobody else can.
+    Terms { say: str, link: Option<str> }
+    /// `unsure`: it may have been paid for, and the next try has to ask with the same id. `stop`: nothing after it can
+    /// work either, such as an account without credits.
+    Failed { say: str, credits: f64, unsure: bool, stop: bool }
+}
+pub fn Answer.credits(a: Answer) -> f64 { match a { .Done { credits, .. } => credits, .Empty { credits, .. } => credits, .Terms { .. } => 0.0, .Failed { credits, .. } => credits } }
+priv fn failed(say: str, unsure: bool, stop: bool) -> Answer { .Failed { say: say.clone(), credits: 0.0, unsure, stop } }
+
+/// Its answer, or `.Null`. The command line writes it to a file, because its own notes go to the screen.
+priv fn in_file(args: Vec<str>, ms: u64) -> (ground.programs.Ran, std.json.Value) needs { core.sources.Asks } fails { core.Refusal } {
+    let tmp = core.sources.Settings.of("TMPDIR")?
+    let folder = std.path.join(if tmp == "" { "/tmp" } else { tmp }, "mktg-firecrawl-${ground.hash.random_hex(8)}")
+    let file = "$folder/answer.json"
+    ground.files.make_folder(folder, 0o700) catch { std.sys.IoError { kind, .. } => fail core.io(folder, core.disk.why(kind)) }
+    let all: Vec<str> = [a.clone() for a in args]
+    for more in ["--json", "-o", file.clone()] { all.push(more.clone()) }
+    let ran = run(all, ms)?
+    core.calls.Keys.remember(core.sources.Settings.of("FIRECRAWL_API_KEY") ?? "")
+    let answer = core.calls.hidden(core.disk.json_or_null(file))
+    ground.files.clear(file)
+    ground.files.clear(folder)
+    (ran, answer)
+}
+
+/// Without an account a page or a search costs nothing, whatever the answer says it would have cost.
+pub fn call(r: Request, id: str, account: bool) -> Answer needs { core.sources.Asks } fails { core.Refusal } {
+    let (args, ms): (Vec<str>, u64) = match r {
+        .Page { url, country } => (["scrape", url.clone(), "--format", "markdown,links", "--full-page", "--country", country.clone()], 90_000)
+        .Search { query, limit } => (["search", query.clone(), "--limit", "$limit"], 60_000)
+        .Tool { tool, input } => (["scrape", tool.clone(), "--options", ground.js.compact(input), "--request-id", id.clone()], 150_000)
+    }
+    if !account { args.push("--keyless") }
+    let (ran, came) = in_file(args, ms)?
+    if came is .Null {
+        if !account && ground.rx.of("keyless.*rate limit", "i").test(ran.err) { return failed("The free pages of Firecrawl are used up for now", false, true) }
+        let how = if ran.code is .Some(n) { "$n" } else { "no code" }
+        return failed(if ran.timed_out { "no answer came back in time" } else { "Firecrawl's command line ended with $how and wrote no answer" }, true, false)
+    }
+    let a = read(came) ?? failed("The answer has a shape this version does not know", true, false)
+    if account { return a }
+    match a {
+        .Done { answer, .. } => .Done { answer: answer.clone(), credits: 0.0 }
+        .Empty { say, .. } => .Empty { say: say.clone(), credits: 0.0 }
+        .Failed { say, unsure, stop, .. } => .Failed { say: say.clone(), credits: 0.0, unsure, stop }
+        .Terms { .. } => a.clone()
+    }
+}
+
+/// What each tool costs today, from its own contract, by its name. Reading it is free. Empty when it cannot be read.
+pub fn live_prices(tools: [str]) -> Vec<(str, f64)> needs { core.sources.Asks } fails { core.Refusal } {
+    let (providers, capabilities): (Vec<str>, Vec<str>) = ([], [])
+    for t in tools {
+        let at = ground.text.place(t, "/") ?? t.len()
+        let (provider, capability) = (t[0..at].clone(), t[std.num.min(at + 1, t.len())..t.len()].clone())
+        if !providers.contains(provider) { providers.push(provider) }
+        if !capabilities.contains(capability) { capabilities.push(capability) }
+    }
+    let (_, came) = in_file(["find-tools", "--options", std.json.encode(Contracts { providers, capabilities }), "--include-costs"], 30_000)?
+    let first = core.shape.list(core.shape.child(came, "data"), "alexandria").get_cloned(0) ?? .Null
+    let out: Vec<(str, f64)> = []
+    for i in core.shape.list(core.shape.child(first, "data"), "items") {
+        if core.shape.text(i, "id") is .Some(id) && core.shape.number(i, "creditsCost") is .Some(n) { out.push((id, n)) }
+    }
+    out
+}
+@derive(std.Json)
+struct Contracts { providers: Vec<str>, capabilities: Vec<str>, level: str = "tools", limit: u64 = 50 }
+
+// --- What an answer says
+
+const NOTHING: str = "It answered, and there was nothing"
+priv fn line(v: std.json.Value, key: str) -> Option<str> {
+    let text = ground.text.first_units(ground.text.trim(ground.rx.of(r"\s+", "").replace_all(core.shape.said(v, key), { _ => " " })), 240)
+    if text == "" { .None } else { .Some(text) }
+}
+priv fn count(v: std.json.Value, key: str) -> f64 { if core.shape.number(v, key) is .Some(n) && core.money.is_amount(n) { n } else { 0.0 } }
+
+/// Some services add steps for whoever reads the answer. The data is kept, and orders to an agent are not.
+const ORDERS: [str; 7] = ["nextStep", "feedbackToken", "feedbackRef", "alexandriaId", "providerRequestId", "instruction", "command"]
+priv fn without_orders(v: std.json.Value) -> std.json.Value {
+    if !core.shape.is_object(v) { return v.clone() }
+    let names: Vec<str> = [n.clone() for n in core.shape.names(v) if !ORDERS.any({ o => o == n })]
+    core.shape.picked(v, names)
+}
+
+priv fn is_empty(v: std.json.Value) -> bool {
+    match v {
+        .Null => true
+        .Str { value } => value == ""
+        .List { items } => items.len() == 0
+        .Object { .. } => {
+            let lists: u64 = 0
+            let full: u64 = 0
+            for name in core.shape.names(v) {
+                let one = core.shape.child(v, name)
+                // An answer in words with no sources is still an answer.
+                if one.as_str() is .Some(s) && ground.text.units(s) > 60 { return false }
+                if one is .List { items } { lists += 1; if items.len() > 0 { full += 1 } }
+            }
+            core.shape.names(v).is_empty() || (lists > 0 && full == 0)
+        }
+        _ => false
+    }
+}
+
+/// `about`: whatever else stands around the error, and `error` counts before it.
+priv fn failure(about: std.json.Value, error: std.json.Value, credits: f64) -> Answer {
+    let e = core.shape.merged(about, error)
+    let code = line(e, "code") ?? ""
+    let say = line(e, "message") ?? (if code == "" { "it did not say why" } else { code.clone() })
+    if ground.rx.of("TERMS", "i").test(code) {
+        let link = line(core.shape.child(e, "requiresAction"), "url")
+        let to: Option<str> = if link is .Some(l) && l.starts_with("https://") { .Some(l.clone()) } else { .None }
+        return .Terms { say: "A person has to accept the provider's terms first", link: to }
+    }
+    if code == "not_found" || code == "no_results" { return .Empty { credits, say: say.clone() } }
+    let status = count(e, "status")
+    .Failed {
+        say, credits, unsure: ground.rx.of("timeout|rate_limit|unavailable|internal", "i").test(code)
+        stop: status == 401.0 || status == 402.0 || ground.rx.of("insufficient|payment|credits_exhausted|unauthorized|invalid_api_key", "i").test(code)
+    }
+}
+
+priv fn or(a: f64, b: f64) -> f64 { if a != 0.0 { a } else { b } }
+
+/// `.None` when it is none of the forms Firecrawl answers in.
+pub fn read(raw: std.json.Value) -> Option<Answer> {
+    let used = or(count(core.shape.child(raw, "receipt"), "creditsUsed"), count(raw, "creditsUsed"))
+    let has_data = raw.get_view("data") is .Some(_)
+    let is_no = raw.get_view("success") is .Some(s) && s.as_bool() == .Some(false)
+    if is_no || (raw.get_view("error") is .Some(_) && !has_data) {
+        let error = core.shape.child(raw, "error")
+        let about = core.shape.picked(raw, ["code", "status", "requiresAction"])
+        return .Some(failure(core.shape.with(about, "message", error), error, used))
+    }
+    let data = if has_data { core.shape.child(raw, "data") } else { raw.clone() }
+    if data.get_view("alexandria") is .Some(.List { .. }) {
+        let one = core.shape.list(data, "alexandria").get_cloned(0) ?? .Null
+        let credits = or(or(used, count(data, "creditsCost")), count(one, "creditsCost"))
+        if one.get_view("error") is .Some(_) { return .Some(failure(core.shape.picked(one, ["requiresAction"]), core.shape.child(one, "error"), credits)) }
+        let answer = core.shape.child(one, "data")
+        return .Some(if is_empty(answer) { .Empty { credits, say: NOTHING.clone() } } else { .Done { answer: without_orders(answer), credits } })
+    }
+    if data.get_view("web") is .Some(.List { items }) {
+        return .Some(if items.len() == 0 { .Empty { credits: used, say: "The search found nothing" } } else { .Done { answer: core.shape.picked(data, ["web"]), credits: used } })
+    }
+    let .Some(markdown) = core.shape.text(data, "markdown") else { return .None }
+    let about = core.shape.child(data, "metadata")
+    let credits = or(used, count(about, "creditsUsed"))
+    let status = count(about, "statusCode")
+    if status >= 400.0 { return .Some(.Empty { credits, say: "The page answers with ${ground.js.float_text(status)}" }) }
+    .Some(if ground.text.trim(markdown) == "" { .Empty { credits, say: "The page is there and has no words" } } else { .Done { answer: data, credits } })
+}
+
+const MOST_TEXT: u64 = 400_000
+
+/// What somebody saved: the whole answer of a tool, its data alone, or plain text.
+pub fn read_saved(text: str) -> Answer {
+    let .Some(value) = ground.js.or_none(text) else {
+        if ground.text.trim(text) == "" { return .Empty { say: "The file is empty", credits: 0.0 } }
+        return .Done { answer: ground.js.of(Words { text: ground.text.first_units(text, MOST_TEXT) }), credits: 0.0 }
+    }
+    // The connector's tools answer inside one text part, or with the list of calls alone.
+    if core.shape.text(core.shape.list(value, "content").get_cloned(0) ?? .Null, "text") is .Some(inner) { return read_saved(inner) }
+    let is_calls = (core.shape.items(value).get_cloned(0) ?? .Null).get_view("capability") is .Some(_)
+    let whole = if is_calls { core.shape.with(ground.js.ours("{}"), "alexandria", value) } else { value.clone() }
+    read(whole) ?? (if is_empty(value) { .Empty { say: NOTHING.clone(), credits: 0.0 } } else { .Done { answer: without_orders(value), credits: 0.0 } })
+}
+@derive(std.Json)
+struct Words { text: str }
+
+// --- As a source
+
+const PAGE: str = "page"
+const SEARCH: str = "search"
+const RAN_OUT: str = "firecrawl ran out"
+
+pub fn answers(account: bool) -> Vec<str> {
+    let out: Vec<str> = ["web/page", "web/search"]
+    if account { for e in core.ai_answers.CLORO { out.push(e.question()) } }
+    out
+}
+
+pub fn plan(q: core.sources.Question, account: bool) -> Option<core.sources.Plan> {
+    match q {
+        .Page { url, country } => .Some(core.sources.Plan { call: core.sources.Call { tool: PAGE.clone(), input: ground.js.of(PageInput { url: url.clone(), country: country.clone() }) }, most: .Some(if account { 1.0 } else { 0.0 }) })
+        .Search { words, limit } => {
+            let tens = ((limit + 9) / 10).to_f64()
+            .Some(core.sources.Plan { call: core.sources.Call { tool: SEARCH.clone(), input: ground.js.of(SearchInput { query: words.clone(), limit }) }, most: .Some(if account { 2.0 * tens } else { 0.0 }) })
+        }
+        .Ai { engine, words, country } if account => if core.ai_answers.cloro(engine, words, country) is .Some(c) { .Some(core.sources.Plan { call: c, most: .Some(5.0) }) } else { .None }
+        _ => .None
+    }
+}
+@derive(std.Json)
+struct PageInput { url: str, country: str }
+@derive(std.Json)
+struct SearchInput { query: str, limit: u64 }
+
+pub fn ready(account: bool) -> core.sources.Ready needs { core.sources.Asks } fails { core.Refusal } {
+    let c = connect()?
+    if account { return if c.level == .All { .Yes { left: c.credits_left } } else { .No { say: c.say, fix: c.fix } } }
+    // Starting the program again only to hear the same takes a second each time.
+    if core.sources.Known.get(RAN_OUT) is .Some(say) { return .No { say, fix: .None } }
+    if c.firecrawl == "ready" || c.firecrawl == "signed out" { .Yes { left: .None } } else { .No { say: c.say, fix: c.fix } }
+}
+
+/// Only a data tool takes an id, and is then paid for once however often it is asked.
+pub fn charges_once(c: core.sources.Call) -> bool { c.tool != PAGE && c.tool != SEARCH }
+
+pub fn price_now(c: core.sources.Call) -> Option<f64> needs { core.sources.Asks } fails { core.Refusal } {
+    if !charges_once(c) { return .None }
+    let name = "firecrawl price ${c.tool}"
+    if core.sources.Known.get(name) is .Some(n) { return ground.text.number(n) }
+    let price: Option<f64> = .None
+    for (tool, n) in live_prices([c.tool.clone()])? { if tool == c.tool { price = .Some(n) } }
+    core.sources.Known.keep(name, if price is .Some(n) { ground.js.float_text(n) } else { "" }, 3_600_000)
+    price
+}
+
+pub fn send(c: core.sources.Call, id: str, account: bool) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+    let r: Request = match c.tool {
+        "page" => .Page { url: core.shape.said(c.input, "url"), country: core.shape.said(c.input, "country") }
+        "search" => .Search { query: core.shape.said(c.input, "query"), limit: (core.shape.number(c.input, "limit") ?? 10.0).to_u64() }
+        _ => .Tool { tool: c.tool.clone(), input: c.input.clone() }
+    }
+    match call(r, id, account)? {
+        .Done { answer, credits } => .Done { data: answer.clone(), cost: .Some(credits) }
+        .Empty { credits, say } => .Empty { say: say.clone(), cost: .Some(credits) }
+        .Terms { say, link } => .Terms { say: say.clone(), link: link.clone() }
+        .Failed { say, credits, stop: true, .. } => {
+            if !account { core.sources.Known.keep(RAN_OUT, say, 600_000) }
+            .Closed { say: say.clone(), cost: .Some(credits) }
+        }
+        .Failed { say, credits, unsure, .. } => .Failed { say: say.clone(), cost: .Some(credits), unsure }
+    }
+}
+
+// --- What a page and a search say
+
+pub struct Page { pub url: str, pub title: Option<str>, pub markdown: str, pub links: Vec<str> }
+pub struct Found { pub url: str, pub title: str, pub text: str }
+
+pub fn read_page(data: std.json.Value, url: str) -> Option<Page> {
+    let .Some(markdown) = core.shape.text(data, "markdown") else { return .None }
+    let title = core.shape.said(core.shape.child(data, "metadata"), "title")
+    .Some(Page { url: url.clone(), title: if title == "" { .None } else { .Some(title) }, markdown, links: core.shape.texts(data, "links") })
+}
+pub fn read_search(data: std.json.Value) -> Option<Vec<Found>> {
+    let out: Vec<Found> = [Found { url: core.shape.said(r, "url"), title: core.shape.said(r, "title"), text: core.shape.said(r, "description") } for r in core.shape.list(data, "web")]
+    if out.is_empty() { .None } else { .Some(out) }
+}

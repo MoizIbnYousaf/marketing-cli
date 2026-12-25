@@ -1,0 +1,150 @@
+/// The brand files. This program writes what it read: colours, type and the logo. The agent's part comes in as one JSON
+/// object, and every line in it says where it came from or that it is a guess. A file that somebody filled in is never
+/// written over.
+namespace core.start
+
+const NOTE: str = "<!-- Written by mktg start. A line ends with where it came from, or says it is a guess. Change any line; it is never written over. -->"
+const NO_PROOF: str = "Nothing is proven yet. Say nothing about customers, numbers or results until something stands here."
+
+/// The first sixteen letters say enough to tell two texts apart.
+priv fn hash_of(text: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(text))[0..16].clone() }
+
+/// Writes a file that is missing, untouched since the template, or untouched since this program wrote it.
+fn State.write_own(mut s: State, root: str, file: str, text: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let now = brand_file(root, file)
+    if now is .Some(there) && there != text && s.wrote.lookup(file) != .Some(hash_of(there)) { return }
+    if now != .Some(text.clone()) { core.brand.write(root, [(file.clone(), text.clone())])? }
+    s.wrote.insert(file.clone(), hash_of(text))
+}
+
+priv fn bullet(label: str, f: core.about.Found) -> str {
+    "- **$label:** ${core.lines.with_mark(f.value, if f.is_guess() { .Guess { why: .Some("from ${f.from}") } } else { .From { place: f.from.clone() } })}"
+}
+/// `.None` when nothing was found: an empty kit reads as if somebody had looked.
+fn kit_text(f: core.about.Facts) -> Option<str> {
+    let colours: Vec<str> = []
+    for (label, one) in [("Primary", f.colours.primary.clone()), ("Accent", f.colours.accent.clone()), ("Background", f.colours.background.clone()), ("Text", f.colours.text.clone())] { if one is .Some(c) { colours.push(bullet(label, c)) } }
+    let letters: Vec<str> = []
+    for (label, one) in [("Headings", f.letters.headings.clone()), ("Body", f.letters.body.clone())] { if one is .Some(t) { letters.push(bullet(label, t)) } }
+    let marks: Vec<str> = []
+    for (label, one) in [("Logo", f.logo.clone()), ("Icon", f.icon.clone())] { if one is .Some(k) { marks.push("- **$label:** ${core.lines.with_mark(k.file, .From { place: k.from.clone() })}") } }
+    if colours.is_empty() && letters.is_empty() && marks.is_empty() { return .None }
+    if colours.is_empty() { colours = ["- **Text:** #161616 (guess: no colour was found, so black on white until somebody picks)", "- **Background:** #ffffff (guess)"] }
+    if letters.is_empty() { letters.push("- **Headings:** the system's own type (guess: no typeface was found)") }
+    let more = if f.more_colours.is_empty() { "" } else { "\n\nAlso in use: ${std.text.join([c.value.clone() for c in f.more_colours], ", ")}." }
+    let logo = if marks.is_empty() { "" } else { "\n\n## Logo\n\n${std.text.join(marks, "\n")}\n\nPlace the logo as it is. Never redraw, recolour or stretch it." }
+    .Some("# Creative Kit\n\n$NOTE\n\n## Brand Colors\n\n${std.text.join(colours, "\n")}$more\n\n## Typography\n\n${std.text.join(letters, "\n")}$logo\n")
+}
+
+/// What the agent hands over. The shape stands in the `example` of the step ([[Known.brand]]).
+struct Lines {
+    name: str = "", one_line: str = "", whom: str = "", unlike: str = "", we: str = "", sounds: str = ""
+    says: Vec<str> = [], never: Vec<str> = [], proof: Vec<str> = []
+}
+struct FirstWords { text: str, why: str }
+/// Everything without a fault. A line with one is left out here and named in `faults`.
+struct Checked { lines: Lines = Lines {}, goal: Option<Goal> = .None, post: Option<FirstWords> = .None, faults: Vec<str> = [], notes: Vec<str> = [] }
+
+const KEYS: [str; 11] = ["name", "oneLine", "for", "unlike", "we", "sounds", "says", "never", "proof", "goal", "post"]
+const PEOPLE: str = r"\b(?:customers?|users?|teams?|companies|reviews?|stars?)\b"
+
+struct Checker { reader: Reader, place: str, own: Vec<str>, words: str, quoted: ground.rx.Pattern, people: ground.rx.Pattern, faults: Vec<str> = [] }
+
+priv fn squash(text: str) -> str needs { ground.text.Icu } { ground.text.trim(ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(ground.text.lower(text), { _ => " " })) }
+
+@derive(Copy)
+struct BrandState { described: bool, has_posts: bool }
+
+/// Every fault at once, each with its line. `own`: the hosts that are theirs. `has`: what this project
+/// has already, so nobody has to send it.
+fn check_brand(raw: std.json.Value, c: Context, own: Vec<str>, today: str, has: BrandState) -> Checked needs { core.Stock, ground.text.Icu } {
+    let out = Checked {}
+    for key in core.shape.names(raw) { if !KEYS.any({ k => k == key }) { out.faults.push("$key: not a line here. The lines are ${std.text.join(KEYS.to_vec(), ", ")}") } }
+    let check = Checker {
+        reader: c.reader_for([]), place: c.place.clone(), own: own.clone(), words: squash(c.said)
+        quoted: ground.rx.of("[\"\u{201c}]([^\"\u{201c}\u{201d}]{12,})[\"\u{201d}]", "g"), people: ground.rx.of(PEOPLE, "i")
+    }
+    out.lines = Lines {
+        name: check.one(raw, "name"), one_line: check.one(raw, "oneLine"), whom: check.one(raw, "for"), unlike: check.one(raw, "unlike"), we: check.one(raw, "we"), sounds: check.one(raw, "sounds")
+        says: check.many(raw, "says"), never: check.many(raw, "never"), proof: check.many(raw, "proof")
+    }
+    for f in check.faults { out.faults.push(f.clone()) }
+    let needed: Vec<str> = if has.described { [] } else { ["oneLine", "for", "sounds", "goal"] }
+    if !has.has_posts { needed.push("post") }
+    for key in needed { if raw.get_view(key) is .None | .Some(.Null) || core.shape.text(raw, key) == .Some("") { out.faults.push("$key: missing") } }
+
+    if raw.get_view("goal") is .Some(goal) && !(goal is .Null) {
+        let checked = try check_goal(goal.to_owned(), today)
+        match checked { .Ok(g) => { out.goal = .Some(g.clone()) }, .Err(f) => out.faults.push(f.why.clone()) }
+    }
+    if core.shape.is_object(core.shape.child(raw, "post")) {
+        let post = core.shape.child(raw, "post")
+        let marks = core.lines.marks()
+        let (text, _) = marks.read(core.shape.said(post, "text"))
+        let (why, _) = marks.read(core.shape.said(post, "why"))
+        // A word they would not use is ruled out for the post it came with as well.
+        let judged = c.reader_for(out.lines.never).look("post.text", text)
+        let wrong: Vec<str> = if text == "" { ["post.text: missing"] } else { judged.problems.clone() }
+        if why == "" || has_slot(why) { wrong.push("post.why: one sentence about the reader") }
+        if wrong.is_empty() { out.post = .Some(.{ text, why }) }
+        for w in wrong { out.faults.push(w.clone()) }
+        out.notes = judged.notes.clone()
+    }
+    let once: Vec<str> = []
+    for f in out.faults { if !once.contains(f) { once.push(f.clone()) } }
+    out.faults = once
+    out
+}
+
+priv fn Checker.one(mut c: Checker, raw: std.json.Value, key: str) -> str needs { ground.text.Icu } { c.line(key, key, core.shape.said(raw, key)) }
+priv fn Checker.many(mut c: Checker, raw: std.json.Value, key: str) -> Vec<str> needs { ground.text.Icu } {
+    let given = core.shape.list(raw, key)
+    if core.shape.text(raw, key) is .Some(only) { given = [ground.js.of(only)] }
+    let (marks, quotes) = (core.lines.marks(), ground.rx.of("^[\"\u{201c}']|[\"\u{201d}']$$", "g"))
+    let out: Vec<str> = []
+    for i in 0..std.num.min(given.len(), 8) {
+        let text = c.line("$key[$i]", key, given[i].as_str() ?? "")
+        if text != "" { out.push(if key == "never" { let (word, _) = marks.read(text); quotes.replace_all(word, { _ => "" }) } else { text }) }
+    }
+    out
+}
+/// The line as it is written down. "" when nothing was given, or when it has a fault.
+priv fn Checker.line(mut c: Checker, at: str, key: str, given: str) -> str needs { ground.text.Icu } {
+    let text = core.person.flat(given)
+    if text == "" { return "" }
+    if c.fault(key, text) is .Some(why) { c.faults.push("$at: $why"); return "" }
+    text
+}
+priv fn Checker.fault(c: Checker, key: str, text: str) -> Option<str> needs { ground.text.Icu } {
+    if has_slot(text) { return .Some("still holds a slot to fill in") }
+    if ground.text.units(text) > 400 { return .Some("longer than 400 characters") }
+    if text.contains("\u{2014}") { return .Some("has an em dash. Use a comma, a colon or a full stop") }
+    if key == "never" { return .None }
+    let (said, mark) = c.reader.marks.read(text)
+    match mark {
+        .Nothing => .Some("end it with (from: <where>) or (guess: <why>)")
+        .Guess { .. } if key == "proof" => .Some("a guess proves nothing. Leave it out, or say where it can be checked")
+        .Guess { .. } => if c.people.test(said) && c.reader.numbers.within(said).any({ n => n >= 10.0 }) { .Some("guesses a number of people. Leave the number out") } else { .None }
+        .From { place } => {
+            // What stands on somebody else's page is theirs to answer for.
+            if place.contains("://") && !c.own.any({ host => std.text.ascii_lower_str(place).contains(host) }) { return .None }
+            if c.reader.wrong_numbers(said, true).get_cloned(0) is .Some(number) { return .Some(number) }
+            let quotes: Vec<str> = if key == "says" { [said] } else { [f.text(said, 1) for f in c.quoted.all(said)] }
+            for q in quotes { if !c.words.contains(squash(q)) { return .Some("\"${ground.text.first_units(q, 60)}\" is not on ${c.place}, word for word") } }
+            .None
+        }
+    }
+}
+
+priv fn section(title: str, rows: Vec<str>) -> str { if rows.is_empty() { "" } else { "## $title\n\n${std.text.join(rows, "\n")}\n\n" } }
+priv fn pairs(of: [(str, str)]) -> Vec<str> { ["- **$label:** $value" for (label, value) in of if value != ""] }
+/// Only the files that there is something to say in.
+fn Lines.texts(l: Lines) -> Vec<(str, str)> {
+    let proof: Vec<str> = ["- $p" for p in l.proof]
+    if proof.is_empty() { proof.push(NO_PROOF.clone()) }
+    let core_lines = pairs([("Name", l.name.clone()), ("One line", l.one_line.clone()), ("For", l.whom.clone()), ("Unlike", l.unlike.clone()), ("We", l.we.clone())])
+    let out: Vec<(str, str)> = [(POSITIONING, "# Positioning & Angles\n\n$NOTE\n\n${section("Core Positioning", core_lines)}${section("Proof Points", proof)}")]
+    let voice = "${section("Voice DNA", pairs([("Tone", l.sounds.clone())]))}${section("Never say", ["- $w" for w in l.never])}${section("Examples", ["- **Good:** $s" for s in l.says])}"
+    if voice != "" { out.push((VOICE, "# Brand Voice Profile\n\n$NOTE\n\n$voice")) }
+    out
+}

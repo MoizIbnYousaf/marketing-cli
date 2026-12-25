@@ -1,0 +1,360 @@
+/// How Made for you is drawn: the list, and one of them with what was said about it and what changed in it.
+namespace studio
+
+const TILES: u64 = 3
+const TILE_GAP: f32 = 18.0
+const TILE_ROOM: f32 = 24.0
+const BUBBLE: f32 = 14.0
+/// The line under the bar.
+const MADE_LINE: f32 = 44.0
+const PANEL_MOST: f32 = 320.0
+
+pub fn made_page(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
+    if s.made_id().is_empty() { made_list(s, mut v, room) } else { made_one(s, mut v, room, has_side) }
+}
+
+priv fn made_list(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    page(mut v, "made", room, false) { mut v, column =>
+        let known = s.made_now.list
+        top(mut v, look, "What your CMO made", if known is .Some(all) { all.says() } else { "Made for you" }, [], column)
+        let .Some(all) = known else { unread(s, mut v); return }
+        if all.made.len() == 0 { v.spacer("a", .Fill, .Fixed(28.0)); paragraph(mut v, "none", NOTHING_MADE, look.ink_3); return }
+        let across: u64 = if v.vp().w <= SMALL { 1 } else { TILES }
+        let wide = (column - TILE_GAP * (across - 1).to_f32()) / across.to_f32()
+        in_column(mut v, "tiles", ui.Box { w: .Fill, h: .Hug, gap: TILE_ROOM, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let from: u64 = 0
+            while from < all.made.len() {
+                let to = std.num.min(from + across, all.made.len())
+                in_row(mut v, "row-$from", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v => for i in from..to { tile(s, mut v, all.made[i], wide) } }
+                from = to
+            }
+        }
+        if all.more > 0 { v.spacer("b", .Fill, .Fixed(28.0)); paragraph(mut v, "older", "And ${many(all.more, "older one")}.", look.ink_3) }
+    }
+}
+
+/// The name under which the window holds the picture of one of them.
+pub fn made_picture(path: str) -> str { "made $path" }
+
+priv fn tile(s: Studio, mut v: ui.View<Msg>, m: Made, wide: f32) {
+    let look = s.look
+    let high = wide * 0.75
+    v.col(m.id, ui.Box { min_w: THING, w: .Fixed(wide), h: .Hug }) { mut v =>
+        v.on_click(.Go { to: "/made/${m.id}" })
+        v.describe(0u8, "${m.name}, ${m.note(s.clock)}")
+        if m.kind == "page" { page_tile(look, mut v, wide, high) } else {
+            let is_svg = m.kind == "picture" && std.text.ascii_lower_str(m.path).ends_with(".svg")
+            let shape = v.style(ui.Style { bg: .Some(if m.kind == "picture" && !is_svg { hex(DAY) } else { look.soft }), radius: BUBBLE, clip_children: true })
+            v.row("shows", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center }) { mut v =>
+                if s.pictures.lookup(made_picture(m.path)) is .Some(p) && p.w > 0.0 {
+                    // Drawings keep every edge in sight; photos fill the tile.
+                    let much = if is_svg { std.f32.min(wide / p.w, high / p.h) } else { std.f32.max(wide / p.w, high / p.h) }
+                    let (w, h) = (p.w * much, p.h * much)
+                    v.image("picture", ui.Size { w, h }, p.id)
+                }
+            }
+        }
+        v.spacer("a", .Fill, .Fixed(9.0))
+        cut(mut v, "name", m.name, wide, STRONG, 14.0, look.ink)
+        v.spacer("b", .Fill, .Fixed(2.0))
+        cut(mut v, "note", m.note(s.clock), wide, TEXT, 13.0, look.ink_3)
+    }
+}
+
+/// A sheet with a head and a few lines. The page itself is only drawn when it is opened.
+priv fn page_tile(look: Look, mut v: ui.View<Msg>, wide: f32, high: f32) {
+    let ground = v.style(ui.Style { bg: .Some(look.soft), hover_bg: .Some(look.softer), radius: BUBBLE, clip_children: true })
+    let paper = v.style(ui.Style { bg: .Some(look.paper_over), border: .Some(look.line), border_w: 1.0, radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 0.0, bl: 0.0 }) })
+    let room = wide - 72.0 - 32.0
+    v.col("shows", ui.Box { style: ground, w: .Fixed(wide), h: .Fixed(high), pad: ui.Insets { left: 36.0, top: 26.0, right: 36.0, bottom: 0.0 } }) { mut v =>
+        v.col("sheet", ui.Box { style: paper, w: .Fill, h: .Fill, gap: 9.0, pad: ui.Insets.xy(16.0, 18.0) }) { mut v =>
+            v.rect("head", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong), radius: 4.0 }), w: .Fixed(room * 0.62), h: .Fixed(8.0) })
+            v.spacer("a", .Fill, .Fixed(0.0))
+            for (name, part) in [("one", 1.0f32), ("two", 1.0f32), ("three", 0.78f32)] { v.rect(name, ui.Box { style: v.style(ui.Style { bg: .Some(look.line), radius: 2.0 }), w: .Fixed(room * part), h: .Fixed(4.0) }) }
+        }
+    }
+}
+
+// --- One of them
+
+priv fn made_one(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
+    let look = s.look
+    let is_gone = s.made_now.gone.contains(s.made_id()) && s.made_now.about is .None
+    let now: Option<MadeOpen> = if is_gone { .None } else { s.made_seen() }
+    v.col("made", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bar(s, mut v, has_side) { mut v =>
+            tool(mut v, look, "Back to everything made for you", studio.signs.LEFT, 18.0, .Some(.Go { to: "/made" }))
+            let is_page = if now is .Some(m) { m.is_page() } else { false }
+            let is_small = v.vp().w <= SMALL
+            // On a phone the mode switch belongs beside the hint. Reserve
+            // the two 44 pt controls, Back, More, four gaps and the margins.
+            let left = if has_side || s.title_bar == 0.0 { 11.0f32 } else { 78.0f32 }
+            let taken = if is_small { left + 11.0 + 88.0 + 64.0 + 24.0 }
+                else { left + 24.0 + 128.0 + 44.0 + (if is_page { 332.0f32 } else { 0.0f32 }) }
+            in_row(mut v, "name", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+                if now is .Some(m) { cut(mut v, "is", m.name, std.f32.max(room - taken, 0.0), STRONG, 14.0, look.ink) }
+            }
+            if is_page && !is_small {
+                made_mode(s, mut v)
+                either(mut v, look, "How wide it is", [("Phone", s.made_now.is_phone, .Made { what: .Phone { is_on: true } }), ("Computer", !s.made_now.is_phone, .Made { what: .Phone { is_on: false } })], false)
+            }
+            if now is .Some(_) { more_tool(mut v, look) }
+        }
+        let .Some(m) = now else {
+            v.scroll("rest", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed(std.f32.min(room - 32.0, COLUMN)), h: .Hug, gap: 4.0 }) { mut v =>
+                        if is_gone { strong(mut v, "gone", NOT_THERE, look.ink); link_of(mut v, "all", "See everything made for you", TEXT, 14.0, look.ink_2, .Go { to: "/made" }) } else { unread(s, mut v) }
+                    }
+                }
+            }
+            return
+        }
+        let said = s.remarks(m.id)
+        made_line(s, mut v, m, said, room)
+        if s.made_now.panel == .Said && said.len() > 0 { said_panel(s, mut v, said, room) }
+        if s.made_now.panel == .Changed && m.before is .Some(_) { changed_panel(s, mut v, m, room) }
+        let unsure = s.doubts_on_file(m.path)
+        if unsure.len() > 0 { doubt_notes(s, mut v, unsure, room, ui.Insets { left: 18.0, top: 10.0, right: 24.0, bottom: 12.0 }); line(mut v, "under-doubts", look) }
+        let is_picture = m.kind == "picture"
+        v.stack("stage", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: ROUND, bl: ROUND }), clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+            v.surface("page", MADE_PLACE, .Fill, .Fill)
+            v.describe(0u8, "What your CMO made")
+            if is_picture { still(s, mut v, m) } else {
+                let stand = s.made_now.pages.stands(s.made_wants().main)
+                if stand is .Tried | .Gone | .Ended { lost_page(look, mut v, stand == .Tried) }
+            }
+        }
+    }
+}
+
+priv fn lost_page(look: Look, mut v: ui.View<Msg>, is_tried: bool) {
+    v.col("lost", ui.Box { style: v.style(ui.Style { overlay: true, bg: .Some(look.sheet) }), w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        words(mut v, "says", if is_tried { "This page tried to go somewhere else." } else { "This page is not shown any more." }, TEXT, 14.0, look.ink)
+        button(mut v, look, Act { key: "again", name: "Show it again", msg: .Made { what: .Again } })
+    }
+}
+
+/// "More" with what else can be done with it.
+priv fn more_tool(mut v: ui.View<Msg>, look: Look) {
+    let shape = v.style(ui.Style { radius: 8.0, hover_bg: .Some(look.softer) })
+    v.row("more", ui.Box { style: shape, w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.More { of: "made", at: v.scope_id() })
+        v.describe(0u8, "More")
+        sign(mut v, "is", studio.signs.MORE, 18.0, look.ink_2)
+    }
+}
+
+priv fn made_mode(s: Studio, mut v: ui.View<Msg>) {
+    let tries = s.made_now.tries
+    either(mut v, s.look, "What a press does", [("Change", !tries, .Made { what: .Try { is_on: false } }), ("Try", tries, .Made { what: .Try { is_on: true } })], s.made_now.earlier)
+}
+
+/// The line under the bar: what was said about it, what changed in it, and what a press does.
+priv fn made_line(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, said: Vec<Remark>, room: f32) {
+    let look = s.look
+    let is_coming = m.coming || (if s.made() is .Some(newer) { newer.version != m.version } else { false })
+    let may_ask = !is_coming && may_go_onto_site(m, said)
+    let says = if is_coming { COMING.clone() } else { hint_of(s, m, said.len() > 0 || m.before is .Some(_)) }
+    let is_small = v.vp().w <= SMALL
+    if is_small {
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(MADE_LINE), gap: 10.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            if m.is_page() { made_mode(s, mut v) }
+            if said.len() > 0 { opens(mut v, look, "said", "Notes ${said.len()}", "", s.made_now.panel == .Said, .Made { what: .Panel { which: .Said } }) }
+            if m.before is .Some(_) { opens(mut v, look, "changed", "Changes ${m.changes.len()}", "", s.made_now.panel == .Changed, .Made { what: .Panel { which: .Changed } }) }
+            if said.is_empty() && m.before is .None && !says.is_empty() {
+                let hint = if says == PRESS_PART { "Tap to give feedback" } else if says == TRY_IT && std.os.linux() { "Try a link" } else { says.clone() }
+                let space = room - (if m.is_page() { 160.0f32 } else { 22.0f32 })
+                if space > 60.0 { cut(mut v, "says", hint, space, TEXT, 13.0, look.ink_3) }
+            }
+        }
+        line(mut v, "under-line", look)
+        return
+    }
+    v.row("line", ui.Box { w: .Fill, h: .Fixed(MADE_LINE), gap: 18.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 24.0, bottom: 0.0 } }) { mut v =>
+        let left = room - 42.0
+        if said.len() > 0 { opens(mut v, look, "said", "You said ${many(said.len(), "thing")}", said[0].stands, s.made_now.panel == .Said, .Made { what: .Panel { which: .Said } }) }
+        if m.before is .Some(_) { opens(mut v, look, "changed", "Your CMO changed ${many(m.changes.len(), "thing")}", "", s.made_now.panel == .Changed, .Made { what: .Panel { which: .Changed } }) }
+        // What stands at the right keeps its room.
+        let kept: f32 = v.measure_text("Say something about all of it", ui.Font.sized(13.0, TEXT)) + (if may_ask { 18.0 + v.measure_text("Put it on your website", ui.Font.sized(13.0, TEXT)) } else { 0.0 }) + 18.0
+        let taken: f32 = (if said.len() > 0 { 190.0f32 } else { 0.0f32 }) + (if m.before is .Some(_) { 200.0f32 } else { 0.0f32 })
+        v.row("hint", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+            v.describe(0u8, "status")
+            if !says.is_empty() && left - kept - taken > 60.0 { cut(mut v, "says", says, left - kept - taken, TEXT, 13.0, look.ink_3) }
+        }
+        link_of(mut v, "all", "Say something about all of it", TEXT, 13.0, look.ink_2, .Made { what: .About })
+        if may_ask { link_of(mut v, "site", "Put it on your website", TEXT, 13.0, look.ink_2, .Made { what: .AskOntoSite }) }
+    }
+    line(mut v, "under-line", look)
+}
+
+/// `is_known`: something of theirs stands in the line already, so they know how to begin.
+fn hint_of(s: Studio, m: MadeOpen, is_known: bool) -> str {
+    if !s.made_now.stands.is_empty() { return "${s.made_now.stands}. Enter says something about it." }
+    if m.is_page() && s.made_now.tries { return TRY_IT.clone() }
+    if m.look == "faults" { return FAULTS.clone() }
+    if m.is_page() && s.made_now.pages.stands(m.address()) == .Silent { return NO_PARTS.clone() }
+    if m.kind == "video" || is_known { return "" }
+    if m.is_page() { PRESS_PART.clone() } else { PRESS_PLACE.clone() }
+}
+
+priv fn opens(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, is_open: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(30.0), gap: 4.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if is_open { ui.SELECTED } else { 0u8 }, name)
+        words(mut v, "name", name, STRONG, 13.0, look.ink)
+        if !note.is_empty() { v.spacer("a", .Fixed(4.0), .Fixed(1.0)); words(mut v, "note", note, TEXT, 13.0, look.ink_3) }
+        sign(mut v, "is", if is_open { studio.signs.UP } else { studio.signs.DOWN }, 16.0, look.ink_3)
+    }
+}
+
+priv fn panel_of(mut v: ui.View<Msg>, look: Look, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll(name, ui.Box { w: .Fill, h: .Hug, max_h: std.f32.min(PANEL_MOST, v.vp().h * 0.44) }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 18.0, top: 4.0, right: 24.0, bottom: 16.0 } }) { mut v => v.describe(0u8, name); body(mut v) }
+    }
+    line(mut v, "under-panel", look)
+}
+
+priv fn said_panel(s: Studio, mut v: ui.View<Msg>, said: Vec<Remark>, room: f32) {
+    let look = s.look
+    let column = std.f32.min(COLUMN, room - 42.0)
+    let list = "said-of-${s.made_id()}"
+    panel_of(mut v, look, "What you said about it") { mut v =>
+        in_column(mut v, "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
+            for i in 0..s.shown_of(list, said.len(), 3) {
+                let one = said[i].clone()
+                if i > 0 { line(mut v, "line-$i", look) }
+                in_column(mut v, "said-${one.id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                    in_row(mut v, "words", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                        v.text_box("is", if one.text.is_empty() { many(one.pictures, "picture") } else { one.text }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(look.ink) }))
+                        words(mut v, "stands", one.stands, TEXT, 13.0, look.ink_3)
+                    }
+                    small(mut v, "part", one.part, look.ink_3)
+                    if one.answer is .Some(answer) {
+                        in_row(mut v, "answer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(2.0), h: .Fill })
+                            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", answer, look.ink_2) }
+                        }
+                    }
+                }
+            }
+            show_all(s, mut v, list, said.len(), 3)
+        }
+    }
+}
+
+priv fn changed_panel(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, room: f32) {
+    let look = s.look
+    let column = std.f32.min(COLUMN, room - 42.0)
+    let earlier = s.made_now.earlier
+    panel_of(mut v, look, "What changed") { mut v =>
+        if earlier {
+            v.spacer("a", .Fill, .Fixed(0.0))
+            flow(mut v, "was", [Bit { text: "This is how it was on ${m.when_before(s.clock)}. ", ink: look.ink }, Bit { text: "Ask your CMO to go back to this one", ink: look.ink, msg: .Some(.Made { what: .AskBack }) }], column, 14.0, LINE)
+        } else {
+            in_column(mut v, "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
+                for i in 0..m.changes.len() {
+                    let one = m.changes[i]
+                    let n = i + 1
+                    let is_found = s.made_now.found.contains(n)
+                    let has_numbers = s.made_now.found.len() > 0
+                    let shown = "Show ${one.name} in the page"
+                    let taken: f32 = (if has_numbers { 30.0f32 } else { 0.0f32 }) + (if is_found { 60.0f32 } else { 0.0f32 })
+                    if i > 0 { line(mut v, "line-$i", look) }
+                    in_row(mut v, "change-$n", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                        // The number it has in the page.
+                        if has_numbers { badge(mut v, "number", "$n", 18.0, if is_found { ui.Style { bg: .Some(look.ink), radius: 9.0 } } else { ui.Style {} }, STRONG, 11.0, if is_found { look.paper } else { look.ink_3 }) }
+                        in_column(mut v, "what", ui.Box { w: .Fixed(column - taken), h: .Hug }) { mut v =>
+                            if one.before is .None && one.after is .None { paragraph(mut v, "is", ONLY_LOOK, look.ink) } else { changed(mut v, look, news_lines([one.clone()]), column - taken) }
+                        }
+                        if is_found {
+                            in_stack(mut v, "show", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                                v.on_click(.Made { what: .Show { n } })
+                                v.describe(0u8, shown)
+                                words(mut v, "name", "Show it", TEXT, 14.0, look.ink_2)
+                                in_column(mut v, "under", ui.Box { w: .Fill, h: .Fixed(17.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink_2) }), w: .Fill, h: .Fixed(1.0) }) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        in_row(mut v, "foot", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            either(mut v, look, "Which one you see", [("Now", !earlier, .Made { what: .Earlier { is_on: false } }), ("Before", earlier, .Made { what: .Earlier { is_on: true } })], false)
+            if !earlier { button(mut v, look, Act { key: "got", name: "Got it", msg: .Made { what: .GotIt } }) }
+        }
+    }
+}
+
+/// A picture has no parts, so the place they press is the part.
+priv fn still(s: Studio, mut v: ui.View<Msg>, m: MadeOpen) {
+    let look = s.look
+    let .Some(stage) = s.made_now.stage else { return }
+    let .Some(p) = s.pictures.lookup(made_picture(m.path)) else { return }
+    if p.w <= 0.0 || p.h <= 0.0 { return }
+    let much = std.f32.min((stage.w - 48.0) / p.w, (stage.h - 48.0) / p.h)
+    // It is drawn as large as it is, or smaller. A drawing has no size of its own.
+    if !m.path.ends_with(".svg") { much = std.f32.min(much, 1.0) }
+    let (w, h) = (std.f32.max(p.w * much, 1.0), std.f32.max(p.h * much, 1.0))
+    let (x, y) = ((stage.w - w) / 2.0, (stage.h - h) / 2.0)
+    v.col("still", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("press", ui.Box { style: v.style(ui.Style { bg: .Some(hex(DAY)) }), w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            v.image("picture", ui.Size { w, h }, p.id)
+            v.describe(0u8, "${m.name}. Press the place that should change")
+            v.on_input { move e => match e.kind {
+                .Down { .. } => .Send(.Made { what: .Press { x: x + e.x, y: y + e.y, across: e.x / w, down: e.y / h } })
+                _ => .Pass
+            } }
+        }
+    }
+    if s.made_now.about is .Some(a) && a.at is .Some(at) {
+        v.col("point", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x.to_f32() - 7.0, top: at.y.to_f32() - 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.unread), border: .Some(look.paper), border_w: 2.0, radius: 7.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+        }
+    }
+}
+
+/// What lies over the page: the field about a part of it, and where a link led.
+pub fn over_made(s: Studio, mut v: ui.View<Msg>) {
+    let look = s.look
+    let (wide, high) = (v.width(), v.height())
+    let Option.Some(stage) = s.made_now.stage else { return }
+    if s.made_now.about is .Some(a) {
+        let (across, scale) = s.page_scale()
+        let by = if s.made_now.at is .Some(at) && a.spot is .Some(_) { ui.Rect { x: stage.x + (stage.w - across) / 2.0 + at.x.to_f32() * scale, y: stage.y + at.y.to_f32() * scale, w: at.width.to_f32() * scale, h: at.height.to_f32() * scale } }
+            else if a.at is .Some(at) { ui.Rect { x: stage.x + at.x.to_f32(), y: stage.y + at.y.to_f32(), w: 1.0, h: 8.0 } }
+            else { ui.Rect { x: stage.x + stage.w - FIELD_WIDE - 24.0, y: stage.y - MADE_LINE, w: 1.0, h: MADE_LINE - 8.0 } }
+        v.stack("made-field", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Made { what: .Close })
+            v.rect("ground", ui.Box { w: .Fill, h: .Fill })
+            v.on_click(.Made { what: .Close })
+            v.decorative()
+            let label = if a.spot is .None && a.at is .None { a.label.clone() } else { in_quotes(a.label) }
+            let is_lost = s.made_now.is_lost
+            about_field(s, mut v, AboutField { at: s.made_field(), label, by, hint: "What should change here?", leave: .Made { what: .Close } }, wide, high, if is_lost { 38.0 } else { 0.0 }) { mut v, room =>
+                if is_lost { in_row(mut v, "lost", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => cut(mut v, "is", PART_GONE, room, TEXT, 13.0, look.ink_3) } }
+            }
+        }
+        return
+    }
+    if s.made_now.leads is .Some(led) {
+        v.col("made-leads", ui.Box { style: v.style(ui.Style { overlay: true }), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: stage.x + 16.0, top: 0.0, right: 16.0, bottom: high - stage.y - stage.h + 24.0 } }) { mut v =>
+            let press: Option<Press> = if led.to is .Some(to) { .Some(Press { name: "Open it", msg: if to.starts_with("/") { .Go { to: to.clone() } } else { .Browse { url: to.clone() } } }) } else { .None }
+            over(look, mut v, "line", "This leads to ${led.name}", stage.w - 32.0, false, press)
+        }
+    }
+}
+
+/// Through the parts of the page by keys. The page itself never gets one, unless they try it.
+pub fn made_keys(s: Studio, mut v: ui.View<Msg>) {
+    let .Some(m) = s.made_seen() else { return }
+    if s.made_now.about is .Some(_) || !m.is_page() || s.made_now.tries || s.made_now.earlier { return }
+    for (key, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.Char { ch: 106u32 }, 1i64), (ui.KeyIn.Char { ch: 107u32 }, -1i64)] { v.key(key, ui.Mods {}, .Made { what: .Step { by } }) }
+    for (key, by) in [(ui.KeyIn.Right, 1i64), (ui.KeyIn.Left, -1i64)] {
+        v.key(key, ui.Mods {}, .Made { what: .Word { by, more: false } })
+        v.key(key, ui.Mods { shift: true }, .Made { what: .Word { by, more: true } })
+    }
+    v.key(.Char { ch: 32u32 }, ui.Mods {}, .Made { what: .Turn { by: 1 } })
+    if !s.made_now.stands.is_empty() { v.key(.Enter, ui.Mods {}, .Made { what: .Hold }) }
+}

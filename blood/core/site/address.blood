@@ -1,0 +1,100 @@
+/// When two addresses are one page, and when they are one site. Search, AI answers and the teardown read sites through
+/// these, so all of them mean the same with "this site".
+///
+/// The rules are taken from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), `url-utils.ts`. See THIRD_PARTY_NOTICES.md.
+namespace core.site.address
+
+/// Added by ads, mail and shops. They never change the page. `utm_*` is one too.
+const TRACKING: [str; 13] = ["_pos", "_sid", "_ss", "_kx", "srsltid", "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "mc_cid", "mc_eid"]
+const NOT_A_PAGE: str = " jpg jpeg png gif webp avif svg ico bmp tif tiff heic woff woff2 ttf otf eot mp4 webm m4v mov avi mp3 wav ogg m4a flac css js mjs json xml txt md map pdf zip gz tgz tar rar 7z dmg exe pkg "
+
+/// The parts, or `.None` for what is no address on the web.
+pub fn read(address: str) -> Option<std.url.Url> from {} { on_the_web((try std.url.parse(address)).ok()) }
+/// The same for a link that stands in the page `from`.
+pub fn read_from(link: str, from: str) -> Option<std.url.Url> from {} { on_the_web((try std.url.resolve(from, link)).ok()) }
+priv fn on_the_web(u: Option<std.url.Url>) -> Option<std.url.Url> from {} { if u is .Some(a) && (a.scheme == "https" || a.scheme == "http") && a.host != "" { .Some(a.clone()) } else { .None } }
+
+/// One way to write each address, without what an ad put behind it. The slash at the end stays: many sites send /page to
+/// /page/, and cutting it here would send the reader round in a circle.
+pub fn one(address: str) -> Option<str> { if read(address) is .Some(u) { .Some(written(u, false)) } else { .None } }
+pub fn one_from(link: str, from: str) -> Option<str> { if read_from(link, from) is .Some(u) { .Some(written(u, false)) } else { .None } }
+/// The address as somebody wrote it, for a rule that names it to the letter.
+pub fn whole(address: str) -> Option<str> { if read(address) is .Some(u) { .Some(written(u, true)) } else { .None } }
+pub fn whole_from(link: str, from: str) -> Option<str> { if read_from(link, from) is .Some(u) { .Some(written(u, true)) } else { .None } }
+
+priv fn written(u: std.url.Url, keep_tracking: bool) -> str {
+    let params: Vec<(str, str)> = []
+    for part in (u.query ?? "").split("&") {
+        if part == "" { continue }
+        let at = ground.text.place(part, "=") ?? part.len()
+        let name = plain(part[0..at].clone())
+        if !keep_tracking && (name.starts_with("utm_") || TRACKING.any({ t => t == name })) { continue }
+        params.push((name, plain(part[std.num.min(at + 1, part.len())..part.len()].clone())))
+    }
+    let order = [i for i in 0..params.len()]
+    order.sort_by({ a, b => match params[a].0.cmp(params[b].0) { .Equal => a.cmp(b), other => other } })
+    let out = "${origin(u)}${u.path}"
+    let sign = "?"
+    for i in order {
+        out.push(sign)
+        sign = "&"
+        std.url.encode_form(mut out, params[i].0)
+        out.push("=")
+        std.url.encode_form(mut out, params[i].1)
+    }
+    out
+}
+/// What a form sent, read as kindly as a browser reads it: a `%` that begins nothing stays one.
+priv fn plain(coded: str) -> str { let out = ""; std.enc.push_percent_decode_form_lossy(mut out, coded); out }
+/// `/caf%C3%A9` as a person reads it. What stands for no letter stays as it is written.
+pub fn decoded(coded: str) -> str { let out = ""; std.enc.push_percent_decode_lossy(mut out, coded); out }
+
+/// "https://harbor.example:8443".
+pub fn origin(u: std.url.Url) -> str { "${u.scheme}://${place(u)}" }
+/// The host with its port, as it stands in an address.
+pub fn place(u: std.url.Url) -> str { "${u.host}${if u.port is .Some(p) { ":$p" } else { "" }}" }
+/// "harbor.example" of "https://www.harbor.example/menu". What is no address stays as it is.
+pub fn site_of(address: str) -> str { if read(address) is .Some(u) { bare(u.host) } else { address.clone() } }
+priv fn bare(host: str) -> str { ground.text.without_start(host, "www.") }
+
+/// With and without www is one site, and so is going from http to https.
+pub fn same_site(a: str, b: str) -> bool {
+    let .Some(x) = read(a) else { return false }
+    let .Some(y) = read(b) else { return false }
+    if bare(x.host) != bare(y.host) { return false }
+    if x.scheme == y.scheme { x.port == y.port } else { x.port is .None && y.port is .None }
+}
+
+/// The same for two addresses of one page, also when one has www, https or a last slash and the other has not.
+pub fn key(address: str) -> str {
+    let .Some(u) = read(address) else { return address.clone() }
+    "${bare(place(u))}${ground.text.without_end(u.path, "/")}${if u.query is .Some(q) && q != "" { "?$q" } else { "" }}"
+}
+pub fn same_page(a: str, b: str) -> bool { key(a) == key(b) }
+
+/// Pictures, files and the traps of the hosting are not pages to read.
+pub fn is_page(address: str) -> bool {
+    let .Some(u) = read(address) else { return false }
+    if u.path.starts_with("/cdn-cgi/") { return false }
+    let last = u.path.split("/")
+    let name = last[last.len() - 1].split(".")
+    name.len() < 2 || !NOT_A_PAGE.contains(" ${std.text.ascii_lower_str(name[name.len() - 1])} ")
+}
+
+/// Whether a host is this computer or one in the network of the house.
+pub fn is_local(host: str) -> bool {
+    host == "localhost" || [".localhost", ".local", ".test", ".internal"].any({ e => host.ends_with(e) && host.len() > e.len() })
+        || (host.starts_with("[") && host.ends_with("]")) || (host != "" && std.bytes.of_str(host).view_of().all({ b => b == '.' || (b >= '0' && b <= '9') }))
+}
+
+/// What somebody types, as an address: `harbor.example` becomes `https://harbor.example/`.
+pub fn typed(text: str) -> Option<str> {
+    let t = ground.text.trim(text)
+    let has_scheme = t.starts_with("https://") || t.starts_with("http://")
+    let rest = ground.text.without_start(ground.text.without_start(t, "https://"), "http://")
+    let end: u64 = 0
+    while end < rest.len() && !(rest.byte(end) is '/' | ':' | '?' | '#') { end += 1 }
+    let address = one(if has_scheme { t.clone() } else { "${if is_local(rest[0..end].clone()) { "http" } else { "https" }}://$t" })?
+    let .Some(u) = read(address) else { return .None }
+    if is_local(u.host) || u.host.contains(".") { .Some(address) } else { .None }
+}

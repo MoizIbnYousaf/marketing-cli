@@ -1,0 +1,168 @@
+/// Everything that can be done with the leads, for the command and for Studio. Both do it here, so they never differ. As
+/// `src/core/leads/moves.ts` and `theirs.ts`.
+namespace core.leads
+
+pub struct Move {
+    pub name: str
+    pub does: str
+    /// What goes in, as a template to fill in. No apostrophe may be in it.
+    pub input: str
+    /// The field that one bare word or sentence goes into.
+    pub bare: str = ""
+    /// It works with nothing said: then it does the usual.
+    pub alone: bool = false
+    /// Nothing brings it back.
+    pub for_good: bool = false
+}
+pub const MOVES: [Move; 20] = [
+    .{ name: "who", does: "Say who fits, in one sentence and up to 8 checks. A company that fails a must is left out. A change needs the person's yes again", input: r#"{"who":"<small roasters in Ontario that sell online>","not":"<chains>","checks":[{"say":"<Under 50 people>","when":{"column":"<people, or a question: Do they ship to the US?>","is":"<known | yes | no | same as | one of | has | more than | less than>","than":<50>},"worth":<1 to 5, or "must">}]}"# }
+    .{ name: "agree", does: "Record the person's yes to who fits", input: "{}", alone: true }
+    .{ name: "find", does: "Find companies from one sentence, and show them before anything is saved. Firecrawl and treg are asked at once. A dry run says the price", input: r#"{"say":"<20 roasters in Ontario that sell online>","way":"<companies | people | similar | news, or leave out>","words":"<to change what it searches for>","place":"<Ontario>","industry":"<food>","role":"<head of marketing>","like":["<harbour.example>"],"limit":<25>}"#, bare: "say", alone: true }
+    .{ name: "bring", does: "Look at a list of your own before it goes in: a CSV file in the project, or its text. The older lead files work too", input: r#"{"file":"<marketing/leads/old.csv>","text":"<or the lines themselves>","name":"<what to call it>"}"#, bare: "file" }
+    .{ name: "keep", does: "Put what was found into the table", input: r#"{"only":["<harbour.example>"],"leaveOut":["<big.example>"]}"#, alone: true }
+    .{ name: "add", does: "Add companies you found yourself, each with what happened there and the page that says so", input: r#"{"companies":[{"name":"<Harbour>","site":"<harbour.example>","url":"<where you found it>","signal":{"kind":"<hiring | raised | changed tools | complained | asked | news>","say":"<what happened, in one line>","url":"<https://the.page>","on":"<YYYY-MM-DD, when the page says>"}}]}"# }
+    .{ name: "column", does: "Add a column by asking a question in plain words. The usual facts come from treg and their own site, anything else from their site", input: r#"{"ask":"<Do they ship to the US?>","kind":"<text | number | yes or no | date, or leave out>","how":{"by":"<leave out how, or: site | cmo | person | fact | tool | words | test>"}}"#, bare: "ask" }
+    .{ name: "remove-column", does: "Take a column out, with every answer in it", input: r#"{"id":"<do-they-ship-to-the-us>"}"#, bare: "id", for_good: true }
+    .{ name: "fill", does: "Fill in what is missing, from each company's own site and treg at once. It stops at the person's limit. A dry run says the price", input: r#"{"columns":["<people>"],"rows":["<harbour.example>"],"limit":<25>,"again":<true to ask again where nobody knew>}"#, alone: true }
+    .{ name: "stop", does: "Stop filling the table. What was found stays", input: "{}", alone: true }
+    .{ name: "answer", does: "Answer open questions, or say who is right when sources disagree. Name the page and copy the sentence that shows it", input: r#"{"answers":[{"id":"<harbour.example>","column":"<do-they-ship-to-the-us>","value":<true, or null when nobody knows>,"url":"<https://harbour.example/shipping>","quote":"<We ship to Canada and the US>","guess":<true only when no page shows it>}]}"# }
+    .{ name: "contact", does: "Say whom to write to. The page has to show the name and the address. A guess is refused", input: r#"{"id":"<harbour.example>","name":"<Robin Paper>","role":"<owner>","address":"<hello@harbour.example>","found":"<https://harbour.example/contact, or known>"}"# }
+    .{ name: "write", does: "Write the message for one company, from what is in its row. Who writes and how to say no are added below it", input: r#"{"id":"<harbour.example>","subject":"<Your returns page>","text":"<under 130 words, about something you saw at their company>","why":"<why now, in one line>"}"# }
+    .{ name: "sender", does: "Say once who writes, for which business, from which postal address, and why they may write to these companies", input: r#"{"name":"<the person who writes>","business":"<Paper Tools>","address":"<PO Box 1, Guelph, Ontario>","reason":"<they published the address for business, and what I sell fits their work>"}"# }
+    .{ name: "sent", does: "Record that the person sent the message", input: r#"{"id":"<harbour.example>","on":"<YYYY-MM-DD, or leave out for today>"}"# }
+    .{ name: "mark", does: "Say where a company stands: answered, customer, not now until a day, or left out and why", input: r#"{"id":"<harbour.example>","state":"<answered | customer | not now | out | new>","note":"<what they said, or why>","until":"<YYYY-MM-DD, for not now>"}"# }
+    .{ name: "no", does: "They said no. Nobody writes to them again", input: r#"{"id":"<harbour.example>","note":"<what they said>"}"#, bare: "id" }
+    .{ name: "forget", does: "Somebody asked to be forgotten. They go for good from the table, messages, lists and answers. look names what may still speak of them", input: r#"{"who":"<an email address, a web address or a name>"}"#, bare: "who", for_good: true }
+    .{ name: "delete", does: "Delete companies, or all that nobody touched for a year", input: r#"{"rows":["<harbour.example, or leave out for the old ones>"]}"#, alone: true, for_good: true }
+    .{ name: "export", does: "Write the table as a CSV file, for a spreadsheet", input: "{}", alone: true }
+]
+pub fn does(name: str) -> str { if move_named(name) is .Some(m) { m.does.clone() } else { "" } }
+pub fn move_named(name: str) -> Option<Move> { for m in MOVES { if m.name == name { return .Some(m.clone()) } }; .None }
+
+/// Does it, and says what was changed. `by`: an agent's name, or [[YOU]] for the person. `dry` does all of it but the
+/// saving, and asks nobody who costs something.
+pub fn do_move(root: str, name: str, input: std.json.Value, by: str, dry: bool) -> std.json.Value needs { ground.files.Turns, Fills } fails { core.Refusal } {
+    match name {
+        "find" => {
+            let begun = begin_find(root, input, by, dry)?
+            ground.js.of(if dry { begun } else { look(root, begun)? })
+        }
+        "fill" => {
+            let (begun, work) = begin_fill(root, input, by, dry)?
+            ground.js.of(if work is .Some(w) { w.finish(root)? } else { begun })
+        }
+        "answer" => ground.js.of(answer(root, input, by, dry)?)
+        "contact" => ground.js.of(set_contact(root, input, dry)?)
+        _ => do_in_files(root, name, input, by, dry)?
+    }
+}
+/// Those that ask nobody else, so that Studio does them where nothing slow is in the way.
+pub fn do_in_files(root: str, name: str, input: std.json.Value, by: str, dry: bool) -> std.json.Value needs { ground.files.Turns, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    match name {
+        "bring" => ground.js.of(bring(root, input, by, dry)?)
+        "forget" => ground.js.of(forget(root, input, dry)?)
+        "export" => { finish(core.fields.of(input))?; ground.js.of(export(root, dry)?) }
+        _ => {
+            let out: std.json.Value = .Null
+            change(root, dry, { mut l => out = l.do_in_file(name, input, by, core.now())? })?
+            out
+        }
+    }
+}
+@derive(Copy, std.Json)
+struct Stopped { stopped: bool }
+/// A change of the file alone.
+fn Leads.do_in_file(mut l: Leads, name: str, input: std.json.Value, by: str, now: str) -> std.json.Value needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    match name {
+        "who" => { l.set_fit(input)?; ground.js.of(l.fit) }
+        "agree" => ground.js.of(l.agree(input, now)?)
+        "keep" => ground.js.of(l.keep(input, now)?)
+        "add" => ground.js.of(l.add(input, by, now)?)
+        "column" => { let id = l.add_column(input)?; ground.js.of(l.column(id)) }
+        "remove-column" => { let f = core.fields.of(input); let id = f.text("id", "the column's id"); finish(f)?; l.remove_column(id)?; ground.js.of([c.id.clone() for c in l.columns]) }
+        "stop" => { finish(core.fields.of(input))?; let was = l.run is .Some(_); l.run = .None; ground.js.of(Stopped { stopped: was }) }
+        "write" => ground.js.of(l.write(input, by, now)?)
+        "sender" => ground.js.of(l.set_sender(input, now)?)
+        "sent" => ground.js.of(l.mark_sent(input, now)?)
+        "mark" => ground.js.of(l.mark(input, now)?)
+        "no" => ground.js.of(l.said_no(input, now)?)
+        "delete" => ground.js.of(l.delete(input, now)?)
+        _ => fail core.invalid("Unknown step '$name'", ["Steps: ${std.text.join([m.name.clone() for m in MOVES], ", ")}"])
+    }
+}
+
+// --- What only the person can say
+
+/// `field`: the one that takes the name of whoever said yes. None where the input says who.
+pub struct Theirs { pub ask: str, pub field: Option<str> }
+pub fn theirs(name: str) -> Option<Theirs> {
+    match name {
+        "agree" => .Some(.{ ask: "Is this who you want to reach?", field: .Some("agreedBy") })
+        "sender" => .Some(.{ ask: "Shall your messages to these companies go out in this name, and is this why you may write to them?", field: .None })
+        "sent" => .Some(.{ ask: "Did you send this message?", field: .Some("sentBy") })
+        "delete" => .Some(.{ ask: "Shall I delete these companies for good? Nothing brings them back.", field: .Some("agreedBy") })
+        _ => .None
+    }
+}
+/// Stands in for them while it is only asked what would happen.
+pub const SOMEBODY: str = "The person, in the terminal"
+pub fn Theirs.input(t: Theirs, input: std.json.Value, who: str) -> std.json.Value { if t.field is .Some(f) { core.shape.with(input, f, ground.js.of(who)) } else { input.clone() } }
+
+const MOST_NAMES: u64 = 200
+/// What they see before they answer.
+pub fn Leads.shows(l: Leads, name: str, input: std.json.Value) -> Vec<core.yes.Leaving> needs { std.sys.Clock } {
+    let parts: Map<str, str> = Map.new()
+    let today = core.days.today()
+    let what = match name {
+        "agree" => {
+            let .Some(fit) = l.fit else { return [] }
+            parts.insert("who", fit.who.clone())
+            if fit.not is .Some(not) { parts.insert("not", not.clone()) }
+            if !fit.checks.is_empty() { parts.insert("checks", std.text.join([c.say.clone() for c in fit.checks], "\n")) }
+            "Who fits"
+        }
+        "sender" => {
+            for key in ["name", "business", "address", "reason"] { parts.insert(key.clone(), core.shape.said(input, key)) }
+            "Who writes, below each message"
+        }
+        "sent" => {
+            let .Some(at) = l.place(core.shape.said(input, "id")) else { return [] }
+            let r = l.rows[at]
+            let .Some(draft) = r.draft else { return [] }
+            if r.contact is .Some(c) && c.address is .Some(to) { parts.insert("to", to.clone()) }
+            parts.insert("on", core.shape.text(input, "on") ?? today)
+            parts.insert("subject", draft.subject.clone())
+            parts.insert("text", draft.text.clone())
+            "Your message to ${r.name}"
+        }
+        _ => {
+            let named = core.shape.texts(input, "rows")
+            if named.is_empty() { named = l.old(today) }
+            let ids = l.ids()
+            let names: Vec<str> = []
+            for id in named { if ids.place(id) is .Some(at) { names.push(l.rows[at].name.clone()) } }
+            let all = names.len()
+            names.truncate(MOST_NAMES)
+            parts.insert("names", "${std.text.join(names, ", ")}${if all > MOST_NAMES { ", and ${all - MOST_NAMES} more" } else { "" }}")
+            "${companies(all)}, with all that is known about them"
+        }
+    }
+    [.{ what, parts }]
+}
+
+/// Does one of theirs once they said yes, by the one road for that. `outcome` is what is written down with the yes.
+pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: core.gate.Typed) -> std.json.Value needs { ground.files.Turns, Fills, core.gate.Asking } fails { core.Refusal } {
+    let t = theirs(name) ?? fail core.invalid("Unknown step '$name'", [])
+    let m = move_named(name) ?? fail core.invalid("Unknown step '$name'", [])
+    if typed.dry { return do_move(root, name, t.input(input, SOMEBODY), by, true)? }
+    let subject = "leads $name"
+    if core.shape.text(input, "id") is .Some(id) { subject = "$subject $id" }
+    let yes = core.gate.Ask { place: .Project { root: root.clone() }, subject, kind: .Changes, say: t.ask.clone(), about: [m.does.clone()] }.granted(typed, { =>
+        let leaves = try { let _would = do_move(root, name, t.input(input, SOMEBODY), by, true)?; load(root)?.shows(name, input) } catch { r => return .Err(r) }
+        .Ok(core.gate.Seen { leaves })
+    })?
+    let who = if yes.words() is .Some(p) { p.by.clone() } else { "" }
+    let done = try do_move(root, name, t.input(input, who), by, false)
+    yes.came(match done { .Ok(_) => "It is done", .Err(r) => r.message.clone() })
+    done?
+}

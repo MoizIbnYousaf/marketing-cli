@@ -1,0 +1,202 @@
+/// The doors of the API without a socket. A test of a refusal asks the store afterwards.
+namespace server
+
+/// No test starts the command by accident.
+layer NoMktg: server.command.Mktg {
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+}
+
+const TOKEN: str = "0123456789abcdef0123456789abcdef"
+/// What the door makes of it for the screens.
+const SESSION: str = "352af7b368767426a7a9325a5288ccc2df72265d0a2d5b654d10819ec3d3945b"
+
+/// Everything on one thread, in the order in which the lanes do it: a test has no workers.
+pub layer Inline(app: server.routes.App): http.Exchange needs { server.addresses.Others, server.turns.Turns, server.wait.Room, server.near.Near } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { server.routes.add_all(app, mut b)? }
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict { server.routes.checked(app, req) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match app.runs(meta, req) {
+            .Stream => server.routes.stream(app, meta, req)
+            .Here => .Reply(server.routes.here(app, meta, req))
+            .Waits => .Reply(server.routes.here(app, meta, req))
+            .Stops => .Reply(server.routes.first(app, meta, req) ?? server.routes.work(app, meta, req))
+            _ => server.routes.sent(meta, server.routes.work(app, meta, req))
+        }
+    }
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { server.films.Films.next(meta.conn_id, mut out) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { server.routes.gone(meta) }
+}
+
+priv fn call(move req: http.TestReq, screens: str) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    // As on a worker, which does not share the shell's settings with its threads.
+    provide { server.near.Near.Nobody, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
+}
+
+priv fn call_near(move req: http.TestReq, screens: str) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room, server.near.Near } {
+    provide { std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
+}
+
+test "only our own names, and only with the token" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        ground.files.write_whole("$project/ui/index.html", "<h1>Harbor Coffee</h1>")?
+        ground.files.write_whole("$project/ui/app.js", "1")?
+        ground.files.write_whole("$project/secret.js", "no")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let ui = "$project/ui"
+            let here = "127.0.0.1:4900"
+            assert call(http.TestReq.get("/api/health").host("harbor.example"), ui).status == 400
+            assert call(http.TestReq.get("/").host("localhost.harbor.example:4900"), ui).status == 400
+            assert call(http.TestReq.get("/api/health").host(here), ui).status == 200
+            assert call(http.TestReq.get("/api/posts").host(here), ui).status == 401
+            assert call(http.TestReq.get("/api/posts").host(here).bearer("0123456789abcdef0123456789abcdeX"), ui).status == 401
+
+            let made = core.posts.create(core.posts.New {
+                agent: "codex", title: "Autumn menu", due_at: .Some("2026-10-05T09:00:00.000Z")
+                versions: [core.posts.Draft { platform: "x", text: "Two new teas." }]
+            }, false)?
+            // The change was told to the screens.
+            assert server.live.Audience.said() > 0
+            let all = call(http.TestReq.get("/api/posts?status=working&from=2026-10-05").host(here).bearer(TOKEN), ui)
+            assert all.status == 200 && all.body_text()? == "{\"ok\":true,\"data\":[${std.json.encode(made)}]}"
+            assert call(http.TestReq.get("/api/posts?status=gone").host(here).bearer(TOKEN), ui).status == 400
+            assert call(http.TestReq.get("/api/posts/1").host(here).header("cookie", "a=b; mktg_studio_session=$SESSION"), ui).status == 200
+            // Neither opens the door of the other.
+            for wrong in [http.TestReq.get("/api/posts/1").header("cookie", "mktg_studio_session=$TOKEN"), http.TestReq.get("/api/posts/1").bearer(SESSION), http.TestReq.get("/api/posts/1").bearer("x").header("cookie", "mktg_studio_session=$SESSION")] {
+                assert call(wrong.clone().host(here), ui).status == 401
+            }
+            for (from, status) in [("same-origin", 200u16), ("same-site", 403u16), ("cross-site", 403u16), ("none", 403u16)] {
+                let r = call(http.TestReq.get("/api/auth/bootstrap").host(here).header("sec-fetch-site", from), ui)
+                assert r.status == status && r.header("set-cookie").is_some() == (status == 200u16)
+            }
+            assert (call(http.TestReq.get("/api/auth/bootstrap").host(here), ui).header("set-cookie") ?? "") == "mktg_studio_session=$SESSION; HttpOnly; SameSite=Strict; Path=/"
+            assert call(http.TestReq.get("/api/posts/2").host(here).bearer(TOKEN), ui).status == 404
+            assert call(http.TestReq.get("/api/posts/x").host(here).bearer(TOKEN), ui).status == 400
+
+            // Another page on this computer has the cookie, and may change nothing with it.
+            let theirs = http.TestReq.post("/api/posts").host(here).header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://localhost:3000").body_json("{}")
+            assert call(theirs, ui).status == 403
+            assert call(http.TestReq.post("/api/posts").host(here).header("cookie", "mktg_studio_session=$SESSION").body_json("{}"), ui).status == 403
+            assert call(http.TestReq.post("/api/posts").host(here).bearer(TOKEN).header("content-type", "text/plain").body_text("{}"), ui).status == 415
+            assert core.posts.list(core.posts.Filter {})?.len() == 1
+
+            assert call(http.TestReq.get("/posts").host(here), ui).body_text()? == "<h1>Harbor Coffee</h1>"
+            assert call(http.TestReq.get("/ui/app.js").host(here), ui).status == 200
+            assert call(http.TestReq.get("/ui/%2e%2e%2fsecret.js").host(here), ui).status != 200
+            assert call(http.TestReq.get("/ui/index.txt").host(here), ui).status == 404
+            // Without the web screens the program says where to get them, and its own font is there all the same.
+            let without = call(http.TestReq.get("/").host(here), "")
+            assert without.status == 503 && std.text.from_utf8_lossy(without.body).contains("MKTG_CLI_ROOT")
+            assert call(http.TestReq.get("/ui/app.js").host(here), "").status == 404
+            assert call(http.TestReq.get("/ui/slop-sans-1.woff2").host(here), "").status == 200
+        }
+    }
+}
+
+test "the first page knows the project, and a folder's name cannot write into it" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("page")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // A folder can be called anything but a slash.
+        let project = "${tmp.path()}/<script>alert(1)<"
+        ground.files.write_whole("$project/ui/index.html", "<head><!--boot--></head>")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let _ = core.requests.say(core.requests.Said { text: "Where are <we>?" }, false)?
+            let answer = call(http.TestReq.get("/").host("127.0.0.1:4900"), "$project/ui")
+            assert (answer.header("content-security-policy") ?? "").ends_with("; frame-src http://127.0.0.1:4900/shut/")
+            let page = answer.body_text()?
+            assert page.contains("\"cmo\":{\"cmo\":null,\"agents\":[]},\"talk\":{\"lines\":[{\"id\":1,\"who\":\"you\"") && page.contains("Where are \\u003cwe>?")
+            // A policy cannot name [::1].
+            assert call(http.TestReq.get("/posts?tab=a").host("[::1]:4900"), "$project/ui").header("location") == .Some("http://localhost:4900/posts?tab=a")
+            assert page.contains("<script id=\"boot\" type=\"application/json\">") && page.contains("\\u003cscript>alert(1)\\u003c")
+            assert !page.contains("<script>") && !page.contains(TOKEN)
+            // A window has no page to read that from, so it asks, and hears where Studio is as well.
+            let told = ground.js.or_null(call(http.TestReq.get("/api/boot").host("127.0.0.1:4900").header("authorization", "Bearer $TOKEN"), "$project/ui").body_text()?)
+            assert core.shape.said(core.shape.child(told, "data"), "root") == project && core.shape.said(core.shape.child(told, "data"), "page") == "http://localhost:4900"
+            assert core.shape.names(core.shape.child(told, "data")).contains("setup")
+            // Its token is nowhere else either: the door hands it out as a cookie, to this page only.
+            assert call(http.TestReq.get("/").host("harbor.example"), "$project/ui").status == 400
+        }
+    }
+}
+
+test "an agent uses up no call of the person, and nobody is refused what stops a post" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("count")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let agent = http.TestReq.post("/api/toast").host("127.0.0.1:4900").bearer(TOKEN).body_json("{\"level\":\"info\",\"message\":\"Working\"}")
+            let cookie = "mktg_studio_session=$SESSION"
+            let person = http.TestReq.post("/api/toast").host("127.0.0.1:4900").header("cookie", cookie).header("origin", "http://127.0.0.1:4900").body_json("{\"level\":\"info\",\"message\":\"Mine\"}")
+            for _i in 0..60 { assert call(agent.clone(), "").status == 200 }
+            let over = call(agent, "")
+            let wait = over.header("retry-after") ?? ""
+            assert over.status == 429 && wait != "" && over.body_text()?.contains("That was a lot in one minute. Try again in $wait second")
+            // An agent in the person's own browser is an agent.
+            assert call(person.clone().header("x-studio-agent", "1"), "").status == 429
+            assert call(person, "").status == 200
+            // Asking what would happen is no change.
+            assert call(http.TestReq.post("/api/posts?dryRun=true").host("127.0.0.1:4900").bearer(TOKEN).body_json("{}"), "").status == 400
+            for path in ["/api/actions/post.reply", "/api/actions/post.skip", "/api/posts/1/move", "/api/posts/1/reply", "/api/posts/1/skip", "/api/posts/1/undo"] {
+                assert call(http.TestReq.post(path).host("127.0.0.1:4900").bearer(TOKEN).body_json("{}"), "").status != 429
+            }
+            assert call(http.TestReq.post("/api/actions/screen.say").host("127.0.0.1:4900").bearer(TOKEN).body_json("{}"), "").status == 429
+        }
+    }
+}
+
+test "GET /api/screen reports the live native window and person-authored posts work via near" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("screen")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Knock.Silent, server.near.Near.Kept
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let here = "127.0.0.1:4900"
+            assert call_near(http.TestReq.get("/api/screen").host(here).bearer(TOKEN), "").status == 404
+            server.near.Near.set_screen("{\"page\":\"/posts\",\"is_night\":false,\"focus\":\"\",\"nodes\":[],\"waits\":0,\"why_down\":\"\"}")
+            let seen = call_near(http.TestReq.get("/api/screen").host(here).bearer(TOKEN), "")
+            assert seen.status == 200 && seen.body_text()?.contains("\"page\":\"/posts\"")
+            let picked = call_near(http.TestReq.get("/api/screen?fields=page,is_night").host(here).bearer(TOKEN), "")
+            assert picked.status == 200 && picked.body_text()? == "{\"ok\":true,\"data\":{\"page\":\"/posts\",\"is_night\":false}}"
+
+            let app = server.routes.App { table: server.table.read(), screens: "" }.with_runs()
+            let made = server.near.done(app, server.near.Call {
+                number: 1
+                wish: .Send { address: "posts/own", input: "{\"title\":\"Own note\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hello from me\"}]}" }
+            }, false)
+            assert made is .Some(r) && r.status == 201
+            let posts = core.posts.list(core.posts.Filter {})?
+            assert posts.len() == 1 && posts[0].agent == "you" && posts[0].status == .NeedsYou && posts[0].versions[0].edited_by == "you"
+        }
+    }
+}

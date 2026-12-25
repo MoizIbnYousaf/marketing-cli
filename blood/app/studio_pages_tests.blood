@@ -1,0 +1,198 @@
+/// Coverage for native Studio pages and interactions: new post by person, inline video playback,
+/// connecting accounts, `/accounts/<platform>` focus, presence, activity, settings, sources, pointing,
+/// CMO foot notice with choices, and Made blocked navigation.
+namespace studio
+
+const SAMPLE_ACCOUNTS: str = """
+{"ok":true,"data":{
+"accounts":[{"id":"bluesky:1","platform":"bluesky","name":"@harbor.example","signInUntil":"2027-01-10T00:00:00Z","signInSoon":false}],
+"platforms":[
+{"id":"bluesky","signIn":"key","connectWith":"fields","name":"Bluesky","steps":[{"do":"Make an app password","page":"https://bsky.app/settings/app-passwords"},{"do":"Paste it here","page":null}],
+"fields":[{"name":"handle","label":"Handle","secret":false,"required":true,"kept":false,"withKey":false},{"name":"password","label":"App password","secret":true,"required":true,"kept":false,"withKey":false}]},
+{"id":"mastodon","signIn":"browser","connectWith":"browser","name":"Mastodon","steps":[],"fields":[]}
+],
+"warnings":[],"connecting":null,"timer":{"supported":true,"on":false,"problem":null}}}
+"""
+
+const SAMPLE_ACTIVITY: str = """
+{"ok":true,"data":[
+{"id":11,"summary":"Wrote the winter roast post","detail":"Drafted for X and LinkedIn","filesChanged":["marketing/posts.md"],"meta":{"postId":4},"createdAt":"2026-12-23T11:30:00Z",
+"yes":{"back":{"action":"post.undo","input":{"id":4}}}},
+{"id":10,"summary":"Checked your site","detail":null,"filesChanged":[],"meta":null,"createdAt":"2026-12-21T09:00:00Z","yes":null}
+]}
+"""
+
+const SAMPLE_SOURCES: str = """
+{"ok":true,"data":[
+{"id":"treg","name":"Treg","unit":"usd","ready":{"ok":true,"say":"Connected","fix":null},"limit":20.0,"used":3.5},
+{"id":"firecrawl","name":"Firecrawl","unit":"usd","ready":{"ok":false,"say":"Needs a key","fix":"Add FIRECRAWL_API_KEY"},"limit":null,"used":0.0}
+]}
+"""
+
+test "the person can write a new post in Posts, with validation and navigation on save" {
+    let s = answered([])
+    s.path = "/posts"
+    let cmds = ui.Cmds.new<Msg>()
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Write a post") })
+    on(mut s, .NewPost { what: .Open }, mut cmds)
+    assert s.new_post is .Some(_)
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Save post") })
+
+    // Empty title and words show a clear validation error without submitting.
+    on(mut s, .NewPost { what: .Save }, mut cmds)
+    assert asked(mut s).is_empty() && (if s.new_post is .Some(d) { d.error is .Some(_) } else { false })
+
+    on(mut s, .Typed { what: NEW_TITLE, text: "Friday tasting" }, mut cmds)
+    on(mut s, .NewPost { what: .Platform { id: "linkedin" } }, mut cmds)
+    on(mut s, .Typed { what: NEW_TEXT, text: "Pouring three washed coffees from 9 AM." }, mut cmds)
+    on(mut s, .Typed { what: NEW_DUE, text: "not-a-date" }, mut cmds)
+    on(mut s, .NewPost { what: .Save }, mut cmds)
+    assert asked(mut s).is_empty() && (if s.new_post is .Some(d) { d.error is .Some(_) } else { false })
+
+    on(mut s, .Typed { what: NEW_DUE, text: "2027-05-12T09:00:00Z" }, mut cmds)
+    on(mut s, .NewPost { what: .Save }, mut cmds)
+    let sent = asked(mut s)
+    assert sent == [.CreatePost { title: "Friday tasting", platform: "linkedin", text: "Pouring three washed coffees from 9 AM.", due_at: .Some("2027-05-12T09:00:00Z") }]
+    let deed = sent[0].deed()
+    assert deed.is_address && deed.name == "posts/own"
+
+    s.did(sent[0], .Data { body: "{\"id\":42}" }, .None)
+    assert s.new_post is .None && s.path == "/posts/42"
+}
+
+test "playing a film in a post switches to the native video surface and clears on navigation" {
+    let p = post(7, .NeedsYou, [version("x", "Roasting clip")])
+    p.media = [Media { path: "marketing/clip.mp4", kind: "video", alt: "Roasting" }]
+    let s = answered([p])
+    s.home.project.root = .Some("/tmp/harbor")
+    assert s.video_path() is .None
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Play video") })
+
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .PlayVideo { post: 7 }, mut cmds)
+    assert s.video_path() == .Some("/tmp/harbor/marketing/clip.mp4")
+    assert drawn(s, 1280.0) == 1
+
+    // Path traversal in media is never played.
+    s.home.posts[0].media = [Media { path: "../secret.mp4", kind: "video", alt: "No" }]
+    assert s.video_path() is .None
+
+    on(mut s, .Go { to: "/calendar" }, mut cmds)
+    assert s.playing_video is .None
+}
+
+test "accounts focus, key-field validation, browser sign-in paste, and how-far limits" {
+    let s = studio()
+    s.path = "/accounts/x"
+    s.take_in(Said { ask: .Accounts, status: 200, body: SAMPLE_ACCOUNTS })
+    s.arrive()
+    assert s.reveal is .Some(_)
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Bluesky is connected") })
+
+    let cmds = ui.Cmds.new<Msg>()
+    // Opening a by-hand platform via /accounts/instagram expands the by-hand fold.
+    on(mut s, .Go { to: "/accounts/instagram" }, mut cmds)
+    s.arrive()
+    assert s.opened.contains("by-hand") && s.reveal is .Some(_)
+
+    // Key-based connect opens inline fields and validates required lines.
+    s.desk.is_settling = false
+    on(mut s, .Connect { place: "bluesky", how: .First }, mut cmds)
+    assert s.signing is .Some(_) && drawn(s, 1280.0) == 1
+    on(mut s, .Connecting { what: .Key }, mut cmds)
+    assert asked(mut s).is_empty() && s.told is .Some(_)
+    on(mut s, .Typed { what: "${SECRET}line-bluesky-handle", text: "@harbor.bsky.social" }, mut cmds)
+    on(mut s, .Typed { what: "${SECRET}line-bluesky-password", text: "app-pass-1234" }, mut cmds)
+    on(mut s, .Connecting { what: .Key }, mut cmds)
+    assert asked(mut s) == [.ConnectBy { place: "bluesky", values: [("handle", "@harbor.bsky.social"), ("password", "app-pass-1234")] }]
+
+    // Browser sign-in paste step on Mastodon.
+    s.signed("{\"connect\":\"cn_1234\",\"state\":\"paste\",\"place\":\"mastodon\",\"name\":\"Mastodon\",\"link\":\"https://mastodon.example/auth\",\"next\":{\"say\":\"Open Mastodon and paste the code.\"}}")
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Open Mastodon") })
+    on(mut s, .Typed { what: PASTED, text: "code-999" }, mut cmds)
+    on(mut s, .Connecting { what: .Paste }, mut cmds)
+    assert asked(mut s) == [.Pasted { id: "cn_1234", text: "code-999" }]
+
+    // How-far per-day validation and save.
+    on(mut s, .Connecting { what: .Free { platform: "bluesky", is_free: true } }, mut cmds)
+    on(mut s, .FarTyped { platform: "bluesky", text: "0" }, mut cmds)
+    on(mut s, .Connecting { what: .SaveFar { platform: "bluesky" } }, mut cmds)
+    assert asked(mut s).is_empty() && s.told is .Some(_)
+    on(mut s, .FarTyped { platform: "bluesky", text: "4" }, mut cmds)
+    on(mut s, .Connecting { what: .SaveFar { platform: "bluesky" } }, mut cmds)
+    assert asked(mut s) == [.Rule { platform: "bluesky", per_day: 4 }]
+}
+
+test "presence, activity take-back, settings timer and keys, and sources limits" {
+    let s = answered([])
+    s.take_in(Said { ask: .Lead, status: 200, body: "{\"ok\":true,\"data\":{\"cmo\":{\"agent\":\"claude\",\"state\":\"listening\",\"doing\":\"Waiting for you\"},\"agents\":[{\"agent\":\"claude\",\"state\":\"listening\",\"doing\":\"Waiting for you\"},{\"agent\":\"codex\",\"state\":\"working\",\"doing\":\"Writing a post\"}]}}" })
+    assert s.home.is_awake() && drawn(s, 1280.0) == 1
+
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Give { to: "codex" }, mut cmds)
+    assert asked(mut s) == [.Give { to: "codex" }]
+
+    // Activity: day grouping, expand detail, and take-back decision.
+    on(mut s, .Go { to: "/activity" }, mut cmds)
+    s.take_in(Said { ask: .Activity, status: 200, body: SAMPLE_ACTIVITY })
+    let act_lines = spoken(s, 1280.0, 860.0)
+    assert act_lines.any({ l => l.contains("1 thing today") }) && act_lines.any({ l => l.contains("Wrote the winter roast post") })
+    on(mut s, .Toggle { what: "did-11" }, mut cmds)
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Take it back") })
+    on(mut s, .Decide { what: .TakeBack { line: 11, action: "post.undo", input: "{\"id\":4}" } }, mut cmds)
+    let tb = asked(mut s)
+    assert tb == [.TakeBack { line: 11, action: "post.undo", input: "{\"id\":4}" }]
+    s.did(tb[0], kept(), .None)
+    assert s.taken_back.contains(11)
+
+    // Settings: timer switch and keys.
+    on(mut s, .Go { to: "/settings" }, mut cmds)
+    s.take_in(Said { ask: .Accounts, status: 200, body: SAMPLE_ACCOUNTS })
+    s.take_in(Said { ask: .Keys, status: 200, body: "{\"ok\":true,\"data\":{\"TYPEFULLY_API_KEY\":\"set\",\"RESEND_API_KEY\":\"unset\"}}" })
+    let set_lines = spoken(s, 1280.0, 860.0)
+    assert set_lines.any({ l => l.contains("Post while Studio is closed") }) && set_lines.any({ l => l.contains("Services you already have") })
+    on(mut s, .Decide { what: .Timer { is_on: true } }, mut cmds)
+    assert asked(mut s) == [.Timer { is_on: true }]
+
+    // Sources: limit and key guidance.
+    on(mut s, .Go { to: "/sources" }, mut cmds)
+    s.take_in(Said { ask: .Sources, status: 200, body: SAMPLE_SOURCES })
+    let src_lines = spoken(s, 1280.0, 860.0)
+    assert src_lines.any({ l => l.contains("Treg") }) && src_lines.any({ l => l.contains("Firecrawl") })
+    on(mut s, .Typed { what: limit_field("treg"), text: "25" }, mut cmds)
+    on(mut s, .Limit { source: "treg" }, mut cmds)
+    assert asked(mut s) == [.Limit { source: "treg", most: 25.0 }]
+}
+
+test "pointing toggles foot space, CMO foot notice shows answer buttons, and Made blocks navigation" {
+    let s = answered([post(1, .NeedsYou, [version("x", "Hello")])])
+    s.path = "/calendar"
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Pointing toggles on and off cleanly.
+    on(mut s, .PointAt, mut cmds)
+    assert s.pointing is .Some(_) && drawn(s, 1280.0) == 1
+    on(mut s, .Point { what: .Hold }, mut cmds)
+    assert s.pointing is .Some(p) && p.holds
+    on(mut s, .Point { what: .Stop }, mut cmds)
+    assert s.pointing is .None
+
+    // CMO question arrives while away from Home: foot banner shows choices and clears on answer.
+    s.take_in(Said { ask: .Lines, status: 200, body: "{\"ok\":true,\"data\":{\"lines\":[{\"id\":1,\"who\":\"you\",\"text\":\"Hi\",\"createdAt\":\"2026-12-23T11:00:00Z\"}],\"more\":false}}" })
+    s.take_in(Said { ask: .Lines, status: 200, body: "{\"ok\":true,\"data\":{\"lines\":[{\"id\":1,\"who\":\"you\",\"text\":\"Hi\",\"createdAt\":\"2026-12-23T11:00:00Z\"},{\"id\":2,\"who\":\"cmo\",\"text\":\"Should we post on Friday?\",\"choices\":[\"Yes\",\"Wait\"],\"createdAt\":\"2026-12-23T11:01:00Z\"}],\"more\":false}}" })
+    let .Some(told) = s.told else { assert false; return }
+    assert told.choices.len() == 2 && told.stay_s == 30
+    let notice_lines = spoken(s, 1280.0, 860.0)
+    assert notice_lines.any({ l => l.contains("Should we post on Friday?") }) && notice_lines.any({ l => l.contains("Yes") })
+    on(mut s, .Talk { what: .Answer { line: 2, choice: "Yes" } }, mut cmds)
+    assert s.told is .None
+
+    // Made navigation block produces PageSays.Tried -> Stand.Tried alert.
+    assert page_says("7 {\"say\":\"tried\"}") is .Some((7, .Tried))
+
+    // Secret field mask preserves exact byte length and UTF-8 boundaries while hiding all bytes.
+    let secret = "https://discord.com/api/webhooks/111111111111111111/caf\u{00E9}\u{2603}\u{1F600}"
+    let masked = hidden_mask(secret)
+    assert masked.len() == secret.len() && !masked.contains("discord") && !masked.contains("111")
+    for (at, _) in secret.char_indices() { assert masked.is_char_boundary(at) }
+}

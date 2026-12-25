@@ -1,0 +1,130 @@
+/// Postiz, asked over its public addresses, on postiz.com or on one's own server. Its own code is under the AGPL, so none
+/// of it is here: https://docs.postiz.com/public-api
+namespace core.postiz_client
+
+pub const USUAL: str = "https://api.postiz.com"
+const TIME_MS: u64 = 15_000
+
+/// The way in. `bases`: one's own server has the same addresses, often below `/api`. After the first answer there is one.
+pub struct Door { key: str, bases: Vec<str> }
+pub fn door(key: str, base: str) -> Door {
+    let here = ground.rx.of(r"\/+$", "").replace_all(base, { _ => "" })
+    Door { key: key.clone(), bases: if here.contains("://api.postiz.com") || here.ends_with("/api") { [here] } else { [here.clone(), "$here/api"] } }
+}
+/// The one of this command: what its settings say.
+pub fn ours() -> Door needs { std.sys.Env } { door(std.sys.Env.var("POSTIZ_API_KEY") ?? "", base()) }
+pub fn base() -> str needs { std.sys.Env } { let set = std.sys.Env.var("POSTIZ_API_BASE") ?? ""; if set == "" { USUAL } else { set } }
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Kind { NoKey, BadKey, NoPlan, TooMany, Refused, Broken, NotReached, NoAnswer }
+/// Why there is no answer to use. `status` is 0 when none came. `said`: Postiz's own reason. `wait_s`: how long it wants.
+pub struct No { pub kind: Kind, pub status: u16 = 0, pub said: str = "", pub wait_s: str = "" }
+
+/// After these every other item would hear the same.
+pub fn No.stops_all(n: No) -> bool { n.kind == .NoKey || n.kind == .BadKey || n.kind == .NoPlan || n.kind == .TooMany }
+/// Nothing was made. Only a 4xx says no: a lost answer, a 408 or a 5xx can come after the post was made.
+pub fn No.is_sure(n: No) -> bool { n.stops_all() || n.kind == .NotReached || (n.kind == .Refused && n.status >= 400 && n.status != 408) }
+
+pub fn No.words(n: No) -> str {
+    match n.kind {
+        .NoKey => "POSTIZ_API_KEY is not set. Run: mktg catalog info postiz"
+        .BadKey => "Invalid POSTIZ_API_KEY (${n.said}). Verify the key in the postiz UI → Settings → API."
+        .NoPlan => "Hosted postiz requires an active subscription (${n.said}). Upgrade at https://postiz.com/pricing, or self-host (mktg catalog info postiz)."
+        .TooMany => if n.wait_s == "" { "Postiz rate limit (posts created per hour). Retry later or raise API_LIMIT on self-host." } else { "Postiz rate limit (posts created per hour). Retry in ${n.wait_s}s. On self-host, raise API_LIMIT env var." }
+        .Refused => "Postiz rejected request (HTTP ${n.status}): ${n.said}. Check CreatePostDto body shape — see docs/integration/postiz-api-reference.md §4."
+        .Broken => "Postiz server error (HTTP ${n.status}): ${n.said}. Retry; if persistent, check postiz health at POSTIZ_API_BASE."
+        .NotReached | .NoAnswer => "Network error contacting postiz: ${ground.text.without_end(n.said, ".")}. Verify POSTIZ_API_BASE and connectivity."
+    }
+}
+
+/// Reads only, so every base may be asked. The next one is tried only when this one is no Postiz.
+pub fn Door.read(mut d: Door, path: str) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { No } {
+    let last = No { kind: .NotReached }
+    for base in d.bases.clone() {
+        let json = d.ask("GET", base, path, .Nothing, TIME_MS) catch {
+            No { kind, status, said, wait_s } => {
+                last = No { kind, status, said, wait_s }
+                if kind == .NotReached || kind == .NoAnswer || status == 404 || (status >= 200 && status < 300) { continue }
+                break
+            }
+        }
+        d.bases = [base.clone()]
+        return json
+    }
+    fail last
+}
+/// It makes, changes or removes something, so it goes to one base and is never tried again.
+pub fn Door.make(d: Door, method: str, path: str, send: core.calls.Send, time_ms: u64 = TIME_MS) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { No } { d.ask(method, d.bases[0], path, send, time_ms)? }
+
+priv fn Door.ask(d: Door, method: str, base: str, path: str, send: core.calls.Send, time_ms: u64) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { No } {
+    if d.key == "" { fail No { kind: .NoKey } }
+    // The key goes bare, without "Bearer".
+    let came = core.calls.Ask { method: method.clone(), url: "$base$path", headers: [("Authorization", d.key.clone())], send: send.clone(), timeout_ms: time_ms }.go()
+    let r = match came {
+        .NotAsked { detail } | .NotReached { detail } => fail No { kind: .NotReached, said: detail.clone() }
+        .NoAnswer { detail } => fail No { kind: .NoAnswer, said: detail.clone() }
+        .Reply { reply } => reply.clone()
+    }
+    if came.done() is .Some(_) {
+        if r.json is .Null { fail No { kind: .Refused, status: r.status, said: "Invalid JSON response from Postiz" } }
+        return r.json
+    }
+    fail refused(r)
+}
+
+/// `msg` comes from its addresses, `message`, one or a list, from its checks of a body.
+priv fn refused(r: core.calls.Reply) -> No needs { ground.text.Icu } {
+    let all: Vec<str> = [core.shape.said(r.json, "msg"), core.shape.said(r.json, "message")]
+    all.append_move(core.shape.texts(r.json, "message"))
+    let words: Vec<str> = [w.clone() for w in all if ground.text.trim(w) != ""]
+    // The answer is outside text and ends up on a screen: one line that can be shown, not a page.
+    let line = ground.text.without_end(ground.text.first_units(ground.rx.of(r"[\p{Cc}\p{Cf}]+", "gu").replace_all(std.text.join(words, "; "), { _ => " " }), 300), ".")
+    let said = if line == "" { "HTTP ${r.status}" } else { line }
+    let wait = r.header("retry-after") ?? ""
+    match r.status {
+        401 => No { kind: if said == "No subscription found" { .NoPlan } else { .BadKey }, status: 401, said }
+        429 => No { kind: .TooMany, status: 429, said, wait_s: if ground.text.is_digits(wait) { wait } else { "" } }
+        s => No { kind: if s >= 500 { .Broken } else { .Refused }, status: s, said }
+    }
+}
+
+// --- Whether it works
+
+/// The channels that are connected there, and the ones that are switched off.
+pub fn channels(mut d: Door) -> Vec<std.json.Value> needs { core.calls.Calls, ground.text.Icu } fails { No } { core.shape.items(d.read("/public/v1/integrations")?) }
+
+/// The same for the command: with what the caller can do about it.
+pub fn listed() -> Vec<std.json.Value> needs { core.calls.Calls, ground.text.Icu, std.sys.Env } fails { core.Refusal } {
+    let d = ours()
+    channels(mut d) catch { no => {
+        let (code, exit): (str, u8) = match no.kind { .NoKey | .BadKey | .NoPlan => ("POSTIZ_AUTH", 3), .TooMany | .Broken | .NotReached | .NoAnswer => ("POSTIZ_NETWORK", 5), .Refused => ("POSTIZ_BAD_REQUEST", 2) }
+        fail core.Refusal { code, exit, message: no.words(), fixes: ["Verify POSTIZ_API_KEY and POSTIZ_API_BASE (defaults to $USUAL)", "Run: mktg catalog info postiz --json"] }
+    } }
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Check { pub name: str, pub status: str, pub detail: str }
+@derive(std.Json)
+pub struct Checked { pub adapter: str = "postiz", pub configured: bool, pub base: str, pub providers: Vec<std.json.Value>, pub checks: Vec<Check> }
+
+/// Each step of the way to it, as far as it goes. `say`: what went wrong, since Studio names its own Settings and the
+/// terminal a command.
+pub fn checked(mut d: Door, base: str, say: |No| -> str from { say }) -> Checked needs { core.calls.Calls, ground.text.Icu } {
+    let out = Checked { configured: false, base: base.clone(), providers: [], checks: [] }
+    if d.key == "" { out.checks.push(Check { name: "api-key", status: "fail", detail: "POSTIZ_API_KEY is not set." }); return out }
+    out.checks.push(Check { name: "api-key", status: "pass", detail: "POSTIZ_API_KEY is set." })
+    let step = "connected"
+    let wrong = try {
+        let is_in = core.shape.yes(d.read("/public/v1/is-connected")?, "connected")
+        out.checks.push(step_done(step, is_in, if is_in { "Postiz API accepted the key." } else { "Postiz responded but did not report an active connection." }))
+        step = "integrations"
+        out.providers = channels(mut d)?
+        let n = [c.clone() for c in out.providers.view_of() if !core.shape.yes(c, "disabled")].len()
+        out.checks.push(step_done(step, n > 0, if n > 0 { "$n active Postiz provider${if n == 1 { "" } else { "s" }} connected." } else { "Postiz is reachable, but no active providers are connected yet." }))
+        out.configured = true
+        return out
+    } catch { no => say(no) }
+    out.checks.push(Check { name: step, status: "fail", detail: wrong })
+    out
+}
+priv fn step_done(name: str, is_well: bool, detail: str) -> Check { Check { name: name.clone(), status: if is_well { "pass" } else { "warn" }, detail: detail.clone() } }

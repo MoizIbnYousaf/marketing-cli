@@ -25,10 +25,17 @@
         "GEO",
         "AI citations",
         "AI visibility",
-        "answer engine optimization"
+        "answer engine optimization",
+        "what does chatgpt say about us",
+        "ai gives wrong facts about our product",
+        "ai recommends a competitor instead of us",
+        "chatgpt never brings us up",
+        "perplexity tells people to buy from a rival",
+        "show up in ai answers",
+        "let ai crawlers read our site"
       ],
       "review_interval_days": 30,
-      "version": "2.0.0"
+      "version": "3.0.0"
     },
     "audience-research": {
       "source": "new",
@@ -36,7 +43,9 @@
       "layer": "foundation",
       "tier": "must-have",
       "reads": [
-        "voice-profile.md"
+        "positioning.md",
+        "competitors.md",
+        "learnings.md"
       ],
       "writes": [
         "audience.md",
@@ -101,7 +110,7 @@
         "render my brand"
       ],
       "review_interval_days": 60,
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "brand-voice": {
       "source": "v2",
@@ -111,7 +120,8 @@
       "reads": [
         "voice-profile.md",
         "positioning.md",
-        "audience.md"
+        "audience.md",
+        "learnings.md"
       ],
       "writes": [
         "voice-profile.md",
@@ -188,7 +198,6 @@
       ],
       "depends_on": [],
       "triggers": [
-        "marketing",
         "cmo",
         "what should I do",
         "marketing plan",
@@ -220,8 +229,10 @@
       "layer": "foundation",
       "tier": "must-have",
       "reads": [
-        "voice-profile.md",
-        "audience.md"
+        "positioning.md",
+        "audience.md",
+        "landscape.md",
+        "learnings.md"
       ],
       "writes": [
         "competitors.md",
@@ -231,8 +242,9 @@
       "triggers": [
         "competitors",
         "competitive analysis",
-        "competitor teardown",
-        "market landscape"
+        "market landscape",
+        "search the web for",
+        "research this company"
       ],
       "review_interval_days": 30,
       "version": "1.0.0",
@@ -240,7 +252,6 @@
         "triggers": [
           "analyze our competitors",
           "who are we competing against",
-          "tear down a competitor",
           "map the competitive landscape",
           "research what competitors are doing"
         ],
@@ -263,7 +274,8 @@
         "positioning.md",
         "landscape.md",
         "voice-profile.md",
-        "audience.md"
+        "audience.md",
+        "learnings.md"
       ],
       "writes": [],
       "depends_on": [
@@ -300,7 +312,7 @@
         "cross-post"
       ],
       "review_interval_days": 60,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "routing": {
         "triggers": [
           "turn this into social posts",
@@ -360,7 +372,7 @@
         "double counting"
       ],
       "review_interval_days": 90,
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     "create-skill": {
       "source": "new",
@@ -401,11 +413,10 @@
         "visual",
         "image",
         "graphic",
-        "video",
-        "thumbnail"
+        "video"
       ],
       "review_interval_days": 90,
-      "version": "1.0.0",
+      "version": "1.1.0",
       "routing": {
         "triggers": [
           "create visual assets for marketing",
@@ -448,7 +459,10 @@
         "copy editing",
         "headlines",
         "landing page",
-        "homepage copy"
+        "homepage copy",
+        "one-off email",
+        "web page",
+        "a page about our service"
       ],
       "review_interval_days": 60,
       "version": "1.0.0",
@@ -583,10 +597,13 @@
         "conference talk",
         "PPT conversion",
         "slideshow presentation",
-        "frontend slides"
+        "frontend slides",
+        "investor deck",
+        "PowerPoint to HTML",
+        "turn this powerpoint into a web presentation"
       ],
       "review_interval_days": 90,
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "higgsfield-generate": {
       "source": "new",
@@ -597,12 +614,12 @@
         "voice-profile.md",
         "creative-kit.md"
       ],
-      "writes": [],
+      "writes": [
+        "assets.md"
+      ],
       "depends_on": [],
       "triggers": [
         "higgsfield",
-        "generate an image",
-        "make a video",
         "image-to-video",
         "img2vid",
         "animate this photo",
@@ -615,10 +632,13 @@
         "Veo",
         "Soul gen",
         "Nano Banana",
-        "Marketing Studio"
+        "Marketing Studio",
+        "product shot",
+        "video with an avatar",
+        "AI presenter"
       ],
       "review_interval_days": 30,
-      "version": "0.3.0",
+      "version": "0.4.0",
       "tools": [
         "higgsfield"
       ]
@@ -646,16 +666,20 @@
         "create image",
         "blog header",
         "social graphic",
-        "product shot",
         "need an image",
         "make me an image",
         "visual for",
         "hero image",
         "banner",
-        "thumbnail"
+        "thumbnail",
+        "generate an image",
+        "change one thing on this picture",
+        "change the price on this picture",
+        "remove something from this photo",
+        "draw a cover image"
       ],
       "review_interval_days": 30,
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "keyword-research": {
       "source": "v2",
@@ -663,10 +687,10 @@
       "layer": "strategy",
       "tier": "must-have",
       "reads": [
-        "voice-profile.md",
+        "positioning.md",
         "audience.md",
         "competitors.md",
-        "landscape.md"
+        "learnings.md"
       ],
       "writes": [
         "keyword-plan.md",
@@ -714,7 +738,8 @@
         "competitors.md",
         "positioning.md",
         "audience.md",
-        "landscape.md"
+        "landscape.md",
+        "learnings.md"
       ],
       "writes": [
         "landscape.md",
@@ -744,7 +769,8 @@
       "reads": [
         "voice-profile.md",
         "positioning.md",
-        "audience.md"
+        "audience.md",
+        "learnings.md"
       ],
       "writes": [],
       "depends_on": [
@@ -759,7 +785,7 @@
         "launch plan"
       ],
       "review_interval_days": 90,
-      "version": "1.0.0",
+      "version": "1.3.0",
       "routing": {
         "triggers": [
           "we're launching soon",
@@ -790,7 +816,9 @@
         "positioning.md",
         "competitors.md"
       ],
-      "writes": [],
+      "writes": [
+        "learnings.md"
+      ],
       "depends_on": [],
       "triggers": [
         "lead generation",
@@ -801,13 +829,14 @@
         "outbound list",
         "enriched leads",
         "build a lead list",
-        "generate leads"
+        "generate leads",
+        "find people we can sell to",
+        "who should we write to",
+        "companies that would need this",
+        "a list of companies to email"
       ],
       "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
+      "version": "0.4.0"
     },
     "lead-magnet": {
       "source": "v2",
@@ -862,7 +891,8 @@
         "positioning.md",
         "audience.md",
         "voice-profile.md",
-        "landscape.md"
+        "landscape.md",
+        "competitors.md"
       ],
       "writes": [],
       "depends_on": [
@@ -888,7 +918,8 @@
         "audience.md",
         "learnings.md",
         "positioning.md",
-        "stack.md"
+        "stack.md",
+        "voice-profile.md"
       ],
       "writes": [],
       "depends_on": [],
@@ -897,10 +928,12 @@
         "recurring marketing",
         "automated check",
         "weekly seo check",
-        "churn watch"
+        "churn watch",
+        "weekly marketing message",
+        "no time for marketing"
       ],
       "review_interval_days": 90,
-      "version": "1.9.1"
+      "version": "1.11.0"
     },
     "marketing-psychology": {
       "source": "v1",
@@ -924,45 +957,63 @@
       "review_interval_days": 180,
       "version": "1.0.0"
     },
-    "mktg-setup": {
+    "marketing-setup": {
       "source": "new",
       "category": "foundation",
       "layer": "foundation",
       "tier": "must-have",
       "reads": [],
       "writes": [
-        "voice-profile.md"
+        "voice-profile.md",
+        "positioning.md",
+        "creative-kit.md"
       ],
       "depends_on": [],
       "triggers": [
         "set up marketing",
+        "set up the marketing for this",
         "start marketing",
-        "marketing wizard",
-        "first time using marketing-cli",
+        "marketing setup",
+        "I just installed this",
         "I just installed marketing-cli",
         "onboard me",
-        "marketing setup",
-        "initial setup"
+        "go on with the set-up",
+        "continue the setup",
+        "connect my accounts",
+        "write my first post"
       ],
       "review_interval_days": 365,
       "version": "1.0.0",
       "routing": {
         "triggers": [
-          "I just installed marketing-cli",
-          "set up marketing",
-          "marketing wizard",
-          "first time setup",
-          "onboard me to marketing"
+          "set up the marketing for my site",
+          "start marketing for my business",
+          "I have a new app and no marketing yet",
+          "get my first post out",
+          "connect my LinkedIn",
+          "connect my X account",
+          "take care of my marketing"
         ],
         "requires": [],
         "unlocks": [
-          "cmo",
-          "brand-voice",
-          "audience-research",
-          "competitive-intel"
+          "cmo"
         ],
         "precedence": "first-run"
       }
+    },
+    "mktg-setup": {
+      "source": "new",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "nice-to-have",
+      "reads": [],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "mktg-setup"
+      ],
+      "review_interval_days": 365,
+      "version": "3.0.0"
     },
     "newsletter": {
       "source": "v2",
@@ -1011,7 +1062,8 @@
         "link building",
         "listicle placements",
         "get listed in listicles",
-        "domain authority"
+        "domain authority",
+        "backlinks"
       ],
       "review_interval_days": 60,
       "version": "1.0.0"
@@ -1034,9 +1086,11 @@
         "search volume",
         "serp results",
         "ranked keywords",
-        "backlinks",
         "rank tracker",
-        "gsc performance"
+        "gsc performance",
+        "how many people search for this",
+        "how hard is it to rank for this",
+        "where do we rank now"
       ],
       "review_interval_days": 60,
       "version": "1.1.0",
@@ -1076,7 +1130,8 @@
         "voice-profile.md",
         "audience.md",
         "competitors.md",
-        "landscape.md"
+        "landscape.md",
+        "learnings.md"
       ],
       "writes": [
         "positioning.md",
@@ -1163,7 +1218,7 @@
         "Van Westendorp"
       ],
       "review_interval_days": 90,
-      "version": "1.0.0",
+      "version": "1.3.0",
       "routing": {
         "triggers": [
           "figure out our pricing",
@@ -1203,6 +1258,48 @@
       "review_interval_days": 90,
       "version": "1.0.0"
     },
+    "marketing-teardown": {
+      "source": "new",
+      "category": "strategy",
+      "layer": "strategy",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "positioning.md",
+        "audience.md",
+        "competitors.md",
+        "creative-kit.md",
+        "learnings.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "marketing teardown",
+        "teardown",
+        "tear down",
+        "brands like ours",
+        "find references",
+        "swipe file",
+        "competitor ads"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "tear down their marketing",
+          "find brands like ours and copy what works",
+          "make a marketing plan from what works for others"
+        ],
+        "requires": [],
+        "unlocks": [
+          "positioning-angles",
+          "social-campaign",
+          "creative",
+          "page-cro"
+        ],
+        "precedence": "any"
+      }
+    },
     "reverse-engineer-marketing": {
       "source": "new",
       "category": "strategy",
@@ -1210,13 +1307,13 @@
       "tier": "nice-to-have",
       "reads": [
         "competitors.md",
-        "positioning.md"
+        "positioning.md",
+        "audience.md"
       ],
       "writes": [],
       "depends_on": [],
       "triggers": [
         "reverse engineer",
-        "teardown",
         "how competitor grew",
         "growth teardown",
         "competitor moves"
@@ -1265,7 +1362,11 @@
         "technical SEO",
         "site architecture",
         "schema markup",
-        "internal linking"
+        "internal linking",
+        "google does not find our site",
+        "fewer visitors from search",
+        "is our site healthy for google",
+        "broken link on our site"
       ],
       "review_interval_days": 30,
       "version": "1.0.0"
@@ -1279,6 +1380,7 @@
         "voice-profile.md",
         "keyword-plan.md",
         "audience.md",
+        "positioning.md",
         "landscape.md"
       ],
       "writes": [
@@ -1343,7 +1445,8 @@
         "batch of alternatives pages",
         "batch of pages",
         "pages roadmap",
-        "we need traffic"
+        "we need traffic",
+        "plan many pages that bring visitors"
       ],
       "review_interval_days": 30,
       "version": "1.0.0"
@@ -1377,10 +1480,7 @@
         "plan social posts"
       ],
       "review_interval_days": 30,
-      "version": "1.1.0",
-      "env_vars": [
-        "TYPEFULLY_API_KEY"
-      ]
+      "version": "1.1.0"
     },
     "startup-launcher": {
       "source": "new",
@@ -1393,7 +1493,9 @@
         "audience.md",
         "competitors.md"
       ],
-      "writes": [],
+      "writes": [
+        "learnings.md"
+      ],
       "depends_on": [
         "brand-voice",
         "positioning-angles"
@@ -1417,7 +1519,7 @@
         "hacker news post"
       ],
       "review_interval_days": 30,
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "text-to-speech": {
       "source": "new",
@@ -1427,7 +1529,9 @@
       "reads": [
         "voice-profile.md"
       ],
-      "writes": [],
+      "writes": [
+        "assets.md"
+      ],
       "depends_on": [],
       "triggers": [
         "tts",
@@ -1436,13 +1540,14 @@
         "narration",
         "elevenlabs",
         "generate audio",
-        "speech synthesis"
+        "speech synthesis",
+        "read this out loud"
       ],
       "review_interval_days": 90,
       "env_vars": [
         "ELEVENLABS_API_KEY"
       ],
-      "version": "1.0.0"
+      "version": "2.0.0"
     },
     "typefully": {
       "source": "third-party",
@@ -1488,10 +1593,17 @@
         "render video",
         "video content",
         "assemble video",
-        "ffmpeg video"
+        "ffmpeg video",
+        "cut my talk into clips",
+        "clip a long video",
+        "make shorts from a recording",
+        "turn a webinar into short videos",
+        "add captions to my video",
+        "make my video vertical",
+        "check this video"
       ],
       "review_interval_days": 60,
-      "version": "1.1.0",
+      "version": "1.2.0",
       "tools": [
         "ffmpeg"
       ]
@@ -1582,7 +1694,7 @@
         "ad audit"
       ],
       "review_interval_days": 30,
-      "version": "2.8.3"
+      "version": "2.9.0"
     },
     "remotion-video": {
       "source": "v1",
@@ -1594,7 +1706,9 @@
         "positioning.md",
         "voice-profile.md"
       ],
-      "writes": [],
+      "writes": [
+        "assets.md"
+      ],
       "depends_on": [],
       "triggers": [
         "remotion video",
@@ -1606,7 +1720,7 @@
         "captioned clip"
       ],
       "review_interval_days": 60,
-      "version": "1.0.0"
+      "version": "1.1.0"
     }
   },
   "redirects": {
@@ -1637,12 +1751,6 @@
     "ecosystem-scan": "landscape-scan",
     "email-sequence": "email-sequences",
     "emails": "email-sequences",
-    "exa": "competitive-intel",
-    "exa-company-research": "competitive-intel",
-    "exa-crawl": "competitive-intel",
-    "exa-fetch": "competitive-intel",
-    "exa-lead-gen": "lead-generation",
-    "exa-web-search": "competitive-intel",
     "form-cro": "page-cro",
     "free-tools": "free-tool-strategy",
     "guest posts": "off-page-seo",
@@ -1702,7 +1810,6 @@
     "video-assembly": "video-content",
     "video-render": "video-content",
     "visual-brand-preview": "brand-kit-playground",
-    "we need traffic": "seo-machine",
-    "web-search-exa": "competitive-intel"
+    "we need traffic": "seo-machine"
   }
 }

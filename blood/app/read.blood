@@ -1,0 +1,42 @@
+/// Which posts the person has opened on this computer. The others carry a dot, and nobody can say
+/// yes to one from a list before they have seen its words.
+namespace studio
+
+/// More than these are not remembered.
+const REMEMBERED: u64 = 500
+
+/// One file for each project, beside the other files of the app: a number on each line.
+priv fn Studio.read_file(s: Studio) -> Option<str> needs { std.sys.Env } {
+    let (.Some(home), .Some(root)) = (std.sys.Env.var("HOME"), s.home.project.root.clone()) else { return .None }
+    .Some("$home/Library/Application Support/Marketing Studio/opened-${std.hash.xxh64(std.bytes.of_str(root).view_of(), 0)}")
+}
+
+/// Once, when the project is known.
+pub fn Studio.recall_read(mut s: Studio) needs { Disk, std.sys.Env } {
+    if s.has_recalled { return }
+    let .Some(file) = s.read_file() else { return }
+    s.has_recalled = true
+    Disk.want(.Recall { file })
+}
+
+/// What was opened before, under what was opened since the window began to look. Only now is it known what the file
+/// has to hold, so what was opened meanwhile goes there now.
+pub fn Studio.recalled(mut s: Studio, ids: Vec<u64>) needs { Disk, std.sys.Env } {
+    let is_late = !s.read.is_empty()
+    s.is_recalled = true
+    let all = [id for id in ids if !s.read.contains(id)]
+    for id in s.read { all.push(id) }
+    s.read = all
+    s.news += 1
+    if is_late { s.write_read() }
+}
+
+pub fn Studio.keep_read(mut s: Studio, post: u64) needs { Disk, std.sys.Env } {
+    if s.read.contains(post) { return }
+    s.read.push(post)
+    if s.read.len() > REMEMBERED { let _ = (try s.read.remove(0)).ok() }
+    s.news += 1
+    if s.is_recalled { s.write_read() }
+}
+
+priv fn Studio.write_read(s: Studio) needs { Disk, std.sys.Env } { if s.read_file() is .Some(file) { Disk.want(.Keep { file, ids: s.read.clone() }) } }

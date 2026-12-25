@@ -1,0 +1,245 @@
+/// What a machine can say about copy without asking anybody: `mktg lint copy`.
+namespace core.lint
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Rule {
+    EmDash
+    UnresolvedMarkers
+    ClaimsBlacklist
+    RuledOutWord
+    UnsupportedClaim
+    UnattributedNumericClaims
+    EmptyWords
+    StockPhrase
+    DraftPrefixIntegrity
+    NearDuplicateSentences
+    MetaCommentaryLeak
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Severity { Error, Warn }
+
+/// A phrase that people know from AI can be a real quote. So it is named, and stops nobody, not even with `--strict`.
+pub fn Rule.stops(r: Rule) -> bool { r != .StockPhrase }
+/// As it stands in an answer.
+pub fn Rule.name(r: Rule) -> str { std.json.encode(r).replace("\"", "") }
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Issue { pub file: str, pub line: u64, pub rule: Rule, pub severity: Severity, pub message: str, pub snippet: str }
+
+pub struct Options { pub strict: bool = false, pub status: Option<str> = .None }
+
+/// The filled rows of the table under `## Claims Blacklist` in `brand/landscape.md`: the claim, why it is wrong,
+/// what to say. Empty cells are left out.
+pub fn blacklist(landscape: str) -> Vec<Vec<str>> {
+    let section = ground.rx.of(r"## Claims Blacklist\n([\s\S]*?)(?=\n## |\n*$)", "")
+    let .Some(found) = section.first(landscape, 0) else { return [] }
+    let out: Vec<Vec<str>> = []
+    let rows: u64 = 0
+    for line in found.text(landscape, 1).split("\n") {
+        if !ground.text.trim(line).starts_with("|") { continue }
+        rows += 1
+        // The names of the columns, and the line under them.
+        if rows <= 2 { continue }
+        let cells: Vec<str> = []
+        for cell in line.split("|") { let words = ground.text.trim(cell); if words != "" { cells.push(words) } }
+        if cells.len() > 0 && !cells[0].starts_with("<!--") && std.text.ascii_lower_str(cells[0]) != "wrong claim" { out.push(cells) }
+    }
+    out
+}
+
+/// What no copy may say: claims that `brand/landscape.md` calls wrong, and words that the owner ruled out.
+pub struct Forbidden { priv claims: Vec<(str, str)>, priv words: Vec<(str, ground.rx.Pattern)> }
+
+pub fn forbid(claims: [str], words: [str]) -> Forbidden needs { ground.text.Icu } {
+    Forbidden { claims: [(c.clone(), ground.text.lower(c)) for c in claims], words: [(w.clone(), core.edges.finder(w)) for w in words] }
+}
+
+/// What the project at `root` rules out. Read before every check of copy.
+pub fn forbidden(root: str) -> Forbidden needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let words = core.project.never_say(root)?
+    let claims: Vec<str> = [row[0].clone() for row in blacklist(core.project.read_text(root, "brand/landscape.md")? ?? "")]
+    forbid(claims, words)
+}
+/// What a text says of it, and why it may not.
+pub fn Forbidden.in_text(f: Forbidden, text: str) -> Vec<(Rule, str)> needs { ground.text.Icu } {
+    let out: Vec<(Rule, str)> = []
+    let small = if f.claims.is_empty() { "" } else { ground.text.lower(text) }
+    for (claim, lower) in f.claims { if small.contains(lower) { out.push((Rule.ClaimsBlacklist, "Matches Claims Blacklist entry: \"$claim\"")) } }
+    for (word, there) in f.words { if there.test(text) { out.push((Rule.RuledOutWord, "says \"$word\", which the owner ruled out. Reword it, or ask them")) } }
+    out
+}
+pub fn Forbidden.count(f: Forbidden) -> u64 { f.claims.len() + f.words.len() }
+
+/// The patterns of all the rules, made once for a run.
+pub struct Rules {
+    priv marker: ground.rx.Pattern
+    priv source: ground.rx.Pattern
+    priv leak: ground.rx.Pattern
+    priv status: ground.rx.Pattern
+    priv draft: ground.rx.Pattern
+    priv to_fill: ground.rx.Pattern
+    priv sentence_end: ground.rx.Pattern
+    priv claims: core.claims.Patterns
+}
+
+pub fn rules() -> Rules {
+    Rules {
+        marker: ground.rx.of(r"\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}|\bTBD\b|\bTODO\b(?! (?:lists?|apps?)\b)|\blorem ipsum\b", "gi")
+        source: ground.rx.of(r"\[(?:Documented|Observed|Inferred|Calculated|Modeled|Reported|E-\d+|TO FILL OUT)\]|https?:\/\/|(?<!\S)\S+\.(?:md|json|csv|pdf)\b|\bE-\d{3,}\b", "i")
+        leak: ground.rx.of(r"\b(?:as requested in the prompt|i could not find|based on the brand guidelines provided|as an ai(?: language model)?|here is (?:your|the) revised draft|per your prompt instructions)\b", "i")
+        status: ground.rx.of(r#"^status:\s*["']?([a-z-]+)["']?"#, "im")
+        draft: ground.rx.of(r"^\s*#\s*\[Draft\]", "im")
+        to_fill: ground.rx.of(r"\[TO FILL OUT\]", "i")
+        sentence_end: ground.rx.of(r"(?<=[.!?])\s+", "")
+        claims: core.claims.patterns()
+    }
+}
+
+/// The line that is looked at, and what was said about the page so far.
+priv struct Page { file: str, line: u64 = 0, shown: str = "", said: Vec<Issue> = [], sentences: Sentences }
+
+priv fn Page.say(mut p: Page, rule: Rule, severity: Severity, message: str, about: str) {
+    p.said.push(Issue { file: p.file.clone(), line: p.line, rule, severity, message: message.clone(), snippet: ground.text.first_units(about, 120) })
+}
+
+pub fn Rules.check(r: Rules, file: str, text: str, forbidden: Forbidden, options: Options) -> Vec<Issue>
+    needs { core.Stock, ground.text.Icu } {
+    let sharp: Severity = if options.strict { .Error } else { .Warn }
+    let lines = core.readable.text(file, text).split("\n")
+    let page = Page { file: file.clone(), line: 1, sentences: sentences(lines) }
+    let own = if r.status.first(text, 0) is .Some(f) { std.text.ascii_lower_str(f.text(text, 1)) } else { "" }
+    let draft = r.draft.test(text)
+    if (options.status ?? own) == "final" && (draft || r.to_fill.test(text)) {
+        page.say(.DraftPrefixIntegrity, sharp, "Document marked status: final still contains [Draft] prefix or [TO FILL OUT] markers", if draft { "[Draft]" } else { "[TO FILL OUT]" })
+    }
+    page.line = 0
+    for raw in lines {
+        page.line += 1
+        let line = std.text.strip_suffix(raw, "\r") ?? raw.clone()
+        page.shown = ground.text.trim(line)
+        if page.shown == "" { continue }
+        r.words(mut page, line, sharp, forbidden)
+        r.proof(mut page, line)
+        r.repeats(mut page)
+    }
+    page.said
+}
+
+/// Words that may not be there.
+priv fn Rules.words(r: Rules, mut page: Page, line: str, sharp: Severity, forbidden: Forbidden) needs { ground.text.Icu } {
+    let shown = page.shown.clone()
+    if line.contains("\u{2014}") { page.say(.EmDash, .Error, "Literal em dash (U+2014) found", shown) }
+    let markers: Vec<str> = []
+    for m in r.marker.all(line) {
+        let marker = m.text(line, 0)
+        if !markers.contains(marker) { markers.push(marker) }
+    }
+    if markers.len() > 0 { page.say(.UnresolvedMarkers, sharp, "Unresolved marker(s): ${std.text.join(markers, ", ")}", shown) }
+    for (rule, why) in forbidden.in_text(line) { page.say(rule, .Error, why, shown) }
+}
+
+/// Claims without their source, and words that say nothing.
+priv fn Rules.proof(r: Rules, mut page: Page, line: str) needs { core.Stock, ground.text.Icu } {
+    let shown = page.shown.clone()
+    if !shown.starts_with("```") && !r.source.test(line) {
+        // Headings count here: a headline is where "Trusted by 5,000 cafes" goes.
+        if r.claims.needs_proof(line) {
+            page.say(.UnsupportedClaim, .Error, "Customer count or result with no source. Add the source on this line (URL, file, E-### or an epistemic tag) or remove the claim", shown)
+        } else if !shown.starts_with("#") && r.claims.has_number_claim(line) {
+            page.say(.UnattributedNumericClaims, .Warn, "Numeric claim lacks inline attribution (citation, path, URL, E-###, or epistemic tag)", shown)
+        }
+    }
+    let empty = r.claims.empty_words(line)
+    if empty.len() > 0 { page.say(.EmptyWords, .Warn, "Says nothing, cut or replace: ${std.text.join(empty, ", ")}", shown) }
+    // One word is named once: "game-changing" says nothing, and that it sounds like AI adds nothing.
+    let known: Vec<str> = []
+    for phrase in core.Stock.phrases(line) {
+        let small = ground.text.lower(phrase)
+        if !empty.any({ word => small.contains(word) || word.contains(small) }) { known.push("\"$phrase\"") }
+    }
+    if known.len() > 0 { page.say(.StockPhrase, .Warn, "People know this from AI, say it another way: ${std.text.join(known, ", ")}", shown) }
+    if r.leak.test(line) { page.say(.MetaCommentaryLeak, .Warn, "Reader-facing copy may leak prompt or tool meta-commentary", shown) }
+}
+
+/// Sentences that say what an earlier line said. Tables, headings and fences are left alone.
+priv fn Rules.repeats(r: Rules, mut page: Page) needs { ground.text.Icu } {
+    if page.shown.starts_with("|") || page.shown.starts_with("#") || page.shown.starts_with("```") { return }
+    for raw in r.sentence_end.split(page.shown) {
+        let part = ground.text.trim(raw)
+        if ground.text.units(part) < 30 { continue }
+        let words = words_of(ground.text.lower(part))
+        if words.len() < 5 { continue }
+        if earlier(page.sentences, words) is .Some(line) { page.say(.NearDuplicateSentences, .Warn, "Near-duplicate sentence repeats line $line", part) }
+        else { keep(mut page.sentences, words, page.line) }
+    }
+}
+
+/// The sentences of a page. It may have ten thousand, so one is not compared with every other: where four words of five are
+/// the same, the rarest one of them is among the rarest fifth of both. `often`: how many lines have a word of this shelf.
+/// Words that somebody chose to lie on one shelf make it slow and not wrong.
+priv struct Sentences { all: Vec<Seen>, near: Vec<Vec<u64>>, often: Vec<u64> }
+priv struct Seen { line: u64, words: Vec<str> }
+const SHELVES: u64 = 4_096
+
+priv fn sentences(lines: Vec<str>) -> Sentences needs { ground.text.Icu } {
+    let often: Vec<u64> = [0 for _ in 0..SHELVES]
+    for line in lines { for w in words_of(ground.text.lower(line)) { often[shelf(w)] += 1 } }
+    Sentences { all: [], near: [[] for _ in 0..SHELVES], often }
+}
+/// The line of the first sentence that says the same.
+priv fn earlier(s: Sentences, words: Vec<str>) -> Option<u64> {
+    let first = s.all.len()
+    for at in rarest(s, words) { for i in s.near[at] { if i < first && alike(s.all[i].words, words) { first = i } } }
+    if first < s.all.len() { .Some(s.all[first].line) } else { .None }
+}
+priv fn keep(mut s: Sentences, words: Vec<str>, line: u64) {
+    for at in rarest(s, words) { s.near[at].push(s.all.len()) }
+    s.all.push(Seen { line, words: words.clone() })
+}
+priv fn rarest(s: Sentences, words: Vec<str>) -> Vec<u64> {
+    let all: Vec<u64> = [shelf(w) for w in words]
+    all.sort_by({ a, b => if s.often[a] == s.often[b] { std.Ord.cmp(a, b) } else { std.Ord.cmp(s.often[a], s.often[b]) } })
+    [all[i] for i in 0..words.len() / 5 + 1]
+}
+priv fn shelf(word: str) -> u64 { std.crypto.SipKey.from_bytes([0; 16]).hash13(std.bytes.of_str(word)) % SHELVES }
+
+/// How many of their words two texts share: 0 none, 1 all. `a` and `b` as [[words_of]] gives them.
+pub fn shared(a: Vec<str>, b: Vec<str>) -> f64 {
+    if a.is_empty() || b.is_empty() { return 0.0 }
+    let both = in_both(a, b)
+    both.to_f64() / (a.len() + b.len() - both).to_f64()
+}
+priv fn in_both(a: Vec<str>, b: Vec<str>) -> u64 {
+    let (i, j, n): (u64, u64, u64) = (0, 0, 0)
+    while i < a.len() && j < b.len() {
+        match std.Ord.cmp(a[i], b[j]) {
+            .Less => i += 1
+            .Greater => j += 1
+            .Equal => { n += 1; i += 1; j += 1 }
+        }
+    }
+    n
+}
+/// The words of three letters or more, once each and sorted. `small`: in small letters.
+pub fn words_of(small: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..small.len() + 1 {
+        let c: u8 = if i < small.len() { small.byte(i) } else { ' ' }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if i - from >= 3 { out.push(small[from..i].clone()) }
+        from = i + 1
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Four words of five in common.
+priv fn alike(a: Vec<str>, b: Vec<str>) -> bool {
+    let both = in_both(a, b)
+    both * 5 >= (a.len() + b.len() - both) * 4
+}

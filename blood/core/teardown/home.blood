@@ -1,0 +1,68 @@
+/// What the home page leads to. Its links decide which other addresses are asked for, so only this brand's own site and
+/// known networks count.
+namespace core.teardown
+
+@derive(std.Copy, std.Eq)
+pub enum Network { Instagram, Tiktok, Youtube, Linkedin }
+const NETWORKS: [Network; 4] = [.Instagram, .Tiktok, .Youtube, .Linkedin]
+/// As the files write it.
+pub fn Network.id(n: Network) -> str { match n { .Instagram => "instagram", .Tiktok => "tiktok", .Youtube => "youtube", .Linkedin => "linkedin" } }
+pub fn Network.name(n: Network) -> str { match n { .Instagram => "Instagram", .Tiktok => "TikTok", .Youtube => "YouTube", .Linkedin => "LinkedIn" } }
+/// The path of an account there.
+priv fn Network.path(n: Network) -> str {
+    match n {
+        .Instagram => r"^\/(?!p\/|reel|explore|accounts|stories)[\w.]{2,30}\/?$"
+        .Tiktok => r"^\/@[\w.]{2,30}\/?$"
+        .Youtube => r"^\/(?:@[\w.-]{2,40}|(?:channel|c|user)\/[\w-]{2,40})\/?$"
+        .Linkedin => r"^\/(?:company|school|showcase)\/[\w%-]{2,100}\/?$"
+    }
+}
+
+/// Read from the home page. `accounts`: by the name of the network.
+pub struct HomeFacts { pub pricing: Option<str>, pub start: Option<str>, pub app: Option<str>, pub accounts: Map<str, str> }
+
+struct Link { url: std.url.Url, words: str }
+
+/// Everything the page leads to: with its words where the page has them, then as the list of links, then as typed.
+priv fn links_in(page: std.json.Value) -> Vec<Link> {
+    let text = core.shape.said(page, "markdown")
+    let out: Vec<Link> = []
+    let picture = ground.rx.of(r"!\[[^\]]*\]\([^)]*\)", "g")
+    let signs = ground.rx.of(r"[*_#\\\s]+", "g")
+    for m in ground.rx.of(r"(?<!!)\[((?:[^\[\]]|!?\[[^\]]*\](?:\([^)]*\))?)*)\]\((https?:\/\/[^\s)]+)", "g").all(text) {
+        let words = ground.text.trim(signs.replace_all(picture.replace_all(m.text(text, 1), { _ => " " }), { _ => " " }))
+        if core.site.address.read(m.text(text, 2)) is .Some(url) { out.push(.{ url: url.clone(), words }) }
+    }
+    for l in core.shape.list(page, "links") { if l.as_str() is .Some(typed) && core.site.address.read(typed) is .Some(url) { out.push(.{ url: url.clone(), words: "" }) } }
+    for m in ground.rx.of(r#"(?<![(\w"'])https?:\/\/[^\s)<>"'\]]+"#, "g").all(text) { if core.site.address.read(m.text(text, 0)) is .Some(url) { out.push(.{ url: url.clone(), words: "" }) } }
+    out
+}
+priv fn clean(u: std.url.Url) -> str { "https://${u.host}${u.path}" }
+
+/// Which network an account's address is on, and the address without its extras.
+pub fn account_in(typed: str) -> Option<(Network, str)> { let u = core.site.address.read(typed)?; account_at(u) }
+priv fn account_at(u: std.url.Url) -> Option<(Network, str)> {
+    for n in NETWORKS {
+        let home = "${n.id()}.com"
+        if (u.host != home && !u.host.ends_with(".$home")) || !ground.rx.of(n.path(), "").test(u.path) { continue }
+        // A page for one country or for a phone is the same account.
+        let host = if ground.rx.of(r"^(?:(?:[a-z]{2}|m|mobile|www)\.)?[a-z]+\.com$", "").test(u.host) { "www.$home" } else { u.host.clone() }
+        return .Some((n, "https://$host${ground.text.without_end(u.path, "/")}"))
+    }
+    .None
+}
+
+pub fn home_in(page: std.json.Value, domain: str) -> HomeFacts {
+    let links = links_in(page)
+    let own: Vec<Link> = [l.clone() for l in links if l.url.host == domain || l.url.host.ends_with(".$domain")]
+    let pricing = read.or(first_link(own, { l => ground.rx.of(r"\/(?:pricing|prices|plans|membership)\/?$", "i").test(l.url.path) }), first_link(own, { l => ground.rx.of(r"^(?:pricing|plans(?: & pricing)?|see plans)$", "i").test(l.words) }))
+    let away: Vec<Link> = [l.clone() for l in own if l.url.path != "/" || ground.text.without_start(l.url.host, "www.") != domain]
+    let begins = ground.rx.of(r"\b(?:get started|start|sign ?up|try|join|free trial|create (?:an |your )?account|subscribe|shop now|buy now|order now|get the app|get .{0,20}free)\b", "i")
+    let by_words = first_link(away, { l => begins.test(l.words) && ground.text.units(l.words) < 60 && pricing != .Some(clean(l.url)) })
+    let by_path = first_link(away, { l => ground.rx.of(r"\/(?:sign-?up|register|start|get-started|onboarding|join|trial|subscribe|checkout|quiz)(?:\/|$)", "i").test(l.url.path) })
+    let by_shop = first_link(away, { l => ground.rx.of(r"^(?:shop|buy|order|book|see)\b.{0,30}$", "i").test(l.words) })
+    let accounts: Map<str, str> = Map.new()
+    for n in NETWORKS { for l in links { if account_at(l.url) is .Some((on, at)) && on == n { accounts.insert(n.id(), at.clone()); break } } }
+    .{ pricing, start: read.or(read.or(by_words, by_path), by_shop), app: first_link(links, { l => l.url.host == "apps.apple.com" && ground.rx.of(r"\/id\d+", "").test(l.url.path) }), accounts }
+}
+priv fn first_link(all: [Link], is_one: |Link| -> bool from { is_one }) -> Option<str> { for l in all { if is_one(l) { return .Some(clean(l.url)) } }; .None }

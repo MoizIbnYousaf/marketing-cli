@@ -1,0 +1,42 @@
+/// Postiz for Studio's own pages: whether it takes the key, what is connected there and what it has waiting. How it is
+/// asked is in [[core.postiz_client]]. The words are Studio's own, since it names its Settings and no command.
+namespace server.postiz
+
+pub bundle Here = { core.Place, server.settings.Shell, ground.cmem.CMemory, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, std.sys.Fs }
+
+pub struct No { pub kind: str, pub why: str }
+
+/// The settings of the project cannot be read, so nobody can say whether there is a key.
+priv fn setting(name: str) -> str needs { core.Place, server.settings.Shell, std.sys.Fs } fails { No } {
+    server.settings.value(name) catch { r => fail No { kind: "settings-unreadable", why: r.message } } ?? ""
+}
+priv fn base() -> str needs { core.Place, server.settings.Shell, std.sys.Fs } fails { No } { let set = setting("POSTIZ_API_BASE")?; if set == "" { core.postiz_client.USUAL } else { set } }
+
+pub fn read(path: str) -> std.json.Value needs { Here } fails { No } {
+    let d = core.postiz_client.door(setting("POSTIZ_API_KEY")?, base()?)
+    provide { core.calls.Kept, core.calls.Https } { d.read(path) catch { no => fail No { kind: kind(no.kind), why: words(no) } } }
+}
+
+priv fn kind(k: core.postiz_client.Kind) -> str {
+    match k { .NoKey => "auth-missing", .BadKey => "auth-invalid", .NoPlan => "subscription-required", .TooMany => "rate-limited", .Refused => "bad-request", .Broken => "server-error", .NotReached | .NoAnswer => "network" }
+}
+priv fn words(n: core.postiz_client.No) -> str {
+    match n.kind {
+        .NoKey => "POSTIZ_API_KEY is not set. Add it to .env.local or the settings panel."
+        .BadKey => "Invalid POSTIZ_API_KEY (${n.said}). Verify the key in Postiz UI \u{2192} Settings \u{2192} API."
+        .NoPlan => "Hosted Postiz requires an active subscription (${n.said}). Upgrade at https://postiz.com/pricing or self-host."
+        .TooMany => if n.wait_s == "" { "Postiz rate limit (30 posts/hour per org). Retry later." } else { "Postiz rate limit (30 posts/hour per org) -- retry in ${n.wait_s}s." }
+        .Refused => "Postiz rejected request (HTTP ${n.status}): ${n.said}."
+        .Broken => "Postiz server error (HTTP ${n.status}): ${n.said}. Retry; if persistent, check POSTIZ_API_BASE."
+        .NotReached | .NoAnswer => "Network error contacting Postiz: ${ground.text.without_end(n.said, ".")}. Verify POSTIZ_API_BASE and connectivity."
+    }
+}
+
+/// Each step of the way to it, as far as it goes. JSON.
+pub fn checked() -> str needs { Here } {
+    let (key, at) = try { (setting("POSTIZ_API_KEY")?, base()?) } catch {
+        No { why, .. } => return std.json.encode(core.postiz_client.Checked { configured: false, base: core.postiz_client.USUAL, providers: [], checks: [core.postiz_client.Check { name: "api-key", status: "fail", detail: why }] })
+    }
+    let d = core.postiz_client.door(key, at)
+    provide { core.calls.Kept, core.calls.Https } { std.json.encode(core.postiz_client.checked(mut d, at, { no => words(no) })) }
+}

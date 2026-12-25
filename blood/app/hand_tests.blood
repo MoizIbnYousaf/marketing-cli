@@ -1,0 +1,97 @@
+/// A decision is only what the store says afterwards. The screen proves nothing.
+namespace studio
+
+/// A Studio that takes nothing from this window, only from its own page.
+pub layer OnItsPage: Hand {
+    fn decide(_what: Decision) -> Option<Word> { .Some(.OnPage) }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+/// A stand-in that keeps the posts, and does with them what was decided.
+priv service Store {
+    fn put(posts: Vec<Post>)
+    fn posts() -> Vec<Post>
+}
+
+priv layer Kept: Store, Hand {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<Post>>> = std.sync.Shared.new_mutex<Vec<Post>>([])
+    fn put(all: Vec<Post>) { std.sync.Shared.with_mutex<Vec<Post>, ()>(kept, |mut p: Vec<Post>| { p = all.clone() }) }
+    fn posts() -> Vec<Post> { std.sync.Shared.with_mutex<Vec<Post>, Vec<Post>>(kept, |mut p: Vec<Post>| -> Vec<Post> { p.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        std.sync.Shared.with_mutex<Vec<Post>, Option<Word>>(kept, |mut all: Vec<Post>| -> Option<Word> {
+            let id = what.post() ?? 0
+            let .Some(at) = all.find_index({ p => p.id == id }) else { return .Some(.No { why: "It is gone." }) }
+            match what {
+                .Approve { rev, .. } => {
+                    if all[at].rev != rev { return .Some(.Changed) }
+                    all[at].status = .Scheduled
+                }
+                .Skip { .. } => all[at].status = .Idea
+                .Edit { text, .. } => { all[at].versions[0].text = text.clone(); all[at].rev += 1 }
+                _ => return .None
+            }
+            .Some(.Kept { problem: .None })
+        })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+test "a yes is kept, and the store says so" {
+    provide { Kept } {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        Store.put(s.home.posts)
+        push(mut s, "Approve")
+        assert Store.posts()[0].status == .NeedsYou
+        s.hand_over()
+        assert Store.posts()[0].status == .Scheduled && s.home.posts[0].status == .Scheduled
+        assert s.asks.contains(.Posts)
+    }
+}
+
+test "a yes to words that have changed since is not kept, and the card is as it was" {
+    provide { Kept } {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        Store.put([Post { rev: 9, ..s.home.posts[0].clone() }])
+        push(mut s, "Approve")
+        s.hand_over()
+        assert Store.posts()[0].status == .NeedsYou && s.home.posts[0].status == .NeedsYou
+        assert (s.desk.troubles.lookup(1) ?? "").starts_with("This changed")
+    }
+}
+
+test "what a service is asked about first stays open until the word comes" {
+    provide { Kept } {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        Store.put(s.home.posts)
+        s.decide(.Move { post: 1, due_at: "2026-12-28T18:00:00Z" }, .Some(s.home.posts[0].clone()))
+        s.hand_over()
+        assert s.waiting.len() == 1 && s.desk.troubles.lookup(1) is .None
+    }
+}
+
+test "beside the Studio of today every decision leaves the card as it was, and says where it is taken" {
+    provide { OnItsPage } {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        for name in ["Approve", "Skip"] {
+            push(mut s, name)
+            s.hand_over()
+            assert s.home.posts[0].status == .NeedsYou
+            let (why, press) = s.trouble_of(s.home.posts[0])
+            assert why == .Some(PAGE_ONLY.clone())
+            assert press.len() == 1 && press[0].name == "Open its page"
+        }
+        on(mut s, .Give { to: "codex" }, mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert s.kept == .Some(PAGE_ONLY.clone())
+    }
+}
+
+test "what was written to the CMO comes back when it is not kept" {
+    provide { OnItsPage } {
+        let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+        s.reply(1, "Shorter, please.")
+        s.hand_over()
+        assert s.desk.writing.lookup(1) == .Some("Shorter, please.")
+        assert s.home.posts[0].status == .NeedsYou && s.request(1) is .None
+    }
+}

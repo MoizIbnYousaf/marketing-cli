@@ -1,0 +1,203 @@
+/// The small tools of others under `tools/clis`, such as Dub, Resend or Paddle: what each of their commands does out
+/// there, how one is started, and what the person hears before it changes, sends or spends something.
+namespace core.tools
+
+pub const FOLDER: str = "tools/clis"
+/// The tools stop by themselves after ten minutes at the most.
+const LONGEST_MS: u64 = 660_000
+
+@derive(std.Json)
+struct List { tools: Vec<Tool> }
+/// `commands`: for the words of each command `reads`, `changes`, `sends` or `spends`. A `*` stands for an id between them.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Tool { pub name: str, pub file: str, pub env: Vec<str>, pub optional_env: Vec<str> = [], pub description: str, pub commands: std.json.Value }
+
+pub fn all(package: str) -> Vec<Tool> needs { std.sys.Fs } fails { core.Refusal } {
+    let list = ground.js.decoded<List>(core.disk.text("$package/$FOLDER/manifest.json")? ?? "") ?? fail core.io("$FOLDER/manifest.json", "The list of tools is missing or broken. Install marketing-cli again")
+    list.tools
+}
+
+/// The words of a command and its flags, read the way the tools read them, so that both see the same command.
+pub struct Asked { pub words: Vec<str>, pub flags: Map<str, str> }
+pub fn asked(tool: str, args: [str]) -> Asked {
+    let a = Asked { words: [], flags: Map.new() }
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        i += 1
+        if ground.text.after(word, "--") is .Some(name) {
+            let takes = i < args.len() && args[i] != "" && !args[i].starts_with("--") && !(tool == "google-ads" && name == "dry-run")
+            a.flags.insert(name, if takes { args[i].clone() } else { "" })
+            if takes { i += 1 }
+        } else { a.words.push(word.clone()) }
+    }
+    a
+}
+
+/// `.None`: it only reads, and needs no yes. A command that the list does not know counts as the strictest.
+pub fn Tool.kind(t: Tool, words: [str]) -> Option<core.gate.Kind> {
+    if words.is_empty() { return .None }
+    let .Object { keys, values } = t.commands else { return .Some(.Spends) }
+    for i in 0..keys.len() {
+        let parts: Vec<str> = [p.clone() for p in keys[i].split(" ")]
+        let fits = for n in 0..parts.len() { if parts[n] != "*" && (n >= words.len() || parts[n] != words[n]) { break false } } else { true }
+        if fits { return match values[i].as_str() ?? "" { "reads" => .None, "changes" => .Some(.Changes), "sends" => .Some(.Sends), _ => .Some(.Spends) } }
+    }
+    .Some(.Spends)
+}
+
+// --- Starting one
+
+/// `js`: Bun or Node, which the tools are written for. `env`: all the settings that a tool gets.
+pub struct Runner { pub js: str, pub folder: str, pub env: Vec<str> }
+pub struct Failed { pub why: str }
+
+pub fn Runner.path(r: Runner, t: Tool) -> str { "${r.folder}/${t.file}" }
+
+/// What it prints.
+pub fn Runner.call(r: Runner, t: Tool, args: [str]) -> str needs { std.sys.Process } fails { Failed } {
+    let all: Vec<str> = [r.path(t)]
+    for a in args { all.push(a.clone()) }
+    let ran = ground.programs.run(r.js, all, LONGEST_MS, .Some(r.env.clone()))
+    if ran.code == .Some(0) { return ran.out }
+    let said = if ground.text.trim(ran.err) != "" { ran.err } else { ran.out }
+    fail Failed { why: if ground.text.trim(said) != "" { ground.text.trim(said) } else if ran.code is .Some(n) { "exit $n" } else { "${t.name} stopped before it said anything. Look at ${t.name} itself before you try again" } }
+}
+
+/// The answer of a question, or `.Null`: whoever asks says that it could not be read.
+priv fn Runner.read(r: Runner, t: Tool, args: [str]) -> std.json.Value needs { std.sys.Process } {
+    ground.js.or_null(r.call(t, args) catch { Failed { .. } => return .Null })
+}
+
+// --- What the person hears
+
+/// All that would leave, from the tool's own dry run. `keys`: what the settings say for the names in `t.env` and `t.optional_env`.
+pub fn Runner.leaves(r: Runner, t: Tool, kind: core.gate.Kind, a: Asked, args: [str], keys: Vec<str>) -> core.yes.Leaving needs { ground.hash.CommonCrypto, std.sys.Process } fails { Failed } {
+    let dry = args.to_vec()
+    dry.push("--dry-run")
+    let said = r.call(t, dry)?
+    let request = ground.js.or_null(said)
+    let method = core.shape.said(request, "method")
+    // Without a request nobody could see what they say yes to.
+    if method == "" { fail Failed { why: if ground.text.trim(said) == "" { "${t.name} did not say what it would do" } else { ground.text.trim(said) } } }
+    let parts: Map<str, str> = Map.new()
+    parts.insert("request", "$method ${core.shape.said(request, "url")}")
+    let body = core.shape.child(request, "body")
+    for name in core.shape.names(body) { parts.insert("with $name", in_text(core.shape.child(body, name))) }
+    // A broadcast stands at Resend already, and the command names only its id.
+    if t.name == "resend" && kind == .Sends && a.words[0] == "broadcasts" {
+        let it = r.read(t, ["broadcasts", "get", a.words.get_cloned(2) ?? ""])
+        parts.insert("broadcast", if it is .Null { "It could not be read. Look at it in Resend before you say yes." } else { in_text(it) })
+    }
+    if kind == .Spends { parts.insert("costs", r.costs(t, a)) }
+    // A short mark of the keys, never the keys: another key is another account.
+    parts.insert("key", "the one marked ${ground.hash.sha256(std.bytes.of_str(std.text.join(keys, "\n")))[0..8]}")
+    .{ what: "${t.name} ${std.text.join(a.words, " ")}", parts }
+}
+
+/// Why this may not go to whoever it names: they asked to be left alone. A broadcast names nobody: its list and who left it
+/// are kept at Resend.
+pub fn who_said_no(root: str, l: core.yes.Leaving) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    core.left_alone.no_from(root, [l.parts.lookup("with $name") ?? "" for name in ["to", "cc", "bcc"]])
+}
+
+priv fn in_text(v: std.json.Value) -> str { v.as_str() ?? ground.js.compact(v) }
+
+/// The command for the record, without a private address or a key.
+pub fn in_words(t: Tool, args: [str]) -> str {
+    let secret = ground.rx.of("secret|key$$", "")
+    let out: Vec<str> = [t.name.clone()]
+    for i in 0..args.len() { out.push(if i > 0 && secret.test(args[i - 1]) { "(a key)" } else { ground.text.first_units(without_addresses(args[i]), 80) }) }
+    std.text.join(out, " ")
+}
+pub fn without_addresses(text: str) -> str { ground.rx.of(r#"(?<![^\s<>,"'])[^\s<>,"']+@[^\s<>,"']+"#, "g").replace_all(text, { _ => "(an address)" }) }
+
+// --- What it costs
+
+/// An amount that nobody can tell beforehand is said to be one.
+const UNKNOWN: str = "It costs money, and how much could not be read. Look it up before you say yes."
+
+/// In words, for the yes. Where the command does not say it, the tool is asked.
+priv fn Runner.costs(r: Runner, t: Tool, a: Asked) -> str needs { std.sys.Process } {
+    let id = a.flags.lookup("id") ?? ""
+    let status = a.flags.lookup("status")
+    match "${t.name} ${a.words.get_cloned(0) ?? ""} ${a.words.get_cloned(1) ?? ""}" {
+        "google-ads budgets update" => if a.flags.lookup("amount") is .Some(n) && n != "" { "Up to $n a day, in the currency of the ads account." } else { UNKNOWN }
+        "google-ads campaigns enable" => google(r.read(t, ["campaigns", "list"]), id)
+        "meta-ads campaigns create" => if (status ?? "PAUSED") != "PAUSED" { "What its ad sets may spend. A new campaign has none yet." } else { "Nothing while it is paused, and it starts paused." }
+        "meta-ads campaigns update" => {
+            if status != .Some("ACTIVE") { return "Nothing. It does not run while it is not active." }
+            let ask = ["campaigns", "list"].to_vec()
+            if a.flags.lookup("account-id") is .Some(account) && account != "" { ask.push("--account-id"); ask.push(account) }
+            meta(r.read(t, ask), id)
+        }
+        "paddle subscriptions update" => "A change of plan can charge the customer or give them credit. Paddle works out how much, and this command cannot say it before."
+        "paddle subscriptions resume" => billed(r.read(t, ["subscriptions", "get", "--id", id]))
+        "paddle transactions create" => "The customer is asked to pay the prices named in items. You pay nothing."
+        "paddle adjustments create" => refund(ground.js.or_null(a.flags.lookup("items") ?? "[]"), r.read(t, ["transactions", "get", "--id", a.flags.lookup("transaction-id") ?? ""]))
+        _ => if t.name == "dataforseo" { "A small amount from your DataForSEO balance. DataForSEO says how much only afterwards." } else { UNKNOWN }
+    }
+}
+
+/// A number that one service writes as text and another as a number.
+priv fn number(v: std.json.Value, key: str) -> Option<f64> { if core.shape.number(v, key) is .Some(n) { .Some(n) } else { ground.text.number(core.shape.said(v, key)) } }
+
+/// Google streams its answer: a list of parts, each with some of the rows.
+priv fn google(answer: std.json.Value, id: str) -> str {
+    let parts: Vec<std.json.Value> = if answer is .List { .. } { core.shape.items(answer) } else { [answer.clone()] }
+    for p in parts {
+        for row in core.shape.list(p, "results") {
+            let campaign = core.shape.child(row, "campaign")
+            let own = if core.shape.text(campaign, "id") is .Some(text) { text } else if core.shape.number(campaign, "id") is .Some(n) { ground.js.float_text(n) } else { "" }
+            if own != id || id == "" { continue }
+            if number(core.shape.child(row, "campaignBudget"), "amountMicros") is .Some(micros) && micros > 0.0 { return "Up to its daily budget of ${ground.js.float_text(micros / 1_000_000.0)} a day, in the currency of the ads account." }
+            return UNKNOWN
+        }
+    }
+    UNKNOWN
+}
+
+priv fn meta(answer: std.json.Value, id: str) -> str {
+    for c in core.shape.list(answer, "data") {
+        if core.shape.said(c, "id") != id || id == "" { continue }
+        let .Some(daily) = core.shape.text(c, "daily_budget") else { return "The campaign has no daily budget of its own. What it spends stands in its ad sets." }
+        return "Up to its daily budget of $daily a day, in the smallest unit of the ad account's currency, such as cents."
+    }
+    UNKNOWN
+}
+
+priv fn billed(answer: std.json.Value) -> str {
+    let prices: Vec<str> = []
+    for item in core.shape.list(core.shape.child(answer, "data"), "items") {
+        let price = core.shape.child(core.shape.child(item, "price"), "unit_price")
+        let amount = money(core.shape.said(price, "amount"), core.shape.said(price, "currency_code")) ?? return UNKNOWN
+        prices.push("$amount times ${ground.js.float_text(number(item, "quantity") ?? 1.0)}")
+    }
+    if prices.is_empty() { UNKNOWN } else { "The customer is billed ${std.text.join(prices, " and ")}, before tax." }
+}
+
+priv fn refund(items: std.json.Value, answer: std.json.Value) -> str {
+    let sale = core.shape.child(answer, "data")
+    let currency = core.shape.said(sale, "currency_code")
+    let parts: Vec<str> = [if core.shape.said(i, "type") == "full" { "all of one item" } else { money(core.shape.said(i, "amount"), currency) ?? "an amount that could not be read" } for i in core.shape.items(items)]
+    let total = money(core.shape.said(core.shape.child(core.shape.child(sale, "details"), "totals"), "total"), currency)
+    "${if parts.is_empty() { "An amount that could not be read" } else { std.text.join(parts, " and ") }} goes back, from a sale of ${total ?? "an amount that could not be read"}."
+}
+
+/// The currencies that Paddle bills in, those with hundredths and those without.
+const HUNDREDTHS: [str; 32] = [
+    "AED", "ARS", "AUD", "BRL", "CAD", "CHF", "CNY", "COP", "CZK", "DKK", "EUR", "GBP", "HKD", "HUF", "ILS", "INR"
+    "MXN", "NOK", "NZD", "PEN", "PLN", "RON", "RUB", "SAR", "SEK", "SGD", "THB", "TRY", "TWD", "UAH", "USD", "ZAR"
+]
+const WHOLE: [str; 4] = ["CLP", "JPY", "KRW", "VND"]
+
+/// Paddle gives amounts in the smallest unit: `1200` and `USD` are USD 12.00. `.None` for what cannot be told for sure.
+pub fn money(amount: str, currency: str) -> Option<str> {
+    if !ground.text.is_digits(amount) || amount.len() > 15 { return .None }
+    let n = ground.text.count(amount) ?? return .None
+    if WHOLE.any({ c => c == currency }) { return .Some("$currency ${core.say.commas(n.to_f64())}") }
+    if !HUNDREDTHS.any({ c => c == currency }) { return .None }
+    let cents = n % 100
+    .Some("$currency ${core.say.commas((n / 100).to_f64())}.${if cents < 10 { "0" } else { "" }}$cents")
+}

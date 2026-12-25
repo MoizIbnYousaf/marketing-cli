@@ -1,0 +1,29 @@
+/// What the person can let Studio do by itself each week: read the site, which is free, and look up its places when
+/// their price fits the monthly limit.
+namespace core.seo
+
+/// `site`: the check to make, when the last one is a week old. `places`: the same for the places.
+pub struct Due { pub site: Option<Plan>, pub places: bool }
+
+/// Nothing while they have not turned it on, or have named no site.
+pub fn due(root: str) -> Due needs { Knows, std.sys.Clock } fails { core.Refusal } {
+    let s = read(root)?
+    if !s.weekly || s.site is .None { return .{ site: .None, places: false } }
+    let site: Option<Plan> = if HEALTH.last<Health>(root)? is .Some(h) && !is_old(h.at) { .None } else { .Some(plan_check(root, .None, USUAL_PAGES, true)?) }
+    let looked = PLACES.last<Places>(root)?
+    .{ site, places: s.searches.len() > 0 && !(looked is .Some(p) && !is_old(p.at)) }
+}
+
+/// What they are shown before an agent may pass on their yes to it.
+pub fn weekly_leaves(root: str) -> core.yes.Leaving needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    let parts: Map<str, str> = Map.new()
+    parts.insert("does", "Reads your site each week for free, and looks up your places, while Studio is open")
+    parts.insert("site", s.site.clone() ?? "none yet")
+    if s.searches.len() > 0 {
+        parts.insert("searches", std.text.join(s.searches, ", "))
+        let price = price_of(.Places, s)?
+        parts.insert("costs", price.say.clone())
+    }
+    .{ what: "The weekly look at Search", parts }
+}

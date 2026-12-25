@@ -1,0 +1,168 @@
+/// `mktg voice`: the brand speaks, on the person's own ElevenLabs account. The rules are [[core.voice]].
+namespace mktg.voice
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mktg.shell.Here } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? ""
+    c.no_more_than(if what == "list" { 1 } else { 2 }) catch { r => fail core.invalid(r.message, ["Put words with spaces in quotes"]) }
+    match what {
+        "" => status(c)?
+        "list" => list(c)?
+        "use" => use_one(c)?
+        "say" => say(c)?
+        _ => fail core.invalid("Unknown subcommand ${std.json.encode(what.clone())}", ["mktg voice | voice say <text or file> --out <path>.mp3 | voice list | voice use <voice id>"])
+    }
+}
+
+priv fn done<T: std.Json>(move answer: T, display: str, help: Vec<str>) -> mktg.output.Done { .{ json: ground.js.compact(ground.js.of(answer)), display: .Some(display.clone()), help: help.clone() } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Status { connected: bool, @std.Json(omit_empty) account: Option<core.elevenlabs.Account>, @std.Json(omit_empty) why: Option<str>, brand_voice: Option<core.voice.Brand>, @std.Json(omit_empty) warnings: Option<Vec<str>> }
+
+priv fn warnings(a: core.elevenlabs.Account) -> Vec<str> { if a.plan == "free" { ["This is ElevenLabs' free plan. It does not allow commercial use, and marketing is commercial."] } else { [] } }
+
+priv fn status(c: mktg.call.Call) -> mktg.output.Done needs { core.elevenlabs.Reach, std.sys.Fs } fails { core.Refusal } {
+    let brand = core.voice.of(c.shared.cwd)?
+    let speaks = "Brand voice: ${if brand is .Some(b) { b.words() } else { "not chosen yet" }}"
+    let choose: Vec<str> = if brand is .Some(_) { [] } else { ["mktg voice list --json", "mktg voice use <voice id>"] }
+    let a = core.elevenlabs.account() catch { r => {
+        if r.code != "NOT_CONNECTED" { fail r }
+        let help = r.fixes.clone()
+        for h in choose { help.push(h.clone()) }
+        return done(Status { connected: false, account: .None, why: .Some(r.message.clone()), brand_voice: brand, warnings: .None }, "${r.message}\n$speaks", help)
+    } }
+    let warned = warnings(a)
+    let until = if a.resets_at is .Some(at) { " until ${at[0..10]}" } else { "" }
+    let lines: Vec<str> = ["ElevenLabs is connected (${a.plan}). ${core.say.commas(a.left)} of ${core.say.commas(a.limit)} characters are left$until.", speaks]
+    for w in warned { lines.push(w.clone()) }
+    done(Status { connected: true, account: .Some(a), why: .None, brand_voice: brand, warnings: .Some(warned) }, std.text.join(lines, "\n"), choose)
+}
+
+@derive(std.Json)
+struct Found { voices: Vec<core.elevenlabs.Voice> }
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { core.elevenlabs.Reach } fails { core.Refusal } {
+    let voices = core.elevenlabs.voices(c.text("--find") ?? "")?
+    let lines: Vec<str> = ["${c.shared.bold(v.name)}  ${v.id}\n  ${v.about}\n  ${c.shared.dim(v.sample ?? "no sample")}" for v in voices]
+    done(Found { voices }, if lines.len() > 0 { std.text.join(lines, "\n") } else { "No voice was found." }, ["mktg voice use <voice id>"])
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Chosen { brand_voice: core.voice.Brand, before: Option<core.voice.Brand>, checked: bool, dry_run: bool }
+
+priv fn use_one(c: mktg.call.Call) -> mktg.output.Done needs { core.elevenlabs.Reach, std.sys.Fs } fails { core.Refusal } {
+    let id = c.words.get_cloned(1) ?? ""
+    if !ground.rx.of("^[A-Za-z0-9_-]{1,64}$$", "").test(id) { fail core.invalid("Say which voice, by its id.", ["Ids: mktg voice list --json"]) }
+    let settings = core.voice.settings({ name => c.text("--$name") })?
+    let confirm = c.has("--confirm")
+    // One that cannot be read is replaced by a new choice, and only then.
+    let before = core.voice.of(c.shared.cwd) catch { r => if confirm { .None } else { fail r } }
+    let b = core.voice.Brand { id: id.clone(), name: core.calls.said(c.text("--name") ?? ""), model: c.text("--model") ?? core.voice.USUAL_MODEL, settings }
+    let checked = core.elevenlabs.has_key()
+    if checked {
+        let there = core.elevenlabs.voice(id)?
+        let _ = core.voice.model_for(b.model, b.settings, core.elevenlabs.models()?)?
+        if b.name == "" { b.name = there.name.clone() }
+    } else if b.name == "" { fail core.invalid("Without a key mktg cannot look this voice up, so say what it is called.", ["mktg voice use $id --name <name>"]) }
+    if !c.shared.dry {
+        if before is .Some(old) && !confirm { fail core.invalid("The brand already speaks with ${old.words()}. Add --confirm to replace it.", []) }
+        b.save(c.shared.cwd)?
+    }
+    let words = if c.shared.dry { "The brand would speak with ${b.words()}." } else { "The brand speaks with ${b.words()}. Saved in ${core.voice.FILE}." }
+    done(Chosen { brand_voice: b, before, checked, dry_run: c.shared.dry }, words, [])
+}
+
+// --- Speaking
+
+/// A file to write. `shown`: from the project's folder on.
+struct Target { path: str, shown: str, is_there: bool }
+
+priv fn target(c: mktg.call.Call, given: str) -> Target needs { std.sys.Fs } fails { core.Refusal } {
+    let path = in_project(c, given) catch { r => fail core.invalid(r.message, ["Give a path inside the project"]) }
+    let there = core.disk.exists(path)
+    if there && !core.disk.is_file(path) { fail core.invalid("$given is not a file, so it cannot be replaced.", []) }
+    Target { path, shown: std.path.normalize(given), is_there: there }
+}
+priv fn in_project(c: mktg.call.Call, given: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    try {
+        core.say.refuse_control(given, "path")?
+        core.say.refuse_encoded(given, "")?
+        std.path.normalize(ground.inside.path(c.shared.cwd, given)?)
+    } catch { ground.inside.Outside { why } => fail core.invalid("$given: $why", []), core.Refusal { message, .. } => fail core.invalid("$given: $message", []) }
+}
+
+/// The words to speak: what was typed, or what is in the file it names.
+priv fn words(c: mktg.call.Call, given: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let text = if ground.rx.of("\\.(txt|md)$$", "i").test(given) {
+        core.disk.text(in_project(c, given)?)? ?? fail core.not_found(given, ["Words that end in .txt or .md are read as a file name"])
+    } else { given.clone() }
+    if ground.text.trim(text) == "" { fail core.invalid("There are no words to speak.", []) }
+    ground.text.trim(text)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Spoke {
+    voice: core.voice.Brand, files: Vec<str>, characters: u64, parts: u64, warnings: Vec<str>, dry_run: bool
+    /// `used` and `seconds` afterwards, `uses` and `needs_confirm` for `--dry-run`. `used` is null when ElevenLabs did not say.
+    @std.Json(omit_empty) used: Option<std.json.Value>, @std.Json(omit_empty) seconds: Option<f64>, @std.Json(omit_empty) uses: Option<f64>, left: f64
+    @std.Json(omit_empty) needs_confirm: Option<Vec<str>>
+}
+
+priv fn say(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mktg.shell.Here } fails { core.Refusal } {
+    let .Some(given) = c.words.get_cloned(1) else { fail core.invalid("Say what to speak: the words, or a .txt or .md file.", ["mktg voice say script.txt --out audio/launch.mp3"]) }
+    let out = c.text("--out") ?? ""
+    let end = ground.rx.of("\\.mp3$$", "i")
+    if !end.test(out) { fail core.invalid("Say where to write it: --out <path>.mp3", []) }
+    let targets: Vec<Target> = [target(c, out)?]
+    if c.has("--captions") { targets.push(target(c, end.replace_all(out, { _ => ".srt" }))?) }
+    let text = words(c, given)?
+    let .Some(brand) = core.voice.of(c.shared.cwd)? else {
+        fail core.Refusal {
+            code: "NO_BRAND_VOICE", exit: 1, message: "The brand has no voice yet. The person chooses it, not you."
+            fixes: ["mktg voice list --json, then let them listen to two or three samples", "mktg voice use <voice id>"]
+        }
+    }
+    let p = core.voice.planned(c.shared.cwd, brand, text)?
+    let left = p.account.left
+    let costs: Vec<str> = []
+    let uses = core.say.commas(p.uses)
+    if p.uses > core.voice.ASK_ABOVE { costs.push("It uses about $uses characters, which is more than ${core.say.commas(core.voice.ASK_ABOVE)}.") }
+    if p.uses > left { costs.push("It uses about $uses characters and ${core.say.commas(left)} are left this month. ElevenLabs may stop halfway, or charge for more.") }
+    let replaces: Vec<str> = ["It replaces ${t.shown}." for t in targets if t.is_there]
+    let warned = warnings(p.account)
+    if p.paid > 0 { warned.push("${p.paid} of ${p.parts.len()} parts are paid for already and are used again.") }
+    let about = Spoke { voice: brand.clone(), files: [t.shown.clone() for t in targets], characters: p.characters, parts: p.parts.len(), warnings: warned.clone(), dry_run: c.shared.dry, used: .None, seconds: .None, uses: .None, left, needs_confirm: .None }
+    if c.shared.dry {
+        let needs = costs.clone()
+        for r in replaces { needs.push(r.clone()) }
+        let lines: Vec<str> = ["It would use about $uses of the ${core.say.commas(left)} characters left, and write ${std.text.join(about.files.clone(), " and ")}."]
+        for all in [needs.clone(), warned] { for l in all { lines.push(l.clone()) } }
+        about.uses = .Some(p.uses)
+        about.needs_confirm = .Some(needs)
+        return done(about, std.text.join(lines, "\n"), [])
+    }
+    if costs.is_empty() && replaces.len() > 0 && !c.has("--confirm") { fail core.invalid("${std.text.join(replaces, " ")} Ask the person, then add --confirm.", ["--dry-run shows this without spending anything"]) }
+    let srt: Option<str> = if targets.len() > 1 { .Some(targets[1].path.clone()) } else { .None }
+    let made = if costs.is_empty() { p.made(targets[0].path, srt)? } else {
+        let parts: Map<str, str> = Map.new()
+        parts.insert("text", text)
+        parts.insert("voice", brand.words())
+        parts.insert("costs", std.text.join(costs, " "))
+        if replaces.len() > 0 { parts.insert("files", std.text.join(replaces, " ")) }
+        let yes = core.gate.Ask {
+            place: .Project { root: c.shared.cwd.clone() }, subject: "voice say $out", kind: .Spends, say: "Shall I have this spoken by ElevenLabs? The line above says what it takes."
+            about: ["$out, spoken by ElevenLabs with ${brand.name}"]
+        }.granted(c.yes(), { => .Ok(core.gate.Seen { leaves: [.{ what: out.clone(), parts: parts.clone() }] }) })?
+        let made = try p.made(targets[0].path, srt)
+        yes.came(match made { .Ok(m) => "${ground.js.float_text(m.seconds)} seconds of speech.", .Err(r) => r.message.clone() })
+        made?
+    }
+    about.used = .Some(if made.used is .Some(n) { ground.js.number(n) } else { .Null })
+    about.seconds = .Some(made.seconds)
+    about.left = std.f64.max(0.0, left - (made.used ?? p.uses))
+    let lines: Vec<str> = ["${std.text.join(about.files.clone(), " and ")}: ${ground.js.float_text(made.seconds)} seconds with ${brand.name}. About ${core.say.commas(about.left)} characters are left."]
+    for w in warned { lines.push(w.clone()) }
+    done(about, std.text.join(lines, "\n"), [])
+}

@@ -1,0 +1,54 @@
+/// What Home says above its posts, and which of them it shows.
+namespace studio
+
+priv fn said(s: Studio) -> str { std.text.join([b.text.clone() for b in s.notice(s.on_the_desk())], "") }
+
+test "the posts come together with the rules, or with what is wrong" {
+    let s = answered([post(1, .NeedsYou, [version("x", "Hello")])])
+    assert spoken(s, 1280.0, 860.0).any { line => line.contains("Approve") }
+    s.home.has_rules = false
+    assert said(s) == "" && !spoken(s, 1280.0, 860.0).any { line => line.contains("Approve") }
+    s.is_slow = true
+    assert said(s) == "Getting your posts"
+    let _ = s.misread.insert(Ask.Rules.path(), "The rules cannot be read.")
+    assert said(s) == "The rules cannot be read. Try again"
+}
+
+test "a platform without an account is named until none of its posts wait" {
+    let s = answered([post(1, .NeedsYou, [version("x", "Hello")]), post(2, .Scheduled, [version("linkedin", "Hello")])])
+    s.home.rules = [rule("x", .None), rule("linkedin", .Some("typefully"))]
+    assert said(s) == "X is not connected, so posts wait here after you approve. Connect"
+    s.home.posts[0].status = .Scheduled
+    assert said(s) == ""
+    s.home.posts[0].delivery = [there("x", "no_account", .None)]
+    assert said(s) == "X is not connected, so posts wait here after you approve. Connect"
+}
+
+test "with nothing to do, the next post to leave by itself is named" {
+    let own = post(1, .Scheduled, [version("reddit", "Hello")])
+    own.due_at = .Some("2026-12-23T18:00:00Z")
+    own.delivery = [there("reddit", "waits", .Some("post"))]
+    let late = post(2, .Scheduled, [version("x", "Hello")])
+    late.due_at = .Some("2026-12-23T10:00:00Z")
+    let s = answered([own, late])
+    assert said(s) == "Nothing needs you right now. "
+    let next = post(3, .Scheduled, [version("x", "Hello")])
+    next.due_at = .Some("2026-12-24T09:00:00Z")
+    next.title = "The winter roast"
+    s.home.posts.push(next)
+    assert said(s) == "Nothing needs you right now. Next out: The winter roast, tomorrow at 9:00\u{A0}AM"
+}
+
+test "a pill shows fewer posts, and none of them differently" {
+    let s = answered([post(1, .NeedsYou, [version("linkedin", "Hello"), version("x", "Hi")]), post(2, .NeedsYou, [version("linkedin", "Hello")])])
+    s.only = .Some("x")
+    assert [p.id for p in s.on_the_desk() if s.shows(p)] == [1u64]
+    assert s.shown(s.home.posts[0]) == 0
+}
+
+test "a chosen platform stays among the pills when its last post is gone" {
+    let s = answered([post(1, .Scheduled, [version("x", "Hello")]), post(2, .NeedsYou, [version("threads", "Hello")])])
+    assert s.waiting_on() == ["threads"]
+    s.only = .Some("x")
+    assert s.waiting_on() == ["x", "threads"]
+}

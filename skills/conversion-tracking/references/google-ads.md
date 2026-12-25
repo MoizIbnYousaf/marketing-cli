@@ -24,7 +24,7 @@ Prerequisites: Google Ads access (user drives account UI), the tool key from `..
 
 ### Auto-Tagging and Enhanced Conversions
 - **Auto-tagging (mandatory):** Admin > Account settings > Auto-tagging = **On**. Without it, `?gclid=` is missing and click attribution/offline imports fail.
-- **Enhanced Conversions (free browser-side next step):** Enable on the conversion action and pass normalized user-provided data (`em`/`pn`) via GTM or `gtag`. Browser-side EC still loses 10 to 30% to blockers/ITP; see `server-side.md` for backend sends.
+- **Enhanced Conversions (free browser-side next step):** Enable on the conversion action and pass normalized user-provided data (`em`/`pn`) via GTM or `gtag`. Browser-side EC still loses some to blockers/ITP; see `server-side.md` for backend sends.
 
 ### Verification Order
 1. **Tag Assistant** confirms tag execution on the real event.
@@ -78,7 +78,7 @@ Other surfaces: Tag Diagnostics (`excellent/good/needs attention/urgent`), separ
 - **A. Missing / never firing:** `A1` not installed on landing/thank-you; `A2` removed during redesign/deploy; `A3` GTM changes unpublished; `A4` wrong ID/label; `A5` wrong account/MCC; `A6` Rocket Loader / JS delay / CSP blocking.
 - **B. Moment missed:** `B1` GTM Form Submission fails on AJAX forms; `B2` cross-origin iframe (Typeform, Calendly, HubSpot) hides submission and `_gcl_aw` (use postMessage, redirect, or hidden gclid + server import); `B3` redirect kills ping in flight; `B4` thank-you URL changed; `B5` inline success without thank-you page; `B6` overcounting (duplicate gtag+GTM, thank-you reload with Count=Every, Ads tag + GA4 import both Primary).
 - **C. Click ID chain broken:** `C1` auto-tagging off; `C2` redirects strip `?gclid=`; `C3` Conversion Linker missing; `C4` cross-domain cookie loss; `C5` script mutates/lowercases `gclid`; `C6` direct test without an ad click (false alarm).
-- **D. Consent & privacy:** `D1` Consent Mode v2 stuck `gcs=G100` in EEA/UK; `D2` modeling gaps (use `url_passthrough: true`); `D3` 10 to 30% baseline blocker/ITP loss.
+- **D. Consent & privacy:** `D1` Consent Mode v2 stuck `gcs=G100` in EEA/UK; `D2` modeling gaps (use `url_passthrough: true`); `D3` baseline blocker/ITP loss.
 - **E. Account settings:** `E1` Primary vs Secondary mistake; `E2` lag/window misread (wait 3 days); `E3` Count Every instead of One for leads; `E4` campaign custom goal excludes the action.
 - **F. GA4 imports:** `F1` not marked key event / unlinked / forward-only; `F2` 10 to 30% GA4 vs Ads divergence is normal (pick one Primary source of truth).
 - **G. Offline / EC:** `G1` upload errors (90d expiry, <6h too recent, timezone, malformed gclid, unhashed/non-E.164/non-lowercase user data); `G2` gclid not captured from `_gcl_aw` into CRM hidden field; `G3` EC web missing `user_data`; `G4` EC for leads terms/source/normalization errors; `G5` Lead form assets stay in Ads 30 days without CRM webhook.

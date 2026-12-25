@@ -1,0 +1,207 @@
+/// Every action of the list, asked by those who may not do it. The bodies are made from the schemas, so an
+/// action that joins the list is in these tests from its first day. The store is asked afterwards.
+namespace server
+
+/// The minute of sixty changes has its own tests.
+layer NoLimit: server.limit.Limit { fn take(caller: str, now: u64) -> Option<u64> { .None } }
+
+const WORDS: [str; 10] = ["word", "2099-03-01T09:00:00Z", "2099-03-01", "https://harbor.example/tea", "harbor.example", "harbor-coffee", "voice-profile.md", "marketing/tea.md", "cn_a1b2", "@harbor"]
+
+/// The smallest thing this schema takes.
+priv fn fitting(s: std.json.Value) -> str needs { ground.cmem.CMemory } {
+    for either in ["anyOf", "oneOf"] { if s.get_view(either) is .Some(.List { items }) { return fitting(items[0]) } }
+    if s.get_view("enum") is .Some(.List { items }) { return ground.js.compact(items[0]) }
+    match core.shape.text(s, "type") ?? "" {
+        "object" => {
+            let parts: Vec<str> = []
+            if s.get_view("required") is .Some(.List { items }) {
+                for n in items.view_of() {
+                    let name = n.as_str() ?? ""
+                    if name == "agent" { continue }
+                    if s.get_view("properties") is .Some(all) && all.get_view(name) is .Some(inner) { parts.push("${std.json.encode(name)}:${fitting(inner)}") }
+                }
+            }
+            "{${std.text.join(parts, ",")}}"
+        }
+        "array" => {
+            let least = if s.get_view("minItems") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+            let parts: Vec<str> = []
+            for _ in 0..least { parts.push(if s.get_view("items") is .Some(i) { fitting(i) } else { "1" }) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        "boolean" => "true"
+        "integer" => "1"
+        "number" => "1"
+        "null" => "null"
+        "string" => {
+            for w in WORDS { if (try server.body.read(std.bytes.of_str("\"$w\""), s)).ok() is .Some(_) { return "\"$w\"" } }
+            "\"word\""
+        }
+        _ => "1"
+    }
+}
+
+/// `passed`: an agent may pass on the person's yes to it, see [[server.theirs]].
+struct Try { name: str, who: str, confirm: bool, passed: bool, body: str }
+priv fn tries() -> Vec<Try> needs { ground.cmem.CMemory, server.table.Inside } {
+    let out: Vec<Try> = []
+    for a in server.table.read().actions {
+        let line = ground.js.parse(a.line) ?? .Null
+        let input = (try line.get("input")).ok() ?? .Null
+        out.push(Try { name: a.name.clone(), who: core.shape.text(line, "who") ?? "", confirm: core.shape.yes(line, "confirm"), passed: core.shape.child(input, "properties").get_view("yesBy") is .Some(_), body: fitting(input) })
+    }
+    out
+}
+/// The same body, signed.
+priv fn signed_by(body: str, agent: str) -> str { if body == "{}" { "{\"agent\":\"$agent\"}" } else { "{\"agent\":\"$agent\",${body[1..body.len()]}" } }
+
+priv fn does(name: str, body: str, as_person: bool, query: str = "") -> http.TestReq {
+    let req = http.TestReq.post("/api/actions/$name$query").host("127.0.0.1:4900").body_json(body)
+    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900") } else { req.bearer(TOKEN) }
+}
+
+test "of the whole list, an agent can do nothing that is the person's, and the person nothing that is the CMO's" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("actions")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, NoLimit, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let _ = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu", versions: [core.posts.Draft { platform: "x", text: "Two new teas." }] }, false)?
+            let (all, told) = (stored()?, server.live.Audience.said())
+            let (persons, cmos, sure): (u64, u64, u64) = (0, 0, 0)
+            for t in tries() {
+                let refused: Vec<(u16, str, http.TestReq)> = []
+                if t.who == "person" && t.passed {
+                    persons += 1
+                    refused.push((400, "BAD_INPUT", does(t.name, t.body, false)))
+                    // Here is nothing to say yes to, so some are refused before anybody has to be asked. Nothing is done either way.
+                    for (as_person, query) in [(false, ""), (true, ""), (false, "?dryRun=true"), (false, "?confirm=true")] {
+                        let answer = call(does(t.name, signed_by(t.body, "codex"), as_person, query), project)
+                        std.test.assert_eq("${t.name}$query refused", answer.status >= 400, true)
+                        assert stored()? == all && server.live.Audience.said() == told
+                    }
+                } else if t.who == "person" {
+                    persons += 1
+                    let signed = signed_by(t.body, "codex")
+                    refused.push((403, "UNAUTHORIZED", does(t.name, signed, false)))
+                    refused.push((403, "UNAUTHORIZED", does(t.name, t.body, false)))
+                    // An agent in the person's own browser sends what the page sends, and its name.
+                    refused.push((403, "UNAUTHORIZED", does(t.name, signed, true)))
+                    refused.push((403, "UNAUTHORIZED", does(t.name, signed, false, "?dryRun=true")))
+                    refused.push((403, "UNAUTHORIZED", does(t.name, signed, false, "?confirm=true")))
+                } else {
+                    // It says who it is, and never signs as the person or as Studio.
+                    refused.push((400, "BAD_INPUT", does(t.name, t.body, false)))
+                    for no in ["You", "Studio"] { refused.push((400, "BAD_INPUT", does(t.name, signed_by(t.body, no), false))) }
+                    if t.who == "cmo" { cmos += 1; refused.push((403, "UNAUTHORIZED", does(t.name, t.body, true))) }
+                }
+                if t.confirm && t.who != "cmo" { sure += 1; refused.push((400, "CONFIRM_REQUIRED", does(t.name, t.body, true))) }
+                for (status, code, req) in refused {
+                    let answer = call(req.clone(), project)
+                    let said = answer.body_text()?
+                    std.test.assert_eq("${t.name} ${t.body}: ${answer.status} $said", answer.status == status && said.contains("\"code\":\"$code\""), true)
+                }
+                assert stored()? == all && server.live.Audience.said() == told
+            }
+            assert persons == 23 && cmos == 31 && sure == 8
+            // What the set-up is told is a `said` of its own. A yes along with it is still one too many.
+            for (name, rest, is_too_many) in [("setup.begin", "", false), ("setup.begin", ",\"yesBy\":\"Sam\"", true), ("cmo.leave", "", true)] {
+                let said = call(does(name, "{\"agent\":\"codex\",\"said\":\"Hand grinders\"$rest}", false, "?dryRun=true"), project).body_text()?
+                std.test.assert_eq("$name$rest $said", said.contains("needs nobody's yes"), is_too_many)
+            }
+        }
+    }
+}
+
+test "whoever was replaced as the CMO can only leave or take the role back" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("replaced")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, NoLimit, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let first = call(does("cmo.take", "{\"agent\":\"gemini\"}", false), project)
+            // While the store has no CMO yet, it says so and nobody can be replaced.
+            if first.status == 501 { return }
+            assert first.status == 200
+            assert call(does("cmo.take", "{\"agent\":\"codex\"}", false), project).status == 200
+            let made = call(does("post.create", "{\"agent\":\"codex\",\"title\":\"Autumn menu\",\"versions\":[{\"platform\":\"x\",\"text\":\"Two new teas.\"},{\"platform\":\"linkedin\",\"text\":\"Two teas.\"}]}", false), project)
+            assert made.status == 201
+            let (all, told, asked) = (stored()?, server.live.Audience.said(), 0u64)
+            for t in tries() {
+                if t.who == "person" || t.name == "cmo.take" || t.name == "cmo.leave" { continue }
+                asked += 1
+                for query in ["", "?dryRun=true", "?confirm=true"] {
+                    let no = call(does(t.name, signed_by(t.body, "gemini"), false, query), project)
+                    assert no.status == 409 && no.body_text()?.contains("codex is the CMO now. Stop here and end your turn.")
+                }
+                assert stored()? == all && server.live.Audience.said() == told
+            }
+            assert asked == 94
+
+            // The CMO's words for one platform leave the other alone, and an old look at the post changes nothing.
+            let words = "{\"id\":1,\"platform\":\"x\",\"text\":\"Three new teas.\",\"rev\":1,\"agent\":\"codex\"}"
+            assert call(does("post.words", words, false, "?dryRun=true"), project).body_text()? == "{\"ok\":true,\"dryRun\":true}"
+            assert stored()? == all && server.live.Audience.said() == told
+            assert call(does("post.words", words, false), project).status == 200
+            assert call(does("post.words", words.replace("Three", "Four"), false), project).status == 409
+            let (post, _) = core.posts.read(1)?
+            assert post.versions.map({ v => v.text.clone() }) == ["Three new teas.", "Two teas."] || post.versions.map({ v => v.text.clone() }) == ["Two teas.", "Three new teas."]
+            assert call(does("post.words", words.replace("\"x\"", "\"bluesky\""), false), project).status == 400
+
+            // The CMO may make a rule stricter, including lowering a standing auto limit. To turn it on or raise it is the person's.
+            assert call(does("rule.ask", "{\"platform\":\"x\",\"agent\":\"codex\"}", false), project).status == 200
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":3,\"agent\":\"codex\"}", false), project).status == 403
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":2}", true), project).status == 200
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":3,\"agent\":\"codex\"}", false), project).status == 403
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":2,\"agent\":\"codex\"}", false), project).status == 403
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":1,\"agent\":\"codex\"}", false), project).status == 200
+            assert core.rules.standing("x")?.per_day == .Some(1)
+            assert call(does("rule.auto", "{\"platform\":\"x\",\"perDay\":2,\"agent\":\"codex\"}", false), project).status == 403
+        }
+    }
+}
+
+test "plan.propose accepts once for a gap move" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("plan-gap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, NoLimit, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let body = "{\"agent\":\"codex\",\"title\":\"Add hours to the front page\",\"stage\":\"act\",\"source\":\"gap\",\"once\":true,\"proof\":[{\"text\":\"Hours are missing from the front page\",\"seen\":true}],\"ours\":\"Put opening hours above the fold\",\"needs\":\"Confirm winter hours\",\"minutes\":10,\"cost\":0,\"sign\":\"Opening hours appear on the home page\",\"stop\":\"Owner removes the section\",\"week\":1}"
+            let new_gap = call(does("plan.propose", body, false), project)
+            let new_said = new_gap.body_text()?
+            std.test.assert_eq("new gap passes schema validation: ${new_gap.status} $new_said", new_gap.status == 400u16 && new_said.contains("is a new gap"), true)
+
+            let today = core.days.today()
+            let g = core.growth.load(project)?
+            let seen = core.growth.Proof { brand: .None, text: "Hours are missing from the front page", url: .None }
+            let seed = core.growth.Gap { part: "home", stage: .Act, title: "Add hours to the front page", ours: "Put opening hours above the fold", needs: "Confirm winter hours", minutes: 10.0, cost: 0.0, once: false, sign: "Opening hours appear on the home page", stop: "Owner removes the section" }
+            g.agree_gap(seed, "Ines", .Some("Go"), seen, today) catch { _ => fail core.invalid("could not seed gap", []) }
+            g.save(project, today)?
+
+            let update = "{\"agent\":\"codex\",\"id\":\"gap-home\",\"title\":\"Add hours to the front page\",\"stage\":\"act\",\"source\":\"gap\",\"once\":true,\"proof\":[{\"text\":\"Hours are missing from the front page\",\"seen\":true}],\"ours\":\"Put opening hours above the fold\",\"needs\":\"Confirm winter hours\",\"minutes\":10,\"cost\":0,\"sign\":\"Opening hours appear on the home page\",\"stop\":\"Owner removes the section\",\"week\":1}"
+            let res = call(does("plan.propose", update, false), project)
+            let said = res.body_text()?
+            std.test.assert_eq("plan.propose gap once: ${res.status} $said", res.status, 200u16)
+            assert core.growth.load(project)?.last_gap("home") is .Some(now) && now.planned.once
+        }
+    }
+}

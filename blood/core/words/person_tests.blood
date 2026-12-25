@@ -1,0 +1,20 @@
+namespace core.person
+
+test "a name is one of somebody, and no agent, no slot and no empty sign" {
+    provide { ground.text.Icu, std.os.Libc } {
+        for good in ["Ana", "Mina Okafor", "Claudette", "Jo-Ann", "Agnes Bot\u{e9}ro", "\u{738b}\u{82b3}"] { assert name_trouble("--yes-by", good, "a name").is_empty() }
+        for bad in ["", "  ", "\u{200b}", "the agent", "Claude", "claude code", "GPT-5.6 mini", "me", "The User", "somebody", "seo-reviewer", "mktg", "auto", "Ana (assumed)", "not asked", "n/a", "yes", "<their name>", "Claude\u{200b}"] {
+            assert !name_trouble("--yes-by", bad, "a name").is_empty()
+        }
+        assert name_trouble("--yes-by", "<their name>", "a name") == ["--yes-by still says <their name>, which is the example; write the real answer"]
+    }
+}
+
+test "words say something with a letter, a number or a picture" {
+    provide { ground.text.Icu, std.os.Libc } {
+        for good in ["yes", "\u{1f44d}", "\u{2713}", "\u{597d}", "1"] { assert !says_nothing(good) }
+        for empty in ["", "...", "\u{200b}", "\u{2060}\u{ad} \u{e0041}"] { assert says_nothing(empty) }
+        assert trouble("--said", "yes\n and  go", "x").is_empty()
+        assert trouble("--said", "a\u{7}", "x").len() == 1
+    }
+}

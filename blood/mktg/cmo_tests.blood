@@ -1,0 +1,84 @@
+namespace mktg.cmo
+
+test "who distinguishes a live listener from presence and remains compatible with older Studio" {
+    let s = mktg.call.Shared { json: false, cwd: "/shop" }
+    let older = ground.js.or_null("{\"cmo\":{\"agent\":\"codex\",\"app\":null,\"since\":\"today\",\"doing\":\"Waiting for you\",\"state\":\"listening\"},\"agents\":[]}")
+    assert !read(older)?.shown(s).contains("feedback listener")
+    let off = core.shape.with(older, "listenerConnected", .Bool { value: false })
+    assert read(off)?.shown(s).contains("No feedback listener")
+    let on = core.shape.with(older, "listenerConnected", .Bool { value: true })
+    assert read(on)?.shown(s).contains("A feedback listener is connected.")
+    assert !read(core.shape.with(on, "cmo", .Null))?.shown(s).contains("feedback listener")
+}
+
+test "the skill is read out of the words of the answer, with how sure they are" {
+    for (words, skill, confidence) in [
+        ("I'll run `seo-audit` first.", "seo-audit", "medium"), ("Let's run page-cro.", "page-cro", "high"), ("Maybe skill: brand-voice", "brand-voice", "low")
+        ("Routing to /cmo because I recommend it", "cmo", "high")
+    ] {
+        let found = routing_in(words)
+        assert found is .Some(r) && r.skill == skill && r.confidence == confidence
+    }
+    assert routing_in("Your page is fine.") is .None && routing_in("") is .None
+}
+
+test "claude's answer is taken out of its JSON, and every other is the answer itself" {
+    assert said_by("{\"result\":\"Hello\",\"session_id\":\"s1\"}") == ("Hello", .Some("s1"))
+    for plain in ["Hello\n", "{\"result\":", "[1]", "{\"result\":7}"] { assert said_by(plain) == (plain.clone(), .None) }
+}
+
+test "the next call to listen can be typed as it stands, whatever the agent is called" {
+    assert listen_again("codex", .None, "") == "mktg cmo listen --as codex --json"
+    assert listen_again("Dana's helper", .Some("0"), " --to 3") == "mktg cmo listen --as 'Dana'\\''s helper' --for 0 --to 3 --json"
+}
+
+test "a control letter is refused by its number, and a line end is not" {
+    printable("two\nlines\tand more\r", "prompt")?
+    let said = try { printable("a\u{7}b", "model")?; "" } catch { core.Refusal { message, .. } => message.clone() }
+    assert said == "model contains disallowed control char \\x07"
+}
+
+test "the time that is left never goes below nothing, whenever the clock is read" {
+    verify.property(seed: 29, trials: 2_000) { mut t =>
+        let (end, now) = (t.pick(5 * SECOND), t.pick(5 * SECOND))
+        let left = whole_seconds(end, now)
+        if now >= end { left == 0 } else { left > 0 && end - now <= left * SECOND && (left - 1) * SECOND < end - now }
+    }
+}
+
+test "claude dry-run inserts -- before the prompt after variadic --allowedTools" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.programs.Family, ground.text.Icu, mktg.inside.Files, mktg.place.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("cmo-prompt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$dir/home"), ("PATH", "$dir/empty")])?), mktg.place.At(.Some(dir.clone()), "$dir/mktg", "", "") } {
+            let shared = mktg.call.Shared { json: true, cwd: dir.clone(), dry: true }
+            let done = prompt(mktg.call.Call { words: ["status"], flags: Map.new(), shared: shared.clone() })?
+            let parsed = std.json.decode<Response>(done.json)?
+            assert parsed.mode == "dry-run" && parsed.prompt == "/cmo status" && parsed.metadata.runner == "claude"
+            assert parsed.preview is .Some(p) && p.cmd == [
+                "claude", "-p", "--output-format", "json", "--no-session-persistence", "--allowedTools", USUAL_TOOLS, "--", "/cmo status"
+            ]
+
+            let with_model: Map<str, Vec<str>> = Map.new()
+            with_model.insert("--model", ["sonnet"])
+            let done_model = prompt(mktg.call.Call { words: ["status"], flags: with_model, shared: shared.clone() })?
+            let parsed_model = std.json.decode<Response>(done_model.json)?
+            assert parsed_model.preview is .Some(p) && p.cmd == [
+                "claude", "-p", "--output-format", "json", "--no-session-persistence", "--allowedTools", USUAL_TOOLS, "--model", "sonnet", "--", "/cmo status"
+            ]
+
+            let codex_flags: Map<str, Vec<str>> = Map.new()
+            codex_flags.insert("--runner", ["codex"])
+            let done_codex = prompt(mktg.call.Call { words: ["status"], flags: codex_flags, shared: shared.clone() })?
+            let parsed_codex = std.json.decode<Response>(done_codex.json)?
+            assert parsed_codex.preview is .Some(p) && p.cmd == ["codex", "exec", "/cmo status"]
+
+            let agy_flags: Map<str, Vec<str>> = Map.new()
+            agy_flags.insert("--runner", ["agy"])
+            let done_agy = prompt(mktg.call.Call { words: ["status"], flags: agy_flags, shared })?
+            let parsed_agy = std.json.decode<Response>(done_agy.json)?
+            assert parsed_agy.preview is .Some(p) && p.cmd == ["agy", "-p", "/cmo status"]
+        }
+    }
+}

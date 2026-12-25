@@ -1,0 +1,51 @@
+/// Keep the script in the same compilation unit as the capture code. A change
+/// here must invalidate Blood's cache even on Clang with assembler .incbin.
+namespace core.page_check
+
+const PLATE: str = """
+// Runs in the isolated world used by the page check. Return geometry in CSS
+// pixels from the same layout that will supply the PNG. No scripts, styles,
+// form values or resolved URLs are copied back to the caller.
+(async () => {
+  if (document.readyState !== "complete") {
+    await new Promise(resolve => addEventListener("load", resolve, {once: true}));
+  }
+  await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const kinds = {
+    h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading",
+    p: "Text", li: "Text", blockquote: "Text", figcaption: "Text", a: "Link",
+    button: "Button", img: "Picture", input: "Field", textarea: "Field", label: "Text",
+  };
+  const parts = [], count = Object.create(null);
+  const width = innerWidth, height = Math.max(innerHeight, document.documentElement.scrollHeight);
+  for (const node of document.querySelectorAll(Object.keys(kinds).join(","))) {
+    const tag = node.localName;
+    const nth = count[tag] || 0;
+    count[tag] = nth + 1;
+    const r = node.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.right < 0 || r.left >= width || r.bottom < 0) continue;
+    if (getComputedStyle(node).visibility !== "visible") continue;
+    const words = tag === "img" ? node.getAttribute("alt") : kinds[tag] === "Field" ? "" : node.innerText;
+    const link = tag === "a" ? node.getAttribute("href") : "";
+    const href = link && link.length < 1024 && (link.startsWith("https://") || link.startsWith("http://")) ? link : "";
+    parts.push({tag, nth, kind: kinds[tag], text: (words || "").slice(0, 158).trim(), href,
+      x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height});
+    if (parts.length === 256) break;
+  }
+  // Continue the page color below short documents when Studio is taller
+  // than the browser viewport. Resolve CSS colors in the browser itself.
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 1;
+  const ctx = sample.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, 1, 1);
+  for (const layer of [document.documentElement, document.body]) {
+    if (!layer) continue;
+    ctx.fillStyle = getComputedStyle(layer).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+  }
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return {width, height, parts, paper: (r << 16) | (g << 8) | b};
+})()
+"""

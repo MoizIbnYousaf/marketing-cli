@@ -1,0 +1,43 @@
+namespace core.upstream
+
+/// GitHub as it answers one address each time, and a service that is up, one that is not and one that says nothing.
+layer Answers: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        match r.url {
+            "https://api.github.com/repos/acme/post/releases/latest" => core.calls.made(200, [], r#"{"tag_name":" v2.0.0 ","html_url":"https://github.com/acme/post/releases/v2.0.0"}"#)
+            "https://api.github.com/repos/acme/none/releases/latest" => core.calls.made(200, [], r#"{"message":"hello"}"#)
+            "https://api.github.com/repos/acme/html/releases/latest" => core.calls.made(200, [], "<html>")
+            "https://up.example/" => core.calls.made(401, [], "")
+            "https://down.example/" => core.calls.made(503, [], "")
+            "https://silent.example/" => fail .NoAnswer { why: "Timeout", timeout: true }
+            _ => core.calls.made(404, [], "")
+        }
+    }
+}
+layer Names: std.sys.Dns { fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } { if host == "inside.example" { ["10.0.0.4"] } else { ["203.0.113.7"] } } }
+
+test "the newest release is told, or why it cannot be" {
+    provide { std.os.Libc, core.Mac, Answers, Names } {
+        let wrong: Vec<str> = []
+        for (repo, says) in [
+            ("https://github.com/acme/post", "v2.0.0"), ("https://www.github.com/acme/post.git/", "v2.0.0"), ("https://github.com/acme/post/tree/main?a=/b#c", "v2.0.0"), ("https://github.com/acme/none", "GitHub release payload missing tag_name"), ("https://github.com/acme/html", "Invalid GitHub JSON"), ("https://github.com/acme/gone", "HTTP 404")
+            ("https://github.com/acme", "Unsupported repo_url (expected https://github.com/<owner>/<repo>): https://github.com/acme"), ("https://github.com.thief.example/acme/post", "Unsupported"), ("https://gitlab.com/acme/post", "Unsupported"), ("", "Unsupported")
+        ] {
+            let got = try { latest(repo, .None, "")?.tag } catch { core.fetch.Missed { why, .. } => why }
+            if !got.starts_with(says) { wrong.push("$repo: $got") }
+        }
+        assert wrong == []
+    }
+}
+
+test "a service that answers is healthy, also when it wants a key, and one inside this network is not asked" {
+    provide { std.os.Libc, core.Mac, Answers, Names, std.sys.Clock.Live } {
+        let up = probe("https://up.example/")
+        assert up.healthy && up.status == .Some(401) && up.detail.starts_with("reachable (HTTP 401 in ")
+        let down = probe("https://down.example/")
+        assert !down.healthy && down.detail.starts_with("unhealthy (HTTP 503 in ")
+        let silent = probe("https://silent.example/")
+        assert !silent.healthy && silent.status is .None && silent.detail == "unreachable: Timeout"
+        for at in ["https://inside.example/", "http://127.0.0.1:4870/", "file:///etc/hosts", ""] { let p = probe(at); assert !p.healthy && p.detail.starts_with("probe blocked: ") }
+    }
+}

@@ -1,0 +1,78 @@
+/// What the CMO is told about the AI engines, from the files alone.
+namespace core.aeo
+
+/// Only the network knows the price, so it is not here.
+const ASKING_COSTS: str = "It costs money, and the price is said first"
+/// The engines learn from new pages every day, so an older check says little about today.
+const OLD_DAYS: i64 = 30
+
+priv fn how_many(s: Option<Setup>) -> u64 { if s is .Some(one) { one.questions.len() } else { 0 } }
+
+priv fn Now.area_step(n: Now, next: Next) -> Option<core.areas.AreaStep> {
+    let ask = match next.step {
+        .Questions => "Write the questions your buyers ask AI, for you to check?"
+        .Check => "Are these ${core.say.count(how_many(n.program.proposed), "question", "questions")} right?"
+        .Ask => "Ask the AI engines your ${core.say.count(how_many(n.program.agreed), "question", "questions")}?"
+        .Read => "Read the ${core.say.count(n.unread, "new answer", "new answers")}?"
+        .Look => "Look at the pages behind the answers?"
+        .Fix => if n.free_fix() is .Some(f) { core.proposals.ask_to_plan(f.name) } else { return .None }
+        .Wait => return .None
+    }
+    .Some(.{
+        how: if next.step == .Check { "aeo.agree" } else { next.bare() }, ask, why: next.say.clone(), who: next.who.clone()
+        cost: if next.step == .Ask { .Some(ASKING_COSTS) } else { .None }
+    })
+}
+
+priv fn part(n: u64, of: u64) -> str { "$n of $of" }
+
+/// Beside an earlier check only the answers that both have are counted, or two different things would be compared.
+priv fn Now.numbers(n: Now) -> Vec<core.areas.AreaNumber> {
+    let (.Some(last), .Some(score)) = (n.last.clone(), n.score.clone()) else { return [] }
+    let has_site = n.program.agreed is .Some(s) && s.brand.domain != ""
+    let out: Vec<core.areas.AreaNumber> = []
+    for (name, key) in [("Answers that recommend you", "recommended"), ("Answers that name you", "named"), ("Answers that cite your site", "cited")] {
+        let count = match key { "recommended" => score.you.recommended, "named" => score.you.named, _ => score.you.cited }
+        let (value, before) = (Part { n: count.n, of: count.of }, std.json.Value.Null)
+        if n.comparison is .Some(c) {
+            let change = match key { "recommended" => c.recommended, "named" => c.named, _ => c.cited }
+            if change.before.of > 0 { value = change.now; before = ground.js.of(part(change.before.n, change.before.of)) }
+        }
+        if value.of == 0 || (key == "cited" && !has_site) { continue }
+        out.push(.{ id: "aeo.$key", name: name.clone(), value: ground.js.of(part(value.n, value.of)), before, at: last.day() })
+    }
+    out
+}
+
+priv fn Now.stands(n: Now, next: Next) -> str {
+    let .Some(score) = n.score else { return n.not_asked(next) }
+    if score.answered == 0 { return n.not_asked(next) }
+    let you = score.you
+    let out: Vec<str> = [if you.recommended.of > 0 { "AI recommends you in ${part(you.recommended.n, you.recommended.of)} answers and names you in ${part(you.named.n, you.named.of)}." } else { "AI names you in ${part(you.named.n, you.named.of)} answers." }]
+    if score.competitors.get_view(0) is .Some(first) && first.recommended.n > you.recommended.n { out.push("${first.name} is recommended in ${first.recommended.n}.") }
+    if n.comparison is .Some(c) && (c.named.moved() || c.cited.moved() || c.recommended.moved()) { out.push("${c.say}.") }
+    std.text.join(out, " ")
+}
+priv fn Now.not_asked(n: Now, next: Next) -> str { if n.program.agreed is .Some(_) || n.program.proposed is .Some(_) { next.say.clone() } else { "Nobody has asked AI about you yet." } }
+
+pub fn area(root: str) -> core.areas.Area needs { Reads } fails { core.Refusal } {
+    let n = now(root)?
+    let next = n.next()
+    // What AI gets wrong, and a site it cannot open, are wrong where buyers see them. One fix at a time, these too.
+    let wrong: Option<Fix> = .None
+    if n.planned is .None { for f in n.fixes { if wrong is .None && f.kind is .Wrong | .Closed && f.in_plan is .None { wrong = .Some(f.clone()) } } }
+    let last: Option<str> = if n.last is .Some(r) { .Some(r.day()) } else { .None }
+    let is_old = last is .Some(day) && next.who == "cmo" && core.days.between(day, n.today) > OLD_DAYS
+    let nothing = n.program.agreed is .None && n.program.proposed is .None
+    let steps: Vec<core.areas.AreaStep> = []
+    if wrong is .Some(f) { steps.push(core.areas.for_cmo("mktg aeo fixes --json", core.proposals.ask_to_plan(f.name), f.why)) }
+    // Without the brand there is nothing to make questions from, and the brand has its own step.
+    if is_old {
+        steps.push(.{ how: "mktg aeo ask --dry-run --json", ask: "Ask the AI engines the same questions again?", why: "The last check was on ${last ?? ""}", who: "cmo", cost: .Some(ASKING_COSTS) })
+    } else if !(nothing && n.files.is_empty()) && !(wrong is .Some(_) && next.step == .Fix) && n.area_step(next) is .Some(step) { steps.push(step) }
+    .{
+        area: "aeo"
+        state: if wrong is .Some(_) { .Broken } else if nothing { .Empty } else if next.who == "person" { .NeedsPerson } else if is_old { .Old } else if next.step == .Wait && n.planned is .None { .Good } else { .Work }
+        now: n.stands(next), numbers: n.numbers(), next: steps, more: "mktg aeo --json", skill: "ai-seo"
+    }
+}

@@ -1,0 +1,40 @@
+/// `/api/changes`: what the CMO changed in the brand or in the plan since the person last said they had seen it.
+namespace server.changes
+
+@derive(std.Json)
+struct News { since: Option<str>, changes: Vec<core.seen.Shift> }
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let page = a.text("of") ?? ""
+    if !core.seen.PAGES.any({ p => p == page }) { fail core.invalid("of says which page", ["Add ?of= with ${core.seen.PAGES[0]} or ${core.seen.PAGES[1]}"]) }
+    let now = says(page)?
+    let news = if core.seen.last(core.Place.root(), page) is .Some(look) && now is .Some(facts) {
+        News { since: .Some(look.at.clone()), changes: core.seen.shifts(look.facts, facts) }
+    } else { News { since: .None, changes: [] } }
+    a.shown(std.json.encode(news))?
+}
+
+priv fn says(page: str) -> Option<Vec<core.seen.Fact>> needs { core.World } fails { core.Refusal } {
+    if page == "brand" { server.brand.says()? } else { core.growth.load(core.Place.root())?.says() }
+}
+
+@derive(std.Json)
+struct Of { of: str }
+
+/// They have seen all of the page. With `only` they are about to change that one line of the card themselves, or did,
+/// and the rest is still news.
+pub fn seen(a: server.asked.Asked) -> http.Response needs { core.World, std.sys.Process } fails { core.Refusal } {
+    let page = a.must("of")
+    let root = core.Place.root()
+    if a.maybe("only") is .Some(field) {
+        let line: Option<core.seen.Fact> = if page == "brand" { server.brand.card_line(field)? } else { .None }
+        let .Some(stands) = line else {
+            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no line \"$field\" on the brand card", fixes: ["GET /api/brand has them, each with its field"] }
+        }
+        if !a.dry { core.seen.mark_own(root, page, says(page)? ?? [], stands, a.maybe("text") ?? stands.text)? }
+    } else {
+        let now = says(page)?
+        if !a.dry { core.seen.mark(root, page, now)? }
+    }
+    a.shown(std.json.encode(Of { of: page }))?
+}

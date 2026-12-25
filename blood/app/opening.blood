@@ -1,0 +1,137 @@
+/// What the window is started with. A flag it does not know opens nothing.
+namespace studio
+
+pub struct Opening {
+    is_rex: bool = false
+    text_only: bool = false
+    scale_given: bool = false
+    is_help: bool = false
+    is_version: bool = false
+    project: Option<str> = .None
+    light: Option<Light> = .None
+    wide: f32 = WIDE
+    high: f32 = HIGH
+    /// The system draws the title bar above the window's room, and not into it.
+    is_framed: bool = false
+    fonts: Option<str> = .None
+    now: Option<std.time.Timestamp> = .None
+    /// A folder with what a Studio answered once.
+    answers: Option<str> = .None
+    /// No screen, and somebody asks for it on standard input: see [[studio.Door]].
+    is_asked: bool = false
+    /// Asked like that too, and it is the real window of the Mac, so faint that nobody sees it. It takes no keyboard and no mouse.
+    is_unseen: bool = false
+    /// Where the pictures of the talk lie.
+    pictures: str = ""
+    /// Offscreen PNG render target and frame count (also supported on headless Linux).
+    headless_render: Option<str> = .None
+    frames: u64 = 0
+    /// Backing pixel scale (1, 2, or 3 for iPhone 3x).
+    scale: f32 = 2.0
+    /// Optional initial route (e.g. /calendar, /leads, /made, /review).
+    open_path: Option<str> = .None
+}
+
+const SMALLEST: f32 = 200.0
+const LARGEST: f32 = 8_000.0
+
+/// `mktg` itself, when a command stands first or the program was started by that name.
+pub fn is_command(called: str, args: [str]) -> bool { called is "mktg" | "mktg-studio" || (args.len() > 0 && !args[0].starts_with("-")) }
+
+pub fn started_with(args: [str]) -> Opening fails { core.Refusal } {
+    let o = Opening {}
+    let i: u64 = 0
+    while i < args.len() {
+        let halves = args[i].splitn("=", 2)
+        let flag = halves[0].clone()
+        i += 1
+        match flag {
+            "--help" | "-h" => { o.is_help = true; continue }
+            "--version" | "-v" => { o.is_version = true; continue }
+            "--rex" | "--tui" => {
+                if halves.len() != 1 { fail core.invalid("$flag takes no value", [HELP]) }
+                o.is_rex = true
+                if flag == "--tui" { o.text_only = true }
+                continue
+            }
+            "--day" => { o.light = .Some(.Day); continue }
+            "--night" => { o.light = .Some(.Night); continue }
+            "--framed" => { o.is_framed = true; continue }
+            "--asked" => { o.is_asked = true; continue }
+            "--unseen" => { o.is_asked = true; o.is_unseen = true; continue }
+            "--project" | "--wide" | "--high" | "--fonts" | "--now" | "--answers" | "--headless-render" | "--frames" | "--scale" | "--page" => ()
+            _ => fail core.invalid("The window does not know $flag", [HELP])
+        }
+        let value = if halves.len() == 2 { halves[1].clone() } else { if i < args.len() { args[i].clone() } else { "" } }
+        if halves.len() < 2 { i += 1 }
+        if value.is_empty() || (halves.len() < 2 && value.starts_with("--")) { fail core.invalid("$flag needs a value", [HELP]) }
+        match flag {
+            "--project" => o.project = .Some(value)
+            "--fonts" => o.fonts = .Some(value)
+            "--answers" => o.answers = .Some(value)
+            "--wide" => o.wide = points(flag, value)?
+            "--high" => o.high = points(flag, value)?
+            "--scale" => {
+                let sc = (ground.text.count(value) ?? 0).to_f32()
+                if sc < 1.0 || sc > 3.0 { fail core.invalid("--scale is 1, 2, or 3", [HELP]) }
+                o.scale_given = true
+                o.scale = sc
+            }
+            "--page" => o.open_path = .Some(if value.starts_with("/") { value } else { "/$value" })
+            "--headless-render" => o.headless_render = .Some(value)
+            "--frames" => {
+                let n = ground.text.count(value) ?? 0
+                if n == 0 { fail core.invalid("--frames needs a positive whole number", [HELP]) }
+                o.frames = n
+            }
+            "--now" => {
+                let .Some(moment) = (try std.time.parse_rfc3339(value)).ok() else { fail core.invalid("--now is a moment such as 2026-12-23T09:00:00Z", [HELP]) }
+                o.now = .Some(moment)
+            }
+            _ => ()
+        }
+    }
+    if o.is_rex && (o.is_asked || o.frames > 0 || o.headless_render is .Some(_)) {
+        fail core.invalid("Use one display at a time. --rex and --tui need the terminal", [HELP])
+    }
+    if o.is_asked && (o.frames > 0 || o.headless_render is .Some(_)) {
+        fail core.invalid("Use the picture request over standard input with --asked or --unseen", [HELP])
+    }
+    o
+}
+
+const HELP: str = "studio --help has everything it takes"
+
+priv fn points(flag: str, value: str) -> f32 fails { core.Refusal } {
+    let n = (ground.text.count(value) ?? 0).to_f32()
+    if n < SMALLEST || n > LARGEST { fail core.invalid("$flag is a number of points, from ${SMALLEST.to_u64()} to ${LARGEST.to_u64()}", [HELP]) }
+    n
+}
+
+pub fn help() -> str {
+    """
+    Marketing Studio on macOS and headless Linux
+
+      studio                       open the project of this folder
+      mktg studio --rex            draw Studio in this Rex pane (Ctrl+C to close)
+      mktg studio --tui            open the keyboard-friendly terminal radar
+      studio --project <folder>    open this one
+      studio --day | --night       choose light or dark
+      studio --wide <n> --high <n> how large, in points
+      studio <command> ...         the same as mktg <command> ..., see studio --help after it
+      studio --version
+      studio --help
+
+    To look at it without a screen
+      --headless-render <file.png> --frames <n>   a picture of the window
+      --scale <1|2|3> --page <path>               display scale and initial page on Linux
+      --asked                                     lines of JSON on standard input ask for the window, press and type
+      --unseen                                    the same, and the window is a real one that nobody sees
+      --answers <folder> --now <moment>           shows what a Studio answered once
+      --fonts <folder>, --framed
+
+    The window holds Studio itself: agents and programs find it at the port that STUDIO_PORT names, or at the first
+    free one from 3001 on. MKTG_PROJECT_ROOT names the project too.
+
+    """
+}

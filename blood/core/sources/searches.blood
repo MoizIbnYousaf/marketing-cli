@@ -1,0 +1,255 @@
+/// What can be asked about searches, places and links, and the DataForSEO calls that answer it. treg sells the same calls
+/// that a key of one's own makes, so numbers from both ways mean the same.
+///
+/// The fields to send, the countries and the price list are taken from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu),
+/// `src/server/lib/dataforseo` and `src/shared`. See THIRD_PARTY_NOTICES.md.
+namespace core.searches
+
+/// A search somebody types, with what is known about it.
+@derive(std.Json)
+pub struct Search { pub words: str, pub volume: Option<f64> = .None, pub difficulty: Option<f64> = .None, pub intent: Option<str> = .None, @std.Json(omit_empty) pub cpc: Option<f64> = .None }
+/// `place` counts the normal results only, not ads or boxes.
+@derive(std.Json)
+pub struct Placed {
+    pub words: str, pub volume: Option<f64> = .None, pub difficulty: Option<f64> = .None, pub intent: Option<str> = .None, @std.Json(omit_empty) pub cpc: Option<f64> = .None
+    pub place: f64, pub page: str, pub visits: Option<f64> = .None
+}
+/// A domain that competes in Google organic results for the given seed keywords.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SerpCompetitor {
+    pub site: str
+    pub avg_position: Option<f64> = .None
+    pub intersections: Option<f64> = .None
+    pub keywords: Option<f64> = .None
+    pub visits: Option<f64> = .None
+}
+@derive(std.Json)
+pub struct Shown { pub place: f64, pub url: str, pub title: str }
+@derive(Copy, std.Json)
+pub struct Count { pub links: f64, pub sites: f64, pub broken: Option<f64> = .None }
+@derive(std.Json)
+pub struct Link { pub from: str, pub to: str, pub words: str, pub follow: Option<bool> = .None, pub since: Option<str> = .None }
+/// `total`: all of them, where `rows` has the best.
+pub struct FoundFor { pub total: f64, pub visits: Option<f64>, pub rows: Vec<Placed> }
+
+// --- What to ask
+
+/// The first three pages of the results.
+const DEEP: u64 = 30
+
+/// Country, its number and the language most people there search in.
+const COUNTRIES: str = "AE784en AL8sq AM51hy AO24pt AR32es AT40de AU36en AZ31az BA70bs BD50bn BE56nl BF854fr BG100bg BH48ar BO68es BR76pt CA124en CH756de CI384fr CL152es CM120fr CO170es CR188es CY196el CZ203cs DE276de DK208da DZ12fr EC218es EE233et EG818ar ES724es FI246fi FR250fr GB826en GH288en GR300el GT320es HK344zh-TW HR191hr HU348hu ID360id IE372en IL376he IN356en IT380it JO400ar JP392ja KE404en KH116en KR410ko KZ398ru LK144en LT440lt LV428lv MA504ar MC492fr MD498ro MK807mk MM104en MT470en MX484es MY458en NG566en NI558es NL528nl NO578nb NZ554en PA591es PE604es PH608en PK586en PL616pl PT620pt PY600es RO642ro RS688sr SA682ar SE752sv SG702en SI705sl SK703sk SN686fr SV222es TH764th TN788ar TR792tr TW158zh-TW UA804uk US840en UY858es VE862es VN704vi ZA710en"
+
+/// The countries this kind of data exists for.
+pub fn countries() -> Vec<str> { [c[0..2].clone() for c in COUNTRIES.split(" ")] }
+
+/// Its number and its language, as DataForSEO wants them.
+priv fn where_in(mut o: std.json.ObjectBuilder, country: str) {
+    for c in COUNTRIES.split(" ") {
+        if !c.starts_with(country) || country.len() != 2 { continue }
+        let end: u64 = 2
+        while c.byte(end) >= 48 && c.byte(end) <= 57 { end += 1 }
+        o.push("location_code", ground.js.number(2_000.0 + (ground.text.number(c[2..end]) ?? 0.0)))
+        o.push("language_code", ground.js.of(c[end..c.len()].clone()))
+    }
+}
+
+/// The searches a site is found for.
+pub fn found_for(site: str, country: str, limit: u64) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("target", ground.js.of(site.clone()))
+    where_in(mut o, country)
+    o.push("limit", ground.js.of(limit))
+    o.push("item_types", core.shape.of(["organic"]))
+    o.push("order_by", core.shape.of(["ranked_serp_element.serp_item.etv,desc"]))
+    plan("/v3/dataforseo_labs/google/ranked_keywords/live", o.finish(), labs(limit))
+}
+
+/// What else people search for.
+pub fn ideas(words: str, country: str, limit: u64) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keyword", ground.js.of(words.clone()))
+    where_in(mut o, country)
+    o.push("limit", ground.js.of(limit))
+    o.push("depth", ground.js.of(3u64))
+    o.push("include_seed_keyword", ground.js.of(true))
+    plan("/v3/dataforseo_labs/google/related_keywords/live", o.finish(), labs(limit))
+}
+
+/// Batch volume, difficulty, CPC and intent for a list of keywords.
+pub fn keyword_metrics(words: [str], country: str) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keywords", core.shape.of(words.to_vec()))
+    where_in(mut o, country)
+    o.push("include_serp_info", ground.js.of(false))
+    plan("/v3/dataforseo_labs/google/keyword_overview/live", o.finish(), labs(words.len()))
+}
+
+/// Domains competing in Google organic results for the given keywords.
+pub fn serp_competitors(words: [str], country: str, limit: u64) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keywords", core.shape.of(words.to_vec()))
+    where_in(mut o, country)
+    o.push("limit", ground.js.of(limit))
+    o.push("item_types", core.shape.of(["organic"]))
+    o.push("exclude_top_domains", ground.js.of(true))
+    plan("/v3/dataforseo_labs/google/serp_competitors/live", o.finish(), labs(limit))
+}
+
+/// Who comes up for a search.
+pub fn results(words: str, country: str) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keyword", ground.js.of(words.clone()))
+    where_in(mut o, country)
+    o.push("device", ground.js.of("desktop"))
+    o.push("os", ground.js.of("windows"))
+    o.push("depth", ground.js.of(DEEP))
+    let times = if ground.rx.of(HARDER, "i").test(words) { 5.0 } else { 1.0 }
+    plan("/v3/serp/google/organic/live/advanced", o.finish(), 0.006 * times)
+}
+
+/// How many sites link to a site.
+pub fn count(site: str) -> core.sources.Plan { plan("/v3/backlinks/summary/live", links_to(site).finish(), backlinks(1)) }
+
+/// Which sites link to a site: one link for each of them.
+pub fn links(site: str, limit: u64) -> core.sources.Plan {
+    let o = links_to(site)
+    o.push("limit", ground.js.of(limit))
+    o.push("mode", ground.js.of("one_per_domain"))
+    o.push("order_by", core.shape.of(["rank,desc"]))
+    // Half of the links to a small site are spam that nobody made on purpose.
+    let score: str = "backlink_spam_score"
+    o.push("filters", ground.js.list([
+        ground.js.list([ground.js.of(score), ground.js.of("<"), ground.js.of(50u64)]), ground.js.of("or")
+        ground.js.list([ground.js.of(score), ground.js.of("="), .Null])
+    ]))
+    plan("/v3/backlinks/backlinks/live", o.finish(), backlinks(limit))
+}
+priv fn links_to(site: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("target", ground.js.of(site.clone()))
+    for name in ["include_subdomains", "include_indirect_links", "exclude_internal_backlinks"] { o.push(name, ground.js.of(true)) }
+    o.push("backlinks_status_type", ground.js.of("live"))
+    o.push("rank_scale", ground.js.of("one_hundred"))
+    o
+}
+
+priv fn plan(tool: str, input: std.json.Value, most: f64) -> core.sources.Plan { core.sources.Plan { call: core.sources.Call { tool: tool.clone(), input: input.clone() }, most: .Some(most) } }
+priv fn labs(rows: u64) -> f64 { 0.012 + rows.to_f64() * 0.00012 }
+priv fn backlinks(rows: u64) -> f64 { 0.024 + rows.to_f64() * 0.000036 }
+/// Words like site: make Google look harder, and the price five times higher.
+const HARDER: str = "(allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):"
+
+// --- What came. `.None`: there is no answer in it.
+
+pub fn read_found_for(answer: std.json.Value) -> Option<FoundFor> {
+    let rows: Vec<Placed> = []
+    for item in items_of(answer) {
+        let s = search_of(core.shape.child(item, "keyword_data"))
+        let shown = at(item, ["ranked_serp_element", "serp_item"])
+        let place = number(shown, "rank_group", 1.0) ?? number(shown, "rank_absolute", 1.0) ?? continue
+        if s.words == "" { continue }
+        rows.push(Placed { words: s.words, volume: s.volume, difficulty: s.difficulty, intent: s.intent, cpc: s.cpc, place, page: core.shape.said(shown, "url"), visits: number(shown, "etv", 0.0) })
+    }
+    if rows.is_empty() { return .None }
+    let result = result_of(answer)
+    .Some(FoundFor { total: number(result, "total_count", 0.0) ?? rows.len().to_f64(), visits: number(at(result, ["metrics", "organic"]), "etv", 0.0), rows })
+}
+
+pub fn read_ideas(answer: std.json.Value) -> Option<Vec<Search>> {
+    let out: Vec<Search> = []
+    let all: Vec<std.json.Value> = [core.shape.child(result_of(answer), "seed_keyword_data")]
+    for item in items_of(answer) { all.push(core.shape.child(item, "keyword_data")) }
+    for one in all {
+        let s = search_of(one)
+        if s.words != "" && !out.any({ o => o.words == s.words }) { out.push(s) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn read_keyword_metrics(answer: std.json.Value) -> Option<Vec<Search>> {
+    let out: Vec<Search> = []
+    for item in items_of(answer) {
+        let s = search_of(item)
+        if s.words != "" && !out.any({ o => o.words == s.words }) { out.push(s) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn read_serp_competitors(answer: std.json.Value) -> Option<Vec<SerpCompetitor>> {
+    let out: Vec<SerpCompetitor> = []
+    for item in items_of(answer) {
+        let site = core.shape.said(item, "domain")
+        if site == "" { continue }
+        let full = at(item, ["full_domain_metrics", "organic"])
+        let rel = at(item, ["relevant_serp_items"])
+        let keywords: Option<f64> = number(item, "se_type_count", 0.0)
+        if keywords is .None { keywords = number(full, "count", 0.0) }
+        if keywords is .None { keywords = number(rel, "count", 0.0) }
+        let visits: Option<f64> = number(full, "etv", 0.0)
+        if visits is .None { visits = number(item, "etv", 0.0) }
+        out.push(SerpCompetitor { site, avg_position: number(item, "avg_position", 0.0), intersections: number(item, "intersections", 0.0), keywords, visits })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn read_results(answer: std.json.Value) -> Option<Vec<Shown>> {
+    let out: Vec<Shown> = []
+    for r in items_of(answer) {
+        if core.shape.text(r, "type") != .Some("organic") { continue }
+        if number(r, "rank_group", 1.0) is .Some(place) { out.push(Shown { place, url: real_address(r), title: core.shape.said(r, "title") }) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn read_count(answer: std.json.Value) -> Option<Count> {
+    let r = result_of(answer)
+    let .Some(links) = number(r, "backlinks", 0.0) else { return .None }
+    let .Some(sites) = number(r, "referring_domains", 0.0) else { return .None }
+    .Some(Count { links, sites, broken: number(r, "broken_backlinks", 0.0) })
+}
+
+pub fn read_links(answer: std.json.Value) -> Option<Vec<Link>> {
+    let out: Vec<Link> = []
+    for l in items_of(answer) {
+        let from = core.shape.said(l, "url_from")
+        if from == "" { continue }
+        let since = ground.text.first_units(core.shape.said(l, "first_seen"), 10)
+        let follow: Option<bool> = if l.get_view("dofollow") is .Some(f) { f.as_bool() } else { .None }
+        out.push(Link { from, to: core.shape.said(l, "url_to"), words: core.shape.said(l, "anchor"), follow, since: if since == "" { .None } else { .Some(since) } })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The one task of an answer: each call here asks one thing.
+pub fn task_of(answer: std.json.Value) -> std.json.Value { first(answer, "tasks") }
+priv fn result_of(answer: std.json.Value) -> std.json.Value { first(task_of(answer), "result") }
+priv fn items_of(answer: std.json.Value) -> Vec<std.json.Value> { core.shape.list(result_of(answer), "items") }
+priv fn first(v: std.json.Value, list: str) -> std.json.Value { core.shape.list(v, list).get_cloned(0) ?? .Null }
+priv fn at(v: std.json.Value, path: [str]) -> std.json.Value {
+    let here = v.clone()
+    for name in path { here = core.shape.child(here, name) }
+    here
+}
+/// `.None` for what is no number, and for one that cannot be: fewer than none, or a place above the first.
+priv fn number(v: std.json.Value, key: str, least: f64) -> Option<f64> {
+    if core.shape.number(v, key) is .Some(n) && n.is_finite() && n >= least { .Some(n) } else { .None }
+}
+priv fn search_of(item: std.json.Value) -> Search {
+    let intent = core.shape.said(core.shape.child(item, "search_intent_info"), "main_intent")
+    let info = core.shape.child(item, "keyword_info")
+    Search {
+        words: core.shape.said(item, "keyword"), volume: number(info, "search_volume", 0.0)
+        difficulty: number(core.shape.child(item, "keyword_properties"), "keyword_difficulty", 0.0), intent: if intent == "" { .None } else { .Some(intent) }
+        cpc: number(info, "cpc", 0.0)
+    }
+}
+
+/// Google hides many results behind google.com/goto. The line above the title names the real site.
+priv fn real_address(r: std.json.Value) -> str {
+    let url = core.shape.said(r, "url")
+    if !ground.rx.of(r"^https?:\/\/(?:www\.)?google\.[a-z.]+\/(?:goto|url)\b", "").test(url) { return url }
+    let named = ground.text.trim(core.shape.said(r, "breadcrumb").split("\u{203a}").get_cloned(0) ?? "")
+    if ground.rx.of(r"^https?:\/\/", "i").test(named) && (try std.url.parse(named)).is_ok() { named } else { "" }
+}

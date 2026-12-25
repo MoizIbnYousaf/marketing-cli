@@ -1,0 +1,339 @@
+/// `--adapter mktg-native`: a list of posts and channels in the project itself, `.mktg/native-publish`, which nobody
+/// reads but Marketing Studio. Nothing here leaves the computer.
+namespace core.native
+
+const ACCOUNT: str = ".mktg/native-publish/account.json"
+const CHANNELS: str = ".mktg/native-publish/providers.json"
+const POSTS: str = ".mktg/native-publish/posts.json"
+pub const ID: str = "mktg-native"
+
+pub bundle Keeps = { ground.files.Turns, ground.text.Icu, std.sys.Env }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Account { version: i64 = 1, id: str, api_key: str, mode: str = "workspace", created_at: str, updated_at: str }
+
+/// A channel that posts are kept for.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Channel {
+    pub id: str, pub identifier: str, pub name: str, pub picture: str, pub disabled: bool, pub profile: str
+    pub connection_method: str = "manual", pub created_at: str, pub updated_at: str
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Draft, Schedule, Now, Update }
+priv fn Kind.word(k: Kind) -> str { match k { .Draft => "draft", .Schedule => "schedule", .Now => "now", .Update => "update" } }
+priv fn Kind.status(k: Kind) -> str { match k { .Draft => "draft", .Schedule => "scheduled", .Now | .Update => "published" } }
+
+@derive(std.Json)
+struct Whose { id: str, identifier: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Words { content: str, @std.Json(omit_empty) media_paths: Option<Vec<str>> }
+@derive(std.Json)
+struct For { integration: Whose, value: Vec<Words> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Post { id: str, campaign: str, @std.Json(rename: "type") kind: Kind, date: str, short_link: bool, status: str, posts: Vec<For>, created_at: str, updated_at: str }
+
+// --- Reading
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum State { Present, Missing, Unreadable }
+priv fn state_of(root: str, file: str) -> State needs { std.sys.Fs } {
+    let v = kept(root, file) catch { core.Refusal { .. } => return .Unreadable }
+    if v is .Some(_) { .Present } else { .Missing }
+}
+
+/// What a file holds, `.None` when it is not there. A broken one stops the work: writing after it would lose the rest.
+priv fn kept(root: str, file: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, file)? else { return .None }
+    let is_fine = match file {
+        f if f == ACCOUNT => ground.js.decoded<Account>(ground.js.compact(v)) is .Some(a) && a.mode == "workspace"
+        f if f == CHANNELS => v.get_view("providers") is .Some(.List { items }) && items.view_of().all({ c => ground.js.decoded<Channel>(ground.js.compact(c)) is .Some(_) })
+        _ => v.get_view("posts") is .Some(.List { items }) && items.view_of().all({ p => ground.js.decoded<Post>(ground.js.compact(p)) is .Some(_) })
+    }
+    if !is_fine || core.shape.number(v, "version") != .Some(1.0) { fail core.project.damaged(file) }
+    .Some(v)
+}
+priv fn lines(root: str, file: str, name: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    if kept(root, file)? is .Some(v) { core.shape.list(v, name) } else { [] }
+}
+
+/// Every channel, by its place and its profile.
+priv fn channels(root: str) -> Vec<Channel> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Channel> = []
+    for v in lines(root, CHANNELS, "providers")? { if ground.js.decoded<Channel>(ground.js.compact(v)) is .Some(c) { out.push(c) } }
+    out.sort_by({ a, b => if a.identifier != b.identifier { std.text.cmp(a.identifier, b.identifier) } else { std.text.cmp(std.text.ascii_lower_str(a.profile), std.text.ascii_lower_str(b.profile)) } })
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Connected { pub adapter: str, pub account_state: State, pub providers_state: State, pub integrations: Vec<OnList> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OnList {
+    pub id: str, pub identifier: str, pub name: str, pub picture: str, pub disabled: bool, pub profile: str
+    // Studio can return just the rows, without the enclosing adapter.
+    pub connection_method: str = "manual", pub local_only: bool = true
+}
+/// A broken list shows as none, and `providers_state` says that it is broken. Nothing is written.
+pub fn connected(root: str) -> Connected needs { std.sys.Fs } {
+    let all: Vec<Channel> = channels(root) catch { core.Refusal { .. } => [] }
+    Connected {
+        adapter: ID, account_state: state_of(root, ACCOUNT), providers_state: state_of(root, CHANNELS)
+        integrations: [.{ id: c.id.clone(), identifier: c.identifier.clone(), name: c.name.clone(), picture: c.picture.clone(), disabled: c.disabled, profile: c.profile.clone() } for c in all]
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Queue { pub adapter: str, pub account_state: State, pub posts: Vec<std.json.Value> }
+/// The newest first.
+pub fn queue(root: str) -> Queue needs { std.sys.Fs } fails { core.Refusal } {
+    let posts = lines(root, POSTS, "posts")?
+    posts.sort_by({ a, b => std.text.cmp(core.shape.said(b, "date"), core.shape.said(a, "date")) })
+    Queue { adapter: ID, account_state: state_of(root, ACCOUNT), posts }
+}
+
+// --- The account
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Login { pub id: str, pub api_key: str, pub api_key_preview: str, pub mode: str, pub created_at: str, pub updated_at: str }
+/// The last ones only for a dry run.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Summary {
+    pub adapter: str, pub account: Option<Login>, pub provider_count: u64, pub post_count: u64
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+    @std.Json(omit_empty) pub account_state: Option<State> = .None
+    @std.Json(omit_empty) pub providers_state: Option<State> = .None
+    @std.Json(omit_empty) pub would_create: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub detail: Option<str> = .None
+}
+priv fn login(a: Account) -> Login {
+    let k = a.api_key.clone()
+    let short = if k.is_ascii() && k.len() > 12 { "${k[0..8]}\u{2026}${k[k.len() - 4..k.len()]}" } else { k.clone() }
+    Login { id: a.id.clone(), api_key: k, api_key_preview: short, mode: a.mode.clone(), created_at: a.created_at.clone(), updated_at: a.updated_at.clone() }
+}
+
+/// The account of this project, made when there is none.
+pub fn account(root: str, dry: bool) -> Summary needs { Keeps } fails { core.Refusal } {
+    let post_count = lines(root, POSTS, "posts")?.len()
+    if !dry { return Summary { adapter: ID, provider_count: channels(root)?.len(), post_count, account: .Some(login(own(root)?)) } }
+    let state = state_of(root, ACCOUNT)
+    let (would, detail): (Vec<str>, str) = match state {
+        .Present => ([], "Account exists; nothing would change.")
+        .Missing => ([ACCOUNT], "No account yet; a run without --dry-run would create $ACCOUNT with a new API key.")
+        .Unreadable => ([], "$ACCOUNT is unreadable. A run without --dry-run would stop there and keep it. Fix it or move it aside.")
+    }
+    let there = connected(root)
+    Summary {
+        adapter: ID, provider_count: there.integrations.len(), post_count, account: if state == .Present { .Some(login(own(root)?)) } else { .None }
+        dry_run: .Some(true), account_state: .Some(state), providers_state: .Some(there.providers_state), would_create: .Some(would), detail: .Some(detail)
+    }
+}
+priv fn own(root: str) -> Account needs { ground.files.Turns } fails { core.Refusal } {
+    if there(root)? is .Some(a) { return a.clone() }
+    core.project.in_turn(root, ACCOUNT, false, { =>
+        // Somebody else may have been first.
+        if there(root)? is .Some(a) { return a.clone() }
+        let (now, r) = (core.now(), ground.hash.random_hex(16))
+        // As `randomUUID` writes it: version 4.
+        let id = "$ID-${r[0..8]}-${r[8..12]}-4${r[13..16]}-a${r[17..20]}-${r[20..32]}"
+        let a = Account { id, api_key: "mktg_live_${ground.hash.random_hex(18)}", created_at: now.clone(), updated_at: now }
+        core.project.write_json(root, ACCOUNT, std.json.encode(a.clone()))?
+        a
+    })?
+}
+priv fn there(root: str) -> Option<Account> needs { std.sys.Fs } fails { core.Refusal } {
+    if kept(root, ACCOUNT)? is .Some(v) { ground.js.decoded<Account>(ground.js.compact(v)) } else { .None }
+}
+
+// --- Its channels
+
+// Names for the local queue only. A profile cannot grant a sending account.
+const PLACES: [str; 6] = ["x", "tiktok", "instagram", "reddit", "linkedin", "youtube"]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Put {
+    pub adapter: str, pub provider: Channel, pub local_only: bool = true
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+    @std.Json(omit_empty) pub would_write: Option<Vec<str>> = .None
+    /// The provider is new, so its id is another one in a real run.
+    @std.Json(omit_empty) pub id_provisional: Option<bool> = .None
+    @std.Json(omit_empty) pub providers_state: Option<State> = .None
+}
+
+/// Adds a channel, or changes the one with the same id, or with the same place and profile.
+pub fn put(root: str, given: std.json.Value, dry: bool) -> Put needs { Keeps } fails { core.Refusal } {
+    let lacks: Vec<str> = [name.clone() for name in ["identifier", "name", "profile"] if ground.text.trim(core.shape.said(given, name)) == ""]
+    if lacks.len() > 0 { fail core.invalid("--input needs text for ${std.text.join(lacks, ", ")}", ["See: mktg schema publish --json"]) }
+    let place = core.shape.said(given, "identifier")
+    core.resource_id(place, "provider") catch { r => fail unfit(r.message) }
+    if !PLACES.any({ p => p == place }) { fail unfit("Unsupported native provider '$place'. Use one of: ${std.text.join(PLACES.to_vec(), ", ")}") }
+    if given.get_view("connectionMethod") is .Some(_) && core.shape.said(given, "connectionMethod") != "manual" {
+        fail core.invalid("mktg-native keeps manual profiles only", ["Use mktg accounts ways $place --json to check how to post"])
+    }
+    if ground.text.trim(core.shape.said(given, "profile")) == "@" { fail unfit("profile needs a name after @") }
+    for name in ["name", "profile", "picture"] { core.say.refuse_control(core.shape.said(given, name), "provider $name") catch { r => fail unfit(r.message) } }
+    if given.get_view("picture") is .Some(p) && p.as_str() is .None { fail unfit("picture must be text") }
+    if given.get_view("disabled") is .Some(d) && d.as_bool() is .None { fail unfit("disabled must be true or false") }
+
+    // A list that is broken is told before the account is made.
+    channels(root) catch { r => fail unfit(core.project.reason(r)) }
+    let state = state_of(root, ACCOUNT)
+    if !dry { own(root) catch { r => fail unfit(core.project.reason(r)) } }
+    let (is_new, channel) = core.project.in_turn(root, CHANNELS, dry, { => placed(root, given, place, dry)? }) catch { r => fail if r.code == "IO_ERROR" { unfit(core.project.reason(r)) } else { r } }
+    if !dry { return Put { adapter: ID, provider: channel } }
+    let would: Vec<str> = if state == .Present { [CHANNELS] } else { [ACCOUNT, CHANNELS] }
+    Put { adapter: ID, provider: channel, dry_run: .Some(true), would_write: .Some(would), id_provisional: .Some(is_new), providers_state: .Some(state_of(root, CHANNELS)) }
+}
+priv fn unfit(why: str) -> core.Refusal { core.invalid(why, ["identifier must be lowercase and profile/name must be free of control characters"]) }
+
+priv fn placed(root: str, given: std.json.Value, place: str, dry: bool) -> (bool, Channel) needs { ground.files.Turns } fails { core.Refusal } {
+    let whole = kept(root, CHANNELS)? ?? nothing("providers")
+    let all = core.shape.list(whole, "providers")
+    let (now, id, profile) = (core.now(), core.shape.said(given, "id"), ground.text.without_start(ground.text.trim(core.shape.said(given, "profile")), "@"))
+    let at: Option<u64> = .None
+    for i in 0..all.len() {
+        let one = all[i].clone()
+        let is_it = if id != "" { core.shape.said(one, "id") == id } else { core.shape.said(one, "identifier") == place && core.shape.said(one, "profile") == profile }
+        if at is .None && is_it { at = .Some(i) }
+    }
+    if id != "" && at is .None { fail unfit("No native provider has the id $id") }
+    let was: std.json.Value = if at is .Some(i) { all[i].clone() } else { .Null }
+    let channel = Channel {
+        id: if at is .Some(_) { core.shape.said(was, "id") } else { "mktg-prov-${ground.hash.random_hex(8)}" }
+        identifier: place.clone(), name: ground.text.trim(core.shape.said(given, "name")), picture: ground.text.trim(core.shape.said(given, "picture"))
+        disabled: core.shape.yes(given, "disabled"), profile, created_at: if at is .Some(_) { core.shape.said(was, "createdAt") } else { now.clone() }, updated_at: now
+    }
+    if at is .Some(i) { all[i] = core.shape.merged(was, ground.js.of(channel.clone())) } else { all.push(ground.js.of(channel.clone())) }
+    if !dry { core.project.write_json(root, CHANNELS, ground.js.compact(core.shape.with(whole, "providers", ground.js.list(all))))? }
+    (at is .None, channel)
+}
+/// A file of these that is not there yet.
+priv fn nothing(name: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("version", ground.js.number(1.0))
+    out.push(name, ground.js.list([]))
+    out.finish()
+}
+
+// --- Its posts
+
+struct No { why: str }
+priv fn no(why: str) -> No { No { why: why.clone() } }
+
+/// The channels that an item names. One that is not there is told, and between two that fit nobody chooses.
+priv fn named(all: [Channel], item: core.roads.Item) -> Vec<Channel> fails { No } {
+    if item.text("integrationId") is .Some(id) {
+        for c in all { if c.id == id {
+            if c.disabled { fail no("Native provider '$id' is disabled.") }
+            return [c.clone()]
+        } }
+        fail no("Unknown native provider id '$id'. Add it in Studio first.")
+    }
+    let raw = core.shape.list(item.metadata, "providers")
+    let asked = core.shape.texts(item.metadata, "providers")
+    if !(item.metadata.get_view("providers") is .Some(.List { .. })) || asked.len() < raw.len() {
+        let .Some(one) = item.text("integrationIdentifier") else {
+            fail no("Missing native provider target. Supply metadata.integrationId, metadata.integrationIdentifier, or metadata.providers[].")
+        }
+        return [fits(all, one)? ?? fail no("Unknown native provider '$one'. Add it in Studio first.")]
+    }
+    let out: Vec<Channel> = []
+    let gone: Vec<str> = []
+    for name in asked {
+        match fits(all, name)? {
+            .Some(c) => { if !out.any({ o => o.id == c.id }) { out.push(c.clone()) } }
+            .None => gone.push(name.clone())
+        }
+    }
+    if out.is_empty() { fail no("No connected native providers matched [${std.text.join(asked, ", ")}]. Add one in Studio first.") }
+    if !gone.is_empty() { fail no("No connected native provider for ${std.text.join(gone, ", ")}. Add it in Studio first, or leave it out.") }
+    out
+}
+priv fn fits(all: [Channel], name: str) -> Option<Channel> fails { No } {
+    let place = std.text.ascii_lower_str(name)
+    let out: Vec<Channel> = [c.clone() for c in all if c.identifier == place && !c.disabled]
+    if out.len() > 1 {
+        let which: Vec<str> = ["${c.id} (${c.profile})" for c in out]
+        fail no("There are ${out.len()} native providers for $place. Name one by its id in metadata.integrationId: ${std.text.join(which, " or ")}.")
+    }
+    out.get_cloned(0)
+}
+/// Where an item would go, `.None` when that is not clear.
+pub fn goes_to(root: str, item: core.roads.Item) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let all = channels(root) catch { core.Refusal { .. } => return .None }
+    let to = named(all, item) catch { No { .. } => return .None }
+    .Some([c.identifier.clone() for c in to])
+}
+
+/// `Now` when nobody gave one. JavaScript reads a day as midnight in Greenwich, and a time without a zone as the person's own.
+priv fn date_of(item: core.roads.Item) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { No } {
+    let given = item.text("date") ?? ""
+    if given == "" && core.shape.child(item.metadata, "date") is .Null | .Str { .. } { return core.now() }
+    if core.roads.moment(given) is .Some(at) { return ground.dates.iso(at) }
+    if core.days.is_day(given) && core.days.moment(given) is .Some(at) { return ground.dates.iso(at) }
+    if ground.dates.own_zone() is .Some(zone) && (try ground.dates.from_local(given, zone)) is .Ok(at) { return ground.dates.iso(at) }
+    fail no("metadata.date must be a day or a time, such as \"2027-01-05T09:00:00-05:00\" (got ${ground.js.compact(core.shape.child(item.metadata, "date"))}).")
+}
+priv fn kind_of(item: core.roads.Item) -> Kind fails { No } {
+    match item.metadata.get_view("postType") {
+        .None | .Some(.Null) => .Draft
+        .Some(v) => ground.js.decoded<Kind>(ground.js.compact(v)) ?? fail no("metadata.postType must be draft, schedule, now or update (got ${ground.js.compact(v)}).")
+    }
+}
+priv fn media(item: core.roads.Item) -> Option<Vec<str>> {
+    let one = ground.text.trim(core.shape.said(item.metadata, "mediaPath"))
+    let all: Vec<str> = if core.shape.child(item.metadata, "mediaPaths") is .List { .. } { [p.clone() for p in core.shape.texts(item.metadata, "mediaPaths") if ground.text.trim(p) != ""] } else if one != "" { [one] } else { [] }
+    if all.is_empty() { .None } else { .Some(all) }
+}
+
+/// Why nothing can be kept here right now, before anything else of a run goes out.
+pub fn sound(root: str) needs { std.sys.Fs } fails { core.Refusal } { let _ = kept(root, POSTS)? }
+
+pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { Keeps } {
+    // It holds the key of the workspace, and a new one may not take its place.
+    let broken = state_of(r.root, ACCOUNT) == .Unreadable
+    let out: Vec<core.roads.Told> = []
+    for i in 0..r.items.len() {
+        let told = if broken { core.roads.failed(i, "$ACCOUNT is unreadable; refusing to replace it (it holds the workspace account and API key). Fix it or move it aside, then re-run.") } else {
+            one(r, i) catch { No { why } => core.roads.failed(i, why) }
+        }
+        tell(told)
+        out.push(told)
+    }
+    core.roads.result(ID, out)
+}
+priv fn one(r: core.roads.Run, i: u64) -> core.roads.Told needs { Keeps } fails { No } {
+    let item = r.items[i].clone()
+    let to = named(channels(r.root) catch { why => fail no(core.project.reason(why)) }, item)?
+    let (kind, date) = (kind_of(item)?, date_of(item)?)
+    let places = std.text.join([c.identifier.clone() for c in to], ", ")
+    if !r.confirm { return core.roads.Told { item: i, status: .Skipped, detail: "[dry-run] would write ${kind.word()} to native backend \u{2192} $places", post_type: .Some(kind.word()) } }
+    let now = core.now()
+    let words = Words { content: item.content.clone(), media_paths: media(item) }
+    let post = Post {
+        id: "mktg-post-${ground.hash.random_hex(8)}", campaign: r.campaign.clone(), kind, date, short_link: false, status: kind.status()
+        posts: [For { integration: .{ id: c.id.clone(), identifier: c.identifier.clone() }, value: [words.clone()] } for c in to], created_at: now.clone(), updated_at: now
+    }
+    keep(r.root, post) catch { why => fail no(core.project.reason(why)) }
+    core.roads.Told { item: i, status: .QueuedLocal, detail: "queued-local (${kind.status()}) \u{2192} $places", post_type: .Some(kind.word()) }
+}
+priv fn keep(root: str, post: Post) needs { ground.files.Turns } fails { core.Refusal } {
+    own(root)?
+    core.project.in_turn(root, POSTS, false, { =>
+        let whole = kept(root, POSTS)? ?? nothing("posts")
+        let all = core.shape.list(whole, "posts")
+        all.push(ground.js.of(post.clone()))
+        core.project.write_json(root, POSTS, ground.js.compact(core.shape.with(whole, "posts", ground.js.list(all))))?
+    })?
+}

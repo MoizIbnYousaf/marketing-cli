@@ -91,7 +91,7 @@ Detailed targeting strategies for each major ad platform.
 
 **Customer list:**
 - Upload emails/phone numbers
-- Match rate typically 30-70%
+- The platform finds only a part of them. Read the match rate in the account
 - Refresh regularly for accuracy
 
 **Engagement audiences:**

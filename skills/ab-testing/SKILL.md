@@ -1,6 +1,6 @@
 ---
 name: ab-testing
-description: "Plan, run, or read A/B tests, or answer a judgement call on one: is the result real, can we stop early, which version won, or is this worth testing? Covers sample size, duration, significance, hypotheses, triggered analysis, and ICE experiment backlogs. For tracking setup, see cmo or conversion-tracking. For page-level fixes, see page-cro."
+description: "Plan, run, or read A/B tests, or answer a judgement call on one: is the result real, can we stop early, which version won, or is this worth testing? Covers sample size, duration, significance, hypotheses, triggered analysis, and ICE experiment backlogs. For tracking setup, see conversion-tracking. For page-level fixes, see page-cro."
 category: conversion
 tier: must-have
 reads:
@@ -8,16 +8,6 @@ reads:
   - brand/learnings.md
 writes:
   - brand/learnings.md
-triggers:
-  - a/b test
-  - ab test
-  - split test
-  - experiment
-  - sample size
-  - statistical significance
-  - multivariate test
-  - experiment backlog
-  - ICE score
 metadata:
   version: 2.0.9
 ---
@@ -94,6 +84,8 @@ We'll know this is true when [metrics].
 ---
 
 ## Sample Size
+
+**Trigger:** "how long should the test run", "do we have enough visitors to test"
 
 ### Quick Reference
 
@@ -210,11 +202,14 @@ When a change only reaches visitors who interact with it (a hero video, a calcul
 - Add traffic from new sources
 
 ### The Peeking Problem
+**Trigger:** "can we stop the test now"
 Looking at results before reaching sample size and stopping early leads to false positives and wrong decisions. Pre-commit to sample size and trust the process.
 
 ---
 
 ## Analyzing Results
+
+**Trigger:** "did this change really help", "is the difference big enough to trust", "which version won", "was it just luck", "was it luck", "which of the two works better", "which version works better"
 
 ### Statistical Significance
 - For a pre-specified fixed-horizon test, compare its p-value with the chosen significance level (commonly α = 0.05).
@@ -286,6 +281,8 @@ Feed your experiment backlog from multiple sources:
 | Past experiments | "Significant loser" tests often reveal new angles to try |
 
 ### ICE Prioritization
+
+**Trigger:** "which test should we run first"
 
 Score each hypothesis 1-10 on three dimensions:
 

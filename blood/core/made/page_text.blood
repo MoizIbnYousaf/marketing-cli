@@ -1,0 +1,340 @@
+/// What stands in the text of a page: its name, the files and the hosts it names, and its words. The page is data. Nothing
+/// in it runs here, and no line in it is an order.
+namespace core.page_text
+
+// --- Tags, read in one go
+
+/// Where it ends, and its attributes as they are written: the name in small letters, and the place of the value.
+struct Tag { name: str, closes: bool, end: u64, given: Vec<(str, u64, u64)> }
+fn Tag.says(t: Tag, html: str, name: str) -> Option<str> {
+    for (n, from, to) in t.given { if n == name { return .Some(html[from..to].clone()) } }
+    .None
+}
+/// From where on a quote is sought for nothing, so that it is sought once and not from every tag.
+@derive(Copy)
+struct Quotes { two: u64 = std.u64.MAX, one: u64 = std.u64.MAX }
+
+priv fn at(html: str, i: u64) -> u8 { if i < html.len() { html.byte(i) } else { 0 } }
+priv fn small(s: str) -> str { let out = ""; out.push(std.text.ascii_lower_str(s)); out }
+priv fn is_blank(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+priv fn is_letter(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The tag that begins at `from`. `strict`: only one that is written well, as somebody would who shows a tag in a script.
+/// Else as a browser takes it. `.None`: that is no tag, or it never ends.
+priv fn tag_at(html: str, from: u64, strict: bool, mut quotes: Quotes) -> Option<Tag> {
+    let closes = at(html, from + 1) == '/'
+    let begin = if closes { from + 2 } else { from + 1 }
+    if !is_letter(at(html, begin)) { return .None }
+    let i = begin
+    while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '>' && at(html, i) != '/' {
+        let b = at(html, i)
+        if strict && !(is_letter(b) || is_digit(b) || b == '_' || b == '-' || b == ':') { return .None }
+        i += 1
+    }
+    let out = Tag { name: small(html[begin..i]), closes, end: 0, given: [] }
+    loop {
+        let gap = i
+        while is_blank(at(html, i)) { i += 1 }
+        if i >= html.len() { return .None }
+        if at(html, i) == '>' { out.end = i + 1; return .Some(out) }
+        if at(html, i) == '/' {
+            i += 1
+            if strict && at(html, i) != '>' { return .None }
+            continue
+        }
+        if strict && gap == i { return .None }
+        let name = i
+        // A browser takes an equals sign that stands first for a part of the name.
+        while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '/' && at(html, i) != '>' && (at(html, i) != '=' || (i == name && !strict)) {
+            let b = at(html, i)
+            if strict && (b == '<' || b == '"' || b == '\'') { return .None }
+            i += 1
+        }
+        if i == name { return .None }
+        let named = small(html[name..i])
+        let next = i
+        while is_blank(at(html, next)) { next += 1 }
+        if at(html, next) != '=' { out.given.push((named, i, i)); continue }
+        i = next + 1
+        while is_blank(at(html, i)) { i += 1 }
+        let quote = at(html, i)
+        if quote == '"' || quote == '\'' {
+            let sought = if quote == '"' { quotes.two } else { quotes.one }
+            let close: Option<u64> = if i + 1 >= sought { .None } else { ground.text.place_from(html, if quote == '"' { "\"" } else { "'" }, i + 1) }
+            let .Some(to) = close else {
+                if quote == '"' { quotes.two = std.num.min(quotes.two, i + 1) } else { quotes.one = std.num.min(quotes.one, i + 1) }
+                return .None
+            }
+            out.given.push((named, i + 1, to))
+            i = to + 1
+            continue
+        }
+        let value = i
+        while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '>' {
+            let b = at(html, i)
+            if strict && (b == '<' || b == '"' || b == '\'' || b == '`') { return .None }
+            i += 1
+        }
+        if strict && i == value { return .None }
+        out.given.push((named, value, i))
+    }
+}
+
+/// Every opening tag that is written well, wherever it stands: a script may write one into the page. Each is given to `f`
+/// with its place, until that answers `false`.
+priv fn each_tag(html: str, f: |u64, Tag| -> bool) {
+    let quotes = Quotes {}
+    let from: u64 = 0
+    while ground.text.place_from(html, "<", from) is .Some(i) {
+        match tag_at(html, i, true, mut quotes) {
+            .Some(t) => { if !t.closes && !f(i, t) { return } ; from = t.end }
+            .None => from = i + 1
+        }
+    }
+}
+
+// --- Its name
+
+const ENTITIES: [(str, str); 18] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("rsquo", "\u{2019}"), ("lsquo", "\u{2018}"), ("ldquo", "\u{201c}"), ("rdquo", "\u{201d}")
+    ("ndash", "\u{2013}"), ("mdash", "\u{2014}"), ("hellip", "\u{2026}"), ("middot", "\u{b7}"), ("copy", "\u{a9}"), ("euro", "\u{20ac}"), ("pound", "\u{a3}"), ("times", "\u{d7}")
+]
+/// The signs that are written with an `&`.
+pub fn plain(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    ground.rx.of("&(?:#x([\\da-f]{1,6})|#(\\d{1,7})|([a-z]+));", "gi").replace_all(text, { f =>
+        let name = std.text.ascii_lower_str(f.text(text, 3))
+        if name != "" { return named(name) ?? f.text(text, 0) }
+        let hex = f.text(text, 1)
+        let code = if hex != "" { (try std.num.parse_u64_radix(hex, 16)).ok() } else { ground.text.count(f.text(text, 2)) }
+        sign(code ?? 0)
+    })
+}
+priv fn named(name: str) -> Option<str> {
+    for (n, s) in ENTITIES { if n == name { return .Some(s.clone()) } }
+    .None
+}
+priv fn sign(code: u64) -> str {
+    if code <= 31 || code >= 0x110000 || (code >= 0xd800 && code < 0xe000) { return " " }
+    let out = ""
+    out.push_scalar(code.to_u32())
+    out
+}
+
+const MOST_NAME: u64 = 120
+/// The title, in one plain line. Nothing when there is none in `start`, or when it does not end there.
+pub fn title(start: str) -> Option<str> {
+    let found: Option<u64> = .None
+    each_tag(start, { _, t => if t.name == "title" { found = .Some(t.end) }; found is .None })
+    let from = found?
+    let to = ground.rx.of("</title[\\s/>]", "i").first(start, from)?.at(0)?.lo
+    let no_tags = ground.rx.of("<[^>]*>", "g").replace_all(start[from..to].clone(), { _ => " " })
+    let shown = ground.rx.of("[\\p{Cc}\\p{Cf}]", "gu").replace_all(plain(no_tags), { _ => " " })
+    let line = ground.rx.of(" ([.,!?;:])", "g").replace_all(one_line(shown), { f => f.text(one_line(shown), 1) })
+    if line == "" { .None } else { .Some(clipped(line)) }
+}
+priv fn one_line(text: str) -> str { ground.text.trim(ground.rx.of("\\s+", "g").replace_all(text, { _ => " " })) }
+/// Ends before the word that does not fit any more.
+priv fn clipped(line: str) -> str {
+    if ground.text.units(line) <= MOST_NAME { return line.clone() }
+    "${ground.rx.of("\\s+\\S*$$", "u").replace_all(ground.text.first_units(line, MOST_NAME), { _ => "" })}\u{2026}"
+}
+
+// --- Our script in it
+
+/// It goes right behind the doctype, so it runs before anything of the page, and the page stays in standards mode.
+/// Comments may stand before the doctype.
+pub fn with_script(html: str, script: str) -> str {
+    let i: u64 = 0
+    loop {
+        while i < html.len() && ground.text.is_space(std.text.scalar_at(html, i)) { i += ground.text.width(std.text.scalar_at(html, i)) }
+        if !html[i..html.len()].starts_with("<!--") { break }
+        let .Some(end) = ground.text.place_from(html, "-->", i + 4) else { break }
+        i = end + 3
+    }
+    let near = html[i..html.floor_char_boundary(std.num.min(html.len(), i + 1_000))].clone()
+    let place = if ground.rx.of("^<!doctype[^>]*>", "i").first(near, 0) is .Some(f) { i + f.text(near, 0).len() } else { 0 }
+    "${html[0..place]}<script>$script</script>${html[place..html.len()]}"
+}
+
+// --- What it loads
+
+const LOADING: [str; 8] = ["img", "source", "video", "audio", "input", "image", "script", "link"]
+/// The addresses a page loads something from, as they stand there. Each is given to `f`.
+pub fn addresses(html: str, f: |str| -> ()) {
+    let of_link = ground.rx.of("stylesheet|icon|preload", "i")
+    let next = ground.rx.of(",\\s+", "")
+    each_tag(html, { _, t =>
+        if LOADING.any({ n => n == t.name }) {
+            for name in ["src", "poster", "href"] {
+                let .Some(address) = t.says(html, name) else { continue }
+                if address == "" || (name == "href" && t.name != "image" && !of_link.test(t.says(html, "rel") ?? "")) { continue }
+                f(ground.text.trim(plain(address)))
+            }
+            if t.says(html, "srcset") is .Some(set) {
+                for one in next.split(plain(set)) { f(first_word(ground.text.trim(one))) }
+            }
+        }
+        true
+    })
+    // Also in a style of one element, where the quotes are written as &quot;
+    addresses_in_style(plain(html), f)
+}
+
+priv fn first_word(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() && !is_blank(text.byte(i)) { i += 1 }
+    text[0..i].clone()
+}
+/// "https", "data": what stands before the first colon of an address with one.
+pub fn is_scheme(text: str) -> bool {
+    if !is_letter(at(text, 0)) { return false }
+    for i in 0..text.len() { let b = text.byte(i); if !(is_letter(b) || is_digit(b) || b == '+' || b == '.' || b == '-') { return false } }
+    true
+}
+
+/// The addresses in a style: `url()` and `@import`.
+pub fn addresses_in_style(css: str, f: |str| -> ()) {
+    for m in ground.rx.of("url\\(\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'()]+))\\s*\\)|@import\\s+(?:\"([^\"]*)\"|'([^']*)')", "gi").all(css) {
+        for g in 1u64..=5 { if m.at(g) is .Some(_) { f(m.text(css, g)) } }
+    }
+}
+
+/// Google's typefaces. Its stylesheets ask for the letters at the second one.
+pub const LETTERS: [str; 2] = ["fonts.googleapis.com", "fonts.gstatic.com"]
+const MOST_HOSTS: u64 = 40
+/// The https hosts written in these texts. A number, or a name of this computer or its network, is none.
+pub fn hosts(texts: [str]) -> Vec<str> {
+    let own = ground.rx.of("(?:^|\\.)(?:localhost|local|internal|lan|home\\.arpa)$$", "")
+    let out: Vec<str> = []
+    for text in texts {
+        for m in ground.rx.of("https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])(?![\\w.-])", "gi").all(text) {
+            let host = std.text.ascii_lower_str(m.text(text, 1))
+            if own.test(host) || out.contains(host) { continue }
+            out.push(host.clone())
+            if host == LETTERS[0] && !out.contains(LETTERS[1]) { out.push(LETTERS[1].clone()) }
+            if out.len() >= MOST_HOSTS { return out[0..MOST_HOSTS].to_vec() }
+        }
+    }
+    out
+}
+
+// --- Its words
+
+/// What a block of it is called. Words that stand straight in one of the last rows are read too: pages are full of them.
+priv fn kind_of(tag: str) -> str {
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "Heading"
+        "a" => "Link"
+        "button" => "Button"
+        "p" | "li" | "td" | "th" | "dt" | "dd" | "blockquote" | "figcaption" | "caption" | "summary" | "label" | "pre" | "option" | "legend" | "address" => "Text"
+        "body" | "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "nav" | "form" => "Text"
+        "ul" | "ol" | "dl" | "table" | "tr" | "details" | "figure" | "fieldset" => "Text"
+        _ => ""
+    }
+}
+/// Nothing in one of these is read by a person.
+const NOT_READ: [str; 9] = ["title", "script", "style", "template", "noscript", "svg", "iframe", "object", "textarea"]
+/// Up to its end everything in one of these is text, also what looks like a tag.
+const ONLY_TEXT: [str; 8] = ["script", "style", "title", "textarea", "iframe", "xmp", "noembed", "noframes"]
+const NEVER_ENDS: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+const MOST_LETTERS: u64 = 300
+const MOST_FACTS: u64 = 2_000
+
+/// One that is open. `slot`: its place among the words, when it is a block. `around`: which of those that are open is the
+/// block it stands in. `said`: the words of a link or a button in it.
+struct Open { tag: str, is_read: bool, slot: Option<u64>, around: Option<u64>, address: Option<str> = .None, text: str = "", said: Vec<str> = [] }
+/// `many`: how many of a name are open, so that nobody goes through all of them for a tag that ends nothing.
+struct Reader { slots: Vec<Vec<core.seen.Fact>> = [], open: Vec<Open> = [], many: Map<str, u64> = Map.new() }
+
+priv fn words(text: str) -> str { ground.text.first_units(one_line(plain(text)), MOST_LETTERS) }
+
+fn Reader.put(mut r: Reader, slot: u64, name: str, text: str) { if text != "" { r.slots[slot].push(core.seen.Fact { key: "", name: name.clone(), text: text.clone() }) } }
+fn Reader.put_address(mut r: Reader, slot: u64, name: str, address: Option<str>) {
+    if address is .Some(a) && !ground.rx.of("^(?:data|javascript):", "i").test(a) { r.put(slot, name, words(a)) }
+}
+fn Reader.is_reading(r: Reader) -> bool { r.open.len() == 0 || r.open[r.open.len() - 1].is_read }
+/// The block that stands around, when there is one.
+fn Reader.around(r: Reader) -> Option<u64> {
+    let last = r.open.len()
+    if last == 0 { .None } else if r.open[last - 1].slot is .Some(_) { .Some(last - 1) } else { r.open[last - 1].around }
+}
+fn Reader.hears(mut r: Reader, text: str) { if r.is_reading() { if r.around() is .Some(i) { r.open[i].text.push(text) } } }
+
+/// Closes what was opened last.
+fn Reader.close(mut r: Reader) {
+    let o = r.open.pop() catch { std.NotFound {} => return }
+    r.many.insert(o.tag.clone(), (r.many.lookup(o.tag) ?? 1) - 1)
+    let .Some(slot) = o.slot else { return }
+    let name = kind_of(o.tag)
+    let text = words(o.text)
+    if name == "Link" || name == "Button" {
+        if r.around() is .Some(i) { r.open[i].text.push(o.text); r.open[i].said.push(text.clone()) }
+    } else if text == words(std.text.join(o.said, " ")) { return }
+    r.put(slot, name, text)
+    r.put_address(slot, if text == "" { "Link" } else { "Link address" }, o.address)
+}
+
+/// The words of a page in their order, each under what it is. A block inside a block has its own words. The words of a link
+/// stand in its sentence too, but not twice when the link is all there is.
+pub fn facts(html: str) -> Vec<core.seen.Fact> {
+    let r = Reader {}
+    let quotes = Quotes {}
+    let i: u64 = 0
+    while i < html.len() {
+        let next = ground.text.place_from(html, "<", i) ?? html.len()
+        if next > i { r.hears(html[i..next]) }
+        if next == html.len() { break }
+        let rest = html[next..std.num.min(html.len(), html.floor_char_boundary(next + 4))].clone()
+        if rest == "<!--" { i = if ground.text.place_from(html, "-->", next + 2) is .Some(end) { end + 3 } else { html.len() }; continue }
+        if rest.starts_with("<!") || rest.starts_with("<?") { i = if ground.text.place_from(html, ">", next) is .Some(end) { end + 1 } else { html.len() }; continue }
+        let is_tag = is_letter(at(html, next + 1)) || (at(html, next + 1) == '/' && is_letter(at(html, next + 2)))
+        if !is_tag { r.hears("<"); i = next + 1; continue }
+        // The page breaks off in the middle of it.
+        let .Some(t) = tag_at(html, next, false, mut quotes) else { break }
+        i = t.end
+        if t.closes { closed(mut r, t.name) } else { opened(mut r, html, t) }
+        if !t.closes && ONLY_TEXT.any({ n => n == t.name }) {
+            let end = ground.rx.of("</${t.name}(?=[\\s/>])", "i").first(html, i)
+            let to = if end is .Some(f) && f.at(0) is .Some(span) { span.lo } else { html.len() }
+            r.hears(html[i..to])
+            i = to
+        }
+    }
+    while r.open.len() > 0 { r.close() }
+    let out: Vec<core.seen.Fact> = []
+    for slot in move r.slots { for f in move slot { out.push(f) } }
+    out
+}
+
+/// What was left open in it ends with it. One that nobody opened ends nothing.
+priv fn closed(mut r: Reader, name: str) {
+    if (r.many.lookup(name) ?? 0) == 0 { return }
+    loop {
+        let is_it = r.open[r.open.len() - 1].tag == name
+        r.close()
+        if is_it { return }
+    }
+}
+
+priv fn opened(mut r: Reader, html: str, t: Tag) {
+    let is_read = r.is_reading()
+    let has_room = is_read && r.slots.len() < MOST_FACTS
+    if t.name == "br" { r.hears(" "); return }
+    if t.name == "img" || (t.name == "input" && ["submit", "button"].any({ k => k == std.text.ascii_lower_str(t.says(html, "type") ?? "") })) {
+        if !has_room { return }
+        let slot = r.slots.len()
+        r.slots.push([])
+        if t.name == "input" { r.put(slot, "Button", words(t.says(html, "value") ?? "")); return }
+        let alt = words(t.says(html, "alt") ?? "")
+        r.put(slot, "Picture", alt)
+        r.put_address(slot, if alt == "" { "Picture" } else { "Picture file" }, t.says(html, "src"))
+        return
+    }
+    if NEVER_ENDS.any({ n => n == t.name }) { return }
+    let slot: Option<u64> = if has_room && kind_of(t.name) != "" { r.slots.push([]); .Some(r.slots.len() - 1) } else { .None }
+    r.many.insert(t.name.clone(), (r.many.lookup(t.name) ?? 0) + 1)
+    let around = r.around()
+    r.open.push(Open { tag: t.name.clone(), is_read: is_read && !NOT_READ.any({ n => n == t.name }), slot, around, address: if t.name == "a" { t.says(html, "href") } else { .None } })
+}

@@ -1,6 +1,8 @@
 name: Release
 
-# Publishes the tagged version to npm and creates the GitHub release.
+# Builds native Blood artifacts (when the Blood toolchain is present on the
+# runner), stages the tagged version on npm via trusted publishing, and creates
+# the GitHub release.
 #
 # No npm token is stored in this repository. The publish step uses npm trusted
 # publishing: GitHub proves to npm which repository and workflow is running,
@@ -16,13 +18,10 @@ name: Release
 # A new trusted-publisher entry expires unless its first publish succeeds
 # within 2 days, so create it shortly before a release.
 #
-# The job is safe to run again for a tag whose version is already LIVE on npm
-# (for example one published from a maintainer's machine with
-# `mktg release <bump> --confirm`): the publish is skipped and the GitHub
-# release step updates the existing release. A version that is staged but not
-# yet approved is not visible to that check, so re-running the job before
-# approval tries to stage it a second time; whether npm accepts that has not
-# been tried. Approve or reject the staged version first.
+# The job is safe to run again for a tag whose version is already LIVE on npm:
+# the publish is skipped and the GitHub release step updates the existing
+# release. A version that is staged but not yet approved is not visible to that
+# check, so approve or reject any staged version before re-running.
 
 on:
   push:
@@ -39,7 +38,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Stage on npm and create the GitHub release
+    name: Verify, stage on npm, and create the GitHub release
     runs-on: ubuntu-latest
 
     steps:
@@ -61,19 +60,46 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Build
-        run: bun run build
-
-      - name: Run tests
+      - name: Run release hygiene and manifest guards
         run: |
-          bun test
-          node --test tests/assets/creative-review-images.test.node.cjs
+          node scripts/check-versions.mjs
+          node scripts/check-em-dash.mjs
+          node scripts/check-json-duplicates.mjs
+          node scripts/check-hidden-content.mjs
+          node scripts/derive-counts.cjs --check
+          node scripts/verify-bundle.mjs --source-only
+          bun scripts/check-brand-io.ts
+          sh blood/pack-stamps.sh
 
-      - name: Type check
-        run: bun x tsc --noEmit
+      - name: Detect Blood toolchain
+        id: blood
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            blood --version
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Blood toolchain not installed on this runner; skipping native build and npm staging (see docs/PACKAGING.md)."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build native Blood binaries and verify full bundle
+        if: steps.blood.outputs.available == 'true'
+        run: |
+          (cd blood && blood pkg fetch && ./check.sh)
+          node scripts/verify-bundle.mjs
+
+      - name: Package Linux native release archive
+        if: steps.blood.outputs.available == 'true'
+        run: |
+          TARGET="linux-x64"
+          STAGE="marketing-cli-v${VERSION}-${TARGET}"
+          mkdir -p "release-assets/${STAGE}/bin"
+          cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "release-assets/${STAGE}/bin/"
+          cp -R data rex skills tools "release-assets/${STAGE}/"
+          cp skills-manifest.json catalogs-manifest.json plugin.json package.json LICENSE PRIVACY.md THIRD_PARTY_NOTICES.md "release-assets/${STAGE}/"
+          tar -C release-assets -czf "release-assets/${STAGE}.tar.gz" "${STAGE}"
+          rm -rf "release-assets/${STAGE}"
+          (cd release-assets && sha256sum "${STAGE}.tar.gz" > SHA256SUMS.txt)
 
       - name: Is this version already on npm?
         id: registry
@@ -88,16 +114,20 @@ jobs:
       # Staged trusted publishing needs npm 11.15.0 or later and Node 22.14.0
       # or later. The npm bundled with the runner's Node may be older.
       - name: Use an npm that supports staged trusted publishing
-        if: steps.registry.outputs.published == 'false'
+        if: steps.registry.outputs.published == 'false' && steps.blood.outputs.available == 'true'
         run: |
           npm install -g "npm@^11.15.0"
           npm --version
 
       - name: Stage on npm
-        if: steps.registry.outputs.published == 'false'
+        if: steps.registry.outputs.published == 'false' && steps.blood.outputs.available == 'true'
         run: npm stage publish
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: |
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
+          fail_on_unmatched_files: false

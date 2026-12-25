@@ -118,7 +118,7 @@ Trying to make up for weak creative with hyper-precise targeting. If your creati
 
 ## Campaign Optimization
 
-For hard kill/keep/scale thresholds, use the platform playbooks (see Reference Routing): the kill rules and breakeven CPL/CPC math live in [b2b-paid-playbook.md](b2b-paid-playbook.md), and Meta's full decision tree lives in [meta-decision-system.md](meta-decision-system.md).
+For hard kill/keep/scale thresholds, use the platform playbooks (the table "Which File for Which Question" in `SKILL.md`): the kill rules and breakeven CPL/CPC math live in [b2b-paid-playbook.md](b2b-paid-playbook.md), and Meta's full decision tree lives in [meta-decision-system.md](meta-decision-system.md).
 
 ### Key Metrics by Objective
 
@@ -204,7 +204,7 @@ These four together, retargeting the same audience that didn't convert from the 
 
 ## Landing Page Alignment (the headline-mirror trick)
 
-Ad-to-landing-page congruence is the single most underrated lever in paid ads. Most advertisers spend 90% of effort on ads and 10% on the landing page; flip that ratio.
+An ad makes a promise, and the page has to go on with it. Give the page at least as much work as the ad.
 
 ### Headline mirroring
 
@@ -226,8 +226,6 @@ References: [Meta's About A/B Testing](https://www.facebook.com/business/help/17
 ### Three split tests minimum at all times
 
 A standing discipline: **at any given moment, you should have at least 3 split tests running** somewhere in your funnel - ad creative, landing page, offer, or post-conversion flow. If you don't, you've capped your improvement curve.
-
-The math: 3 simultaneous tests × ~10-20% lift each (compounding) = a fundamentally better funnel within a quarter.
 
 ## Reporting & Analysis
 

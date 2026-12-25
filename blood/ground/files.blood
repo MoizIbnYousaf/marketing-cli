@@ -1,0 +1,489 @@
+/// The files of this computer: how one is opened, how one is changed, and how one is replaced.
+///
+/// - [[look]] and [[open]] read what is open, never a name a second time.
+/// - [[change]] is the one way to read a file, change it and put it back, and [[in_turn]] the same for files that
+///   belong together. Neither is for the thread that answers everybody: both may wait for somebody else.
+/// - [[write_whole]] and [[write_all_whole]] replace files whose old words do not count.
+namespace ground.files
+
+/// What it takes to change a file that others may change at the same moment.
+pub bundle Turns = { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+
+// --- Opening one
+
+/// A file that is open. `real`: where it lies, with no link left in the way. Nobody can put another one in its
+/// place any more, so whoever has to know that it lies in a certain folder looks at `real`.
+pub linear struct Open { priv fd: std.os.Fd, pub there: std.sys.Stat, pub real: str }
+
+/// `open(2)` flags: no symlink traversal, closed in children, and no blocking on a FIFO.
+const MAC_NO_LINK: i32 = 0x2000_0000
+const TRIES: u64 = 5
+
+priv fn open_flags() -> i32 {
+    let no_link = if std.os.macos() { MAC_NO_LINK } else { std.os.o_nofollow_for(std.os.linux(), std.os.host_cpu()) }
+    no_link | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+}
+
+/// `.None` when there is none. Links are followed first, and what they lead to is opened without any.
+pub fn open(path: str) -> Option<Open> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    loop {
+        n += 1
+        let real = std.sys.Fs.resolve(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None
+            _ => ?
+        }
+        let raw = std.os.Libc.open(real, open_flags(), 0u32) catch {
+            std.os.Errno { code } => {
+                // Between the two somebody put another one there, as [[write_whole]] does.
+                if n < TRIES && (code == std.os.ELOOP || code == std.os.ENOENT) { continue }
+                if code == std.os.ENOENT { return .None }
+                fail std.sys.io_of(code, path)
+            }
+        }
+        let fd = std.os.from_raw(raw)
+        // Linux has no `O_NOFOLLOW_ANY`: verify via `/proc/self/fd` that no parent segment was swapped for a link.
+        if std.os.linux() {
+            let opened = std.sys.Fs.read_link("/proc/self/fd/$raw") catch { std.sys.IoError { .. } => real.clone() }
+            if opened != real {
+                std.sys.Fs.close_quiet(move fd)
+                if n < TRIES { continue }
+                fail std.sys.io_of(std.os.ELOOP, path)
+            }
+        }
+        let there = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { kind, .. } => { std.sys.Fs.close_quiet(move fd); fail std.sys.IoError { kind, path: path.clone() } } }
+        return .Some(Open { fd: move fd, there, real })
+    }
+}
+
+/// The file that is open lies somewhere else than it may.
+@derive(Copy)
+pub struct Elsewhere {}
+
+/// Opens it, and hands it over only when `may` says yes to the place where the open file really lies. The way to it may
+/// have been checked by name before, but a name can lead elsewhere a moment later. `ground.inside.open` and
+/// `core.inside.open` ask with this one, and a third rule would too.
+pub fn open_where(path: str, may: |str| -> bool from { may }) -> Option<Open> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError, Elsewhere } {
+    let .Some(o) = open(path)? else { return .None }
+    if may(o.real) { return .Some(move o) }
+    o.close()
+    fail Elsewhere {}
+}
+
+/// Up to `len` bytes from `at` on. Less only where the file ends.
+pub fn Open.part(o: Open, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { part_of(o.fd, at, len)? }
+priv fn part_of(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let done: u64 = 0
+    while done < len {
+        let n = std.sys.Fs.read_at(fd, at + done, len - done, mut out)?
+        if n == 0 { break }
+        done += n
+    }
+    out.into_vec()
+}
+
+/// The hash of everything in it, however large.
+pub fn Open.sum(o: Open) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } { o.each({ _ => () })? }
+
+/// Its content piece by piece, in order. Answers the hash of all that was given.
+priv fn Open.each(o: Open, piece: |[u8]| -> () from { piece } fails E) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError, E } {
+    let sum = ground.hash.begin()
+    let at: u64 = 0
+    loop {
+        let part = o.part(at, PIECE)?
+        if part.is_empty() { return sum.end() }
+        sum.more(part)
+        piece(part)?
+        at += part.len()
+    }
+}
+const PIECE: u64 = 1_048_576
+
+/// The bytes from one place to another, piece by piece, so that a large file never lies in memory.
+pub fn Open.between(o: Open, from: u64, to: u64, piece: |[u8]| -> () from { piece } fails E) needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    let at = from
+    while at < to {
+        let part = o.part(at, std.num.min(PIECE, to - at))?
+        if part.is_empty() { return }
+        piece(part)?
+        at += part.len()
+    }
+}
+
+/// A copy that only its owner may read, under a name that is new, on the disk before this returns. Answers its hash.
+pub fn Open.copied(o: Open, to: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } {
+    let made = std.sys.AtomicFile.create(to, 0o600)?
+    let sum = try o.each({ part => made.write_all(part)? })
+    if sum.is_err() { made.abort() } else { made.commit_durable(.Stable)? }
+    sum?
+}
+
+pub fn Open.close(move o: Open) needs { std.sys.Fs } {
+    let Open { fd, .. } = move o
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// An open file that outlives who opened it. Whoever keeps it closes it, once, and does not use it after that.
+@derive(Copy)
+pub struct Kept { priv raw: i32 }
+pub fn Open.keep(move o: Open) -> Kept {
+    let Open { fd, .. } = move o
+    Kept { raw: std.os.into_raw(move fd) }
+}
+pub fn Kept.part(k: Kept, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(k.raw)
+    let out = try part_of(fd, at, len)
+    let _ = std.os.into_raw(move fd)
+    out?
+}
+pub fn Kept.close(k: Kept) needs { std.sys.Fs } { std.sys.Fs.close_quiet(std.os.from_raw(k.raw)) }
+
+/// What a file holds, all of it read from the one that was open.
+pub struct Now { pub bytes: Vec<u8>, pub there: std.sys.Stat, pub real: str }
+
+/// Its words, for whoever writes them back. A file that is no UTF-8 is refused: to change one line would spoil the others.
+pub fn Now.text(n: Now) -> str fails { std.sys.IoError } { std.text.from_utf8(n.bytes) catch { _ => fail std.sys.IoError { kind: NO_TEXT, path: n.real.clone() } } }
+/// Its words to look at, with `\u{fffd}` for what is no UTF-8.
+pub fn Now.shown(n: Now) -> str { std.text.from_utf8_lossy(n.bytes) }
+const NO_TEXT: std.sys.IoKind = .Other { code: 92 }
+
+/// `.None` when there is none. A folder is a failure.
+pub fn look(path: str) -> Option<Now> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(o) = open(path)? else { return .None }
+    .Some(all_of(move o)?)
+}
+/// All of it, and it is closed. A folder is a failure.
+pub fn all_of(move o: Open) -> Now needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (there, real) = (o.there, o.real.clone())
+    defer o.close()
+    if !(there.kind is .File) { fail std.sys.IoError { kind: .IsDir, path: real } }
+    Now { bytes: o.part(0, there.len)?, there, real }
+}
+
+/// The text of a file, with `\u{fffd}` for what is no UTF-8, as `readFile(path, "utf8")`. `.None` when there is
+/// none. For one that is only read, and that lies where nobody but this program or the person puts files.
+pub fn read(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+// --- Changing one
+
+/// How long whoever holds a file may take, and how long the next one waits.
+const MINUTES: u64 = 1
+const PATIENCE_MS: u64 = 10_000
+
+/// What is to stand in a file, and what else there is to tell about it. `Bytes` is for a file somebody else writes too,
+/// whose other lines may be no UTF-8.
+pub enum Next<T> { Put { text: str, told: T }, Bytes { bytes: Vec<u8>, told: T }, Leave { told: T } }
+
+/// The one way to change what a file holds. One at a time, also between programs, `f` gets what stands there now and
+/// answers what is to stand there, and that is put in its place at once. `f` gets `.None` when there is no such
+/// file, and only then: any other trouble ends this and leaves the file alone. So does a failure of `f`. The answer
+/// is what `f` told, and the new file if there is one.
+pub fn change<T>(path: str, owner_only: bool, f: |Option<Now>| -> Next<T> from { f } fails E) -> (T, Option<std.sys.Stat>)
+    needs { Turns } fails { std.sys.IoError, E } {
+    let held = usual(path).take()?
+    defer held.release()
+    clear_left(path)
+    match f(look(path)?)? {
+        .Put { text, told } => (told, .Some(put([Piece { path: path.clone(), bytes: std.bytes.of_str(text) }], owner_only)?[0]))
+        .Bytes { bytes, told } => (told, .Some(put([Piece { path: path.clone(), bytes }], owner_only)?[0]))
+        .Leave { told } => (told, .None)
+    }
+}
+
+/// For files that belong together: `f` reads and writes them while nobody else has the turn of `path`, the one that
+/// names the others. It cannot take the same turn again inside.
+pub fn in_turn<T>(path: str, f: || -> T from { f } fails E) -> T needs { Turns } fails { std.sys.IoError, E } { usual(path).run(f)? }
+
+/// Whose turn it is to change something: the file that says so, how long whoever has it may take, and how long the
+/// next one waits. Where the TypeScript program takes one too, it has the same name, so the two never write at once.
+pub struct Turn { pub lock: str, pub minutes: u64 = MINUTES, pub ms: u64 = PATIENCE_MS }
+
+/// The one beside the file.
+priv fn usual(path: str) -> Turn { Turn { lock: std.path.join(folder_of(path), ".${std.path.file_name(path) ?? ""}.turn") } }
+
+/// Nobody else has it while `f` runs. A failure with `TimedOut` says that somebody else kept it.
+pub fn Turn.run<T>(t: Turn, f: || -> T from { f } fails E) -> T needs { Turns } fails { std.sys.IoError, E } {
+    let held = t.take()?
+    defer held.release()
+    clear_left(t.lock)
+    clear_left("${t.lock}.takeover")
+    f()?
+}
+
+priv fn Turn.take(t: Turn) -> ground.lock.Held needs { Turns } fails { std.sys.IoError } {
+    ground.lock.wait(t.lock, t.minutes, t.ms)? ?? fail std.sys.IoError { kind: .TimedOut, path: t.lock.clone() }
+}
+
+/// What a program that was stopped in the middle left beside the file, this one or the TypeScript one: a whole copy,
+/// with whatever is taken out of the file now. Whoever holds a turn of their own calls it before they write.
+pub fn clear_left(path: str) needs { Turns } {
+    let (dir, name) = (folder_of(path), std.path.file_name(path) ?? "")
+    let (ours, theirs) = (ground.rx.of(r"^(\d+)-\d+$", ""), ground.rx.of(r"^(\d+)\.[0-9a-f]{8}\.tmp$", ""))
+    for e in (std.sys.Fs.list(dir) ?? return) {
+        let writer: Option<str> = if ground.text.after(e.name, ".$name.blood-tmp-") is .Some(end) { number_in(ours, end) } else if ground.text.after(e.name, "$name.") is .Some(end) { number_in(theirs, end) } else { .None }
+        let pid = ground.text.count(writer ?? continue) ?? continue
+        let there = std.sys.Fs.lstat("$dir/${e.name}") catch { std.sys.IoError { .. } => continue }
+        if !ground.lock.is_alive(pid) || ground.lock.is_before_start(there) { clear("$dir/${e.name}") }
+    }
+}
+priv fn number_in(p: ground.rx.Pattern, end: str) -> Option<str> { if p.first(end, 0) is .Some(f) { .Some(f.text(end, 1)) } else { .None } }
+
+// --- Replacing some
+
+/// A file and its new content.
+pub struct Whole {
+    pub path: str
+    pub content: str
+}
+
+/// Puts one file in place. A reader sees the old file or the new one.
+pub fn write_whole(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_all_whole([Whole { path: path.clone(), content: content.clone() }], false)?
+}
+
+/// The same for what is no text, such as a picture.
+pub fn write_whole_bytes(path: str, content: [u8], owner_only: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_folder(folder_of(path), 0o777)?
+    let (tmp, _) = write_beside(path, content, if owner_only { 0o600 } else { mode_of(path)? }, true)?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, path: at } => { clear_os(tmp); fail std.sys.IoError { kind, path: at } } }
+}
+
+/// Replaces every file, or none: each is written beside its place first, and when one cannot be moved over the old
+/// one, those before it get their old words back. Where the disk refuses that too, the failure names both. Put the file that names the others last. A file keeps its mode,
+/// a new one gets the usual one, and with `owner_only` nobody else on this computer may read it.
+pub fn write_all_whole(files: [Whole], owner_only: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<Piece> = [Piece { path: f.path.clone(), bytes: std.bytes.of_str(f.content) } for f in files]
+    let _ = put(all, owner_only)?
+}
+
+priv struct Piece { path: str, bytes: Vec<u8> }
+
+/// The files as they are now.
+priv fn put(files: [Piece], owner_only: bool) -> Vec<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let beside: Vec<std.path.OsPath> = []
+    let new: Vec<std.sys.Stat> = []
+    try {
+        for f in files {
+            make_folder(folder_of(f.path), if owner_only { 0o700 } else { 0o777 })?
+            let (tmp, there) = write_beside(f.path, f.bytes, if owner_only { 0o600 } else { mode_of(f.path)? }, true)?
+            beside.push(tmp)
+            new.push(there)
+        }
+        move_all(beside, files)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            // One that was moved already has no such name any more.
+            for tmp in beside { clear_os(tmp) }
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    let flushed: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in files {
+        // The new name stands in the folder, so the folder is flushed too.
+        let dir = folder_of(f.path)
+        if flushed.insert(dir.clone()) { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    }
+    new
+}
+
+/// Files that were made beside their places, each with the place it goes to: all of them get there, or none does and the
+/// old ones stay. Unlike [[write_all_whole]] nothing of them is read, so they may be of any size.
+pub fn move_in(made: [(str, str)]) needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } {
+    let end = ".old-${ground.hash.random_hex(6)}"
+    let aside: Vec<str> = []
+    let done: u64 = 0
+    let moved = try {
+        for (_, to) in made {
+            std.sys.Fs.rename(to, "$to$end") catch { std.sys.IoError { kind: .NotFound, .. } => continue, _ => ? }
+            aside.push(to.clone())
+        }
+        for (from, to) in made { std.sys.Fs.rename(from, to)?; done += 1 }
+    }
+    let .Err(std.sys.IoError { kind, path }) = moved else {
+        for to in aside { clear("$to$end") }
+        return
+    }
+    let stuck = ""
+    for i in 0..done { std.sys.Fs.rename(made[i].1, made[i].0) catch { std.sys.IoError { .. } => stuck.push(", and ${made[i].1} is new already") } }
+    for to in aside { std.sys.Fs.rename("$to$end", to) catch { std.sys.IoError { .. } => stuck.push(", and what was in $to is in $to$end now") } }
+    fail std.sys.IoError { kind, path: "$path$stuck" }
+}
+
+priv fn move_all(beside: [std.path.OsPath], files: [Piece]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old: Vec<Option<Vec<u8>>> = []
+    // One alone is moved or it is not.
+    if files.len() > 1 { for f in files { old.push(bytes_of(f.path)?) } }
+    for i in 0..files.len() {
+        std.sys.Fs.rename_os(beside[i], std.path.OsPath.from_str(files[i].path)) catch {
+            std.sys.IoError { kind, path } => {
+                let left = path
+                for back in 0..i {
+                    put_back(files[back].path, old[back]) catch { std.sys.IoError { .. } => left = "$left, and ${files[back].path} is new already" }
+                }
+                fail std.sys.IoError { kind, path: left }
+            }
+        }
+    }
+}
+
+priv fn put_back(path: str, old: Option<Vec<u8>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(bytes) = old else { std.sys.Fs.remove(path)?; return }
+    let (tmp, _) = write_beside(path, bytes, mode_of(path)?, true)?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}
+
+priv fn bytes_of(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    .Some(std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    })
+}
+
+priv fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let there = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return 0o666
+        _ => ?
+    }
+    (there.mode & 0o777).to_u32()
+}
+
+priv fn folder_of(path: str) -> str { std.path.parent(path) ?? "." }
+
+/// Writes the content under a new name in the same folder, and answers that name and the new file. `flush`: it is
+/// on the disk before this returns.
+priv fn write_beside(path: str, content: [u8], mode: u32, flush: bool) -> (std.path.OsPath, std.sys.Stat) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The name is new: `create` refuses a file or a link that already stands there.
+    let made = std.sys.AtomicFile.create(path, mode)?
+    let written = try made.write_all(content)
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move made)
+    let kept = try {
+        written?
+        // `umask` may have taken something away from the mode that the old one had.
+        if mode != 0o666 { std.sys.set_file_mode(fd, mode)? }
+        if flush { std.sys.Fs.sync(fd, .Stable)? }
+        std.sys.Fs.stat_fd(fd)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    try { closed?; (tmp.clone(), kept?) } catch {
+        std.sys.IoError { kind, .. } => {
+            clear_os(tmp)
+            fail std.sys.IoError { kind, path: path.clone() }
+        }
+    }
+}
+
+/// Nobody else on this computer looks into the folder. A folder of somebody else stays as it is: what we write in it
+/// can be read by its owner alone anyway.
+pub fn close_to_others(folder: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(folder, .Read) catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o700) ?? ()
+}
+
+/// Takes a file of our own away that nobody needs any more: one beside another, a lock, a note of a program that ended.
+/// Where it cannot, it stays there and does no harm, so nobody hears of it. A file of the person is no such file.
+pub fn clear(path: str) needs { std.sys.Fs } { clear_os(std.path.OsPath.from_str(path)) }
+priv fn clear_os(path: std.path.OsPath) needs { std.sys.Fs } { std.sys.Fs.remove_os(path) ?? () }
+
+/// `Plain`: as any other file. `Secret`: nobody else may read it. Both are on the disk before this returns. `Brief`: it
+/// is gone again in a moment, such as a lock, so it need not reach the disk.
+@derive(Copy)
+pub enum New { Plain, Secret, Brief }
+
+/// Whether the file is new: it appears whole under its name, or somebody else's stands there already.
+pub fn write_new(path: str, content: str, what: New) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { write_new_bytes(path, std.bytes.of_str(content), what)? }
+pub fn write_new_bytes(path: str, content: [u8], what: New) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let is_secret = what is .Secret
+    make_folder(folder_of(path), if is_secret { 0o700 } else { 0o777 })?
+    let (tmp, _) = write_beside(path, content, if is_secret { 0o600 } else { 0o666 }, !(what is .Brief))?
+    defer clear_os(tmp)
+    try { std.sys.Fs.link_os(tmp, std.path.OsPath.from_str(path))?; true } catch {
+        std.sys.IoError { kind: .Exists, .. } => false
+        _ => ?
+    }
+}
+
+/// A secret of this computer, made once: 64 letters and numbers that only its owner can read. Of all that come first
+/// at the same moment one makes it, and everybody uses that one. `kept`: the secret in the text of the file. A file
+/// that holds none was left by a crash and gets a new one; one that cannot be read is a failure.
+pub fn secret(path: str, kept: |str| -> Option<str>) -> str needs { Turns } fails { std.sys.IoError } {
+    let made = ground.hash.random_hex(32)
+    let (out, _) = change(path, true, { now =>
+        // Today's program takes no turns, so a new one never goes over what it may have put there by now.
+        if now is .None && write_new(path, made, .Secret)? { return .Leave { told: made.clone() } }
+        let text = if now is .Some(n) { n.shown() } else { read(path)? ?? "" }
+        if kept(text) is .Some(old) { .Leave { told: old } } else { .Put { text: made.clone(), told: made.clone() } }
+    })?
+    out
+}
+
+/// A file that travels in this program, for whoever has to open it by its path. It can be had again, so it need not
+/// reach the disk before this returns. One that begins with `#!` can be started.
+pub fn lay_out(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_folder(folder_of(path), 0o777)?
+    let (tmp, _) = write_beside(path, content, if std.bytes.starts_with(content, std.bytes.of_str("#!")) { 0o755 } else { 0o666 }, false)?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path)) catch { e => { clear_os(tmp); fail e } }
+}
+
+/// The name a system gives a kind of trouble, as Node says it: `ENOENT`.
+pub fn code(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "ENOENT", .Denied => "EACCES", .Exists => "EEXIST", .NotDir => "ENOTDIR", .IsDir => "EISDIR", .Invalid => "EINVAL"
+        .NotEmpty => "ENOTEMPTY", .TimedOut => "ETIMEDOUT", .BrokenPipe => "EPIPE", .WouldBlock => "EAGAIN", .UnexpectedEof => "EOF"
+        .Other { code } => match code {
+            28 => "ENOSPC", 30 => "EROFS", 24 => "EMFILE", 1 => "EPERM"
+            40 | 62 => "ELOOP", 36 | 63 => "ENAMETOOLONG", 84 | 92 => "EILSEQ"
+            n => "errno $n"
+        }
+    }
+}
+
+/// A new folder in `dir` that nobody else looks into, for as long as `f` runs. After that it is gone, with all that is in it.
+pub fn folder_for<T>(dir: str, start: str, f: |str| -> T from { f } fails E) -> T needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError, E } {
+    let at = std.path.join(dir, "$start${ground.hash.random_hex(6)}")
+    std.sys.Fs.create_dir_mode(at, 0o700)?
+    // What cannot be taken away is a file of our own that nobody needs.
+    defer std.sys.Fs.remove_tree(at) ?? ()
+    f(at)?
+}
+
+/// `mkdir -p` with a mode for every folder it makes.
+pub fn make_folder(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || std.sys.Fs.exists(path)? { return }
+    let above = std.path.parent(path) ?? ""
+    if above != path { make_folder(above, mode)? }
+    std.sys.Fs.create_dir_mode(path, mode) catch {
+        // Somebody made it in the meantime.
+        std.sys.IoError { kind: .Exists, .. } => return
+        _ => ?
+    }
+}
+
+/// The same place without a link in the way to it, or as much of the path as can be read. `path`: a whole one.
+pub fn real(path: str) -> str needs { std.sys.Fs } {
+    let (at, rest) = ("", path.clone())
+    // As many links as macOS follows.
+    let links: u64 = 0
+    while rest != "" && links < 32 {
+        let cut = rest.find("/") ?? rest.len()
+        let part = rest[0..cut].clone()
+        rest = rest[std.num.min(cut + 1, rest.len())..rest.len()].clone()
+        if part == "" || part == "." { continue }
+        let there = "$at/$part"
+        let link: Option<str> = try std.sys.Fs.read_link(there)
+        if link is .Some(to) {
+            links += 1
+            if to.starts_with("/") { at = "" }
+            rest = if rest == "" { to.clone() } else { "$to/$rest" }
+        } else if part == ".." { at = std.path.parent(at) ?? "" } else { at = there }
+    }
+    // A link that leads round in a circle is a place of its own, and not the folder it stands in.
+    if rest != "" { "$at/$rest" } else if at == "" { "/" } else { at }
+}

@@ -1,0 +1,59 @@
+/// Is there a newer marketing-cli on npm, and get it.
+namespace core.upgrade
+
+const REGISTRY: str = "https://registry.npmjs.org/marketing-cli/latest"
+const MINUTES: u64 = 10
+const MOST_SAID: u64 = 4000
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Newest { pub mode: str, pub current: str, pub latest: str, pub upgrade_available: bool, pub upgrade_command: str }
+
+/// What npm did. `exit_code`: `.None` when it was not started.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Upgrade { pub executed: bool = false, pub exit_code: Option<u8> = .None, pub stdout: str = "", pub stderr: str = "" }
+
+/// Asks npm.
+pub fn newest(current: str, mode: str) -> Newest needs { core.calls.Line } fails { core.Refusal } {
+    let said = core.calls.Line.ask(.{ url: REGISTRY, headers: ["Accept: application/json"], timeout_ms: 8000, max_bytes: 1_000_000 }) catch {
+        ground.web.Error.Refused { why } => fail unreachable("Failed to reach npm registry: $why")
+        ground.web.Error.NotSent { why } => fail unreachable("Failed to reach npm registry: $why")
+        ground.web.Error.NoAnswer { why, .. } => fail unreachable("Failed to reach npm registry: $why")
+        ground.web.Error.TooLarge => fail unreachable("Failed to reach npm registry: its answer is too long")
+    }
+    if said.status < 200 || said.status > 299 { fail unreachable("npm registry returned ${said.status}") }
+    let latest = core.shape.said(ground.js.or_null(std.text.from_utf8_lossy(said.body)), "version")
+    if core.semver.numbers(latest).len() != 3 { fail unreachable("npm registry payload missing 'version' field") }
+    .{ mode: mode.clone(), current: current.clone(), upgrade_available: core.semver.compare(latest, current) == .Greater, latest, upgrade_command: core.host_report.UPGRADE }
+}
+priv fn unreachable(why: str) -> core.Refusal {
+    core.Refusal { code: "REGISTRY_UNREACHABLE", exit: 5, message: why.clone(), fixes: ["Check your internet connection.", "Try again, or run the upgrade yourself: `${core.host_report.UPGRADE}`"] }
+}
+
+/// Runs npm when there is something newer.
+pub fn upgrade(current: str, dry: bool) -> (Newest, Upgrade) needs { core.calls.Line, std.sys.Process } fails { core.Refusal } {
+    let there = newest(current, "upgrade")?
+    if !there.upgrade_available || dry { return (there, .{}) }
+    let words = core.host_report.UPGRADE.split(" ")
+    let ran = ground.programs.run(words[0], words[1..words.len()], MINUTES * 60_000, .None)
+    if ran.code != .Some(0) { fail failed(ran) }
+    (there, .{ executed: true, exit_code: ran.code, stdout: shortened(ran.out), stderr: shortened(ran.err) })
+}
+priv fn failed(ran: ground.programs.Ran) -> core.Refusal {
+    if ground.rx.of("EACCES|EPERM|permission denied", "i").test(ran.err) {
+        return core.Refusal {
+            code: "NPM_PERMISSION_DENIED", exit: 1, message: "npm install failed with EACCES - your global npm prefix is not writable."
+            fixes: [
+                "Your npm prefix is root-owned. Two safe options:", "  1. Re-run with sudo: `sudo mktg update --upgrade`", "  2. Switch to a user-owned prefix (recommended): nvm, fnm, or volta"
+                "Docs: https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally"
+            ]
+        }
+    }
+    core.Refusal {
+        code: "NPM_UPGRADE_FAILED", exit: 1, message: if ran.timed_out { "npm install took longer than $MINUTES minutes." } else if ran.code is .Some(c) { "npm install exited with code $c." } else { "npm could not be started. Is it on this computer?" }
+        fixes: ["Re-run the upgrade manually to see full npm output:", "  ${core.host_report.UPGRADE}", "If the failure persists, check `npm config get prefix` and your npm version."]
+    }
+}
+/// The end of what npm said: there it says what came of it.
+priv fn shortened(said: str) -> str { ground.programs.last_of(said, MOST_SAID) }

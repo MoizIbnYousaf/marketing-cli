@@ -1,0 +1,31 @@
+/// The skills as the commands see them.
+namespace mktg.skills
+
+/// For a command that only shows them: a manifest of the project that cannot be read is told, and counts as none.
+pub fn of_project(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } {
+    core.skills.of_project(root) catch { r => {
+        mktg.output.aside("warning: ${core.project.reason(r)}. The skills this project added are left out")
+        .Null
+    } }
+}
+
+/// The package's and the project's.
+pub fn all(root: str) -> core.skills.Registry needs { mktg.place.Package, std.sys.Fs, std.sys.Stdio } fails { core.Refusal } {
+    core.skills.all(mktg.place.Package.root(), of_project(root))?
+}
+
+/// The same refusal, with the page that says how skills work.
+pub fn explained(r: core.Refusal) -> core.Refusal { core.Refusal { docs: .Some("https://github.com/MoizIbnYousaf/marketing-cli/blob/main/docs/skill-contract.md"), code: r.code.clone(), exit: r.exit, message: r.message.clone(), fixes: r.fixes.clone() } }
+
+/// What the skill still needs in this project.
+pub fn ready(r: core.skills.Registry, name: str, root: str) -> core.ready.Status needs { mktg.shell.Here } fails { core.Refusal } {
+    core.ready.of(name, r, core.skills.finder(mktg.place.home(), mktg.place.Package.root()), mktg.catalogs.all(root), root)?
+}
+
+pub fn unknown(r: core.skills.Registry, asked: str) -> core.Refusal needs { ground.text.Icu } {
+    let near = r.near(asked)
+    let fixes: Vec<str> = if near.len() > 0 { ["Did you mean: ${std.text.join(near, ", ")}?"] } else { [] }
+    fixes.push("mktg list --json to see all available skills")
+    fixes.push("Check spelling \u{2014} redirects are followed automatically")
+    core.not_found("Skill '$asked'", fixes)
+}

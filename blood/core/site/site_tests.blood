@@ -1,0 +1,147 @@
+namespace core.site.walk
+
+/// A made site. Each path has its answers, one after the other; the last one stays. What is asked is written down.
+struct Said { status: u16 = 200, headers: Vec<(str, str)> = [], body: str = "", lost: bool = false }
+struct Made { says: Map<str, Vec<Said>>, asked: Vec<str> }
+shareable service Site {
+    fn put(path: str, says: Vec<Said>)
+    fn asked() -> Vec<str>
+    fn answer(path: str) -> Said
+}
+layer Site.Made: Site {
+    let all: std.sync.Mutex<Made> = std.sync.Mutex.new<Made>(Made { says: Map.new(), asked: [] })
+    fn put(path: str, says: Vec<Said>) { std.sync.Mutex.with(all, { mut m => m.says.insert(path.clone(), says.clone()) }) }
+    fn asked() -> Vec<str> { std.sync.Mutex.with(all, { m => m.asked.clone() }) }
+    fn answer(path: str) -> Said {
+        std.sync.Mutex.with(all, { mut m =>
+            m.asked.push(path.clone())
+            let says = m.says.lookup(path) ?? [Said { status: 404, body: "not here" }].to_vec()
+            if says.len() > 1 { m.says.insert(path.clone(), [says[i].clone() for i in 1..says.len()]) }
+            says[0].clone()
+        })
+    }
+}
+layer Line.Made: core.calls.Line needs { Site } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let u = std.url.parse(r.url) catch { std.Malformed { .. } => fail .NotSent { why: "no address" } }
+        let a = Site.answer(if u.host == "mine.example" { u.path.clone() } else { r.url.clone() })
+        if a.lost { fail .NoAnswer { why: "timeout", timeout: true } }
+        let headers = a.headers.clone()
+        if !headers.any({ h => h.0 == "content-type" }) { headers.push(("content-type", if u.path.ends_with(".xml") { "application/xml" } else { "text/html" })) }
+        ground.web.Answer { status: a.status, headers, body: std.bytes.of_str(a.body) }
+    }
+}
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, ground.cmem.CMemory }
+fn says(path: str, body: str) needs { Site } { Site.put(path, [Said { body: body.clone() }]) }
+fn links(to: Vec<str>) -> str { let all: Vec<str> = ["<a href=\"$t\">$t</a>" for t in to]; std.text.join(all, " ") }
+fn go(most: u64) -> Walk needs { Reads } { let v = core.site.visit.visitor(.None); walk("https://mine.example/", most, mut v, { _a, _b => () }) }
+fn paths(w: Walk) -> str { let all: Vec<str> = [ground.text.without_start(s.address, "https://mine.example") for s in w.seen]; std.text.join(all, " ") }
+
+test "a site is read page by page, with what only its sitemap knows, and what robots.txt closes is left alone" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        says("/robots.txt", "User-agent: mktg-health\nDisallow: /b # not this\nUser-agent: *\nDisallow: /\nSitemap: /index.xml\nSitemap: https://elsewhere.example/map.xml")
+        says("/", links(["/a", "/b", "/a?utm_source=x", "/a.pdf", "https://elsewhere.example/", "mailto:x@mine.example", "#top"]))
+        says("/a", links(["/", "/deep/", "https://www.mine.example/a"]))
+        says("/index.xml", "<sitemapindex><sitemap><loc>/index.xml</loc></sitemap><sitemap><loc> <![CDATA[x]]>/one.xml</loc></sitemap></sitemapindex>")
+        says("/one.xml", "<ns:urlset xmlns:ns=\"x\"><ns:url><ns:loc>/alone?a=1&amp;b=2</ns:loc></ns:url><ns:url><ns:loc>http://mine.example/deep</ns:loc></ns:url></ns:urlset>")
+        let w = go(50)
+        std.test.assert_eq("read", paths(w), "/ /a /deep/ https://www.mine.example/a /alone?a=1&b=2")
+        assert w.seen[1].clicks == .Some(1) && w.seen[2].clicks == .Some(2) && w.seen[4].clicks is .None && w.stopped is .None
+        assert w.closed.len() == 1 && w.listed is .Some(l) && l.len() == 2
+        std.test.assert_eq("asked", std.text.join(Site.asked(), " "), "/robots.txt / /a /deep/ https://www.mine.example/a /index.xml /one.xml /alone")
+        std.test.assert_eq("few", go(1).stopped, Option<str>.Some("It read 1 addresses, and 3 more were waiting"))
+    } } }
+}
+
+test "it is polite: a second between two requests, and it goes away when somebody asks it to" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        let start = std.sys.Clock.now()
+        says("/robots.txt", "")
+        says("/", links(["/a", "/b", "/c", "/d", "/e"]))
+        for p in ["/a", "/b", "/c", "/d"] { says(p, "x") }
+        let w = go(5)
+        assert w.seen.len() == 5 && (std.sys.Clock.now() - start) / 1_000_000_000 == 6
+        // Too many: it waits as long as it was told, and asks once more.
+        let busy = Said { status: 429, headers: [("retry-after", "7")] }
+        Site.put("/", [busy, Said { body: "x" }])
+        let before = std.sys.Clock.now()
+        assert go(1).seen[0].status == 200 && (std.sys.Clock.now() - before) / 1_000_000_000 == 10
+        Site.put("/", [Said { status: 429, headers: [("retry-after", "600")] }])
+        assert go(1).stopped == .Some("The site asked to be left alone for a while")
+        Site.put("/", [Said { status: 403, headers: [("cf-mitigated", "challenge")] }])
+        assert go(1).stopped == .Some("The site's firewall wants to see a browser, so nothing more was asked")
+        says("/", links(["/a", "/b", "/c", "/d", "/e"]))
+        for p in ["/b", "/c", "/d"] { Site.put(p, [Said { status: 403 }]) }
+        let refused = go(50)
+        assert refused.seen.len() == 5 && refused.stopped == .Some("The site refused several pages in a row, so nothing more was asked")
+        // One that has an end asks for nothing after it, and does not wait past it.
+        let asked = Site.asked().len()
+        let late = core.site.visit.visitor_for(.None, 0)
+        assert late.visit("https://mine.example/a").say == .Some("The time was up") && late.stopped() == .Some("The time was up") && Site.asked().len() == asked
+        Site.put("/", [Said { status: 429, headers: [("retry-after", "30")] }])
+        let short = core.site.visit.visitor_for(.None, 5_000)
+        let now = std.sys.Clock.now()
+        assert short.visit("https://mine.example/").status == 429 && short.stopped() == .Some("The site asked to be left alone for a while") && std.sys.Clock.now() == now
+        Site.put("/", [Said { lost: true }])
+        assert go(1).seen[0].say == .Some("It did not answer in 20 seconds")
+    } } }
+}
+
+test "nobody is led to a private address, by a name, a link or a redirect" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        std.sys.DnsTable.set("inside.example", ["93.184.216.34", "10.0.0.7"])
+        std.sys.DnsTable.set("keys.example", ["169.254.169.254"])
+        let v = core.site.visit.visitor(.None)
+        for (address, why) in [
+            ("http://inside.example/", "private or local"), ("http://keys.example/", "of the hosting itself"), ("http://169.254.169.254/latest", "of the hosting itself"), ("http://metadata.google.internal/", "of the hosting itself")
+            ("http://localhost:3000/", "private or local"), ("http://2130706433/", "private or local"), ("http://[::1]/", "private or local"), ("http://192.168.1.4/", "private or local"), ("ftp://x.example/", "no address")
+        ] { assert (v.visit(address).say ?? "").contains(why) }
+        // What the person said is theirs is asked, and nothing beside it. The keys of a server are nobody's.
+        let own = core.site.visit.visitor(.Some("localhost:3000"))
+        assert own.visit("http://localhost:3000/").status == 404 && own.visit("http://localhost:3001/").status == 0
+        let hosting = core.site.visit.visitor(.Some("169.254.169.254"))
+        assert hosting.visit("http://169.254.169.254/").status == 0
+        assert Site.asked().len() == 1
+        says("/robots.txt", "")
+        says("/", links(["http://127.0.0.1:9/", "/jump"]))
+        Site.put("/jump", [Said { status: 302, headers: [("location", "http://127.0.0.1:9/")] }])
+        assert paths(go(50)) == "/ /jump" && !Site.asked().any({ a => a.contains("127.0.0.1") })
+    } } }
+}
+
+test "the longest rule wins, and one that is made to be slow does not keep us busy" {
+    let r = core.site.rules.robots("User-agent: a\nUser-agent: B\nDisallow: /x\nAllow: /x/open\nDisallow: /*.php$$\nDisallow: /q?*secret\n\nUser-agent: *\nDisallow: /${"*a".repeat(3_000)}$$\nDisallow:", "https://mine.example/")
+    for (path, open) in [("/x", false), ("/x/open", true), ("/x/other", false), ("/a.php", false), ("/a.php?b", true), ("/", true), ("/q?a=secret", false), ("/q?a", true)] { assert r.lets("b", "https://mine.example$path") == open }
+    assert r.lets("c", "https://mine.example/${"a".repeat(2_000)}b")
+}
+
+test "a page says its name, its words and what it hides, whatever it is written with" {
+    provide { std.os.Libc, ground.text.Icu, ground.cmem.CMemory, ground.hash.CommonCrypto } {
+        let html = "<title>Fresh &amp;\n beans</title><meta name=DESCRIPTION content='Roasted  today'><meta name=viewport><link rel=canonical href='/beans?utm_source=x'><h1>One</h1><h3>Two</h3><p>one</p><p>two</p><svg><title>Cup</title></svg><noscript><a href=/no>no</a></noscript><img src=a><img src=b alt=''><img width=1><script type='application/ld+json'>{\"@graph\":[{\"@type\":[\"Product\",\"Thing\"]},{\"@type\":\"Product\"}]}</script><a href='/tea#x'>tea</a><base href='https://mine.example/shop/'><a href=cups>cups</a>"
+        let p = core.site.page.read(html, "https://mine.example/beans", [("x-robots-tag", "otherbot: noindex, nofollow")])
+        assert p.title == "Fresh & beans" && p.description == "Roasted today" && p.canonical == .Some("https://mine.example/beans?utm_source=x") && p.for_phones && !p.hidden && !p.empty
+        assert p.headings == [1u64, 3].to_vec() && p.words == 5 && p.images == 2 && p.no_alt == 1 && p.schema == ["Product", "Thing"].to_vec()
+        std.test.assert_eq("links", std.text.join(p.links, " "), "https://mine.example/tea https://mine.example/shop/cups")
+        // A word to another reader says nothing about the page's own word.
+        for (header, meta, hidden) in [("otherbot: noindex", "noindex", true), ("otherbot: noindex", "", false), ("googlebot: noindex", "", true), ("max-image-preview: none", "index, follow", false), ("", "NONE", true), ("max-snippet: 20, noindex", "", true)] {
+            assert core.site.page.read("<meta name=robots content=\"$meta\">", "https://mine.example/", [("x-robots-tag", header.clone())]).hidden == hidden
+        }
+        assert core.site.page.read("<div id=root></div><script src=a></script>", "https://mine.example/", []).empty && !core.site.page.read("<p>Hi</p>", "https://mine.example/", []).empty
+        assert core.site.page.letters([0x3cu8, 0xe9], "text/html") == "<é" && core.site.page.letters([0xffu8, 0xfe, 0x41, 0], "") == "A" && core.site.page.letters(std.bytes.of_str("<meta charset=utf-16>é"), "") == "<meta charset=utf-16>é"
+    }
+}
+
+test "a page keeps separate canonicals, outgoing/nofollow link counts, open graph tags, and hreflang" {
+    provide { std.os.Libc, ground.text.Icu, ground.cmem.CMemory, ground.hash.CommonCrypto } {
+        let html = "<head><link rel=canonical href='/html-canon'><link rel=alternate hreflang=en href='https://mine.example/en'><link rel=alternate hreflang=fr href='https://mine.example/fr'><meta property='og:title' content='OG Beans'><meta property='og:description' content='OG Desc'><meta property='og:image' content='https://mine.example/og.png'></head><body><a href='/inside'>in</a><a href='https://other.example/x' rel='nofollow noopener'>out</a><a href='mailto:hi@mine.example'>mail</a><a href='#top'>top</a></body>"
+        let p = core.site.page.read(html, "https://mine.example/page", [("link", "<https://mine.example/hdr-canon>; rel=\"canonical\"")])
+        assert p.canonical_html == .Some("https://mine.example/html-canon")
+        assert p.canonical_header == .Some("https://mine.example/hdr-canon")
+        assert p.canonical == .Some("https://mine.example/html-canon")
+        assert p.og_title == .Some("OG Beans") && p.og_description == .Some("OG Desc") && p.og_image == .Some("https://mine.example/og.png")
+        assert p.hreflang == ["en", "fr"].to_vec()
+        assert p.out_links == 2
+        assert p.nofollow_links == 1
+        assert p.links.contains("https://mine.example/inside")
+    }
+}

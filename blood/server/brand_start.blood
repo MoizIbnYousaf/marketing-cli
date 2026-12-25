@@ -1,0 +1,224 @@
+/// The first brand files, from a website or from the templates (`/api/brand/refresh`), and every file back to
+/// its template (`/api/brand/reset`).
+namespace server.brand_start
+
+const BACKUPS: str = ".mktg/brand-backups"
+/// What a progress bar shows, and the file that goes with it.
+const LANES: [(str, str); 3] = [("brand", "voice-profile.md"), ("audience", "audience.md"), ("competitors", "competitors.md")]
+
+/// The texts that the brand files start with.
+pub shareable service Blanks { fn of(file: str) -> Option<str> }
+pub layer Blanks.Of(texts: Vec<(str, str)>): Blanks {
+    fn of(file: str) -> Option<str> {
+        for (name, text) in texts { if name == file { return .Some(text.clone()) } }
+        .None
+    }
+}
+
+/// `seed`: take the template where the command leaves a file out.
+pub struct Wish { from: Option<str>, seed: bool }
+/// What was asked for and is not done yet. It can take minutes, so the answer does not wait for it.
+pub shareable service Wishes {
+    fn add(w: Wish)
+    fn take() -> Vec<Wish>
+}
+pub layer Wishes.Kept: Wishes {
+    let all: std.sync.Mutex<Vec<Wish>> = std.sync.Mutex.new<Vec<Wish>>([])
+    fn add(w: Wish) { std.sync.Mutex.with(all, { mut v => v.push(w.clone()) }) }
+    fn take() -> Vec<Wish> { std.sync.Mutex.with(all, { mut v => std.mem.take(mut v) }) }
+}
+
+bundle Tells = { core.World, server.live.Shows }
+
+pub fn begin(a: server.asked.Asked, note: str = "") -> http.Response needs { Tells, Wishes } fails { core.Refusal } {
+    if a.dry { return server.answer.dry() }
+    let from = a.maybe("from")
+    let ids = std.json.object()
+    for (lane, _) in LANES {
+        ids.push(lane, .Str { value: "foundation_${ground.hash.random_hex(8)}" })
+        tell(Step { lane: lane.clone(), status: "queued", note: .Some(if from is .Some(_) { "Queued -- reading the project URL" } else { "Queued -- using brand templates; run /cmo for full research" }) })
+        log(lane, "queued", if from is .Some(url) { "from=$url" } else { "no URL provided" }, [])
+    }
+    Wishes.add(Wish { from: from.clone(), seed: !(a.body.get_view("seed") is .Some(.Bool { value: false })) })
+    let said = if note != "" { note.clone() } else if from is .Some(_) { "Reading the project URL; subscribe to /api/events for foundation:* events" }
+        else { "Seeding brand templates; run /cmo for full per-skill research" }
+    let begun = Begun { job_ids: ids.finish(), lanes: [l.0.clone() for l in LANES], note: said }
+    if a.through_actions() { a.changed(200, std.json.encode(begun))? } else { server.answer.of(202, server.answer.Good { data: begun }) }
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Begun { job_ids: std.json.Value, lanes: Vec<str>, note: str }
+
+/// What the screens hear of one of the lanes.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Step {
+    lane: str, status: str, @std.Json(omit_empty) note: Option<str> = .None, @std.Json(omit_empty) duration_ms: Option<i64> = .None
+    @std.Json(omit_empty) files_changed: Option<Vec<str>> = .None, @std.Json(omit_empty) error: Option<str> = .None
+}
+priv fn tell(s: Step) needs { server.live.Shows } { server.live.show("foundation:progress", s.clone()) }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Over { duration_ms: i64, lanes: Vec<Step>, success: bool }
+
+
+/// Does them one after the other, on a thread of its own.
+pub fn work(database: str) needs { Blanks, Wishes, core.Leftovers, core.Place, core.Seal, core.Stock, core.Ways, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, server.command.Mktg, server.live.Shows, std.os.Libc, std.sys.Fs } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } {
+        while !std.tasks.scope_cancelled() {
+            for w in Wishes.take() { fill(w) }
+            std.time.sleep(std.time.millis(100))
+        }
+    }
+}
+
+priv fn fill(w: Wish) needs { Blanks, Tells, server.command.Mktg } {
+    let began = std.sys.Clock.wall().ns
+    for (lane, _) in LANES { tell(Step { lane: lane.clone(), status: "running", note: .Some(if w.from is .Some(_) { "Reading the project URL" } else { "Seeding brand templates" }) }) }
+    let args: Vec<str> = if w.from is .Some(url) { ["start", url.clone()] } else { ["init", "--yes", "--skip-skills"] }
+    let problem: Option<str> = if server.command.Mktg.run(args, .None, 330_000) is .No { message, .. } { .Some(message.clone()) } else { .None }
+    let all: Vec<Step> = []
+    let is_well = true
+    for (lane, file) in LANES {
+        let at = "${core.Place.root()}/brand/$file"
+        let is_seeded = false
+        // Somebody may write one at this moment, so a template never takes the place of a file.
+        if !core.disk.exists(at) && w.seed && Blanks.of(file) is .Some(text) {
+            is_seeded = ground.files.write_new(at, text, .Plain) catch {
+                std.sys.IoError { kind, .. } => { if problem is .None { problem = .Some("brand/$file cannot be written (${core.disk.why(kind)})") }; false }
+            }
+        }
+        let took: Option<i64> = .Some((std.sys.Clock.wall().ns - began) / 1_000_000)
+        if core.disk.exists(at) {
+            let note = if is_seeded { "Seeded from template -- run /cmo to populate with research" } else { "Brand file written" }
+            let step = Step { lane: lane.clone(), status: "complete", note: .Some(note.clone()), duration_ms: took, files_changed: .Some(["brand/$file"]) }
+            tell(step)
+            all.push(step)
+            log(lane, "complete", note, ["brand/$file"])
+            server.live.show("brand-file-changed", server.brand_files.OfFile { file: "brand/$file" })
+        } else {
+            let why = problem ?? "Brand file not written"
+            is_well = false
+            let step = Step { lane: lane.clone(), status: "failed", duration_ms: took, error: .Some(why.clone()) }
+            tell(step)
+            all.push(step)
+            log(lane, "failed", why, [])
+        }
+    }
+    server.live.show("foundation:complete", Over { duration_ms: (std.sys.Clock.wall().ns - began) / 1_000_000, lanes: all, success: is_well })
+}
+
+@derive(std.Json)
+struct Told { source: str = "onboarding", status: str }
+
+priv fn log(lane: str, status: str, detail: str, files: Vec<str>) needs { Tells } {
+    core.activity.note(.{
+        kind: "custom", summary: "Foundation initialization: $lane $status", detail: .Some(detail.clone())
+        files_changed: core.shape.of(files), meta: ground.js.of(Told { status: status.clone() })
+    })
+}
+
+// --- Starting again
+
+/// Every file back to its template. The old folder is moved to the copies, so whatever was saved until that very
+/// moment is in it, and when it cannot be kept there everything goes back.
+pub fn reset(a: server.asked.Asked) -> http.Response needs { Blanks, Tells, ground.files.Turns } fails { core.Refusal } {
+    if a.dry { return server.answer.dry() }
+    let root = core.Place.root()
+    let (kept, names) = ground.files.in_turn("$root/brand", { => started_again(root)? }) catch {
+        std.sys.IoError { kind, .. } => fail broken("Could not reset brand/: ${core.disk.why(kind)}", "Nothing was changed. Try again in a moment")
+        core.Refusal { code, exit, message, fixes, docs } => fail core.Refusal { code, exit, message, fixes, docs }
+    }
+    for n in names { server.live.show("brand-file-changed", server.brand_files.OfFile { file: n.clone() }) }
+    let what = if kept is .Some(k) { "brand/ backed up to ${k.folder} then reset to templates" } else { "brand/ reset to templates" }
+    let backup = if kept is .Some(k) { Backup { skipped: false, path: .Some(k.folder.clone()), file_count: .Some(k.files), size_bytes: .Some(k.bytes) } }
+        else { Backup { skipped: true, reason: .Some("brand/ is empty") } }
+    let note = "$what. POST /api/brand/refresh or run /cmo to repopulate"
+    a.changed(200, std.json.encode(Again { files_reset: names, backup, note }))?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Again { files_reset: Vec<str>, backup: Backup, note: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Backup {
+    skipped: bool, @std.Json(omit_empty) path: Option<str> = .None, @std.Json(omit_empty) file_count: Option<u64> = .None
+    @std.Json(omit_empty) size_bytes: Option<u64> = .None, @std.Json(omit_empty) reason: Option<str> = .None
+}
+
+priv fn broken(message: str, fix: str) -> core.Refusal { core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: message.clone(), fixes: [fix.clone()] } }
+
+/// Where the old files are now, and how many they are.
+struct Kept { folder: str, files: u64, bytes: u64 }
+
+priv fn started_again(root: str) -> (Option<Kept>, Vec<str>) needs { Blanks, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    core.brand.put_back(root) catch { std.sys.IoError { kind, .. } =>
+        fail broken("The brand files of a reset that was stopped could not go back: ${core.disk.why(kind)}", "Nothing was changed. Rename the folder .brand-previous-* in the project to brand, then retry.")
+    }
+    let kept = kept_after(root) catch { std.sys.IoError { kind, .. } =>
+        fail broken("Backup failed: ${core.disk.why(kind)}", "Brand files NOT reset. Verify `.mktg/` is writable and has enough free space, then retry.")
+    }
+    let names = swapped(root, kept) catch { std.sys.IoError { kind, .. } => {
+        // Only when it is certain that nothing came into the place for the old files.
+        if kept is .Some(k) && !(std.sys.Fs.exists("$root/${k.folder}/brand") ?? true) { std.sys.Fs.remove_tree("$root/${k.folder}") ?? () }
+        fail broken("Could not reset brand/: ${core.disk.why(kind)}", "The old files are in brand/ again, or beside it in .brand-previous-*. Studio puts those back when it starts.")
+    } }
+    (kept, names)
+}
+
+/// The place where the old files will be, made before anything moves. `.None` when there are none.
+priv fn kept_after(root: str) -> Option<Kept> needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/brand")? { return .None }
+    let (files, bytes) = counted("$root/brand")?
+    if files == 0 && std.sys.Fs.list("$root/brand")?.len() == 0 { return .None }
+    std.sys.Fs.make_dir_all("$root/$BACKUPS")?
+    if !std.sys.Fs.resolve("$root/$BACKUPS")?.starts_with("${std.sys.Fs.resolve(root)?}/") { fail std.sys.IoError { kind: .Denied, path: BACKUPS.clone() } }
+    let folder = "$BACKUPS/brand-${core.now().replace(":", "-").replace(".", "-")}"
+    std.sys.Fs.create_dir("$root/$folder")?
+    .Some(Kept { folder, files, bytes })
+}
+
+/// Files and bytes below a folder. A link is no file of the brand, and stops this: what it points at would not be kept.
+priv fn counted(dir: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.IoError { kind: .Denied, path: dir.clone() } }
+    let files: u64 = 0
+    let bytes: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        match e.kind {
+            .Dir => { let (f, b) = counted("$dir/${e.name}")?; files += f; bytes += b }
+            .File => { files += 1; bytes += std.sys.Fs.stat("$dir/${e.name}")?.len }
+            _ => fail std.sys.IoError { kind: .Denied, path: "$dir/${e.name}" }
+        }
+    }
+    (files, bytes)
+}
+
+/// The new folder is ready before the old one goes. Whatever does not work, the old one comes back: here, or by
+/// [[core.brand.put_back]] when Studio is stopped in the middle.
+priv fn swapped(root: str, kept: Option<Kept>) -> Vec<str> needs { Blanks, ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } {
+    let id = ground.hash.random_hex(8)
+    let brand = "$root/brand"
+    let next = "$root/${core.brand.REPLACEMENT}$id.tmp"
+    let old = "$root/${core.brand.PREVIOUS}$id.tmp"
+    // Templates that stay behind are cleared by the next start and the next reset.
+    defer std.sys.Fs.remove_tree(next) ?? ()
+    for f in core.brand.files() {
+        let .Some(text) = Blanks.of(f.name) else { fail std.sys.IoError { kind: .NotFound, path: f.name.clone() } }
+        // Not flushed: they can be made again at any time.
+        let _ = ground.files.write_new("$next/${f.name}", text, .Plain)?
+    }
+    let names = [f.name.clone() for f in std.sys.Fs.list(next)?]
+    let had_one = std.sys.Fs.exists(brand)?
+    if had_one { std.sys.Fs.rename(brand, old)? }
+    try {
+        std.sys.Fs.rename(next, brand)?
+        if had_one { std.sys.Fs.rename(old, if kept is .Some(k) { "$root/${k.folder}/brand" } else { next.clone() })? }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if std.sys.Fs.exists(brand)? { std.sys.Fs.rename(brand, next)? }
+            if had_one { std.sys.Fs.rename(old, brand)? }
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    names
+}

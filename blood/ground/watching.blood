@@ -1,0 +1,51 @@
+/// Says so when something in a folder changes, also when the folder is only made later, as
+/// `studio/lib/watch-folder.ts`.
+namespace ground.watching
+
+const QUIET_MS: u64 = 200
+const LOOK_MS: u64 = 300
+/// macOS begins to report a moment after it is asked to. What was written in between is told by one more look.
+const STARTS_NS: u64 = 1_000_000_000
+
+priv fn folder_id(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if st.kind is .Dir { .Some(st.inode) } else { .None }
+}
+
+/// Calls `changed` after each burst of changes in `path`, until it answers `false`.
+/// `idle` is asked about three times a second and answers `false` to end the watch.
+pub fn watch_folder(path: str, idle: || -> bool, changed: || -> bool)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let first = true
+    while idle() {
+        let id = folder_id(path)
+        if id is .None {
+            first = false
+            std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
+            continue
+        }
+        // The folder came, or another one was put in its place.
+        let config = watch.Config.new()
+        config.coalesce_ms = QUIET_MS
+        let w = watch.Watch.open(move config)?
+        defer watch.Watch.close(move w)
+        let _ = w.attach(path)
+        if !first && !changed() { return }
+        let once = if first { 0 } else { std.sys.Clock.now() + STARTS_NS }
+        first = false
+        let batch: Vec<watch.Event> = []
+        let lost: Vec<watch.Overflow> = []
+        // A stream follows the folder it was opened on, so a new folder needs a new stream.
+        while idle() && folder_id(path) == id {
+            batch.clear()
+            lost.clear()
+            let n = w.next_batch(mut batch, LOOK_MS)?
+            let is_late = once > 0 && std.sys.Clock.now() > once
+            if is_late { once = 0 }
+            let went = batch.any({ e => e.path == path && e.kind == .Delete })
+            if (n > 0 || w.take_overflow(mut lost) > 0 || is_late) && !changed() { return }
+            // On Linux inotify, recreating `path` can reuse the same inode after the old watch was dropped.
+            if went { break }
+        }
+    }
+}

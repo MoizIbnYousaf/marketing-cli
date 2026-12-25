@@ -1,0 +1,96 @@
+/// What several senders do in the same way: ask again where that is safe, wait, prove who asks, and renew a sign-in
+/// once for everybody who needs it at that moment.
+namespace core.steps
+
+/// All that a sender needs. Every one of them can be a made one in a test.
+pub bundle Sends = { core.platforms.Outside, std.sys.Env }
+
+/// Something stood in the way before anything was out. `sent`: what that means for the post.
+pub struct Stopped { pub sent: core.platforms.Sent }
+pub fn no(detail: str) -> Stopped { Stopped { sent: core.platforms.no(detail) } }
+pub fn no_yet(detail: str, later: i64) -> Stopped { Stopped { sent: core.platforms.no_yet(detail, later) } }
+/// After a call that could not publish anything.
+pub fn failed(name: str, came: core.calls.Came, words: Option<str>) -> Stopped needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } { Stopped { sent: core.calls.failure(name, came, words, true) } }
+
+pub fn Stopped.cannot(s: Stopped) -> core.platforms.Cannot { .{ detail: s.sent.why() } }
+
+// --- Time
+
+pub fn pause(ms: u64) needs { std.sys.Clock } { std.time.sleep(std.time.millis(ms.to_i64())) }
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+/// The moment so many milliseconds from now, as it is written down.
+pub fn from_now(ms: i64) -> str needs { std.sys.Clock } { ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + ms * 1_000_000 }) }
+/// How many milliseconds are left until then. Less than nothing when nobody wrote it down.
+pub fn left(until: str) -> i64 needs { std.sys.Clock } { if ground.dates.moment(until) is .Some(at) { at.ns / 1_000_000 - now_ms() } else { -1 } }
+pub const DAY: i64 = 86_400_000
+
+const WAITS: [u64; 3] = [500, 3_000, 10_000]
+/// Only for a call that cannot publish: asks again while the answer is unclear.
+pub fn try_again(ask: || -> core.calls.Came from { ask } fails E) -> core.calls.Came needs { std.sys.Clock } fails E {
+    for wait in WAITS {
+        let came = ask()?
+        if came is .Reply { reply } && reply.status < 500 && reply.status != 408 { return came.clone() }
+        pause(wait)
+    }
+    ask()?.clone()
+}
+
+/// A piece of a file of the post. `None`: it is gone, or is not as long as it was.
+pub fn piece(m: core.sending.Media, at: u64, len: u64) -> Option<Vec<u8>> needs { std.os.Libc, std.sys.Fs } {
+    let open = ground.files.open(m.path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(o) = move open else { return .None }
+    let whole = o.there.len == m.bytes
+    let data = try o.part(at, len)
+    o.close()
+    match move data { .Ok(d) => if whole && d.len() == len { .Some(d) } else { .None }, .Err(_) => .None }
+}
+
+// --- Signing in on a page
+
+/// A secret that only this computer knows, and what the page may see of it (PKCE, RFC 7636).
+pub struct Proof { pub verifier: std.Redacted<str>, pub challenge: str }
+pub fn proof() -> Proof needs { core.calls.Keys, ground.hash.CommonCrypto } {
+    let verifier = chance(48)
+    core.calls.Keys.remember(verifier)
+    let challenge = sha256_url(verifier)
+    Proof { verifier: std.Redacted.new<str>(verifier), challenge }
+}
+/// So many bytes that nobody can guess, as letters that may stand in an address.
+pub fn chance(bytes: u64) -> str needs { ground.hash.CommonCrypto } { std.enc.base64_str(of_hex(ground.hash.random_hex(bytes)), .UrlNoPad) }
+pub fn sha256_url(text: str) -> str needs { ground.hash.CommonCrypto } { std.enc.base64_str(of_hex(ground.hash.sha256(std.bytes.of_str(text))), .UrlNoPad) }
+/// Only for what [[ground.hash]] gives, which is always hex.
+pub fn of_hex(hex: str) -> Vec<u8> { std.enc.hex_decode_vec(hex) catch { std.Malformed { .. } => { assert false; [] } } }
+
+/// An address with these fields behind it.
+pub fn with_query(url: str, fields: [(str, str)]) -> str { "$url?${core.calls.form(fields)}" }
+
+// --- Renewing
+
+/// The account as it is now, when that is another than the one that came in. It goes back with every answer
+/// ([[core.platforms.Told]]): whoever asked has to know which keys were tried last.
+pub fn changed(start: core.accounts.Account, now: core.accounts.Account) -> Option<core.accounts.Account> {
+    if core.accounts.same_keys(start, now) && start.sign_in_until == now.sign_in_until { .None } else { .Some(now.clone()) }
+}
+
+/// One program renews at a time, and looks first whether another one just did: a key that renews a sign-in works
+/// once, and one that is used twice ends it. `is_fresh`: nothing has to be asked. `renew`: gives the account with its
+/// new keys, which are written down before anybody uses them.
+pub fn renewed(start: core.accounts.Account, force: bool, is_fresh: |core.accounts.Account| -> bool from { is_fresh }, renew: |core.accounts.Account| -> core.accounts.Account from { renew } fails E) -> core.accounts.Account needs { Sends } fails { Stopped, E } {
+    if !force && is_fresh(start) { return start.clone() }
+    let name = core.places.name(start.platform)
+    let turn = core.turns.hold_in_send(core.Place.home(), "renew-${ground.hash.sha256(std.bytes.of_str(start.id))[0..16]}", 60_000) catch {
+        core.turns.NoTurn.Held { .. } => fail no_yet("$name: another program is renewing this sign-in.", 60_000)
+        core.turns.NoTurn.Closed { why } => fail no_yet("$name: $why", 60_000)
+    }
+    defer turn.release()
+    // A key that works once is not used up while nobody can say where the new one goes.
+    let accounts = core.accounts.all(core.Place.home()) catch { r => fail no_yet("$name: ${r.message}", 60_000) }
+    let newest = core.accounts.of(accounts, start.id) ?? start.clone()
+    core.calls.know(newest)
+    let is_newer = !core.accounts.same_keys(newest, start)
+    if (is_newer || !force) && is_fresh(newest) { return newest }
+    let next = renew(newest)?
+    // Whoever asked keeps it once more when the answer is there, and says so when that does not work either.
+    let _ = (try core.accounts.keep(core.Place.home(), next)).ok()
+    next
+}

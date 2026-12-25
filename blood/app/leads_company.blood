@@ -1,0 +1,204 @@
+/// One company, over the table: every answer with who said it, on which page and for how much, and
+/// what the person can do about it.
+namespace studio
+
+const DRAWER: f32 = 460.0
+const TABLE_AT: str = "/leads/all"
+
+/// Who said something, when, and where that can be read.
+priv fn from_of(look: Look, clock: Clock, from: str, at: str, quote: Option<str>, url: Option<str>) -> Vec<Bit> {
+    let ink = look.ink_3
+    let who = if from == "you" { "From you" } else { "From $from" }
+    let said = if quote is .Some(q) { ": “$q”" } else { "" }
+    let out = [Bit { text: "$who, ${clock.said_day(at)}$said", ink }]
+    if url is .Some(page) { out.push(Bit { text: " ", ink }); out.push(Bit { text: "Open the page", ink: look.ink_2, msg: .Some(.Browse { url: page.clone() }) }) }
+    out.push(Bit { text: ". ", ink })
+    out
+}
+
+/// Where an answer comes from, who says something else, and what it cost.
+pub fn told_of(look: Look, clock: Clock, cell: CellAnswer) -> Vec<Bit> {
+    let ink = look.ink_3
+    let cost = cell.cost.paid()
+    match cell.is {
+        "found" => {
+            let out = from_of(look, clock, cell.from, cell.at, cell.quote, cell.url)
+            for o in cell.others {
+                out.push(Bit { text: "But ${ended(said_value(o.value))} ", ink })
+                for bit in from_of(look, clock, o.from, o.at, o.quote, o.url) { out.push(bit.clone()) }
+            }
+            out.push(Bit { text: "${if cell.guess { "This is a guess. " } else { "" }}$cost", ink })
+            out
+        }
+        "nothing" => [Bit { text: "Asked ${cell.from} on ${clock.said_day(cell.at)}, and nobody knows. $cost", ink }]
+        "failed" => [Bit { text: "${ended(cell.say)} It is asked again next time. $cost", ink }]
+        _ => [Bit { text: "The pages are read. Your CMO answers it from them. $cost", ink }]
+    }
+}
+
+/// The company at the right, over the whole window. Escape and a press beside it close it.
+pub fn company(s: Studio, mut v: ui.View<Msg>, id: str) {
+    let look = s.look
+    let whole = s.leads.whole(id)
+    let wide = std.f32.min(DRAWER, v.width())
+    // Blood mixes colours in linear light. These come out like a quarter and a half in a browser.
+    let shade = if look.light == .Day { hex(0x0C0E12).with_alpha(0.46) } else { hex(0x000000).with_alpha(0.7) }
+    v.stack("company", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Go { to: TABLE_AT })
+        v.rect(GROUND, ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
+        v.on_click(.Go { to: TABLE_AT })
+        v.decorative()
+        v.row("at", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(look.sheet), blocks_input: true }), w: .Fixed(wide), h: .Fill }) { mut v =>
+                v.row("close", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 16.0, right: 14.0, bottom: 0.0 } }) { mut v => tool(mut v, look, "Close", studio.signs.RIGHT, 18.0, .Some(.Go { to: TABLE_AT })) }
+                v.scroll("whole", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 40.0 } }) { mut v =>
+                    if whole is .Some(c) { all_of(s, mut v, c, wide - 48.0) } else if s.misread.lookup(Ask.Company { id: id.clone() }.path()) is .Some(why) { notice(mut v, "notice", [quiet(look, ended(why))], wide - 48.0) }
+                        else { paragraph(mut v, "reading", "Reading. This takes a moment", look.ink_3) }
+                }
+            }
+        }
+    }
+}
+
+/// A part of the company in a box of its own, with lines between what is in it.
+priv fn dossier_card(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+    in_column(mut v, key, ui.Box { style: v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 }), w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 2.0) }) { mut v => body(mut v) }
+}
+
+/// Its first letter, in a round square.
+priv fn initial_mark(mut v: ui.View<Msg>, look: Look, name: str) {
+    badge(mut v, "initial", initial(name), 44.0, ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 }, STRONG, 18.0, look.ink_2)
+}
+
+priv fn all_of(s: Studio, mut v: ui.View<Msg>, c: WholeLead, room: f32) {
+    let look = s.look
+    in_column(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 32.0, bottom: 0.0 } }) { mut v =>
+        in_row(mut v, "who", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            initial_mark(mut v, look, c.name)
+            in_column(mut v, "named", ui.Box { w: .Fixed(room - 32.0 - 58.0), h: .Hug, gap: 4.0 }) { mut v =>
+                title(mut v, "name", c.name, look.ink)
+                in_row(mut v, "stands", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    stage_badge(mut v, look, "stage", c.state, 160.0)
+                    let left = room - 32.0 - 58.0 - 10.0 - 160.0
+                    if c.site is .Some(at) { link_of(mut v, "site", fitted(mut v, at, left, TEXT, 14.0), TEXT, 14.0, look.ink_2, .Browse { url: "https://$at" }) } else { words(mut v, "site", "No site", TEXT, 14.0, look.ink_3) }
+                }
+            }
+        }
+        let until = if c.until is .Some(day) { "Until ${s.clock.said_day(day)}" } else { "" }
+        let note = sentences([until, c.note.clone() ?? ""])
+        if !note.is_empty() { paragraph(mut v, "note", note, look.ink_3) }
+        let glance = c.glance()
+        if glance.len() > 0 {
+            wrapped(mut v, "glance", [tag_wide(mut v, one.0, true) for one in glance], 6.0, 6.0, room - 32.0) { mut v, i => tag(mut v, look, "glance-$i", glance[i].0, look.ink_2, .Some(glance[i].1.ink(look))) }
+        }
+        let reason = sentences([c.reason.clone(), c.checked.say.clone()])
+        if !reason.is_empty() {
+            let shape = v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 })
+            in_row(mut v, "why", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+                in_column(mut v, "sign", ui.Box { w: .Fixed(14.0), h: .Fixed(LINE), justify: .Center }) { mut v => if c.checked.is == "checked" { sign(mut v, "is", studio.signs.CHECK, 14.0, look.good) } else { dot(mut v, look, .Wait) } }
+                in_column(mut v, "is", ui.Box { w: .Fixed(room - 32.0 - 28.0 - 24.0), h: .Hug }) { mut v => paragraph(mut v, "reason", reason, look.ink) }
+            }
+        }
+    }
+    if c.signals.len() > 0 {
+        block(mut v, look, "signals", "What happened there", "") { mut v =>
+            dossier_card(mut v, look, "rows") { mut v => up_to_many(s, mut v, "signals-${c.id}", c.signals.len()) { mut v, i =>
+                let sign = c.signals[i]
+                let day = if sign.on is .Some(on) { s.clock.said_day(on) } else { "Open" }
+                let inside = room - 32.0
+                in_column(mut v, "signal-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 48.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                        dot(mut v, look, .New)
+                        in_column(mut v, "say", ui.Box { w: .Fixed(inside - 17.0 - 10.0 - v.measure_text(day, ui.Font.sized(14.0, TEXT))), h: .Hug }) { mut v => paragraph(mut v, "is", sign.say, look.ink) }
+                        link_of(mut v, "there", day, TEXT, 14.0, look.ink_2, .Browse { url: sign.url.clone() })
+                    }
+                    if i + 1 < c.signals.len() { line(mut v, "under", look) }
+                }
+            } }
+        }
+    }
+    block_beside(mut v, look, "known", "What is known", "", .Some(6.0), { mut v =>
+        if c.site is .None { return }
+        let at = v.scope_id().child("fill")
+        button(mut v, look, Act { key: "fill", name: "Fill in", msg: .Leads { what: .Open { menu: .Fill { of: ToFill { rows: [c.id.clone()] } }, at, is_left: false } } })
+    }) { mut v => dossier_card(mut v, look, "rows") { mut v => up_to_many(s, mut v, "known-${c.id}", c.columns.len()) { mut v, i => known(s, mut v, c.id, c.columns[i], room - 32.0, i + 1 < c.columns.len()) } } }
+    block_beside(mut v, look, "whom", "Whom to write to", "", if c.contact is .None { .Some(6.0) } else { .None }, { mut v =>
+        if c.contact is .None { ask_cmo(s, mut v, "Ask your CMO", ToAsk { text: "Find out whom to write to at this company for Leads, from a page they published", about: c.name.clone() }, false) }
+    }) { mut v =>
+        let .Some(who) = c.contact else { paragraph(mut v, "nobody", "Nobody yet. A person is only looked up when a message needs one.", look.ink_3); return }
+        dossier_card(mut v, look, "who") { mut v =>
+            in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                badge(mut v, "mark", studio.signs.PERSON, 36.0, ui.Style { corners: .Circle, bg: .Some(look.soft) }, SIGNS, 16.0, look.ink_2)
+                in_column(mut v, "words", ui.Box { w: .Fixed(room - 32.0 - 48.0), h: .Hug, gap: 2.0 }) { mut v =>
+                    let name = [part.clone() for part in [who.name.clone() ?? "", who.role.clone() ?? ""] if !part.is_empty()]
+                    if name.len() > 0 { flow(mut v, "name", [Bit { text: std.text.join(name, ", "), ink: look.ink, face: STRONG }], room - 80.0, 14.0, LINE) }
+                    if who.address is .Some(address) { flow(mut v, "address", [Bit { text: address.clone(), ink: look.ink_2 }], room - 80.0, 14.0, LINE) }
+                    let where = if who.found == "known" { Bit { text: "You know them.", ink: look.ink_3 } } else { Bit { text: "Where it was found", ink: look.ink_2, msg: .Some(.Browse { url: who.found.clone() }) } }
+                    flow(mut v, "found", [where], room - 80.0, 13.0, LINE)
+                }
+            }
+        }
+    }
+    if c.state != "no" && c.state != "out" {
+        let m: Option<Letter> = if c.draft is .Some(d) { .Some(Letter { to: if c.contact is .Some(who) { who.address.clone() } else { .None }, subject: d.subject.clone(), text: c.message.clone() ?? d.text }) } else { .None }
+        let why = if c.draft is .Some(d) { d.why.clone() } else { "" }
+        block_beside(mut v, look, "message", "Message", if m is .Some(_) { ended(why) } else { "" }, .Some(0.0), { mut v => what_they_said(mut v, look, c.id, c.name) }) { mut v =>
+            if m is .Some(is) { letter(mut v, look, is, s.sender_name(), room) }
+            let has_sender = if s.leads.now is .Some(now) { now.sender is .Some(_) } else { false }
+            in_column(mut v, "do", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => actions(s, mut v, c.id, c.name, s.send_acts(c.id, c.site, m, has_sender), write_to(c.name, why), false, room) }
+        }
+    }
+    if c.sent.len() > 0 {
+        block(mut v, look, "sent", "Sent", "") { mut v =>
+            dossier_card(mut v, look, "rows") { mut v => up_to_many(s, mut v, "sent-${c.id}", c.sent.len()) { mut v, i =>
+                in_column(mut v, "sent-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v => named(mut v, look, c.sent[i].subject, "${s.clock.said_day(c.sent[i].on)}. ${c.sent[i].why}", room - 32.0) }
+                    if i + 1 < c.sent.len() { line(mut v, "under", look) }
+                }
+            } }
+        }
+    }
+    block(mut v, look, "forget", "Forget them", "Takes them out of the table, the messages and the older lists. They never come back.") { mut v =>
+        sure_button(s, mut v, "forget", "Forget them", "Yes, for good", .Leads { what: .Forget { who: c.site.clone() ?? c.name } })
+    }
+}
+
+/// One question about the company, its answer, and who gave that. Where two say something else, the person says who is right.
+priv fn known(s: Studio, mut v: ui.View<Msg>, id: str, one: Known, room: f32, has_line: bool) {
+    let look = s.look
+    let now = if one.value is .Null { "" } else { said_value(one.value) }
+    let said = if !now.is_empty() { now.clone() } else if one.cell is .Some(cell) { match cell.is { "nothing" => "Not known", "failed" => "Did not work", _ => "With your CMO" } } else { "Not asked yet" }
+    // What is special about it: two sources, a guess, or no answer yet.
+    let (mark, mark_ink): (str, Option<ui.Color>) = if one.cell is .Some(cell) {
+        if cell.is == "found" && cell.others.len() > 0 { ("Sources disagree", .Some(hex(WAIT))) }
+            else if cell.is == "found" && cell.guess { ("A guess", .None) }
+            else if cell.is == "open" { ("With your CMO", .Some(look.unread)) }
+            else if cell.is == "failed" { ("Did not work", .Some(look.bad)) }
+            else { ("", .None) }
+    } else { ("", .None) }
+    in_column(mut v, "of-${one.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 } }) { mut v =>
+        in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            in_column(mut v, "words", ui.Box { w: .Fixed(room - 40.0), h: .Hug, gap: 4.0 }) { mut v =>
+                // The tool beside it is higher than the question, and the answer stands under both.
+                in_column(mut v, "asked", ui.Box { w: .Fill, h: .Hug, min_h: 32.0, justify: .Center }) { mut v => small(mut v, "ask", one.ask, look.ink_3) }
+                in_row(mut v, "answer", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let wide = if mark.is_empty() { room - 40.0 } else { room - 40.0 - 8.0 - tag_wide(mut v, mark, mark_ink is .Some(_)) }
+                    in_column(mut v, "is", ui.Box { w: .Fixed(std.f32.min(v.measure_text(said, ui.Font.sized(15.0, STRONG)) + 2.0, wide)), h: .Hug }) { mut v => v.text_box("is", said, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(15.0, STRONG), color: .Some(if now.is_empty() { look.ink_3 } else { look.ink }) })) }
+                    if !mark.is_empty() { tag(mut v, look, "mark", mark, look.ink_2, mark_ink) }
+                }
+            }
+            let name = "Change the answer: ${one.ask}"
+            let at = v.scope_id().child(name)
+            tool(mut v, look, name, studio.signs.PEN, 14.0, .Some(.Leads { what: .Open { menu: .Known { id: id.clone(), column: one.id.clone(), ask: one.ask.clone(), now: now.clone() }, at, is_left: false } }))
+        }
+        let .Some(cell) = one.cell else { return }
+        flow(mut v, "told", told_of(look, s.clock, cell), room, 13.0, LINE)
+        if cell.is != "found" || cell.others.len() == 0 { return }
+        let all: Vec<std.json.Value> = [cell.value.clone()]
+        for o in cell.others { all.push(o.value.clone()) }
+        let picks = [s.do_act("right-$i", "${said_value(all[i])} is right", false, .Leads { what: .Answer { id: id.clone(), column: one.id.clone(), value: all[i].clone() } }) for i in 0..all.len()]
+        v.spacer("over-picks", .Fill, .Fixed(4.0))
+        wrapped(mut v, "picks", [button_width(mut v, act) for act in picks], 8.0, 8.0, room) { mut v, i => button(mut v, look, picks[i]) }
+    }
+    if has_line { line(mut v, "under-${one.id}", look) }
+}

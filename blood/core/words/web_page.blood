@@ -1,0 +1,52 @@
+/// One page in one file. It opens from the disk and inside Studio, asks no server for anything but pictures, and runs no
+/// code but its own.
+namespace core.web_page
+
+/// What others wrote is only ever text here.
+pub fn esc(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+
+/// A link that leaves the page. Anything but a web address becomes plain text.
+pub fn out(url: str, words: str) -> str {
+    if core.address.is_web(url) { "<a href=\"${esc(url)}\" target=\"_blank\" rel=\"noreferrer noopener\">${esc(words)}</a>" } else { "<span>${esc(words)}</span>" }
+}
+
+// The tokens of Studio (studio/ui/tokens.css), so a page looks like one of its screens.
+const BASE: str = r#":root{--desk:#f4f5f7;--sheet:#ffffff;--paper:#fff;--softer:#eef0f3;--line:#e5e7eb;--line-strong:#cfd3da;--ink:#0c0e12;--ink-2:#3d424d;--ink-3:#5e6470;--go:#e2ff2e;--shadow:0 1px 2px rgb(12 14 18/.03),0 8px 24px -6px rgb(12 14 18/.07);color-scheme:light}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--sheet);color:var(--ink);font:380 14px/19.25px "Inter Studio",Inter,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+main{max-width:1520px;margin:0 auto;padding:56px 48px 72px}
+h1,h2,h3,p,ul,ol,dl,dd,figure{margin:0;padding:0}
+ul,ol{list-style:none}
+h1{font-size:28px;line-height:34px;font-weight:460;letter-spacing:-.02em}
+h2{font-size:18px;line-height:24px;font-weight:460;letter-spacing:-.01em}
+h3{font-size:14px;line-height:19.25px;font-weight:460}
+a{color:inherit;text-decoration-color:var(--line-strong);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:4px}
+.tiny{font-size:12px;line-height:17px;color:var(--ink-3)}
+.pill{display:inline-flex;align-items:center;height:36px;padding:0 16px;border:0;border-radius:999px;background:var(--softer);color:var(--ink);font:inherit;font-weight:460;text-decoration:none;cursor:pointer}
+.pill:hover{background:var(--line)}
+.pill.first{background:var(--ink);color:var(--paper)}
+.pill.first:hover{background:var(--ink-2)}
+footer{margin-top:72px;padding-top:20px;border-top:1px solid var(--line)}
+@media (max-width:760px){main{padding:32px 20px 48px}h1{font-size:26px;line-height:32px}}
+@media print{body{background:#fff}}"#
+
+/// `css`: ours, never somebody's words. `body`: with [[esc]] around everything that is not ours.
+pub fn of(title: str, css: str, body: str) -> str { whole(title, css, body, Own {}) }
+/// The same with a script of ours. The page says its hash, so nothing else in it can ever run.
+pub fn with_script(title: str, ours: Ours, body: str) -> str needs { ground.hash.CommonCrypto } {
+    whole(title, ours.css, body, Own { may_run: ";script-src 'sha256-${ground.hash.sha256_base64(std.bytes.of_str(ours.script))}'", script: "<script>${ours.script}</script>\n" })
+}
+pub struct Ours { css: str, script: str }
+priv struct Own { may_run: str = "", script: str = "" }
+priv fn whole(title: str, css: str, body: str, own: Own) -> str {
+    let lines: Vec<str> = [
+        "<!doctype html>", "<html lang=\"en\">", "<head>", "<meta charset=\"utf-8\">", "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';img-src https: data:;style-src 'unsafe-inline';base-uri 'none';form-action 'none'${own.may_run}\">"
+        "<meta name=\"referrer\" content=\"no-referrer\">", "<meta name=\"robots\" content=\"noindex\">", "<title>${esc(title)}</title>", "<style>$BASE$css</style>"
+        "</head>", "<body>", "<main>", body.clone(), "</main>", "${own.script}</body>", "</html>", ""
+    ]
+    std.text.join(lines, "\n")
+}

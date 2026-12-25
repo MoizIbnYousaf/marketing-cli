@@ -1,0 +1,131 @@
+/// `--fields a,b.c`: a part of the answer. Names of fields of the items work too: `mktg list
+/// --fields name` answers the list with that field only. A name that is nowhere is refused.
+namespace mktg.fields
+
+struct Picked { data: std.json.Value, missing: Vec<str> }
+/// `gap`: nothing was there.
+struct Got { value: std.json.Value, gap: bool }
+
+pub fn pick(data: std.json.Value, fields: [str]) -> std.json.Value fails { core.Refusal } {
+    match data {
+        .List { items } => {
+            let p = of_each(items.view_of(), fields)
+            if p.missing.len() > 0 { fail unknown(p.missing, names_in(items.view_of())) }
+            p.data
+        }
+        .Object { keys, values } => {
+            let top = of_one(data, fields)
+            if top.missing.len() == 0 { return top.data }
+            if top.missing.len() == fields.len() {
+                // The first list whose items have all of them.
+                for v in values.view_of() {
+                    if v is .List { items } && items.len() > 0 {
+                        let p = of_each(items.view_of(), fields)
+                        if p.missing.len() == 0 { return p.data }
+                    }
+                }
+            }
+            let there: Vec<str> = []
+            for k in keys.view_of() { there.push(k.clone()) }
+            fail unknown(top.missing, there)
+        }
+        _ => data.clone()
+    }
+}
+
+priv fn unknown(missing: Vec<str>, there: Vec<str>) -> core.Refusal {
+    let names = there.clone()
+    names.sort()
+    let fixes: Vec<str> = ["Available fields: ${if names.len() > 0 { std.text.join(names, ", ") } else { "(no top-level fields detected)" }}"]
+    if names.len() > 0 { fixes.push("Example: --fields='${names[0]}'") }
+    fixes.push("Use --json without --fields to inspect the full response shape")
+    core.Refusal {
+        code: "UNKNOWN_FIELD", exit: 2, fixes
+        message: "Field${if missing.len() == 1 { "" } else { "s" }} not found in response: ${std.text.join(missing, ", ")}"
+    }
+}
+
+/// The names of the first ten items.
+priv fn names_in(items: [std.json.Value]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..std.num.min(items.len(), 10) {
+        if items[i] is .Object { keys, .. } { for k in keys.view_of() { if !out.contains(k) { out.push(k.clone()) } } }
+    }
+    out
+}
+
+/// A field counts as missing when no item has it.
+priv fn of_each(items: [std.json.Value], fields: [str]) -> Picked {
+    let lacking: Vec<u64> = Vec.filled(fields.len(), 0)
+    let out: Vec<std.json.Value> = []
+    for item in items {
+        if item is .Object { .. } {
+            let p = of_one(item, fields)
+            for f in 0..fields.len() { if p.missing.contains(fields[f]) { lacking[f] += 1 } }
+            out.push(p.data)
+        } else {
+            for f in 0..fields.len() { lacking[f] += 1 }
+            out.push(item.clone())
+        }
+    }
+    let missing: Vec<str> = []
+    for f in 0..fields.len() { if items.len() > 0 && lacking[f] == items.len() { missing.push(fields[f].clone()) } }
+    Picked { data: ground.js.list(out), missing }
+}
+
+priv fn of_one(from: std.json.Value, fields: [str]) -> Picked {
+    let p = Picked { data: std.json.object().finish(), missing: [] }
+    for f in fields {
+        let path = f.split(".")
+        if !is_safe(path) { p.missing.push(f.clone()); continue }
+        let got = at(from, path, 0)
+        if got.gap || (path.len() > 1 && all_gaps(from, path)) { p.missing.push(f.clone()) }
+        else { p.data = with(p.data, path, 0, got.value) }
+    }
+    p
+}
+
+priv fn is_safe(path: Vec<str>) -> bool { !path.any({ s => s == "" || s == "__proto__" || s == "prototype" || s == "constructor" }) }
+
+/// The rest of the path is taken for each item of a list.
+priv fn at(v: std.json.Value, path: Vec<str>, from: u64) -> Got {
+    if from == path.len() { return Got { value: v.clone(), gap: false } }
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in items.view_of() { out.push(if i is .Object { .. } { at(i, path, from).value.clone() } else { std.json.Value.Null }) }
+            Got { value: ground.js.list(out), gap: false }
+        }
+        .Object { .. } => match v.get_view(path[from]) { .Some(inner) => at(inner, path, from + 1), .None => Got { value: .Null, gap: true } }
+        _ => Got { value: .Null, gap: true }
+    }
+}
+
+/// The path goes through a list, and no item of it has the rest.
+priv fn all_gaps(v: std.json.Value, path: Vec<str>) -> bool {
+    let now = v.clone()
+    for i in 0..path.len() {
+        if now is .List { items } {
+            if items.len() == 0 { return false }
+            for one in items.view_of() { if one is .Object { .. } && !at(one, path, i).gap { return false } }
+            return true
+        }
+        now = match now.get_view(path[i]) { .Some(inner) => inner.to_owned(), .None => return true }
+    }
+    false
+}
+
+/// `into` with `value` at the path. What stands there already is kept or replaced in its place.
+priv fn with(into: std.json.Value, path: Vec<str>, from: u64, value: std.json.Value) -> std.json.Value {
+    if from == path.len() { return value.clone() }
+    let out = std.json.object()
+    let put = false
+    if into is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == path[from] { out.push(keys[i], with(values[i], path, from + 1, value)); put = true }
+            else { out.push(keys[i], values[i]) }
+        }
+    }
+    if !put { out.push(path[from], with(std.json.object().finish(), path, from + 1, value)) }
+    out.finish()
+}

@@ -1,0 +1,406 @@
+/// Reads a site the way a new colleague would: the page, its styles, its icon and logo, its type, and what it costs. Each
+/// thing with where it was found.
+namespace core.about
+
+pub const BRAND_FOLDER: str = "marketing/brand"
+pub const FONT_FOLDER: str = ".mktg/start/fonts"
+
+/// What was read, the words of it, and what could not be read. `site`: its own site, when a folder names one.
+pub struct Reading { pub facts: Facts, pub words: str, pub missed: Vec<str>, pub site: Option<Found> = .None, pub closed: Vec<str> = [] }
+
+pub bundle Sites = { Web, ground.cmem.CMemory, ground.hash.CommonCrypto, std.sys.Fs }
+
+/// "harbor.example/prices", short enough for a sentence.
+pub fn short(url: str) -> str {
+    let u = core.site.address.read(url) ?? return url.clone()
+    let place = core.site.address.place(u)
+    if u.path is "/" | "" { place } else { ground.text.first_units("$place${u.path}", 80) }
+}
+priv fn at(link: str, base: str) -> Option<str> {
+    let bare = ground.text.trim(link)
+    if bare == "" || ground.rx.of("^(?:data|javascript|mailto|tel|blob|about):", "i").test(bare) { .None } else { core.site.address.whole_from(bare, base) }
+}
+
+/// One page, looked at once.
+struct Page { url: str, here: str, html: str, body: str, all: Vec<core.html.Tag>, data: Vec<std.json.Value> }
+
+/// The first of these that a page says about itself.
+priv fn Page.meta(p: Page, names: [str]) -> Option<Found> {
+    for name in names {
+        for t in p.all {
+            if t.name != "meta" || ![t.said("name"), t.said("property"), t.said("itemprop")].any({ n => std.text.ascii_lower_str(n) == name }) { continue }
+            let value = core.html.plain(t.said("content"), 300)
+            if value != "" { return .Some(.{ value, from: "$name, ${p.here}" }) }
+            break
+        }
+    }
+    .None
+}
+/// Those of `all` with this name.
+priv fn Page.of(p: Page, name: str) -> Vec<core.html.Tag> { [t.clone() for t in p.all if t.name == name] }
+
+/// The page's own description of itself for search engines (schema.org), flattened.
+priv fn structured(html: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for t in core.html.tags(html, ["script"]) {
+        if std.text.ascii_lower_str(t.said("type")).contains("ld+json") && ground.js.or_none(t.inside(html)) is .Some(facts) { flat(facts, 0, mut out) }
+    }
+    out
+}
+priv fn flat(v: std.json.Value, depth: u64, mut out: Vec<std.json.Value>) {
+    if depth > 5 || out.len() > 60 { return }
+    let i: u64 = 0
+    for one in core.shape.items(v) { if i < 40 { flat(one, depth + 1, mut out) }; i += 1 }
+    if !core.shape.is_object(v) { return }
+    out.push(v.clone())
+    for name in core.shape.names(v) { flat(core.shape.child(v, name), depth + 1, mut out) }
+}
+priv fn is_kind(v: std.json.Value, kinds: [str]) -> bool {
+    let said = core.shape.texts(v, "@type")
+    if core.shape.text(v, "@type") is .Some(one) { said.push(one) }
+    said.view_of().any({ s => kinds.any({ k => s.contains(k) }) })
+}
+priv fn text(v: std.json.Value, name: str) -> str { core.html.plain(core.shape.said(v, name), 300) }
+const SELLERS: [str; 8] = ["Organization", "SoftwareApplication", "WebApplication", "LocalBusiness", "Product", "Corporation", "Store", "Restaurant"]
+
+/// Their profiles elsewhere, as a page links to them or names them for search engines.
+pub fn profiles_on(html: str, url: str) -> Vec<Profile> { [.{ platform: p.platform.clone(), url: p.url.clone(), from: short(url) } for p in core.profiles.on_page(html, url)] }
+
+/// "Book a berth in a minute | Tidepool" is the app's name and what it says. The address decides which half is which.
+pub fn name_in_title(title: str, host: str) -> Option<Found> needs { ground.text.Icu } {
+    let parts = [ground.text.trim(p) for p in ground.rx.of(r"\s+[|–—·:•-]\s+|:\s+", "").split(title) if ground.text.trim(p) != ""]
+    let sign = ground.rx.of(r"[^\p{L}\d]", "gu")
+    let label = ground.text.lower(sign.replace_all(ground.text.without_start(host, "www.").split(".")[0], { _ => "" }))
+    let bare = [ground.text.lower(sign.replace_all(p, { _ => "" })) for p in parts]
+    for i in 0..parts.len() { if bare[i] == label { return .Some(.{ value: parts[i].clone(), from: "the page title" }) } }
+    for i in 0..parts.len() { if ground.text.units(bare[i]) > 2 && (label.starts_with(bare[i]) || bare[i].starts_with(label)) && ground.text.units(parts[i]) <= 40 { return .Some(.{ value: parts[i].clone(), from: "the page title" }) } }
+    if parts.len() < 2 { return .None }
+    let least = parts[0].clone()
+    for p in parts { if ground.text.units(p) < ground.text.units(least) { least = p.clone() } }
+    if ground.text.units(least) <= 30 { .Some(guessed(least, "the page title")) } else { .None }
+}
+
+/// "GB", "UK" or "United Kingdom", as two letters.
+pub fn country_in(said: str) -> Option<str> needs { ground.text.Icu } {
+    let small = ground.text.lower(ground.text.trim(said))
+    if small == "" { return .None }
+    let code = if small == "uk" { "GB" } else { std.text.ascii_upper_str(small) }
+    let all = core.searches.countries()
+    if all.contains(code) { return .Some(code) }
+    for c in all { if ground.text.lower(ground.text.country(c)) == small { return .Some(c.clone()) } }
+    .None
+}
+/// From the postal address it gives to search engines, or from its language, as in en-GB. Many a page from a template says
+/// en-US and is not from there.
+priv fn Page.country(p: Page) -> Option<Found> needs { ground.text.Icu } {
+    for d in p.data {
+        let there = core.shape.child(core.shape.child(d, "address"), "addressCountry")
+        if country_in(core.html.plain(there.as_str() ?? core.shape.said(there, "name"), 300)) is .Some(code) { return .Some(.{ value: code, from: "the postal address, ${p.here}" }) }
+    }
+    for t in p.of("html") {
+        let f = ground.rx.of("^[a-z]{2,3}[-_]([a-z]{2})$$", "i").first(t.said("lang"), 0) ?? break
+        if country_in(f.text(t.said("lang"), 1)) is .Some(code) && code != "US" { return .Some(.{ value: code, from: "the language of the page, ${p.here}" }) }
+        break
+    }
+    .None
+}
+
+/// The first letter as a big one.
+pub fn big(word: str) -> str {
+    let end = ground.text.first_units(word, 1).len()
+    let head = word[0..end].clone()
+    "${std.text.ascii_upper_str(head)}${word[end..word.len()]}"
+}
+pub fn first<T: std.Clone>(all: [T], most: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for one in all { if out.len() < most { out.push(one.clone()) } else { break } }
+    out
+}
+
+struct Candidate { url: str, score: u64, from: str }
+priv fn number(text: str, shape: str) -> Option<u64> { if ground.rx.of(shape, "").first(text, 0) is .Some(f) { ground.text.count(f.text(text, 1)) } else { .None } }
+priv fn Page.icons(p: Page, manifest: std.json.Value, manifest_url: str) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for t in p.of("link") {
+        let rel = std.text.ascii_lower_str(t.said("rel"))
+        if !rel.contains("icon") || rel.contains("mask") { continue }
+        let url = at(t.said("href"), p.url) ?? continue
+        let kind = if rel.contains("apple") { "apple-touch-icon" } else { "icon" }
+        let is_drawing = ground.rx.of(r"\.svg(?:$|\?)", "i").test(url) || t.said("type") == "image/svg+xml"
+        out.push(.{ url, score: if is_drawing { 1_000 } else { std.num.min(number(t.said("sizes"), r"(\d+)x\d+") ?? (if kind == "icon" { 32 } else { 180 }), 512) }, from: "the page's $kind" })
+    }
+    for i in core.shape.list(manifest, "icons") {
+        let url = at(core.shape.said(i, "src"), manifest_url) ?? continue
+        out.push(.{ url, score: std.num.max(1, std.num.min(number(core.shape.said(i, "sizes"), r"(\d+)x") ?? 100, 512)) - 1, from: "the app manifest" })
+    }
+    out.sort_by({ a, b => std.Ord.cmp(b.score, a.score) })
+    out
+}
+
+priv fn looks_like_logo(t: core.html.Tag) -> bool {
+    let src = t.said("src").split("/")
+    let all = std.text.ascii_lower_str("${t.said("class")} ${t.said("id")} ${t.said("alt")} ${src[src.len() - 1]} ${t.said("aria-label")}")
+    all.contains("logo") || all.contains("brand") || all.contains("wordmark")
+}
+enum Logo { None, At { url: str, from: str }, Drawn { svg: str, from: str } }
+/// The logo as a picture address, or as the drawing that stands in the page itself.
+priv fn Page.logo(p: Page, card: Option<str>) -> Logo {
+    let (from, to): (u64, u64) = (0, 0)
+    for t in core.html.tags(p.html, ["header", "nav"]) { from = t.at; to = t.close; break }
+    for on_top in [true, false] { for t in p.of("img") {
+        if !looks_like_logo(t) || !(if on_top { t.at >= from && t.at <= to } else { t.at < p.html.len() / 3 }) { continue }
+        if at(t.said("src"), p.url) is .Some(url) { return .At { url, from: if t.at >= from && t.at <= to { "the logo in the page's header" } else { "the logo on the page" } } }
+    } }
+    let home = ground.rx.of("<a\\b[^>]*(?:logo|brand|home|href=[\"']\\/[\"'])[^>]*>[^<]*(?:<(?:span|div)[^>]*>\\s*)*$$", "i")
+    for t in core.html.tags(p.html, ["svg"]) {
+        if t.at < from || t.at > to { continue }
+        let before = p.html[p.html.floor_char_boundary(if t.at > 240 { t.at - 240 } else { 0 })..t.at].clone()
+        if !looks_like_logo(t) && !home.test(before) { continue }
+        let inside = t.inside(p.html)
+        if inside == "" || inside.len() > 60_000 { continue }
+        let head = p.html[t.at..t.end].clone()
+        let named = if head.contains("xmlns=") { head } else { "<svg xmlns=\"http://www.w3.org/2000/svg\"${head[4..head.len()]}" }
+        return .Drawn { svg: "$named$inside</svg>", from: "the logo drawn in the page's header" }
+    }
+    for d in p.data {
+        let logo = core.shape.child(d, "logo")
+        let said = logo.as_str() ?? core.shape.said(logo, "url")
+        if said == "" { continue }
+        // Many pages name their sharing picture here, for want of a logo.
+        return if at(said, p.url) is .Some(url) && card != .Some(url.clone()) { .At { url, from: "the logo the page names for search engines" } } else { .None }
+    }
+    .None
+}
+
+/// Where the parts of a site are kept, or that nothing is.
+pub struct Keep { pub root: str, pub dry: bool }
+pub fn Keep.put(k: Keep, file: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if k.dry { return true }
+    core.project.write_bytes(k.root, file, bytes) catch { core.Refusal { .. } => return false }
+    true
+}
+struct Picture { file: str, bytes: Vec<u8> }
+priv fn Keep.picture(k: Keep, mut r: Reader, url: str, name: str) -> Picture needs { Sites } fails { No } {
+    let got = r.get(url, 4_194_304)?
+    let kind = core.kinds.of(got.bytes) ?? ""
+    if kind == "" || core.kinds.is_letters(kind) { fail No { why: "it is not a picture" } }
+    if kind == "svg" && !core.kinds.is_plain_svg(got.text()) { fail No { why: "it is a drawing with code in it" } }
+    let file = "$BRAND_FOLDER/$name.$kind"
+    if !k.put(file, got.bytes) { fail No { why: "it could not be saved" } }
+    .{ file, bytes: got.bytes }
+}
+
+/// Only the faces that are used, the plain letters first, and never more than four files.
+priv fn faces_for(faces: [Typed], families: [str]) -> Vec<Typed> {
+    let out: Vec<Typed> = []
+    for family in families {
+        let own = [f.clone() for f in faces if std.text.ascii_lower_str(f.face.family) == std.text.ascii_lower_str(family)]
+        if own.view_of().any({ f => f.face.latin }) { own = [f.clone() for f in own if f.face.latin] }
+        if own.len() == 0 { continue }
+        let whole: Option<Typed> = .None
+        for f in own { if whole is .None && f.face.weight.contains(" ") { whole = .Some(f.clone()) } }
+        if whole is .Some(f) { out.push(f); continue }
+        let (bold, usual) = (nearest(own, 700), nearest(own, 400))
+        out.push(own[bold].clone())
+        if usual != bold { out.push(own[usual].clone()) }
+    }
+    first(out, 4)
+}
+priv fn nearest(faces: [Typed], want: i64) -> u64 {
+    let (best, far): (u64, i64) = (0, std.i64.MAX)
+    for i in 0..faces.len() { let away = std.i64.abs((ground.text.count(faces[i].face.weight) ?? 400).to_i64() - want); if away < far { best = i; far = away } }
+    best
+}
+struct Typed { face: core.styles.Face, base: str }
+
+pub fn read_site(k: Keep, address: str, mut r: Reader) -> Reading needs { Sites } fails { No } {
+    let got = r.get(address, 3_145_728)?
+    let html = got.text()
+    let p = Page { url: got.url.clone(), here: short(got.url), body: core.html.without_code(html), all: core.html.tags(html, ["html", "body", "h1", "meta", "link", "img", "a"]), data: structured(html), html }
+    let host = if core.site.address.read(p.url) is .Some(u) { u.host.clone() } else { "" }
+    let missed: Vec<str> = []
+
+    let title = core.html.title(p.html)
+    let seller: std.json.Value = .Null
+    for d in p.data { if seller is .Null && is_kind(d, SELLERS) && text(d, "name") != "" { seller = d.clone() } }
+    let headings: Vec<(str, str)> = []
+    for t in core.html.tags(p.body, ["h1", "h2", "h3"]) { let value = core.html.plain(t.inside(p.body), 200); if ground.text.units(value) > 2 { headings.push((t.name.clone(), value)) } }
+    let headline: Option<Found> = .None
+    for (name, value) in headings { if headline is .None && name == "h1" { headline = .Some(.{ value: value.clone(), from: "the headline, ${p.here}" }) } }
+    let manifest: std.json.Value = .Null
+    let manifest_url = p.url.clone()
+    for t in p.of("link") {
+        if std.text.ascii_lower_str(t.said("rel")) != "manifest" { continue }
+        manifest_url = at(t.said("href"), p.url) ?? break
+        if (try r.get(manifest_url, 200_000)) is .Ok(it) { if ground.js.or_none(it.text()) is .Some(v) { manifest = v } else { missed.push("the app manifest is not JSON") } }
+        break
+    }
+
+    let for_engines = "the page's description for search engines, ${p.here}"
+    let called = if text(manifest, "short_name") != "" { text(manifest, "short_name") } else { text(manifest, "name") }
+    let first_label = ground.text.without_start(host, "www.").split(".")[0].clone()
+    let name = either(p.meta(["og:site_name", "application-name", "apple-mobile-web-app-title"]), either(found(text(seller, "name"), for_engines), either(found(called, "the app manifest"), in_title(title, host, p.here))))
+    if name is .None { name = .Some(guessed(big(if first_label == "" { host } else { first_label }), "the web address")) }
+    let description = either(p.meta(["description", "og:description", "twitter:description"]), found(text(seller, "description"), for_engines))
+    if description is .None {
+        for t in core.html.tags(p.body, ["p"]) { let one = core.html.plain(t.inside(p.body), 240); if core.html.words_in(one) >= 6 { description = found(one, "the first paragraph, ${p.here}"); break } }
+    }
+    if title == "" && headings.len() == 0 && description is .None { fail No { why: "the page has no title, description or headings in its HTML (it may be built by JavaScript)" } }
+
+    let sheets = [core.styles.Sheet { css: t.inside(p.html), from: p.here.clone() } for t in core.html.tags(p.html, ["style"])]
+    let bases = [p.url.clone() for _ in sheets]
+    let asked: u64 = 0
+    for t in p.of("link") {
+        if asked == 5 || !r.may_go_on() { break }
+        if !ground.rx.of(r"\bstylesheet\b", "i").test(t.said("rel")) || std.text.ascii_lower_str(t.said("media")).contains("print") { continue }
+        asked += 1
+        let url = at(t.said("href"), p.url) ?? continue
+        let sheet = r.get(url, 2_097_152) catch { No { why } => { missed.push("the stylesheet ${short(url)}: $why"); continue } }
+        let parts = short(sheet.url).split("/")
+        let last = parts[parts.len() - 1].clone()
+        sheets.push(.{ css: sheet.text(), from: if last == "" { p.here.clone() } else { last } })
+        bases.push(sheet.url)
+    }
+
+    let hints: Vec<core.styles.Hint> = []
+    let icon = p.icon(k, mut r, manifest, manifest_url, mut hints)
+    if icon is .None { missed.push("no icon could be read") }
+    let card: Option<str> = if p.meta(["og:image", "twitter:image"]) is .Some(c) { at(c.value, p.url) } else { .None }
+    let logo = p.keep_logo(k, mut r, card, mut hints, mut missed)
+    for t in p.of("meta") {
+        if std.text.ascii_lower_str(t.said("name")) != "theme-color" || std.text.ascii_lower_str(t.said("media")).contains("dark") { continue }
+        if t.said("content") != "" { hints.push(.{ value: t.said("content"), from: "theme-color, ${p.here}", score: 4.0 }) }
+        break
+    }
+    if core.shape.text(manifest, "theme_color") is .Some(value) { hints.push(.{ value, from: "theme_color in the app manifest", score: 3.0 }) }
+
+    let looks = core.styles.looks(sheets, p.classes(), hints)
+    let fonts = p.keep_fonts(k, mut r, sheets, bases, looks.letters, mut missed)
+    let source = core.html.words(p.html, 12_000)
+    let prices = prices_in(source, p.here)
+    for d in p.data {
+        if is_kind(d, ["Offer"]) && one_word(d, "price") is .Some(price) && one_word(d, "priceCurrency") is .Some(money) { prices.push(.{ value: "${ground.text.first_units(price, 12)} ${ground.text.first_units(money, 4)}", from: for_engines.clone() }) }
+    }
+    if prices.len() == 0 { p.prices_page(mut r, mut source, mut prices, mut missed) }
+
+    .{
+        words: source, missed
+        facts: .{
+            name, description, headline, headings: [.{ value: h.1.clone(), from: p.here.clone() } for h in first(headings, 12)]
+            colours: looks.colours, more_colours: looks.more, letters: looks.letters, font_files: fonts, icon, logo, pictures: p.pictures(card), prices: first(prices, 8)
+            profiles: profiles_on(p.html, p.url), address: .Some(.{ value: p.url.clone(), from: "the address you gave" }), country: p.country()
+        }
+    }
+}
+priv fn in_title(title: str, host: str, here: str) -> Option<Found> needs { ground.text.Icu } {
+    let f = name_in_title(title, host) ?? return .None
+    f.from = "${f.from}, $here"
+    .Some(f)
+}
+/// A price is written as a number or as text.
+priv fn one_word(v: std.json.Value, name: str) -> Option<str> {
+    if core.shape.text(v, name) is .Some(said) { .Some(said) } else if core.shape.number(v, name) is .Some(n) { .Some(ground.js.float_text(n)) } else { .None }
+}
+
+priv fn Page.icon(p: Page, k: Keep, mut r: Reader, manifest: std.json.Value, manifest_url: str, mut hints: Vec<core.styles.Hint>) -> Option<Kept> needs { Sites } {
+    let all = p.icons(manifest, manifest_url)
+    let wanted = first(all, 2)
+    if at("/favicon.ico", p.url) is .Some(url) { wanted.push(.{ url, score: 0, from: "favicon.ico" }) }
+    for one in wanted {
+        // The next one may be better. What all of them have wrong is one line in what was missed.
+        let kept = k.picture(mut r, one.url, "icon") catch { No { .. } => continue }
+        hint_at(kept, "the icon", mut hints)
+        return .Some(.{ file: kept.file, from: "${one.from}, ${short(one.url)}" })
+    }
+    .None
+}
+priv fn hint_at(kept: Picture, from: str, mut hints: Vec<core.styles.Hint>) {
+    if kept.file.ends_with(".svg") { for value in core.kinds.paints(std.text.from_utf8_lossy(kept.bytes)) { hints.push(.{ value: value.clone(), from: from.clone(), score: if from == "the icon" { 1.5 } else { 1.0 } }) } }
+    else if from == "the icon" && core.kinds.colour_of_png(kept.bytes) is .Some(value) { hints.push(.{ value, from: from.clone(), score: 2.0 }) }
+}
+
+priv fn Page.keep_logo(p: Page, k: Keep, mut r: Reader, card: Option<str>, mut hints: Vec<core.styles.Hint>, mut missed: Vec<str>) -> Option<Kept> needs { Sites } {
+    match p.logo(card) {
+        .None => .None
+        .Drawn { svg, from } => {
+            // A drawing in the colour of the text around it has none of its own any more.
+            let paint = if svg.contains("currentColor") { "<svg color=\"#141414\"${svg[4..svg.len()]}" } else { svg }
+            let file = "$BRAND_FOLDER/logo.svg"
+            if !core.kinds.is_plain_svg(paint) || !core.kinds.has_size(paint) { missed.push("the logo in the page could not be used as it stands"); return .None }
+            if k.put(file, std.bytes.of_str(paint)) { .Some(.{ file, from: "$from, ${p.here}" }) } else { .None }
+        }
+        .At { url, from } => {
+            let kept = k.picture(mut r, url, "logo") catch { No { why } => { missed.push("the logo: $why"); return .None } }
+            hint_at(kept, "the logo", mut hints)
+            .Some(.{ file: kept.file, from: "$from, ${p.here}" })
+        }
+    }
+}
+
+priv fn listed(all: [core.html.Tag]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in all { for c in t.said("class").replace("\n", " ").replace("\t", " ").split(" ") { if c != "" { out.push(c.clone()) } } }
+    out
+}
+priv fn Page.classes(p: Page) -> core.styles.Classes {
+    // A filled button is where a page puts its own colour.
+    let pressed = [c.clone() for c in listed(core.html.tags(p.body, ["a", "button"])) if c.starts_with("bg-")]
+    let root = p.of("html")
+    for t in p.of("body") { root.push(t.clone()) }
+    let top = p.of("h1")
+    .{ root: listed(first(root, 2)), heading: listed(first(top, 2)), used: .Some(listed(core.html.tags(p.html, []))), buttons: pressed }
+}
+
+priv fn Page.keep_fonts(p: Page, k: Keep, mut r: Reader, sheets: [core.styles.Sheet], bases: [str], letters: Type, mut missed: Vec<str>) -> Vec<Font> needs { Sites } {
+    let families: Vec<str> = []
+    for f in [letters.headings.clone(), letters.body.clone()] { if f is .Some(one) && !families.contains(one.value) { families.push(one.value.clone()) } }
+    let faces: Vec<Typed> = []
+    for i in 0..sheets.len() {
+        let one = [sheets[i].clone()]
+        for face in core.styles.faces(one) { faces.push(.{ face: face.clone(), base: bases[i].clone() }) }
+    }
+    let out: Vec<Font> = []
+    for one in faces_for(faces, families) {
+        let who = "the type file for ${one.face.family}"
+        if !r.may_go_on() { missed.push("$who: there was no time left for it"); break }
+        let url = at(one.face.url, one.base) ?? { missed.push("$who: it could not be used"); continue }
+        let got = r.get(url, 700_000) catch { No { why } => { missed.push("$who: $why"); continue } }
+        let kind = core.kinds.of(got.bytes) ?? ""
+        if !core.kinds.is_letters(kind) { missed.push("$who: it could not be used"); continue }
+        let file = "$FONT_FOLDER/${ground.rx.of(r"[^\w]+", "g").replace_all(std.text.ascii_lower_str(one.face.family), { _ => "-" })}-${ground.hash.sha256(got.bytes)[0..8]}.$kind"
+        if k.put(file, got.bytes) { out.push(.{ file, from: short(url), family: one.face.family.clone(), weight: one.face.weight.clone() }) }
+    }
+    out
+}
+
+/// The page with their prices, when the first one has none.
+priv fn Page.prices_page(p: Page, mut r: Reader, mut source: str, mut prices: Vec<Found>, mut missed: Vec<str>) needs { Sites } {
+    let named = ground.rx.of(r"pricing|\bplans?\b|\bprices?\b", "i")
+    for t in p.of("a") {
+        if !named.test(t.said("href")) { continue }
+        let url = core.site.address.one_from(t.said("href"), p.url) ?? continue
+        if !core.site.address.same_site(url, p.url) { continue }
+        if core.site.address.same_page(url, p.url) || !r.may_go_on() { return }
+        let got = r.get(url, 3_145_728) catch { No { why } => { missed.push("the prices page: $why"); return } }
+        let more = core.html.words(got.text(), 6_000)
+        let there = short(got.url)
+        for one in prices_in(more, there) { prices.push(one.clone()) }
+        source = "$source\n\n[${short(got.url)}]\n$more"
+        return
+    }
+}
+
+priv fn Page.pictures(p: Page, card: Option<str>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    if card is .Some(value) { out.push(.{ value: value.clone(), from: "the page's sharing picture, ${p.here}" }) }
+    let shape = ground.rx.of(r"\.(?:png|jpe?g|webp)(?:$|\?)", "i")
+    for t in p.of("img") {
+        if out.len() >= 8 { break }
+        if looks_like_logo(t) || [t.said("width"), t.said("height")].any({ s => ground.text.number(s) is .Some(n) && n < 200.0 }) { continue }
+        let url = at(t.said("src"), p.url) ?? continue
+        if !shape.test(url) { continue }
+        let alt = core.html.plain(t.said("alt"), 80)
+        out.push(.{ value: url, from: if alt == "" { p.here.clone() } else { alt } })
+    }
+    out
+}

@@ -1,0 +1,530 @@
+/// What the window knows, what a person can do in it, and the frame everything stands in.
+namespace studio
+
+pub const SIDE: f32 = 280.0
+/// The side bar is away when the window is no wider than this.
+pub const NARROW: f32 = 900.0
+pub const HOME: str = "/"
+/// The corners of the sheet, where it does not fill the window.
+pub const ROUND: f32 = 15.0
+
+@derive(Copy, Eq)
+pub enum Key { Approve, Feedback, Skip, Edit, Undo, Later }
+
+pub enum Msg {
+    /// Points at something for the CMO, or no more, and what they do while they point.
+    PointAt
+    Point { what: PointMsg }
+    Talk { what: TalkMsg }
+    Doubt { what: DoubtMsg }
+    Made { what: MadeMsg }
+    /// Opens a page by its address, the same as in the browser.
+    Go { to: str }
+    /// Opens today's web screen of that address, for what only that can do.
+    Web { to: str }
+    ToggleSide
+    Only { platform: Option<str> }
+    /// Looks at a post as one of its places shows it.
+    See { post: u64, platform: str }
+    /// Plays a post's film right inside its preview, or stops playback.
+    PlayVideo { post: u64 }
+    StopVideo
+    /// Writes a new post directly as the person.
+    NewPost { what: NewPostMsg }
+    /// First-start guided set-up cards on Home.
+    Setup { what: SetupMsg }
+    /// Dedicated Review Stage triage, markup, and feedback actions.
+    Review { what: ReviewMsg }
+    /// Narrow phone action bar & headless inline file picker actions.
+    Phone { what: PhoneMsg }
+    /// They send it themselves: its page there opens, and they come back from it.
+    OpenIt { post: u64, platform: str }
+    BrowserIt { post: u64, platform: str, outbox: str }
+    CloseIt { post: u64 }
+    /// The date of a post is picked on a calendar of the Mac.
+    PickDay { post: u64 }
+    /// A post is dragged over the calendar.
+    Drag { post: u64, ev: ui.DragEvent }
+    /// Whether posts wait for a yes on a platform.
+    SetRule { platform: str, per_day: u64 }
+    /// Connecting a place, and how far the CMO may go there.
+    Connecting { what: ConnectMsg }
+    FarTyped { platform: str, text: str }
+    /// Keeps what is typed as the most a source may cost in a month.
+    Limit { source: str }
+    Connect { place: str, how: SignInAs }
+    Disconnect { account: str }
+    /// Asks what would come of that first.
+    WouldDisconnect { account: str }
+    /// Opens what else can be done with something, beside its button.
+    More { of: str, at: ui.Id }
+    /// Asks the CMO for something that is no post yet.
+    AskFor { what: ToAsk }
+    /// What the person presses on the pages Search and AI answers.
+    Seo { what: SeoDo }
+    Aeo { what: AeoDo }
+    /// Sends what is typed in a line, when it is something new. Else the keyboard goes there.
+    SendWords { what: str, was: str, at: ui.Id }
+    /// Opens the field for an answer that the person has, and keeps what is in it.
+    Paste { question: str }
+    KeepAnswer { question: str }
+    /// Chooses from the list a field opens.
+    Choose { what: str, text: str }
+    /// What is typed on a page, by the name of its field, and out of that field again.
+    Typed { what: str, text: str }
+    Blur
+    /// Sends what stands at the foot of a post's page.
+    Tell { post: u64 }
+    /// A public address, in the person's browser.
+    Browse { url: str }
+    /// To another choice of a row.
+    Stride { to: Stride }
+    /// The panel of the Mac for a file.
+    AskFile { what: FileFor }
+    /// Opens a line or a list that starts short, or closes it.
+    Toggle { what: str }
+    /// Shows a long list from that row on.
+    From { list: str, row: u64 }
+    Skip { post: u64 }
+    Approve { post: u64 }
+    Undo { post: u64 }
+    /// Asks once more before a post is left out, and what they say then.
+    Leave { post: u64 }
+    Keep
+    LeaveOut { post: u64 }
+    /// Not as it is: the change they asked for comes first.
+    WaitForIt { post: u64 }
+    /// Where a post may be out already: they looked, and what they saw.
+    NotThere { post: u64, platform: str }
+    Found { post: u64, platform: str }
+    LookAgain { post: u64 }
+    SendAgain { post: u64 }
+    /// Changes the words of a post where they stand.
+    Edit { post: u64, by_hand: bool }
+    Save
+    Drop
+    /// Answers the CMO with one of its own choices.
+    Pick { post: u64, choice: str }
+    /// Opens the field where the person writes to the CMO.
+    Write { post: u64 }
+    Wrote { post: u64, text: str }
+    Send { post: u64 }
+    Close { post: u64 }
+    /// An answer to a gap of the Notebook, and the newer page that waits.
+    AnswerGap { part: str, answer: GapAnswer }
+    TurnPage
+    /// An answer to a move of the plan, and the field for what should change in it.
+    AnswerMove { id: str, answer: MoveAnswer }
+    WriteMove { id: str }
+    CloseMove { id: str }
+    /// Opens a piece of a canvas large, by its number there, and moves its columns under the hand.
+    Piece { at: Option<u64> }
+    StepPiece { by: i64 }
+    Slide { what: str, by: f32, most: f32 }
+    /// The CMO is looking around, and the page says when it is done.
+    Reread
+    /// J and K.
+    Step { by: i64 }
+    /// A letter that presses a button of the card with the keyboard.
+    Press { key: Key }
+    /// Puts what an agent needs to become the CMO on the person's clipboard.
+    Copy { text: str }
+    Open { menu: Menu }
+    Shut
+    Walk { back: bool }
+    /// A decision that needs nothing else, and the question before one that cannot be taken back.
+    Decide { what: Decision }
+    Sure { what: str }
+    Leads { what: LeadsMsg }
+    Brand { what: BrandMsg }
+    /// Makes another agent the CMO.
+    Give { to: str }
+    Settled
+    /// Something came in, or time has passed. The loop looks what it is.
+    Wake
+    /// What could not be read a while ago may be there now.
+    Again
+    /// "Copied" has been read.
+    Copied
+    /// Studio takes its time with the posts.
+    Slow
+    /// The line at the top has been read, or the CMO has pointed long enough.
+    Heard
+    Seen
+}
+
+pub struct Studio {
+    made_now: MadeNow
+    home: Home
+    clock: Clock
+    look: Look
+    desk: Desk
+    /// Room above the first row for the buttons a Mac draws into the window itself.
+    title_bar: f32 = 0.0
+    /// The address of the page that is open, and whether its web screen was asked for.
+    path: str = HOME
+    on_web: bool = false
+    held: Held = Held {}
+    /// What the open page shows, and has asked for.
+    wanted: Vec<Ask> = []
+    is_side_open: bool = true
+    /// Only the posts of this platform, or all.
+    only: Option<str> = .None
+    seen_as: Map<u64, str>
+    /// The lines and lists that stand open.
+    opened: Set<str>
+    /// The row from which a long list is shown.
+    starts: Map<str, u64> = Map.new()
+    /// How each post got here, as far as it was looked at.
+    stories: Map<u64, Detail>
+    /// What is different in the words of a post since they last did something with it, by its platforms.
+    since: Map<u64, Map<str, Vec<NewsLine>>> = Map.new()
+    /// What the CMO changed in the brand and the plan, and the ones where a first look was said.
+    changes: Map<str, Vec<NewsLine>> = Map.new()
+    first_looks: Vec<str> = []
+    /// How many posts wait for an account that the person may take away.
+    would_leave: Map<str, u64> = Map.new()
+    /// The posts the person has opened on this computer.
+    read: Vec<u64>
+    results: Option<Results> = .None
+    accounts: Option<Accounts> = .None
+    sources: Option<Vec<Source>> = .None
+    keys: Option<Map<str, str>> = .None
+    activity: Option<Vec<Did>> = .None
+    /// What was taken back from there. The line itself does not say so.
+    taken_back: Set<i64> = Set.new()
+    book: Book = Book {}
+    moves: Moves = Moves {}
+    seo: Option<Seo> = .None
+    aeo: Option<Aeo> = .None
+    /// What each engine said to the question that is open, and what it costs to ask them all.
+    answers: Option<Answers> = .None
+    asking: Asking = .Not
+    /// The question for which an answer is being pasted, and whether the yes to the questions stands below what is seen.
+    pasting: Option<str> = .None
+    is_yes_below: bool = false
+    /// The first row that is drawn of a list of thousands.
+    sights: Map<str, u64>
+    leads: LeadsDesk = LeadsDesk {}
+    brand: BrandDesk = BrandDesk {}
+    /// The keyboard goes there as soon as it is drawn.
+    takes: Option<ui.Id> = .None
+    moved_for_it: bool = false
+    /// The last press was a letter, so the person sees where the keyboard goes.
+    is_by_letter: bool = false
+    is_by_pointer: bool = false
+    /// Somebody gave the keyboard to what has it now. Otherwise Tab brought it there.
+    is_given: bool = false
+    /// What had the keyboard after the last turn.
+    had_focus: Option<ui.Id> = .None
+    /// What had it when somebody began to write.
+    wrote_from: ui.Id = ui.Id.none()
+    /// What lies over the page, the uppermost last.
+    overs: Vec<Over> = []
+    /// Arrows in a menu, for the next turn.
+    walks: Option<bool> = .None
+    had_words: bool = false
+    /// What was pressed once and is only done with a second press.
+    sure: Option<str> = .None
+    /// Whether the keyboard is in a row of choices, and where in it it goes next.
+    on_strip: bool = false
+    stride: Option<Stride> = .None
+    has_recalled: bool = false
+    is_recalled: bool = false
+    /// The words that are not sent yet as they lie on the disk, once the old ones were asked for and have come.
+    has_asked_unsent: bool = false
+    unsent_kept: Option<AllUnsent> = .None
+    /// What the CMO is not sure of, and nobody answered.
+    doubts: Vec<core.doubts.Doubt> = []
+    /// What came back into the talk's field, until the talk says which of it was sent all the same.
+    recalled: Vec<Unsent> = []
+    /// Whether the talk has been loaded at least once (even when empty).
+    has_spoken: bool = false
+    /// What the panel for a file is to be opened for, and what it was opened for last.
+    choosing: Option<FileFor> = .None
+    chosen_for: FileFor = .LeadList
+    /// Pictures whose size is being looked up, and those that are films.
+    measuring: Set<str>
+    films: Set<str>
+    /// What is typed on a page and not sent yet, by the name of its field.
+    typed: Map<str, str>
+    /// A field has the keyboard, so letters are letters.
+    is_typing: bool = false
+    /// The post whose date is being picked, and what the browser has to open next.
+    picks_day: Option<u64> = .None
+    is_picking: bool = false
+    dragged: Option<Dragged> = .None
+    to_browse: Option<str> = .None
+    /// The pictures of the posts, by their path in the project.
+    pictures: Map<str, Picture>
+    /// The ones the window holds, in the order in which they were last in sight, and the cards that are.
+    kept_pictures: Vec<str> = []
+    near: Set<u64>
+    /// Counts what has changed, so a card is drawn anew only then.
+    news: u64 = 0
+    /// What the loop has to ask Studio next.
+    asks: Vec<Ask> = []
+    /// What the person decided and nobody has taken yet, and what is still waited for.
+    decided: Vec<Decided> = []
+    waiting: Vec<Decided> = []
+    /// Studio could not open, and why.
+    is_down: bool = false
+    why_down: str = ""
+    /// Why something could not be read, by where it lies, and whether what the page needs takes long.
+    misread: Map<str, str>
+    is_slow: bool = false
+    /// What has to come into sight as soon as it is drawn.
+    reveal: Option<ui.Id> = .None
+    menu: Option<Opened> = .None
+    /// What the menu "More" is about.
+    more_of: str = ""
+    /// What goes onto the clipboard next.
+    to_copy: Option<str> = .None
+    /// What was copied a moment ago.
+    copied: Option<str> = .None
+    /// Why the role could not be handed on.
+    kept: Option<str> = .None
+    told: Option<Told> = .None
+    /// What the person and the CMO said, the pictures that go along with a field, and the field one is chosen for.
+    spoken: Spoken = Spoken {}
+    along: Map<str, Vec<Along>> = Map.new()
+    along_for: str = ""
+    /// Where the pictures of the talk lie.
+    spoken_in: str = ""
+    /// The sign-in that stands open on Accounts, the row it was pressed in, and where the CMO was let free but not saved.
+    signing: Option<Signing> = .None
+    signing_row: str = ""
+    far: Map<str, bool> = Map.new()
+    /// What the person points at.
+    pointing: Option<Pointing> = .None
+    /// The card the CMO points at.
+    pointed: Option<u64> = .None
+    /// The side bar lies over a window that has no room beside it.
+    is_side_over: bool = false
+    wide: f32 = 0.0
+    /// Whose words the Mac's text view has open, and how high they are.
+    writes: Writes = .Nothing
+    words_high: f32 = 0.0
+    /// Whether macOS asked for reduced motion (or headless test mode).
+    reduce_motion: bool = false
+    /// The post whose film is currently playing inline, when any.
+    playing_video: Option<u64> = .None
+    /// A new post being written directly by the person in Marketing Studio.
+    new_post: Option<NewPostDraft> = .None
+    /// First-start guided set-up state for the three Home cards.
+    setup: SetupDesk = SetupDesk {}
+    /// Dedicated Review Stage state (deck, markup callouts, swipe offset, media carousel).
+    review: ReviewState = ReviewState.new()
+    /// Phone touch tap-jitter debounce memory.
+    last_tap_tag: str = ""
+    last_tap_ns: i64 = 0
+    /// Headless Linux inline project file picker state & pending picked path.
+    file_picker: Option<FilePicker> = .None
+    pending_picked_file: Option<str> = .None
+}
+
+/// So long a button says "Copied".
+const READ: std.time.Duration = std.time.Duration { ns: 1_500_000_000 }
+
+/// The node a way of names leads to from here.
+pub fn under(from: ui.Id, way: [str]) -> ui.Id {
+    let at = from
+    for name in way { at = at.child(name) }
+    at
+}
+
+pub fn draw(s: Studio, mut v: ui.View<Msg>) {
+    let wide = v.width()
+    let has_side = s.is_side_open && wide > NARROW
+    let desk = v.style(ui.Style { bg: .Some(s.look.desk) })
+    v.stack("all", ui.Box { style: desk, w: .Fill, h: .Fill }) { mut v =>
+        v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if has_side { side(s, mut v) }
+            sheet(s, mut v, if has_side { wide - SIDE } else { wide }, has_side)
+        }
+        if s.is_down {
+            v.col("down", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 } }) { mut v => not_running(s, mut v, wide - 32.0) }
+        }
+        if s.is_side_over && wide <= NARROW { drawer(s, mut v) }
+        if s.open_lead() is .Some(id) { company(s, mut v, id) }
+        if s.open_piece() is .Some(one) { piece_over(s, mut v, one) }
+        if !s.made_id().is_empty() { over_made(s, mut v) }
+        if s.pointing is .Some(p) { pointing(s, mut v, p) }
+        if s.menu is .Some(open) { menu(s, mut v, open) }
+        if s.dragged is .Some(d) { dragged(s, mut v, d) }
+        if s.file_picker is .Some(picker) { file_picker_over(s, mut v, picker) }
+    }
+    if s.had_focus is .Some(focus) { ring_by_keyboard(mut v, focus) }
+    name_by_words(mut v)
+    if s.menu is .Some(_) || s.is_side_over || s.is_typing || s.moves.piece is .Some(_) { return }
+    if s.here() != .Web && s.here() != .Review { v.key(.Char { ch: 112u32 }, ui.Mods {}, .PointAt) }
+    if s.pointing is .Some(_) { return }
+    if s.on_strip { strip_keys(mut v) }
+    match s.here() {
+        .Home | .Posts { .. } => if s.desk.draft is .None {
+            letter_keys(mut v, [(97, .Approve), (102, .Feedback), (115, .Skip), (101, .Edit), (122, .Undo)])
+            step_keys(mut v)
+            if s.here() != .Home { v.key(.Escape, ui.Mods {}, .Go { to: HOME }) }
+        }
+        .Review => review_keys(s, mut v)
+        .Made { at } => if at.is_empty() { () } else { made_keys(s, mut v) }
+        .Notebook => letter_keys(mut v, [(97, .Approve), (115, .Skip), (108, .Later), (122, .Undo)])
+        .Plan { .. } => { letter_keys(mut v, [(97, .Approve), (102, .Feedback), (115, .Skip)]); step_keys(mut v) }
+        _ => ()
+    }
+}
+
+pub fn Studio.toggle_side(mut s: Studio) { if s.wide <= NARROW { s.is_side_over = !s.is_side_over } else { s.is_side_open = !s.is_side_open } }
+
+/// In a narrow window the side bar comes over the page, and a press beside it puts it away.
+priv fn drawer(s: Studio, mut v: ui.View<Msg>) {
+    let shade = if s.look.light == .Day { hex(0x0C0E12).with_alpha(0.25) } else { hex(0x000000).with_alpha(0.55) }
+    v.stack("drawer", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Shut)
+        v.rect(GROUND, ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
+        v.on_click(.Shut)
+        v.decorative()
+        v.row("panel", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.desk) }), w: .Fixed(SIDE), h: .Fill }) { mut v =>
+            side(s, mut v)
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.line) }), w: .Fixed(1.0), h: .Fill })
+        }
+    }
+}
+
+/// Letters stand for buttons as long as nobody writes.
+priv fn letter_keys(mut v: ui.View<Msg>, all: Vec<(u32, Key)>) { for (ch, key) in all { v.key(.Char { ch }, ui.Mods {}, .Press { key }) } }
+
+/// J and K, and the arrows.
+priv fn step_keys(mut v: ui.View<Msg>) {
+    for (key, by) in [(ui.KeyIn.Char { ch: 106u32 }, 1i64), (ui.KeyIn.Down, 1i64), (ui.KeyIn.Char { ch: 107u32 }, -1i64), (ui.KeyIn.Up, -1i64)] {
+        v.key(key, ui.Mods {}, .Step { by })
+    }
+}
+
+/// What a press or a key does.
+pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if !(msg is .Wake | .Wrote { .. } | .Typed { .. }) { s.news += 1 }
+    match move msg {
+        .Made { what } => s.on_made(what, mut cmds)
+        // On one of what was made a press points already. The others are meant as a whole.
+        .PointAt => if s.made_id().is_empty() { s.point() } else if s.made_now.tries { s.on_made(.Try { is_on: false }, mut cmds) } else { s.on_made(.About, mut cmds) }
+        .Point { what } => s.on_point(what, mut cmds)
+        .Talk { what } => s.on_talk(what, mut cmds)
+        .Doubt { what } => s.on_doubt(what)
+        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.playing_video = .None; s.new_post = .None }
+        .Web { to } => { s.path = to; s.on_web = true; s.told = .None }
+        .ToggleSide => s.toggle_side()
+        .Heard => s.told = .None
+        .Seen => s.pointed = .None
+        .Piece { at } => s.moves.piece = at
+        .StepPiece { by } => s.step_piece(by)
+        .Slide { what, by, most } => { let x = std.f32.clamp((s.moves.slid.lookup(what) ?? 0.0) + by, 0.0, most); let _ = s.moves.slid.insert(what, x) }
+        .Only { platform } => { s.only = platform; s.menu = .None }
+        .Open { menu } => s.menu = .Some(Opened { menu })
+        .Shut => { s.menu = .None; s.is_side_over = false }
+        .Walk { back } => s.walks = .Some(back)
+        .Give { to } => { s.menu = .None; s.kept = .None; s.decide(.Give { to }, .None) }
+        .Copy { text } => { s.to_copy = .Some(text.clone()); s.copied = .Some(text.clone()); cmds.after(READ, .Copied) }
+        .Copied => s.copied = .None
+        .See { post, platform } => { let _ = s.seen_as.insert(post, platform) }
+        .PlayVideo { post } => { s.playing_video = .Some(post) }
+        .StopVideo => { s.playing_video = .None }
+        .NewPost { what } => s.on_new_post(what)
+        .Setup { what } => s.on_setup(what, mut cmds)
+        .Review { what } => s.on_review(what, mut cmds)
+        .Phone { what } => s.on_phone(what, mut cmds)
+        .Toggle { what } => { s.menu = .None; if s.opened.contains(what) { let _ = s.opened.remove(what) } else { let _ = s.opened.insert(what) } }
+        .Skip { post } => s.skip(post, mut cmds)
+        .Approve { post } => s.approve(post, mut cmds)
+        .Undo { post } => s.undo(post)
+        .Leave { post } => { s.desk.leaving = .Some(post); s.desk.as_it_is = .None }
+        .WaitForIt { post } => { s.desk.as_it_is = .None; s.to_post(post) }
+        .Keep => s.desk.leaving = .None
+        .LeaveOut { post } => s.leave_out(post, mut cmds)
+        .NotThere { post, platform } => s.not_there(post, platform, mut cmds)
+        .Found { post, platform } => s.found(post, platform, mut cmds)
+        .LookAgain { post } => { let _ = s.desk.not_found.remove(post) }
+        .SendAgain { post } => s.send_again(post, mut cmds)
+        .Edit { post, by_hand } => s.edit(post, by_hand, mut cmds)
+        .Save => s.save()
+        .Drop => if s.desk.draft is .Some(draft) { s.to_post(draft.post); s.desk.draft = .None }
+        .Pick { post, choice } => s.reply(post, choice)
+        .Write { post } => {
+            let _ = s.desk.writing.insert(post, "")
+            s.to_say_field(post)
+        }
+        .Wrote { post, text } => { let _ = s.desk.writing.insert(post, text) }
+        .Send { post } => {
+            s.reply(post, s.desk.writing.lookup(post) ?? "")
+            if !s.desk.writing.contains(post) { s.to_post(post) }
+        }
+        .Close { post } => {
+            let _ = s.desk.writing.remove(post)
+            s.to_post(post)
+        }
+        .OpenIt { post, platform } => s.open_it(post, platform, mut cmds)
+        .BrowserIt { post, platform, outbox } => s.browser_it(post, platform, outbox, mut cmds)
+        .CloseIt { post } => { let _ = s.desk.sending.remove(post) }
+        .PickDay { post } => s.picks_day = .Some(post)
+        .Drag { post, ev } => s.drag(post, ev)
+        .SetRule { platform, per_day } => { s.menu = .None; s.decide(.Rule { platform, per_day }, .None) }
+        .Connecting { what } => s.on_connect(what, mut cmds)
+        .FarTyped { platform, text } => s.far_typed(platform, text)
+        .Limit { source } => s.set_limit(source)
+        .Connect { place, how } => s.connect(place, how, mut cmds)
+        .Disconnect { account } => s.decide(.Disconnect { account }, .None)
+        .WouldDisconnect { account } => { s.menu = .None; s.do_once(.WouldDisconnect { account }) }
+        .More { of, at } => { s.more_of = of; s.menu = .Some(Opened { menu: .More, at: .Some(at) }) }
+        .AskFor { what } => if !s.is_asked(what) { s.decide(.Ask { what: ToAsk { page: s.page_said(), ..what } }, .None) }
+        .Seo { what } => { s.menu = .None; s.do_once(.Seo { what }) }
+        .Aeo { what } => { s.menu = .None; s.do_once(.Aeo { what }) }
+        .SendWords { what, was, at } => s.send_words(what, was, at, mut cmds)
+        .Paste { question } => { s.pasting = .Some(question); s.wrote_from = s.had_focus ?? ui.Id.none() }
+        .KeepAnswer { question } => s.keep_answer(question)
+        .Choose { what, text } => { s.menu = .None; let _ = s.typed.insert(what, text) }
+        .Typed { what, text } => { let _ = s.typed.insert(what, text) }
+        .Blur => cmds.focus(ui.Id.none())
+        .Tell { post } => if s.typed.remove("foot-$post") is .Some(text) { s.reply(post, text) }
+        .Browse { url } => s.to_browse = .Some(url)
+        .Stride { to } => s.stride = .Some(to)
+        .AskFile { what } => s.choosing = .Some(what)
+        .AnswerGap { part, answer } => s.answer_gap(part, answer, mut cmds)
+        .TurnPage => s.turn_page()
+        .From { list, row } => { let _ = s.starts.insert(list, row) }
+        .AnswerMove { id, answer } => s.answer_move(id, answer, mut cmds)
+        .WriteMove { id } => s.write_move(id)
+        .CloseMove { id } => s.close_move(id)
+        .Reread => s.refresh(.Notebook)
+        .Step { by } => { s.is_by_letter = true; if s.here() is .Plan { .. } { s.step_move(by) } else { s.step(by) } }
+        .Decide { what } => s.do_once(what)
+        .Sure { what } => s.sure = .Some(what)
+        .Leads { what } => s.on_leads(what, mut cmds)
+        .Brand { what } => s.on_brand(what)
+        .Press { key } => { s.is_by_letter = true; press(mut s, key, mut cmds) }
+        .Settled => s.desk.is_settling = false
+        .Again => if !s.is_down && s.misread.len() > 0 { s.opens() }
+        .Slow => s.is_slow = true
+        .Wake => ()
+    }
+}
+
+/// A letter does what its button does, on the card with the keyboard. Z also finds the last post that left.
+priv fn press(mut s: Studio, key: Key, mut cmds: ui.Cmds<Msg>) {
+    if s.here() == .Notebook { s.press_gap(key, mut cmds); return }
+    if s.here() is .Plan { .. } { s.press_move(key, mut cmds); return }
+    let is_home = s.here() == .Home
+    let on_card: Option<Post> = if !is_home { s.open_post() } else if s.desk.has_keys is .Some(id) { s.post(id) } else { .None }
+    if key == .Undo {
+        let has_undo = if on_card is .Some(post) { post.can_undo } else { false }
+        {
+            let last = if has_undo && on_card is .Some(post) { Option.Some(post.id) } else { s.desk.last_left }
+            if last is .Some(id) { s.undo(id) }
+        }
+        return
+    }
+    let .Some(post) = on_card else { return }
+    // Where they write to the CMO, the buttons are away.
+    if (is_home && !s.is_open(post)) || s.desk.writing.contains(post.id) { return }
+    if key == .Edit { s.edit(post.id, false, mut cmds); return }
+    for a in s.acts(post) { if a.hot == .Some(key) { cmds.send(a.msg.clone()) } }
+}

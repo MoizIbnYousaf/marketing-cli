@@ -1,0 +1,114 @@
+namespace core.requests
+
+priv fn plain(text: str) -> Words { Words { text: text.clone() } }
+priv fn at_post(id: i64) -> Option<About> { .Some(About { page: "posts", label: "New teas", words: .None, post: .Some(id) }) }
+
+test "words answer the question that is open, and the CMO hears its first message again unless a button was pressed" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("cmo", .None, .None, false)?
+        assert core.no((try speak(plain(""), false))) == "INVALID_ARGS There is nothing in this message"
+        for (said, state) in [("The end", "taken"), ("Something else", "open")] {
+            let first = speak(plain("Shorter, please"), false)?
+            let question = tell_person("cmo", "Which part?", .Some(first.id), ["The start", "The end"], false)?
+            assert question.who == "cmo" && question.choices.len() == 2
+            // Pointing at something is a new matter, and answers nothing.
+            let other = speak(Words { about: .Some(About { page: "brand", label: "Colours", words: .None, post: .None }), ..plain("And this") }, false)?
+            assert core.stored("SELECT answers FROM agent_requests WHERE id = ${other.id}")? == "-"
+            let answered = speak(plain(said), false)?
+            assert core.stored("SELECT answers FROM agent_requests WHERE id = ${answered.id}")? == "${question.id}"
+            assert core.stored("SELECT state FROM agent_requests WHERE id = ${first.id}")? == state
+            assert core.no((try speak(Words { answers: .Some(question.id), ..plain("The end") }, false))) == "CONFLICT Your CMO is not waiting for this answer any more"
+            let _ = core.sql.run("UPDATE agent_requests SET state = 'done' WHERE who = 'you'", [])?
+        }
+    } }
+}
+
+test "a line of the CMO whose answer was lost is one line, and the same words later are a new one" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("codex", .None, .None, false)?
+        assert core.no((try tell_person("gemini", "Hello", .None, [], false))) != "it went through"
+        let first = tell_person("codex", "The week is planned", .None, [], false)?
+        assert first.state is .None && first.place is .None
+        assert tell_person("codex", "The week is planned", .None, [], false)?.id == first.id
+        std.sys.Clock.TestControl.advance(std.time.seconds(601))
+        assert tell_person("codex", "The week is planned", .None, [], false)?.id > first.id
+        let _ = tell_person("codex", "Only looked", .None, [], true)?
+        assert core.stored("SELECT COUNT(*) FROM agent_requests")? == "2"
+    } }
+}
+
+test "a post they point at does not go out before it is changed, and undo lets it go and takes the message back" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.approved(["x"])?
+        // Without the choice it is only a message, because it can be a question.
+        let _ = speak(Words { about: at_post(post.id), ..plain("Is six right?") }, false)?
+        assert core.posts.load(post.id)?.status == .Scheduled
+        let ended = core.posts.end(post.id, .Pointed { words: Words { about: at_post(post.id), ..plain("Say six") } }, core.YOU)?
+        assert ended.post.status == .Working && ended.post.approved_at is .None && line(ended.line ?? 0)?.text == "Say six"
+        assert core.hand_over()? == 0
+        assert core.posts.undo(post.id, core.YOU)?.status == .Scheduled
+        assert core.stored("SELECT COUNT(*) FROM agent_requests WHERE text = 'Say six'")? == "0"
+        assert core.hand_over()? == 1
+        let _ = core.sql.run("UPDATE post_versions SET delivery_state = 'sent'", [])?
+        let said = core.no((try core.posts.end(post.id, .Pointed { words: Words { about: at_post(post.id), ..plain("Too late") } }, core.YOU)))
+        assert said == "CONFLICT This post is already out"
+        assert core.stored("SELECT COUNT(*) FROM agent_requests WHERE text = 'Too late'")? == "0"
+    } }
+}
+
+const PNG: str = "89504e470d0a1a0a01"
+const JPG: str = "ffd8ffe000"
+const GIF: str = "474946383961"
+
+/// As the screen sends them. `these`: in hexadecimal, with a space between two.
+priv fn from_screen(these: str) -> Vec<Picture> needs { ground.hash.CommonCrypto } fails { core.Refusal } {
+    let sent: Vec<str> = []
+    for hex in these.split(" ") {
+        let bytes: Vec<u8> = (try std.enc.hex_decode_vec(hex)).ok() ?? Vec.new<u8>()
+        sent.push(std.enc.base64_str(bytes, .Standard))
+    }
+    pictures_in(sent)?
+}
+
+test "a picture is known by its first bytes, is kept once for its owner alone, and goes when no message has it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", tmp.path()), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk } {
+            core.tables.bring_up()?
+            let four = from_screen("$PNG $JPG $GIF 524946461a00000057454250")?
+            assert std.text.join(four.map({ p => std.path.extension(p.name) ?? "" }), " ") == "png jpg gif webp" && four.all({ p => is_picture(p.name) })
+            assert from_screen("$PNG $PNG")?.len() == 1
+            // SVG, a sound in the same wrapping as WebP, nothing at all.
+            for other in ["3c7376673e", "524946461a00000057415645", ""] { assert core.no((try from_screen("$PNG $other"))).starts_with("NO_PICTURE") }
+            assert core.no((try pictures_in(["/etc/passwd"]))).starts_with("NO_PICTURE")
+
+            let a = speak(Words { pictures: from_screen(PNG)?, ..plain("") }, false)?
+            let b = speak(Words { pictures: from_screen("$PNG $GIF")?, ..plain("And this") }, false)?
+            assert a.pictures.len() == 1 && b.pictures[0] == a.pictures[0]
+            let folder = folder()
+            assert core.disk.names(folder)?.len() == 2
+            let there = std.sys.Fs.stat(std.path.join(folder, a.pictures[0]))?
+            assert (there.mode & 0o777) == 0o600 && (std.sys.Fs.stat(folder)?.mode & 0o777) == 0o700
+            assert picture(a.pictures[0]) is .Some(_) && picture("../secret.png") is .None && picture("${std.text.repeat("0", 64)}.png") is .None
+
+            // Refused or only tried, it leaves no picture. One that no message has any more goes with the next.
+            let _ = speak(Words { pictures: from_screen(JPG)?, ..plain("Only looked") }, true)?
+            assert core.no((try speak(Words { pictures: from_screen(JPG)?, answers: .Some(999), ..plain("Friday") }, false))).starts_with("CONFLICT")
+            assert core.disk.names(folder)?.len() == 2
+            let _ = core.sql.run("DELETE FROM agent_requests WHERE id = ?", [.Int(b.id)])?
+            let _ = speak(Words { pictures: from_screen(JPG)?, ..plain("Next") }, false)?
+            assert core.disk.names(folder)?.len() == 2 && picture(b.pictures[1]) is .None
+
+            // A folder that lets nothing in takes the message back: it would speak of a picture that nobody has.
+            let lines = core.stored("SELECT count(*) FROM agent_requests")?
+            assert ground.programs.run("/bin/chmod", ["500", folder.clone()], 5_000, .None).code == .Some(0)
+            assert core.no((try speak(Words { pictures: from_screen(GIF)?, ..plain("Look") }, false))).contains("The picture cannot be kept")
+            assert core.stored("SELECT count(*) FROM agent_requests")? == lines
+            assert ground.programs.run("/bin/chmod", ["700", folder.clone()], 5_000, .None).code == .Some(0)
+        }
+    }
+}

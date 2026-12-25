@@ -1,0 +1,71 @@
+/// The window in words, as a screen reader gets it: what stands where, what it is, and what has the keyboard.
+/// Whoever asks from outside (`door.blood`) reads the same.
+namespace studio
+
+@derive(std.Json)
+pub struct WindowInWords {
+    page: str
+    is_night: bool
+    /// The keyboard goes here, by its `id`.
+    focus: str
+    nodes: Vec<WindowPart>
+    /// How many questions and decisions have no answer yet.
+    waits: u64
+    /// Why Studio cannot open.
+    why_down: str
+}
+
+/// One thing in the window. Its place is in points from the upper left corner, and only as much of it as can be seen.
+@derive(std.Json)
+pub struct WindowPart { id: str, parent: str, role: str, name: str, value: str, x: f64, y: f64, w: f64, h: f64, is_on: bool, is_open: bool, is_chosen: bool, is_off: bool, nth: u64, of: u64 }
+
+const ROLES: [str; 12] = ["group", "grid", "scroll", "list", "row", "heading", "text", "button", "field", "switch", "dialog", "embed"]
+const CHECKED: u8 = 1
+const EXPANDED: u8 = 2
+const SELECTED: u8 = 4
+const DISABLED: u8 = 8
+
+pub fn window_in_words_scene(mut scene: ui.Scene<Msg>, s: Studio) -> WindowInWords needs { server.near.Near } {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let text: Vec<u8> = []
+    let focus = scene.a11y.pack_full(mut nodes, mut gone, mut text)
+    WindowInWords {
+        page: s.path.clone(), is_night: s.look.light == .Night, waits: server.near.Near.open_calls(), why_down: if s.is_down { s.why_down.clone() } else { "" }
+        focus: if focus is .Some(id) { "${id.bits}" } else { "" }
+        nodes: [window_part(n, text) for n in nodes]
+    }
+}
+
+pub fn window_in_words(mut r: ui.app.Runner<ui.app.Main, Msg>, s: Studio) -> WindowInWords needs { server.near.Near } {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let text: Vec<u8> = []
+    let focus: Option<ui.Id> = .None
+    if r.find_slot(ui.app.MAIN) is .Some(at) {
+        let leased = r.take_slot(at)
+        if move leased is .Some(slot) {
+            focus = slot.session.scene.a11y.pack_full(mut nodes, mut gone, mut text)
+            r.restore_slot(at, move slot)
+        }
+    }
+    WindowInWords {
+        page: s.path.clone(), is_night: s.look.light == .Night, waits: server.near.Near.open_calls(), why_down: if s.is_down { s.why_down.clone() } else { "" }
+        focus: if focus is .Some(id) { "${id.bits}" } else { "" }
+        nodes: [window_part(n, text) for n in nodes]
+    }
+}
+
+priv fn window_part(n: ui.engine.A11yNode, text: Vec<u8>) -> WindowPart {
+    WindowPart {
+        id: "${n.id}", parent: "${n.parent}", role: if n.role.to_u64() < ROLES.len() { ROLES[n.role.to_u64()].clone() } else { "" }
+        name: words_at(text, n.label_at, n.label_len), value: words_at(text, n.value_at, n.value_len)
+        x: n.x.to_f64(), y: n.y.to_f64(), w: n.w.to_f64(), h: n.h.to_f64()
+        is_on: n.flags & CHECKED != 0, is_open: n.flags & EXPANDED != 0, is_chosen: n.flags & SELECTED != 0, is_off: n.flags & DISABLED != 0
+        nth: n.pos_in_set.to_u64(), of: n.set_size.to_u64()
+    }
+}
+
+priv fn words_at(text: Vec<u8>, from: u32, size: u32) -> str {
+    letters_of(text[from.to_u64()..from.to_u64() + size.to_u64()])
+}

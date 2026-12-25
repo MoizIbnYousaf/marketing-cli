@@ -1,0 +1,487 @@
+/// What the person has open of what was made: which version they see, the address it is served under ([[server.shut]]), and
+/// when a newer one takes its place. A page is looked at before it is shown again, so they always see a whole one. That
+/// never holds it back for good.
+namespace server.made
+
+const MOST_GIVEN: u64 = 40
+/// So many are watched. The one that was opened first goes first.
+const MOST_OPEN: u64 = 3
+const MOST_LOOKS: u64 = 200
+/// How long a version with faults may wait for a better one.
+const HOLDS: u64 = 60_000_000_000
+
+/// The address of one version. It stands in no file: after a restart the screens ask again and get new ones.
+struct Given { token: str, version: core.made.Version }
+/// `now`: the version they see. `kept`: what is remembered of it.
+struct Opened { now: core.made.Version, kept: core.made.Kept, held: Option<Held> = .None, gone: bool = false }
+/// The version that waits because of its faults, and when the wait is over.
+struct Held { version: core.made.Version, until: u64 }
+/// `is_told`: an agent has heard of these faults.
+struct Looked { id: str, version: str, look: core.page_says.Look, is_told: bool }
+/// When a version came that is another one than the person has seen, of a page that nobody has open.
+struct Came { id: str, at: Option<str> }
+
+/// `list`: how often something may have changed on the list of all of them.
+pub struct State { given: Vec<Given> = [], opened: Vec<Opened> = [], looked: Vec<Looked> = [], stood: Vec<core.made.Stood> = [], came: Vec<Came> = [], list: u64 = 0 }
+
+pub shareable service Desk {
+    /// What `f` does with it waits for nothing: no file, no other program.
+    fn with(f: |mut State| -> ())
+    /// Nobody else looks at a page meanwhile.
+    fn alone(f: || -> ())
+    /// Our script in every page that is shown.
+    fn script() -> str
+}
+pub layer Desk.Kept(script: str): Desk {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new<State>(State {})
+    let turn: std.sync.Mutex<bool> = std.sync.Mutex.new<bool>(true)
+    fn with(f: |mut State| -> ()) { std.sync.Mutex.with(state, { mut s => f(mut s) }) }
+    fn alone(f: || -> ()) { std.sync.Mutex.with(turn, { _ => f() }) }
+    fn script() -> str { script.clone() }
+}
+
+/// Opens the page at this address of Studio where nobody sees it, and says what is wrong with it.
+pub shareable service Eye {
+    fn look(frame: str) -> core.page_says.Look
+    fn plate(frame: str, phone: bool) -> Option<core.page_check.Plate>
+}
+/// `around`: the settings of this program, which say where a browser is.
+pub layer Eye.Browser(origin: str, around: Vec<(str, str)>): Eye needs { Desk, server.guard.Door, core.Place, core.page_check.Scripts, ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    // The check sees the page as it is, without our script in it.
+    fn look(frame: str) -> core.page_says.Look {
+        provide { Around(around.clone()) } { core.page_check.look("$origin$frame", 8_000, { address => server.shut.got(address) }) }
+    }
+    fn plate(frame: str, phone: bool) -> Option<core.page_check.Plate> {
+        if !frame.starts_with("/shut/") { return .None }
+        provide { Around(around.clone()) } { core.page_check.plate("$origin$frame", phone, { address => server.shut.got(address) }) }
+    }
+}
+/// For tests: no page is ever looked at.
+pub layer Eye.Closed: Eye {
+    fn look(_frame: str) -> core.page_says.Look { core.page_check.unchecked("nobody looks here") }
+    fn plate(_frame: str, _phone: bool) -> Option<core.page_check.Plate> { .None }
+}
+
+/// [[std.sys.Env]] is for one thread. Here is what it said when Studio began, for any.
+layer Around(all: Vec<(str, str)>): std.sys.Env {
+    fn var(name: str) -> Option<str> { named(all, name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> { if named(all, name) is .Some(v) { .Some(raw(v)) } else { .None } }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [std.sys.EnvEntryBytes { key: raw(n), value: raw(v) } for (n, v) in all] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "" }
+}
+
+priv fn raw(text: str) -> std.bytes.Bytes { let out = std.bytes.Bytes.new(); out.push_str(text); out }
+priv fn named(all: [(str, str)], name: str) -> Option<str> {
+    for (n, value) in all { if n == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// What it takes to keep a page and to tell the screens of it.
+pub bundle Works = { Desk, Eye, core.Place, ground.files.Turns, ground.text.Icu, server.live.Shows, std.sys.Stdio }
+
+@derive(std.Json)
+struct Changed { id: Option<str> }
+/// The id of the one that changed, or nothing for the list. Whoever listens hears it at once too.
+priv fn tell(id: Option<str>) needs { server.live.Shows } { server.live.show("made-changed", Changed { id: id.clone() }) }
+
+// --- The addresses
+
+fn State.token_of(mut s: State, v: core.made.Version, fresh: str) -> str {
+    let token = fresh.clone()
+    for g in s.given { if g.version.id == v.id && g.version.version == v.version { token = g.token.clone() } }
+    s.given.retain({ g => g.token != token })
+    s.given.push(Given { token: token.clone(), version: v.clone() })
+    without_oldest(mut s.given, MOST_GIVEN)
+    token
+}
+/// The same version has the same address, so a screen that asks again draws nothing anew.
+fn frame(v: core.made.Version) -> str needs { Desk, ground.hash.CommonCrypto } {
+    let fresh = ground.hash.random_hex(16)
+    let token = ""
+    Desk.with({ mut s => token = s.token_of(v, fresh) })
+    "/shut/$token/${std.text.join([core.content.encoded(p) for p in v.file.path.split("/")], "/")}"
+}
+
+/// The version under a token, without its texts: they may be large, and most requests want one or none of them.
+pub struct Page { pub id: str, pub file: core.made.Located, pub loads: core.made.Loads, pub hosts: Vec<str>, pub html: Option<str>, pub text: Option<str> }
+pub fn under(token: str, path: str) -> Option<Page> needs { Desk } {
+    let out: Option<Page> = .None
+    Desk.with({ mut s =>
+        for g in s.given {
+            if g.token != token { continue }
+            let v = g.version
+            let text: Option<str> = .None
+            for (name, words) in v.texts { if name == path { text = .Some(words.clone()) } }
+            out = .Some(Page { id: v.id.clone(), file: v.file.clone(), loads: v.loads.clone(), hosts: v.hosts.clone(), html: if v.file.path == path { v.html.clone() } else { .None }, text })
+        }
+    })
+    out
+}
+
+// --- The look at a page
+
+fn not_a_page() -> core.page_says.Look { .{ state: .Unchecked, why: .Some("Only a page is checked"), faults: [], more: 0 } }
+
+fn State.look_of(s: State, id: str, version: str) -> Option<core.page_says.Look> {
+    for l in s.looked { if l.id == id && l.version == version { return .Some(l.look.clone()) } }
+    .None
+}
+fn known_look(v: core.made.Version) -> Option<core.page_says.Look> needs { Desk } {
+    let out: Option<core.page_says.Look> = .None
+    Desk.with({ mut s => out = s.look_of(v.id, v.version) })
+    out
+}
+
+/// One at a time, and once for each version. It says nothing of a version when it broke off, or when a file came or went
+/// while it looked.
+fn look_once(v: core.made.Version) -> core.page_says.Look needs { Works } {
+    if v.file.kind != .Page { return not_a_page() }
+    let out = not_a_page()
+    Desk.alone({ =>
+        if known_look(v) is .Some(known) { out = known; return }
+        out = Eye.look(frame(v))
+        let is_same = core.made.now(core.Place.root(), v.file.path) is .Some(now) && now.version == v.version
+        if out.state == .Unchecked || !is_same { return }
+        Desk.with({ mut s => s.has_looked(v, out) })
+    })
+    out
+}
+fn State.has_looked(mut s: State, v: core.made.Version, look: core.page_says.Look) {
+    let stamp = core.made.stamp(v.file.there)
+    s.looked.push(Looked { id: v.id.clone(), version: v.version.clone(), look: look.clone(), is_told: false })
+    s.stood.retain({ o => !(o.id == v.id && o.stamp == stamp) })
+    s.stood.push(core.made.Stood { id: v.id.clone(), stamp, state: look.state })
+    without_oldest(mut s.looked, MOST_LOOKS)
+    without_oldest(mut s.stood, MOST_LOOKS)
+}
+/// Called after each one that is added.
+priv fn without_oldest<T>(mut all: Vec<T>, most: u64) { if all.len() > most { let _ = all.remove(0) ?? return } }
+
+// --- What is open
+
+/// What is remembered of this version from now on. A disk that is full loses only that.
+fn keep(v: core.made.Version, seen: Option<str>) -> core.made.Kept needs { Works } {
+    let (kept, trouble) = core.made.keep(core.Place.root(), v, core.made.News { seen: seen.clone(), look: if known_look(v) is .Some(l) { .Some(l.state) } else { .None } })
+    if trouble is .Some(r) { std.sys.Stdio.eprintln("What was seen of ${v.file.path} could not be kept: ${r.message}") }
+    kept
+}
+
+/// From now on the person sees this one, when they have the page open.
+fn show(v: core.made.Version) needs { Works } {
+    let kept = keep(v, .None)
+    Desk.with({ mut s => for o in mut s.opened { if o.now.id == v.id { o.now = v.clone(); o.kept = kept.clone(); o.held = .None; o.gone = false } } })
+}
+
+fn State.find(s: State, id: str) -> Option<Opened> {
+    for o in s.opened { if o.now.id == id { return .Some(o.clone()) } }
+    .None
+}
+fn opened(id: str) -> Option<Opened> needs { Desk } {
+    let out: Option<Opened> = .None
+    Desk.with({ mut s => out = s.find(id) })
+    out
+}
+/// The one that is open, or this one from now on.
+fn open(v: core.made.Version) -> Opened needs { Works } {
+    let fresh = Opened { now: v.clone(), kept: keep(if opened(v.id) is .Some(o) { o.now } else { v }, .None) }
+    let out = fresh.clone()
+    Desk.with({ mut s => out = s.open(fresh) })
+    out
+}
+fn State.open(mut s: State, fresh: Opened) -> Opened {
+    let one = if s.find(fresh.now.id) is .Some(known) { Opened { kept: fresh.kept.clone(), ..known } } else { fresh.clone() }
+    s.opened.retain({ o => o.now.id != fresh.now.id })
+    s.opened.push(one.clone())
+    without_oldest(mut s.opened, MOST_OPEN)
+    one
+}
+
+/// Something about its files changed. Says so when the person has something else to see.
+fn renew(id: str) needs { Works } {
+    let one = opened(id) ?? return
+    let .Some(next) = core.made.now(core.Place.root(), one.now.file.path) else {
+        Desk.with({ mut s => for o in mut s.opened { if o.now.id == id { o.gone = true } } })
+        if !one.gone { tell(.Some(id.clone())) }
+        return
+    }
+    if next.version == one.now.version {
+        show(next)
+        if one.gone || one.held is .Some(_) { tell(.Some(id.clone())) }
+        return
+    }
+    if one.held is .Some(h) && h.version.version == next.version { return }
+    if look_once(next).state == .Faults {
+        let until = if one.held is .Some(h) { h.until } else { std.sys.Clock.now() + HOLDS }
+        Desk.with({ mut s => for o in mut s.opened { if o.now.id == id { o.held = .Some(Held { version: next.clone(), until }) } } })
+    } else { show(next) }
+    tell(.Some(id.clone()))
+}
+/// The wait of a version with faults is over: whatever stands on the disk now is shown.
+fn end_wait(id: str) needs { Works } {
+    let one = opened(id) ?? return
+    let .Some(last) = core.made.now(core.Place.root(), one.now.file.path) else { return }
+    show(last)
+    tell(.Some(id.clone()))
+}
+
+// --- What a page has changed since the person looked
+
+/// The version they have seen, when this is another one and the two can be set side by side.
+fn last_seen(now: core.made.Version, kept: core.made.Kept) -> Option<core.made.Came> {
+    if kept.seen == .Some(now.version.clone()) || now.html is .None { return .None }
+    let seen = kept.seen ?? return .None
+    for v in kept.versions { if v.version == seen { return .Some(v.clone()) } }
+    .None
+}
+/// When this version came. One that nobody had open yet is newer than all they can have spoken of.
+fn came_at(now: core.made.Version, kept: core.made.Kept) -> Option<str> needs { std.sys.Clock } {
+    if last_seen(now, kept) is .None { return .None }
+    for v in kept.versions { if v.version == now.version { return .Some(v.at.clone()) } }
+    .Some(core.now())
+}
+
+/// When a version came that is another one than the person has seen. Nothing when there is none, or when nobody could show
+/// what changed. `reads`: the disk may be asked for one that is not open. Else it is what was found the last time.
+pub fn new_since(id: str, reads: bool) -> Option<str> needs { Desk, core.Place, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if opened(id) is .Some(o) { return if o.gone { .None } else { came_at(o.now, o.kept) } }
+    let at: Option<str> = .None
+    if !reads {
+        Desk.with({ mut s => for c in s.came { if c.id == id { at = c.at.clone() } } })
+        return at
+    }
+    let root = core.Place.root()
+    if core.made.kept(root, id) is .Some(kept) && core.made.now(root, kept.path) is .Some(now) { at = came_at(now, kept) }
+    Desk.with({ mut s => s.has_come(id, at) })
+    at
+}
+fn State.has_come(mut s: State, id: str, at: Option<str>) {
+    s.came.retain({ c => c.id != id })
+    s.came.push(Came { id: id.clone(), at: at.clone() })
+}
+
+// --- What the CMO hears
+
+/// `more`: so many faults are not in the list.
+@derive(std.Json)
+pub struct Faults { path: str, faults: Vec<core.page_says.Fault>, more: u64 }
+
+/// The faults no agent was told of yet, each once. With `shown` only those the person has before them: for a version that
+/// waits, the agent has until then to put it right.
+pub fn faults(shown: bool) -> Vec<Faults> needs { Desk } {
+    let out: Vec<Faults> = []
+    Desk.with({ mut s =>
+        for o in s.opened {
+            if o.gone || (shown && o.held is .Some(_)) { continue }
+            let v = if o.held is .Some(h) { h.version } else { o.now }
+            for l in mut s.looked {
+                if l.id != v.id || l.version != v.version || l.look.state != .Faults || l.is_told { continue }
+                l.is_told = true
+                out.push(Faults { path: v.file.path.clone(), faults: l.look.faults.clone(), more: l.look.more })
+            }
+        }
+    })
+    out
+}
+
+// --- The addresses
+
+pub fn all() -> core.made.List needs { Works } {
+    let stood: Vec<core.made.Stood> = []
+    Desk.with({ mut s => stood = s.stood.clone() })
+    core.made.list(core.Place.root(), stood)
+}
+pub fn list(a: server.asked.Asked) -> http.Response needs { Works } fails { core.Refusal } { a.shown(std.json.encode(all()))? }
+
+/// `coming`: a newer one is there, and is not shown yet.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct One {
+    id: str, path: str, kind: core.made.Kind, name: str, changed_at: str, bytes: u64, look: core.page_says.State
+    version: str, seen: Option<str>, frame: str
+    /// Whether its file alone is not all of it.
+    needs_more: bool, coming: bool, before: Option<Before>, changes: Vec<core.seen.Shift>
+}
+@derive(std.Json)
+struct Before { version: str, at: str, frame: str }
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { Works } fails { core.Refusal } {
+    a.shown(std.json.encode(one(a.name) ?? fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "This file is not there, or not any more", fixes: ["GET /api/made lists those that are"] }))?
+}
+/// Opens it, and says all there is to know of the version that is shown.
+fn one(id: str) -> Option<One> needs { Works } {
+    let root = core.Place.root()
+    let path: Option<str> = if opened(id) is .Some(o) { .Some(o.now.file.path) } else { core.made.path_of(root, id) }
+    let disk = core.made.now(root, path ?? return .None) ?? return .None
+    let one = open(disk)
+    let now = one.now.clone()
+    let look: core.page_says.State = if known_look(now) is .Some(l) { l.state } else if one.kept.look is .Some(l) && l.version == now.version { l.state } else { .Unchecked }
+    let made = now.file.made(now.name, look)
+    let (before, changes) = before_of(now, one.kept)
+    .Some(One {
+        id: made.id, path: made.path, kind: made.kind, name: made.name, changed_at: made.changed_at, bytes: made.bytes, look
+        version: now.version.clone(), seen: one.kept.seen, frame: frame(now), needs_more: now.loads.written.len() > 0, coming: disk.version != now.version, before, changes
+    })
+}
+/// Its own styles and scripts are known as long as Studio runs. After that they are the present ones.
+fn before_of(now: core.made.Version, kept: core.made.Kept) -> (Option<Before>, Vec<core.seen.Shift>) needs { Works } {
+    let .Some(was) = last_seen(now, kept) else { return (.None, []) }
+    let .Some(html) = core.made.kept_text(core.Place.root(), now.id, was.version) else { return (.None, []) }
+    let earlier: Option<core.made.Version> = .None
+    Desk.with({ mut s => for g in s.given { if g.version.id == now.id && g.version.version == was.version { earlier = .Some(g.version.clone()) } } })
+    let changes = core.seen.shifts(core.page_text.facts(html), core.page_text.facts(now.html ?? ""))
+    // The words are the same, so it is how the page looks.
+    if changes.is_empty() { changes.push(core.seen.Shift { name: "Look", before: .None, after: .None }) }
+    let at = frame(earlier ?? now.earlier(core.Place.root(), was.version, html))
+    (.Some(Before { version: was.version, at: was.at, frame: at }), changes)
+}
+
+// --- The moves
+
+@derive(std.Json)
+struct Shown { shown: bool, id: str, path: str, at: str, look: core.page_says.Look }
+
+/// Not with faults, unless the agent wants it so. Whoever opens it later gets this version, also when no window is open now.
+pub fn put_up(a: server.asked.Asked) -> http.Response needs { core.World, Works } fails { core.Refusal } {
+    let agent = a.agent()?
+    let path = a.must("path")
+    let v = core.made.now(core.Place.root(), path) ?? fail core.invalid("${ground.text.first_units(path, 200)} cannot be shown", ["Send the path of a page (.html), a picture or a video inside the project, not in a hidden folder. GET /api/made lists what is there"])
+    let look = check(v)
+    let may = look.state != .Faults || core.shape.yes(a.body, "anyway")
+    let shown = may && server.live.listeners() > 0
+    let said = std.json.encode(Shown { shown, id: v.id.clone(), path: v.file.path.clone(), at: "/made/${v.id}", look })
+    if a.dry || !may { return a.shown(said)? }
+    put(v)
+    if shown {
+        server.screen.go_to_made(v.id)
+        if a.maybe("because") is .Some(because) { server.screen.line(because, LINE_MS) }
+        core.agents.showed(agent, "Showing you ${v.name}")?
+    }
+    a.changed(200, said)?
+}
+/// The look, for an agent that has it from here and is not told of it again.
+fn check(v: core.made.Version) -> core.page_says.Look needs { Works } {
+    let look = look_once(v)
+    Desk.with({ mut s => for l in mut s.looked { if l.id == v.id && l.version == v.version { l.is_told = true } } })
+    // It stands on their list already, and the list says so.
+    if look.state == .Faults { tell(.None) }
+    look
+}
+/// This version, whatever its faults.
+fn put(v: core.made.Version) needs { Works } {
+    let was = open(v)
+    show(v)
+    if was.now.version != v.version { tell(.Some(v.id.clone())) }
+}
+/// As long as the line of a highlight.
+const LINE_MS: i64 = 6_000
+
+@derive(std.Json)
+struct Saw { id: str, seen: str }
+/// Only the person can say it.
+pub fn seen(a: server.asked.Asked) -> http.Response needs { Works } fails { core.Refusal } {
+    a.only_the_person("say what they saw", "made.show opens it for them")?
+    let (id, version) = (a.must("id"), a.must("version"))
+    if !saw(id, version, a.dry) { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no such version", fixes: ["GET /api/made/:id has the present one"] } }
+    a.changed(200, std.json.encode(Saw { id, seen: version }))?
+}
+/// From now on what changed counts from this version. False when there is no such one.
+fn saw(id: str, version: str, dry: bool) -> bool needs { Works } {
+    let root = core.Place.root()
+    let kept = core.made.kept(root, id)
+    let now: Option<core.made.Version> = if opened(id) is .Some(o) { .Some(o.now) } else if kept is .Some(k) { core.made.now(root, k.path) } else { .None }
+    let v = now ?? return false
+    if v.version != version && !(kept is .Some(k) && k.has(version)) { return false }
+    if dry || (kept is .Some(k) && k.seen == .Some(version.clone())) { return true }
+    let after = keep(v, .Some(version.clone()))
+    Desk.with({ mut s => for o in mut s.opened { if o.now.id == id { o.kept = after.clone() } } })
+    tell(.Some(id.clone()))
+    true
+}
+
+// --- Their files
+
+/// Many saves are one change: it counts after so long without another, and at the latest so long after the first.
+const QUIET: u64 = 250_000_000
+const MOST_WAIT: u64 = 2_000_000_000
+const LOOK_EVERY_MS: i64 = 150
+
+/// What was seen of the files of one page, or of the list, and since when it is another. `until`: nobody is told before.
+struct Eyed { id: str, marks: str = "", first: u64 = 0, last: u64 = 0 }
+/// True once, when what changed has come to rest.
+fn Eyed.is_due(mut e: Eyed, marks: str, now: u64) -> bool {
+    if marks != e.marks {
+        e.marks = marks.clone()
+        e.last = now
+        if e.first == 0 { e.first = now }
+    }
+    if e.first == 0 || (now < e.last + QUIET && now < e.first + MOST_WAIT) { return false }
+    e.first = 0
+    true
+}
+
+/// Something may be on the list, or gone from it. Whoever watches a folder says so.
+pub fn list_may_differ() needs { Desk } { Desk.with({ mut s => s.list += 1 }) }
+
+/// Renews what is open when one of its files changes, and says when the list is another. Until Studio stops.
+/// The marks are taken before a page is read, so what changes while it is read is seen by the next look.
+pub fn follow() needs { Works } {
+    let pages: Vec<Eyed> = []
+    let whole = Eyed { id: "" }
+    let before = std.json.encode(all())
+    while !std.tasks.scope_cancelled() {
+        let now = std.sys.Clock.now()
+        let ids: Vec<str> = []
+        for (id, files, until) in followed() {
+            ids.push(id.clone())
+            if until > 0 && now >= until { end_wait(id) }
+            if !pages.any({ p => p.id == id }) { pages.push(Eyed { id: id.clone() }) }
+            let is_due = false
+            for p in mut pages { if p.id == id { is_due = p.is_due(marks(files), now) } }
+            if is_due { renew(id) }
+        }
+        pages.retain({ p => ids.contains(p.id) })
+        if whole.is_due(list_marks(), now) {
+            let list = std.json.encode(all())
+            // A page that nobody has open may be another one now, and a line of the talk says so.
+            let known: Vec<str> = []
+            Desk.with({ mut s => known = [c.id.clone() for c in s.came] })
+            for id in known { let _ = new_since(id, true) }
+            if list != before { tell(.None) }
+            before = list
+        }
+        std.time.sleep(std.time.millis(LOOK_EVERY_MS))
+    }
+}
+/// The files of each page that is open, and when the wait of its next version is over.
+fn followed() -> Vec<(str, Vec<str>, u64)> needs { Desk } {
+    let out: Vec<(str, Vec<str>, u64)> = []
+    Desk.with({ mut s =>
+        for o in s.opened {
+            let files: Vec<str> = [o.now.file.path.clone()]
+            for f in o.now.loads.written { files.push(f.clone()) }
+            if o.held is .Some(h) { for f in h.version.loads.written { files.push(f.clone()) } }
+            out.push((o.now.id.clone(), files, if o.held is .Some(h) { h.until } else { 0 }))
+        }
+    })
+    out
+}
+fn marks(files: Vec<str>) -> str needs { core.Place, std.sys.Fs } {
+    let out = ""
+    for f in files { out.push("${mark("${core.Place.root()}/$f")} ") }
+    out
+}
+/// A link counts as what it leads to.
+priv fn mark(path: str) -> str needs { std.sys.Fs } {
+    let there = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return "-" }
+    core.made.stamp(there)
+}
+/// The pages that lie in the project's own folder, and how often a folder said something. Nothing else in the project's own
+/// folder is on the list, and what other programs do there all the time does not count.
+fn list_marks() -> str needs { Desk, core.Place, std.sys.Fs } {
+    let n: u64 = 0
+    Desk.with({ mut s => n = s.list })
+    let pages = core.disk.names_or_none(core.Place.root()).filter({ name => core.made.kind_of(name) == .Some(.Page) })
+    "$n ${marks(pages)}"
+}

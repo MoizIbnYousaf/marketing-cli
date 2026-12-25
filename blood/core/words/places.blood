@@ -1,0 +1,91 @@
+/// The places a post can go to, as far as the files on this computer need to know them.
+/// The whole of it is in `src/core/send/roads.ts` and `src/core/send/senders`.
+namespace core.places
+
+pub struct Place {
+    pub id: str
+    pub name: str
+    /// What one post takes. `.None`: nobody knows, and 280 fits everywhere.
+    pub letters: Option<u64>
+    /// Connected once, and then posts go out from this computer. Offered before a window and before by hand.
+    pub direct: bool = false
+    /// A sign-in that ends is brought back with one press, or needs a new key.
+    pub press: bool = false
+    /// mktg renews the sign-in itself.
+    pub renews: bool = false
+    /// mktg can send words without a picture there.
+    pub sends: bool = false
+    /// mktg can take a post off again.
+    pub takes_down: bool = false
+    /// It says what people did with a post.
+    pub reports: bool = false
+}
+
+/// What a post costs that goes out over the keys of the person's own X app.
+pub const X_COSTS: str = "about $0.015 for each post, or $0.200 for one with a link, from your X API credits"
+
+/// In the order they are offered.
+pub const PLACES: [Place; 18] = [
+    Place { id: "x", name: "X", letters: .Some(280), press: true, renews: true, sends: true, takes_down: true, reports: true }
+    Place { id: "threads", name: "Threads", letters: .Some(500), renews: true, sends: true, takes_down: true, reports: true }
+    Place { id: "bluesky", name: "Bluesky", letters: .Some(300), direct: true, press: true, sends: true, takes_down: true, reports: true }
+    Place { id: "mastodon", name: "Mastodon", letters: .Some(500), direct: true, press: true, sends: true, takes_down: true, reports: true }
+    Place { id: "linkedin", name: "LinkedIn", letters: .Some(3000), press: true, sends: true, takes_down: true }
+    Place { id: "discord", name: "Discord", letters: .Some(2000), direct: true, sends: true, takes_down: true }
+    Place { id: "telegram", name: "Telegram", letters: .Some(4096), direct: true, sends: true, takes_down: true }
+    Place { id: "slack", name: "Slack", letters: .Some(4000), sends: true }
+    Place { id: "facebook", name: "Facebook", letters: .None }
+    Place { id: "reddit", name: "Reddit", letters: .None }
+    Place { id: "substack", name: "Substack", letters: .None }
+    Place { id: "medium", name: "Medium", letters: .None }
+    Place { id: "whatsapp", name: "WhatsApp", letters: .None }
+    Place { id: "hackernews", name: "Hacker News", letters: .None }
+    Place { id: "youtube", name: "YouTube", letters: .Some(5000), press: true, renews: true, takes_down: true, reports: true }
+    Place { id: "tiktok", name: "TikTok", letters: .None }
+    Place { id: "pinterest", name: "Pinterest", letters: .None }
+    Place { id: "instagram", name: "Instagram", letters: .Some(2200), renews: true, reports: true }
+]
+
+pub fn of(id: str) -> Option<Place> {
+    for p in PLACES { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// What a person calls it. One that nobody knows keeps its id.
+pub fn name(id: str) -> str { if of(id) is .Some(p) { p.name.clone() } else { id.clone() } }
+
+/// Whether the words fit there, in that place's own way of counting. The last look is the sender's, before it sends.
+/// `own`: what the person's own server takes, where servers differ.
+pub fn Place.takes(p: Place, text: str, own: Option<u64>) -> bool needs { ground.text.Icu } {
+    let most = p.letters ?? 280
+    if std.text.char_count(text) > most { return false }
+    if !p.sends { return true }
+    if ground.text.trim(text) == "" { return false }
+    p.letters_in(text, 23) <= (own ?? most)
+}
+
+/// How long the words are in that place's own way of counting. `link`: what a server of Mastodon counts for a link.
+pub fn Place.letters_in(p: Place, text: str, link: u64) -> u64 needs { ground.text.Icu } {
+    match p.id {
+        "x" => ground.text.x_size(text)
+        "threads" => with_emoji_in_full(text)
+        "bluesky" => std.text.grapheme_count(text)
+        "mastodon" => with_short_links(text, link)
+        "slack" => ground.text.units(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+        _ => ground.text.units(text)
+    }
+}
+
+/// Threads counts an emoji as its bytes, and everything else as one letter.
+pub fn with_emoji_in_full(text: str) -> u64 needs { ground.text.Icu } {
+    let emoji = ground.rx.of(r"[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]", "u")
+    ground.text.units(emoji.replace_all(text, { f => "x".repeat(f.text(text, 0).len()) }))
+}
+
+/// Mastodon counts every link the same, and in @name@server only the name.
+priv fn with_short_links(text: str, link: u64) -> u64 needs { ground.text.Icu } {
+    let links = ground.rx.of(r"https?:\/\/[^\s<>]*[^\s<>.,;:!?'\u2019\u201d]", "")
+    let servers = ground.rx.of(r"(^|[^\w\/])(@\w+)@[a-z0-9-]+(?:\.[a-z0-9-]+)+", "gi")
+    let short = links.replace_all(text, { _ => "x".repeat(link) })
+    ground.text.units(servers.replace_all(short, { f => "${f.text(short, 1)}${f.text(short, 2)}" }))
+}

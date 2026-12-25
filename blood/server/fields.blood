@@ -1,0 +1,68 @@
+/// `?fields=a,b.c`: a part of the answer. In a list it goes for each item. A first name that is nowhere is
+/// refused with the names there are, and when none is on the answer but all are in a list of it, that list
+/// is the answer.
+namespace server.fields
+
+pub fn pick(data: std.json.Value, asked: str) -> std.json.Value fails { core.Refusal } {
+    let paths: Vec<str> = []
+    let name = ground.rx.of("^[a-zA-Z0-9_.]+$$", "")
+    for p in asked.split(",") {
+        let path = ground.text.trim(p)
+        if name.test(path) { paths.push(path) }
+    }
+    if paths.len() == 0 || !(data is .Object { .. } || data is .List { .. }) { return data.clone() }
+    let missing = missing_in(data, paths)
+    if missing.len() == 0 { return of(data, paths) }
+    if data is .Object { values, .. } && missing.len() == paths.len() {
+        for v in values.view_of() { if v is .List { items } && items.len() > 0 && missing_in(v, paths).len() == 0 { return of(v, paths) } }
+    }
+    let names = names_in(data)
+    fail core.invalid("Unknown field(s): ${std.text.join(missing, ", ")}", [
+        if names.len() > 0 { "Available top-level fields: ${std.text.join(names, ", ")}" } else { "Drop the ?fields= query or pick a real field" }
+    ])
+}
+
+priv fn head(path: str) -> str { path.split(".").get_cloned(0) ?? "" }
+
+/// In an empty list nothing is missing, so the same call works on a new project.
+priv fn missing_in(data: std.json.Value, paths: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    if data is .List { items } && items.len() == 0 { return out }
+    for p in paths {
+        let there = match data { .List { items } => items.view_of().any({ i => i.get_view(head(p)) is .Some(_) }), _ => data.get_view(head(p)) is .Some(_) }
+        if !there { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn names_in(data: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let some: Vec<std.json.Value> = []
+    if data is .List { items } { for i in items.view_of() { if i is .Object { .. } && some.len() < 10 { some.push(i.clone()) } } } else { some.push(data.clone()) }
+    for one in some { if one is .Object { keys, .. } { for k in keys.view_of() { if !out.contains(k) { out.push(k.clone()) } } } }
+    out.sort()
+    out
+}
+
+/// Each name once, in the order they were asked, with everything asked below it.
+priv fn of(data: std.json.Value, paths: [str]) -> std.json.Value {
+    if data is .List { items } {
+        let out: Vec<std.json.Value> = []
+        for i in items.view_of() { out.push(of(i, paths)) }
+        return ground.js.list(out)
+    }
+    let out = std.json.object()
+    let done: Vec<str> = []
+    if !(data is .Object { .. }) { return out.finish() }
+    for p in paths {
+        let name = head(p)
+        if done.contains(name) { continue }
+        done.push(name.clone())
+        let .Some(v) = data.get_view(name) else { continue }
+        let below: Vec<str> = []
+        let whole = false
+        for q in paths { if q == name { whole = true } else if q.starts_with("$name.") { below.push(q[name.len() + 1..q.len()].clone()) } }
+        if whole { out.push(name, v) } else if v is .Object { .. } || v is .List { .. } { out.push(name, of(v, below)) }
+    }
+    out.finish()
+}

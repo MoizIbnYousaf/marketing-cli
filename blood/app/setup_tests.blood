@@ -1,0 +1,177 @@
+/// First start: three cards on Home (your business, your first post, and the quiet end).
+namespace studio
+
+const SETUP_BEGIN: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":[],"live":null,"missing":"Tell me about your business","link":null,
+"next":{"say":"I can read this project folder to see what you sell.","command":null,"question":null},
+"step":"begin","source":{"url":null,"folder":".","said":null},
+"brand":{"name":"Harbor Coffee","oneLine":null,"for":null,"sounds":null,"colours":[],"type":[],"logo":null,"icon":null,"guesses":[],"bestLine":null,"state":"reading"},
+"goal":null,"firstPost":null,"answers":[],"worthFixing":null,"problem":null}}
+"""
+
+const SETUP_BRAND_ASK: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":["begin","brand"],"live":null,"missing":"Confirm your brand","link":null,
+"next":{"say":null,"command":null,"question":{"header":"Is this you?","ask":"Check your brand card","answers":[
+{"label":"Yes, this is us","means":"","command":"","input":{"choice":"yes"}},
+{"label":"Later","means":"","command":"","input":{"choice":"later"}}]}},
+"step":"is-this-you","source":{"url":"https://harbor.example","folder":null,"said":null},
+"brand":{"name":"Harbor Coffee","oneLine":"Small-batch coffee for early cafes","for":"Cafe owners who open at seven","sounds":"Warm and plain",
+"colours":[{"role":"background","value":"#0e1a2b","from":"harbor.example","guess":false},{"role":"primary","value":"#0f766e","from":"harbor.example","guess":true},{"role":"text","value":"#f8fafc","from":"harbor.example","guess":false}],
+"type":[{"role":"headings","value":"Fraunces","from":"harbor.example","guess":false},{"role":"body","value":"Inter","from":"harbor.example","guess":false}],
+"logo":null,"icon":null,"guesses":[{"field":"for","text":"Cafe owners who open at seven","why":"From your homepage"}],
+"bestLine":{"text":"Roasted on Mondays, poured at seven.","from":"harbor.example"},"state":"draft"},
+"goal":{"outcome":"30 paying cafes by spring","metric":"paying cafes","start":14,"target":30,"by":"2027-05-01","why":"A fair pace","state":"guess"},
+"firstPost":null,"answers":[],"worthFixing":"Your homepage does not name who the coffee is for.","problem":null}}
+"""
+
+const SETUP_POST_PICK: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":["begin","brand","is-this-you"],"live":null,"missing":"Pick where the first post goes","link":null,
+"next":{"say":null,"command":null,"question":{"header":"Where","ask":"Where should your first post go?","answers":[
+{"label":"Bluesky","means":"You are already there","command":"","input":{"choice":"bluesky"}},
+{"label":"X","means":"","command":"","input":{"choice":"x"}}]}},
+"step":"first-post","source":{"url":"https://harbor.example","folder":null,"said":null},
+"brand":{"name":"Harbor Coffee","oneLine":"Small-batch coffee","for":"Cafe owners","sounds":"Plain","colours":[{"role":"primary","value":"#0f766e","from":null,"guess":false}],"type":[],"logo":null,"icon":null,"guesses":[],"bestLine":null,"state":"agreed"},
+"goal":null,
+"firstPost":{"text":"Two new teas: mint and ginger, from Monday.","why":"Regulars asked for caffeine-free cups.","place":null,"state":"waits","shown":"abc123","id":null,"trouble":null,"stock":["delve into"]},
+"answers":[{"id":"is-this-you","choice":"yes","said":"yes","at":"2026-12-23T09:00:00Z","agent":"claude"}],"worthFixing":null,"problem":null}}
+"""
+
+const SETUP_POST_HAND: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":["begin","brand","is-this-you"],"live":null,"missing":"Open your first post","link":"https://x.com/intent/tweet?text=Hi",
+"next":{"say":null,"command":"mktg outbox open 20261223-0123456789 --json","question":{"header":"First post","ask":"Open it in X","answers":[
+{"label":"Yes, it is out","means":"","command":"","input":{"choice":"out"}},
+{"label":"Change it","means":"","command":"","input":{}}]}},
+"step":"first-post","source":{"url":"https://harbor.example","folder":null,"said":null},
+"brand":{"name":"Harbor Coffee","oneLine":"Small-batch coffee","for":"Cafe owners","sounds":"Plain","colours":[],"type":[],"logo":null,"icon":null,"guesses":[],"bestLine":null,"state":"agreed"},
+"goal":null,
+"firstPost":{"text":"Two new teas: mint and ginger, from Monday.","why":"Regulars asked.","place":{"id":"x","name":"X","road":"window"},"state":"waits","shown":"abc123","id":"20261223-0123456789","trouble":null,"stock":[]},
+"answers":[{"id":"is-this-you","choice":"yes","said":"yes","at":"2026-12-23T09:00:00Z","agent":null}],"worthFixing":null,"problem":null}}
+"""
+
+const SETUP_POST_GOING: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":["begin","brand","is-this-you"],"live":null,"missing":"First post going out","link":null,
+"next":{"say":null,"command":"mktg start --json","question":null},
+"step":"first-post","source":{"url":"https://harbor.example","folder":null,"said":null},
+"brand":{"name":"Harbor Coffee","oneLine":"Small-batch coffee","for":"Cafe owners","sounds":"Plain","colours":[],"type":[],"logo":null,"icon":null,"guesses":[],"bestLine":null,"state":"agreed"},
+"goal":null,
+"firstPost":{"text":"Two new teas: mint and ginger, from Monday.","why":"Regulars asked.","place":{"id":"bluesky","name":"Bluesky","road":"direct"},"state":"going","shown":"abc123","id":"20261223-0123456789","trouble":null,"stock":[]},
+"answers":[{"id":"is-this-you","choice":"yes","said":"yes","at":"2026-12-23T09:00:00Z","agent":null},{"id":"first-post","choice":"yes","said":"yes","at":"2026-12-23T09:05:00Z","agent":null}],"worthFixing":null,"problem":null}}
+"""
+
+const SETUP_END: str = """
+{"ok":true,"data":{"project":"Harbor Coffee","done":["begin","brand","is-this-you","first-post"],"live":{"place":"x","link":"https://x.com/harbor/status/1","on":"2026-12-23","said":"yes"},"missing":null,"link":null,
+"next":{"say":null,"command":null,"question":null},
+"step":"week","source":{"url":"https://harbor.example","folder":null,"said":null},
+"brand":{"name":"Harbor Coffee","oneLine":"Small-batch coffee","for":"Cafe owners","sounds":"Plain","colours":[],"type":[],"logo":null,"icon":null,"guesses":[],"bestLine":null,"state":"agreed"},
+"goal":null,
+"firstPost":{"text":"Two new teas: mint and ginger, from Monday.","why":"Regulars asked.","place":{"id":"x","name":"X","road":"window"},"state":"out","shown":"abc123","id":"20261223-0123456789","trouble":null,"stock":[]},
+"answers":[{"id":"is-this-you","choice":"yes","said":"yes","at":"2026-12-23T09:00:00Z","agent":null},{"id":"first-post","choice":"out","said":"out","at":"2026-12-23T09:10:00Z","agent":null}],
+"worthFixing":"Your homepage does not name who the coffee is for.","problem":null}}
+"""
+
+priv fn setup_studio(body: str) -> Studio {
+    let s = answered([])
+    s.take_in(Said { ask: .Start, status: 200, body: body.clone() })
+    s
+}
+
+test "first start begins with Read my project or telling your own business" {
+    let s = setup_studio(SETUP_BEGIN)
+    assert s.in_setup() && s.shows_setup()
+    let lines = spoken(s, 1280.0, 860.0)
+    assert lines.any({ l => l.contains("First, your business") })
+    assert lines.any({ l => l.contains("Read my project") })
+    assert lines.any({ l => l.contains("I tell you instead") })
+    assert !lines.any({ l => l.contains("No posts yet.") })
+
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Setup { what: .TellBusiness }, mut cmds)
+    assert s.setup.telling_business
+    let after = spoken(s, 1280.0, 860.0)
+    assert after.any({ l => l.contains("What do you sell, and to whom?") }) && after.any({ l => l.contains("Go on") })
+
+    on(mut s, .Typed { what: SETUP_SAY, text: "Coffee for early cafes" }, mut cmds)
+    on(mut s, .Setup { what: .BeginTyped }, mut cmds)
+    assert s.setup.reading == .Some("what you told me")
+    assert asked(mut s) == [.SetupBegin { said: .Some("Coffee for early cafes"), again: false }]
+}
+
+test "brand card edits track previous values and pick colours from Mac panel" {
+    let s = setup_studio(SETUP_BRAND_ASK)
+    let lines = spoken(s, 1280.0, 860.0)
+    assert lines.any({ l => l.contains("Is this you?") })
+    assert lines.any({ l => l.contains("Roasted on Mondays, poured at seven.") })
+    assert lines.any({ l => l.contains("One thing worth fixing:") })
+    assert lines.any({ l => l.contains("Yes, this is us") })
+
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Setup { what: .EditBrand { field: "name", text: "Harbor Roasters" } }, mut cmds)
+    on(mut s, .Setup { what: .PickColour { role: "primary" } }, mut cmds)
+    assert s.picked_colour("colour 123456")
+    let edited = spoken(s, 1280.0, 860.0)
+    assert edited.any({ l => l.contains("Yes, with my changes") }) && edited.any({ l => l.contains("Cancel") })
+
+    on(mut s, .Setup { what: .SaveBrand }, mut cmds)
+    let sent = asked(mut s)
+    assert sent.len() == 1
+    if sent[0] is .SetupChange { input } {
+        assert input.contains("\"name\":\"Harbor Roasters\"")
+        assert input.contains("\"primary\":\"#123456\"")
+        assert input.contains("\"was\":{") && input.contains("\"name\":\"Harbor Coffee\"")
+    } else { assert false }
+
+    // Settling clears the draft and updates the card.
+    s.setup_settled(sent[0], .Data { body: SETUP_POST_PICK })
+    assert s.setup.draft.is_empty() && s.setup.now is .Some(now) && now.step == "first-post"
+}
+
+test "first post card picks a place, opens by hand, handles stuck going, and folds at the end" {
+    let s = setup_studio(SETUP_POST_PICK)
+    let lines = spoken(s, 1280.0, 860.0)
+    assert lines.any({ l => l.contains("You said yes in the chat. Harbor Coffee") })
+    assert lines.any({ l => l.contains("Bluesky") }) && lines.any({ l => l.contains("Somewhere else") }) && lines.any({ l => l.contains("No posts for now") })
+    assert lines.any({ l => l.contains("delve into") })
+
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Setup { what: .ToggleMorePlaces }, mut cmds)
+    assert spoken(s, 1280.0, 860.0).any({ l => l.contains("LinkedIn") })
+    on(mut s, .Setup { what: .AnswerPost { choice: "bluesky" } }, mut cmds)
+    assert asked(mut s) == [.SetupAnswer { step: "first-post", choice: "bluesky", shown: .Some("abc123"), url: .None }]
+
+    // By-hand flow: Open in X -> link field -> Yes, it is out.
+    let hand = setup_studio(SETUP_POST_HAND)
+    assert spoken(hand, 1280.0, 860.0).any({ l => l.contains("Open in X") })
+    on(mut hand, .Setup { what: .OpenPost }, mut cmds)
+    assert asked(mut hand) == [.SetupOpen { id: "20261223-0123456789" }]
+    hand.setup_settled(.SetupOpen { id: "20261223-0123456789" }, .Opened { words: "Press **Post** there.", link: .Some("https://x.com"), is_open: false })
+    let opened = spoken(hand, 1280.0, 860.0)
+    assert opened.any({ l => l.contains("Press") }) && opened.any({ l => l.contains("Yes, it is out") })
+    on(mut hand, .Typed { what: SETUP_POST_LINK, text: "x.com/harbor/status/1" }, mut cmds)
+    on(mut hand, .Setup { what: .AnswerPost { choice: "out" } }, mut cmds)
+    assert asked(mut hand) == [.SetupAnswer { step: "first-post", choice: "out", shown: .Some("abc123"), url: .Some("https://x.com/harbor/status/1") }]
+
+    // Going and stuck shows both Take it back and Send it now.
+    let going = setup_studio(SETUP_POST_GOING)
+    let g_lines = spoken(going, 1280.0, 860.0)
+    assert g_lines.any({ l => l.contains("Your first post is on its way") })
+    assert g_lines.any({ l => l.contains("Take it back") }) && g_lines.any({ l => l.contains("Send it now") })
+
+    // Quiet end notice with Notebook link and Not now.
+    let end = setup_studio(SETUP_END)
+    let e_lines = spoken(end, 1280.0, 860.0)
+    assert e_lines.any({ l => l.contains("Your first post is out") })
+    assert e_lines.any({ l => l.contains("See it") })
+    assert e_lines.any({ l => l.contains("That was the set-up, and you did not have to connect anything.") })
+    assert e_lines.any({ l => l.contains("Notebook") }) && e_lines.any({ l => l.contains("Not now") })
+    on(mut end, .Setup { what: .LeaveWeek }, mut cmds)
+    assert asked(mut end) == [.SetupAnswer { step: "week", choice: "later", shown: .None, url: .None }]
+}
+
+test "setup cards lay out cleanly across narrow and wide window sizes" {
+    for body in [SETUP_BEGIN, SETUP_BRAND_ASK, SETUP_POST_PICK, SETUP_POST_HAND, SETUP_POST_GOING, SETUP_END] {
+        let s = setup_studio(body)
+        for wide in [480.0f32, 720.0, 960.0, 1280.0] {
+            assert drawn(s, wide) == 1
+        }
+    }
+}

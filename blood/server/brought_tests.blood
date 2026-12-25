@@ -1,0 +1,30 @@
+namespace server.brought
+
+test "results summary reflects recorded follower baselines instead of saying nothing is measured yet" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("brought-followers")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.live.Screens, server.bell.Bell.Silent
+            ground.db.Db.Open(":memory:"), core.Place.At(root.clone(), root), core.Seal.With(std.Redacted.new<str>("made up"))
+            core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+        } {
+            core.tables.bring_up()?
+            let _ = core.agents.take("codex", .None, .None, false)?
+
+            let before = payload()?
+            assert core.shape.said(before, "say") == "Nothing is measured yet"
+
+            let today = core.days.today()
+            let prev = core.days.add(today, -2)
+            let _ = core.rules.followers(core.rules.Audience { platform: "x", handle: "@harbor", value: 120, measured_at: "${prev}T10:00:00Z" }, "codex", false)?
+            let first = payload()?
+            assert core.shape.said(first, "say") == "First audience count recorded"
+
+            let _ = core.rules.followers(core.rules.Audience { platform: "x", handle: "@harbor", value: 145, measured_at: core.now() }, "codex", false)?
+            let second = payload()?
+            assert core.shape.said(second, "say") == "Audience counts updated"
+        }
+    }
+}

@@ -1,0 +1,350 @@
+/// The plan: three to five moves in order, each with who it worked for, how ours differs, what it takes, and when to
+/// stop. The owner answers each one. Moves are still made one at a time: an agreed one becomes a [[Move]] when its turn
+/// comes.
+namespace core.growth
+
+pub const WEEKS: i64 = 4
+/// More than this at once is a list, not a plan.
+const MOST_AT_ONCE: u64 = 5
+/// Search, AI answers and results add moves too. The owner is never asked about more than this many.
+const MOST_OPEN: u64 = 8
+const MOST_PROBLEMS: u64 = 12
+const SOURCES: [str; 5] = ["teardown", "seo", "aeo", "results", "gap"]
+
+/// What the plan may point to, and what it may not repeat: the brands that were taken apart, and their headlines, ads
+/// and posts, word for word. A finding goes by "example.com:meta-ads-3f9a2c".
+pub struct Apart { pub findings: Map<str, Proof>, pub brands: Vec<str>, pub words: Vec<str> }
+pub fn nobody() -> Apart { .{ findings: Map.new(), brands: [], words: [] } }
+
+pub fn PlannedState.name(s: PlannedState) -> str {
+    match s { .Shown => "shown", .Yes => "yes", .Feedback => "feedback", .Skip => "skip", .Running => "running", .Done => "done", .Dropped => "dropped" }
+}
+
+pub fn Growth.in_plan(g: Growth, id: str) -> Option<Planned> {
+    if g.plan is .Some(plan) { for p in plan.moves { if p.id == id { return .Some(p.clone()) } } }
+    .None
+}
+priv fn ids_of(moves: [Planned], none: str) -> str {
+    let all: Vec<str> = [p.id.clone() for p in moves]
+    if all.len() == 0 { none.clone() } else { std.text.join(all, ", ") }
+}
+pub fn Growth.plan_ids(g: Growth, none: str) -> str { if g.plan is .Some(plan) { ids_of(plan.moves, none) } else { none.clone() } }
+
+// --- Reading a move
+
+/// The words of a text in any writing, in small letters. Of writing without spaces, a run of letters is one.
+priv fn words_of(text: str) -> Vec<str> needs { ground.text.Icu } {
+    let plain = ground.text.normal(ground.text.lower(text), .Nfkc)
+    [f.text(plain, 0) for f in ground.rx.of(r"[\p{L}\p{M}\p{N}']+", "gu").all(plain)]
+}
+priv fn same_words(a: str, b: str) -> bool needs { ground.text.Icu } {
+    let (one, two) = (words_of(a), words_of(b))
+    a == b || (one.len() > 0 && one == two)
+}
+
+priv fn read_proof(mut f: core.fields.Fields, theirs: Apart, today: str, mut wrong: Vec<str>) -> Vec<Proof> needs { ground.text.Icu } {
+    let out: Vec<Proof> = []
+    for i in 0..f.objects("proof", "what shows that it works", 1, 4) {
+        f.item("proof", i)
+        if f.has("finding") {
+            let id = f.text("finding", "a finding's id, such as example.com:meta-ads-3f9a2c")
+            if theirs.findings.lookup(id) is .Some(found) { out.push(found) } else if id != "" {
+                wrong.push("there is no finding \"${ground.text.first_units(id, 80)}\". mktg teardown propose --json lists them")
+            }
+        } else {
+            out.push(.{ text: f.text_within("text", "what shows that it works", 260), url: f.optional_link("url"), at: today.clone(), seen: if f.has("seen") { f.flag("seen", "true for what stands at the link") } else { true }, brand: .None })
+        }
+        f.leave()
+    }
+    out
+}
+
+/// Without an id, one with the same title is the same move again, and any other is a new one beside `others`.
+priv fn read_move(mut f: core.fields.Fields, theirs: Apart, today: str, others: [Planned], mut wrong: Vec<str>) -> Planned needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let source = SOURCES[f.choice("source", SOURCES)].clone()
+    let title = f.text_within("title", "what it is, in a few words", 90)
+    let typed = f.optional_text("id")
+    if typed is .Some(id) && !ground.rx.of(r"^[a-z0-9][a-z0-9-]{1,63}$", "").test(id) { wrong.push("\"${ground.text.first_units(id, 80)}\" is not an id: use small letters, numbers and dashes") }
+    let proof = read_proof(mut f, theirs, today, mut wrong)
+    let named: Vec<str> = []
+    for p in proof { if p.brand is .Some(b) && !named.contains(b) { named.push(b.clone()) } }
+    let brand = f.optional_text("brand")
+    if brand is .None && named.len() > 0 { brand = .Some(std.text.join(named, " and ")) }
+    if source == "teardown" && proof.len() > 0 && brand is .None { wrong.push("\"$title\" says nothing about who it worked for. Point its proof to a finding") }
+    let week = f.number_from("week", "1 to 4: the week it starts", 1.0)
+    if week != std.f64.floor(week) || week > WEEKS.to_f64() { wrong.push("week must be 1 to $WEEKS") }
+    let id = typed.clone() ?? ""
+    if id == "" { for o in others { if o.source == source && same_words(o.title, title) { id = o.id.clone(); break } } }
+    if id == "" {
+        let taken: Vec<str> = [o.id.clone() for o in others]
+        id = free_id("$source-${short_name(title, 5, [])}", taken)
+    }
+    .{
+        id, title, stage: stage_at(f.choice("stage", STAGES)), source: source.clone(), brand, proof
+        ours: f.text_within("ours", "how yours differs from theirs", 300), needs: f.text_within("needs", "what the owner has to give or do", 200)
+        minutes: f.number_from("minutes", "the owner's time it takes, in minutes", 0.0), cost: f.number_from("cost", "the money it takes, 0 for none", 0.0)
+        sign: f.text_within("sign", "the count that shows it worked, and by when", 200), stop: f.text_within("stop", "the result that ends it", 200)
+        week, answer: .None, once: source == "gap" && f.flag("once", "true when it is finished once it is there, false when it goes on"), done: .None
+    }
+}
+
+// --- What a plan may not be
+
+const COPIED_WORDS: u64 = 6
+
+const NO_SPACES: str = r"[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]"
+/// The same, with the words of writing without spaces one by one, as a dictionary knows them.
+priv fn each_word(text: str) -> Vec<str> needs { ground.cmem.CMemory, ground.text.Icu } {
+    let runs = ground.rx.of(NO_SPACES, "u")
+    let out: Vec<str> = []
+    for w in words_of(text) { if runs.test(w) { out.append_cloned(ground.text.words(w)) } else { out.push(w.clone()) } }
+    out
+}
+
+/// Take the play, not the work: six words in a row that also stand in their ads or pages were not written here.
+pub fn copied_from(text: str, theirs: [str]) -> Option<str> needs { ground.cmem.CMemory, ground.text.Icu } {
+    let mine = each_word(text)
+    let all: Vec<str> = []
+    for t in theirs { let words = each_word(t); all.push(" ${std.text.join(words, " ")} ") }
+    let most = std.num.min(mine.len(), COPIED_WORDS)
+    // A whole text of three words is a copy too.
+    if most < 3 { return .None }
+    for i in 0..mine.len() - most + 1 {
+        let run: Vec<str> = [mine[i + n].clone() for n in 0..most]
+        let said = std.text.join(run, " ")
+        if !all.view_of().any({ t => t.contains(" $said ") }) { continue }
+        let close = std.text.join(run, "")
+        return .Some(if ground.text.lower(text).contains(close) { close } else { said })
+    }
+    .None
+}
+
+pub fn Planned.same_work(a: Planned, b: Planned) -> bool {
+    a.title == b.title && a.stage == b.stage && a.ours == b.ours && a.needs == b.needs && a.minutes == b.minutes && a.cost == b.cost && a.sign == b.sign && a.stop == b.stop && a.once == b.once
+}
+
+/// A yes covers the move that the owner read. Changed since, it is shown again.
+priv fn Growth.with_answer(g: Growth, p: Planned) -> Planned {
+    let .Some(before) = g.in_plan(p.id) else { return p.clone() }
+    if before.same_work(p) { Planned { answer: before.answer.clone(), done: before.done.clone(), ..p.clone() } } else { p.clone() }
+}
+
+pub fn said_hours(minutes: f64) -> str {
+    if minutes < 60.0 { return "${said_number(minutes)} minutes" }
+    if minutes == 60.0 { return "1 hour" }
+    "${said_number(to_a_tenth(minutes / 60.0))} hours"
+}
+
+/// "Three photos of your kitchen. 2 hours of your time and $$40."
+pub fn Growth.takes(g: Growth, needs_of: str, minutes: f64, cost: f64) -> str {
+    let money = if cost > 0.0 { " and ${if g.business is .Some(b) { b.currency.clone() } else { "" }}${core.say.commas(cost)}" } else { ", no money" }
+    "${if needs_of == "" { "" } else { "${core.say.sentence(needs_of)} " }}${said_hours(minutes)} of your time$money."
+}
+
+pub fn Growth.wrong_with(g: Growth, moves: [Planned]) -> Vec<str> {
+    let out: Vec<str> = []
+    let (budget, per_week): (Option<f64>, Option<f64>) = if g.business is .Some(b) { (b.monthly_budget, b.hours_per_week) } else { (.None, .None) }
+    for p in moves {
+        if g.in_plan(p.id) is .Some(before) {
+            let state = g.state_of(before)
+            if state == .Skip {
+                let words = if before.answer is .Some(a) && a.words is .Some(w) { ": \"$w\"" } else { "" }
+                out.push("they said no to \"${before.title}\" (${p.id})$words. Leave it out")
+            }
+            if state is .Running | .Done | .Dropped && !moves.any({ m => m.id == p.id && m.same_work(before) }) {
+                out.push("\"${before.title}\" (${p.id}) is ${state.name()} and cannot change. Give the new one another id")
+            }
+        }
+        if g.ruled_out("${p.title}\n${p.ours}") is .Some(word) { out.push("\"${p.title}\" says \"$word\", which the owner ruled out") }
+        if budget is .Some(most) && p.cost > 0.0 && p.cost > most { out.push("\"${p.title}\" costs ${said_number(p.cost)} and the owner has ${said_number(most)} a month") }
+    }
+    for i in 0..moves.len() { for j in 0..i {
+        if moves[i].id == moves[j].id { out.push("two moves have the same id; ids: ${ids_of(moves, "")}") }
+    } }
+    if per_week is .Some(hours) {
+        for week in 1..=WEEKS {
+            let minutes = 0.0
+            for p in moves { if p.week == week.to_f64() { minutes += p.minutes } }
+            if minutes <= hours * 60.0 { continue }
+            out.push(if moves.len() == 1 {
+                "\"${moves[0].title}\" takes ${said_hours(minutes)} and the owner has ${said_number(hours)} a week. Make it smaller"
+            } else { "the moves that start in week $week take ${said_hours(minutes)} and the owner has ${said_number(hours)} a week. Move one to another week, or make it smaller" })
+        }
+    }
+    out
+}
+
+/// What the one thing that they say to people may not have in it.
+priv fn Growth.wrong_to_say(g: Growth, words: str, theirs: Apart) -> Vec<str> needs { ground.cmem.CMemory, ground.text.Icu } {
+    let out: Vec<str> = []
+    if copied_from(words, theirs.words) is .Some(run) { out.push("\"$run\" stands in the work of a brand that was taken apart. Say it in your own words") }
+    for name in theirs.brands { if core.edges.finder(name).test(words) { out.push("the one thing you say names $name. Say it without them"); break } }
+    if g.ruled_out(words) is .Some(word) { out.push("the one thing you say has \"$word\" in it, which the owner ruled out") }
+    out
+}
+
+priv fn refuse_all(wrong: Vec<str>) fails { core.Refusal } {
+    let each: Vec<str> = []
+    for w in wrong { if !each.contains(w) && each.len() < MOST_PROBLEMS { each.push(w.clone()) } }
+    if each.len() > 0 { fail core.invalid(std.text.join(each, "; "), []) }
+}
+
+/// The first week from now on with this much of the owner's time left in it. `.None` when all of them are full.
+pub fn Growth.week_with_room(g: Growth, minutes: f64, today: str) -> Option<i64> {
+    let per_week: Option<f64> = if g.business is .Some(b) { b.hours_per_week } else { .None }
+    let .Some(plan) = g.plan else { return if per_week is .Some(h) && minutes > h * 60.0 { .None } else { .Some(1) } }
+    let now = std.num.min(WEEKS, std.num.max(1, std.i64.div_floor(core.days.between(plan.starts, today), 7) + 1))
+    for week in now..=WEEKS {
+        let sum = minutes
+        for p in plan.moves { if p.week == week.to_f64() && g.state_of(p) is .Shown | .Feedback | .Yes | .Running { sum += p.minutes } }
+        if per_week is .Some(h) && sum > h * 60.0 { continue }
+        return .Some(week)
+    }
+    .None
+}
+
+/// The next Monday, or today when it is one.
+pub fn next_monday(today: str) -> str {
+    // January 5, 1970 was a Monday.
+    core.days.add(today, std.i64.rem_floor(-core.days.between("1970-01-05", today), 7))
+}
+
+// --- Writing it, adding to it, answering it
+
+/// Writes the plan, or writes it again. What the owner answered stays, and so does what is being made. The answer: the
+/// titles that were in the plan without an answer, and are not in the new one.
+pub fn Growth.set_plan(mut g: Growth, input: std.json.Value, theirs: Apart, today: str) -> Vec<str> needs { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
+    let before = g.plan.clone() ?? Plan { for_whom: .None, say: .None, goal: .None, starts: next_monday(today), moves: [] }
+    let f = core.fields.of(input)
+    let wrong: Vec<str> = []
+    let for_whom = f.text_within("forWhom", "who it is for, in one line", 200)
+    let say = f.text_within("say", "the one thing you say to them, in your own words", 160)
+    let goal = f.optional_text("goal")
+    if goal is .None { goal = if before.goal is .Some(old) { .Some(old.clone()) } else { g.said_goal.clone() } }
+    let starts = f.date_or("starts", .Some(before.starts))
+    let moves: Vec<Planned> = []
+    for i in 0..f.objects("moves", "three to five moves, the first one first", 1, MOST_AT_ONCE) {
+        f.item("moves", i)
+        let others = before.moves.clone()
+        for m in moves { others.push(m.clone()) }
+        moves.push(read_move(mut f, theirs, today, others, mut wrong))
+        f.leave()
+    }
+    for w in f.problems() { wrong.push(w.clone()) }
+    if goal is .None && g.goal is .None { wrong.push("goal is missing: what the plan is for, in the owner's words") }
+    if wrong.len() == 0 && core.days.between(today, starts) < -7 * WEEKS { wrong.push("starts is more than four weeks ago; plan the next four weeks") }
+    if wrong.len() == 0 { wrong = g.wrong_with(moves); wrong.append_cloned(g.wrong_to_say(say, theirs)) }
+    refuse_all(wrong)?
+    let (all, out): (Vec<Planned>, Vec<str>) = ([], [])
+    for m in moves { all.push(g.with_answer(m)) }
+    for old in before.moves {
+        if moves.view_of().any({ m => m.id == old.id }) { continue }
+        if g.state_of(old) is .Shown | .Feedback { out.push(old.title.clone()) } else { all.push(old.clone()) }
+    }
+    g.plan = .Some(.{ for_whom: .Some(for_whom), say: .Some(say), goal, starts, moves: all })
+    out
+}
+
+/// Why no other move goes into the plan now.
+pub fn Growth.too_many_beside(g: Growth, id: str) -> Option<str> {
+    let open: u64 = 0
+    if g.plan is .Some(plan) { for p in plan.moves { if p.id != id && g.state_of(p) is .Shown | .Feedback | .Yes { open += 1 } } }
+    if open < MOST_OPEN { .None } else { .Some("the plan already has $open moves that nobody has started. Finish one, or ask the owner which to leave") }
+}
+
+/// Adds one move, or shows the same one again with what is new. Search, AI answers and results find them one by one.
+pub fn Growth.propose(mut g: Growth, input: std.json.Value, theirs: Apart, today: str) -> str needs { ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
+    let plan = g.plan.clone() ?? Plan { for_whom: .None, say: .None, goal: .None, starts: next_monday(today), moves: [] }
+    let f = core.fields.of(input)
+    let wrong: Vec<str> = []
+    let read = read_move(mut f, theirs, today, plan.moves, mut wrong)
+    for w in f.problems() { wrong.push(w.clone()) }
+    if wrong.len() == 0 { wrong = g.wrong_with([read.clone()]) }
+    if wrong.len() == 0 && g.too_many_beside(read.id) is .Some(why) { wrong.push(why) }
+    refuse_all(wrong)?
+    let p = g.with_answer(read)
+    let at: Option<u64> = .None
+    for i in 0..plan.moves.len() { if plan.moves[i].id == p.id { at = .Some(i) } }
+    let id = p.id.clone()
+    if at is .Some(i) { plan.moves[i] = p } else { plan.moves.push(p) }
+    g.plan = .Some(plan)
+    id
+}
+
+/// The owner's word about one move. `id` can be left out when only one waits.
+pub fn Growth.answer(mut g: Growth, id: Option<str>, input: std.json.Value, today: str) -> (Said, str) needs { ground.text.Icu } fails { core.Refusal, NotNow } {
+    let .Some(plan) = g.plan.clone() else { fail NotNow { why: "There is no plan yet" } }
+    if plan.moves.len() == 0 { fail NotNow { why: "There is no plan yet" } }
+    let waiting = g.planned(.Shown)
+    let found: Option<Planned> = if id is .Some(name) { g.in_plan(name) } else if waiting.len() == 1 { waiting.get_cloned(0) } else { .None }
+    let .Some(p) = found else {
+        fail core.invalid(if id is .Some(name) { "No move '$name' in the plan. Moves: ${ids_of(plan.moves, "none")}" } else { "Name the move. Waiting: ${ids_of(waiting, "none")}" }, [])
+    }
+    let state = g.state_of(p)
+    if state is .Running | .Done | .Dropped { fail core.invalid("\"${p.title}\" is ${state.name()}. ${if state == .Running { "Stop it with mktg grow drop" } else { "Its result is in marketing/GROWTH.md" }}", []) }
+    let f = core.fields.of(input)
+    let said: Said = match f.choice("answer", ["yes", "feedback", "skip"]) { 0 => .Yes, 1 => .Feedback, _ => .Skip }
+    let by = f.person("by", "the person who said it")
+    let words = f.optional_text("words")
+    done_with(f, if said == .Feedback && words is .None { ["words is missing: what they want to change, in their own words"] } else { [] })?
+    for i in 0..plan.moves.len() { if plan.moves[i].id == p.id { plan.moves[i].answer = .Some(.{ said, by: by.clone(), on: today.clone(), words: words.clone() }) } }
+    g.plan = .Some(plan)
+    (said, p.title.clone())
+}
+
+// --- What `marketing/plan.json` and `GET /api/marketing-plan` hold
+
+@derive(std.Json)
+pub struct From { pub brand: Option<str>, pub proof: Vec<Proof> }
+@derive(std.Json)
+pub struct PlannedView { pub id: str, pub title: str, pub source: str, pub from: From, pub ours: str, pub takes: str, pub sign: str, pub stop: str, pub week: f64, pub state: str, pub answer: Option<Answer> }
+@derive(std.Json)
+pub struct Week { pub week: i64, pub from: str, @std.Json(rename: "to") pub until: str, pub moves: Vec<str> }
+/// `state`: "shown" while the owner still has to answer, "change" while the agent has words to work in, else "agreed".
+/// "none" when nobody has written a plan: then it is the goal and what was agreed without one.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PlanView { pub goal: str, pub for_whom: Option<str>, pub say: Option<str>, pub state: str, pub moves: Vec<PlannedView>, pub weeks: Vec<Week> }
+
+pub fn Growth.plan_view(g: Growth) -> Option<PlanView> {
+    let .Some(plan) = g.plan else { return .None }
+    let weeks: Vec<Week> = []
+    for i in 0..WEEKS {
+        let from = core.days.add(plan.starts, 7 * i)
+        let ids: Vec<str> = [p.id.clone() for p in plan.moves if p.week == (i + 1).to_f64() && g.state_of(p) != .Skip]
+        weeks.push(.{ week: i + 1, from: from.clone(), until: core.days.add(from, 6), moves: ids })
+    }
+    .Some(.{
+        goal: if g.goal is .Some(own) { own.outcome.clone() } else { plan.goal.clone() ?? g.said_goal.clone() ?? "" }
+        for_whom: plan.for_whom.clone(), say: plan.say.clone()
+        state: if g.planned(.Feedback).len() > 0 { "change" } else if g.planned(.Shown).len() > 0 { "shown" } else { "agreed" }
+        moves: [PlannedView {
+            id: p.id.clone(), title: p.title.clone(), source: p.source.clone(), from: From { brand: p.brand.clone(), proof: p.proof.clone() }, ours: p.ours.clone(), takes: g.takes(p.needs, p.minutes, p.cost)
+            sign: p.sign.clone(), stop: p.stop.clone(), week: p.week, state: g.state_of(p).name(), answer: p.answer.clone()
+        } for p in plan.moves]
+        weeks
+    })
+}
+
+// --- What the Plan page of Studio shows
+
+/// A move that they agreed to in the chat, beside the plan, as a card like the others.
+priv fn Growth.agreed_alone(g: Growth, m: Move, today: str) -> PlannedView needs { ground.text.Icu } {
+    let e = m.expect
+    let count = ground.rx.of(r"\.$", "").replace_all(capital(e.what), { _ => "" })
+    .{
+        id: m.id.clone(), title: m.name.clone(), source: "own", from: .{ brand: .None, proof: [.{ brand: .None, text: capital(m.why), url: .None, at: m.added_on.clone(), seen: true }] }
+        ours: m.message.say.clone(), takes: g.takes("", m.minutes, m.cost), sign: "$count: from ${core.say.of_total(e.from, e.out_of)} to ${core.say.commas(e.to)} by ${core.days.plain(e.by, today)}."
+        stop: capital(m.stop_if), week: 0.0, state: if m.state == .Measured { "done" } else { "running" }, answer: .None
+    }
+}
+/// The plan, and what they agreed to beside it. `.None` while there is neither a goal nor a move.
+pub fn Growth.plan_shown(g: Growth, today: str) -> Option<PlanView> needs { ground.text.Icu } {
+    let plan = g.plan_view()
+    let aim = if g.goal is .Some(own) { own.aim(today) } else if plan is .Some(p) && p.goal != "" { p.goal.clone() } else { g.said_goal.clone() ?? "" }
+    let alone: Vec<PlannedView> = [g.agreed_alone(m, today) for m in g.moves if m.planned is .None && m.agreed_by is .Some(_) && m.state != .Dropped]
+    if plan is .None && aim == "" && alone.len() == 0 { return .None }
+    let shown = plan ?? PlanView { goal: "", for_whom: .None, say: .None, state: "none", moves: [], weeks: [] }
+    shown.moves.append_move(alone)
+    .Some(PlanView { goal: if aim == "" { "No goal yet" } else { aim }, ..shown })
+}

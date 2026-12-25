@@ -1,0 +1,84 @@
+namespace core.linkedin
+
+fn harbor() -> core.accounts.Account { core.senders.an_account("linkedin", "Ana Harbor", [("person", "7"), ("clientId", "app")], [("token", "a-token-of-harbor"), ("clientSecret", "a-secret-of-harbor")]) }
+fn give(status: u16, body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(status, body)) }
+/// What a reader sees of it: the marks taken away again.
+fn read_back(marked: str) -> str {
+    let plain = ground.rx.of(r"\{hashtag\|\\#\|((?:[^}\\]|\\.)*)\}", "gu").replace_all(marked, { f => "\\#${f.text(marked, 1)}" })
+    ground.rx.of(r"\\([|{}@\[\]()<>#\\*_~])", "g").replace_all(plain, { f => f.text(plain, 1) })
+}
+
+test "LinkedIn's own marks are plain text, and a hashtag stays one" {
+    for (text, marked) in [
+        ("New teas (3) *now*", r"New teas \(3\) \*now\*"), ("#teas #2026 a#b", r"{hashtag|\#|teas} \#2026 a\#b"), ("(#caf\u{e9}_1)", "\\({hashtag|\\#|caf\u{e9}\\_1}\\)"), ("@[Ana](urn:li:person:1)", r"\@\[Ana\]\(urn:li:person:1\)"), ("", "")
+    ] { assert little_text(text) == marked }
+}
+
+test "whatever is written is what a reader sees" {
+    let pieces = ["#", "teas", "caf\u{e9}", " ", "\n", "(", ")", "{", "}", "|", "\\", "*", "_", "~", "@", "<", ">", "[", "]", "2026", "\u{2019}", "\u{1f468}\u{200d}\u{1f469}"]
+    verify.property(seed: 73, trials: 400) { mut t =>
+        let text = ""
+        for _ in 0..t.pick(14) { text.push(pieces[t.pick(pieces.len())]) }
+        read_back(little_text(text)) == text
+    }
+}
+
+/// Parts as LinkedIn names them, from the first byte to the last one, all at this address.
+fn told(parts: [(u64, u64)], to: str) -> std.json.Value {
+    let all: Vec<str> = ["{\"firstByte\":$first,\"lastByte\":$last,\"uploadUrl\":\"$to\"}" for (first, last) in parts]
+    ground.js.or_null("{\"uploadInstructions\":[${std.text.join(all, ",")}]}")
+}
+test "a video goes up only in parts that are the whole of it, in order and over https" {
+    let to = "https://up.example/1"
+    // The last part may be told longer than the file is.
+    let .Some(two) = parts_in(told([(0, 3), (4, 7)], to), 6) else { fail std.NotFound {} }
+    assert [(p.from, p.len) for p in two] == [(0, 4), (4, 2)]
+    for odd in [[(0u64, 3u64), (5, 7)], [(1, 3), (4, 7)], [(4, 7), (0, 3)], [(0, 3), (3, 7)], [(0, 3), (4, 4)]] { assert parts_in(told(odd, to), 6) is .None }
+    assert parts_in(told([(0, 7)], "http://up.example/1"), 6) is .None && parts_in(ground.js.or_null("{}"), 6) is .None
+    assert parts_in(ground.js.or_null("{\"uploadInstructions\":[{\"firstByte\":0,\"lastByte\":1e300,\"uploadUrl\":\"$to\"}]}"), 6) is .None
+}
+
+test "a post that is out has its number in a header, and an answer without one is not sure" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let job = core.senders.a_job(harbor(), core.senders.a_draft("New teas", "{\"visibility\":\"connections\"}"))
+        core.calls.Desk.says(core.calls.made(201, [("x-restli-id", "urn:li:share:5")], ""))
+        assert send(job) == .Out { id: "urn:li:share:5", url: .Some("https://www.linkedin.com/feed/update/urn:li:share:5/") }
+        assert core.calls.Desk.asked()[0].ends_with(" {\"author\":\"urn:li:person:7\",\"commentary\":\"New teas\",\"visibility\":\"CONNECTIONS\",\"distribution\":{\"feedDistribution\":\"MAIN_FEED\",\"targetEntities\":[],\"thirdPartyDistributionChannels\":[]},\"lifecycleState\":\"PUBLISHED\",\"isReshareDisabledByAuthor\":false}")
+        for (status, body, means) in [
+            (201u16, "{}", "may be out: LinkedIn gave an unclear answer (HTTP 201). The post may be out. Look there before you try again.")
+            (426, "{\"message\":\"NONEXISTENT_VERSION\"}", "no: LinkedIn no longer works with this version of mktg. Update mktg, then try again.")
+            (422, "{\"message\":\"Duplicate of a-token-of-harbor\"}", "no: LinkedIn said no: Duplicate of [hidden]")
+        ] {
+            give(status, body)
+            assert core.calls.words(send(job)) == means
+        }
+        // A sign-in whose last day is over is not even tried.
+        let asked = core.calls.Desk.asked().len()
+        job.account.sign_in_until = .Some("1969-12-01T00:00:00.000Z")
+        assert core.calls.words(send(job)) == "no sign-in: LinkedIn ended this sign-in on 1969-12-01. It lasts 60 days. Connect LinkedIn again." && core.calls.Desk.asked().len() == asked
+        assert look_up(job) is .NobodyKnows { .. } && core.calls.Desk.asked().len() == asked
+    } } }
+}
+
+test "a file goes up before the post, and none is posted when it does not arrive" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-linkedin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            let job = core.senders.a_job(harbor(), core.senders.a_draft("New teas", "{}"))
+            job.draft.media = [core.clips.put(tmp.path(), "door.png", core.clips.nothing(100), "image/png", "A red door")?]
+            give(200, "{\"value\":{\"uploadUrl\":\"https://up.example/1\",\"image\":\"urn:li:image:1\"}}")
+            give(201, "")
+            core.calls.Desk.says(core.calls.made(201, [("x-restli-id", "urn:li:share:5")], ""))
+            assert send(job) is .Out { .. }
+            let asked = core.calls.Desk.asked()
+            assert asked[1].starts_with("PUT https://up.example/1 ") && asked[1].ends_with("from 0 for 100") && asked[2].contains("\"content\":{\"media\":{\"id\":\"urn:li:image:1\",\"altText\":\"A red door\"}}")
+            give(200, "{\"value\":{\"uploadUrl\":\"https://up.example/1\",\"image\":\"urn:li:image:1\"}}")
+            give(500, "")
+            assert send(job) is .No { later: .Some(_), .. } && core.calls.Desk.asked().len() == 5
+            // It was changed after somebody looked at it: nobody is asked at all.
+            std.sys.Fs.write(job.draft.media[0].path, core.clips.nothing(99))?
+            assert send(job) is .No { later: .None, sign_in: false, .. } && core.calls.Desk.asked().len() == 5
+        } }
+    }
+}

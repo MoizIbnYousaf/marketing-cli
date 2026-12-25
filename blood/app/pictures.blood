@@ -1,0 +1,203 @@
+/// The pictures of the project that a page shows. How large they are is known before they are drawn, so
+/// nothing moves when they come. They are read beside the window, which never waits for one and only
+/// holds those in sight and the last ones that were.
+namespace studio
+
+/// How large a picture is, and what the window holds of it. Without a width there is nothing to show yet.
+@derive(Copy)
+pub struct Picture { w: f32 = 0.0, h: f32 = 0.0, stamp: u64 = 0, id: ui.ImageId, is: Reading = .Not }
+
+@derive(Copy, Eq)
+pub enum Reading {
+    Not
+    /// The number under which it is being read.
+    Asked { number: u64 }
+    Held
+    /// There is no such file, or nobody can read it.
+    Lost
+}
+
+/// A picture the page shows: its name in the window, its file in the project, and how many pixels of it are enough.
+/// `is_whole`: its file is a whole path, for it lies outside the project, where the person or the talk has it.
+pub struct Wanted { name: str, file: str, wide: u32, high: u32, is_film: bool = false, is_whole: bool = false }
+
+/// On a sharp screen a post shows no picture with more pixels.
+const POST_WIDE: u32 = 1_100
+const POST_HIGH: u32 = 1_200
+/// Thumbnail pixels for calendar preview cards.
+const THUMB_WIDE: u32 = 256
+const THUMB_HIGH: u32 = 192
+/// The window holds so many, unless more are in sight.
+const HELD: u64 = 12
+/// Before Home was drawn nobody knows which cards are in sight, so it takes the pictures of the first ones.
+const FIRST_CARDS: u64 = 4
+
+/// The picture of the business stands on every page: in the side bar, and larger where Home greets.
+pub const LOGO: str = " logo"
+const LOGO_MOST: u32 = 96
+
+/// A path that stays in the project.
+pub fn is_inside(path: str) -> bool { !path.is_empty() && !path.starts_with("/") && !path.split("/").contains("..") }
+
+/// The file of what goes out first with a post. Of a film the window shows the first picture.
+fn Post.picture(p: Post) -> Option<str> { if p.media.get_view(0) is .Some(first) { .Some(first.path.clone()) } else { .None } }
+
+/// The picture of a post, once its size is known.
+pub fn Studio.picture(s: Studio, post: Post) -> Option<Picture> {
+    let .Some(media) = s.media_of(post) else { return .None }
+    let file = media.path
+    if s.pictures.lookup(file) is .Some(p) && p.w > 0.0 { .Some(p) } else { .None }
+}
+
+/// The pictures of this page, or only those in sight and nearly in sight.
+pub fn Studio.wanted(s: Studio, is_near: bool) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    if s.home.project.logo is .Some(logo) && logo.path is .Some(file) { out.push(Wanted { name: LOGO.clone(), file: file.clone(), wide: LOGO_MOST, high: LOGO_MOST }) }
+    for all in s.along.values() { for one in all { out.push(small_file(along_picture(one.path), one.path)) } }
+    let here = s.here()
+    if here == .Home && !s.spoken_in.is_empty() { for l in s.spoken.lines { for name in l.pictures { if is_spoken_name(name) { out.push(small_file(spoken_picture(name), "${s.spoken_in}/$name")) } } } }
+    if here == .Brand {
+        if s.brand.now is .Some(now) { for p in now.shows() { out.push(Wanted { name: shown_as(p.file), file: p.file.clone(), wide: SHOWN_WIDE, high: 2 * SHOWN_HIGH.to_u32() }) } }
+    } else if here == .Home {
+        if s.shows_setup() && s.setup.now is .Some(now) && now.brand.logo is .Some(file) {
+            out.push(Wanted { name: shown_as(file), file: file.clone(), wide: SHOWN_WIDE, high: 2 * SHOWN_HIGH.to_u32() })
+        }
+        for id in s.drawn_cards() {
+            let .Some(post) = s.post(id) else { continue }
+            let .Some(file) = post.picture() else { continue }
+            if (s.is_open(post) || post.status == .Working) && (!is_near || s.is_card_near(id)) { out.push(large(file, post)) }
+        }
+    } else if here is .Canvas { .. } { out = s.canvas_pictures(is_near) } else if here is .Made { .. } {
+        // The list shows them small, and one alone as large as there is room.
+        if s.made() is .Some(m) { if m.kind == "picture" { out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 2 * POST_WIDE, high: 2 * POST_WIDE }) } }
+            else if s.made_now.list is .Some(all) { for m in all.made { if m.kind != "page" { out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 540, high: 540, is_film: m.kind == "video" }) } } }
+    } else if here is .Calendar { at } {
+        let span = span_of(at, s.clock.today())
+        let by = by_day(s.home.posts, s.clock, span.days)
+        let seen_ids = Set.new<u64>()
+        for day in span.days {
+            for idx in by.lookup(day_key(day)) ?? [] {
+                let post = s.home.posts[idx].clone()
+                if seen_ids.contains(post.id) { continue }
+                let .Some(file) = post.picture() else { continue }
+                let _ = seen_ids.insert(post.id)
+                out.push(thumb(file, post))
+            }
+        }
+    } else if here == .Review {
+        if s.review_active_post() is .Some(post) {
+            if s.media_of(post) is .Some(m) { out.push(large(m.path, post)) }
+            for m in post.media { out.push(large(m.path, post)) }
+        }
+        if s.review_next_post() is .Some(next) && next.picture() is .Some(file) { out.push(large(file, next)) }
+    } else if here is .Posts { .. } && s.open_post() is .Some(post) && post.picture() is .Some(file) { out.push(large(file, post)) }
+    out
+}
+
+fn Wanted.path_in(w: Wanted, folder: str) -> str { if w.is_whole { w.file.clone() } else { "$folder/${w.file}" } }
+priv fn small_file(name: str, file: str) -> Wanted { Wanted { name: name.clone(), file: file.clone(), wide: 2 * ALONG.to_u32(), high: 2 * ALONG.to_u32(), is_whole: true } }
+/// Whatever else stands in the talk leads to no file.
+priv fn is_spoken_name(name: str) -> bool { core.requests.is_picture(name) }
+priv fn large(file: str, post: Post) -> Wanted { Wanted { name: file.clone(), file: file.clone(), wide: POST_WIDE, high: POST_HIGH, is_film: post.is_film() } }
+priv fn thumb(file: str, post: Post) -> Wanted { Wanted { name: file.clone(), file: file.clone(), wide: THUMB_WIDE, high: THUMB_HIGH, is_film: post.is_film() } }
+
+priv fn Studio.is_card_near(s: Studio, id: u64) -> bool {
+    if s.near.len() > 0 { s.near.contains(id) } else if s.desk.cards.find_index({ c => c == id }) is .Some(at) { at < FIRST_CARDS } else { false }
+}
+
+/// Which cards are in sight, or no farther from it than the window is high.
+pub fn Studio.look_at_pictures(mut s: Studio, scene: ui.Scene<Msg>) {
+    if s.here() != .Home { return }
+    let tall = scene.vp().h
+    let near = Set.new<u64>()
+    for id in s.drawn_cards() { if scene.rect_of(card_id(id)) is .Some(at) && at.y < 2.0 * tall && at.y + at.h > -tall { let _ = near.insert(id) } }
+    s.near = move near
+}
+
+/// Asks how large the pictures of the page are. One in sight whose file has changed is read again.
+pub fn Studio.measure_pictures(mut s: Studio) needs { Disk } {
+    let .Some(folder) = s.home.project.root else { return }
+    let near = [one.name.clone() for one in s.wanted(true)]
+    for one in s.wanted(false) {
+        let was = s.pictures.lookup(one.name)
+        if s.measuring.contains(one.name) || (was is .Some(_) && !near.contains(one.name)) { continue }
+        if !one.is_whole && !is_inside(one.file) { if was is .None { s.measured(one.name, 0, 0.0, 0.0) }; continue }
+        let _ = s.measuring.insert(one.name.clone())
+        if one.is_film { let _ = s.films.insert(one.name.clone()) }
+        Disk.want(.Measure { name: one.name.clone(), path: one.path_in(folder), stamp: if was is .Some(p) { .Some(p.stamp) } else { .None } })
+    }
+}
+
+/// A film says how large it is only once its first picture was read.
+pub fn Studio.measured(mut s: Studio, name: str, stamp: u64, w: f32, h: f32) {
+    let _ = s.measuring.remove(name)
+    let is_there = stamp != 0 && (w > 0.0 || s.films.contains(name))
+    let id = if s.pictures.lookup(name) is .Some(p) { p.id } else { ui.ImageId.none() }
+    let _ = s.pictures.insert(name.clone(), Picture { w, h, stamp, id, is: if is_there { .Not } else { .Lost } })
+    s.news += 1
+}
+
+/// Notes what is in sight now, and gives back what the window may forget for it.
+pub fn Studio.keep_near(mut s: Studio, near: Vec<Wanted>) -> Vec<ui.ImageId> {
+    let now: Vec<str> = []
+    for one in near { if !now.contains(one.name) { now.push(one.name.clone()) } }
+    let before = [name.clone() for name in s.kept_pictures if !now.contains(name)]
+    let too_many = before.len() - std.num.min(before.len(), HELD - std.num.min(HELD, now.len()))
+    let gone: Vec<ui.ImageId> = []
+    for i in 0..too_many {
+        let .Some(p) = s.pictures.lookup(before[i]) else { continue }
+        gone.push(p.id)
+        let _ = s.pictures.insert(before[i].clone(), Picture { id: ui.ImageId.none(), is: .Not, ..p })
+    }
+    s.kept_pictures = before.slice(too_many, before.len())
+    for name in now { s.kept_pictures.push(name.clone()) }
+    gone
+}
+
+/// Asks for the pictures in sight that the window does not hold.
+pub fn Studio.ask_pictures(mut s: Studio, mut window: ui.Window) needs { ui.WindowHost, Views } {
+    let .Some(folder) = s.home.project.root else { return }
+    let near = s.wanted(true)
+    for id in s.keep_near(near) { window.release_image(id) }
+    for one in near {
+        let .Some(p) = s.pictures.lookup(one.name) else { continue }
+        if p.is != .Not { continue }
+        let number = Views.ask_picture(std.bytes.of_str(one.path_in(folder)).view_of(), one.wide, one.high)
+        let _ = s.pictures.insert(one.name.clone(), Picture { is: .Asked { number }, ..p })
+    }
+}
+
+/// Gives the window a picture that was read: "picture <number> <wide> <high>".
+pub fn Studio.take_picture(mut s: Studio, mut window: ui.Window, line: str) needs { ui.WindowHost, Views } {
+    let said = [(try std.num.parse_u64(word)).ok() ?? 0 for word in line.split(" ")]
+    if said.len() != 4 { return }
+    let (number, wide, high) = (said[1], said[2], said[3])
+    let pixels = Vec.filled<u8>(wide * high * 4, 0)
+    let is_read = Views.take_picture(number, mut pixels)
+    for name in s.pictures.keys() {
+        // The file may have changed since then, and a newer one been asked for.
+        let .Some(p) = s.pictures.lookup(name) else { continue }
+        if p.is != (.Asked { number }) { continue }
+        let id = if is_read { window.replace_image(p.id, pixels, wide, high) } else { ui.ImageId.none() }
+        s.put_picture(name, id, wide.to_f32(), high.to_f32())
+        return
+    }
+}
+
+/// A picture as the window holds it now, or not at all. The size of a film comes with it.
+pub fn Studio.put_picture(mut s: Studio, name: str, id: ui.ImageId, wide: f32, high: f32) {
+    let .Some(p) = s.pictures.lookup(name) else { return }
+    let (w, h): (f32, f32) = if id.is_none() { (0.0, 0.0) } else if p.w > 0.0 { (p.w, p.h) } else { (wide, high) }
+    let _ = s.pictures.insert(name.clone(), Picture { w, h, id, is: if id.is_none() { .Lost } else { .Held }, ..p })
+    if !s.kept_pictures.contains(name) { s.kept_pictures.push(name.clone()) }
+    s.news += 1
+}
+
+/// A picture does not round its own corners, so the box around it cuts them. Where it is clear, the ground shows.
+pub fn round_picture(mut v: ui.View<Msg>, look: Look, name: str, picture: Picture, size: ui.Size, radius: f32) {
+    let shape = v.style(ui.Style { bg: .Some(look.soft), radius, clip_children: true })
+    v.col("round", ui.Box { style: shape, w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        if !name.is_empty() { v.describe(0u8, name) }
+        v.image("picture", size, picture.id)
+    }
+}

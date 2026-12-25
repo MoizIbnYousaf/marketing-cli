@@ -1,0 +1,61 @@
+/// Pictures out of a film, spread evenly over it, for an agent or a person that has to look for what may not be shown,
+/// and what can be measured about how it reads on a phone without its sound.
+namespace core.sheets
+
+pub struct Order { pub path: str, pub folder: str, pub count: u64 = 12, pub width: u64 = 390, pub cuts: bool = false }
+
+pub struct Made { pub privacy: str, pub mobile: str, pub cut_frames: u64 }
+
+const SAMPLE_MS: u64 = 60_000
+
+/// Each picture, two sheets with all of them, and with `cuts` one for each change of scene.
+pub fn Order.made(o: Order, seconds: f64) -> Made needs { core.media.Tools } fails { core.Refusal } {
+    ground.files.make_folder(o.folder, 0o777) catch { std.sys.IoError { kind, .. } => fail core.io(o.folder, core.disk.why(kind)) }
+    let evenly = "fps=${std.text.fmt_f64_fixed(o.count.to_f64() / std.f64.max(0.5, seconds), 4)}"
+    let made = Made { privacy: std.path.join(o.folder, "privacy-sheet.png"), mobile: std.path.join(o.folder, "mobile-sheet.png"), cut_frames: 0 }
+    ran(["-y", "-i", o.path.clone(), "-vf", evenly.clone(), "-frames:v", "${o.count}", std.path.join(o.folder, "frame-%02d.png")]) catch {
+        Failed { why } => fail broken("Frame extraction failed. $why", ["Check the video stream and the output directory."], 4)
+    }
+    for (width, across, to) in [(480u64, 4u64, made.privacy.clone()), (o.width, 2u64, made.mobile.clone())] {
+        ran(["-y", "-i", o.path.clone(), "-vf", "$evenly,scale=$width:-1,tile=${across}x${(o.count + across - 1) / across}", "-frames:v", "1", to.clone()]) catch {
+            Failed { why } => fail broken("Failed to generate ${std.path.file_name(to) ?? to}: $why", [], 1)
+        }
+    }
+    if o.cuts {
+        // One picture a second after the filter, so that each cut is written once by every version of FFmpeg.
+        let frame = ground.rx.of(r"^frame=\s*(\d+)$", "")
+        ran_with(["-y", "-nostats", "-progress", "pipe:1", "-i", o.path.clone(), "-vf", "select='gt(scene,0.3)',setpts=N/TB", "-r", "1", std.path.join(o.folder, "cut-%02d.png")], { line =>
+            if frame.first(line, 0) is .Some(f) { made.cut_frames = ground.text.count(f.text(line, 1)) ?? made.cut_frames }
+        }) catch { Failed { why } => fail broken("Scene detection failed. $why", ["Check the video file and FFmpeg build."], 4) }
+    }
+    made
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct Crop { pub w: u64, pub h: u64, pub x: u64, pub y: u64 }
+
+/// What is left of the picture without a border, as FFmpeg sees it at the end of the film. `.None`: it saw none.
+pub fn crop(p: core.media.Probe) -> Option<Crop> needs { core.media.Tools } fails { core.Refusal } {
+    let found = ground.rx.of(r"crop=(\d+):(\d+):(\d+):(\d+)", "")
+    let last: Option<Crop> = .None
+    // It says something about every picture, which can be more than a computer wants to hold.
+    let done = try ran_with(["-hide_banner", "-i", p.file.clone(), "-vf", "cropdetect=24:16:0", "-f", "null", "-"], { line =>
+        for f in found.all(line) {
+            let n: Vec<u64> = [ground.text.count(f.text(line, i)) ?? 0 for i in 1..5]
+            last = .Some(Crop { w: n[0], h: n[1], x: n[2], y: n[3] })
+        }
+    })
+    let why = match done { .Err(Failed { why }) => why, .Ok(_) => "" }
+    if done.is_err() || p.video is .None { fail broken(ground.text.trim("Readability analysis requires a decodable video stream. $why"), ["Check the video file and cropdetect support."], 4) }
+    last
+}
+/// A border is more than a twentieth of the picture.
+pub fn Crop.is_border(c: Crop, v: core.media.Picture) -> bool { c.w.to_f64() < v.width.to_f64() * 0.94 || c.h.to_f64() < v.height.to_f64() * 0.94 }
+
+struct Failed { why: str }
+priv fn ran(args: [str]) needs { core.media.Tools } fails { Failed } { ran_with(args, { _ => () })? }
+priv fn ran_with(args: [str], line: |str| -> () from { line }) needs { core.media.Tools } fails { Failed } {
+    let r = ground.programs.heard("ffmpeg", args, SAMPLE_MS, line)
+    if r.code != .Some(0) { fail Failed { why: if r.timed_out { "it took longer than ${SAMPLE_MS / 1_000} seconds" } else { ground.programs.last_of(ground.text.trim(r.err), 300) } } }
+}
+priv fn broken(message: str, fixes: Vec<str>, exit: u8) -> core.Refusal { core.Refusal { code: "FFMPEG_ERROR", exit, message: message.clone(), fixes: fixes.clone() } }

@@ -1,0 +1,74 @@
+/// The proof that marketing-cli wrote a file: its hash is on the list of all that was ever published, or it is the same
+/// as in this package. Whatever is on no list may be somebody's work, and stays.
+namespace core.published
+
+/// What marketing-cli is on this computer. `package`: the folder of this version. `list`: what `src/data/published-files.json` holds.
+pub struct Ours { pub package: str, pub version: str, pub list: std.json.Value }
+
+/// `current`: every file is the one of this version, and none is missing.
+pub enum Verdict { Ours { current: bool }, Not { why: str } }
+
+pub fn Ours.has(o: Ours, skill: str) -> bool needs { std.sys.Fs } { core.disk.exists("${o.package}/skills/$skill/SKILL.md") }
+/// The skills of this version.
+pub fn Ours.skills(o: Ours) -> Vec<str> needs { std.sys.Fs } { [name.clone() for name in core.disk.names_or_none("${o.package}/skills") if o.has(name)] }
+/// Those of every version.
+pub fn Ours.skills_ever(o: Ours) -> Vec<str> needs { std.sys.Fs } {
+    let out = core.shape.names(core.shape.child(o.list, "skills"))
+    for name in o.skills() { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+pub fn Ours.agents_ever(o: Ours) -> Vec<str> { core.shape.names(core.shape.child(o.list, "agents")) }
+
+/// As in `scripts/published-files.mjs`.
+priv fn hash(path: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } { ground.hash.sha256(std.sys.Fs.read(path)?)[0..16].clone() }
+
+struct Entry { rel: str, is_file: bool }
+
+/// All that is in a folder. No link is entered. The files that Finder leaves are nobody's work.
+priv fn inside(dir: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Entry> = []
+    let folders: Vec<str> = [""]
+    while folders.len() > 0 {
+        let at = folders.pop() ?? break
+        for e in std.sys.Fs.list("$dir/$at")? {
+            if e.kind == .Dir { folders.push("$at${e.name}/") } else if e.name != ".DS_Store" { out.push(.{ rel: "$at${e.name}", is_file: e.kind == .File }) }
+        }
+    }
+    out.sort_by({ a, b => a.rel.cmp(b.rel) })
+    out
+}
+
+/// Old versions copied themselves over older ones, so one folder may hold files of several.
+pub fn Ours.skill(o: Ours, dir: str, name: str) -> Verdict needs { ground.hash.CommonCrypto, std.sys.Fs } { o.looked(dir, name) catch { std.sys.IoError { kind, .. } => unread(kind) } }
+
+priv fn Ours.looked(o: Ours, dir: str, name: str) -> Verdict needs { ground.hash.CommonCrypto, std.sys.Fs } fails { std.sys.IoError } {
+    let there = std.sys.Fs.lstat(dir)?
+    if there.kind is .Symlink { return .Not { why: "it is a link to another folder" } }
+    if !(there.kind is .Dir) { return .Not { why: "it is no folder" } }
+    let ever = core.shape.child(core.shape.child(o.list, "skills"), name)
+    let today = "${o.package}/skills/$name"
+    let has = if o.has(name) { inside(today)? } else { [] }
+    let found = inside(dir)?
+    if found.is_empty() { return .Not { why: "it is empty" } }
+    let same: u64 = 0
+    for e in found {
+        if !e.is_file { return .Not { why: "${e.rel} is a link or a special file" } }
+        let sum = hash("$dir/${e.rel}")?
+        let is_here = has.view_of().any({ h => h.rel == e.rel })
+        if is_here && hash("$today/${e.rel}")? == sum { same += 1; continue }
+        if core.shape.texts(ever, e.rel).contains(sum) { continue }
+        let is_known = is_here || ever.get_view(e.rel) is .Some(_)
+        return .Not { why: "${e.rel} ${if is_known { "is not a version marketing-cli published" } else { "did not come from marketing-cli" }}" }
+    }
+    .Ours { current: same == found.len() && same == has.len() }
+}
+
+/// The file of an agent, as versions up to 0.10 copied them.
+pub fn Ours.agent(o: Ours, path: str, name: str) -> Verdict needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.lstat(path)?.kind is .File) { return .Not { why: "it is a link or a folder" } }
+        let sum = hash(path)?
+        if core.shape.texts(core.shape.child(o.list, "agents"), name).contains(sum) { .Ours { current: false } } else { .Not { why: "it is not a version marketing-cli published" } }
+    } catch { std.sys.IoError { kind, .. } => unread(kind) }
+}
+priv fn unread(kind: std.sys.IoKind) -> Verdict { .Not { why: "it could not be read (${core.disk.why(kind)})" } }

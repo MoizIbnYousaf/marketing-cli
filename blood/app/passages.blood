@@ -1,0 +1,226 @@
+/// The six things the CMO can put on the Notebook. Every word goes in as text, and every number is
+/// today's.
+namespace studio
+
+pub fn passage(s: Studio, mut v: ui.View<Msg>, nth: u64, of: Passage, on: Sheet) {
+    let look = s.look
+    let list = "passage-$nth"
+    match of {
+        .Words { title, lines } => block(mut v, look, list, title, "", 44.0) { mut v => up_to_many(s, mut v, list, lines.len()) { mut v, i => stated_line(look, mut v, i, lines[i], on) } }
+        .Numbers { title, numbers } => block(mut v, look, list, title, "", 44.0) { mut v => figures(s, mut v, list, numbers, on.room) }
+        .Line { title, number, points, marks } => block(mut v, look, list, title, "", 44.0) { mut v => course(s, mut v, list, number, points, marks, on.room) }
+        .Beside { title, them, rows } => block(mut v, look, list, title, "", 44.0) { mut v => rested(look, mut v, "table", sources_of(rows), on, 4.0, 0.0) { mut v => side_by_side(s, mut v, list, them, rows, on) } }
+        .Heard { title, quotes } => block(mut v, look, list, title, "", 44.0) { mut v => up_to_many(s, mut v, list, quotes.len()) { mut v, i => heard_said(look, mut v, i, quotes[i], on) } }
+        .Doing { title, moves } => block(mut v, look, list, title, "", 44.0) { mut v => doing(s, mut v, list, moves, on.room) }
+    }
+}
+
+priv fn stated_line(look: Look, mut v: ui.View<Msg>, nth: u64, line: Stated, on: Sheet) {
+    let says: Vec<Bit> = [Bit { text: line.text.clone(), ink: look.ink }]
+    if line.old { says.push(Bit { text: OLD, ink: look.ink_3, pt: 13.0 }) }
+    v.col("line-$nth", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if nth > 0 { 4.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+        rested(look, mut v, "in", line.proof, on, 4.0, 0.0) { mut v => flow(mut v, "says", says, on.room, 15.0, 23.0, .Pretty) }
+    }
+}
+
+/// A number as it is said, or that nobody measured it.
+priv fn said_number(of: std.json.Value) -> str { counted(of) ?? "not measured" }
+
+priv fn figures(s: Studio, mut v: ui.View<Msg>, list: str, all: Vec<Figure>, room: f32) {
+    let look = s.look
+    let (first, end) = s.part_of(list, all.len())
+    let n = end - first
+    let across = std.num.min(std.num.max(((room + 28.0) / 196.0).to_u64(), 1), std.num.max(n, 1))
+    let wide = (room - 28.0 * (across - 1).to_f32()) / across.to_f32()
+    v.col("numbers", ui.Box { w: .Fill, h: .Hug, gap: 20.0 }) { mut v =>
+        for from in 0..(n + across - 1) / across {
+            v.row("row-$from", ui.Box { w: .Fill, h: .Hug, gap: 28.0 }) { mut v =>
+                for i in first + from * across..first + std.num.min((from + 1) * across, n) {
+                    let one = all[i].clone()
+                    v.col("number-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                        let is_known = counted(one.value) is .Some(_)
+                        flow(mut v, "value", [Bit { text: said_number(one.value), ink: if is_known { look.ink } else { look.ink_3 }, face: if is_known { TITLE } else { TEXT } }], wide, if is_known { 26.0 } else { 16.0 }, 32.0)
+                        flow(mut v, "name", [Bit { text: one.name.clone(), ink: look.ink }], wide, 14.0, LINE)
+                        if one.at is .Some(at) {
+                            let before = if counted(one.before) is .Some(was) { "$was the time before. " } else { "" }
+                            flow(mut v, "when", [Bit { text: "${before}Counted ${s.clock.plain_day(at)}", ink: look.ink_3 }], wide, 13.0, LINE)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    other_parts(s, mut v, list, all.len())
+}
+
+/// The line of a graph is made of so many strokes at most.
+const STROKES: u64 = 240
+const GRAPH: f32 = 72.0
+/// The numbers of the marks stand over the graph.
+const OVER_GRAPH: f32 = 20.0
+
+/// The days a course goes over.
+@derive(Copy)
+priv struct Days { from: f32, long: f32 }
+
+priv fn Clock.days_of(c: Clock, points: Vec<Point>) -> Days {
+    let from = c.nth_day(points[0].on)
+    Days { from, long: c.nth_day(points[points.len() - 1].on) - from }
+}
+priv fn Clock.nth_day(c: Clock, at: str) -> f32 { if c.day_named(at) is .Some(day) { std.time.days_from_civil(day).to_f32() } else { 0.0 } }
+
+/// Where a day stands along them, from 0 to 1.
+priv fn Clock.along(c: Clock, days: Days, at: str) -> f32 { std.f32.max(0.0, std.f32.min(1.0, (c.nth_day(at) - days.from) / (if days.long > 0.0 { days.long } else { 1.0 }))) }
+
+/// How a number went, with a line where something happened.
+priv fn course(s: Studio, mut v: ui.View<Msg>, list: str, of: Figure, points: Vec<Point>, marks: Vec<Mark>, room: f32) {
+    let look = s.look
+    if points.len() < 2 { flow(mut v, "alone", [Bit { text: "${of.name}: ${said_number(of.value)}", ink: look.ink_3 }], room, 14.0, LINE); return }
+    let (first, last) = (points[0].clone(), points[points.len() - 1].clone())
+    v.col("course", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        flow(mut v, "now", [Bit { text: number(last.value), ink: look.ink, face: TITLE, pt: 26.0 }, Bit { text: " ${of.name}", ink: look.ink }], room, 14.0, 32.0)
+        v.spacer("over", .Fill, .Fixed(26.0 - OVER_GRAPH))
+        graph(s, mut v, of.name, points, marks, s.part_of(list, marks.len()), room)
+        v.row("days", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            small(mut v, "first", "${s.clock.plain_day(first.on)} · ${number(first.value)}", look.ink_3)
+            v.row("last", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", s.clock.plain_day(last.on), TEXT, 13.0, look.ink_3) }
+        }
+        if marks.len() == 0 { return }
+        v.spacer("over-marks", .Fill, .Fixed(12.0))
+        up_to_many(s, mut v, list, marks.len()) { mut v, i => a_mark(s, mut v, i, marks[i], room) }
+    }
+}
+
+priv fn graph(s: Studio, mut v: ui.View<Msg>, name: str, points: Vec<Point>, marks: Vec<Mark>, shown: (u64, u64), room: f32) {
+    let look = s.look
+    // A line of thousands of days is as good with a few hundred of them.
+    let step = (points.len() + STROKES - 1) / STROKES
+    let kept = [points[i].clone() for i in 0..points.len() if i % step == 0 || i == points.len() - 1]
+    let days = s.clock.days_of(points)
+    let most: f64 = 0.0
+    for p in kept { if p.value > most { most = p.value } }
+    let span = if most > 0.0 { most } else { 1.0 }
+    // In a picture of 24 by 100 the line keeps three from the top and from the bottom.
+    let spots = [ui.canvas.Pt.new(room * s.clock.along(days, p.on), GRAPH * (3.0 + (1.0 - std.f32.max(0.0, (p.value / span).to_f32())) * 18.0) / 24.0) for p in kept]
+    v.stack("graph", ui.Box { w: .Fill, h: .Fixed(OVER_GRAPH + GRAPH) }) { mut v =>
+        v.describe(0u8, "$name: ${std.text.join(["${number(p.value)} on ${s.clock.plain_day(p.on)}" for p in kept], ", ")}")
+        for i in shown.0..shown.1 {
+            let left = std.f32.min(room - 1.0, room * s.clock.along(days, marks[i].on))
+            v.row("mark-$i", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.col("line", ui.Box { w: .Fixed(1.0), h: .Fill, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fill, h: .Fill }) }
+                v.row("nth", ui.Box { w: .Hug, h: .Fixed(14.0), align: .Center }) { mut v => words(mut v, "is", "${i + 1}", TEXT, 12.0, look.ink_3) }
+            }
+        }
+        v.col("drawn", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: OVER_GRAPH, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.canvas_static("line", ui.Size { w: room, h: GRAPH }) { mut c =>
+                for i in 1..spots.len() { c.line(spots[i - 1], spots[i], ui.canvas.StrokeStyle { width: 1.5, ink: look.ink, caps: ui.CAP_ROUND }) }
+            }
+        }
+    }
+}
+
+priv fn a_mark(s: Studio, mut v: ui.View<Msg>, nth: u64, of: Mark, room: f32) {
+    v.row("mark-$nth", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("nth", ui.Box { w: .Fixed(18.0), h: .Fixed(LINE), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => words(mut v, "is", "${nth + 1}.", TEXT, 12.0, s.look.ink_3) }
+        v.col("says", ui.Box { w: .Fixed(room - 18.0), h: .Hug }) { mut v =>
+            flow(mut v, "is", [Bit { text: "${s.clock.plain_day(of.on)} ", ink: s.look.ink_3, pt: 13.0 }, Bit { text: of.text.clone(), ink: s.look.ink }], room - 18.0, 14.0, LINE)
+        }
+    }
+}
+
+/// Each source once, however many cells rest on it.
+priv fn sources_of(rows: Vec<Compared>) -> Vec<Proof> {
+    let out: Vec<Proof> = []
+    let has: std.BTreeSet<str> = std.BTreeSet.new()
+    for row in rows {
+        let cells: Vec<Option<Proven>> = [row.you.clone()]
+        for cell in row.them { cells.push(cell.clone()) }
+        for cell in cells {
+            if cell is .Some(one) && !has.contains(one.proof.source) {
+                let _ = has.insert(one.proof.source.clone())
+                out.push(Proof { text: "", ..one.proof.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// A column of a table is never narrower than this. Then each row is a small list of its own.
+const LEAST_COLUMN: f32 = 80.0
+
+priv fn side_by_side(s: Studio, mut v: ui.View<Msg>, list: str, them: Vec<str>, rows: Vec<Compared>, on: Sheet) {
+    let look = s.look
+    let who: Vec<str> = ["You"]
+    for name in them { who.push(name.clone()) }
+    let wide = on.room / (who.len() + 1).to_f32()
+    let is_list = on.is_narrow || wide < LEAST_COLUMN
+    v.col("beside", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if !is_list {
+            v.row("who", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                v.spacer("corner", .Fixed(wide), .Fixed(LINE))
+                for i in 0..who.len() { side_cell(mut v, "who-$i", Bit { text: who[i].clone(), ink: look.ink_3 }, wide, 16.0) }
+            }
+            line(mut v, "under-who", look)
+        }
+        up_to_many(s, mut v, list, rows.len()) { mut v, n =>
+            if is_list { as_list(look, mut v, "row-$n", who, rows[n], on.room) } else { as_row(look, mut v, "row-$n", who.len(), rows[n], wide) }
+            line(mut v, "under-$n", look)
+        }
+    }
+}
+
+/// Words in a column of a table. `free` is what it keeps from the next one.
+priv fn side_cell(mut v: ui.View<Msg>, key: str, of: Bit, wide: f32, free: f32 = 0.0) {
+    v.col(key, ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => flow(mut v, "is", [of.clone()], wide - free, 14.0, LINE) }
+}
+
+/// What a row says of the one at `i`. The first is the person's own company.
+priv fn Compared.at(row: Compared, look: Look, i: u64) -> Bit {
+    let of: Option<Proven> = if i == 0 { row.you.clone() } else { row.them.get_cloned(i - 1) ?? .None }
+    let face = if i == 0 { STRONG } else { TEXT }
+    if of is .Some(is) { Bit { text: is.text.clone(), ink: look.ink, face } } else { Bit { text: "could not look", ink: look.ink_3, face } }
+}
+
+priv fn as_row(look: Look, mut v: ui.View<Msg>, key: str, n: u64, row: Compared, wide: f32) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+        side_cell(mut v, "name", Bit { text: row.name.clone(), ink: look.ink_3 }, wide, 16.0)
+        for i in 0..n { side_cell(mut v, "who-$i", row.at(look, i), wide, 16.0) }
+    }
+}
+
+priv fn as_list(look: Look, mut v: ui.View<Msg>, key: str, who: Vec<str>, row: Compared, room: f32) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+        side_cell(mut v, "name", Bit { text: row.name.clone(), ink: look.ink_3 }, room)
+        for i in 0..who.len() {
+            v.row("who-$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                side_cell(mut v, "name", Bit { text: who[i].clone(), ink: look.ink_3 }, 96.0)
+                side_cell(mut v, "says", row.at(look, i), room - 108.0)
+            }
+        }
+    }
+}
+
+priv fn heard_said(look: Look, mut v: ui.View<Msg>, nth: u64, quote: Proof, on: Sheet) {
+    rested(look, mut v, "quote-$nth", [Proof { text: "", ..quote.clone() }], on, 4.0, 0.0) { mut v =>
+        in_stack(mut v, "says", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => lead(mut v, "is", quote.text, on.room - 18.0, look.ink) }
+            in_column(mut v, "line", ui.Box { w: .Fill, h: .Fill }) { mut v => v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fixed(2.0), h: .Fill }) }
+        }
+    }
+}
+
+priv fn doing(s: Studio, mut v: ui.View<Msg>, list: str, moves: Vec<Going>, room: f32) {
+    let look = s.look
+    if moves.len() == 0 { paragraph(mut v, "none", "Nothing is going on right now.", look.ink_3); return }
+    v.col("moves", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        up_to_many(s, mut v, list, moves.len()) { mut v, i => going(look, mut v, "move-$i", moves[i], room) }
+    }
+}
+
+priv fn going(look: Look, mut v: ui.View<Msg>, key: str, one: Going, room: f32) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        a_title(mut v, "title", one.title, STRONG, .Full, room, look.ink, if one.planned is .Some(id) { .Some(.Go { to: "/plan/$id" }) } else { .None })
+        if one.so_far is .Some(far) { flow(mut v, "so-far", [Bit { text: far.clone(), ink: look.ink }], room, 14.0, LINE) }
+        flow(mut v, "sign", [Bit { text: "Worked when: ${one.sign}", ink: look.ink_3 }], room, 13.0, LINE)
+    }
+}

@@ -1,0 +1,113 @@
+/// The searches somebody saved in OpenSEO, put into `brand/keyword-plan.md` as one section. Each time it takes the place
+/// of the one before, and whatever the person wrote around it stays.
+namespace core.seo
+
+/// What a skill leaves there after it asked OpenSEO.
+pub const SAVED: str = ".seo/keywords-sync.json"
+const PLAN: str = "brand/keyword-plan.md"
+const MOST_SAVED: u64 = 500
+/// What a sync wrote, and no line more: the person may have gone on writing right below the table.
+const SECTION: str = r"\n## OpenSEO Sync \([^\n]*\)\n\s*(?:Synced from OpenSEO [^\n]*\n\s*)?(?:\|[^\n]*(?:\n|$))*"
+
+struct Saved { priv at: str, priv rows: Vec<std.json.Value> }
+
+/// What is wrong with one of them.
+priv fn wrong_saved(row: std.json.Value, name: str) -> Vec<str> {
+    if !core.shape.is_object(row) { return ["$name must be an object"] }
+    let out: Vec<str> = []
+    let words = ground.text.trim(core.shape.said(row, "keyword"))
+    if words == "" { out.push("$name.keyword must be a non-empty string") }
+    if ground.text.units(words) > 200 { out.push("$name.keyword exceeds 200 chars") }
+    for key in ["keyword", "intent", "priority", "cluster", "notes"] {
+        let .Some(v) = row.get_view(key) else { continue }
+        let .Some(text) = v.as_str() else { if key != "keyword" { out.push("$name.$key must be a string") }; continue }
+        // One row of a table is one line.
+        if ground.rx.of(r"\p{Cc}", "u").test(ground.text.trim(text)) { out.push("$name.$key contains control characters") }
+    }
+    for key in ["volume", "kd", "cpc"] { if row.get_view(key) is .Some(_) && !(core.shape.number(row, key) is .Some(n) && n >= 0.0) { out.push("$name.$key must be a non-negative number") } }
+    out
+}
+
+priv fn saved(root: str) -> Saved needs { std.sys.Fs } fails { core.Refusal } {
+    let given = core.project.read_json(root, SAVED) catch { core.Refusal { .. } => fail core.invalid("$SAVED is not valid JSON", ["Inspect the file, then re-run sync"]) }
+    let .Some(v) = given else {
+        fail core.not_found(SAVED, [
+            "Run /openseo or /keyword-research to produce a sync payload from OpenSEO saved keywords"
+            "Or create the file manually: {\"version\":1,\"syncedAt\":\"<iso>\",\"keywords\":[{\"keyword\":\"...\"}]}"
+        ])
+    }
+    let wrong: Vec<str> = []
+    if core.shape.number(v, "version") != .Some(1.0) { wrong.push("sync payload must declare version: 1") }
+    let at = core.shape.said(v, "syncedAt")
+    if core.days.moment(at) is .None { wrong.push("sync payload missing syncedAt (ISO timestamp)") }
+    if !(core.shape.child(v, "keywords") is .List { .. }) { wrong.push("sync payload keywords must be an array") }
+    let rows = core.shape.list(v, "keywords")
+    if rows.len() > MOST_SAVED { wrong.push("sync payload has ${rows.len()} keywords, and one sync takes at most $MOST_SAVED. Split it into batches") }
+    for i in 0..std.num.min(rows.len(), MOST_SAVED) { for w in wrong_saved(rows[i], "keywords[$i]") { if wrong.len() < 12 { wrong.push(w.clone()) } } }
+    if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, ". "), ["Fix $SAVED and run it again"]) }
+    Saved { at, rows }
+}
+
+priv fn cell(words: str) -> str { words.replace("|", "\\|") }
+priv fn first_cell(row: std.json.Value) -> str { "\n| ${cell(ground.text.trim(core.shape.said(row, "keyword")))} |" }
+priv fn section_of(s: Saved) -> str {
+    let out = "## OpenSEO Sync (${ground.text.first_units(s.at, 10)})\n\nSynced from OpenSEO saved keywords at ${s.at}. Regenerate with `mktg seo sync-keywords --confirm`; this section is replaced atomically on each sync.\n\n| Keyword | Intent | Volume | KD | CPC | Priority | Cluster |\n| ------- | ------ | -----: | --: | --: | -------- | ------- |"
+    for r in s.rows {
+        out.push(first_cell(r))
+        out.push(" ${cell(core.shape.text(r, "intent") ?? "unknown")} |")
+        for key in ["volume", "kd", "cpc"] { out.push(" ${if r.get_view(key) is .Some(_) { ground.js.compact(core.shape.child(r, key)) } else { "unknown" }} |") }
+        for key in ["priority", "cluster"] { out.push(" ${cell(core.shape.text(r, key) ?? "\u{2014}")} |") }
+    }
+    out.push("\n")
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Synced {
+    pub keywords: u64
+    pub added: u64
+    /// "preview" or "merged".
+    pub action: str
+    pub replaces_existing_section: bool
+    pub section: str
+    pub keyword_plan: str
+    @std.Json(omit_empty) pub needs_confirm: Option<bool> = .None
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+    @std.Json(omit_empty) pub hint: Option<str> = .None
+}
+
+@derive(Copy)
+pub struct Apply { pub sure: bool = false, pub dry: bool = false }
+
+pub fn sync(root: str, mode: Apply) -> Synced needs { ground.files.Turns } fails { core.Refusal } {
+    let s = saved(root)?
+    TURN.run(root, mode.dry || !mode.sure, { =>
+        let .Some(file) = core.brand.find("keyword-plan.md") else { fail core.not_found(PLAN, []) }
+        let plan = core.brand.state(root, file)?
+        if !plan.exists { fail core.not_found(PLAN, ["Run mktg init to scaffold brand files, or /keyword-research to build the plan first"]) }
+        if plan.blank { fail core.invalid("$PLAN is still template content - refusing to merge into a template", ["Run /keyword-research or /openseo to populate the plan first"]) }
+        let l = linked(root)?
+        let section = section_of(s)
+        let old = ground.rx.of(SECTION, "").first(plan.text, 0)
+        let before = if old is .Some(f) { f.text(plan.text, 0) } else { "" }
+        let added = [r.clone() for r in s.rows if !before.contains(first_cell(r))].len()
+        let out = Synced { keywords: s.rows.len(), added, action: "preview", replaces_existing_section: old is .Some(_), section: section.clone(), keyword_plan: PLAN.clone() }
+        if mode.dry || !mode.sure {
+            out.needs_confirm = .Some(true)
+            if mode.dry { out.dry_run = .Some(true) }
+            out.hint = .Some("Re-run with --confirm to merge")
+            return out
+        }
+        let text = if old is .Some(_) { ground.rx.of(SECTION, "").replace_all(plan.text, { _ => "\n$section" }) } else { "${plan.text}${if plan.text.ends_with("\n") { "" } else { "\n" }}\n$section" }
+        core.brand.write(root, [("keyword-plan.md", text)])?
+        if l is .Some(b) {
+            let next = b.clone()
+            next.last_keywords_sync = .Some(s.at.clone())
+            next.updated_at = core.now()
+            keep_link(root, next)?
+        }
+        out.action = "merged"
+        out
+    })?
+}

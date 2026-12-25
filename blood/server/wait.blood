@@ -1,0 +1,137 @@
+/// The call an agent keeps open until the person asks for something: `/api/agent-requests?wait=55`.
+///
+/// No thread waits. The server hands such a request to its lane of workers. Here is a lane in front of that
+/// one, which keeps the calls in a list and looks at the list on every turn of the server. (A stream with
+/// `pull` cannot do this: it sends its status before it knows the answer, and an agent that was replaced
+/// meanwhile has to get a 409.)
+namespace server.wait
+
+const MOST: u64 = 50
+const LOOK_AGAIN: u64 = 1_000_000_000
+
+/// A call that is held. `cmo`: who it was when the call came; when it is somebody else, the call ends. So it does when
+/// a step of the set-up was taken: `moves` had counted them until then.
+pub struct Held { conn: http.ConnId, asked: server.asked.Asked, wish: server.agents.Wish, cmo: Option<str>, moves: u64, until: u64 }
+
+/// The calls that are held, and the answers that go out at the next turn.
+pub service Room {
+    fn size() -> u64
+    fn sit(h: Held)
+    /// The caller hung up. Answers the call, when it was one of these.
+    fn leave(conn: http.ConnId) -> Option<Held>
+    fn everyone() -> Vec<Held>
+    fn answer(conn: http.ConnId, response: http.Response)
+    fn answers() -> Vec<http.OffloadResult<http.Outcome>>
+}
+pub layer Room.Kept: Room {
+    let held: std.sync.Mutex<Vec<Held>> = std.sync.Mutex.new<Vec<Held>>([])
+    let ready: std.sync.Mutex<Vec<http.OffloadResult<http.Outcome>>> = std.sync.Mutex.new<Vec<http.OffloadResult<http.Outcome>>>([])
+
+    fn size() -> u64 { std.sync.Mutex.with(held, { v => v.len() }) }
+    fn sit(h: Held) { std.sync.Mutex.with(held, { mut v => v.push(h.clone()) }) }
+    fn leave(conn: http.ConnId) -> Option<Held> {
+        std.sync.Mutex.with(held, { mut v => {
+            let gone: Option<Held> = .None
+            let rest: Vec<Held> = []
+            for h in move std.mem.take(mut v) { if h.conn == conn { gone = .Some(h) } else { rest.push(h) } }
+            v = rest
+            gone
+        } })
+    }
+    fn everyone() -> Vec<Held> { std.sync.Mutex.with(held, { mut v => std.mem.take(mut v) }) }
+    fn answer(conn: http.ConnId, response: http.Response) { std.sync.Mutex.with(ready, { mut v => v.push(http.OffloadResult { conn, value: .Reply(response.clone()) }) }) }
+    fn answers() -> Vec<http.OffloadResult<http.Outcome>> { std.sync.Mutex.with(ready, { mut v => std.mem.take(mut v) }) }
+}
+
+/// `row`: the address that waits, `route` its number in the router.
+pub layer Lane(row: server.table.Row, route: u32): http.WorkerLane needs { http.WorkerLane, Room, server.routes.Here } {
+    let said: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let looked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { http.WorkerLane.is_closed() }
+    fn max_response_bytes() -> u64 { http.WorkerLane.max_response_bytes() }
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool { http.WorkerLane.claim_reactor(reactor_id, move wake) }
+    fn release_reactor(reactor_id: u64) { http.WorkerLane.release_reactor(reactor_id) }
+    fn in_flight() -> u64 { http.WorkerLane.in_flight() + Room.size() }
+
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        if meta.route_id != route { return http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) }
+        let at_once = try { begin(conn, server.asked.of(req, conn, row, "")?)? } catch { r => .Some(server.answer.refused(r)) }
+        if at_once is .Some(r) { Room.answer(conn, r) }
+        .Ok(())
+    }
+
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let n = http.WorkerLane.drain_into(reactor_id, mut out)
+        if Room.size() > 0 {
+            let now = std.sys.Clock.now()
+            let news = server.live.Audience.said()
+            // What this program changed is heard at once, what a command in a terminal changed within a second.
+            let is_news = news != said.load(.Relaxed) || now >= looked.load(.Relaxed) + LOOK_AGAIN
+            if is_news { looked.store(now, .Relaxed) }
+            look(is_news, now)
+            said.store(server.live.Audience.said(), .Relaxed)
+        }
+        for r in move Room.answers() { out.push(move r); n += 1 }
+        n
+    }
+}
+
+/// The answer when there is one now, or the caller has a place to wait.
+pub fn begin(conn: http.ConnId, a: server.asked.Asked) -> Option<http.Response> needs { Room, core.World, server.live.Audience, server.made.Desk, server.setup.Last } fails { core.Refusal } {
+    let wish = server.agents.wish(a)?
+    let (answer, is_something) = server.agents.now(a, wish)?
+    if wish.seconds == 0 || is_something { return .Some(answer) }
+    if Room.size() >= MOST {
+        fail core.Refusal { code: "RATE_LIMITED", exit: 2, message: "Too many calls are already waiting", fixes: ["Keep one waiting call per agent"] }
+    }
+    if wish.agent is .Some(name) {
+        replace(name)
+        core.agents.listens(name)?
+        server.live.Audience.sits(name)
+    }
+    let until = std.sys.Clock.now() + wish.seconds * 1_000_000_000
+    Room.sit(Held { conn, asked: a.clone(), wish, cmo: server.agents.cmo()?, moves: server.setup.Last.moves(), until })
+    .None
+}
+
+/// An agent waits in one window. The one that called last hears the person.
+priv fn replace(agent: str) needs { Room, ground.text.Icu, server.live.Audience } {
+    for h in Room.everyone() {
+        if !(h.wish.agent is .Some(name) && ground.text.lower(name) == ground.text.lower(agent)) { Room.sit(h); continue }
+        done(h, server.answer.refused(core.Refusal {
+            code: "REPLACED", exit: 2, message: "Another window of ${h.wish.agent ?? agent} is listening now. Stop here and end your turn."
+            fixes: ["It hears the person's next message. Listen here again only when the person asks you to"]
+        }))
+    }
+}
+
+priv fn done(h: Held, answer: http.Response) needs { Room, server.live.Audience } {
+    if h.wish.agent is .Some(name) { server.live.Audience.leaves(name) }
+    Room.answer(h.conn, answer)
+}
+
+/// The caller hung up.
+pub fn gone(conn: http.ConnId) needs { Room, server.live.Audience } {
+    if Room.leave(conn) is .Some(h) && h.wish.agent is .Some(name) { server.live.Audience.leaves(name) }
+}
+
+/// Answers whoever has something to hear, or has waited long enough. The others sit down again.
+pub fn look(is_news: bool, now: u64) needs { Room, core.World, server.live.Audience, server.made.Desk, server.setup.Last } {
+    for h in Room.everyone() {
+        if !is_news && now < h.until { Room.sit(h); continue }
+        let end = try { ended(h, now)? } catch { r => .Some(server.answer.refused(r)) }
+        match move end { .Some(r) => done(h, r), .None => Room.sit(h) }
+    }
+}
+
+priv fn ended(h: Held, now: u64) -> Option<http.Response> needs { core.World, server.made.Desk, server.setup.Last } fails { core.Refusal } {
+    // The role may have gone to somebody else in the meantime.
+    if h.wish.agent is .Some(name) { core.agents.for_the_cmo(name)? }
+    let (answer, is_something) = server.agents.now(h.asked, h.wish)?
+    if !is_something && now < h.until && server.agents.cmo()? == h.cmo && server.setup.Last.moves() == h.moves { return .None }
+    // It calls again at once.
+    if !is_something && h.wish.agent is .Some(name) { core.agents.listens(name)? }
+    .Some(answer)
+}

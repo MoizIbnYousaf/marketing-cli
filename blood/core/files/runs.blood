@@ -1,0 +1,92 @@
+/// The log of the skills that ran in a project: `.mktg/runs.jsonl`, one JSON object in each line.
+namespace core.runs
+
+pub const FILE: str = ".mktg/runs.jsonl"
+
+pub struct Run {
+    pub skill: str
+    pub at: str
+    pub result: Option<str>
+    /// Work was done. A skill that was only opened is no work. Records from before there were events count
+    /// when they changed a brand file.
+    pub completed: bool
+    /// The record as it stands in the file.
+    pub whole: std.json.Value
+}
+
+/// Finished, and it went well. One that ended half done stays open.
+pub fn Run.succeeded(r: Run) -> bool { r.completed && (r.result ?? "success") == "success" }
+
+/// The newest first. A line that was cut off is passed over.
+pub fn all(root: str) -> Vec<Run> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Run> = []
+    for line in (core.disk.text("$root/$FILE")? ?? "").split("\n") {
+        if ground.text.trim(line) == "" { continue }
+        let .Some(v) = ground.js.or_none(line) else { continue }
+        if !core.shape.is_object(v) { continue }
+        let event = core.shape.text(v, "event")
+        out.push(Run {
+            skill: core.shape.said(v, "skill"), at: core.shape.said(v, "timestamp"), result: core.shape.text(v, "result")
+            completed: event == .Some("completed") || (event is .None && core.shape.list(v, "brandFilesChanged").len() > 0), whole: v
+        })
+    }
+    out.reverse()
+    out
+}
+
+/// What is known of one skill: its last run, and how many there were.
+pub struct Summary { pub skill: str, pub last: Run, pub count: u64 }
+
+/// How far back the summary looks.
+const MOST: u64 = 1000
+
+/// One for each skill, the one used last first.
+pub fn summary(root: str, which: |Run| -> bool from { which }) -> Vec<Summary> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Summary> = []
+    let seen: u64 = 0
+    for r in all(root)? {
+        if !which(r) { continue }
+        seen += 1
+        if seen > MOST { break }
+        let known = for i in 0..out.len() { if out[i].skill == r.skill { out[i].count += 1; break true } } else { false }
+        if !known { out.push(Summary { skill: r.skill.clone(), last: r.clone(), count: 1 }) }
+    }
+    out
+}
+
+/// Whole days since it ran, `.None` when its time cannot be read.
+pub fn Run.days(r: Run) -> Option<i64> needs { std.sys.Clock } { if core.days.moment(r.at) is .Some(at) { .Some(core.days.since(at)) } else { .None } }
+
+/// "3", or "NaN" as JavaScript has it when its time cannot be read.
+pub fn days_text(r: Run) -> str needs { std.sys.Clock } { if r.days() is .Some(n) { "$n" } else { "NaN" } }
+
+pub fn Run.event(r: Run) -> str { if r.completed { "completed" } else { "loaded" } }
+
+pub fn is_result(word: str) -> bool { word is "success" | "partial" | "failed" }
+
+/// Work that did not happen is not written down: each file must be there, inside the project.
+pub fn check_written(root: str, files: [str]) needs { std.sys.Fs } fails { core.Refusal } {
+    let wrong: Vec<str> = []
+    for f in files { if trouble_with(root, f) is .Some(why) { wrong.push("'$f': $why") } }
+    if wrong.len() > 0 {
+        fail core.invalid("Invalid --writes: ${std.text.join(wrong, "; ")}", ["Writes must be existing files inside the project (brand/, marketing/, .mktg/)", "Create the files first, then record completion with the same command"])
+    }
+}
+
+priv fn trouble_with(root: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    let path = core.project.inside(root, file) catch { r => return .Some(r.message) }
+    if core.disk.is_file(path) { .None } else { .Some("file does not exist") }
+}
+
+/// One line of the log. `event`: a skill that was opened is "loaded", work that was done "completed".
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Record {
+    pub skill: str, pub timestamp: str, pub event: str
+    @std.Json(omit_empty) pub result: Option<str> = .None
+    @std.Json(omit_empty) pub writes: Option<Vec<str>> = .None
+    pub brand_files_changed: Vec<str>
+    @std.Json(omit_empty) pub note: Option<str> = .None
+}
+
+pub fn add(root: str, r: Record) needs { ground.files.Turns } fails { core.Refusal } { core.project.add_line(root, FILE, .{ text: std.json.encode(r) })? }

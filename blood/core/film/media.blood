@@ -1,0 +1,182 @@
+/// What is in a film or a sound, as FFmpeg finds it in the file, and whether it is fit to be posted. The name of a file
+/// says nothing here. Both programs of FFmpeg are the computer's own, and large files stay on the disk.
+namespace core.media
+
+pub bundle Tools = { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+
+/// How long one may take: to look at a file, to listen to it, to go through it, to make a new one.
+const LOOK_MS: u64 = 15_000
+pub const LISTEN_MS: u64 = 120_000
+pub const PASS_MS: u64 = 300_000
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Picture {
+    pub codec: str, pub width: u64, pub height: u64, pub pix_fmt: str, pub fps: Option<f64>
+    pub color_space: Option<str>, pub color_primaries: Option<str>, pub color_transfer: Option<str>
+    pub bit_depth: Option<f64>, pub rotation: Option<f64>, pub duration_sec: Option<f64>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Sound { pub codec: str, pub sample_rate: Option<f64>, pub channels: Option<f64>, pub bitrate: Option<f64>, pub duration_sec: Option<f64> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Probe {
+    pub file: str, pub bytes: u64, @std.Json(rename: "sizeMiB") pub mib: f64, pub container: Option<str>, pub duration_sec: Option<f64>
+    /// The list of its parts comes before the film itself, so it plays before all of it is there. `.None`: this is no such file.
+    pub faststart: Option<bool>
+    pub has_audio: bool, pub has_embedded_subtitles: bool, pub is_hdr: bool, pub video: Option<Picture>, pub audio: Option<Sound>
+}
+
+/// Why nothing can be said about a file.
+pub struct Unread { pub why: str }
+
+/// Without them nothing here works.
+pub fn tools() needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    for name in ["ffmpeg", "ffprobe"] {
+        if std.sys.which(name, .BinaryOnly) is .None { fail core.missing("ffmpeg and ffprobe", ["Install FFmpeg, on a Mac with: brew install ffmpeg"]) }
+    }
+}
+
+pub fn probe(path: str) -> Probe needs { Tools } fails { Unread } {
+    let (bytes, start) = head(path) catch { std.sys.IoError { kind, .. } => fail Unread { why: core.disk.why(kind) } }
+    let ran = ground.programs.run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path.clone()], LOOK_MS, .None)
+    if ran.timed_out { fail Unread { why: "ffprobe failed: it took longer than ${LOOK_MS / 1_000} seconds" } }
+    if ran.code != .Some(0) { fail Unread { why: "ffprobe exited ${if ran.code is .Some(c) { "$c" } else { "early" }}: ${ground.text.trim(ran.err)}" } }
+    told(path, bytes, moov_first(start), ground.js.parse(ran.out) catch { std.json.Bad { .. } => fail Unread { why: "ffprobe answered no JSON" } })
+}
+
+const HEAD: u64 = 262_144
+priv fn head(path: str) -> (u64, Vec<u8>) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let o = ground.files.open(path)? ?? fail std.sys.IoError { kind: .NotFound, path: path.clone() }
+    defer o.close()
+    (o.there.len, o.part(0, HEAD)?)
+}
+
+/// Whether the box `moov` comes before `mdat`, from the first bytes of an MP4.
+pub fn moov_first(start: [u8]) -> Option<bool> {
+    let at: u64 = 0
+    while at + 8 <= start.len() {
+        let kind = start[at + 4..at + 8]
+        if kind == b"moov" { return .Some(true) }
+        if kind == b"mdat" { return .Some(false) }
+        let size: u64 = 0
+        for i in 0..4 { size = size * 256 + start[at + i].to_u64() }
+        // 0 is "to the end" and 1 "the size stands later": both only for the film itself.
+        if size < 8 { return .None }
+        at += size
+    }
+    .None
+}
+
+/// From the answer of ffprobe.
+pub fn told(file: str, bytes: u64, faststart: Option<bool>, answer: std.json.Value) -> Probe {
+    let streams = core.shape.list(answer, "streams")
+    let format = core.shape.child(answer, "format")
+    let (video, audio) = (first(streams, "video"), first(streams, "audio"))
+    let color: Option<str> = if video is .Some(v) { core.shape.text(v, "color_transfer") } else { .None }
+    Probe {
+        file: file.clone(), bytes, mib: mib(bytes.to_f64()), container: core.shape.text(format, "format_name"), duration_sec: seconds(format), faststart
+        has_audio: audio is .Some(_), has_embedded_subtitles: first(streams, "subtitle") is .Some(_)
+        is_hdr: ground.rx.of("arib-std-b67|smpte2084", "i").test(color ?? "")
+        video: if video is .Some(v) { .Some(Picture {
+            codec: core.shape.said(v, "codec_name"), width: whole(v, "width"), height: whole(v, "height"), pix_fmt: core.shape.said(v, "pix_fmt"), fps: rate(core.shape.said(v, "r_frame_rate"))
+            color_space: core.shape.text(v, "color_space"), color_primaries: core.shape.text(v, "color_primaries"), color_transfer: color
+            bit_depth: amount(v, "bits_per_raw_sample"), rotation: .Some(turned(v)), duration_sec: seconds(v)
+        }) } else { .None }
+        audio: if audio is .Some(a) { .Some(Sound {
+            codec: core.shape.said(a, "codec_name"), sample_rate: counted(a, "sample_rate"), channels: counted(a, "channels"), bitrate: counted(a, "bit_rate"), duration_sec: seconds(a)
+        }) } else { .None }
+    }
+}
+
+priv fn first(streams: Vec<std.json.Value>, kind: str) -> Option<std.json.Value> {
+    for s in streams { if core.shape.said(s, "codec_type") == kind { return .Some(s.clone()) } }
+    .None
+}
+/// ffprobe writes some numbers as text.
+priv fn amount(v: std.json.Value, key: str) -> Option<f64> { if core.shape.number(v, key) is .Some(n) { .Some(n) } else { ground.text.number(core.shape.said(v, key)) } }
+/// The same where 0 says that nobody knows.
+priv fn counted(v: std.json.Value, key: str) -> Option<f64> { let n = amount(v, key) ?? return .None; if n == 0.0 { .None } else { .Some(n) } }
+priv fn whole(v: std.json.Value, key: str) -> u64 { let n = amount(v, key) ?? 0.0; if n > 0.0 { n.to_u64() } else { 0 } }
+priv fn seconds(v: std.json.Value) -> Option<f64> { .Some(cents(amount(v, "duration") ?? return .None)) }
+/// Two places behind the point.
+pub fn cents(n: f64) -> f64 { std.f64.floor(n * 100.0 + 0.5) / 100.0 }
+pub fn mib(bytes: f64) -> f64 { cents(bytes / 1_048_576.0) }
+
+/// "30000/1001" is 29.97. "0/0" is what ffprobe says when it does not know.
+pub fn rate(text: str) -> Option<f64> {
+    let .Some(cut) = ground.text.place(text, "/") else { return ground.text.number(text) }
+    let (n, d) = (ground.text.number(text[0..cut]) ?? return .None, ground.text.number(text[cut + 1..text.len()]) ?? return .None)
+    if n == 0.0 || d == 0.0 { .None } else { .Some(cents(n / d)) }
+}
+
+priv fn turned(v: std.json.Value) -> f64 {
+    for d in core.shape.list(v, "side_data_list") { if amount(d, "rotation") is .Some(n) { return n } }
+    amount(core.shape.child(v, "tags"), "rotate") ?? 0.0
+}
+
+// --- Fit to be posted
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Severity { Error, Warn }
+@derive(std.Json)
+pub struct Check { pub name: str, pub pass: bool, pub detail: str, pub severity: Severity }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report { pub platform: str, pub ok: bool, pub error_count: u64, pub warning_count: u64, pub probe: Probe, pub checks: Vec<Check> }
+
+pub const PLATFORMS: [str; 5] = ["x", "linkedin", "both", "vertical", "master"]
+const TV: str = "bt709"
+
+/// `sound`: what [[core.loudness.measured]] found, when somebody asked for it. `need_audio`: a film without a sound that can be heard is a fault.
+pub fn checked(p: Probe, platform: str, max_bytes: f64, sound: core.loudness.Heard, need_audio: bool) -> Report {
+    let all: Vec<Check> = [Check {
+        name: "size-limit", pass: p.bytes.to_f64() <= max_bytes, severity: .Error
+        detail: "${ground.js.float_text(p.mib)} MiB (limit ${ground.js.float_text(mib(max_bytes))} MiB)"
+    }]
+    for c in of_picture(p.video, p.faststart) { all.push(c.clone()) }
+    if p.is_hdr { all.push(warned("hdr-mismatch", false, "HDR transfer (${if p.video is .Some(v) { v.color_transfer ?? "" } else { "" }}) detected; use --tonemap before tagging bt709")) }
+    if p.video is .Some(v) && p.audio is .Some(a) && (v.duration_sec ?? 0.0) != 0.0 && (a.duration_sec ?? 0.0) != 0.0 {
+        let skew = std.f64.abs((v.duration_sec ?? 0.0) - (a.duration_sec ?? 0.0))
+        all.push(warned("av-duration-skew", skew <= 0.15, "skew=${std.text.fmt_f64_fixed(skew, 2)}s (warn > 0.15s)"))
+    }
+    let asked = if need_audio { Severity.Error } else { Severity.Warn }
+    all.push(Check { name: "audio-track", pass: p.has_audio, detail: if p.has_audio { "audio stream present" } else { "silent clip (confirm captions cover the message)" }, severity: asked })
+    match sound {
+        .NotAsked => ()
+        .No => all.push(Check { name: "loudness-ebur128", pass: false, detail: "Unable to measure the audio. Check FFmpeg and decode errors.", severity: asked })
+        .Is(l) => {
+            if need_audio { all.push(failed("audible-track", l.is_heard(), "Finite integrated loudness and true peak required. Listen to confirm the content.")) }
+            all.push(warned("loudness-ebur128", l.is_right(), "I=${l.text("input_i")} LUFS, TP=${l.text("input_tp")} dBTP (target -14 LUFS / -1.0 dBTP)"))
+        }
+    }
+    let (errors, warnings) = (0u64, 0u64)
+    for c in all { if !c.pass { if c.severity == .Error { errors += 1 } else { warnings += 1 } } }
+    Report { platform: platform.clone(), ok: errors == 0, error_count: errors, warning_count: warnings, probe: p.clone(), checks: all }
+}
+
+priv fn failed(name: str, pass: bool, detail: str) -> Check { Check { name: name.clone(), pass, detail: detail.clone(), severity: .Error } }
+priv fn warned(name: str, pass: bool, detail: str) -> Check { Check { name: name.clone(), pass, detail: detail.clone(), severity: .Warn } }
+
+priv fn of_picture(video: Option<Picture>, faststart: Option<bool>) -> Vec<Check> {
+    let none = "no video stream"
+    let there = video is .Some(_)
+    // One without a picture fails each of them.
+    let v = video ?? Picture {
+        codec: "", width: 1, height: 1, pix_fmt: "", fps: .None, color_space: .None, color_primaries: .None, color_transfer: .None, bit_depth: .None, rotation: .None, duration_sec: .None
+    }
+    [
+        failed("h264-codec", v.codec == "h264", if there { "codec=${v.codec}" } else { none })
+        failed("pix-fmt-yuv420p", v.pix_fmt == "yuv420p", if there { "pix_fmt=${v.pix_fmt}" } else { none })
+        failed("mp4-faststart", faststart == .Some(true), match faststart {
+            .Some(true) => "moov before mdat", .Some(false) => "moov after mdat (re-encode with -movflags +faststart)", .None => "unknown atom layout"
+        })
+        failed("even-dimensions", v.width % 2 == 0 && v.height % 2 == 0, if there { "${v.width}x${v.height}" } else { none })
+        warned("fps-limit", v.fps is .Some(n) && n <= 60.05, "fps=${if v.fps is .Some(n) { ground.js.float_text(n) } else { "unknown" }} (max 60)")
+        warned("bt709-color-tags", v.color_space == .Some(TV) && v.color_primaries == .Some(TV) && v.color_transfer == .Some(TV)
+            "color_space=${v.color_space ?? "unset"}, color_primaries=${v.color_primaries ?? "unset"}, transfer=${v.color_transfer ?? "unset"}")
+    ]
+}

@@ -1,0 +1,99 @@
+/// Draws pages as PNG with what is already on the computer: a browser of the Chromium family without a window, or the web
+/// engine every Mac has. It opens no port, touches no profile of the person, and goes online for nothing. Without either
+/// it says so, and no picture is pretended.
+namespace core.picture
+
+pub bundle Drawing = { core.page_check.Scripts, ground.cmem.CMemory, ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs, std.sys.Process }
+
+/// `words`: they are at fault, not the computer.
+pub struct No { pub why: str, pub words: bool = false }
+
+struct Job { html: str, width: u64, height: u64 }
+struct Page { png: Vec<u8>, seen: Seen }
+/// `unseen`: a picture inside it could not be opened. `named`: the logo could not, so the name stands in its place.
+/// `long` and `foot`: the words stick out. `letters`: whether each of their typefaces was really used.
+@derive(std.Json)
+struct Seen { unseen: bool = false, named: bool = false, long: bool = false, foot: bool = false, @std.Json(rename: "type") letters: Map<str, bool> = Map.new() }
+
+const NO_ENGINE: str = "No picture was drawn: this computer has no Chrome, Edge, Brave or Chromium. Install one of them and run the same command again. Everything else goes on without it"
+
+fn draw(jobs: [Job], families: Vec<str>) -> Vec<Page> needs { Drawing } fails { No } {
+    if jobs.is_empty() { return [] }
+    let measure = "(${ground.cmem.text_at(core.page_check.Scripts.measure())})(${std.json.encode(families)})"
+    let ms = 20_000 + jobs.len() * 2_000
+    let said: Option<str> = .None
+    if core.browser.find() is .Some(bin) { return with_browser(bin, jobs, measure, ms) catch { b => { said = .Some(b.why.clone()); return on_a_mac(jobs, measure, ms, said)? } } }
+    on_a_mac(jobs, measure, ms, said)?
+}
+
+/// `said`: what the browser said, when there is one and it did not do it.
+priv fn on_a_mac(jobs: [Job], measure: str, ms: u64, said: Option<str>) -> Vec<Page> needs { Drawing } fails { No } {
+    if std.os.target() is .MacOs && std.sys.Env.var("MKTG_BROWSER_ONLY") != .Some("1") {
+        return with_mac(jobs, measure, ms) catch {
+            core.browser.Broken { why } => fail No { why: "No picture was drawn: ${if said is .Some(first) { "the browser said \"$first\", and " } else { "" }}the Mac's web engine said \"$why\"" }
+            std.sys.IoError { kind, .. } => fail No { why: "No picture was drawn: ${core.disk.why(kind)}" }
+        }
+    }
+    fail No { why: if said is .Some(first) { "No picture was drawn: the browser said \"$first\". Run the same command again, or set MKTG_BROWSER to another browser" } else { NO_ENGINE.clone() } }
+}
+
+@derive(Copy, std.Json)
+struct Nothing {}
+@derive(std.Json)
+struct Tab { url: str = "about:blank" }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Attach { target_id: str, flatten: bool = true }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Metrics { width: u64, height: u64, device_scale_factor: u64 = 1, mobile: bool = false }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Content { frame_id: str, html: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Run { expression: str, await_promise: bool = true, return_by_value: bool = true }
+@derive(Copy, std.Json)
+struct Clip { x: u64 = 0, y: u64 = 0, width: u64, height: u64, scale: u64 = 1 }
+@derive(std.Json)
+struct Shot { format: str = "png", clip: Clip }
+
+priv fn with_browser(bin: str, jobs: [Job], measure: str, ms: u64) -> Vec<Page> needs { Drawing } fails { core.browser.Broken } {
+    let b = core.browser.open(bin, ms)?
+    let pages = try drawn_by(mut b, jobs, measure)
+    b.close()
+    pages?
+}
+priv fn drawn_by(mut b: core.browser.Browser, jobs: [Job], measure: str) -> Vec<Page> fails { core.browser.Broken } {
+    let target = core.shape.said(b.ask("Target.createTarget", Tab {}, "")?, "targetId")
+    let session = core.shape.said(b.ask("Target.attachToTarget", Attach { target_id: target }, "")?, "sessionId")
+    let frame = core.shape.said(core.shape.child(core.shape.child(b.ask("Page.getFrameTree", Nothing {}, session)?, "frameTree"), "frame"), "id")
+    let out: Vec<Page> = []
+    for j in jobs {
+        let _ = b.ask("Emulation.setDeviceMetricsOverride", Metrics { width: j.width, height: j.height }, session)?
+        let _ = b.ask("Page.setDocumentContent", Content { frame_id: frame.clone(), html: j.html.clone() }, session)?
+        let seen = b.ask("Runtime.evaluate", Run { expression: measure.clone() }, session)?
+        let png = b.ask("Page.captureScreenshot", Shot { clip: .{ width: j.width, height: j.height } }, session)?
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(core.shape.said(png, "data")), .Standard) catch { _ => fail unmeasured() }
+        out.push(Page { png: bytes, seen: ground.js.decoded<Seen>(core.shape.said(core.shape.child(seen, "result"), "value")) ?? fail unmeasured() })
+    }
+    out
+}
+priv fn unmeasured() -> core.browser.Broken { core.browser.Broken { why: "the page could not be measured" } }
+
+@derive(std.Json)
+struct ToDraw { width: u64, height: u64, script: str }
+priv fn with_mac(jobs: [Job], measure: str, ms: u64) -> Vec<Page> needs { Drawing } fails { core.browser.Broken, std.sys.IoError } {
+    ground.files.folder_for(std.sys.temp_dir(), "mktg-draw-", { dir =>
+        std.sys.write_text("$dir/draw.js", ground.cmem.text_at(core.page_check.Scripts.mac()))?
+        std.sys.write_text("$dir/jobs.json", std.json.encode([ToDraw { width: j.width, height: j.height, script: measure.clone() } for j in jobs]))?
+        for i in 0..jobs.len() { std.sys.write_text("$dir/$i.html", jobs[i].html)? }
+        let ran = ground.programs.run("/usr/bin/osascript", ["-l", "JavaScript", "$dir/draw.js", dir.clone()], ms, .None)
+        let said = ground.text.trim(ran.out)
+        if said != "ok" { fail core.browser.Broken { why: if said == "" { "the Mac's web engine did not answer" } else { said } } }
+        let answers = ground.js.decoded<Vec<str>>(ground.files.read("$dir/answers.json")? ?? "") ?? fail unmeasured()
+        let out: Vec<Page> = []
+        for i in 0..answers.len() { out.push(Page { png: std.sys.Fs.read("$dir/$i.png")?, seen: ground.js.decoded<Seen>(answers[i]) ?? fail unmeasured() }) }
+        out
+    })?
+}

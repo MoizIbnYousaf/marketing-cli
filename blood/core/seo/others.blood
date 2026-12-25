@@ -1,0 +1,89 @@
+/// Who links to the site, and the site beside the others in its business.
+namespace core.seo
+
+/// Of the person's own site it is kept. Of another one it is only shown. A count whose list could not be read is not
+/// shown as if nobody linked there.
+pub fn check_links(root: str, other: Option<str>) -> Bought<Links> needs { Buying } fails { core.Refusal } {
+    let me = mine(root)?
+    let site = other.clone() ?? me.host.clone()
+    match bought(core.sources.ask(count_of(site), FROM, GOOD_FOR, { v => core.searches.read_count(v) })?) {
+        .No(no) => .No(no)
+        .Got(count) => {
+            let rows: Vec<core.searches.Link> = match bought(core.sources.ask(links_to(site), FROM, GOOD_FOR, { v => core.searches.read_links(v) })?) {
+                .Got(list) => list.value
+                .No(no) => { if !(no.why is .Nothing) { return .No(no) }; [] }
+            }
+            let l = Links { links: count.value.links, sites: count.value.sites, broken: count.value.broken, at: count.at.clone(), source: count.source.id(), site, rows }
+            if other is .None { LINKS.put(root, l.at, ground.js.of(l))? }
+            .Got(l)
+        }
+    }
+}
+
+/// The first two pages.
+const NEAR: f64 = 20.0
+
+/// What the others are found for and this site is not goes on the list of ideas, without their own names.
+pub fn check_others(root: str) -> Bought<Sides> needs { Buying } fails { core.Refusal } {
+    let s = settings_for(root, .Others)?
+    let me = mine(root)?
+    let (rows, theirs, ours): (Vec<Side>, Vec<Idea>, Set<str>) = ([], [], Set.new())
+    let source: Option<str> = .None
+    let why = No { why: .Nothing, say: "Nobody has numbers on these sites yet", fix: .None }
+    let sites: Vec<str> = [me.host.clone()]
+    for o in s.others { sites.push(o.clone()) }
+    for one in sites {
+        let side = Side { site: one.clone(), found: .None, visits: .None, links: .None }
+        match bought(core.sources.ask(found_for(one, s.country), FROM, GOOD_FOR, { v => core.searches.read_found_for(v) })?) {
+            .No(no) => if !(no.why is .Nothing) { return .No(no) }
+            .Got(got) => {
+                if source is .None { source = .Some(got.source.id()) }
+                side.found = .Some(got.value.total)
+                side.visits = got.value.visits
+                let name = one.split(".")[0].clone()
+                for r in got.value.rows {
+                    if one == me.host { let _ = ours.insert(r.words.clone()) } else if r.place <= NEAR && !r.words.contains(name) {
+                        theirs.push(Idea { words: r.words.clone(), volume: r.volume, difficulty: r.difficulty, intent: r.intent.clone(), cpc: r.cpc, from: one.clone(), at: got.at.clone(), source: got.source.id() })
+                    }
+                }
+            }
+        }
+        match bought(core.sources.ask(count_of(one), FROM, GOOD_FOR, { v => core.searches.read_count(v) })?) {
+            .No(no) => if !(no.why is .Nothing) { why = no }
+            .Got(got) => { if source is .None { source = .Some(got.source.id()) }; side.links = .Some(got.value.sites) }
+        }
+        rows.push(side)
+    }
+    let .Some(from) = source else { return .No(why) }
+    let sides = Sides { at: core.now(), source: from, country: s.country.clone(), rows }
+    OTHERS.put(root, sides.at, ground.js.of(sides))?
+    add_ideas(root, [i.clone() for i in theirs if !ours.contains(i.words)])?
+    .Got(sides)
+}
+
+/// Discovers domains competing in Google organic results for the given seed keywords (or the project's followed
+/// searches when none are passed). Excludes the project's own domain and writes nothing automatically.
+pub fn find_competitors(root: str, raw: [str]) -> Bought<Vec<core.searches.SerpCompetitor>> needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    let words: Vec<str> = []
+    for t in raw {
+        let w = as_search(t)
+        if w != "" && ground.text.units(w) <= LONGEST && !words.contains(w) { words.push(w) }
+    }
+    if words.len() == 0 {
+        for t in s.searches {
+            let w = as_search(t)
+            if w != "" && !words.contains(w) { words.push(w) }
+        }
+    }
+    if words.len() == 0 { fail core.invalid("Give seed keywords, or follow some first", ["mktg seo others --find --seeds \"coffee beans,pour over\" --dry-run --json"]) }
+    words.truncate(20)
+    let own_host: Option<str> = if s.site is .Some(site) { .Some(core.site.address.site_of(site)) } else { .None }
+    match bought(core.sources.ask(competitors_for(words, s.country), FROM, GOOD_FOR, { v => core.searches.read_serp_competitors(v) })?) {
+        .No(no) => .No(no)
+        .Got(got) => {
+            let out = [c.clone() for c in got.value if !(own_host is .Some(h) && (c.site == h || c.site.ends_with(".$h")))]
+            .Got(out)
+        }
+    }
+}

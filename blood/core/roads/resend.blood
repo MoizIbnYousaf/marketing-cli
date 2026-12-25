@@ -1,0 +1,152 @@
+/// Emails through Resend. Each has a key that is made from all that is in it, and Resend sends the same key only once
+/// within 24 hours, so a try that ended without a clear answer is made again exactly as it was.
+/// https://resend.com/docs/dashboard/emails/idempotency-keys
+namespace core.resend
+
+const SEND: str = "https://api.resend.com"
+/// One hour less than Resend keeps a key, for clocks that differ.
+const KEY_HOLDS_MS: i64 = 23 * 3_600_000
+const OPTIONS: [str; 4] = ["cc", "bcc", "reply_to", "text"]
+/// What of an item's metadata is in the email.
+pub const FIELDS: [str; 7] = ["from", "to", "subject", "cc", "bcc", "reply_to", "text"]
+
+/// One email as Resend gets it. From HTML alone Resend makes the plain text itself.
+pub fn email(item: core.roads.Item) -> std.json.Value {
+    let meta = item.metadata.clone()
+    let out = std.json.object()
+    for (name, usual) in [("from", "noreply@example.com"), ("to", ""), ("subject", "Published via mktg")] {
+        let given = core.shape.child(meta, name)
+        out.push(name, if given is .Null { ground.js.of(usual.clone()) } else { given })
+    }
+    for name in OPTIONS { if meta.get_view(name) is .Some(v) { out.push(name, v.to_owned()) } }
+    let is_html = meta.get_view("text") is .Some(_) || ground.rx.of(r"<[a-z!][^>]*>|&(?:[a-z]+|#\d+);", "i").test(item.content)
+    out.push(if is_html { "html" } else { "text" }, ground.js.of(item.content.clone()))
+    out.finish()
+}
+
+pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { core.roads.Goes } {
+    let service = core.roads.Service { id: "resend", name: "Resend", key: "RESEND_API_KEY", lost: "which emails went out already" }
+    r.over(service, tell, { i, key, mut book => one(r, i, key, mut book) })
+}
+
+priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } {
+    let mail = email(r.items[i])
+    if who_said_no(r.root, mail) is .Some(why) { return core.roads.failed(i, why) }
+    let people = people_in(mail)
+    // An older version sent it to all of them at once.
+    if people.len() < 2 || book.entry(core.book.key(r.campaign, ground.js.compact(mail), [], [])) is .Some(_) { return to_one(r, i, key, mail, mut book) }
+    if core.shape.names(mail).any({ n => n == "cc" || n == "bcc" }) {
+        return core.roads.failed(i, "Each of the ${people.len()} people in metadata.to gets an email of their own, so cc and bcc would get it ${people.len()} times. Give them an item of their own. Nothing was sent.")
+    }
+    let told: Vec<(str, core.roads.Told)> = [(to.clone(), to_one(r, i, key, core.shape.with(mail, "to", ground.js.of(to)), mut book)) for to in people]
+    together(r.items[i], i, told)
+}
+
+/// Everybody in `to`, once. They do not know each other, so nobody gets the addresses of the others.
+priv fn people_in(mail: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for to in core.shape.texts(mail, "to") { if !out.contains(to) { out.push(to.clone()) } }
+    out
+}
+
+/// What became of one item that went to several people. One that somebody did not get has failed, and the next run
+/// goes only to those.
+priv fn together(item: core.roads.Item, i: u64, all: [(str, core.roads.Told)]) -> core.roads.Told {
+    let (sent, no, waits): (Vec<str>, Vec<(str, Vec<str>)>, u64) = ([], [], 0)
+    for (to, t) in all {
+        if t.remote_id is .Some(id) { sent.push(id.clone()) }
+        if t.status == .Skipped && !t.is_there() { waits += 1 }
+        if t.status != .Failed { continue }
+        let is_said = false
+        for n in 0..no.len() { if no[n].0 == t.detail { no[n].1.push(to.clone()); is_said = true } }
+        if !is_said { no.push((t.detail.clone(), [to.clone()])) }
+    }
+    if !no.is_empty() {
+        let why = std.text.join(["${std.text.join(who, ", ")}: $detail" for (detail, who) in no], " ")
+        return core.roads.failed(i, if sent.is_empty() { why } else { "${sent.len()} of ${all.len()} went out now. $why" })
+    }
+    if waits > 0 { return core.roads.skipped(i, "Would send to $waits ${if waits == 1 { "person" } else { "people" }}, each in an email of their own: ${ground.text.first_units(item.content, 80)}...") }
+    if sent.is_empty() { return core.roads.went_before(i, all[0].1.detail) }
+    core.roads.Told { item: i, status: .Sent, detail: "Resend took it (${std.text.join(sent, ", ")})", remote_id: .Some(sent[0].clone()) }
+}
+
+/// One email, to those that stand in it.
+priv fn to_one(r: core.roads.Run, i: u64, key: str, mail: std.json.Value, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } {
+    let item = r.items[i].clone()
+    let mark = core.book.key(r.campaign, ground.js.compact(mail), [], [])
+    let before = book.entry(mark)
+    let now = core.now()
+    if before is .Some(e) {
+        if !e.is_open() { return core.roads.went_before(i, "already-sent on ${e.posted_at} (${e.remote_id ?? "undefined"}). To send the same email again on purpose, give the campaign another name.") }
+        if !is_fresh(e.posted_at) {
+            return core.roads.failed(i, "Resend gave no clear answer on ${e.posted_at}, and it forgets a key after 24 hours, so a new try could send this twice. Look for it with mktg tool resend emails list. If it is not there, give the campaign another name and send it again. Nothing was sent now.")
+        }
+        if !r.confirm { return core.roads.skipped(i, "Would try again what got no clear answer on ${e.posted_at}. It has the same key, so it goes out only once") }
+    }
+    if !r.confirm { return core.roads.skipped(i, "Would send: ${ground.text.first_units(item.content, 80)}...") }
+
+    // The time of the first try stays: Resend counts the 24 hours from there.
+    let first = if before is .Some(e) { e.posted_at.clone() } else { now.clone() }
+    book.put(mark, core.book.Entry { posted_at: first, providers: ["resend"], state: .Some(.Pending) }) catch {
+        no => return core.roads.failed(i, "Nothing was sent: ${book.path()} could not be written (${core.project.reason(no)}).")
+    }
+    let came = in_time(core.calls.Ask {
+        url: "${core.calls.base("resend", SEND)}/emails", headers: [("Authorization", "Bearer $key"), ("Idempotency-Key", "mktg/$mark")], send: .Json { value: mail.clone() }
+    })
+    if came.done() is .Some(reply) && core.calls.field(reply.json, ["id"]) is .Some(id) {
+        // When this cannot be written, the entry stays open and the next run asks once more with the same key.
+        let _saved = (try book.put(mark, core.book.Entry { posted_at: now, providers: ["resend"], remote_id: .Some(id.clone()) })).is_ok()
+        return core.roads.Told { item: i, status: .Sent, detail: "Resend took it ($id)", remote_id: .Some(id) }
+    }
+    if !is_refused(came) { return core.roads.failed(i, "No clear answer from Resend, so this may have gone out. ${in_words(came)} Run the same again within a day: it has the same key, and Resend sends it only once.") }
+    // An entry that stays although nothing went out costs one look, so not being able to take it away stops nobody.
+    if before is .Some(_) { return core.roads.failed(i, "Resend did not take it. ${in_words(came)} Whether the first try went out is still not known.") }
+    let _dropped = (try book.drop(mark)).is_ok()
+    core.roads.failed(i, "Resend did not take it. ${in_words(came)} Nothing was sent.")
+}
+
+/// Resend takes a few emails a second, and says for how long to wait. It did not take that one, and its key is the same.
+priv fn in_time(a: core.calls.Ask) -> core.calls.Came needs { core.calls.Calls, std.sys.Clock } {
+    let came = a.go()
+    for _ in 0..3 {
+        let .Reply { reply } = came else { break }
+        let wait = if reply.status == 429 { core.calls.asked_to_wait(reply) } else { 0 }
+        if wait == 0 || wait > 5_000 { break }
+        std.time.sleep(std.time.millis(wait))
+        came = a.go()
+    }
+    came
+}
+
+priv fn is_fresh(at: str) -> bool needs { std.sys.Clock } {
+    let .Some(then) = ground.dates.moment(at) else { return false }
+    (std.sys.Clock.wall().ns - then.ns) / 1_000_000 <= KEY_HOLDS_MS
+}
+
+/// The email of this one call did not go out, and Resend or this computer says so.
+priv fn is_refused(came: core.calls.Came) -> bool {
+    match came {
+        .NotAsked { .. } | .NotReached { .. } => true
+        .NoAnswer { .. } => false
+        .Reply { reply } => reply.status >= 400 && reply.status < 500 && reply.status != 408 && core.shape.said(reply.json, "name") != "concurrent_idempotent_requests"
+    }
+}
+
+priv fn in_words(came: core.calls.Came) -> str needs { ground.text.Icu, core.calls.Keys } {
+    match came {
+        .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => detail.clone()
+        .Reply { reply } => {
+            let words = ground.text.without_end(core.calls.said(core.shape.said(reply.json, "message")), ".")
+            "HTTP ${reply.status}${if words == "" { "" } else { ": $words" }}."
+        }
+    }
+}
+
+/// Everybody it goes to is looked at, those that nobody else sees too.
+priv fn who_said_no(root: str, mail: std.json.Value) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let all: Vec<str> = []
+    for name in ["to", "cc", "bcc"] {
+        if core.shape.child(mail, name).as_str() is .Some(one) { all.push(one) } else { all.append_move(core.shape.texts(mail, name)) }
+    }
+    core.left_alone.no_from(root, all)
+}

@@ -1,0 +1,39 @@
+/// The font itself.
+namespace core.stock
+
+test "the phrases that the font underlines, each once and as they are written" {
+    provide { std.sys.Host, ground.cmem.CMemory, ground.text.Icu } { provide { core.Stock.Own } {
+        for (text, all) in [
+            ("In today's fast-paced world, coffee is more than a drink. Let that sink in.", "In today's fast-paced world|Let that sink in")
+            ("It\u{2019}s worth noting that the caf\u{e9} opens at 7.", "It\u{2019}s worth noting that")
+            ("It's not just coffee, it's a ritual.", "It's not just coffee, it's")
+            ("GAME-CHANGER, game changer, GAME-CHANGER", "GAME-CHANGER|game changer")
+            ("Il fait beau \u{2600}\u{fe0f} Let that sink in \u{1f600} \u{65e5}\u{672c}\u{8a9e}", "Let that sink in")
+            ("We open at 7 from Monday, so you can have a cardamom bun before the first ferry.", ""), ("Let that\nsink in", ""), ("", "")
+        ] { assert std.text.join(core.Stock.phrases(text), "|") == all }
+    } }
+}
+
+test "one phrase is a warning, and is not said twice where the word says nothing anyway" {
+    provide { std.sys.Host, ground.cmem.CMemory, ground.text.Icu } { provide { core.Stock.Own } {
+        for (text, all) in [
+            ("Look no further for cold brew. Let that sink in.", "warn People know this from AI, say it another way: \"Look no further\", \"Let that sink in\"")
+            ("Unlock the power of the morning.", "warn Says nothing, cut or replace: unlock the power")
+            ("Unlock the power of the morning. Let that sink in.", "warn Says nothing, cut or replace: unlock the power|warn People know this from AI, say it another way: \"Let that sink in\"")
+        ] {
+            let said = core.lint.rules().check("copy.md", text, core.lint.forbid([], []), .{ strict: true })
+            assert std.text.join(["${if i.severity == .Warn { "warn" } else { "error" }} ${i.message}" for i in said], "|") == all
+        }
+    } }
+}
+
+test "a long page is read in a moment, and a font that is none finds nothing" {
+    provide { std.sys.Host, ground.cmem.CMemory, ground.text.Icu, ground.brotli.Compression, File } {
+        let page = "The first ferry leaves at 7:20, and many of you asked for a coffee before it. ".repeat(100)
+        let from = std.sys.Clock.now()
+        assert (provide { core.Stock.Own } { core.Stock.phrases(page).is_empty() })
+        assert std.sys.Clock.now() - from < 5_000_000_000
+        let short: Vec<Vec<u8>> = [[], [119, 79, 70, 50], [b for b in file()[0..20_000]]]
+        for damaged in short { let font = open(damaged); assert font.phrases("Let that sink in.").is_empty() }
+    }
+}

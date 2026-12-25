@@ -1,0 +1,110 @@
+/// `--help`. The words about a command are its own description's.
+namespace mktg.help
+
+const SHARED: str = """
+Flags:
+  --json           Machine-readable JSON output (compact single-line by default)
+  --pretty         Indent JSON output (2 spaces) for human reading
+  --format <fmt>   Success-output format: json (default) or toon (AXI token-efficient); errors stay JSON
+  --dry-run        Validate without writing
+  --fields <f,f>   Select fields: top-level keys, dot paths (a.b.c), or item keys for collections
+  --cwd <path>     Set working directory
+  --input <json>   Raw JSON payload for mutating commands
+  --help, -h       Show this help
+  --version, -v    Show version
+
+Environment:
+  OUTPUT_FORMAT=json   Force JSON output (same as --json)
+  NO_COLOR=1           Disable ANSI color codes
+
+Note: JSON output is automatic when stdout is piped (non-TTY).
+      Bare 'mktg' prints a live home view (health, brand, skills, next commands).
+
+Run 'mktg <command> --help' for command-specific usage.
+"""
+
+/// The JSON of `mktg --help`.
+@derive(std.Json)
+struct Command { name: str, description: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Program { version: str, commands: Vec<Command>, global_flags: Vec<str> }
+
+pub fn program(p: ground.pack.Pack, s: mktg.call.Shared) -> str needs { ground.cmem.CMemory } {
+    let version = mktg.inside.version(p)
+    let all: Vec<Command> = []
+    for name in mktg.inside.commands(p) {
+        if mktg.inside.command(p, name) is .Some(c) { all.push(Command { name: name.clone(), description: core.shape.said(c, "description") }) }
+    }
+    if s.json {
+        let shared: Vec<str> = ["--json", "--pretty", "--format", "--dry-run", "--fields", "--cwd", "--input"]
+        return mktg.output.pretty(std.json.encode(Program { version, commands: all, global_flags: shared }), s)
+    }
+    let out: Vec<str> = ["mktg v$version \u{2014} Agent-native marketing playbook CLI", "", "Commands:"]
+    for c in all { out.push("  ${padded(c.name, 10)} ${in_short(c.description)}") }
+    out.push("")
+    out.push(ground.text.trim(SHARED))
+    std.text.join(out, "\n")
+}
+
+/// Up to the end of the first sentence.
+priv fn in_short(description: str) -> str {
+    let end = ground.rx.of(r"\. (?=[A-Z`])", "")
+    if end.first(description, 0) is .Some(f) && f.at(0) is .Some(gap) { return description[0..gap.lo].clone() }
+    std.text.strip_suffix(description, ".") ?? description.clone()
+}
+
+pub fn padded(s: str, width: u64) -> str { if s.len() >= width { s.clone() } else { "$s${" ".repeat(width - s.len())}" } }
+
+/// `args`: what was typed after the command. A group answers its subcommands in short unless `--full`.
+pub fn command(c: std.json.Value, args: [str], s: mktg.call.Shared) -> str {
+    let named: Option<std.json.Value> = .None
+    for a in args { if !a.starts_with("-") { named = mktg.inside.subcommand(c, a); break } }
+    let name = core.shape.said(c, "name")
+    if !s.json { return match named { .Some(sub) => page(sub, .Some(name)), .None => page(c, .None) } }
+    let subs = core.shape.list(c, "subcommands")
+    if named is .Some(sub) { return mktg.output.pretty(ground.js.compact(sub), s) }
+    if subs.len() == 0 || args.any({ a => a == "--full" }) { return mktg.output.pretty(ground.js.compact(c), s) }
+    let short = std.json.object()
+    for key in ["name", "description", "flags", "positional"] { if c.get_view(key) is .Some(v) { short.push(key, v) } }
+    short.push("subcommands", in_brief(subs))
+    if c.get_view("examples") is .Some(v) { short.push("examples", v) }
+    let next: Vec<std.json.Value> = []
+    for h in ["mktg $name <subcommand> --help", "mktg schema $name --json", "mktg $name --help --full"] { next.push(.Str { value: h.clone() }) }
+    short.push("help", ground.js.list(next))
+    mktg.output.pretty(ground.js.compact(short.finish()), s)
+}
+
+/// Only the names and what they are for.
+pub fn in_brief(subs: Vec<std.json.Value>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for sub in subs {
+        let one = std.json.object()
+        for key in ["name", "description"] { if sub.get_view(key) is .Some(v) { one.push(key, v) } }
+        out.push(one.finish())
+    }
+    ground.js.list(out)
+}
+
+priv fn page(c: std.json.Value, parent: Option<str>) -> str {
+    let name = core.shape.said(c, "name")
+    let out: Vec<str> = ["mktg ${if parent is .Some(p) { "$p " } else { "" }}$name \u{2014} ${core.shape.said(c, "description")}"]
+    let subs = core.shape.list(c, "subcommands")
+    if subs.len() > 0 { out.push(""); out.push("Subcommands:") }
+    for sub in subs { out.push("  ${padded(core.shape.said(sub, "name"), 14)} ${core.shape.said(sub, "description")}") }
+    let flags = core.shape.list(c, "flags")
+    if flags.len() > 0 { out.push(""); out.push("Flags:") }
+    for f in flags {
+        let flag = core.shape.said(f, "name")
+        let dashed = if flag.starts_with("--") { flag } else { "--$flag" }
+        out.push("  ${padded(dashed, 16)} ${core.shape.said(f, "description")}${if core.shape.yes(f, "required") { " (required)" } else { "" }}")
+    }
+    let examples = core.shape.list(c, "examples")
+    if examples.len() > 0 { out.push(""); out.push("Examples:") }
+    for e in examples { out.push("  ${core.shape.said(e, "args")}"); out.push("    ${core.shape.said(e, "description")}") }
+    if parent is .None && subs.len() > 0 {
+        out.push("")
+        out.push("Run 'mktg $name <subcommand> --help' or 'mktg schema $name <subcommand> --json' for subcommand flags.")
+    }
+    std.text.join(out, "\n")
+}

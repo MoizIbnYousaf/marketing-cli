@@ -1,0 +1,160 @@
+/// The arithmetic behind "what holds us back". It says what the counts say, and which of them are too small to judge.
+/// It never compares with a number from outside, because there is no source for one.
+namespace core.growth
+
+/// Below this many, a share can swing on one or two people.
+const ENOUGH_TO_JUDGE: f64 = 20.0
+/// Of fewer people nobody says "5 in 100": the counts stand as they are.
+const ENOUGH_FOR_A_SHARE: f64 = 100.0
+
+/// To a tenth, and to a whole number, as JavaScript rounds: a half goes up.
+priv fn whole(n: f64) -> f64 { std.f64.floor(n + 0.5) }
+pub fn to_a_tenth(n: f64) -> f64 { whole(n * 10.0) / 10.0 }
+pub fn said_number(n: f64) -> str { ground.js.float_text(n) }
+
+pub fn is_reached(from: f64, to: f64, now: f64) -> bool { if to >= from { now >= to } else { now <= to } }
+
+/// The last look at the numbers for the goal as it is now.
+pub fn Growth.latest(g: Growth) -> Option<Reading> {
+    let last: Option<Reading> = .None
+    for r in g.readings { if g.goal is .Some(goal) && r.metric == goal.metric { last = .Some(r.clone()) } }
+    last
+}
+
+@derive(std.Json)
+pub struct Point { pub on: str, pub value: f64 }
+
+/// The goal's number from the day it was set: where it started, and every time that somebody counted it.
+pub fn Growth.line(g: Growth) -> Vec<Point> {
+    let .Some(goal) = g.goal else { return [] }
+    let out: Vec<Point> = [.{ on: goal.set_on.clone(), value: goal.start }]
+    for r in g.readings { if r.metric == goal.metric && r.now is .Some(n) { out.push(.{ on: r.on.clone(), value: n }) } }
+    out
+}
+
+/// The last number that somebody counted, else the one the goal started from. `.None` without a goal.
+pub fn Growth.now(g: Growth) -> Option<f64> {
+    let line = g.line()
+    if line.len() == 0 { .None } else { .Some(line[line.len() - 1].value) }
+}
+
+/// The last day that this goal is counted on, when it is over and nobody counted since: the weekday in "loaves sold on a
+/// Saturday", or the day that the goal runs to.
+pub fn Goal.uncounted(g: Goal, last: Reading, today: str) -> Option<str> {
+    for back in 1i64..=7 {
+        let on = core.days.add(today, -back)
+        let day = core.days.weekday(on)
+        if !ground.rx.of("\\b${day}s?\\b", "i").test("${g.outcome} ${g.metric}") { continue }
+        if core.days.between(last.on, on) > 0 { return .Some(day) }
+        break
+    }
+    if core.days.between(g.by, today) > 0 && core.days.between(last.on, g.by) > 0 { .Some(core.days.plain(g.by, today)) } else { .None }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Pace {
+    pub now: f64
+    /// The day `now` was counted.
+    pub counted_on: str
+    pub target: f64, pub remaining: f64, pub days_left: i64
+    pub needed_per_week: Option<f64>, pub so_far_per_week: Option<f64>
+    pub reached: bool
+}
+
+pub fn Growth.pace(g: Growth, today: str) -> Option<Pace> {
+    let .Some(goal) = g.goal else { return .None }
+    let line = g.line()
+    let last = line[line.len() - 1].clone()
+    let (days_left, measured) = (core.days.between(today, goal.by), if goal.set_on == "" { 0 } else { core.days.between(goal.set_on, last.on) })
+    .Some(.{
+        now: last.value, counted_on: last.on.clone(), target: goal.target, remaining: to_a_tenth(goal.target - last.value), days_left
+        needed_per_week: if days_left > 0 { .Some(to_a_tenth((goal.target - last.value) / (days_left.to_f64() / 7.0))) } else { .None }
+        so_far_per_week: if measured >= 7 { .Some(to_a_tenth((last.value - goal.start) / (measured.to_f64() / 7.0))) } else { .None }
+        reached: is_reached(goal.start, goal.target, last.value)
+    })
+}
+
+/// The owner's word for a stage, else ours.
+pub fn Growth.word(g: Growth, stage: Stage) -> str {
+    if g.business is .Some(b) && b.words.of(stage) is .Some(own) { return own.clone() }
+    match stage { .Reach => "people who found you", .Act => "people who took the first step", .Buy => "new customers", .Stay => "customers who left" }
+}
+/// "Paying cafes" in a count of 30 days are new ones, never all of them.
+pub fn Growth.count_word(g: Growth, stage: Stage) -> str {
+    let word = g.word(stage)
+    if stage == .Buy && g.goal is .Some(goal) && goal.metric == word { "new $word" } else { word }
+}
+
+/// "300 site visits led to 6 trials: about 2 in 100."
+priv fn led(from: Option<f64>, to: Option<f64>, first: str, then_: str) -> Option<str> {
+    let .Some(a) = from else { return .None }
+    let .Some(b) = to else { return .None }
+    let line = "${core.say.commas(a)} $first led to ${core.say.commas(b)} $then_"
+    if a == 0.0 { return .Some("$line.") }
+    if b > a { return .Some("${core.say.commas(a)} $first and ${core.say.commas(b)} $then_. There are more of the second, so they do not count the same people and give no rate.") }
+    if b < ENOUGH_TO_JUDGE { return .Some("$line. That is too few to judge the rate.") }
+    if a < ENOUGH_FOR_A_SHARE { return .Some("$line.") }
+    .Some("$line: about ${said_number(to_a_tenth(b / a * 100.0))} in 100.")
+}
+
+/// "about 1 more a week", or "about 1 more every 3 weeks" when it is slower than that.
+priv fn plain_pace(per_week: f64, more: str) -> str {
+    let size = std.f64.abs(per_week)
+    if size == 0.0 { return "no $more" }
+    if size >= 0.75 { return "about ${said_number(whole(size))} $more a week" }
+    "about 1 $more every ${said_number(whole(1.0 / size))} weeks"
+}
+
+/// What is still missing, in words. Empty when it is reached or its day is over.
+pub fn Goal.needs(g: Goal, pace: Pace) -> str {
+    let .Some(week) = pace.needed_per_week else { return "" }
+    if pace.reached { "" } else { " That needs ${plain_pace(week, if g.target > g.start { "more" } else { "fewer" })}." }
+}
+
+/// Counted this week, and nobody has looked since. An older number is said with its date.
+pub fn Growth.is_fresh(g: Growth, pace: Pace, today: str) -> bool {
+    core.days.between(pace.counted_on, today) < 7 && (if g.latest() is .Some(r) { r.on == pace.counted_on } else { true })
+}
+
+priv fn last_word(text: str) -> str needs { ground.text.Icu } {
+    let all = core.person.flat(ground.text.lower(text)).split(" ")
+    all.get_cloned(all.len() - 1) ?? ""
+}
+
+/// Where the last look leads when nothing changes. Only when the goal counts the customers in it.
+priv fn Growth.leads_to(g: Growth, r: Reading, pace: Pace, today: str) -> Option<str> needs { ground.text.Icu } {
+    let .Some(goal) = g.goal else { return .None }
+    let .Some(buy) = r.buy else { return .None }
+    if goal.target < goal.start || last_word(g.word(.Buy)) != last_word(goal.metric) { return .None }
+    let gained = buy - (r.left ?? 0.0)
+    let expected = whole(pace.now + gained / r.days * pace.days_left.to_f64())
+    if expected >= goal.target { return .None }
+    .Some("In those ${said_number(r.days)} days the number changed by ${said_number(gained)}. At that pace it is about ${core.say.commas(std.num.max(0.0, expected))} by ${core.days.plain(goal.by, today)}, not ${core.say.commas(goal.target)}, so small fixes alone will not get there.")
+}
+
+/// Plain sentences that an agent can say to the owner as they are.
+pub fn Growth.sums(g: Growth, today: str) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    let reading = g.latest()
+    if reading is .Some(r) {
+        let days = said_number(r.days)
+        if led(r.reach, r.act, g.count_word(.Reach), g.count_word(.Act)) is .Some(line) { out.push("In $days days, $line") }
+        if led(r.act, r.buy, g.count_word(.Act), g.count_word(.Buy)) is .Some(line) { out.push(line) }
+        if r.left is .Some(left) { out.push("${said_number(left)} ${if left == 1.0 { "customer" } else { "customers" }} left in $days days.") }
+        let unknown: Vec<str> = []
+        if r.reach is .None { unknown.push(g.count_word(.Reach)) }
+        if r.act is .None { unknown.push(g.count_word(.Act)) }
+        if r.buy is .None { unknown.push(g.count_word(.Buy)) }
+        if r.left is .None { unknown.push("customers who left") }
+        if unknown.len() > 0 { out.push("Not counted in those $days days: ${std.text.join(unknown, ", ")}.") }
+    }
+    let .Some(goal) = g.goal else { return out }
+    let .Some(pace) = g.pace(today) else { return out }
+    if pace.reached || pace.needed_per_week is .None { return out }
+    let so_far = if pace.so_far_per_week is .Some(n) { " So far it has been ${plain_pace(n, if n >= 0.0 { "more" } else { "fewer" })}." } else { "" }
+    let when = if g.is_fresh(pace, today) { "now" } else { "on ${core.days.plain(pace.counted_on, today)}, the last time it was counted" }
+    out.push("${goal.counted(core.say.commas(pace.now))} $when, and the goal is ${core.say.commas(goal.target)} by ${core.days.plain(goal.by, today)}.${goal.needs(pace)}$so_far")
+    if reading is .Some(r) && g.leads_to(r, pace, today) is .Some(line) { out.push(line) }
+    out
+}

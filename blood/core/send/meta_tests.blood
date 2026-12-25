@@ -1,0 +1,128 @@
+namespace core.meta
+
+const KEY: str = "THAAkeyOfHarborCoffee00000000000000000000001"
+const AT: str = "2026-12-22T10:00:00.000Z"
+fn harbor() -> core.accounts.Account { core.senders.an_account("threads", "@harbor", [("user", "7"), ("username", "harbor")], [("key", KEY)]) }
+fn desk() -> Desk { .{ name: "Threads", base: "https://graph.threads.com/v1.0", key: KEY, make: "/7/threads", publish: "/7/threads_publish" } }
+fn give(status: u16, body: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(status, body)) }
+fn sends(options: str) -> str needs { core.steps.Sends } { core.calls.words(core.threads.send(core.senders.a_job(harbor(), core.senders.a_draft("New teas", options))).answer) }
+
+test "Meta says 400 to nearly everything, and its numbers say what it means" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet } { provide { core.calls.Line.Made } {
+        for (status, error, harmless, means) in [
+            (400u16, "\"code\":190,\"message\":\"Session has expired $KEY\"", true, "no sign-in: Threads no longer accepts this sign-in: Session has expired [hidden]")
+            (400, "\"code\":4,\"message\":\"Too many\"", false, "no in 300 s: Threads is limiting how often you post: Too many")
+            (400, "\"code\":9,\"error_subcode\":2207042,\"message\":\"Full\"", false, "no in 300 s: Threads is limiting how often you post: Full")
+            (400, "\"code\":4,\"error_subcode\":2207051,\"message\":\"Blocked\"", false, "no: Threads said no: Blocked")
+            (400, "\"code\":2,\"message\":\"Service\"", false, "may be out: Threads gave an unclear answer (Service). The post may be out. Look there before you try again.")
+            (400, "\"code\":2,\"message\":\"Service\"", true, "no in 300 s: Threads had a problem: Service")
+            (400, "\"code\":9007,\"error_subcode\":2207027,\"message\":\"Not ready\"", false, "no in 300 s: Threads had a problem: Not ready")
+            (400, "\"code\":100,\"message\":\"Raw\",\"error_user_msg\":\"In words\"", false, "no: Threads said no: In words")
+            (400, "\"code\":100,\"is_transient\":true", false, "may be out: Threads gave an unclear answer (HTTP 500). The post may be out. Look there before you try again.")
+            (403, "\"code\":10,\"message\":\"No right\"", false, "no: Threads said no: No right")
+        ] {
+            core.calls.Keys.remember(KEY)
+            give(status, "{\"error\":{$error}}")
+            assert core.calls.words(failed("Threads", desk().get("/me"), harmless)) == means
+        }
+    } } }
+}
+
+test "a number that no JSON number can hold is read as it stands" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet } { provide { core.calls.Line.Made } {
+        for (body, id) in [("{\"id\":17841400000000000123}", "17841400000000000123"), ("{ \"id\" : \"99999999999999999999\" }", "99999999999999999999"), ("{\"id\":\"12a\"}", ""), ("{\"other_id\":1}", ""), ("{}", "")] {
+            give(200, body)
+            assert (number_in(desk().get("/me"), "id") ?? "") == id
+        }
+    } } }
+}
+
+test "nothing is published before it is ready, and what is published twice is published once" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for body in ["{\"id\":\"1\"}", "{\"status\":\"IN_PROGRESS\"}", "{\"status\":\"FINISHED\"}", "{\"id\":\"5\"}", "{\"permalink\":\"https://threads.example/5\"}"] { give(200, body) }
+        assert sends("{}") == "out 5"
+        // The answer to the last step gets lost. Meta knows that it is out, and gives the number for the same prepared post.
+        for (status, body) in [(200u16, "{\"id\":\"1\"}"), (200, "{\"status\":\"FINISHED\"}"), (504, ""), (200, "{\"status\":\"FINISHED\"}"), (200, "{\"status\":\"PUBLISHED\"}"), (200, "{\"id\":\"6\"}"), (200, "{}")] { give(status, body) }
+        assert sends("{}") == "out 6"
+        // Out, and nobody can say which one it is.
+        for (status, body) in [(200u16, "{\"id\":\"1\"}"), (200, "{\"status\":\"FINISHED\"}"), (504, ""), (200, "{\"status\":\"PUBLISHED\"}"), (500, "{}")] { give(status, body) }
+        assert sends("{}") == "may be out: Threads says this post is out, but not which one it is. Look there, and do not send it again."
+        // Meta never says that it is out.
+        for (status, body) in [(200u16, "{\"id\":\"1\"}"), (200, "{\"status\":\"FINISHED\"}"), (504, ""), (200, "{\"status\":\"FINISHED\"}"), (200, "{\"status\":\"FINISHED\"}"), (200, "{\"status\":\"FINISHED\"}")] { give(status, body) }
+        assert sends("{}").starts_with("may be out: ")
+        for (state, means) in [("ERROR", "no: Threads could not get this post ready (Bad file). Nothing is out."), ("EXPIRED", "no: Threads could not get this post ready (Bad file). Nothing is out.")] {
+            give(200, "{\"id\":\"1\"}")
+            give(200, "{\"status\":\"$state\",\"error_message\":\"Bad file\"}")
+            assert sends("{}") == means
+        }
+        let before = core.calls.Desk.asked().len()
+        give(200, "{\"id\":\"1\"}")
+        for _ in 0..12 { give(200, "{\"status\":\"IN_PROGRESS\"}") }
+        assert sends("{}") == "no in 300 s: Threads is still getting this post ready. Nothing is out yet." && core.calls.Desk.asked().len() - before == 13
+    } } }
+}
+
+test "each picture is made ready with its words, and all of them become one post" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for body in ["{\"id\":\"1\"}", "{\"status\":\"FINISHED\"}", "{\"id\":\"2\"}", "{\"status\":\"FINISHED\"}", "{\"id\":\"3\"}", "{\"status\":\"FINISHED\"}", "{\"id\":\"5\"}", "{}"] { give(200, body) }
+        assert sends("{\"picture_urls\":[\"https://harbor.example/a.jpg\",\"https://harbor.example/b.png\"],\"picture_descriptions\":[\"A red door\",\"\"]}") == "out 5"
+        let asked = core.calls.Desk.asked()
+        assert asked[0].ends_with(" media_type=IMAGE&image_url=https%3A%2F%2Fharbor.example%2Fa.jpg&alt_text=A+red+door&is_carousel_item=true")
+        assert asked[2].ends_with(" media_type=IMAGE&image_url=https%3A%2F%2Fharbor.example%2Fb.png&is_carousel_item=true") && asked[4].ends_with(" media_type=CAROUSEL&children=1%2C2&text=New+teas")
+        assert !asked.any({ a => a.split(" ")[1].contains(KEY) })
+    } } }
+}
+
+test "Meta fetches only from the open web, and an ending that is none of its own is said before" {
+    for (options, says) in [
+        ("{}", ""), ("{\"picture_urls\":[\"https://harbor.example/a.jpg\",\"https://harbor.example/door\"]}", "")
+        ("{\"picture_urls\":\"https://harbor.example/a.jpg\"}", "Threads: picture_urls is a list of web addresses.")
+        ("{\"picture_urls\":[\"https://harbor.example/a.jpg\",\"http://harbor.example/b.jpg\"]}", "Threads cannot fetch picture 2. It needs a public address that starts with https://.")
+        ("{\"picture_urls\":[\"https://127.0.0.1/a.jpg\"]}", "Threads cannot fetch picture 1. It needs a public address that starts with https://.")
+        ("{\"picture_urls\":[\"https://harbor.example/a.WEBP?x=.jpg\"]}", "Threads takes JPG and PNG pictures, and picture 1 ends in .webp.")
+        ("{\"picture_urls\":[\"https://harbor.example/a.jpg\"],\"picture_descriptions\":[\"a\",\"b\"]}", "Threads: picture_descriptions is a list with one description for each picture. Use \"\" for a picture without one.")
+        ("{\"picture_descriptions\":[\"a\"]}", "Threads: picture_descriptions goes with picture_urls.")
+    ] { assert (picture_problem("Threads", core.senders.a_draft("New teas", options), 20, ["jpg", "jpeg", "png"]) ?? "") == says }
+    for (options, says) in [
+        ("{\"video_url\":\"https://harbor.example/a.mov\"}", ""), ("{\"video_url\":\"https://harbor.example/a.webm\"}", "Threads takes MP4 and MOV videos, and this one ends in .webm.")
+        ("{\"video_url\":7}", "Threads cannot fetch this video. video_url is a public address that starts with https://.")
+        ("{\"video_url\":\"https://harbor.example/a.mp4\",\"picture_urls\":[]}", "Threads takes one video here, with no pictures next to it. Leave out video_url or picture_urls.")
+    ] { assert (video_problem("Threads", core.senders.a_draft("New teas", options)) ?? "") == says }
+}
+
+test "an answer that got lost is found by the words since the try, and only when there is one of them" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let job = core.senders.a_job(harbor(), core.senders.a_draft("New teas\n", "{}"))
+        job.tried_at = AT
+        let post = "{\"id\":\"5\",\"text\":\"New teas\",\"timestamp\":\"2026-12-22T10:00:30+0000\",\"permalink\":\"https://threads.example/5\"}"
+        let (old, other) = (post.replace("12-22", "12-21"), post.replace("New teas", "Old teas"))
+        for (data, is_there) in [("$post,$old,$other", true), ("$old,$other", false), ("$post,$post", false), ("", false), (post.replace("+0000", ""), false)] {
+            give(200, "{\"data\":[$data]}")
+            let found = look_up(desk(), "/7/threads", "text", job)
+            assert if is_there { found == .There { id: "5", url: .Some("https://threads.example/5") } } else { found is .NobodyKnows { .. } }
+        }
+        let asked = core.calls.Desk.asked().len()
+        job.tried_at = ""
+        assert look_up(desk(), "/7/threads", "text", job) is .NobodyKnows { .. } && core.calls.Desk.asked().len() == asked
+    } } }
+}
+
+test "a key is renewed when it is a week old, and the old one goes on when that does not come off" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-meta")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { core.senders.Quiet, core.Place.At(home, home) } { provide { core.calls.Line.Made } {
+            let new: core.accounts.New = .{ id: "threads:1", name: "@harbor", sign_in_until: .Some(core.steps.from_now(54 * core.steps.DAY)), facts: core.senders.facts([("user", "7")]), keys: core.signins.keys([("key", KEY)]) }
+            let a = core.accounts.save(home, "threads", new)?
+            assert core.steps.changed(a, fresh(a, "https://graph.threads.com/renew?access_token=")) is .None && core.calls.Desk.asked().is_empty()
+            new.sign_in_until = .Some(core.steps.from_now(50 * core.steps.DAY))
+            a = core.accounts.save(home, "threads", new)?
+            give(400, "{\"error\":{\"code\":2}}")
+            assert core.steps.changed(a, fresh(a, "https://graph.threads.com/renew?access_token=")) is .None
+            give(200, "{\"access_token\":\"THAAanotherKeyOfHarbor\",\"expires_in\":5184000}")
+            let next = fresh(a, "https://graph.threads.com/renew?access_token=")
+            assert next.key("key") == "THAAanotherKeyOfHarbor" && core.accounts.all(home)?[0].key("key") == "THAAanotherKeyOfHarbor" && core.steps.left(next.sign_in_until ?? "") == 60 * core.steps.DAY
+        } }
+    }
+}

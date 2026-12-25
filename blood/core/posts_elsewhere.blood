@@ -1,0 +1,110 @@
+/// Posts that began without Studio: with `mktg publish` in a terminal, and in the old queue of 0.10.0, which nothing ever
+/// sent. Here they become posts like any other. None of them brings a yes along, so Studio sends nothing of them again
+/// before the person said yes to it here.
+namespace core.posts
+
+/// Studio's own hand-overs, and the first post, which the set-up keeps.
+priv fn is_known_here(campaign: str) -> bool { campaign.starts_with("studio-post-") || campaign == "first-post" }
+
+/// Said on Activity, so a post that was deleted here does not come back.
+priv fn came_before(id: str) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM post_versions WHERE delivery_ref = ? UNION SELECT 1 FROM activity WHERE meta LIKE ?", [.Text(id.clone()), .Text("%\"outbox\":\"$id\"%")])?.rows.len() > 0
+}
+
+/// What `mktg publish` put in the outbox for this project and Studio has not seen becomes a post here. Inside a change:
+/// another Studio of this project may have been faster.
+fn take_in(all: Vec<core.Waiting>, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    // One folder can be reached by several names. The outbox keeps the real one.
+    let root = std.sys.Fs.resolve(core.Place.root()) catch { std.sys.IoError { .. } => core.Place.root() }
+    for w in all {
+        if w.state == .Cancelled || is_known_here(w.campaign) || !is_outbox_id(w.id) || came_before(w.id)? { continue }
+        let (.Some(p), .Some(answer)) = (core.sending.one(core.Place.home(), w.id), w.stands()) else { continue }
+        if p.project != root { continue }
+        let agent = if core.agents.cmo()?.cmo is .Some(now) { now.agent } else { "cmo" }
+        let options = if p.draft.options is .Object { .. } { p.draft.options.clone() } else { std.json.object().finish() }
+        let version = SavedVersion {
+            platform: p.platform.clone(), text: p.draft.text.clone(), options, edited_by: "agent", updated_at: p.created_at.clone(), leaves_as: .None
+            delivery: SavedDelivery { state: .HandedOver, adapter: .Some("direct"), reference: .Some(p.id.clone()), ..NOT_SENT }
+        }
+        let new = Saved {
+            id: 0, title: core.say.one_line(p.draft.title.clone() ?? p.draft.text, 80), status: .Scheduled, due_at: .Some(p.send_at.clone()), rev: 1, agent
+            skill: .None, doing: .None, why: .None, say: .None, question: .None, choices: [], checks: [], media: []
+            approved_at: .None, approved_rev: .None, leaves_at: .None, undo: .None, seal: .None
+            created_at: p.created_at.clone(), updated_at: p.created_at.clone(), versions: [version]
+        }
+        let id = insert(new)?
+        let files = if p.draft.media.is_empty() { "" } else { ", with ${core.say.count(p.draft.media.len(), "picture or video", "pictures or videos")}" }
+        let _ = tell(id, STUDIO, "created", "found it in the outbox. mktg publish put it there$files", .None, p.created_at, mut told)?
+        let mine = load(id)?
+        mine.record(0, became(answer, true, .None), .Some("direct"), w.changed_at, mut told)?
+        mine.keep(mut told)?
+        core.sql.run("UPDATE activity SET meta = json_object('postId', ?, 'outbox', ?) WHERE meta LIKE ?", [.Int(id), .Text(p.id.clone()), .Text("%\"postId\":$id}")])?
+    }
+}
+
+// --- The old queue
+
+const QUEUE: str = ".mktg/native-publish/posts.json"
+
+pub struct Queued {
+    pub id: str, pub campaign: str, pub date: str, pub is_planned: bool
+    /// Each place once, with what was to go there.
+    pub places: Vec<(str, str)>
+    pub files: Vec<str>
+}
+
+/// It only ever kept them. The one that was planned last comes first. A file that cannot be read stops the work: it may hold posts.
+pub fn old_queue(root: str) -> Vec<Queued> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(kept) = core.project.read_json(root, QUEUE)? else { return [] }
+    let all = core.shape.list(kept, "posts")
+    if core.shape.number(kept, "version") != .Some(1.0) || !(kept.get_view("posts") is .Some(.List { .. })) || all.any({ p => core.shape.text(p, "id") is .None }) { fail core.project.damaged(QUEUE) }
+    let out: Vec<Queued> = []
+    for p in all {
+        let q = Queued { id: core.shape.said(p, "id"), campaign: core.shape.said(p, "campaign"), date: core.shape.said(p, "date"), is_planned: core.shape.said(p, "type") == "schedule", places: [], files: [] }
+        for one in core.shape.list(p, "posts") {
+            let place = core.shape.said(core.shape.child(one, "integration"), "identifier")
+            let words: Vec<str> = []
+            for part in core.shape.list(one, "value") {
+                words.push(core.shape.said(part, "content"))
+                for f in core.shape.texts(part, "mediaPaths") { if !q.files.any({ known => known == f }) { q.files.push(f.clone()) } }
+            }
+            q.places.retain({ p => p.0 != place })
+            q.places.push((place, std.text.join(words, "\n\n")))
+        }
+        out.push(q)
+    }
+    out.sort_by({ a, b => std.text.cmp(b.date, a.date) })
+    out
+}
+
+/// As a post to finish. A file that cannot be shown is named to whoever finishes it.
+pub fn Queued.to_finish(q: Queued, agent: str) -> New needs { core.Place, std.sys.Clock, std.sys.Fs } {
+    let media: Vec<Media> = []
+    let left: Vec<str> = []
+    for path in q.files {
+        let kind = core.content.kind_of(path) ?? "file"
+        let m = Media { path: path.clone(), kind: kind.clone(), alt: "" }
+        if (kind == "image" || kind == "video") && media_problem([m.clone()]) is .None { media.push(m) } else { left.push(path.clone()) }
+    }
+    let first = if q.places.get_cloned(0) is .Some((_, words)) && ground.text.trim(words) != "" { words } else { q.campaign.clone() }
+    let planned = if q.is_planned { ", planned for ${core.areas.on_day(q.date)}" } else { "" }
+    let without = if left.len() > 0 { " Without ${std.text.join(left, ", ")}, which cannot be shown." } else { "" }
+    New {
+        agent: agent.clone(), title: core.say.one_line(first, 80), versions: [Draft { platform: place.clone(), text: words.clone() } for (place, words) in q.places]
+        due_at: if in_the_past(q.date) { .None } else { .Some(q.date.clone()) }, media, why: .Some("From the old queue (${q.campaign})$planned. It never went out.$without")
+    }
+}
+
+/// These become posts, and the list is put away, so it is spoken of once. It stays beside, to look things up.
+pub fn take_over(posts: Vec<New>, dry: bool) -> Vec<i64> needs { core.World } fails { core.Refusal } {
+    core.change<Vec<i64>, core.Refusal>(dry) { mut told =>
+        let out: Vec<i64> = []
+        for p in posts { out.push(write(p, mut told)?.id) }
+        if !dry {
+            let from = "${core.Place.root()}/$QUEUE"
+            let digits = ground.rx.of(r"\D", "g").replace_all(core.now(), { _ => "" })
+            std.sys.Fs.rename(from, from.replace("posts.json", "posts-taken-over-$digits.json")) catch { std.sys.IoError { kind, .. } => fail core.io(QUEUE, core.disk.why(kind)) }
+        }
+        out
+    }?
+}

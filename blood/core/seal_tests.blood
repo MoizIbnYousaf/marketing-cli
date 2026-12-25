@@ -1,0 +1,134 @@
+namespace core
+
+test "a seal holds for the same words and the same computer only" {
+    provide { ground.hash.CommonCrypto } {
+        let token = std.Redacted.new<str>("a token made up for this test")
+        let made = provide { Seal.With(token) } {
+            let s = Seal.make("[\"approval\",1]")
+            assert Seal.holds(.Some(s.clone()), "[\"approval\",1]")
+            assert !Seal.holds(.Some(s.clone()), "[\"approval\",2]")
+            assert !Seal.holds(.None, "[\"approval\",1]")
+            s
+        }
+        provide { Seal.With(std.Redacted.new<str>("another computer")) } { assert !Seal.holds(.Some(made), "[\"approval\",1]") }
+        // It cannot get into a log by mistake.
+        assert !"$token".contains("made up")
+    }
+}
+
+/// Put in the table as they are, approved at one moment.
+priv fn put(id: i64, title: str, rev: i64, versions: Vec<(str, str, str, Option<str>)>) needs { ground.db.Db } fails { Refusal } {
+    let at: ground.db.Value = .Text("2026-01-31T09:00:00.123Z")
+    let _ = core.sql.run("INSERT INTO posts (id, title, status, due_at, rev, agent, approved_at, approved_rev, created_at, updated_at) VALUES (?, ?, 'scheduled', '2026-02-01T09:00:00.000Z', ?, 'cmo', ?, ?, ?, ?)",
+        [.Int(id), .Text(title.clone()), .Int(rev), at.clone(), .Int(rev), at.clone(), at.clone()])?
+    for i in 0..versions.len() {
+        let (platform, text, options, leaves_as) = versions[i].clone()
+        let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, updated_at, leaves_as) VALUES (?, ?, ?, ?, ?, 'agent', 'waiting', ?, ?)",
+            [.Int(id), .Text(platform), .Int(i.to_i64()), .Text(text), .Text(options), at.clone(), core.sql.maybe(leaves_as)])?
+    }
+}
+
+// The seals and names here were made by `studio/lib/posts/seal.ts` for the same rows and the same token.
+// A yes from the Studio in TypeScript counts here, and one from here counts there.
+test "a seal is byte for byte the one that the Studio in TypeScript makes" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made-up-token-for-a-test-0123456789abcdef")), core.Harbor } {
+        core.tables.bring_up()?
+        put(7001, "Plain", 1, [("x", "Fresh tea", "{}", .None)])?
+        put(7002, "A \"title\"", 12, [
+            ("youtube", "line\nbreak \u{2028} \u{1F375} caf\u{e9} \u{1} \u{7f} </b>", "{\"title\":\"T\",\"n\":[1.5,1e21,1e-7,-1]}", .Some("yours"))
+            ("bluesky", "back\\slash \"q\"", "{}", .Some("acc_1"))
+        ])?
+        let made: Vec<str> = []
+        for id in [7001i64, 7002i64] {
+            let p = core.posts.load(id)?
+            made.push("${p.campaign()} ${Seal.make(p.covered())}")
+        }
+        assert made[0] == "studio-post-7001-ml22zs3f-1 51cfbed5f64677163d006bbc214681f135c599e9b014e27358deedbc9a314ec9"
+        assert made[1] == "studio-post-7002-ml22zs3f-12 836eae09231d2f1c5a8e7173b5f4035a3295eb4921ddfd7c61fd629661e2b208"
+        let _ = core.rules.set("x", .Some(3), .To("direct"), core.YOU)?
+        assert core.stored("SELECT seal FROM post_rules WHERE platform = 'x'")? == "5fca82e0ffe88c8f5bc00b5233dcc37f3d5bc734d3b435559dd994575b6142c0"
+        let _ = core.sql.run("DELETE FROM post_rules", [])?
+        let _ = core.rules.set("x", .Some(0), .Same, core.YOU)?
+        assert core.stored("SELECT seal FROM post_rules")? == "ba28be181f3c0229af72e0cf0099ce324755eadb222067c11471ac36c164de12"
+    } }
+}
+
+@budget(max_heap_allocs: 3, max_buffer_copies: 0)
+priv fn is_held(seal: Option<str>, parts: str) -> bool needs { Seal } { Seal.holds(seal, parts) }
+
+test "a seal is checked without a copy of the words it covers, however long they are" {
+    provide { ground.hash.CommonCrypto } { provide { Seal.With(std.Redacted.new<str>("made up")) } {
+        let words = std.text.repeat("Two new teas. ", 10_000)
+        let seal: Option<str> = .Some(Seal.make(words))
+        for _ in 0..3 { assert is_held(seal, words) }
+    } }
+}
+
+test "no other words, no other seal and no other computer: one letter is enough" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        verify.property(seed: 71, trials: 300) { mut t =>
+            let (words, token) = (t.draw<str>(), "k${t.draw<str>()}")
+            let seal = provide { Seal.With(std.Redacted.new<str>(token.clone())) } { Seal.make(words) }
+            assert seal.len() == 64
+            let other = bent(mut t, words)
+            let place = t.pick(64)
+            let letter = t.pick(26)
+            let forged = "${seal[0..place]}${"0123456789abcdefABCDEF xyz"[letter..letter + 1]}${seal[place + 1..64]}"
+            let held = provide { Seal.With(std.Redacted.new<str>(token.clone())) } {
+                assert Seal.holds(.Some(seal.clone()), words)
+                (Seal.holds(.Some(seal.clone()), other), Seal.holds(.Some(forged.clone()), words), Seal.holds(.Some(seal[0..place].clone()), words), Seal.holds(.Some("$seal "), words))
+            }
+            let elsewhere = provide { Seal.With(std.Redacted.new<str>("${token}k")) } { Seal.holds(.Some(seal.clone()), words) }
+            held.0 == (other == words) && held.1 == (forged == seal) && !held.2 && !held.3 && !elsewhere
+        }
+    }
+}
+
+/// Someone who can write in the tables, as in a project that came from somebody else, but has no yes of this person.
+test "whatever changes of what goes out, the yes is gone, and what is only a note leaves it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-seal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/tea.png", "tea")?
+        ground.files.write_whole("${tmp.path()}/mint.png", "mint")?
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(tmp.path(), "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk } {
+            core.tables.bring_up()?
+            put(1, "Teas", 3, [("youtube", "Two new teas", "{\"visibility\":\"public\"}", .Some("acc_1")), ("x", "Two new teas", "{}", .Some("yours")), ("bluesky", "Mint", "{}", .None)])?
+            let p = core.posts.load(1)?
+            p.media = [core.posts.Media { path: "tea.png", kind: "image", alt: "A tin" }]
+            p.seal = .Some(Seal.make(p.covered()))
+            assert p.holds()
+            verify.property(seed: 72, trials: 400) { mut t =>
+                let q = p.clone()
+                let at = t.pick(3)
+                let word = bent(mut t, ["Two new teas", "acc_1", "2026-01-31T09:00:00.123Z", "tea.png"][t.pick(4)])
+                let same = match t.pick(16) {
+                    0 => { q.versions[at].text = word.clone(); word == p.versions[at].text }
+                    1 => { q.versions[at].leaves_as = .Some(word.clone()); word == (p.versions[at].leaves_as ?? "") }
+                    2 => { q.versions[at].leaves_as = .None; at == 2 }
+                    3 => { q.versions[at].options = ground.js.or_null("{\"visibility\":${std.json.encode(word)}}"); false }
+                    4 => { q.versions.truncate(at); false }
+                    5 => { q.versions[at].platform = "threads"; false }
+                    6 => { q.title = word.clone(); word == p.title }
+                    7 => { q.due_at = .Some(word.clone()); p.due_at == .Some(word.clone()) }
+                    8 => { q.due_at = .None; false }
+                    9 => { q.approved_at = .Some(word.clone()); p.approved_at == .Some(word.clone()) }
+                    10 => { q.rev += 1; q.approved_rev = .Some(q.rev); false }
+                    11 => { q.id += 1; false }
+                    12 => { q.media[0].alt = word.clone(); word == p.media[0].alt }
+                    13 => { q.media[0].path = "mint.png"; false }
+                    14 => { q.media = []; false }
+                    // Notes for the two of them, which nobody outside sees.
+                    _ => { q.why = .Some(word.clone()); q.checks = [word.clone()]; q.skill = .Some(word.clone()); true }
+                }
+                q.holds() == same
+            }
+            // The file is another one under the same name, with the same length and modification time.
+            let was = std.sys.Fs.stat("${tmp.path()}/tea.png")?
+            ground.files.write_whole("${tmp.path()}/tea.png", "ink")?
+            std.sys.Fs.set_times("${tmp.path()}/tea.png", std.sys.FileTime.At(was.modified), std.sys.FileTime.At(was.modified))?
+            assert std.sys.Fs.stat("${tmp.path()}/tea.png")?.modified == was.modified
+            assert !p.holds()
+        }
+    }
+}

@@ -1,0 +1,89 @@
+/// Every address of the API as `GET /api/schema` lists it, inside the program: what a body may hold, what
+/// needs `?confirm=true`, what is a list. The server goes by this and nothing else, so what an agent
+/// reads about an address is what the address does. The same holds for the actions of `GET /api/actions`.
+/// `api.ts` makes the file.
+namespace server.table
+
+pub shareable extern service Inside {
+    fn start() -> u64 = "studio_api_start"
+    fn size() -> u64 = "studio_api_size"
+    fn in_page_start() -> u64 = "studio_api_in_page_start"
+    fn in_page_size() -> u64 = "studio_api_in_page_size"
+}
+
+/// The script injected into every made page so the person can point at a part of it.
+pub fn in_page() -> str needs { ground.cmem.CMemory, Inside } {
+    std.text.from_utf8_lossy(ground.cmem.bytes_at(Inside.in_page_start(), Inside.in_page_size()))
+}
+
+pub struct Row {
+    /// `PATCH /api/posts/:id`
+    pub name: str
+    pub method: str
+    pub path: str
+    /// The line itself, as JSON.
+    pub line: str
+    pub confirm: bool
+    /// The answer is a list, and can come line by line.
+    pub is_list: bool
+    /// The JSON schema of the body.
+    pub body: Option<std.json.Value>
+    /// The longest body.
+    pub most: u64 = 65_536
+    /// Which thread does it, see [[server.addresses.runs]].
+    pub runs: server.addresses.Runs = .Here
+    /// It keeps something from going out, so [[server.limit]] never refuses it.
+    pub stops: bool = false
+}
+
+/// An action by its name: its line in the list, and what the list does not show, both as JSON.
+pub struct Action { pub name: str, pub line: str, pub how: str, pub runs: server.addresses.Runs = .Here, pub stops: bool = false }
+
+pub struct Table { pub rows: Vec<Row>, pub actions: Vec<Action> = [], pub help: str, pub version: str }
+
+priv fn files() -> ground.pack.Pack needs { ground.cmem.CMemory, Inside } {
+    let pack = ground.pack.open(Inside.start(), Inside.size())
+    assert pack is .Some(_)
+    pack ?? ground.pack.empty()
+}
+pub fn version() -> str needs { ground.cmem.CMemory, Inside } { files().text("version") ?? "unknown" }
+
+pub fn read() -> Table needs { ground.cmem.CMemory, Inside } {
+    let files = files()
+    let rows: Vec<Row> = []
+    let actions: Vec<Action> = []
+    for name in files.names {
+        let at = name.find(" ") catch { NotFound { .. } => continue }
+        let line = files.text(name) ?? "{}"
+        let what = name[at + 1..name.len()].clone()
+        if name.starts_with("how ") { continue }
+        if name.starts_with("action ") { actions.push(Action { name: what.clone(), line, how: files.text("how $what") ?? "{}", stops: stops(files, what) }); continue }
+        let v = ground.js.ours(line)
+        rows.push(Row {
+            name: name.clone(), method: name[0..at].clone(), path: what
+            confirm: v.get_view("confirm") is .Some(b) && b.as_bool() == .Some(true), is_list: v.get_view("accepts") is .Some(_)
+            body: if v.get_view("inputSchema") is .Some(s) { .Some(s.to_owned()) } else { .None }, line, stops: stops(files, name)
+        })
+    }
+    Table { rows, actions, help: files.text("help") ?? "{}", version: files.text("version") ?? "unknown" }
+}
+
+priv fn stops(files: ground.pack.Pack, name: str) -> bool needs { ground.cmem.CMemory } {
+    let .Some(how) = files.text("how $name") else { return false }
+    core.shape.yes(ground.js.ours(how), "stops")
+}
+
+/// `/api/posts/:id/ask` as the router writes it: `/api/posts/{p3}/ask`. It takes one name for one place, and
+/// the addresses have `/api/accounts/:id` beside `/api/accounts/:platform`.
+pub fn Row.pattern(r: Row) -> str {
+    let parts: Vec<str> = []
+    for p in r.path.split("/") { parts.push(if p.starts_with(":") { "{p${parts.len()}}" } else { p.clone() }) }
+    std.text.join(parts, "/")
+}
+
+/// The lines of one address, or of all.
+pub fn Table.lines(t: Table, path: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in t.rows { if r.path == (path ?? r.path) { out.push(r.line.clone()) } }
+    out
+}

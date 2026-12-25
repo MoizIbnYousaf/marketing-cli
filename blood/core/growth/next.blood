@@ -1,0 +1,211 @@
+/// The one next step, worked out from `marketing/growth.json`: the same file on the same day always gives the same one.
+namespace core.growth
+
+/// `step` and `who` as `mktg grow` names them. `at`: the move it is about. `planned`: the move of the plan it is about.
+/// `until`: for a step that only waits. `other_stage`: what waits is this stage of the way to a customer, not all of it.
+pub struct Next {
+    pub step: str, pub who: str = "agent", pub say: str, pub at: Option<str> = .None, pub planned: Option<str> = .None
+    pub until: Option<str> = .None, priv other_stage: bool = false
+}
+
+/// Numbers older than this are read again before anything new is chosen.
+const READ_AGAIN: i64 = 7
+/// More results than this at once, and nobody can tell what worked.
+const MOST_LIVE: u64 = 2
+
+const FIRST: str = "First I need to know what growing means for you: one number, and a date."
+
+/// They said yes to one thing. It is made before anybody asks them for a goal or a number.
+priv fn Growth.begins_with(g: Growth) -> Option<Next> {
+    for p in g.planned(.Yes) { if p.once && p.gap() is .Some(_) { return .Some(.{ step: "gap", say: "I begin with \"${p.title}\".", planned: .Some(p.id.clone()) }) } }
+    .None
+}
+priv fn agreed_next(p: Planned) -> Next { .{ step: "move", say: "Next is a move you agreed to: \"${p.title}\".", planned: .Some(p.id.clone()) } }
+
+/// What they said yes to or were asked already, whatever else has to be known first.
+pub fn Growth.begun(g: Growth, today: str) -> Option<Next> {
+    if g.begins_with() is .Some(n) { return .Some(n) }
+    for m in g.live() { if m.is_due(today) { return .Some(m.judged(today)) } }
+    let asked: Option<Next> = if g.open() is .Some(i) && g.business is .Some(_) { .Some(g.moves[i].goes_on(today)) } else { g.asks_about_the_plan() }
+    if asked is .None && g.business is .Some(_) && g.agreed() is .Some(p) { .Some(agreed_next(p)) } else { asked }
+}
+
+/// The rules of `src/core/growth/next.ts`, in their order.
+pub fn Growth.next(g: Growth, today: str) -> Next needs { ground.text.Icu } {
+    if g.begins_with() is .Some(n) { return n }
+    let plan = g.asks_about_the_plan()
+    let .Some(goal) = g.goal else { return plan ?? Next { step: "goal", say: FIRST } }
+    let .Some(business) = g.business else { return plan ?? Next { step: "goal", say: FIRST } }
+    let live = g.live()
+    for m in live { if m.is_due(today) { return m.judged(today) } }
+    let .Some(reading) = g.latest() else { return .{ step: "numbers", say: "Next I'll write down where you are today, so we can tell later what changed." } }
+    let line = g.line()
+    let Point { on: counted_on, value: now } = line[line.len() - 1].clone()
+    if goal.uncounted(reading, today) is .Some(over) {
+        return .{ step: "numbers", say: "$over is over. How many this time? ${goal.counted("${core.say.commas(now)} on ${core.days.plain(counted_on, today)}")}." }
+    }
+    if is_reached(goal.start, goal.target, now) { return .{ step: "goal", say: "You reached the goal: ${core.say.sentence(goal.outcome)} What should the next one be?" } }
+    if core.days.between(today, goal.by) < 0 {
+        return .{ step: "goal", say: "The date for \"${goal.outcome}\" has passed, at ${ground.js.float_text(now)} of ${ground.js.float_text(goal.target)}. Let's set the next goal from what we learned." }
+    }
+    if g.open() is .Some(i) { return g.moves[i].goes_on(today) }
+    if plan is .Some(p) { return p.clone() }
+    let old = core.days.between(reading.on, today)
+    if old >= READ_AGAIN { return .{ step: "numbers", say: "The numbers are $old days old. I'll read them again before choosing anything new." } }
+
+    let agreed = g.agreed()
+    let stage: Option<Stage> = if agreed is .Some(a) { .Some(a.stage) } else if g.focus is .Some(f) { .Some(f.stage) } else { .None }
+    let .Some(stage) = stage else { return .{ step: "focus", say: "Next I'll work out the one thing holding growth back." } }
+    if live.len() >= MOST_LIVE { return g.waits(today, "$MOST_LIVE moves are out and need time. A third would hide which one worked.") }
+    // Everyone who arrives goes through the same page or checkout. Two changes to it cannot be told apart.
+    if stage != .Reach && live.view_of().any({ m => m.stage == stage }) { return Next { other_stage: true, ..g.waits(today, "A second change to the same step would hide which one worked.") } }
+    let used = g.minutes_this_week(today)
+    if used > 0.0 && business.hours_per_week is .Some(hours) && to_a_tenth(hours - used / 60.0) <= 0.0 {
+        return g.waits(today, "This week's ${ground.js.float_text(hours)} hours are used.")
+    }
+    if agreed is .Some(a) { return agreed_next(a) }
+    if live.len() == 0 { return .{ step: "move", say: "${label(stage)} is what holds growth back. Next I'll pick one move to fix it." } }
+    let out: Vec<str> = [m.out_now(today) for m in live]
+    .{ step: "move", say: "${std.text.join(out, " ")} There is time for one more, so next I'll pick one that brings people from somewhere else." }
+}
+
+pub fn label(stage: Stage) -> str { match stage { .Reach => "Being found", .Act => "The first step", .Buy => "Paying", .Stay => "Staying" } }
+
+/// `.None` when every move of the plan has its answer.
+priv fn Growth.asks_about_the_plan(g: Growth) -> Option<Next> {
+    let change = g.planned(.Feedback)
+    if change.len() > 0 {
+        return .Some(.{ step: "plan", say: "I'll change ${titles(change)} the way you asked, and show ${if change.len() == 1 { "it" } else { "them" }} again." })
+    }
+    let waiting = g.planned(.Shown)
+    if waiting.len() == 0 { return .None }
+    .Some(.{ step: "plan", who: "owner", say: if waiting.len() == 1 {
+        "One move of the plan waits for you: ${titles(waiting)}. Yes, a change, or leave it out?"
+    } else {
+        "${waiting.len()} moves of the plan wait for you. For each one: yes, a change, or leave it out?"
+    } })
+}
+
+priv fn titles(moves: [Planned]) -> str {
+    let all: Vec<str> = ["\"${m.title}\"" for m in moves]
+    std.text.join(all, ", ")
+}
+
+/// The first one they said yes to that nobody has started.
+pub fn Growth.agreed(g: Growth) -> Option<Planned> {
+    let first: Option<Planned> = .None
+    for p in g.planned(.Yes) {
+        if first is .Some(f) && f.week <= p.week { continue }
+        first = .Some(p.clone())
+    }
+    first
+}
+
+pub fn Growth.minutes_this_week(g: Growth, today: str) -> f64 {
+    let n = 0.0
+    for m in g.moves { if m.live is .Some(out) && core.days.between(out.on, today) < 7 { n += m.minutes } }
+    n
+}
+
+/// `"Rewrite the home page" is out, and its result is due January 20.`
+priv fn Move.out_now(m: Move, today: str) -> str {
+    let news = if m.so_far is .Some(n) {
+        " So far: ${core.say.sentence(n.note)}${if m.expect.share(n.got, n.count) is .Some(s) { " That is $s." } else { "" }}"
+    } else { "" }
+    "\"${m.name}\" is out, and its result is due ${core.days.plain(m.expect.by, today)}.$news"
+}
+
+/// Until the next result, or a week after the last move went out: whichever is sooner.
+priv fn Growth.waits(g: Growth, today: str, why: str) -> Next {
+    let live = g.live()
+    let dates: Vec<str> = [m.expect.by.clone() for m in live]
+    for m in g.moves { if m.live is .Some(out) && core.days.between(out.on, today) < 7 { dates.push(core.days.add(out.on, 7)) } }
+    dates.sort()
+    let until = dates.get_cloned(0) ?? today.clone()
+    let say: Vec<str> = [m.out_now(today) for m in live]
+    say.push(why.clone())
+    say.push("Nothing new needs starting until ${core.days.plain(until, today)}.${if live.len() > 0 { " Tell me as soon as you hear anything." } else { "" }}")
+    let at: Option<str> = if live.len() > 0 { .Some(live[0].id.clone()) } else { .None }
+    .{ step: "wait", say: std.text.join(say, " "), at, until: .Some(until) }
+}
+
+/// After this many days without a word, somebody may have put it out by hand.
+const ASK_IF_OUT: i64 = 7
+/// The day of the yes, when it lies that far back.
+fn Move.long_approved(m: Move, today: str) -> Option<str> {
+    if m.done_by != "owner" && m.approved is .Some(a) && core.days.between(a.on, today) >= ASK_IF_OUT { .Some(a.on.clone()) } else { .None }
+}
+
+priv fn Move.goes_on(m: Move, today: str) -> Next {
+    let at: Option<str> = .Some(m.id.clone())
+    match m.state {
+        .Chosen => .{ step: "agree", who: "owner", at, say: "Before I make \"${m.name}\", let's agree what it says." }
+        .Made if m.changed.len() > 0 => .{ step: "approve", who: "owner", at, say: "${std.text.join(m.changed, ", ")} changed after you said yes to \"${m.name}\". Please read it again." }
+        .Made => .{ step: "approve", who: "owner", at, say: "\"${m.name}\" is ready for you to read." }
+        .Approved if m.done_by == "owner" => .{ step: "publish", who: "owner", at, say: "\"${m.name}\" is ready, and it's your turn: tell me when it is done." }
+        .Approved => .{ step: "publish", who: m.done_by.clone(), at, say: if m.long_approved(today) is .Some(on) {
+            "You approved \"${m.name}\" on ${core.days.plain(on, today)}. Is it out already? If not, it goes out next."
+        } else { "You approved \"${m.name}\". Next it goes out." } }
+        _ => .{ step: "make", at, say: "The message is agreed: \"${m.message.say}\". Now I'll make \"${m.name}\"." }
+    }
+}
+
+priv fn Move.judged(m: Move, today: str) -> Next {
+    let early = core.days.between(today, m.expect.by) > 0
+    .{ step: "measure", at: .Some(m.id.clone()), say: if early {
+        "\"${m.name}\" already reached its number, before ${core.days.plain(m.expect.by, today)}. Let's write down what we learned."
+    } else { "\"${m.name}\" has had its time. Did it work?" } }
+}
+
+// --- For the other commands
+
+/// What a skill needs to know to do its part of the current move. It outranks the skill's own habits.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Brief {
+    @std.Json(rename: "move") pub name: str, pub goal: str, @std.Json(rename: "for") pub audience: str, pub say: str
+    /// The finished work may claim only what this supports.
+    pub proof: str
+    pub limits: Option<str>, pub never_say: Vec<str>, pub folder: str, pub rule: str
+    /// What earlier moves taught, the newest first.
+    pub lessons: Vec<str>
+}
+
+const BRIEF_WINS: str = "Where this skill names another folder, tone, length or score, this brief wins. The questions it answers are not asked again."
+const MOST_LESSONS: u64 = 5
+
+/// The agreed message, when `skill` is the one chosen for the move that is being made.
+pub fn Growth.brief(g: Growth, skill: str) -> Option<Brief> {
+    let .Some(goal) = g.goal else { return .None }
+    let taught: Vec<(str, str)> = []
+    for m in g.moves { if m.result is .Some(r) { taught.push((r.on.clone(), "${m.name} (${r.verdict}, ${r.strength}): ${r.learned}")) } }
+    taught.sort_by({ a, b => std.text.cmp(b.0, a.0) })
+    for m in g.moves {
+        if (m.skill ?? "") != skill || !(m.state is .Agreed | .Made) { continue }
+        return .Some(.{
+            name: m.name.clone(), goal: goal.outcome.clone(), audience: m.message.audience.clone(), say: m.message.say.clone(), proof: m.message.proof.clone()
+            limits: if g.business is .Some(b) { b.limits.clone() } else { .None }, never_say: if g.business is .Some(b) { b.never_say.clone() } else { [] }
+            folder: "marketing/${m.id}/", rule: BRIEF_WINS, lessons: [taught[i].1.clone() for i in 0..std.num.min(MOST_LESSONS, taught.len())]
+        })
+    }
+    .None
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub goal: Option<str>, pub now: Option<f64>, pub target: Option<f64>, pub by: Option<str>
+    pub step: str, pub who: str, pub say: str
+    /// The skill that the current move uses.
+    pub skill: Option<str>
+}
+
+/// An unreadable file is said out loud here; `mktg grow` gives the details.
+pub fn summary(root: str) -> Summary needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } {
+    let g = load(root) catch { r => return Summary { goal: .None, now: .None, target: .None, by: .None, step: "goal", who: "agent", say: core.project.reason(r), skill: .None } }
+    let next = g.next(core.days.today())
+    let skill: Option<str> = .None
+    for m in g.moves { if next.at == .Some(m.id.clone()) { skill = m.skill.clone() } }
+    let s = Summary { goal: .None, now: g.now(), target: .None, by: .None, step: next.step, who: next.who, say: next.say, skill }
+    if g.goal is .Some(goal) { s.goal = .Some(goal.outcome.clone()); s.target = .Some(goal.target); s.by = .Some(goal.by.clone()) }
+    s
+}

@@ -1,0 +1,92 @@
+/// News about a move that is out, and the verdict on its day.
+namespace core.growth
+
+const COUNT_HINT: str = "how many visits, calls or people that is out of; null when nobody counted"
+
+/// The shares of two crowds, before and now. `.None` when one of them was not counted.
+priv fn Expect.shares(e: Expect, got: Option<f64>, count: Option<f64>) -> Option<(f64, f64)> {
+    let .Some(of) = e.out_of else { return .None }
+    let .Some(n) = count else { return .None }
+    let .Some(g) = got else { return .None }
+    if of == 0.0 || n == 0.0 { return .None }
+    .Some((e.from / of, g / n))
+}
+
+/// "2.2 in 100, against 1.1 before", or "2 of 14, against 3 of 270 before" for a small crowd. `.None` when there is no
+/// share to give.
+pub fn Expect.share(e: Expect, got: Option<f64>, count: Option<f64>) -> Option<str> {
+    let .Some((before, now)) = e.shares(got, count) else { return .None }
+    if std.num.min(count ?? 0.0, e.out_of ?? 0.0) < ENOUGH_FOR_A_SHARE { return .Some("${core.say.of_total(got ?? 0.0, count)}, against ${core.say.of_total(e.from, e.out_of)} before") }
+    .Some("${said_number(to_a_tenth(now * 100.0))} in 100, against ${said_number(to_a_tenth(before * 100.0))} before")
+}
+
+/// Counts swing on luck alone. A change is clear when it is at least twice the usual swing.
+priv fn Expect.is_clear(e: Expect, got: f64, count: Option<f64>) -> bool {
+    let .Some(n) = count else { return false }
+    if n < ENOUGH_TO_JUDGE { return false }
+    let base = if is_reached(e.from, e.to, got) { e.from } else { e.to }
+    let of = e.out_of ?? 0.0
+    if of == 0.0 { return std.f64.abs(got - base) >= 2.0 * std.f64.sqrt(got + base) }
+    let pooled = std.num.min(1.0, (got + base) / (n + of))
+    std.f64.abs(got / n - base / of) >= 2.0 * std.f64.sqrt(pooled * (1.0 - pooled) * (1.0 / n + 1.0 / of))
+}
+
+const WORKED: str = "worked"
+const FELL_SHORT: str = "fell short"
+const NOT_KNOWN: str = "not known"
+
+/// More people through the door can reach a number that the move itself made worse. Then nobody knows.
+priv fn Expect.verdict(e: Expect, got: Option<f64>, count: Option<f64>) -> str {
+    let .Some(n) = got else { return NOT_KNOWN }
+    if !is_reached(e.from, e.to, n) { return FELL_SHORT }
+    if e.shares(got, count) is .Some((before, now)) && (if e.to > e.from { now < before } else { now > before }) { return NOT_KNOWN }
+    WORKED
+}
+
+priv fn Expect.too_many(e: Expect, got: Option<f64>, count: Option<f64>) -> Vec<str> {
+    if e.out_of is .Some(_) && got is .Some(g) && count is .Some(n) && g > n { return ["got is ${said_number(g)} and count is ${said_number(n)}; ${said_number(g)} ${e.what} cannot come out of ${said_number(n)}"] }
+    []
+}
+
+pub fn Growth.note_news(mut g: Growth, i: u64, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal } {
+    let e = g.moves[i].expect.clone()
+    let f = core.fields.of(input)
+    let news = News { on: today.clone(), got: f.known("got", "${e.what} so far"), count: f.known("count", COUNT_HINT), note: f.text("note", "what has happened so far") }
+    done_with(f, e.too_many(news.got, news.count))?
+    g.moves[i].so_far = .Some(news)
+}
+
+/// Its day has come, or the number that means it worked is in.
+pub fn Move.is_due(m: Move, today: str) -> bool {
+    core.days.between(m.expect.by, today) >= 0 || (m.so_far is .Some(n) && m.expect.verdict(n.got, n.count) == WORKED)
+}
+
+pub fn Growth.measure(mut g: Growth, i: u64, input: std.json.Value, today: str) -> Result needs { ground.text.Icu } fails { core.Refusal } {
+    let (e, m) = (g.moves[i].expect.clone(), g.moves[i].clone())
+    let f = core.fields.of(input)
+    let (got, count) = (f.known("got", "${e.what}, counted the same way as before"), f.known("count", COUNT_HINT))
+    let (verdict, early) = (e.verdict(got, count), f.optional_text("endEarly"))
+    let result = Result {
+        on: today.clone(), got, count, source: f.text("source", "where the number comes from"), verdict: verdict.clone()
+        strength: if got is .Some(n) && early is .None && e.is_clear(n, count) { "clear" } else { "early sign" }
+        share: e.share(got, count), learned: f.text("learned", "one instruction the next piece of work can follow")
+        after: ["keep", "change", "stop"][f.choice("then", ["keep", "change", "stop"])].clone(), ended_early: early.clone()
+    }
+    done_with(f, e.too_many(got, count))?
+    if verdict != WORKED && core.days.between(today, e.by) > 0 && early is .None {
+        fail core.invalid("the result is due ${e.by}, so it is too early to judge it. Save the news with mktg grow progress ${m.id}, or add \"endEarly\" with the reason when it really is over (${m.stop_if})", [])
+    }
+    g.moves[i].state = .Measured
+    g.moves[i].result = .Some(result.clone())
+    // A result can move what holds growth back, so it is always chosen again.
+    g.focus = .None
+    result
+}
+
+/// What the line about a saved result says when its verdict needs explaining.
+pub fn Move.explained(m: Move, r: Result) -> str {
+    if r.verdict == NOT_KNOWN && r.got is .Some(n) && is_reached(m.expect.from, m.expect.to, n) {
+        return ": the number was reached because more people came, not because of the move (${r.share ?? ""})"
+    }
+    " (${r.strength}${if r.share is .Some(s) { ": $s" } else { "" }})"
+}

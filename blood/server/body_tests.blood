@@ -1,0 +1,173 @@
+namespace server.body
+
+priv fn schema(name: str) -> std.json.Value needs { ground.cmem.CMemory, server.table.Inside } {
+    for r in server.table.read().rows { if r.name == name { return r.body.clone() ?? .Null } }
+    .Null
+}
+/// `ok`, or the sentence and the code.
+priv fn said(name: str, body: str) -> str needs { ground.cmem.CMemory, server.table.Inside } {
+    let _ = read(std.bytes.of_str(body), schema(name)) catch { core.Refusal { code, message, .. } => return "$code $message" }
+    "ok"
+}
+
+test "a body is refused in the words agents know" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        let post = "POST /api/posts"
+        assert said(post, "[]") == "INVALID_ARGS : Invalid input: expected object, received array"
+        assert said(post, "{}") == "INVALID_ARGS title: Invalid input: expected string, received undefined; agent: Invalid input: expected string, received undefined; versions: Invalid input: expected array, received undefined"
+        assert said(post, "{\"title\":1,\"agent\":null,\"versions\":{},\"nope\":1,\"two\":2}") == "INVALID_ARGS title: Invalid input: expected string, received number; agent: Invalid input: expected string, received null; versions: Invalid input: expected array, received object; : Unrecognized keys: \"nope\", \"two\""
+        assert said(post, "{\"title\":\"\",\"agent\":\"a\",\"versions\":[],\"status\":\"x\"}") == "INVALID_ARGS title: Too small: expected string to have >=1 characters; status: Invalid option: expected one of \"idea\"|\"working\"; versions: Too small: expected array to have >=1 items"
+        assert said(post, "{\"title\":\"a\",\"agent\":\"a\",\"versions\":[{\"platform\":\"X!\",\"text\":\"b\"},3],\"dueAt\":\"tomorrow\"}") == "INVALID_ARGS versions.0.platform: lowercase platform id, for example linkedin; versions.1: Invalid input: expected object, received number; dueAt: Invalid ISO datetime"
+        assert said(post, "{\"title\":\"a\",\"agent\":\"a\",\"versions\":[{\"platform\":\"x\",\"text\":\"b\",\"options\":{\"account\":1,\"b\":{},\"c\":[{}]}}]}") == "INVALID_ARGS versions.0.options.account: Invalid input: expected string, received number; versions.0.options.b: Invalid input; versions.0.options.c: Invalid input"
+        let yes = "POST /api/posts/:id/approve"
+        assert said(yes, "{\"rev\":0}") == "INVALID_ARGS rev: Too small: expected number to be >=1"
+        assert said(yes, "{\"rev\":1.5}") == "INVALID_ARGS rev: Invalid input: expected int, received number"
+        assert said(yes, "{\"rev\":1e20}") == "INVALID_ARGS rev: Too big: expected int to be <=9007199254740991"
+        assert said(yes, "{\"rev\":1,\"goesOut\":{\"X!\":\"a\"}}") == "INVALID_ARGS goesOut.X!: Invalid key in record"
+        assert said(yes, "{\"rev\":1,\"goesOut\":{\"x\":null}}") == "ok"
+        assert said("POST /api/agent-requests", "{\"text\":\"a\",\"postId\":0}") == "INVALID_ARGS postId: Too small: expected number to be >0"
+        assert said("POST /api/posts/:id/found", "{\"platform\":\"x\",\"url\":\"ftp://a.example\"}") == "INVALID_ARGS url: Invalid URL"
+        assert said("POST /api/posts/:id/found", "{\"platform\":\"x\",\"url\":\"https://a.example/p/1?q=2\"}") == "ok"
+        assert said("POST /api/posts/:id/skip", "{\"notOut\":{\"x\":\"2026-01-01T00:00:00+02:00\"}}") == "INVALID_ARGS notOut.x: Invalid ISO datetime"
+        assert said("POST /api/posts/:id/result", "{\"agent\":\"a\",\"platform\":\"x\",\"metric\":\"A\",\"value\":-1}") == "INVALID_ARGS metric: Invalid string: must match pattern /^[a-z][a-z0-9_]{0,31}$$/; value: Too small: expected number to be >=0"
+    }
+}
+
+test "a free object takes anything, and one of several shapes takes only those" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        let log = "POST /api/activity/log"
+        // A field that names no kind is read by the rules of its page.
+        assert said("notebook.write", "{\"rev\":0,\"agent\":\"a\",\"headline\":{\"text\":\"b\",\"proof\":[]},\"offers\":[{\"part\":\"search\"}],\"parts\":3}") == "ok"
+        assert said(log, "{\"kind\":\"custom\",\"summary\":\"a\",\"meta\":{\"a\":[1,{\"b\":null}],\"c\":true}}") == "ok"
+        assert said(log, "{\"kind\":\"custom\",\"summary\":\"a\",\"meta\":{\"a\":[{\"b\":\"\\u0007\"}]}}") == "CONTROL_CHARS b contains control characters. Tabs and new lines are the only ones allowed"
+        assert said(log, "{\"kind\":\"custom\",\"summary\":\"a\",\"meta\":3}").starts_with("INVALID_ARGS meta: ")
+        let either = ground.js.parse("{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"by\":{\"type\":\"string\",\"const\":\"site\"}},\"required\":[\"by\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"by\":{\"type\":\"string\",\"const\":\"file\"},\"at\":{\"type\":\"string\"}},\"required\":[\"by\",\"at\"],\"additionalProperties\":false}]}")?
+        let cases: Vec<(bool, str)> = [(true, "{\"by\":\"site\"}"), (true, "{\"by\":\"file\",\"at\":\"a\"}"), (false, "{\"by\":\"file\"}"), (false, "{\"by\":\"site\",\"at\":\"a\"}"), (false, "{\"by\":\"mail\"}"), (false, "{}"), (false, "\"site\"")]
+        for (good, body) in cases { assert (try read(std.bytes.of_str(body), either)).is_ok() == good }
+    }
+}
+
+test "what no body may be" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        let reply = "POST /api/posts/:id/reply"
+        assert said(reply, "") == "INVALID_ARGS Invalid JSON"
+        assert said(reply, "{\"text\":") == "INVALID_ARGS Invalid JSON"
+        assert said(reply, "{\"text\":\"a\",\"__proto__\":{}}") == "UNSAFE_JSON_KEYS Unsafe JSON keys detected"
+        assert said(reply, "{\"text\":\"a\\u0007\"}") == "CONTROL_CHARS text contains control characters. Tabs and new lines are the only ones allowed"
+        assert said(reply, "{\"text\":\"a\\nb\\tc\"}") == "ok"
+        let long = ""
+        for _i in 0..70_000 { long.push("a") }
+        assert said(reply, "{\"text\":\"$long\"}") == "PAYLOAD_TOO_LARGE JSON input exceeds 64KB limit"
+        let deep = ""
+        for _i in 0..60_000 { deep.push("[") }
+        assert said(reply, deep) == "INVALID_ARGS Invalid JSON"
+        // The last one counts, for the check and for whoever reads the answer.
+        let twice = read(std.bytes.of_str("{\"text\":\"\",\"text\":\"b\"}"), schema(reply))?
+        assert ground.js.compact(twice) == "{\"text\":\"b\"}"
+        assert said(reply, "{\"text\":\"b\",\"text\":3}") == "INVALID_ARGS text: Invalid input: expected string, received number"
+        assert ground.js.compact(read(std.bytes.of_str("{\"title\":\"a\",\"agent\":\"a\",\"versions\":[{\"platform\":\"x\",\"text\":\"b\"}]}"), schema("POST /api/posts"))?).contains("\"status\":\"working\"")
+    }
+}
+
+const WORDS: [str; 27] = [
+    "$$schema", "type", "properties", "additionalProperties", "minLength", "maxLength", "required", "default", "enum", "minItems", "maxItems", "items"
+    "pattern", "anyOf", "oneOf", "format", "minimum", "maximum", "propertyNames", "exclusiveMinimum", "description", "const", "", "", "", "", ""
+]
+/// What in a schema the check above would pass over.
+priv fn unknown(s: std.json.Value) -> str {
+    if s is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !WORDS.any({ w => w == keys[i] }) { return keys[i].clone() }
+            if keys[i] == "const" && values[i].as_str() is .None { return "a const that is no text" }
+            if keys[i] == "pattern" && (try ground.rx.given(values[i].as_str() ?? "(", "u")).ok() is .None { return "the pattern ${values[i].as_str() ?? ""}" }
+            if keys[i] == "format" && !["date-time", "uri"].any({ f => f == (values[i].as_str() ?? "") }) && !(values[i].as_str() == .Some("date") && word(s, "pattern") != "") { return "the format ${values[i].as_str() ?? ""}" }
+            let inner: Vec<std.json.Value> = []
+            match values[i] {
+                .Object { values: v, .. } => if keys[i] == "properties" { for x in v.view_of() { inner.push(x.clone()) } } else { inner.push(values[i].clone()) }
+                .List { items } => if keys[i] == "anyOf" || keys[i] == "oneOf" { for x in items.view_of() { inner.push(x.clone()) } }
+                _ => ()
+            }
+            for x in inner { let bad = unknown(x); if bad != "" { return bad } }
+        }
+    }
+    ""
+}
+
+priv fn input(a: server.table.Action) -> std.json.Value {
+    let line = ground.js.parse(a.line) ?? .Null
+    (try line.get("input")).ok() ?? .Null
+}
+
+test "nothing in a schema is passed over" {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        let checked: u64 = 0
+        let t = server.table.read()
+        for r in t.rows { if r.body is .Some(s) { assert unknown(s) == ""; checked += 1 } }
+        assert checked == 53
+        for a in t.actions { let s = input(a); assert unknown(s) == ""; checked += 1 }
+        assert checked == 53 + 119
+        // A pattern that changed would lose the words that say what it means.
+        for (pattern, _) in MEANS {
+            let written = "\"pattern\":${ground.js.compact(.Str { value: pattern.clone() })}"
+            std.test.assert_eq(pattern, t.rows.any({ r => r.line.contains(written) }) || t.actions.any({ a => a.line.contains(written) }), true)
+        }
+    }
+}
+
+/// Made from a number: something like a body for this schema, right in most places.
+priv fn made(s: std.json.Value, mut seed: u64) -> str {
+    seed = (seed ^ (seed >> 29)) & 0xffff_ffff_ffff
+    seed = (seed * 48_271 + 11) % 281_474_976_710_597
+    let roll = seed % 23
+    if roll == 0 { return "null" }
+    if roll == 1 { return "[[],{\"a\":\"\\u0000\"}]" }
+    if roll == 2 { return "-1.5e3" }
+    if roll == 3 { return "\"2026-02-30T10:00:00Z\"" }
+    if s.get_view("anyOf") is .Some(.List { items }) { return made(items[seed % items.len()], mut seed) }
+    if s.get_view("enum") is .Some(.List { items }) { return ground.js.compact(items[seed % items.len()]) }
+    match word(s, "type") {
+        "object" => {
+            let parts: Vec<str> = []
+            if s.get_view("properties") is .Some(.Object { keys, values }) {
+                for i in 0..keys.len() { let inner = made(values[i], mut seed); if seed % 7 != 0 { parts.push("${std.json.encode(keys[i])}:$inner") } }
+            }
+            if seed % 11 == 0 { parts.push("\"strange\":1") }
+            "{${std.text.join(parts, ",")}}"
+        }
+        "array" => {
+            let parts: Vec<str> = []
+            for _i in 0..seed % 4 { parts.push(if s.get_view("items") is .Some(i) { made(i, mut seed) } else { "1" }) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        "integer" => "${seed % 5}"
+        "number" => "${seed % 100}.5"
+        "boolean" => "true"
+        _ => if word(s, "format") == "date-time" { "\"2026-03-0${seed % 9 + 1}T09:00:00Z\"" } else if word(s, "format") == "uri" { "\"https://harbor.example/${seed % 9}\"" } else { "\"word${seed % 9}\"" }
+    }
+}
+
+test "any body at all is answered, and what is let through is let through again" (seed: u64) {
+    provide { ground.cmem.CMemory, server.table.Inside } {
+        let mix = seed * 7_919 + 17
+        let let_through: u64 = 0
+        let t = server.table.read()
+        let all: Vec<std.json.Value> = t.actions.map({ a => input(a) })
+        for r in t.rows { if r.body is .Some(s) { all.push(s.clone()) } }
+        let free: u64 = 0
+        for s in all {
+            // Some take a free object, such as what goes with a line of the Activity page.
+            let is_free = ground.js.compact(s).contains("\"additionalProperties\":{}")
+            if is_free { free += 1 }
+            for _i in 0..12 {
+                let text = made(s, mut mix)
+                let out = read(std.bytes.of_str(text), s) catch { core.Refusal { exit, .. } => { assert exit == 2; continue } }
+                let_through += 1
+                let same = ground.js.compact(out)
+                assert is_free || !same.contains("strange")
+                assert ground.js.compact(read(std.bytes.of_str(same), s)?) == same
+            }
+        }
+        assert let_through > 60
+        assert free < 20
+    }
+}

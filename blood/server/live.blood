@@ -1,0 +1,151 @@
+/// The live events at `/api/events`: what [[core.change]] tells, to every screen that is open.
+namespace server.live
+
+pub const ALL: str = "all"
+
+/// What this Studio has said since it was opened, and which agents sit and wait for the person to say something.
+pub shareable service Audience {
+    /// One more thing is said. `is_stored`: the store changed, so a post may have to go now.
+    fn tell(kind: str, is_stored: bool)
+    /// How many that were. A page remembers it, and asks again when it missed some.
+    fn said() -> u64
+    /// How many of them were changes of the store.
+    fn stored() -> u64
+    /// How many of them could give a page its row in the side bar, or take it, see [[server.awake]].
+    fn moves() -> u64
+    fn sits(agent: str)
+    fn leaves(agent: str)
+    /// On a call or on an open line.
+    fn waits(agent: str) -> bool
+    /// For the thread with the socket, see [[server.line]]: who has a line open now, and where a byte wakes it.
+    fn on_the_line(agents: Vec<str>)
+    fn rings_at(fd: i32)
+    /// The time, as the store writes it.
+    fn opened() -> str
+
+    /// A page listens from now on. What the hub has for it is brought here, and `next` writes it into its stream.
+    fn listens(conn: http.ConnId)
+    fn bring(news: Vec<http.SseDelivery>)
+    fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep
+    fn hangs_up(conn: http.ConnId)
+    /// Studio closes: every stream ends with what it still has to say.
+    fn ends()
+}
+/// The stream of one page. `waiting`: written at the next turn of the server. `told`: when it last heard that Studio is there.
+struct Line { conn: http.ConnId, waiting: Vec<http.SseFrame>, told: u64 }
+/// Whatever stands between may close a stream that is quiet for half a minute. For whoever listens it is the sign that
+/// Studio is still there.
+const PING_NS: u64 = 5_000_000_000
+/// A page that does not read any more is let go. It opens a new stream, and asks for what it missed.
+const MOST_WAITING: u64 = 1_000
+pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sys.Net } {
+    let n: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let of_rows: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let of_store: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    // An agent is the same one in capitals.
+    let waiting: std.sync.Mutex<std.BTreeSet<str>> = std.sync.Mutex.new<std.BTreeSet<str>>(std.BTreeSet.new<str>())
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    let bell: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(-1)
+    let since: str = core.now()
+    let pages: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new<Vec<Line>>([])
+    let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn tell(kind: str, is_stored: bool) {
+        let _ = n.fetch_add(1, .Relaxed)
+        if server.awake.MOVES.any({ m => m == kind }) { let _ = of_rows.fetch_add(1, .Relaxed) }
+        if is_stored {
+            let _ = of_store.fetch_add(1, .Relaxed)
+            if !std.sync.Mutex.with(lines, { l => l.is_empty() }) { server.line.ring(bell.load(.Acquire)) }
+        }
+    }
+    fn said() -> u64 { n.load(.Relaxed) }
+    fn stored() -> u64 { of_store.load(.Relaxed) }
+    fn moves() -> u64 { of_rows.load(.Relaxed) }
+    fn sits(agent: str) { let name = ground.text.lower(agent); let _ = std.sync.Mutex.with(waiting, { mut w => w.insert(name.clone()) }) }
+    fn leaves(agent: str) { let name = ground.text.lower(agent); let _ = std.sync.Mutex.with(waiting, { mut w => w.remove(name) }) }
+    fn waits(agent: str) -> bool { let name = ground.text.lower(agent); std.sync.Mutex.with(waiting, { w => w.contains(name) }) || std.sync.Mutex.with(lines, { l => l.contains(name) }) }
+    fn on_the_line(agents: Vec<str>) { let names = [ground.text.lower(a) for a in agents]; std.sync.Mutex.with(lines, { mut l => l = names.clone() }) }
+    fn rings_at(fd: i32) { bell.store(fd, .Release) }
+    fn opened() -> str { since.clone() }
+    fn listens(conn: http.ConnId) { let now = std.sys.Clock.now(); std.sync.Mutex.with(pages, { mut v => v.push(Line { conn, waiting: [], told: now }) }) }
+    fn bring(news: Vec<http.SseDelivery>) {
+        std.sync.Mutex.with(pages, { mut v => for l in mut v { for d in news { if d.conn == l.conn { l.waiting.push(d.frame.clone()) } } } })
+    }
+    fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let (now, wall) = (std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000)
+        std.sync.Mutex.with(pages, { mut v =>
+            for l in mut v { if l.conn == conn {
+                if l.waiting.len() > MOST_WAITING { return .Abort }
+                let news = std.mem.take(mut l.waiting)
+                for f in news { http.sse_event(mut out, f.event, f.id, f.data) }
+                if now >= l.told + PING_NS { out.push_str(": ping $wall\n\n"); l.told = now }
+                return if is_over.load(.Acquire) { .Done } else { .Wait }
+            } }
+            .Abort
+        })
+    }
+    fn hangs_up(conn: http.ConnId) { std.sync.Mutex.with(pages, { mut v => v = [l.clone() for l in v if l.conn != conn] }) }
+    fn ends() { is_over.store(true, .Release) }
+}
+
+pub layer Screens: core.Live needs { Shows } {
+    fn tell(e: core.Event) { let (kind, payload) = e.frame(); out(kind, payload, true) }
+    fn waits(agent: str) -> bool { Audience.waits(agent) }
+    fn opened() -> str { Audience.opened() }
+}
+
+/// What it takes to tell the screens something.
+pub bundle Shows = { Audience, http.SseHub, server.bell.Bell, std.sys.Clock }
+
+/// `payload`: a small type of whoever tells it, so its fields are named and quoted in one way.
+pub fn show<T: std.Json>(kind: str, payload: T) needs { Shows } { show_text(kind, std.json.encode(payload)) }
+@derive(std.Json, Copy)
+pub struct Nothing {}
+
+/// What a command changed in the store, and says so.
+pub fn brought(kind: str, payload: str) needs { Shows } { out(kind, payload, true) }
+/// The same for what is JSON text already.
+pub fn show_text(kind: str, payload: str) needs { Shows } { out(kind, payload, false) }
+/// One more time for whoever listens to `channel` alone, such as the stream of one job. The screens have heard it.
+pub fn also<T: std.Json>(channel: str, kind: str, payload: T) needs { http.SseHub, server.bell.Bell, std.sys.Clock } {
+    let _ = http.SseHub.publish(channel, frame(kind, std.json.encode(payload)))
+    server.bell.Bell.ring()
+}
+priv fn out(kind: str, payload: str, is_stored: bool) needs { Shows } {
+    Audience.tell(kind, is_stored)
+    let _ = http.SseHub.publish(ALL, frame(kind, payload))
+    server.bell.Bell.ring()
+}
+
+/// An entry of the action list was done. `agent`: nobody when it was the person.
+pub fn done(action: str, agent: Option<str>) needs { Shows } {
+    show("action-done", Done { action: action.clone(), agent: agent.clone() })
+}
+@derive(std.Json)
+struct Done { action: str, agent: Option<str> }
+@derive(std.Json)
+struct Connected { channel: str, said: u64 }
+
+pub fn listeners() -> u64 needs { http.SseHub } { http.SseHub.subscriber_count(ALL) }
+
+/// `channel`: [[ALL]], or the id of one job.
+pub fn open(meta: http.RequestMeta, channel: str) -> http.Outcome needs { Audience, http.SseHub, std.sys.Clock } {
+    if !http.SseHub.subscribe(meta.conn_id, channel) { return .Reply(server.answer.problem(503, "UPSTREAM_FAILED", "Too many screens are open", "Close one and try again")) }
+    Audience.listens(meta.conn_id)
+    let _ = http.SseHub.push_to(meta.conn_id, frame("connected", std.json.encode(Connected { channel: if channel == ALL { "*" } else { channel.clone() }, said: Audience.said() })))
+    // The http package has a heartbeat of its own, with other words than the pages and agents of today know.
+    .Pull { head: http.ResponseHead.sse() }
+}
+/// What was said before this one began to listen.
+pub fn before<T: std.Json>(conn: http.ConnId, kind: str, payload: T) needs { http.SseHub, std.sys.Clock } { let _ = http.SseHub.push_to(conn, frame(kind, std.json.encode(payload))) }
+/// The next piece of that stream.
+pub fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep needs { Audience, http.SseHub } {
+    Audience.bring(http.SseHub.drain_pending())
+    Audience.next(conn, mut out)
+}
+
+/// The one frame every event has. `payload`: JSON text.
+priv fn frame(kind: str, payload: str) -> http.SseFrame needs { std.sys.Clock } {
+    http.SseFrame.data(std.json.encode(Frame { kind: kind.clone(), payload: payload.clone(), ts: std.sys.Clock.wall().ns / 1_000_000 }))
+}
+@derive(std.Json)
+struct Frame { @std.Json(rename: "type") kind: str, @std.Json(raw: true) payload: str, ts: i64 }

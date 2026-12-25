@@ -1,0 +1,305 @@
+/// Pointing. What the person points at gets an outline, a click opens a field beside it, and what they write goes to
+/// the CMO with the name and the words of that thing. A page only says which of its boxes are things, with [[THING]].
+namespace studio
+
+/// The least width of a box that is a thing one can point at. Nothing is so narrow, so it moves nothing.
+pub const THING: f32 = 0.25
+
+@derive(Copy, Eq)
+pub enum PointMsg {
+    Over { x: f32, y: f32 }
+    /// They click there.
+    At { x: f32, y: f32 }
+    Step { by: i64 }
+    /// The field for the thing that has the outline.
+    Take
+    /// The post does not go out before the change.
+    Hold
+    Stop
+}
+
+/// What they point at now: its box, what it is called, and what can be read in it. `by`: where the field stands.
+pub struct Pointed { id: ui.Id, at: ui.Rect, by: ui.Rect, label: str, words: str, page: str, post: Option<u64> }
+
+pub struct Pointing {
+    /// Where the hand is, until the next turn has looked what lies there.
+    hand: Option<(f32, f32)> = .None
+    is_click: bool = false
+    /// So many things on, for whoever goes by keys.
+    step: i64 = 0
+    thing: Option<Pointed> = .None
+    /// The field is open.
+    asks: bool = false
+    holds: bool = false
+}
+
+/// The words over the page while they point.
+const HOW: str = "Click what you mean, or go to it with Tab"
+const HINT: str = "Say what you want here"
+const HOLD_IT: str = "Hold it for this change"
+const LONGEST_NAME: u64 = 80
+const MOST_READ: u64 = 300
+const AIR: f32 = 5.0
+pub const FIELD_WIDE: f32 = 440.0
+/// The page ends so much earlier, so the line at the foot hides no row.
+pub const POINT_FOOT: f32 = 64.0
+
+pub fn Studio.point(mut s: Studio) {
+    s.menu = .None
+    s.is_side_over = false
+    // Whoever came with a key goes on with keys.
+    s.pointing = if s.pointing is .Some(_) { .None } else { .Some(Pointing { step: if s.is_by_pointer { 0 } else { 1 } }) }
+}
+
+pub fn Studio.on_point(mut s: Studio, what: PointMsg, mut cmds: ui.Cmds<Msg>) {
+    let .Some(was) = s.pointing.clone() else { return }
+    let p = was.clone()
+    match what {
+        .Over { x, y } => if !p.asks { p.hand = .Some((x, y)) }
+        .At { x, y } => if !p.asks { p.hand = .Some((x, y)); p.is_click = true }
+        .Step { by } => if !p.asks { p.step = by }
+        .Take => if p.thing is .Some(_) { p.asks = true; s.takes = .Some(point_words()) }
+        .Hold => p.holds = !p.holds
+        .Stop => { s.pointing = .None; s.takes = .None; cmds.focus(ui.Id.none()); return }
+    }
+    s.pointing = .Some(move p)
+}
+
+priv fn point_words() -> ui.Id { under(ui.Id.root(), ["all", "pointing", "place", "about", "say", "words"]) }
+
+/// Under this name the words for a thing are kept until they are sent.
+pub fn Pointing.field(p: Pointing) -> str { if p.thing is .Some(t) { "point ${t.page} ${t.label}" } else { "" } }
+pub fn Pointing.meant(p: Pointing) -> Option<Meant> {
+    let .Some(t) = p.thing else { return .None }
+    .Some(Meant { page: t.page.clone(), label: t.label.clone(), words: if t.words.is_empty() || t.words == t.label { .None } else { .Some(t.words.clone()) }, post: t.post })
+}
+
+// --- What lies there
+
+/// After a turn is drawn: what lies under the hand, or comes next for the keys.
+pub fn Studio.look_at_pointing(mut s: Studio, scene: ui.Scene<Msg>) {
+    let .Some(was) = s.pointing.clone() else { return }
+    let p = was.clone()
+    let d = scene.slab.v.decl
+    if p.step != 0 {
+        let all = things_in(scene)
+        if all.len() > 0 {
+            let now: Option<u64> = if p.thing is .Some(t) { all.find_index({ i => d.id[i] == t.id }) } else { .None }
+            let to = if now is .Some(at) { (at.to_i64() + p.step + all.len().to_i64()) % all.len().to_i64() }
+                else { (all.find_index({ i => if scene.rect_of(d.id[i]) is .Some(r) { r.y >= BAR } else { false } }) ?? 0).to_i64() }
+            let node = all[to.to_u64()]
+            p.thing = s.pointed_at(scene, node, node)
+            s.reveal = .Some(d.id[node])
+        }
+        p.step = 0
+    } else if p.hand is .Some((x, y)) {
+        if hit(scene, x, y) is .Some((node, on)) {
+            // The same thing again says nothing new, unless they click other words in it.
+            let is_same = p.thing is .Some(t) && t.id == d.id[node]
+            if !is_same || p.is_click { p.thing = s.pointed_at(scene, node, on) }
+            if p.is_click && p.thing is .Some(t) {
+                p.asks = true
+                let high = scene.vp().h
+                // Beside the words they clicked where the thing is tall, so the field does not cover them.
+                if t.at.h > high / 3.0 { p.thing = .Some(Pointed { by: ui.Rect { x: x - 24.0, y: y - 12.0, w: 1.0, h: 24.0 }, ..t.clone() }) }
+                s.takes = .Some(point_words())
+            }
+        }
+        p.hand = .None
+        p.is_click = false
+    } else {
+        // It sticks to a thing that scrolls, and goes with one that is gone.
+        let .Some(t) = p.thing else { return }
+        let at = scene.rect_of(t.id)
+        if at == .Some(t.at) || (at is .None && p.asks) { return }
+        p.thing = if at is .Some(r) { .Some(Pointed { at: r, by: if p.asks { ui.Rect { x: t.by.x, y: t.by.y + r.y - t.at.y, w: t.by.w, h: t.by.h } } else { r }, ..t.clone() }) } else { .None }
+    }
+    s.pointing = .Some(move p)
+    s.news += 1
+}
+
+/// What the page is drawn in.
+priv fn sheet_node(scene: ui.Scene<Msg>) -> Option<u64> {
+    let at = scene.slab.v.decl.find(under(ui.Id.root(), SHEET_OF)) ?? ui.NO_NODE
+    if at == ui.NO_NODE { .None } else { .Some(at.to_u64()) }
+}
+const SHEET_OF: [str; 4] = ["all", "window", "sheet-room", "sheet"]
+
+/// All things of the page, in the order in which they stand.
+priv fn things_in(scene: ui.Scene<Msg>) -> Vec<u64> {
+    let d = scene.slab.v.decl
+    let .Some(sheet) = sheet_node(scene) else { return [] }
+    [i for i in sheet..d.end[sheet].to_u64() if d.min_w[i] == THING && (if scene.rect_of(d.id[i]) is .Some(r) { r.h > 0.0 } else { false })]
+}
+
+/// The nearest thing there, or the whole page, and what lies uppermost in it.
+priv fn hit(scene: ui.Scene<Msg>, x: f32, y: f32) -> Option<(u64, u64)> {
+    let d = scene.slab.v.decl
+    let .Some(sheet) = sheet_node(scene) else { return .None }
+    let on = sheet
+    for i in sheet..d.end[sheet].to_u64() {
+        if scene.rect_of(d.id[i]) is .Some(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { on = i }
+    }
+    let node = on
+    while node != sheet && d.min_w[node] != THING { node = d.parent[node].to_u64() }
+    .Some((node, on))
+}
+
+priv fn Studio.pointed_at(s: Studio, scene: ui.Scene<Msg>, node: u64, on: u64) -> Option<Pointed> {
+    let d = scene.slab.v.decl
+    let .Some(at) = scene.rect_of(d.id[node]) else { return .None }
+    let sheet = sheet_node(scene) ?? node
+    let around = node
+    if node != sheet { around = d.parent[node].to_u64(); while around != sheet && d.min_w[around] != THING { around = d.parent[around].to_u64() } }
+    let own = s.post_of(d, node)
+    let names: Vec<str> = []
+    if own is .Some(id) && s.post(id) is .Some(post) {
+        names.push(post.title.clone())
+        if post.versions.len() > 1 { names.push(platform_name(post.versions[s.shown(post)].platform)) }
+    } else if node == sheet { names.push(page_name(s.page_said().split("/")[0]) ?? "Home") } else {
+        names.push(first_words(d, node))
+        if around != sheet { let of = first_words(d, around); if of != names[0] { names.push(of) } }
+    }
+    // The words under the hand say more than those of the whole thing. A row is read whole.
+    let from = on
+    while from != node && !has_word(read_in(d, from)) { from = d.parent[from].to_u64() }
+    let whole = read_in(d, node)
+    let words = if whole.len() <= MOST_READ && own is .None { whole } else { read_in(d, from) }
+    .Some(Pointed { id: d.id[node], at, by: at, label: start_of(std.text.join([n.clone() for n in names if !n.is_empty()], ", "), LONGEST_NAME), words: start_of(words, MOST_READ), page: s.page_said(), post: own })
+}
+
+/// The page as an agent calls it.
+pub fn Studio.page_said(s: Studio) -> str { if s.path == HOME { "home" } else { s.path[1..s.path.len()].clone() } }
+
+/// The post whose card it is in, or whose page.
+priv fn Studio.post_of(s: Studio, d: ui.engine.Decl, node: u64) -> Option<u64> {
+    let at = node
+    loop {
+        if s.here() == .Home { for id in s.drawn_cards() { if d.id[at] == card_id(id) { return .Some(id) } } }
+        else if s.open_post() is .Some(post) && d.id[at] == story_id(post.id) { return .Some(post.id) }
+        if d.parent[at] == ui.NO_NODE { return .None }
+        at = d.parent[at].to_u64()
+    }
+}
+
+/// What can be read in it, without the buttons that act on it and without signs.
+priv fn read_in(d: ui.engine.Decl, node: u64) -> str {
+    let out: Vec<str> = []
+    let i = node
+    while i < d.end[node].to_u64() {
+        // A button is a round thing to press.
+        if i != node && d.msg[i] is .Some(_) && d.styles[d.style[i].to_u64()].corners == .Capsule { i = d.end[i].to_u64(); continue }
+        if d.text_len[i] > 0 && d.font[i].face != SIGNS && d.font[i].face != HIDDEN {
+            let from = d.text_at[i].to_u64()
+            let text: str = letters_of(d.bytes[from..from + d.text_len[i].to_u64()]).trim().clone()
+            // Words of several lines lie there twice: whole for a screen reader, and line by line.
+            if text.len() > 0 && !(out.len() > 0 && out[out.len() - 1].contains(text)) { out.push(text) }
+        }
+        i += 1
+    }
+    std.text.join(out, " ")
+}
+
+/// A single letter is the mark of somebody, and no word.
+priv fn has_word(text: str) -> bool { text.split(" ").any({ word => word.len() > 1 }) }
+
+priv fn first_words(d: ui.engine.Decl, node: u64) -> str {
+    for i in node..d.end[node].to_u64() {
+        if d.text_len[i] == 0 || d.font[i].face == SIGNS || d.font[i].face == HIDDEN { continue }
+        let from = d.text_at[i].to_u64()
+        let text: str = letters_of(d.bytes[from..from + d.text_len[i].to_u64()]).trim().clone()
+        if has_word(text) || text.len() > 2 { return text }
+    }
+    ""
+}
+
+// --- What is drawn over the page
+
+pub fn pointing(s: Studio, mut v: ui.View<Msg>, p: Pointing) {
+    let look = s.look
+    let (wide, high) = (v.width(), v.height())
+    let left: f32 = if s.is_side_open && wide > NARROW { SIDE } else { 0.0 }
+    v.stack("pointing", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: p.asks }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Point { what: .Stop })
+        if !p.asks {
+            for (key, by) in [(ui.KeyIn.Tab, 1i64), (ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64)] { v.key(key, ui.Mods {}, .Point { what: .Step { by } }) }
+            v.key(.Tab, ui.Mods { shift: true }, .Point { what: .Step { by: -1 } })
+            v.key(.Enter, ui.Mods {}, .Point { what: .Take })
+        }
+        // What lies under it does nothing with a press. The bar over the page still does.
+        v.col("over", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: BAR, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("hand", ui.Box { w: .Fill, h: .Fill })
+            v.on_input { move e => match e.kind {
+                .Move => .Send(.Point { what: .Over { x: e.x + e.rect.x, y: e.y + e.rect.y } })
+                .Down { .. } => .Send(.Point { what: .At { x: e.x + e.rect.x, y: e.y + e.rect.y } })
+                _ => .Pass
+            } }
+            v.decorative()
+        }
+        if p.thing is .Some(t) {
+            let (x, y) = (std.f32.max(left + 2.0, t.at.x - AIR), std.f32.max(2.0, t.at.y - AIR))
+            let (to_x, to_y) = (std.f32.min(wide - 7.0, t.at.x + t.at.w + AIR), std.f32.min(high - 7.0, t.at.y + t.at.h + AIR))
+            if to_x > x && to_y > y {
+                v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("is", ui.Box { style: v.style(ui.Style { border: .Some(look.unread), border_w: 1.5, radius: 12.0 }), w: .Fixed(to_x - x), h: .Fixed(to_y - y) })
+                }
+            }
+        }
+        if p.asks && p.thing is .Some(t) { say_about(s, mut v, p, t, wide, high) } else {
+            v.col("foot", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 } }) { mut v =>
+                over(look, mut v, "how", if p.thing is .Some(t) { t.label.clone() } else { HOW.clone() }, wide - 32.0, false, .Some(Press { name: "Stop", msg: .Point { what: .Stop } }))
+            }
+        }
+    }
+}
+
+/// The field for the thing they point at.
+priv fn say_about(s: Studio, mut v: ui.View<Msg>, p: Pointing, t: Pointed, wide: f32, high: f32) {
+    let post: Option<Post> = if t.post is .Some(id) { s.post(id) } else { .None }
+    let goes = if post is .Some(one) { p.holds || one.delivery.any({ d => d.state is "waiting" | "handed_over" }) } else { false }
+    let f = AboutField { at: p.field(), label: t.label.clone(), by: t.by, hint: HINT.clone(), leave: .Point { what: .Stop } }
+    about_field(s, mut v, f, wide, high, if goes { 38.0 } else { 0.0 }) { mut v, room =>
+        if goes && post is .Some(one) { on_its_way(s.look, mut v, one.stands(s.clock), one.can_hold, p.holds, room) }
+    }
+}
+
+/// `at`: the name under which its words are kept. `by`: what it stands beside. `leave`: what Escape does in it.
+pub struct AboutField { at: str, label: str, by: ui.Rect, hint: str, leave: Msg }
+
+/// The field stands under the thing, or over it where that has more room, and never outside the window. `foot`: so high
+/// is what `body` puts under it.
+pub fn about_field(s: Studio, mut v: ui.View<Msg>, f: AboutField, wide: f32, high: f32, foot: f32, body: |mut ui.View<Msg>, f32| -> ()) {
+    let look = s.look
+    let across = std.f32.min(FIELD_WIDE, wide - 16.0)
+    let has_along = (s.along.lookup(f.at) ?? []).len() > 0
+    let tall = 20.0 + LINE + 8.0 + 44.0 + (if has_along { ALONG + 14.0 } else { 0.0 }) + foot
+    let (under_it, over_it) = (f.by.y + f.by.h + 8.0, f.by.y - 8.0 - tall)
+    let x = std.f32.clamp(f.by.x, 8.0, std.f32.max(wide - across - 8.0, 8.0))
+    let y = std.f32.clamp(if under_it + tall + 8.0 <= high || over_it < 8.0 { under_it } else { over_it }, 8.0, std.f32.max(high - tall - 8.0, 8.0))
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 18.0, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.16 })
+    v.col("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("about", ui.Box { style: shape, w: .Fixed(across), h: .Fixed(tall), pad: ui.Insets.all(10.0) }) { mut v =>
+            v.describe(0u8, "About ${f.label}")
+            v.row("of", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => cut(mut v, "is", f.label, across - 28.0, TEXT, 13.0, look.ink_3) }
+            v.spacer("a", .Fill, .Fixed(8.0))
+            words_along(s, mut v, f.at)
+            say_row(s, mut v, f.at, f.hint, f.leave.clone())
+            body(mut v, across - 28.0)
+        }
+    }
+}
+
+priv fn on_its_way(look: Look, mut v: ui.View<Msg>, stands: str, can_hold: bool, holds: bool, room: f32) {
+    v.row("goes", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let taken = if can_hold { 38.0 + v.measure_text(HOLD_IT, ui.Font.sized(13.0, TEXT)) } else { 0.0 }
+        cut(mut v, "is", stands, room - taken, TEXT, 13.0, look.ink_3)
+        if !can_hold { return }
+        v.row("hold", ui.Box { w: .Hug, h: .Fixed(LINE), gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.Point { what: .Hold })
+            v.describe(if holds { ui.SELECTED } else { 0u8 }, HOLD_IT)
+            let box = v.style(ui.Style { radius: 4.0, bg: .Some(if holds { look.ink } else { look.paper }), border: .Some(if holds { look.ink } else { look.line_field }), border_w: 1.0 })
+            v.row("tick", ui.Box { style: box, w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v => if holds { sign(mut v, "is", studio.signs.CHECK, 11.0, look.paper) } }
+            words(mut v, "name", HOLD_IT, TEXT, 13.0, look.ink)
+        }
+    }
+}
