@@ -30,7 +30,13 @@ const WORD: Readonly<Record<Status, string>> = { pass: "PASS", fail: "FAIL", not
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { only: { type: "string" }, tarball: { type: "string" }, from: { type: "string", default: "0.10.0" }, keep: { type: "boolean", default: false } },
+  options: {
+    only: { type: "string" },
+    tarball: { type: "string" },
+    "platform-tarball": { type: "string" },
+    from: { type: "string", default: "0.10.0" },
+    keep: { type: "boolean", default: false },
+  },
 });
 if (values.only !== undefined && values.only !== "install" && values.only !== "upgrade") {
   console.error(`Unknown part "${values.only}". Use install or upgrade.`);
@@ -52,9 +58,15 @@ try {
   const source = prepareSource(checkout, root, false);
   const skills = skillFolders(source.work);
   const before = realHomeDates(skills, source.plugin);
-  const tarball = values.tarball ? realpathSync(resolve(values.tarball)) : packNpm(source);
-  console.log(`            ${values.tarball ? tarball : `${source.commit} from ${checkout}`}`);
-  const options = { source, tarball, keep: values.keep };
+  const packed = values.tarball
+    ? {
+        root: realpathSync(resolve(values.tarball)),
+        platform: values["platform-tarball"] ? realpathSync(resolve(values["platform-tarball"])) : null,
+        platformPackageName: null,
+      }
+    : packNpm(source);
+  console.log(`            ${values.tarball ? packed.root : `${source.commit} from ${checkout}`}`);
+  const options = { source, packed, keep: values.keep };
   if (values.only !== "upgrade") cleanInstall(options, print("install"));
   if (values.only !== "install") upgrade({ ...options, from: values.from }, print("upgrade"));
   const untouched = realHomeDates(skills, source.plugin) === before;
