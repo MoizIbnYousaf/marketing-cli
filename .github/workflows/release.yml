@@ -236,11 +236,26 @@ jobs:
 
           PKG_DIR="platform-packages/${TARGET}"
           mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/Resources/fonts"
-          if [ "blood/bin/studio" -ef "blood/bin/mktg" ]; then
-            cp -P blood/bin/mktg blood/bin/mktg-studio "${PKG_DIR}/bin/"
-            ln "${PKG_DIR}/bin/mktg" "${PKG_DIR}/bin/studio"
-          else
-            cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "${PKG_DIR}/bin/"
+          # npmjs.org rejects tarballs containing hardlinks (HTTP 415) and strips symlinks.
+          # Ship only the regular mktg binary (plus a tiny bash exec wrapper for studio on darwin-arm64).
+          cp blood/bin/mktg "${PKG_DIR}/bin/mktg"
+          chmod 755 "${PKG_DIR}/bin/mktg"
+          if [ "$TARGET" = "darwin-arm64" ]; then
+            cat > "${PKG_DIR}/bin/studio" <<'EOF'
+#!/bin/bash
+DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+exec -a studio "$DIR/mktg" "$@"
+EOF
+            chmod 755 "${PKG_DIR}/bin/studio"
+            STUDIO_VER="$("${PKG_DIR}/bin/studio" --version)"
+            echo "darwin-arm64 npm studio wrapper: ${STUDIO_VER}"
+            case "$STUDIO_VER" in
+              "mktg-studio ${VERSION}") ;;
+              *)
+                echo "::error::Expected 'mktg-studio ${VERSION}' from bin/studio wrapper, got: ${STUDIO_VER}"
+                exit 1
+                ;;
+            esac
           fi
           cp blood/app/fonts/*.ttf "${PKG_DIR}/Resources/fonts/"
           cp LICENSE THIRD_PARTY_NOTICES.md "${PKG_DIR}/"
@@ -262,6 +277,15 @@ jobs:
             };
             fs.writeFileSync(`${process.env.PKG_DIR}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
           '
+          NPM_CHECK_DIR="$(mktemp -d)"
+          (cd "${PKG_DIR}" && npm pack --silent --pack-destination "$NPM_CHECK_DIR")
+          NPM_TGZ="$(ls "$NPM_CHECK_DIR"/*.tgz)"
+          if tar -tvzf "$NPM_TGZ" | grep -E '^[hl]| link to '; then
+            echo "::error::npm platform tarball ${NPM_TGZ} contains hardlinks or symlinks (npmjs.org rejects with E415)"
+            rm -rf "$NPM_CHECK_DIR"
+            exit 1
+          fi
+          rm -rf "$NPM_CHECK_DIR"
           COPYFILE_DISABLE=1 tar -C platform-packages -czf "platform-packages/platform-pkg-${TARGET}.tar.gz" "${TARGET}"
           rm -rf "${PKG_DIR}"
 

@@ -187,9 +187,14 @@ export const packNpm = (source: Source): PackedNpm => {
   const platDir = join(source.root, `platform-${target}`);
   mkdirSync(join(platDir, "bin"), { recursive: true });
   mkdirSync(join(platDir, "Resources/fonts"), { recursive: true });
-  for (const name of ["mktg", "mktg-studio", "studio"]) {
-    const src = join(binSource, name);
-    if (existsSync(src)) cpSync(src, join(platDir, "bin", name), { verbatimSymlinks: true });
+  // Match release.yml: never pack hardlinks or symlinks into npm platform tarballs.
+  cpSync(join(binSource, "mktg"), join(platDir, "bin/mktg"));
+  if (target === "darwin-arm64") {
+    writeFileSync(
+      join(platDir, "bin/studio"),
+      "#!/bin/bash\nDIR=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec -a studio \"$DIR/mktg\" \"$@\"\n",
+      { mode: 0o755 },
+    );
   }
   const fontsDir = join(dir, "blood/app/fonts");
   if (existsSync(fontsDir)) {

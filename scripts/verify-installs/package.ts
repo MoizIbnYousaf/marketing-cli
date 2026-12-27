@@ -54,6 +54,14 @@ export const cleanInstall = (options: Options, report: Report): void =>
     const bundledBins = rootEntries.filter((entry) => entry.includes("blood/bin/"));
     report(check("root tarball contains no single-arch blood/bin binaries", bundledBins.length === 0, bundledBins.length === 0 ? "clean" : bundledBins.join(", ")));
 
+    const tarballs = [options.packed.root, ...(options.packed.platform ? [options.packed.platform] : [])];
+    const linkEntries = tarballs.flatMap((tgz) =>
+      execFileSync("tar", ["-tvzf", tgz], { encoding: "utf8" })
+        .split("\n")
+        .filter((line) => /^[hl]/.test(line) || line.includes(" link to ")),
+    );
+    report(check("npm tarballs contain no hardlinks or symlinks", linkEntries.length === 0, linkEntries.length === 0 ? "clean" : linkEntries.join("; ")));
+
     const installed = install(profile, ...specsOf(options.packed));
     report(check("npm install", installed.ok, installed.ok ? "done" : installed.why));
     if (!installed.ok) return;
@@ -62,6 +70,13 @@ export const cleanInstall = (options: Options, report: Report): void =>
     report(check("installing writes nothing into an agent app's folder", folders.length === 0, folders.join(", ") || "none [counted files]"));
     const version = versionIn(profile);
     report(check("mktg --version", version === wanted, `${version}, package.json says ${wanted}`));
+
+    if (options.packed.platformPackageName && process.platform === "darwin" && process.arch === "arm64") {
+      const studioBin = join(profile.root, "npm/lib/node_modules", options.packed.platformPackageName, "bin/studio");
+      const studioVer = run(profile, studioBin, ["--version"]);
+      const got = studioVer.stdout.trim();
+      report(check("darwin-arm64 platform bin/studio wrapper", studioVer.ok && got === `mktg-studio ${wanted}`, got || studioVer.why));
+    }
 
     const init = mktg(profile, "init", "--yes");
     const brand = ["voice-profile.md", "positioning.md", "audience.md", "learnings.md"].filter((file) => !existsSync(join(profile.work, "brand", file)));
