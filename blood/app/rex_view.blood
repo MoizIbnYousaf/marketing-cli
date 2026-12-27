@@ -18,15 +18,22 @@ pub struct RexView {
     direct_hud_only: bool = false
 }
 
-pub fn RexView.open(mut r: RexView, host: u64, mut s: Studio, o: Opening) -> bool needs { RexSurface, HeadlessUi } {
+pub fn RexView.rewatch(mut r: RexView, host: u64) -> bool needs { RexSurface, HeadlessUi } {
+    r.close()
     for fd in RexSurface.sources() {
+        if fd < 0 { continue }
         let w = HeadlessUi.watch_fd(host, fd, 98)
         if w == 0 { r.close(); return false }
         r.watch.push(w)
     }
+    true
+}
+
+pub fn RexView.open(mut r: RexView, host: u64, mut s: Studio, light_override: Option<Light>) -> bool needs { RexSurface, HeadlessUi } {
+    if !r.rewatch(host) { return false }
     s.wide = r.size.wide().to_f32()
     r.palette = RexSurface.theme()
-    s.look = r.palette.studio_look(o.light)
+    s.look = r.palette.studio_look(light_override)
     s.reduce_motion = true
     true
 }
@@ -112,10 +119,22 @@ pub fn RexView.show_direct_video(mut r: RexView, mut s: Studio) -> bool needs { 
     true
 }
 
-pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, mut force: bool) -> bool needs { RexSurface, HeadlessUi } {
+pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, light_override: Option<Light>, mut force: bool) -> bool needs { RexSurface, HeadlessUi } {
     let input = RexSurface.read_input(0)
+    if input.detached && o.is_rex_block {
+        s.pause_video()
+        s.clear_block_prompts()
+        s.video.direct_layer = false
+        r.direct_cutout = .None
+        r.direct_place = .None
+        r.direct_hud = .None
+        r.direct_frame_pending = false
+        r.direct_hud_only = false
+        r.status = ""
+        return r.rewatch(host)
+    }
     for w in r.watch { if HeadlessUi.rearm_fd(w) == 0 { return false } }
-    if input.quit { return false }
+    if !o.is_rex_block && input.quit { return false }
     if input.redraw { force = true; r.radar.invalidate() }
     if input.resized {
         let sz = RexSurface.size()
@@ -131,7 +150,7 @@ pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: 
     let palette = RexSurface.theme()
     if palette != r.palette {
         r.palette = palette
-        s.look = palette.studio_look(o.light)
+        s.look = palette.studio_look(light_override)
         s.news += 1
         force = true
     }
@@ -139,11 +158,11 @@ pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: 
     if text { s.stop_video() }
     for e in input.events {
         if text {
-            if !r.radar.input(e, mut s, r.size) { return false }
+            if !r.radar.input(e, mut s, r.size) && !o.is_rex_block { return false }
             continue
         }
         if e is .Cancel { s.pause_video() }
-        if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None { return false }
+        if !o.is_rex_block && e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None { return false }
         if e is .Commit { .. } && scene.eph.caret is .None { continue }
         // Static HTML consumes its own hit regions, just like the Door.
         if e is .Down { x, y } && HeadlessUi.made_pointer(ui.engine.EV_DOWN, x, y, 0.0, 0.0) { continue }

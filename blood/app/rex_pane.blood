@@ -118,6 +118,8 @@ pub struct RexPane {
     sent_at: u64 = 0
     full: bool = true
     temporary: bool = false
+    /// Remote / iPad / iPhone inline `t=d` chunked base64 fallback when both `t=s` and `t=t` fail.
+    inline_direct: bool = false
     slots: u64 = REX_SLOTS
     tentative: bool = false
     /// Terminal confirmed support for in-place `a=f,r=1,X=1` rectangular pixel patches.
@@ -254,7 +256,7 @@ pub fn RexPane.clear_video_layers(mut pane: RexPane) -> str {
 
 /// Probes pinned `t=f` file transfer on macOS without consuming a frame ring slot.
 pub fn RexPane.probe_file(pane: RexPane, handle: u64) -> Option<str> needs { RexWire } {
-    if pane.temporary || std.os.linux() { return .None }
+    if pane.temporary || pane.inline_direct || std.os.linux() { return .None }
     let name: [u8; 192] = [0u8; 192]
     let size = RexWire.strip(handle, [0u8, 0u8, 0u8, 255u8], 1u32, 0u32, 1u32, 3 + 4 + 16, mut name)
     if size == 0 { return .None }
@@ -293,11 +295,42 @@ pub struct RexPacket {
     reused: u64 = 0
 }
 
-/// One graphics escape and its out-of-band payload. Never advertise page
+/// Formats a Kitty `t=d` inline base64 payload into 4096-byte `m=1`/`m=0` chunks.
+pub fn rex_chunked_inline(header: str, b64: str) -> str {
+    let chunk: u64 = 4096
+    if b64.len() <= chunk {
+        return "\u{1b}_G${header};${b64}\u{1b}\\"
+    }
+    let out = "\u{1b}_G${header},m=1;${b64[0..chunk]}\u{1b}\\"
+    let at = chunk
+    while at < b64.len() {
+        let end = std.num.min(at + chunk, b64.len())
+        let more: u64 = if end < b64.len() { 1u64 } else { 0u64 }
+        out.push("\u{1b}_Gm=$more;${b64[at..end]}\u{1b}\\")
+        at = end
+    }
+    out
+}
+
+/// One graphics escape and its out-of-band (or inline `t=d`) payload. Never advertise page
 /// padding. A short payload is compressed with zlib at level one unless local raw video SHM is active.
 pub fn RexPane.upload(pane: RexPane, handle: u64, band: RexBand, stride: u64, offset: u64, quiet: u64, pixels: [u8]) -> Option<RexPacket> needs { RexWire } {
-    let name: [u8; 192] = [0u8; 192]
     let span = if band.span == 0 { stride } else { band.span }
+    let verb = if band.image == REX_PROBE { "q" } else { "T" }
+    let pos = if band.image == REX_PROBE { "" } else { ",p=${band.place},X=0,Y=$offset,C=1" }
+    if pane.inline_direct {
+        let raw_len = span * band.high * 3
+        if raw_len == 0 { return .None }
+        let buf = Vec.zeroed_u8(raw_len)
+        let size = RexWire.pack_inline(handle, pixels, stride.to_u32(), band.left.to_u32(), span.to_u32(), mut buf.slice_mut(0, raw_len))
+        if size == 0 { return .None }
+        let payload = std.enc.base64_str(buf[0..size], .Standard)
+        let format = if size < raw_len { ",o=z" } else { "" }
+        let header = "a=$verb,i=${band.image},t=d,f=24,s=$span,v=${band.high}${format}${pos},q=$quiet"
+        let body = rex_chunked_inline(header, payload)
+        return .Some(RexPacket { body, bytes: size, uploaded: band.high, uploads: 0 })
+    }
+    let name: [u8; 192] = [0u8; 192]
     let base_mode: i32 = if pane.temporary { 2 } else { 1 }
     let mode: i32 = if pane.raw_shm && !pane.temporary && band.image != REX_PROBE { base_mode + 4 } else { base_mode }
     let size = RexWire.strip(handle, pixels, stride.to_u32(), band.left.to_u32(), span.to_u32(), mode, mut name)
@@ -307,15 +340,25 @@ pub fn RexPane.upload(pane: RexPane, handle: u64, band: RexBand, stride: u64, of
     let payload = std.enc.base64_str(name[0..end], .Standard)
     let format = if size < span * band.high * 3 { ",o=z" } else { "" }
     let medium = if pane.temporary { "t" } else { "s" }
-    let verb = if band.image == REX_PROBE { "q" } else { "T" }
-    let pos = if band.image == REX_PROBE { "" } else { ",p=${band.place},X=0,Y=$offset,C=1" }
     let body = "\u{1b}_Ga=$verb,i=${band.image},t=$medium,f=24,s=$span,v=${band.high},S=$size${format}${pos},q=$quiet;$payload\u{1b}\\"
-    .Some(RexPacket { body, bytes: size, uploaded: band.high })
+    .Some(RexPacket { body, bytes: size, uploaded: band.high, uploads: 1 })
 }
 
 /// In-place Frame-1 rectangular pixel patch (`a=f,r=1,X=1`) overwriting only the exact dirty sub-rect
 /// of an existing visible image with zero new image IDs, zero placement churn, and zero flicker.
 pub fn RexPane.upload_patch(pane: RexPane, handle: u64, image: u64, dst_x: u64, dst_y: u64, src_left: u64, w: u64, h: u64, stride: u64, quiet: u64, pixels: [u8]) -> Option<RexPacket> needs { RexWire } {
+    if pane.inline_direct {
+        let raw_len = w * h * 3
+        if raw_len == 0 { return .None }
+        let buf = Vec.zeroed_u8(raw_len)
+        let size = RexWire.pack_inline(handle, pixels, stride.to_u32(), src_left.to_u32(), w.to_u32(), mut buf.slice_mut(0, raw_len))
+        if size == 0 { return .None }
+        let payload = std.enc.base64_str(buf[0..size], .Standard)
+        let format = if size < raw_len { ",o=z" } else { "" }
+        let header = "a=f,i=$image,r=1,X=1,x=$dst_x,y=$dst_y,t=d,f=24,s=$w,v=$h${format},q=$quiet"
+        let body = rex_chunked_inline(header, payload)
+        return .Some(RexPacket { body, bytes: size, uploaded: h, uploads: 0 })
+    }
     let name: [u8; 192] = [0u8; 192]
     let base_mode: i32 = if pane.temporary { 2 } else { 1 }
     let mode: i32 = if pane.raw_shm && !pane.temporary { base_mode + 4 } else { base_mode }
@@ -423,7 +466,7 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
                     }
                     pout.body.push(one.body)
                     pout.bytes += one.bytes
-                    pout.uploads += 1
+                    pout.uploads += one.uploads
                     pout.uploaded += dh
                     total_dh += dh
                     last_img = img
@@ -473,7 +516,7 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
                 return .None
             }
             out.body.push(one.body)
-            out.uploads += 1
+            out.uploads += one.uploads
             out.bytes += one.bytes
             out.uploaded += one.uploaded
         }

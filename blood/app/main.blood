@@ -35,16 +35,25 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out(if o.is_help { help() } else { "${server.version()}\n" }) ?? ()
                 return 0
             }
-            let handle = if o.is_rex { RexWire.open(if o.text_only { 2 } else { 1 }) } else { 0u64 }
+            let handle = if o.is_rex_block {
+                RexWire.open_stream(-1, 80u32, 24u32, 0u32, 0u32)
+            } else if o.is_rex {
+                RexWire.open(if o.text_only { 2 } else { 1 })
+            } else { 0u64 }
             if o.is_rex && handle == 0 {
-                fail core.invalid("Marketing Studio needs an interactive terminal", ["In a Rex pane run mktg studio --rex", "For a web dashboard run mktg studio --no-open --json"])
+                fail core.invalid(
+                    if o.is_rex_block { "Marketing Studio could not initialize the Rex block stream" } else { "Marketing Studio needs an interactive terminal" },
+                    ["In a Rex pane run mktg studio --rex", "For a web dashboard run mktg studio --no-open --json"],
+                )
             }
             let density = if o.scale_given { o.scale.to_u64() } else { 0u64 }
-            provide { OfTheMac, Rings, server.near.Near.Kept, InStudio, Disk.Beside, Kitty(handle, density) } {
+            provide { OfTheMac, Rings, server.near.Near.Kept, InStudio, Disk.Beside, Kitty(handle, density, o.is_rex_block) } {
                 defer {
                     if o.is_rex && !RexSurface.finish() { std.sys.Stdio.eprintln("Studio could not restore the terminal.") }
                 }
-                if o.is_rex { terminal_studio(o)? } else { with_studio(o)? }
+                if o.is_rex_block { block_studio(o)? }
+                else if o.is_rex { terminal_studio(o)? }
+                else { with_studio(o)? }
             }
         } catch { core.Refusal { message, fixes, exit, .. } => {
             std.sys.Stdio.eprintln(message)
@@ -54,7 +63,12 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn terminal_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, Sizes, mktg.Computer, server.near.Knock } fails { core.Refusal } {
+priv fn block_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, RexWire, Sizes, mktg.Computer, server.near.Knock, ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
+    let project = project_of(o)?
+    with_studio(Opening { text_only: false, wide: 640.0, high: 384.0, scale: 2.0, project: .Some(project), ..o.clone() })?
+}
+
+priv fn terminal_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, RexWire, Sizes, mktg.Computer, server.near.Knock, ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
     let project = project_of(o)?
     let sz = RexSurface.size()
     let text = o.text_only
@@ -73,6 +87,7 @@ pub fn Studio.from_opening(o: Opening) -> Studio needs { std.sys.Clock, std.sys.
         home: Home {}, clock, look: look(o.light ?? .Day)
         desk: Desk.new()
         title_bar: 0.0
+        is_side_open: !o.no_sidebar
         made_now: MadeNow.new()
         seen_as: Map.new(), opened: Set.new(), stories: Map.new(), read: [], typed: Map.new(), misread: Map.new(), pictures: Map.new(), near: Set.new(), measuring: Set.new(), films: Set.new(), sights: Map.new()
     }
@@ -82,7 +97,7 @@ pub fn Studio.from_opening(o: Opening) -> Studio needs { std.sys.Clock, std.sys.
 }
 
 /// The window here, and Studio beside it until the window is closed.
-priv fn with_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, Sizes, mktg.Computer, server.near.Knock } fails { core.Refusal } {
+priv fn with_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, RexWire, Sizes, mktg.Computer, server.near.Knock, ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
     if o.answers is .Some(_) { return provide { Disk.AtOnce } { if o.text_only { live_radar(o) } else if std.os.linux() { if o.is_asked { without_a_screen_headless(o) } else { live_headless(o) { _, _, _, _ => true } } } else if o.is_rex { live_mac_rex(o) } else if o.is_asked { without_a_screen(o) } else { live(o) { _, _ => true } } } }
     let project = project_of(o)?
     let .Some(mine) = the_only_one(project, o.is_rex)? else {
@@ -108,7 +123,7 @@ priv fn with_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, Si
 }
 
 /// Headless Linux window driven over stdin/stdout JSON (`--asked` / `--unseen`).
-priv fn without_a_screen_headless(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, server.near.Knock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn without_a_screen_headless(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, RexWire, server.near.Knock, std.sys.Stdio, std.tasks.Tasks, ground.hash.CommonCrypto, ground.text.Icu } {
     let code: u8 = 0
     provide { Door.Open(o.is_unseen) } {
         provide { OnPaper } {

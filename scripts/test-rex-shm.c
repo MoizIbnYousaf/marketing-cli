@@ -420,7 +420,181 @@ static void simd_pinned_and_cutout(void) {
     puts("PASS SIMD length sweep (0..131), RX_FILE pinned reuse, direct video slot, and z=1 cutout");
 }
 
+static void write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v & 0xFFU);
+}
+
+static void stream_and_ctrl(void) {
+    // 1. Detached boot: sock_fd == -1, no termios/tty touched.
+    uint64_t h = studio_rex_open_stream(-1, 80, 24, 0, 0);
+    assert(h != 0);
+    assert(studio_rex_stream_fd(h) == -1);
+    assert(studio_rex_wake(h) == -1);
+    uint32_t dims[4] = {0};
+    assert(studio_rex_size(h, dims, 4) == 1);
+    assert(dims[0] == 80 && dims[1] == 24 && dims[2] == 0 && dims[3] == 0);
+    const uint8_t hello[] = "\x1b[?2026hhello\x1b[?2026l";
+    assert(studio_rex_write(h, hello, sizeof hello - 1) == 1);
+    uint8_t rbuf[64];
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == 0);
+
+    // 2. Attach first AF_UNIX stream socket via swap_stream.
+    int32_t sp1[2] = {-1, -1};
+    assert(studio_rex_socketpair_test(sp1) == 1);
+    assert(studio_rex_swap_stream(h, sp1[0], 120, 40, 14, 28) == 1);
+    assert(studio_rex_stream_fd(h) == sp1[0]);
+    assert(studio_rex_size(h, dims, 4) == 1);
+    assert(dims[0] == 120 && dims[1] == 40 && dims[2] == 1680 && dims[3] == 1120);
+
+    // Write raw Kitty/DEC2026 bytes directly to out_fd and read on peer.
+    assert(studio_rex_write(h, hello, sizeof hello - 1) == 1);
+    uint8_t peer_got[64] = {0};
+    ssize_t pn = read(sp1[1], peer_got, sizeof peer_got);
+    assert(pn == (ssize_t)(sizeof hello - 1));
+    assert(memcmp(peer_got, hello, (size_t)pn) == 0);
+
+    // Fragmented kind=1 frame (split header and payload across two writes).
+    uint8_t f1[10] = {1, 0, 0, 0, 5, 'A', 'B', 'C', 'D', 'E'};
+    assert(write(sp1[1], f1, 3) == 3);
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == 0);
+    assert(write(sp1[1], f1 + 3, 7) == 7);
+    // Read with cap smaller than payload (3 bytes then remaining 2 bytes).
+    assert(studio_rex_read(h, 0, rbuf, 3) == 3);
+    assert(memcmp(rbuf, "ABC", 3) == 0);
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == 2);
+    assert(memcmp(rbuf, "DE", 2) == 0);
+
+    // Coalesced kind=2 resize (100x35, cell 18x36) + kind=1 Kitty ACK in a single write.
+    uint8_t coalesced[21 + 5 + 16];
+    coalesced[0] = 2;
+    write_be32(coalesced + 1, 16);
+    write_be32(coalesced + 5, 100);
+    write_be32(coalesced + 9, 35);
+    write_be32(coalesced + 13, 18);
+    write_be32(coalesced + 17, 36);
+    const char *ack = "\x1b_Gi=7099;OK\x1b\\";
+    size_t ack_len = strlen(ack);
+    coalesced[21] = 1;
+    write_be32(coalesced + 22, (uint32_t)ack_len);
+    memcpy(coalesced + 26, ack, ack_len);
+    assert(write(sp1[1], coalesced, 26 + ack_len) == (ssize_t)(26 + ack_len));
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == -2);
+    assert(studio_rex_size(h, dims, 4) == 1);
+    assert(dims[0] == 100 && dims[1] == 35 && dims[2] == 1800 && dims[3] == 1260);
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == (int32_t)ack_len);
+    assert(memcmp(rbuf, ack, ack_len) == 0);
+
+    // set_stream_px overrides pixel dims (e.g. from CSI 14t/16t).
+    assert(studio_rex_set_stream_px(h, 2400, 1400) == 1);
+    assert(studio_rex_size(h, dims, 4) == 1);
+    assert(dims[2] == 2400 && dims[3] == 1400);
+
+    // Oversized frame (> 2_097_152) detaches cleanly with -4 and closes in_fd.
+    uint8_t bad_hdr[5] = {1, 0, 0x20, 0x00, 0x01}; // 2_097_153
+    assert(write(sp1[1], bad_hdr, 5) == 5);
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == -4);
+    assert(studio_rex_stream_fd(h) == -1);
+    close(sp1[1]);
+
+    // Reserve a slot, swap_stream to a second socketpair, verify unacked slot retired cleanly, then EOF -> -4.
+    RexIo *r = (RexIo *)(uintptr_t)h;
+    uint8_t px4[4] = {10, 20, 30, 255};
+    uint8_t name[192];
+    assert(studio_rex_strip(h, px4, 4, 1, 0, 1, RX_TEMP, name, sizeof name) == 3u);
+    assert(r->used == 1);
+    int32_t sp2[2] = {-1, -1};
+    assert(studio_rex_socketpair_test(sp2) == 1);
+    assert(studio_rex_swap_stream(h, sp2[0], 90, 30, 10, 20) == 1);
+    assert(r->used == 0);
+    assert(studio_rex_stream_fd(h) == sp2[0]);
+    close(sp2[1]);
+    assert(studio_rex_read(h, 0, rbuf, sizeof rbuf) == -4);
+    assert(studio_rex_stream_fd(h) == -1);
+
+    // 3. Inline t=d packer (small raw RGB24 and large compressible zlib RGB24).
+    uint8_t tiny_out[16] = {0};
+    assert(studio_rex_pack_inline(h, px4, 4, 1, 0, 1, tiny_out, sizeof tiny_out) == 3u);
+    assert(tiny_out[0] == 30 && tiny_out[1] == 20 && tiny_out[2] == 10);
+    enum { iw = 64, ih = 32 };
+    uint8_t *big_bgra = calloc(iw * ih, 4);
+    uint8_t *big_out = malloc(iw * ih * 3);
+    assert(big_bgra && big_out);
+    for (size_t i = 0; i < iw * ih; ++i) {
+        big_bgra[4 * i + 0] = 0x11;
+        big_bgra[4 * i + 1] = 0x22;
+        big_bgra[4 * i + 2] = 0x33;
+        big_bgra[4 * i + 3] = 0xFF;
+    }
+    uint64_t packed = studio_rex_pack_inline(h, big_bgra, iw * ih * 4u, iw, 0, iw, big_out, iw * ih * 3u);
+    assert(packed > 0 && packed < iw * ih * 3u);
+    uint8_t *unpacked = malloc(iw * ih * 3);
+    assert(unpacked);
+    uLongf un_len = iw * ih * 3u;
+    assert(uncompress(unpacked, &un_len, big_out, (uLong)packed) == Z_OK);
+    assert(un_len == iw * ih * 3u);
+    assert(unpacked[0] == 0x33 && unpacked[1] == 0x22 && unpacked[2] == 0x11);
+    free(big_bgra); free(big_out); free(unpacked);
+
+    assert(studio_rex_close(h) == 1);
+
+    // 4. Control socket: SCM_RIGHTS FD passing, split lines, coalesced lines, would-block, and EOF.
+    int32_t ctrl[2] = {-1, -1};
+    int32_t passed[2] = {-1, -1};
+    assert(studio_rex_socketpair_test(ctrl) == 1);
+    assert(studio_rex_socketpair_test(passed) == 1);
+
+    // Send attach JSON + SCM_RIGHTS passed[0] AND immediately send a follow-up call line without FD.
+    const char *m_attach = "{\"type\":\"attach\",\"cols\":100,\"rows\":40,\"cell_w\":14,\"cell_h\":28}\n";
+    const char *m_call = "{\"type\":\"call\",\"id\":7,\"method\":\"status\",\"args\":{}}\n";
+    assert(studio_rex_send_fd_test(ctrl[0], passed[0], (const uint8_t *)m_attach, strlen(m_attach)) == 1);
+    close(passed[0]);
+    assert(studio_rex_write_ctrl(ctrl[0], (const uint8_t *)m_call, strlen(m_call)) == 1);
+
+    uint8_t line[1024];
+    int32_t rx_fd = -1;
+    int32_t l1 = studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd);
+    assert(l1 == (int32_t)(strlen(m_attach) - 1));
+    assert(memcmp(line, m_attach, (size_t)l1) == 0);
+    assert(rx_fd >= 0);
+    assert((fcntl(rx_fd, F_GETFD, 0) & FD_CLOEXEC) != 0);
+    // Verify received FD is genuinely connected to passed[1]!
+    assert(write(passed[1], "ping", 4) == 4);
+    uint8_t ping_buf[8] = {0};
+    assert(read(rx_fd, ping_buf, 4) == 4 && memcmp(ping_buf, "ping", 4) == 0);
+    close(rx_fd);
+    close(passed[1]);
+
+    // Second line must arrive cleanly with rx_fd == -1.
+    rx_fd = 999;
+    int32_t l2 = studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd);
+    assert(l2 == (int32_t)(strlen(m_call) - 1));
+    assert(memcmp(line, m_call, (size_t)l2) == 0);
+    assert(rx_fd == -1);
+
+    // Would-block returns 0.
+    assert(studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd) == 0);
+
+    // Partial line split across two writes.
+    const char *m_part1 = "{\"type\":\"ca";
+    const char *m_part2 = "ll\",\"id\":8,\"method\":\"redraw\",\"args\":{}}\n";
+    assert(studio_rex_write_ctrl(ctrl[0], (const uint8_t *)m_part1, strlen(m_part1)) == 1);
+    assert(studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd) == 0);
+    assert(studio_rex_write_ctrl(ctrl[0], (const uint8_t *)m_part2, strlen(m_part2)) == 1);
+    int32_t l3 = studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd);
+    assert(l3 == (int32_t)(strlen(m_part1) + strlen(m_part2) - 1) && rx_fd == -1);
+
+    // EOF returns -1.
+    close(ctrl[0]);
+    assert(studio_rex_recv_ctrl(ctrl[1], line, sizeof line, &rx_fd) == -1);
+    close(ctrl[1]);
+    puts("PASS stream mode (kind=1/2, fragmented, coalesced, swap, EOF -4, inline t=d) and SCM_RIGHTS ctrl socket");
+}
+
 int main(void) {
+    stream_and_ctrl();
     simd_pinned_and_cutout();
     columns();
     dirty_box_and_raw();

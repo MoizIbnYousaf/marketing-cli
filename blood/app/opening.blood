@@ -3,6 +3,9 @@ namespace studio
 
 pub struct Opening {
     is_rex: bool = false
+    is_rex_block: bool = false
+    rex_ctrl_fd: i32 = -1
+    no_sidebar: bool = false
     text_only: bool = false
     scale_given: bool = false
     is_help: bool = false
@@ -54,12 +57,23 @@ pub fn started_with(args: [str]) -> Opening fails { core.Refusal } {
                 if flag == "--tui" { o.text_only = true }
                 continue
             }
+            "--rex-block" => {
+                if halves.len() != 1 { fail core.invalid("$flag takes no value", [HELP]) }
+                o.is_rex = true
+                o.is_rex_block = true
+                continue
+            }
+            "--no-sidebar" => {
+                if halves.len() != 1 { fail core.invalid("$flag takes no value", [HELP]) }
+                o.no_sidebar = true
+                continue
+            }
             "--day" => { o.light = .Some(.Day); continue }
             "--night" => { o.light = .Some(.Night); continue }
             "--framed" => { o.is_framed = true; continue }
             "--asked" => { o.is_asked = true; continue }
             "--unseen" => { o.is_asked = true; o.is_unseen = true; continue }
-            "--project" | "--wide" | "--high" | "--fonts" | "--now" | "--answers" | "--headless-render" | "--frames" | "--scale" | "--page" => ()
+            "--project" | "--wide" | "--high" | "--fonts" | "--now" | "--answers" | "--headless-render" | "--frames" | "--scale" | "--page" | "--rex-ctrl-fd" => ()
             _ => fail core.invalid("The window does not know $flag", [HELP])
         }
         let value = if halves.len() == 2 { halves[1].clone() } else { if i < args.len() { args[i].clone() } else { "" } }
@@ -77,7 +91,12 @@ pub fn started_with(args: [str]) -> Opening fails { core.Refusal } {
                 o.scale_given = true
                 o.scale = sc
             }
-            "--page" => o.open_path = .Some(if value.starts_with("/") { value } else { "/$value" })
+            "--page" => o.open_path = .Some(normalize_studio_page(value))
+            "--rex-ctrl-fd" => {
+                let .Some(fd) = ground.text.count(value) else { fail core.invalid("--rex-ctrl-fd needs a non-negative file descriptor", [HELP]) }
+                if fd > 2_147_483_647 { fail core.invalid("--rex-ctrl-fd is out of range", [HELP]) }
+                o.rex_ctrl_fd = fd.to_i32()
+            }
             "--headless-render" => o.headless_render = .Some(value)
             "--frames" => {
                 let n = ground.text.count(value) ?? 0
@@ -90,6 +109,15 @@ pub fn started_with(args: [str]) -> Opening fails { core.Refusal } {
             }
             _ => ()
         }
+    }
+    if o.is_rex_block && o.rex_ctrl_fd < 0 {
+        fail core.invalid("--rex-block needs --rex-ctrl-fd <fd>", [HELP])
+    }
+    if !o.is_rex_block && o.rex_ctrl_fd >= 0 {
+        fail core.invalid("--rex-ctrl-fd requires --rex-block", [HELP])
+    }
+    if o.is_rex_block && o.text_only {
+        fail core.invalid("--rex-block cannot be combined with --tui", [HELP])
     }
     if o.is_rex && (o.is_asked || o.frames > 0 || o.headless_render is .Some(_)) {
         fail core.invalid("Use one display at a time. --rex needs the terminal", [HELP])

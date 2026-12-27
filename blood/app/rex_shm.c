@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <termios.h>
@@ -43,6 +44,26 @@
 #define RX_STEM "mktg-rx-"
 #define RX_TEMP_STEM "tty-graphics-protocol-mktg-"
 #define RX_FILE_STEM "mktg-rxf-"
+#define RX_WIRE_MAX (2U * 1024U * 1024U)
+#define RX_CTRL_CAP 65536U
+#define RX_CTRL_MAX_FDS 16U
+#define RX_CTRL_SLOTS 8U
+
+typedef struct {
+    size_t pos;
+    int fd;
+} RxCtrlFd;
+
+typedef struct {
+    bool used;
+    int fd;
+    size_t len;
+    uint8_t buf[RX_CTRL_CAP];
+    RxCtrlFd fds[RX_CTRL_MAX_FDS];
+    size_t fd_count;
+} RxCtrlBuf;
+
+static RxCtrlBuf rx_ctrl_slots[RX_CTRL_SLOTS];
 
 typedef struct {
     int fd;
@@ -64,6 +85,11 @@ typedef struct {
     RxSlot slots[RX_SLOTS];
     unsigned cursor, used;
     bool tty, shm, draft_ready;
+    bool stream_mode, stream_detached_pending;
+    int in_fd, out_fd;
+    uint32_t stream_cols, stream_rows, stream_px_w, stream_px_h;
+    uint8_t *wire_buf;
+    size_t wire_len, wire_cap, wire_pending_kind1;
     char fprobe[192];
     struct termios saved;
     struct sigaction old[4];
@@ -107,6 +133,85 @@ static bool rx_all(int fd, const uint8_t *p, size_t len) {
     }
     return true;
 }
+
+static void rx_no_sigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+    (void)fd;
+#endif
+}
+
+static bool rx_set_nonblock_cloexec(int fd) {
+    if (fd < 0) return false;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return false;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return false;
+    if ((fl & O_NONBLOCK) == 0 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) return false;
+    rx_no_sigpipe(fd);
+    return true;
+}
+
+static bool rx_write_nonblock(int fd, const uint8_t *p, size_t len) {
+    if (fd < 0) return false;
+    rx_no_sigpipe(fd);
+    while (len) {
+        ssize_t n;
+#ifdef MSG_NOSIGNAL
+        n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n < 0 && errno == ENOTSOCK) n = write(fd, p, len);
+#else
+        n = write(fd, p, len);
+#endif
+        if (n > 0) {
+            p += (size_t)n;
+            len -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pf = { fd, POLLOUT, 0 };
+            int pr;
+            do { pr = poll(&pf, 1, 2000); } while (pr < 0 && errno == EINTR);
+            if (pr <= 0 || (pf.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static uint32_t rx_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void rx_close_stream_fds(RexIo *r) {
+    if (r->in_fd >= 0) {
+        close(r->in_fd);
+        if (r->out_fd == r->in_fd) r->out_fd = -1;
+        r->in_fd = -1;
+    }
+    if (r->out_fd >= 0) {
+        close(r->out_fd);
+        r->out_fd = -1;
+    }
+    r->wire_len = 0;
+    r->wire_pending_kind1 = 0;
+}
+
+static void rx_set_stream_dims(RexIo *r, uint32_t cols, uint32_t rows, uint32_t cell_w, uint32_t cell_h) {
+    uint32_t c = cols ? (cols > 65535U ? 65535U : cols) : 80U;
+    uint32_t rw = rows ? (rows > 65535U ? 65535U : rows) : 24U;
+    r->stream_cols = c;
+    r->stream_rows = rw;
+    uint64_t px_w = (uint64_t)c * (uint64_t)cell_w;
+    uint64_t px_h = (uint64_t)rw * (uint64_t)cell_h;
+    r->stream_px_w = (cell_w > 0U && px_w <= 32768U) ? (uint32_t)px_w : 0U;
+    r->stream_px_h = (cell_h > 0U && px_h <= 32768U) ? (uint32_t)px_h : 0U;
+}
+
+static void rx_retire(RexIo *r, unsigned n, bool tail);
 
 // Reap only this uid's private allocations left by a dead process. Never
 // delete by age: another long-lived Studio can be waiting in a hidden pane.
@@ -252,6 +357,8 @@ int32_t studio_rex_close(uint64_t handle) {
     for (int i = r->sigs-1; i >= 0; --i)
         if (sigaction(rx_signals[i], &r->old[i], NULL)) ok = 0;
     for (int i = 0; i < 2; ++i) if (r->wake[i] >= 0) close(r->wake[i]);
+    if (r->stream_mode) rx_close_stream_fds(r);
+    free(r->wire_buf);
     for (int i = 0; i < RX_SLOTS; ++i) rx_free_slot(&r->slots[i]);
     if (r->fprobe[0]) { unlink(r->fprobe); r->fprobe[0] = 0; }
     if (r->zinit) deflateEnd(&r->stream);
@@ -261,21 +368,13 @@ int32_t studio_rex_close(uint64_t handle) {
     return ok;
 }
 
-uint64_t studio_rex_open(int32_t terminal) {
-    RexIo *r = calloc(1, sizeof *r);
-    if (!r) return 0;
-    uint64_t handle = (uint64_t)(uintptr_t)r;
-    r->wake[0] = r->wake[1] = -1;
-    for (int i = 0; i < RX_SLOTS; ++i) r->slots[i].fd = -1;
-    if (terminal && !rx_tty(r)) { studio_rex_close(handle); return 0; }
-    // An explicit text-only pane needs raw input and a resize pipe, no pool.
-    if (terminal == 2) return handle;
+static void rx_init_pool(RexIo *r, bool reap) {
     struct timespec t = {0};
     clock_gettime(CLOCK_MONOTONIC, &t);
     r->serial = (uint64_t)t.tv_sec * 1000000000u + (unsigned)t.tv_nsec;
     long page = sysconf(_SC_PAGESIZE);
     r->page = page > 0 ? (size_t)page : 4096;
-    if (terminal) {
+    if (reap) {
 #ifdef __linux__
         rx_reap("/dev/shm", RX_STEM);
 #endif
@@ -291,12 +390,92 @@ uint64_t studio_rex_open(int32_t terminal) {
         }
     }
     r->zinit = deflateInit(&r->stream, Z_BEST_SPEED) == Z_OK;
+}
+
+uint64_t studio_rex_open(int32_t terminal) {
+    RexIo *r = calloc(1, sizeof *r);
+    if (!r) return 0;
+    uint64_t handle = (uint64_t)(uintptr_t)r;
+    r->wake[0] = r->wake[1] = -1;
+    r->in_fd = r->out_fd = -1;
+    for (int i = 0; i < RX_SLOTS; ++i) r->slots[i].fd = -1;
+    if (terminal && !rx_tty(r)) { studio_rex_close(handle); return 0; }
+    // An explicit text-only pane needs raw input and a resize pipe, no pool.
+    if (terminal == 2) return handle;
+    rx_init_pool(r, terminal != 0);
     return handle;
 }
 
+// Opens RexIo in direct Rex 1.1 stream mode without touching termios, stdio, or SIGWINCH.
+// Accepts sock_fd == -1 so Studio can boot detached and attach when a viewer connects.
+uint64_t studio_rex_open_stream(int32_t sock_fd, uint32_t cols, uint32_t rows,
+                                uint32_t cell_w, uint32_t cell_h) {
+    RexIo *r = calloc(1, sizeof *r);
+    if (!r) return 0;
+    uint64_t handle = (uint64_t)(uintptr_t)r;
+    r->wake[0] = r->wake[1] = -1;
+    r->in_fd = r->out_fd = -1;
+    r->stream_mode = true;
+    for (int i = 0; i < RX_SLOTS; ++i) r->slots[i].fd = -1;
+    rx_set_stream_dims(r, cols, rows, cell_w, cell_h);
+    if (sock_fd >= 0) {
+        if (!rx_set_nonblock_cloexec(sock_fd)) {
+            studio_rex_close(handle);
+            return 0;
+        }
+        r->in_fd = r->out_fd = sock_fd;
+    }
+    rx_init_pool(r, true);
+    return handle;
+}
+
+int32_t studio_rex_swap_stream(uint64_t handle, int32_t new_sock_fd, uint32_t cols,
+                               uint32_t rows, uint32_t cell_w, uint32_t cell_h) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (!r || !r->stream_mode) return 0;
+    rx_close_stream_fds(r);
+    r->stream_detached_pending = false;
+    if (r->used > 0) rx_retire(r, r->used, false);
+    rx_clear_history(r);
+    r->draft_ready = false;
+    r->patch_cols = 0;
+    if (new_sock_fd >= 0) {
+        if (!rx_set_nonblock_cloexec(new_sock_fd)) return 0;
+        r->in_fd = r->out_fd = new_sock_fd;
+        rx_set_stream_dims(r, cols, rows, cell_w, cell_h);
+    }
+    return 1;
+}
+
+int32_t studio_rex_set_stream_px(uint64_t handle, uint32_t px_w, uint32_t px_h) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (!r || !r->stream_mode || px_w == 0 || px_h == 0 || px_w > 32768U || px_h > 32768U) return 0;
+    r->stream_px_w = px_w;
+    r->stream_px_h = px_h;
+    return 1;
+}
+
+int32_t studio_rex_stream_fd(uint64_t handle) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    return (r && r->stream_mode) ? r->in_fd : -1;
+}
+
+void studio_rex_close_fd(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
 int32_t studio_rex_size(uint64_t handle, uint32_t *out, uint64_t len) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (!r || !out || len < 4) return 0;
+    if (r->stream_mode) {
+        out[0] = r->stream_cols;
+        out[1] = r->stream_rows;
+        out[2] = r->stream_px_w;
+        out[3] = r->stream_px_h;
+        return 1;
+    }
     struct winsize w = {0};
-    if (!handle || !out || len < 4 || ioctl(0, TIOCGWINSZ, &w)) return 0;
+    if (ioctl(0, TIOCGWINSZ, &w)) return 0;
     out[0] = w.ws_col; out[1] = w.ws_row; out[2] = w.ws_xpixel; out[3] = w.ws_ypixel;
     return 1;
 }
@@ -306,10 +485,128 @@ int32_t studio_rex_wake(uint64_t handle) {
     return r && r->tty ? r->wake[0] : -1;
 }
 
-// Nonnegative is a byte count. -1 is hangup, -2 a resize, -3 a shutdown.
+static bool rx_wire_append(RexIo *r, const uint8_t *src, size_t n) {
+    if (n == 0) return true;
+    size_t need = r->wire_len + n;
+    if (need < r->wire_len || need > RX_WIRE_MAX + 65536U + 5U) return false;
+    if (need > r->wire_cap) {
+        size_t next_cap = r->wire_cap ? r->wire_cap : 8192U;
+        while (next_cap < need) {
+            if (next_cap > (SIZE_MAX / 2U)) { next_cap = need; break; }
+            next_cap *= 2U;
+        }
+        uint8_t *nb = realloc(r->wire_buf, next_cap);
+        if (!nb) return false;
+        r->wire_buf = nb;
+        r->wire_cap = next_cap;
+    }
+    memcpy(r->wire_buf + r->wire_len, src, n);
+    r->wire_len += n;
+    return true;
+}
+
+static void rx_wire_consume(RexIo *r, size_t n) {
+    if (n >= r->wire_len) {
+        r->wire_len = 0;
+        return;
+    }
+    memmove(r->wire_buf, r->wire_buf + n, r->wire_len - n);
+    r->wire_len -= n;
+}
+
+// Decodes one queued Rex [u8 kind][u32be len][payload] frame from wire_buf.
+// Returns >0 for kind=1 bytes, -2 for kind=2 resize, -4 on malformed/oversized frame, 0 if incomplete.
+static int32_t rx_wire_pop(RexIo *r, uint8_t *out, size_t cap) {
+    if (r->wire_pending_kind1 > 0) {
+        size_t avail = r->wire_pending_kind1 < r->wire_len ? r->wire_pending_kind1 : r->wire_len;
+        size_t take = avail < cap ? avail : cap;
+        if (take == 0) return 0;
+        memcpy(out, r->wire_buf, take);
+        rx_wire_consume(r, take);
+        r->wire_pending_kind1 -= take;
+        return (int32_t)take;
+    }
+    while (r->wire_len >= 5) {
+        uint8_t kind = r->wire_buf[0];
+        uint32_t plen = rx_be32(r->wire_buf + 1);
+        if (plen > RX_WIRE_MAX) {
+            rx_close_stream_fds(r);
+            return -4;
+        }
+        if (r->wire_len < 5U + (size_t)plen) return 0;
+        const uint8_t *payload = r->wire_buf + 5;
+        if (kind == 2) {
+            if (plen >= 16U) {
+                uint32_t cols = rx_be32(payload + 0);
+                uint32_t rows = rx_be32(payload + 4);
+                uint32_t cell_w = rx_be32(payload + 8);
+                uint32_t cell_h = rx_be32(payload + 12);
+                if (cols > 0U && rows > 0U) {
+                    rx_set_stream_dims(r, cols, rows, cell_w, cell_h);
+                    rx_wire_consume(r, 5U + (size_t)plen);
+                    return -2;
+                }
+            }
+            rx_wire_consume(r, 5U + (size_t)plen);
+            continue;
+        }
+        if (kind == 1) {
+            if (plen == 0U) {
+                rx_wire_consume(r, 5U);
+                continue;
+            }
+            size_t take = (size_t)plen < cap ? (size_t)plen : cap;
+            memcpy(out, payload, take);
+            rx_wire_consume(r, 5U + take);
+            r->wire_pending_kind1 = (size_t)plen - take;
+            return (int32_t)take;
+        }
+        rx_wire_consume(r, 5U + (size_t)plen);
+    }
+    return 0;
+}
+
+// Nonnegative is a byte count. -1 is hangup, -2 a resize, -3 a shutdown, -4 stream detached.
 int32_t studio_rex_read(uint64_t handle, int32_t ms, uint8_t *out, uint64_t len) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
-    if (!r || !r->tty || !out || !len || len > INT_MAX) return -1;
+    if (!r || !out || !len || len > INT_MAX) return -1;
+    if (r->stream_mode) {
+        if (r->stream_detached_pending) {
+            r->stream_detached_pending = false;
+            return -4;
+        }
+        int32_t queued = rx_wire_pop(r, out, (size_t)len);
+        if (queued != 0) return queued;
+        if (r->in_fd < 0) return 0;
+        if (ms != 0) {
+            struct pollfd pf = { r->in_fd, POLLIN, 0 };
+            int pn;
+            do { pn = poll(&pf, 1, ms); } while (pn < 0 && errno == EINTR);
+            if (pn <= 0) return pn;
+            if (!(pf.revents & POLLIN) && (pf.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+                rx_close_stream_fds(r);
+                return -4;
+            }
+        }
+        uint8_t tmp[8192];
+        for (int tries = 0; tries < 16; ++tries) {
+            ssize_t got = read(r->in_fd, tmp, sizeof tmp);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+            if (got <= 0) {
+                rx_close_stream_fds(r);
+                return -4;
+            }
+            if (!rx_wire_append(r, tmp, (size_t)got)) {
+                rx_close_stream_fds(r);
+                return -4;
+            }
+            int32_t parsed = rx_wire_pop(r, out, (size_t)len);
+            if (parsed != 0) return parsed;
+        }
+        return 0;
+    }
+    if (!r->tty) return -1;
     struct pollfd p[] = {{0,POLLIN,0}, {r->wake[0],POLLIN,0}};
     int n;
     do { n = poll(p, 2, ms); } while (n < 0 && errno == EINTR);
@@ -329,7 +626,221 @@ int32_t studio_rex_read(uint64_t handle, int32_t ms, uint8_t *out, uint64_t len)
 
 int32_t studio_rex_write(uint64_t handle, const uint8_t *bytes, uint64_t len) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
-    return r && r->tty && bytes && rx_all(1, bytes, (size_t)len);
+    if (!r || (!bytes && len > 0)) return 0;
+    if (r->stream_mode) {
+        if (r->out_fd < 0 || len == 0) return 1;
+        if (!rx_write_nonblock(r->out_fd, bytes, (size_t)len)) {
+            rx_close_stream_fds(r);
+            r->stream_detached_pending = true;
+        }
+        return 1;
+    }
+    return r->tty && rx_all(1, bytes, (size_t)len);
+}
+
+static RxCtrlBuf *rx_ctrl_slot(int fd) {
+    RxCtrlBuf *empty = NULL;
+    for (size_t i = 0; i < RX_CTRL_SLOTS; ++i) {
+        if (rx_ctrl_slots[i].used && rx_ctrl_slots[i].fd == fd) return &rx_ctrl_slots[i];
+        if (!rx_ctrl_slots[i].used && !empty) empty = &rx_ctrl_slots[i];
+    }
+    if (!empty) return NULL;
+    memset(empty, 0, sizeof *empty);
+    empty->used = true;
+    empty->fd = fd;
+    return empty;
+}
+
+static void rx_ctrl_reset(RxCtrlBuf *cb) {
+    if (!cb) return;
+    for (size_t i = 0; i < cb->fd_count; ++i) {
+        if (cb->fds[i].fd >= 0) close(cb->fds[i].fd);
+    }
+    memset(cb, 0, sizeof *cb);
+}
+
+// Pops one complete newline-terminated line from cb, delivering any SCM_RIGHTS FD attached
+// within that line to *out_fd (or closing extra FDs). Returns >0 line length, 0 if incomplete, -1 on cap error.
+static int32_t rx_ctrl_pop_line(RxCtrlBuf *cb, uint8_t *out, uint64_t cap, int32_t *out_fd) {
+    while (cb->len > 0) {
+        uint8_t *nl_ptr = memchr(cb->buf, '\n', cb->len);
+        if (!nl_ptr) return 0;
+        size_t nl = (size_t)(nl_ptr - cb->buf);
+        int attached = -1;
+        size_t keep = 0;
+        for (size_t i = 0; i < cb->fd_count; ++i) {
+            if (cb->fds[i].pos <= nl) {
+                if (attached < 0) attached = cb->fds[i].fd;
+                else if (cb->fds[i].fd >= 0) close(cb->fds[i].fd);
+            } else {
+                cb->fds[keep] = cb->fds[i];
+                cb->fds[keep].pos -= (nl + 1U);
+                keep++;
+            }
+        }
+        cb->fd_count = keep;
+        size_t copy_len = nl;
+        if (copy_len > 0 && cb->buf[copy_len - 1] == '\r') copy_len--;
+        if (copy_len == 0) {
+            if (attached >= 0) close(attached);
+            size_t rem = cb->len - (nl + 1U);
+            if (rem > 0) memmove(cb->buf, cb->buf + nl + 1U, rem);
+            cb->len = rem;
+            continue;
+        }
+        if (copy_len > cap || copy_len > INT_MAX) {
+            if (attached >= 0) close(attached);
+            size_t rem = cb->len - (nl + 1U);
+            if (rem > 0) memmove(cb->buf, cb->buf + nl + 1U, rem);
+            cb->len = rem;
+            return -1;
+        }
+        memcpy(out, cb->buf, copy_len);
+        size_t rem = cb->len - (nl + 1U);
+        if (rem > 0) memmove(cb->buf, cb->buf + nl + 1U, rem);
+        cb->len = rem;
+        if (out_fd) *out_fd = attached;
+        else if (attached >= 0) close(attached);
+        return (int32_t)copy_len;
+    }
+    return 0;
+}
+
+// Receives one newline-terminated UTF-8 JSON line plus optional SCM_RIGHTS FD from ctrl_fd.
+// Returns >0 line length (excluding '\n'), 0 would-block, -1 EOF/error.
+int32_t studio_rex_recv_ctrl(int32_t ctrl_fd, uint8_t *out, uint64_t cap, int32_t *out_fd) {
+    if (out_fd) *out_fd = -1;
+    if (ctrl_fd < 0 || !out || cap == 0) return -1;
+    RxCtrlBuf *cb = rx_ctrl_slot(ctrl_fd);
+    if (!cb) return -1;
+    int32_t ready = rx_ctrl_pop_line(cb, out, cap, out_fd);
+    if (ready != 0) return ready;
+    if (!rx_set_nonblock_cloexec(ctrl_fd)) {
+        rx_ctrl_reset(cb);
+        return -1;
+    }
+    for (;;) {
+        if (cb->len >= RX_CTRL_CAP) {
+            rx_ctrl_reset(cb);
+            return -1;
+        }
+        struct iovec iov = { cb->buf + cb->len, RX_CTRL_CAP - cb->len };
+        union {
+            struct cmsghdr align;
+            unsigned char data[CMSG_SPACE(sizeof(int) * 8)];
+        } cbuf;
+        memset(&cbuf, 0, sizeof cbuf);
+        struct msghdr msg;
+        memset(&msg, 0, sizeof msg);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cbuf.data;
+        msg.msg_controllen = sizeof cbuf.data;
+        int flags = 0;
+#ifdef MSG_CMSG_CLOEXEC
+        flags |= MSG_CMSG_CLOEXEC;
+#endif
+        ssize_t n = recvmsg(ctrl_fd, &msg, flags);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (n <= 0) {
+            rx_ctrl_reset(cb);
+            return -1;
+        }
+        size_t chunk_start = cb->len;
+        for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm)) {
+            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+                size_t data_len = (size_t)cm->cmsg_len - (size_t)(CMSG_DATA(cm) - (unsigned char *)cm);
+                size_t count = data_len / sizeof(int);
+                for (size_t k = 0; k < count; ++k) {
+                    int rfd = -1;
+                    memcpy(&rfd, CMSG_DATA(cm) + k * sizeof(int), sizeof(int));
+                    if (rfd < 0) continue;
+                    (void)fcntl(rfd, F_SETFD, FD_CLOEXEC);
+                    if (cb->fd_count < RX_CTRL_MAX_FDS) {
+                        cb->fds[cb->fd_count++] = (RxCtrlFd){ chunk_start, rfd };
+                    } else {
+                        close(rfd);
+                    }
+                }
+            }
+        }
+        cb->len += (size_t)n;
+        ready = rx_ctrl_pop_line(cb, out, cap, out_fd);
+        if (ready != 0) return ready;
+    }
+}
+
+int32_t studio_rex_write_ctrl(int32_t ctrl_fd, const uint8_t *bytes, uint64_t len) {
+    if (ctrl_fd < 0 || (!bytes && len > 0)) return 0;
+    if (len == 0) return 1;
+    return rx_write_nonblock(ctrl_fd, bytes, (size_t)len) ? 1 : 0;
+}
+
+int32_t studio_rex_send_fd_test(int32_t sock, int32_t fd, const uint8_t *msg, uint64_t len) {
+    if (sock < 0 || !msg || len == 0) return 0;
+    rx_no_sigpipe(sock);
+    struct iovec iov = { (void *)(uintptr_t)msg, (size_t)len };
+    union {
+        struct cmsghdr align;
+        unsigned char data[CMSG_SPACE(sizeof(int))];
+    } cbuf;
+    memset(&cbuf, 0, sizeof cbuf);
+    struct msghdr hdr;
+    memset(&hdr, 0, sizeof hdr);
+    hdr.msg_iov = &iov;
+    hdr.msg_iovlen = 1;
+    if (fd >= 0) {
+        hdr.msg_control = cbuf.data;
+        hdr.msg_controllen = CMSG_SPACE(sizeof(int));
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&hdr);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+    }
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
+    size_t sent = 0;
+    while (sent < (size_t)len) {
+        iov.iov_base = (void *)(uintptr_t)(msg + sent);
+        iov.iov_len = (size_t)len - sent;
+        if (sent > 0) {
+            hdr.msg_control = NULL;
+            hdr.msg_controllen = 0;
+        }
+        ssize_t n = sendmsg(sock, &hdr, flags);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pf = { sock, POLLOUT, 0 };
+            int pr;
+            do { pr = poll(&pf, 1, 2000); } while (pr < 0 && errno == EINTR);
+            if (pr <= 0 || (pf.revents & (POLLERR | POLLHUP | POLLNVAL))) return 0;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+int32_t studio_rex_socketpair_test(int32_t *out_fds) {
+    if (!out_fds) return 0;
+    int fds[2] = { -1, -1 };
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return 0;
+    if (!rx_set_nonblock_cloexec(fds[0]) || !rx_set_nonblock_cloexec(fds[1])) {
+        close(fds[0]);
+        close(fds[1]);
+        return 0;
+    }
+    out_fds[0] = fds[0];
+    out_fds[1] = fds[1];
+    return 1;
 }
 
 // A terminal normally unlinks a shared object after reading it. Keep its
@@ -679,6 +1190,29 @@ uint64_t studio_rex_strip_cutout(uint64_t handle, const uint8_t *bgra, uint64_t 
     }
     ++r->used;
     return bytes;
+}
+
+// Packs a BGRA strip directly into caller-owned `out` as zlib-compressed (or raw) RGB24
+// for Kitty `t=d` inline transmission on remote/iOS/iPad clients without consuming a ring slot.
+uint64_t studio_rex_pack_inline(uint64_t handle, const uint8_t *bgra, uint64_t len,
+                                uint32_t stride, uint32_t left, uint32_t width,
+                                uint8_t *out, uint64_t cap) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (!r || !bgra || !len || len % 4 || len / 4 > RX_LIMIT || !out) return 0;
+    if (!stride || !width || width > stride || left > stride - width || (len / 4) % stride) return 0;
+    size_t rows = (size_t)(len / 4) / stride;
+    size_t n = rows * width * 3u;
+    if (n == 0 || cap < n) return 0;
+    if (n > r->rgb_cap) {
+        uint8_t *p = realloc(r->rgb, n);
+        if (!p) return 0;
+        r->rgb = p;
+        r->rgb_cap = n;
+    }
+    if (stride == width) rx_rgb24(bgra, r->rgb, (size_t)(len / 4));
+    else for (size_t y = 0; y < rows; ++y)
+        rx_rgb24(bgra + 4u * (y * stride + left), r->rgb + 3u * y * width, width);
+    return (uint64_t)rx_pack(r, r->rgb, n, out);
 }
 
 uint64_t studio_rex_band(uint64_t handle, const uint8_t *bgra, uint64_t len,

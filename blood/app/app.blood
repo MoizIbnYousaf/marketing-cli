@@ -361,6 +361,9 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
     if s.had_focus is .Some(focus) { ring_by_keyboard(mut v, focus) }
     name_by_words(mut v)
     if s.menu is .Some(_) || s.is_side_over || s.is_typing || s.moves.piece is .Some(_) { return }
+    if !s.video.is_active() && s.desk.draft is .None && s.made_now.about is .None && s.pointing is .None {
+        v.key(.Char { ch: 91u32 }, ui.Mods {}, .ToggleSide)
+    }
     if s.here() != .Web && s.here() != .Review { v.key(.Char { ch: 112u32 }, ui.Mods {}, .PointAt) }
     if s.pointing is .Some(_) { return }
     if s.on_strip { strip_keys(mut v) }
@@ -381,11 +384,25 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
 
 pub fn Studio.toggle_side(mut s: Studio) { if s.wide <= NARROW { s.is_side_over = !s.is_side_over } else { s.is_side_open = !s.is_side_open } }
 
+pub fn Studio.sidebar_visible(s: Studio) -> bool {
+    if s.wide > 0.0 && s.wide <= NARROW { s.is_side_over } else { s.is_side_open }
+}
+
+pub fn Studio.set_sidebar(mut s: Studio, visible: bool) {
+    s.is_side_open = visible
+    if s.wide > 0.0 && s.wide <= NARROW {
+        s.is_side_over = visible
+    } else {
+        s.is_side_over = false
+    }
+}
+
 /// In a narrow window the side bar comes over the page, and a press beside it puts it away.
 priv fn drawer(s: Studio, mut v: ui.View<Msg>) {
     let shade = if s.look.light == .Day { hex(0x0C0E12).with_alpha(0.25) } else { hex(0x000000).with_alpha(0.55) }
     v.stack("drawer", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Shut)
+        v.key(.Char { ch: 91u32 }, ui.Mods {}, .ToggleSide)
         v.rect(GROUND, ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
         v.on_click(.Shut)
         v.decorative()

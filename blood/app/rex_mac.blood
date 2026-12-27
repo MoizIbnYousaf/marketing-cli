@@ -112,23 +112,37 @@ priv fn rearm_wakes(wakes: Vec<ui.FdWake>) -> bool needs { ui.WindowHost } {
     true
 }
 
-priv fn attach_mac_rex_wakes(window: ui.Window, views: i32, mut rex_wakes: Vec<ui.FdWake>, mut views_wake: Vec<ui.FdWake>) -> bool needs { RexSurface, ui.WindowHost } {
+priv fn attach_rex_stream_wakes(window: ui.Window, mut rex_wakes: Vec<ui.FdWake>) -> bool needs { RexSurface, ui.WindowHost } {
     for fd in RexSurface.sources() {
         if fd < 0 { continue }
         let .Some(w) = window.watch_fd(fd, 98u32) else {
             close_wakes(mut rex_wakes)
-            close_wakes(mut views_wake)
             return false
         }
         rex_wakes.push(move w)
     }
+    true
+}
+
+priv fn attach_mac_rex_wakes(window: ui.Window, views: i32, ctrl_fd: i32, mut rex_wakes: Vec<ui.FdWake>, mut views_wake: Vec<ui.FdWake>, mut ctrl_wake: Vec<ui.FdWake>) -> bool needs { RexSurface, ui.WindowHost } {
+    if !attach_rex_stream_wakes(window, mut rex_wakes) { return false }
     if views >= 0 {
         let .Some(w) = window.watch_fd(views, 99u32) else {
             close_wakes(mut rex_wakes)
             close_wakes(mut views_wake)
+            close_wakes(mut ctrl_wake)
             return false
         }
         views_wake.push(move w)
+    }
+    if ctrl_fd >= 0 {
+        let .Some(w) = window.watch_fd(ctrl_fd, 97u32) else {
+            close_wakes(mut rex_wakes)
+            close_wakes(mut views_wake)
+            close_wakes(mut ctrl_wake)
+            return false
+        }
+        ctrl_wake.push(move w)
     }
     true
 }
@@ -151,7 +165,9 @@ priv fn apply_mac_rex_resize(
     mut base_scale: u64,
     mut rex_wakes: Vec<ui.FdWake>,
     mut views_wake: Vec<ui.FdWake>,
+    mut ctrl_wake: Vec<ui.FdWake>,
     views: i32,
+    ctrl_fd: i32,
     sz: RexSize,
     light: Light,
     fonts: str,
@@ -161,13 +177,14 @@ priv fn apply_mac_rex_resize(
     if need_reopen {
         close_wakes(mut rex_wakes)
         close_wakes(mut views_wake)
+        close_wakes(mut ctrl_wake)
         window.close()
         let (next_w, next_base) = open_mac_rex_window(sz, light, fonts)
         if !next_w.is_open() { return false }
         window = move next_w
         base_scale = next_base
         reset_picture_ids(mut s)
-        return attach_mac_rex_wakes(window, views, mut rex_wakes, mut views_wake)
+        return attach_mac_rex_wakes(window, views, ctrl_fd, mut rex_wakes, mut views_wake, mut ctrl_wake)
     }
     let scale_milli: u64 = if base_scale == 1 {
         if sz.scale >= 2 { 2000u64 } else { 1000u64 }
@@ -300,18 +317,19 @@ pub fn MacRexPane.show_direct_video(mut p: MacRexPane, mut s: Studio) -> bool ne
 
 /// Full-pixel macOS Rex event loop: drives Studio offscreen through Metal `ui.WindowHost`
 /// and streams Kitty Graphics frames via `RexSurface`, falling back cleanly to `RexRadar`.
-pub fn live_mac_rex(o: Opening) -> u8 needs { Window, RexSurface, std.sys.Stdio } {
+pub fn live_mac_rex(o: Opening) -> u8 needs { Window, RexSurface, RexWire, std.sys.Stdio, ground.hash.CommonCrypto, ground.text.Icu } {
     provide { InRexPane } { live_mac_rex_run(o) }
 }
 
-priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.Stdio } {
+priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, std.sys.Stdio, ground.hash.CommonCrypto, ground.text.Icu } {
     let views = Views.open()
     let s = Studio.from_opening(o)
     let talk = Talk {}
     if o.answers is .Some(_) { s.opens() }
 
+    let ctrl = RexBlockCtrl.open(o, o.project.clone() ?? "")
     let pane = MacRexPane { size: RexSurface.size(), palette: RexSurface.theme() }
-    s.look = pane.palette.studio_look(o.light)
+    s.look = pane.palette.studio_look(ctrl.light_override())
     s.reduce_motion = true
     let wide = std.num.max<u64>(pane.size.wide(), 10).to_f32()
     let high = std.num.max<u64>(pane.size.high(), 10).to_f32()
@@ -326,19 +344,24 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         std.time.sleep(STEP)
         s.listen(mut talk)
     }
+    if ctrl.project.is_empty() {
+        if s.home.project.root is .Some(root) { ctrl.project = root.clone() }
+    }
 
     let fonts = o.fonts.clone() ?? own_fonts()
     let (window, base_scale) = open_mac_rex_window(pane.size, s.look.light, fonts)
     if !window.is_open() { return 1 }
     let rex_wakes: Vec<ui.FdWake> = []
     let views_wake: Vec<ui.FdWake> = []
+    let ctrl_wake: Vec<ui.FdWake> = []
     defer {
         VideoDeck.close()
         close_wakes(mut rex_wakes)
         close_wakes(mut views_wake)
+        close_wakes(mut ctrl_wake)
         window.close()
     }
-    if !attach_mac_rex_wakes(window, views, mut rex_wakes, mut views_wake) { return 1 }
+    if !attach_mac_rex_wakes(window, views, ctrl.fd, mut rex_wakes, mut views_wake, mut ctrl_wake) { return 1 }
 
     let cur_theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let session = ui.Session.open<Msg>(2_000, wide, high)
@@ -348,9 +371,11 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
     let screen_news: Option<u64> = .None
     let evs: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let force_draw = true
+    ctrl.emit_ready(s)
 
     loop {
         let before = s.news
+        let attached = !o.is_rex_block || RexSurface.is_stream_attached()
         let want_theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
         if !ui.app.theme_eq(cur_theme, want_theme) {
             // Theme is stored on the window core; native chrome sync is best-effort offscreen.
@@ -358,38 +383,92 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             cur_theme = want_theme
             force_draw = true
         }
-        let stepped = RexSurface.ready() != .Text
-        let pure_direct = stepped && !force_draw && !pane.force_emit && !pane.direct_hud_only && pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_)
-        if pure_direct {
-            // Hot path: 0 Scene rebuild, 0 Metal flush, 0 GPU readback, 0 row hashing!
-            if !pane.show_direct_video(mut s) { return 1 }
-        } else {
-            if stepped {
-                if force_draw || pane.direct_hud_only {
-                    session.scene.invalidate()
-                    force_draw = false
-                }
-                // Window.has_pending_offscreen() records whether a new frame was encoded.
-                let _ = session.scene.step_host_with(s, mut window, draw)
-            }
-            if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
-            if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
+        let stepped = attached && RexSurface.ready() != .Text
+        if attached {
+            let pure_direct = stepped && !force_draw && !pane.force_emit && !pane.direct_hud_only && pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_)
+            if pure_direct {
+                // Hot path: 0 Scene rebuild, 0 Metal flush, 0 GPU readback, 0 row hashing!
                 if !pane.show_direct_video(mut s) { return 1 }
+            } else {
+                if stepped {
+                    if force_draw || pane.direct_hud_only {
+                        session.scene.invalidate()
+                        force_draw = false
+                    }
+                    // Window.has_pending_offscreen() records whether a new frame was encoded.
+                    let _ = session.scene.step_host_with(s, mut window, draw)
+                }
+                if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
+                if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
+                    if !pane.show_direct_video(mut s) { return 1 }
+                }
             }
         }
 
         s.report_window(mut session.scene, mut screen_news, stepped)
 
         let state = RexSurface.ready()
-        if state == .Closed { return 1 }
-        let wait_ms: u64 = if state == .Waiting { 25u64 } else if state != .Text && session.scene.wants_frame_now() { 8u64 } else if state == .Pixels && (s.video.playing || s.video.want_playing) { 16u64 } else { 50u64 }
+        if state == .Closed && !o.is_rex_block { return 1 }
+        let wait_ms: u64 = if !attached { 50u64 } else if state == .Waiting { 25u64 } else if state != .Text && session.scene.wants_frame_now() { 8u64 } else if state == .Pixels && (s.video.playing || s.video.want_playing) { 16u64 } else { 50u64 }
         let wait_ns = RexSurface.wait_ns(wait_ms * 1_000_000)
         let poll_ms: u64 = if wait_ns == 0 { 0u64 } else { (wait_ns + 999_999) / 1_000_000 }
         let n = window.poll(poll_ms, mut evs)
 
+        if ctrl.active {
+            let wake_ok = true
+            let cur_size = pane.size
+            let cur_palette = pane.palette
+            let co = ctrl.pump(mut s, cur_size, cur_palette) { after =>
+                if after { wake_ok = attach_rex_stream_wakes(window, mut rex_wakes) }
+                else { close_wakes(mut rex_wakes) }
+            }
+            if !wake_ok || !rearm_wakes(ctrl_wake) { return 1 }
+            if co.should_close { break }
+            if co.detached {
+                s.video.direct_layer = false
+                pane.direct_cutout = .None
+                pane.direct_place = .None
+                pane.direct_hud = .None
+                pane.direct_frame_pending = false
+                pane.direct_hud_only = false
+                pane.status = ""
+            }
+            if co.force_draw { force_draw = true }
+            if co.force_emit { pane.force_emit = true; pane.radar.invalidate() }
+            if co.resized {
+                pane.status = ""
+                let sz = RexSurface.size()
+                if sz != pane.size {
+                    if !apply_mac_rex_resize(mut window, mut base_scale, mut rex_wakes, mut views_wake, mut ctrl_wake, views, ctrl.fd, sz, s.look.light, fonts, mut s) { return 1 }
+                    let nw = std.num.max<u64>(sz.wide(), 10).to_f32()
+                    let nh = std.num.max<u64>(sz.high(), 10).to_f32()
+                    s.wide = nw
+                    s.do_by_hand(mut session.scene, .Cancel)
+                    s.do_by_hand(mut session.scene, .Resize { width: nw, height: nh })
+                    pane.size = sz
+                }
+                force_draw = true
+                pane.force_emit = true
+            }
+        }
+
         let input = RexSurface.read_input(0)
-        if !rearm_wakes(rex_wakes) { return 1 }
-        if input.quit { break }
+        if input.detached && o.is_rex_block {
+            s.pause_video()
+            s.clear_block_prompts()
+            s.video.direct_layer = false
+            pane.direct_cutout = .None
+            pane.direct_place = .None
+            pane.direct_hud = .None
+            pane.direct_frame_pending = false
+            pane.direct_hud_only = false
+            pane.status = ""
+            close_wakes(mut rex_wakes)
+            if !attach_rex_stream_wakes(window, mut rex_wakes) { return 1 }
+        } else {
+            if !rearm_wakes(rex_wakes) { return 1 }
+        }
+        if !o.is_rex_block && input.quit { break }
         if input.redraw {
             force_draw = true
             pane.force_emit = true
@@ -398,7 +477,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         if input.resized {
             let sz = RexSurface.size()
             if sz != pane.size {
-                if !apply_mac_rex_resize(mut window, mut base_scale, mut rex_wakes, mut views_wake, views, sz, s.look.light, fonts, mut s) { return 1 }
+                if !apply_mac_rex_resize(mut window, mut base_scale, mut rex_wakes, mut views_wake, mut ctrl_wake, views, ctrl.fd, sz, s.look.light, fonts, mut s) { return 1 }
                 let nw = std.num.max<u64>(sz.wide(), 10).to_f32()
                 let nh = std.num.max<u64>(sz.high(), 10).to_f32()
                 s.wide = nw
@@ -412,7 +491,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         let palette = RexSurface.theme()
         if palette != pane.palette {
             pane.palette = palette
-            s.look = palette.studio_look(o.light)
+            s.look = palette.studio_look(ctrl.light_override())
             s.news += 1
             force_draw = true
         }
@@ -432,11 +511,11 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         }
         let quit_input = for e in input.events {
             if text_mode {
-                if !pane.radar.input(e, mut s, pane.size) { break true }
+                if !pane.radar.input(e, mut s, pane.size) && !o.is_rex_block { break true }
                 continue
             }
             if e is .Cancel { s.pause_video() }
-            if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && session.scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None {
+            if !o.is_rex_block && e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && session.scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None {
                 break true
             }
             if e is .Commit { .. } && session.scene.eph.caret is .None { continue }
@@ -549,6 +628,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             Disk.want(.Visit { url: url.clone() })
             s.to_browse = .None
         }
+        if ctrl.active { ctrl.emit_state(s) }
         if s.news != before { force_draw = true }
     }
     s.hand_over()
