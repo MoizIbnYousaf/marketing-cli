@@ -11,3 +11,11 @@ test "every page of 0.10 has a place now" {
     assert moved_to("/dashboard", [("tab", "elsewhere")]) == .Some("/activity")
 }
 
+test "status card HTML explains native Studio and /api/health with zero em dashes" {
+    assert STATUS_CARD.contains("<!doctype html>")
+    assert STATUS_CARD.contains("Marketing Studio runs natively")
+    assert STATUS_CARD.contains("mktg studio")
+    assert STATUS_CARD.contains("/api/health")
+    assert !STATUS_CARD.contains("\u{2014}")
+}
+

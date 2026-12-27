@@ -82,3 +82,25 @@ test "claude dry-run inserts -- before the prompt after variadic --allowedTools"
         }
     }
 }
+
+test "be_my_cmo pre-fills detected agent app name from environment or installed hosts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cmo-detect")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = "${tmp.path()}/home"
+        std.sys.Fs.make_dir_all(home)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/nowhere")])?) } {
+            assert detected_agent_name(home) is .None
+            assert be_my_cmo(home) == BE_MY_CMO
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/nowhere"), ("CODEX_THREAD_ID", "t-1")])?) } {
+            assert detected_agent_name(home) == .Some("codex")
+            assert be_my_cmo(home).contains("mktg cmo take --as codex, then mktg cmo listen --as codex")
+        }
+        std.sys.Fs.make_dir_all("$home/.claude")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/nowhere")])?) } {
+            assert detected_agent_name(home) == .Some("claude")
+            assert be_my_cmo(home).contains("mktg cmo take --as claude, then mktg cmo listen --as claude")
+        }
+    }
+}

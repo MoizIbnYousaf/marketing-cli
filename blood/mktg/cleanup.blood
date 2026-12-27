@@ -42,9 +42,20 @@ priv fn shown(a: Answer, s: mktg.call.Shared) -> str {
     }
     if items.is_empty() { lines.push(s.dim("  Nothing to remove.")) }
     if a.kept.len() > 0 {
-        lines.push("")
-        lines.push("  Kept, because marketing-cli cannot prove they are its own unchanged files. Delete the ones you do not want:")
-        for k in a.kept { lines.push("    ${k.path}: ${k.reason}") }
+        let external_npx: Vec<core.cleanup.Kept> = []
+        let other_kept: Vec<core.cleanup.Kept> = []
+        for k in a.kept {
+            if k.reason.contains("npx skills") { external_npx.push(k.clone()) } else { other_kept.push(k.clone()) }
+        }
+        if other_kept.len() > 0 {
+            lines.push("")
+            lines.push("  Kept, because marketing-cli cannot prove they are its own unchanged files. Delete the ones you do not want:")
+            for k in other_kept { lines.push("    ${k.path}: ${k.reason}") }
+        }
+        if external_npx.len() > 0 {
+            lines.push("")
+            lines.push(s.dim("  Left ${mktg.apps.count(external_npx.len(), "skill", "skills")} managed by npx skills untouched (run `mktg cleanup --json` to list)."))
+        }
     }
     for use in a.in_use {
         let apps = std.text.join(use.apps, " and ")
@@ -59,4 +70,17 @@ priv fn shown(a: Answer, s: mktg.call.Shared) -> str {
     }
     if a.dry_run && items.len() > 0 { lines.push(""); lines.push(s.dim("  Nothing was changed.")) }
     "${std.text.join(lines, "\n")}\n"
+}
+
+test "cleanup collapses npx skills entries into one calm dim summary line" {
+    let s = mktg.call.Shared { json: false, color: false, cwd: "/shop" }
+    let kept: Vec<core.cleanup.Kept> = [
+        .{ name: "a", path: "/home/.claude/skills/a", reason: "the skills tool (npx skills) installed it" }
+        .{ name: "b", path: "/home/.claude/skills/b", reason: "the skills tool (npx skills) installed it" }
+        .{ name: "c", path: "/home/.claude/skills/c", reason: "the skills tool (npx skills) installed it" }
+    ]
+    let text = shown(Answer { dry_run: true, remove: [], removed: [], kept, in_use: [], next: [] }, s)
+    assert text.contains("Left 3 skills managed by npx skills untouched")
+    assert !text.contains("Delete the ones you do not want")
+    assert !text.contains("/home/.claude/skills/a")
 }

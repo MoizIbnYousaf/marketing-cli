@@ -43,7 +43,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
 
 priv fn Answer.shown(a: Answer, s: mktg.call.Shared, budget: Option<u64>) -> str {
     let most = if budget is .Some(n) { " (budget: $n)" } else { "" }
-    let out: Vec<str> = [s.bold("mktg context \u{2014} ${a.project}"), "", "  Token estimate: ${a.token_estimate}$most"]
+    let out: Vec<str> = [s.bold("mktg context - ${a.project}"), "", "  Token estimate: ${a.token_estimate}$most"]
     if a.layer is .Some(l) { out.push("  Layer: $l") }
     out.push("")
     out.push(s.bold("  Files"))

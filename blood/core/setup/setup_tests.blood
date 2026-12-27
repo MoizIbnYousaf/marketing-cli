@@ -327,19 +327,70 @@ test "a skill that shows up twice is named with its apps, and only when both rea
     }
 }
 
-test "doctor reports bun as optional without claiming Marketing Studio needs Bun" {
+test "doctor omits obsolete cli-bun, dedupes uninitialized brand, and separates optional from warnings" {
     provide { std.sys.Host, core.Mac, std.os.Libc } {
-        let tmp = std.r#test.TempDir.with_prefix("doctor-bun")?
+        let tmp = std.r#test.TempDir.with_prefix("doctor-calm")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let c = computer(tmp.path())?
-        write("${c.ours.package}/skills-manifest.json", "{\"skills\":{}}")?
+        write("${c.ours.package}/skills-manifest.json", "{\"version\":1,\"skills\":{\"cmo\":{\"env_vars\":[\"RESEND_API_KEY\"]}}}")?
+        write("${c.ours.package}/catalogs-manifest.json", "{\"version\":1,\"catalogs\":{\"postiz\":{\"name\":\"postiz\",\"version_pinned\":\"1.0.0\",\"license\":\"MIT\",\"transport\":\"http\",\"auth\":{\"env_vars\":[\"POSTIZ_API_KEY\"]},\"capabilities\":[]}}}")?
+        // Configure Cursor plugin ready + unused Cline folder (copy-only host).
+        write("${c.home}/.cursor/plugins/local/marketing-cli/.cursor-plugin/plugin.json", r#"{"name":"marketing-cli","version":"1.0.0"}"#)?
+        for name in ["cmo", "seo"] { write("${c.home}/.cursor/plugins/local/marketing-cli/skills/$name/SKILL.md", "# $name\n")? }
+        ground.files.make_folder("${c.home}/.cline", 0o777)?
         provide { std.sys.Env.Fixed(shell("/nowhere")?) } {
             let w = core.doctor.Where { root: tmp.path().clone(), home: c.home.clone(), ours: c.ours.clone(), studio: .Some("/bin/mktg") }
-            let checks = core.doctor.every(core.doctor.look(w, "claude")?)
-            let bun_checks = [x.clone() for x in checks if x.name == "cli-bun"]
-            assert bun_checks.len() == 1 && bun_checks[0].severity == .Some(.Info)
-            assert !bun_checks[0].detail.contains("needs Bun")
-            assert bun_checks[0].detail.contains("does not need Bun")
+            let checks = core.doctor.every(core.doctor.look(w, "auto")?)
+            // Obsolete bun check is gone.
+            assert !checks.view_of().any({ x => x.name == "cli-bun" })
+            // Uninitialized directory emits one project-setup check instead of duplicate brand-profiles + brand-append.
+            let brand_checks = [x.clone() for x in checks if x.name == "project-setup" || x.name == "brand-profiles" || x.name == "brand-append"]
+            assert brand_checks.len() == 1 && brand_checks[0].name == "project-setup" && brand_checks[0].status == .Optional && !brand_checks[0].is_for_later()
+            // Unused copy-only host (Cline), optional keys, and optional catalogs are Optional, not Warn.
+            let cline = [x.clone() for x in checks if x.name == "skills-cline"]
+            assert cline.len() == 1 && cline[0].status == .Optional && cline[0].is_for_later()
+            let resend = [x.clone() for x in checks if x.name == "integration-RESEND_API_KEY"]
+            assert resend.len() == 1 && resend[0].status == .Optional && resend[0].is_for_later()
+            let postiz = [x.clone() for x in checks if x.name == "catalog-postiz"]
+            assert postiz.len() == 1 && postiz[0].status == .Optional && postiz[0].is_for_later()
+            // Healthy setup reports 0 warnings and 0 failures!
+            let sum = core.doctor.summary(checks)
+            assert sum.failed == 0 && sum.warned == 0 && sum.optional > 0 && sum.line().contains("0 warned, 0 failed")
+            // Zero U+2014 em dashes in any doctor check detail or fix.
+            for x in checks {
+                assert !x.detail.contains("\u{2014}") && !(x.fix ?? "").contains("\u{2014}")
+            }
+        }
+    }
+}
+
+test "skills-twice dedupes repeated skill names across multiple apps and groups paths cleanly" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("twice-multi")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        // Both Cursor and Claude have the plugin and duplicate modified copies of cmo and seo.
+        write("${c.home}/.cursor/plugins/local/marketing-cli/.cursor-plugin/plugin.json", r#"{"name":"marketing-cli","version":"1.0.0"}"#)?
+        write("${c.home}/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"${c.home}/.claude/plugins/cache/mktg\",\"version\":\"1.0.0\"}]}}")?
+        write("${c.home}/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
+        for name in ["cmo", "seo"] {
+            write("${c.home}/.cursor/plugins/local/marketing-cli/skills/$name/SKILL.md", "# $name\n")?
+            write("${c.home}/.claude/plugins/cache/mktg/skills/$name/SKILL.md", "# $name\n")?
+            write("${c.home}/.cursor/skills/$name/SKILL.md", "# $name custom\n")?
+            write("${c.home}/.claude/skills/$name/SKILL.md", "# $name custom\n")?
+        }
+        provide { std.sys.Env.Fixed(shell("/nowhere")?) } {
+            let w = core.doctor.Where { root: tmp.path().clone(), home: c.home.clone(), ours: c.ours.clone(), studio: .None }
+            let said = core.doctor.apps(w, "all")
+            let about = [x.clone() for x in said if x.name == "skills-twice"]
+            assert about.len() == 1 && about[0].status == .Warn
+            // Each skill name appears once, not repeated per folder.
+            assert about[0].detail.split("cmo").len() == 2 && about[0].detail.split("seo").len() == 2
+            assert about[0].detail.contains("show cmo, seo twice")
+            let fix = about[0].fix ?? ""
+            assert fix.contains("~/.claude/skills (cmo, seo)") && fix.contains("~/.cursor/skills (cmo, seo)")
+            // Real warning counts in summary.warned!
+            assert core.doctor.summary(about).warned == 1
         }
     }
 }

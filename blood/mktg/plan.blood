@@ -57,7 +57,7 @@ priv fn complete(c: mktg.call.Call, root: str) -> mktg.output.Done
 }
 
 priv fn Answer.in_a_sentence(a: Answer) -> str needs { ground.text.Icu } {
-    if a.tasks.len() == 0 { return "All tasks complete \u{2014} project is fully set up." }
+    if a.tasks.len() == 0 { return "All tasks complete; project is fully set up." }
     let top = a.tasks[0]
     let files: u64 = 0
     for t in a.tasks { if t.category is .Setup | .Populate { files += 1 } }

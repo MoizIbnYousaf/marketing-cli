@@ -12,6 +12,15 @@ pub service Beside {
     fn behind(args: Vec<str>)
 }
 
+/// Live step progress reported while reading a site or folder. No-op in JSON/test modes.
+pub shareable service Pace {
+    fn say(line: str)
+}
+
+pub layer Pace.Quiet: Pace {
+    fn say(_line: str) {}
+}
+
 /// All but what [[Beside]] is made of.
 pub bundle Ground = { Looks, core.Place, core.Stock, core.direct.Sends, core.notebook.Changes }
 pub bundle Walks = { Beside, Ground }

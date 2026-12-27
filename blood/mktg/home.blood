@@ -10,6 +10,8 @@ struct View { bin: str, description: str, cwd: str, version: str, health: str = 
 const DESCRIPTION: str = "Agent-native marketing playbook CLI"
 const IN_SETUP: [str; 4] = ["mktg start --json", "mktg doctor --json", "mktg list --json", "mktg --help"]
 const AFTER: [str; 5] = ["mktg cmo brief --json", "mktg grow --json", "mktg status --json", "mktg run <skill> --json", "mktg --help"]
+const HUMAN_IN_SETUP: [str; 4] = ["mktg start <your-site.com>", "mktg studio", "mktg doctor", "mktg --help"]
+const HUMAN_AFTER: [str; 5] = ["mktg studio", "mktg cmo brief", "mktg grow", "mktg status", "mktg --help"]
 
 /// Never a refusal: a project that cannot be read, or that is not there, has health "unknown".
 pub fn view(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process } {
@@ -39,14 +41,15 @@ priv fn short(path: str, home: str) -> str {
 }
 
 priv fn View.shown(v: View, s: mktg.call.Shared) -> str {
-    let health = match v.health { "ready" => s.green("\u{25cf} ready"), "incomplete" => s.yellow("\u{25cf} incomplete"), "needs-setup" => s.red("\u{25cf} needs-setup"), _ => s.dim("\u{25cf} unknown") }
+    let health = match v.health { "ready" => s.green("\u{2713} ready"), "incomplete" => s.yellow("! incomplete"), "needs-setup" => s.red("\u{2717} needs-setup"), _ => s.dim("\u{25cb} unknown") }
     let out: Vec<str> = [
-        "${s.bold("mktg v${v.version}")} ${s.dim("\u{2014}")} ${v.description}", "  ${s.dim("bin")}     ${v.bin}", "  ${s.dim("cwd")}     ${v.cwd}", "  ${s.dim("health")}  $health"
+        "${s.bold("mktg v${v.version}")} ${s.dim("-")} ${v.description}", "  ${s.dim("bin")}     ${v.bin}", "  ${s.dim("cwd")}     ${v.cwd}", "  ${s.dim("health")}  $health"
         "  ${s.dim("brand")}   ${v.brand.populated}/${v.brand.total} populated", "  ${s.dim("skills")}  ${v.skills.installed}/${v.skills.total} installed"
     ]
     if v.next is .Some(next) { out.push("\n  $next") }
     out.push("\n${s.dim("Next:")}")
-    for h in v.help { out.push("  $h") }
+    let hints: Vec<str> = if v.help.contains("mktg start --json") { [h.clone() for h in HUMAN_IN_SETUP] } else { [h.clone() for h in HUMAN_AFTER] }
+    for h in hints { out.push("  $h") }
     out.push("\n${s.dim("Run 'mktg --help' for the full command list.")}")
     std.text.join(out, "\n")
 }

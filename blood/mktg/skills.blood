@@ -26,6 +26,6 @@ pub fn unknown(r: core.skills.Registry, asked: str) -> core.Refusal needs { grou
     let near = r.near(asked)
     let fixes: Vec<str> = if near.len() > 0 { ["Did you mean: ${std.text.join(near, ", ")}?"] } else { [] }
     fixes.push("mktg list --json to see all available skills")
-    fixes.push("Check spelling \u{2014} redirects are followed automatically")
+    fixes.push("Check spelling; redirects are followed automatically")
     core.not_found("Skill '$asked'", fixes)
 }

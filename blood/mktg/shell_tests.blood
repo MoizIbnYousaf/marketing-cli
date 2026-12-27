@@ -192,22 +192,85 @@ test "bare mktg studio routes to terminal pane inside Rex or on Linux and keeps 
                 }
                 assert tui is .Pane { args } && args == ["--tui", "--project", "$at/shop"]
             }
-            // Outside Rex: auto-pane on Linux, preserved desktop mode on macOS.
+            // Outside Rex: auto-pane on Linux, native desktop on macOS when sibling `studio` exists (else HTTP server).
             // Pin STUDIO_PORT=9 (like said_with) so a live process on default port 3001 never flakes this test.
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("STUDIO_PORT", "9")])?) } {
                 assert mktg.studio.should_auto_pane(base, [], true)
                 assert !mktg.studio.should_auto_pane(base, [], false)
                 if !std.os.linux() {
-                    let mac_next = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    // Without a sibling `studio` binary, falls back to the local HTTP server.
+                    let mac_fallback = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
                         run(["studio"], "$at/shop")
                     }
-                    assert mac_next is .Studio { .. }
+                    assert mac_fallback is .Studio { .. }
+                    // With a sibling `studio` binary beside `mktg`, routes directly to the native AppKit window!
+                    ground.files.write_whole("$at/studio", "#!/bin/sh\n")?
+                    let mac_native = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                        run(["studio"], "$at/shop")
+                    }
+                    assert mac_native is .Pane { args } && args == ["--project", "$at/shop"]
+                    // With `--port 3005`, passes STUDIO_PORT=3005 cleanly to the native `studio` binary.
+                    let mac_port = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                        run(["studio", "--port", "3005"], "$at/shop")
+                    }
+                    assert mac_port is .Another { argv, set } && argv == ["$at/studio", "--project", "$at/shop"] && set == [("STUDIO_PORT", "3005")]
+                    // `--behind` and `--json` never hijack to native AppKit window.
+                    let behind = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                        run(["studio", "--behind", "--port=3006"], "$at/shop")
+                    }
+                    assert behind is .Studio { asked, .. } && asked.port == .Some(3006)
                 }
             }
             // Non-TTY never auto-routes to terminal pane.
             std.sys.Stdio.Capture.set_tty(false)
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("REX_BLOCK", "block:pane-1")])?) } {
                 assert !mktg.studio.should_auto_pane(base, [], true)
+            }
+        }
+    }
+}
+
+test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare TTY outputs have zero em dashes" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-port-dry")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        // --port and --port= work in JSON preview; invalid ports refuse cleanly.
+        let p1 = said_with(at, package, ["studio", "--port", "3005", "--dry-run", "--json"])?
+        assert p1.exit == 0 && core.shape.said(core.shape.child(p1.v, "env"), "STUDIO_PORT") == "3005" && core.shape.said(core.shape.child(p1.v, "urls"), "api") == "http://localhost:3005"
+        let p2 = said_with(at, package, ["studio", "--port=3006", "--dry-run", "--json"])?
+        assert p2.exit == 0 && core.shape.said(core.shape.child(p2.v, "env"), "STUDIO_PORT") == "3006"
+        let bads: Vec<Vec<str>> = [["studio", "--port", "0", "--dry-run"], ["studio", "--port=70000", "--dry-run"], ["studio", "--port", "abc", "--dry-run"]]
+        for bad in bads {
+            let r = said_with(at, package, bad)?
+            assert r.exit == 2 && r.code() == "INVALID_ARGS"
+        }
+        // TTY dry-run prints ONLY human preview (no raw JSON dump), and bare mktg/help omit --json hints and em dashes.
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
+                provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    let dry_tty = run(["studio", "--port", "3005", "--dry-run"], "$at/shop")
+                    assert dry_tty is .Say(p) && p.exit == 0 && p.text.contains("mktg studio (preview)") && p.text.contains("http://localhost:3005") && !p.text.contains("\"mode\":")
+                    let home_tty = run([], "$at/shop")
+                    assert home_tty is .Say(p) && p.exit == 0 && !p.text.contains("--json") && !p.text.contains("\u{2014}")
+                    let help_tty = run(["--help"], "$at/shop")
+                    assert help_tty is .Say(p) && p.exit == 0 && !p.text.contains("\u{2014}")
+                    let studio_help = run(["studio", "--help"], "$at/shop")
+                    assert studio_help is .Say(p) && p.exit == 0 && !p.text.contains("Open Marketing Studio in the browser") && !p.text.contains("\u{2014}")
+                }
+            }
+            // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
+            ground.files.make_folder("$at/home/.config/rex", 0o777)?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.11.1\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
+                provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    let setup_tty = run(["setup"], "$at/shop")
+                    assert setup_tty is .Say(p) && p.exit == 0 && !p.text.contains("Nothing written.") && p.text.contains("mktg setup-rex") && p.text.contains("mktg cmo take --as claude")
+                }
             }
         }
     }

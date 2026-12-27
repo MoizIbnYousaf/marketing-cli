@@ -56,7 +56,7 @@ priv fn section_of(s: Saved) -> str {
         out.push(first_cell(r))
         out.push(" ${cell(core.shape.text(r, "intent") ?? "unknown")} |")
         for key in ["volume", "kd", "cpc"] { out.push(" ${if r.get_view(key) is .Some(_) { ground.js.compact(core.shape.child(r, key)) } else { "unknown" }} |") }
-        for key in ["priority", "cluster"] { out.push(" ${cell(core.shape.text(r, key) ?? "\u{2014}")} |") }
+        for key in ["priority", "cluster"] { out.push(" ${cell(core.shape.text(r, key) ?? "-")} |") }
     }
     out.push("\n")
     out

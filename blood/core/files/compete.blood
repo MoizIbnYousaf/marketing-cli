@@ -203,7 +203,7 @@ priv fn looked(root: str, entry: std.json.Value, dry: bool, invented: str) -> Lo
     let before = last(root, url) catch { r => return .{ result: .{ url, status: .Error, title, changes: [core.project.reason(r)] } } }
     if dry { return .{ result: .{ url, status: if before is .Some(_) { .Unchanged } else { .New }, title, changes: ["dry-run: would fetch and compare"] } } }
     let page = look(url, invented) catch { core.fetch.Missed { why, .. } => return .{ result: .{ url, status: .Error, title, changes: ["Failed to fetch"], reason: .Some(why) } } }
-    if before is .None { return .{ result: .{ url, status: .New, title: page.title.clone(), changes: ["First scan \u{2014} baseline captured"] }, page: .Some(page) } }
+    if before is .None { return .{ result: .{ url, status: .New, title: page.title.clone(), changes: ["First scan - baseline captured"] }, page: .Some(page) } }
     let changes = compared(before, page).changes()
     let skill: Option<str> = if changes.len() > 0 { .Some(helps(changes)) } else { .None }
     .{ result: .{ url, status: if changes.len() > 0 { .Changed } else { .Unchanged }, title: page.title.clone(), changes, suggested_skill: skill }, page: .Some(page) }

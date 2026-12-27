@@ -55,7 +55,7 @@ priv fn shown(json: str, display: Option<str>, help: Vec<str>, s: mktg.call.Shar
         let text = pretty(json, s)
         let units = ground.text.units(text)
         let warning: Option<str> = if units > LARGE {
-            .Some("warning: response is ${(units + 512) / 1024}KB \u{2014} consider using --fields to reduce output size")
+            .Some("warning: response is ${(units + 512) / 1024}KB; consider using --fields to reduce output size")
         } else { .None }
         return Printed { text, warning, exit }
     }

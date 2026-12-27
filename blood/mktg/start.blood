@@ -19,6 +19,11 @@ layer Around(cwd: str, me: Option<core.start.Me>): core.start.Beside needs { mkt
     fn behind(args: Vec<str>) { let all = args.clone(); all.push("--cwd"); all.push(cwd.clone()); mktg.place.leave_behind(all) }
 }
 
+/// Prints crisp step-by-step progress to stderr when a human runs `mktg start` in a TTY.
+layer LivePace(show: bool): core.start.Pace needs { std.sys.Stdio } {
+    fn say(line: str) { if show { mktg.output.aside("  $line") } }
+}
+
 const ACTIONS: [str; 4] = ["brand", "answer", "change", "week"]
 const OVER_STDIN: str = "Send it over stdin with --input -, so that an apostrophe does no harm"
 
@@ -28,11 +33,18 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
     if !c.shared.json && c.words.is_empty() && (c.shared.input ?? "") == "" {
         let s = core.start.setup(root, home)
         let small = Nothing { next: s.next.clone() }
-        return .{ json: std.json.encode(small), display: .Some(if s.step.open { core.start.TELL_YOUR_AGENT.clone() } else { "Paste this into any agent:\n${mktg.cmo.BE_MY_CMO}" }) }
+        return .{
+            json: std.json.encode(small)
+            display: .Some(if s.step.open {
+                "${core.start.TELL_YOUR_AGENT}\nOr run: mktg start <your-site.com>"
+            } else {
+                "Paste this into any agent:\n${mktg.cmo.be_my_cmo(home)}"
+            })
+        }
     }
     let raw = mktg.call.json(c.shared.input, "Invalid JSON input: ", [OVER_STDIN]) catch { r => fail with_next(r, root, home, me_in(c, .Null)) }
     let me = me_in(c, raw ?? .Null)
-    provide { Around(root.clone(), me) } {
+    provide { Around(root.clone(), me), LivePace(!c.shared.json) } {
         let done = walked(c, raw, me) catch { r => fail with_next(r, root, home, me) }
         let role = if done.studio.open { core.start.role(me, done.setup.next) } else { core.start.Role {} }
         .{ json: done.told(role, signed(done.setup.next, me), c.has("--full")), display: if c.shared.json { .None } else { .Some(shown(done.setup.next)) } }
@@ -49,7 +61,7 @@ priv fn me_in(c: mktg.call.Call, raw: std.json.Value) -> Option<core.start.Me> {
 }
 
 /// The step itself, and what follows from it by itself: a post that has its yes leaves.
-priv fn walked(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside } fails { core.Refusal } {
+priv fn walked(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside, core.start.Pace } fails { core.Refusal } {
     let done = step(c, raw, me)?
     if c.shared.dry { return done }
     if core.start.send_agreed(done)? is .Some(sent) {
@@ -61,7 +73,7 @@ priv fn walked(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.s
     done
 }
 
-priv fn step(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside } fails { core.Refusal } {
+priv fn step(c: mktg.call.Call, raw: Option<std.json.Value>, me: Option<core.start.Me>) -> core.start.Done needs { Way, core.start.Beside, core.start.Pace } fails { core.Refusal } {
     let dry = c.shared.dry
     let first = c.words.get_cloned(0) ?? ""
     if !ACTIONS.any({ a => a == first }) {
