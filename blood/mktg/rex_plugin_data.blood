@@ -1,428 +1,90 @@
-/// Direct in-process Blood readers for `mktg rex-plugin`.
-/// Reads SQLite (`marketing.db`) via `core.studio.ask` and `core` data modules
-/// directly in memory with zero CLI subprocess forks.
+/// Lightweight project path canonicalization and metadata helpers for `mktg rex-plugin`.
+/// Zero SQLite reads and zero subprocess forks on the plugin hot path.
 namespace mktg.rex_plugin
 
-pub struct PostItem {
-    pub id: i64
-    pub title: str
-    pub status: str
-    pub due_at: str
-    pub date_day: str
-    pub platform: str
-    pub text: str
-    pub agent: str
-    pub media_count: u64
-    pub has_video: bool
-    pub has_image: bool
-    pub media_paths: Vec<str> = []
-    pub media_kinds: Vec<str> = []
-}
-
-pub struct PlatformMetric {
-    pub platform: str
-    pub posted: u64 = 0
-    pub scheduled: u64 = 0
-    pub waiting: u64 = 0
-    pub likes: i64 = 0
-    pub replies: i64 = 0
-    pub reposts: i64 = 0
-    pub views: i64 = 0
-}
-
-pub struct SeoSummary {
-    pub site: str = ""
-    pub country: str = ""
-    pub searches: u64 = 0
-    pub ranks: Vec<(str, str)> = []
-}
-
-pub struct AeoSummary {
-    pub questions: u64 = 0
-    pub mentioned: str = "--"
-    pub engines: Vec<(str, str)> = []
-    pub last_check: str = ""
-}
-
-pub struct LeadRow {
-    pub name: str
-    pub state: str
-    pub score: i64
-    pub contact: str
-}
-
-pub struct LeadsSummary {
-    pub total: u64 = 0
-    pub waiting: u64 = 0
-    pub answered: u64 = 0
-    pub customers: u64 = 0
-    pub fit: str = ""
-    pub top: Vec<LeadRow> = []
-}
-
-pub struct ProjectSnapshot {
+/// Minimal stat-only project metadata used by `com.moiz.mktg.door` and fallback status.
+pub struct DoorProjectInfo {
     pub project_name: str = "Marketing Studio"
     pub project_root: str = ""
-    pub db_exists: bool = false
-    pub studio_online: bool = false
-    pub cmo_agent: str = "Unassigned"
-    pub cmo_state: str = "quiet"
-    pub cmo_doing: str = ""
-    pub today_task: str = "Nothing needs a decision."
-    pub posts: Vec<PostItem> = []
-    pub pending_count: u64 = 0
-    pub scheduled_count: u64 = 0
-    pub working_count: u64 = 0
-    pub posted_count: u64 = 0
-    pub next_due: str = ""
-    pub next_title: str = ""
-    pub brand_populated: u64 = 0
-    pub brand_total: u64 = 0
     pub brand_dir_exists: bool = false
+    pub made_dir_exists: bool = false
     pub media_dir_exists: bool = false
-    pub platforms: Vec<PlatformMetric> = []
-    pub engagement_spark: Vec<f64> = []
-    pub total_likes: i64 = 0
-    pub total_replies: i64 = 0
-    pub total_reposts: i64 = 0
-    pub total_views: i64 = 0
-    pub seo: SeoSummary = SeoSummary {}
-    pub aeo: AeoSummary = AeoSummary {}
-    pub leads: LeadsSummary = LeadsSummary {}
-    pub stamp: str = ""
 }
 
-/// Fast stat-only fingerprint across project files to trigger live redraws without spawning processes.
-pub fn project_fingerprint(root: str) -> str needs { std.sys.Fs } {
-    if root.is_empty() { return "" }
-    let paths: [str; 7] = [
-        "$root/marketing.db"
-        "$root/marketing.db-wal"
-        "$root/marketing/leads.json"
-        "$root/marketing/growth.json"
-        "$root/.seo/settings.json"
-        "$root/.aeo/program.json"
-        "$root/brand"
-    ]
-    let out = ""
-    for p in paths {
-        let mark = match (try std.sys.Fs.stat(p)).ok() {
-            .Some(st) => "${st.modified.ns}:${st.len}"
-            .None => "-"
-        }
-        if !out.is_empty() { out.push("|") }
-        out.push(mark)
-    }
-    out
+/// Expands leading `~` or `~/` against `home`.
+pub fn expand_home_path(raw: str, home: str) -> str {
+    let trimmed = ground.text.trim(raw)
+    if home.is_empty() { return trimmed }
+    if trimmed == "~" { return home.clone() }
+    if trimmed.starts_with("~/") { return "$home${trimmed[1..trimmed.len()]}" }
+    trimmed
 }
 
-pub fn platform_label(code: str) -> str {
-    match std.text.lower(code) {
-        "x" | "twitter" => "X"
-        "linkedin" => "LinkedIn"
-        "instagram" => "Instagram"
-        "youtube" => "YouTube"
-        "bluesky" => "Bluesky"
-        "tiktok" => "TikTok"
-        "threads" => "Threads"
-        "facebook" => "Facebook"
-        "reddit" => "Reddit"
-        "mastodon" => "Mastodon"
-        "pinterest" => "Pinterest"
-        "discord" => "Discord"
-        "slack" => "Slack"
-        other => if other.is_empty() { "Post" } else { other }
-    }
-}
-
-pub fn platform_short(code: str) -> str {
-    match std.text.lower(code) {
-        "x" | "twitter" => "X"
-        "linkedin" => "LI"
-        "instagram" => "IG"
-        "youtube" => "YT"
-        "bluesky" => "BS"
-        "tiktok" => "TT"
-        "threads" => "TH"
-        "facebook" => "FB"
-        "reddit" => "RD"
-        other => if other.len() > 3 { std.text.upper(other[0..3].clone()) } else if other.is_empty() { "PT" } else { std.text.upper(other) }
-    }
-}
-
-pub fn day_prefix(iso: str) -> str {
-    if iso.len() >= 10 && iso.byte(4) == '-' && iso.byte(7) == '-' {
-        iso[0..10].clone()
+/// Resolves a project path to a canonical symlink-free absolute path without trailing slash.
+/// Ensures two blocks pointing at the same project (via trailing slashes or symlinks) match.
+pub fn canonical_project(raw: str, fallback: str, home: str) -> str needs { std.sys.Fs } {
+    let chosen = expand_home_path(raw, home)
+    if chosen.is_empty() { chosen = expand_home_path(fallback, home) }
+    if chosen.is_empty() { return "" }
+    let abs = if chosen.starts_with("/") {
+        chosen
     } else {
-        ""
+        let base = expand_home_path(fallback, home)
+        if base.starts_with("/") { std.path.join(base, chosen) } else { std.path.join("/", chosen) }
+    }
+    let resolved = std.path.normalize(ground.files.real(abs))
+    if resolved.len() > 1 && resolved.ends_with("/") {
+        resolved[0..resolved.len() - 1].clone()
+    } else {
+        resolved
     }
 }
 
-pub fn short_due(iso: str) -> str {
-    if iso.len() < 16 || iso.byte(4) != '-' || iso.byte(7) != '-' {
-        return if iso.is_empty() { "No time set" } else { iso.clone() }
-    }
-    let m_num = std.num.parse_u64(iso[5..7]) ?? 0
-    let d_num = std.num.parse_u64(iso[8..10]) ?? 0
-    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    let mon = if m_num >= 1 && m_num <= 12 { months[m_num - 1] } else { "???" }
-    let hm = iso[11..16].clone()
-    "$mon $d_num  $hm UTC"
+/// Returns a clean display name for a project folder.
+pub fn project_display_name(root: str) -> str {
+    if root.is_empty() { return "Marketing Studio" }
+    let base = std.path.file_name(root) ?? ""
+    if base.is_empty() { "Marketing Studio" } else { base }
 }
 
-pub fn is_video_ext(path: str) -> bool {
-    let low = std.text.lower(path)
-    low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".webm") || low.ends_with(".mkv") || low.ends_with(".m4v")
+/// Fast stat-only inspection for `com.moiz.mktg.door` layout composition.
+pub fn inspect_door_project(root: str) -> DoorProjectInfo needs { std.sys.Fs } {
+    let info = DoorProjectInfo { project_name: project_display_name(root), project_root: root.clone() }
+    if root.is_empty() || !core.disk.is_folder(root) { return info }
+    info.brand_dir_exists = core.disk.is_folder("$root/brand")
+    info.made_dir_exists = core.disk.is_folder("$root/made")
+    info.media_dir_exists = core.disk.is_folder("$root/media") || core.disk.is_folder("$root/marketing/media")
+    info
 }
 
-pub fn is_image_ext(path: str) -> bool {
-    let low = std.text.lower(path)
-    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".gif") || low.ends_with(".svg") || low.ends_with(".avif")
+/// Normalizes a theme option to `"auto"`, `"night"`, or `"day"`.
+pub fn normalize_theme(raw: str) -> str {
+    match std.text.lower(ground.text.trim(raw)) {
+        "night" | "dark" => "night"
+        "day" | "light" => "day"
+        _ => "auto"
+    }
 }
 
-pub fn is_media_path_or_mime(path: str, mime: str) -> bool {
-    let low_mime = std.text.lower(mime)
-    if low_mime.starts_with("video/") || low_mime.starts_with("image/") || low_mime == "text/html" {
-        return true
-    }
-    let low = std.text.lower(path)
-    is_video_ext(low) || is_image_ext(low) || low.ends_with(".html") || low.ends_with(".htm")
+/// Normalizes a page identifier for non-sensitive state storage.
+pub fn normalize_page(raw: str) -> str {
+    let trimmed = ground.text.trim(raw)
+    if trimmed.is_empty() || trimmed == "/" { return "home" }
+    if trimmed.starts_with("/") { return trimmed }
+    std.text.lower(trimmed)
 }
 
-pub fn media_kind_for(path: str, mime: str) -> str {
-    let low_mime = std.text.lower(mime)
-    if low_mime.starts_with("video/") || is_video_ext(path) { return "video" }
-    if low_mime.starts_with("image/") || is_image_ext(path) { return "image" }
-    if low_mime == "text/html" || std.text.lower(path).ends_with(".html") || std.text.lower(path).ends_with(".htm") { return "html" }
-    "file"
-}
-
-priv fn parse_media_json(raw: str) -> (u64, bool, bool, Vec<str>, Vec<str>) {
-    let paths: Vec<str> = []
-    let kinds: Vec<str> = []
-    let has_video = false
-    let has_image = false
-    let val = ground.js.or_null(raw)
-    for item in core.shape.items(val) {
-        let p = core.shape.said(item, "path")
-        let k = std.text.lower(core.shape.said(item, "kind"))
-        if k.is_empty() && !p.is_empty() { k = media_kind_for(p, "") }
-        if k == "video" || is_video_ext(p) { has_video = true }
-        if k == "image" || is_image_ext(p) { has_image = true }
-        if !p.is_empty() {
-            paths.push(p)
-            kinds.push(if k.is_empty() { "file" } else { k })
-        }
+/// Converts normalized `page` + optional `post_id` into the `--page` CLI flag path for `studio --rex-block`.
+/// Returns `.None` when Studio should open the default Home route.
+pub fn page_to_cli_path(page: str, post_id: i64) -> Option<str> {
+    if post_id > 0 && !page.starts_with("/posts/") {
+        return .Some("/posts/$post_id")
     }
-    (paths.len(), has_video, has_image, paths, kinds)
-}
-
-priv fn add_platform_post(mut list: Vec<PlatformMetric>, platform: str, status: str) {
-    let key = if platform.is_empty() { "other" } else { std.text.lower(platform) }
-    for i in 0..list.len() {
-        if list[i].platform == key {
-            if status == "posted" { list[i].posted += 1 }
-            else if status == "scheduled" { list[i].scheduled += 1 }
-            else if status == "needs_you" { list[i].waiting += 1 }
-            return
-        }
+    let clean = normalize_page(page)
+    match clean {
+        "" | "home" | "/" => .None
+        "search" => .Some("/seo")
+        "answers" => .Some("/aeo")
+        other => if other.starts_with("/") { .Some(other) } else { .Some("/$other") }
     }
-    let m = PlatformMetric { platform: key }
-    if status == "posted" { m.posted = 1 }
-    else if status == "scheduled" { m.scheduled = 1 }
-    else if status == "needs_you" { m.waiting = 1 }
-    list.push(m)
-}
-
-priv fn add_platform_result(mut list: Vec<PlatformMetric>, platform: str, metric: str, value: i64) {
-    let key = if platform.is_empty() { "other" } else { std.text.lower(platform) }
-    let idx: Option<u64> = .None
-    for i in 0..list.len() { if list[i].platform == key { idx = .Some(i); break } }
-    let at = match idx {
-        .Some(i) => i
-        .None => {
-            list.push(PlatformMetric { platform: key })
-            list.len() - 1
-        }
-    }
-    if metric == "likes" || metric == "like" { list[at].likes += value }
-    else if metric == "replies" || metric == "comments" { list[at].replies += value }
-    else if metric == "reposts" || metric == "shares" || metric == "retweets" { list[at].reposts += value }
-    else if metric == "views" || metric == "impressions" { list[at].views += value }
-}
-
-/// Loads live project data strictly in-process from SQLite and project files.
-pub fn load_project_snapshot(root: str, home: str) -> ProjectSnapshot
-    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
-    let snap = ProjectSnapshot { project_root: root.clone(), stamp: project_fingerprint(root) }
-    if root.is_empty() || !core.disk.is_folder(root) {
-        return snap
-    }
-    let base = core.start.name(root)
-    if !base.is_empty() { snap.project_name = base }
-    snap.brand_dir_exists = core.disk.is_folder("$root/brand")
-    snap.media_dir_exists = core.disk.is_folder("$root/media") || core.disk.is_folder("$root/marketing/media")
-
-    // Check Studio runtime registration file (zero network round-trips).
-    if !home.is_empty() {
-        snap.studio_online = server.place.find(server.place.folder(home), root) is .Some(_)
-    }
-
-    // Brand assessment (pure disk read).
-    if (try core.assess.project(root)).ok() is .Some(assessed) {
-        snap.brand_total = assessed.files.len()
-        snap.brand_populated = assessed.count({ f => f.filled() })
-    }
-
-    // Growth summary for Today task fallback.
-    let growth = core.growth.summary(root)
-    if !growth.say.is_empty() { snap.today_task = growth.say.clone() }
-
-    // Direct read-only SQLite reads via `core.studio.ask`.
-    let db_posts = core.studio.ask(root, [
-        "SELECT id, title, status, COALESCE(due_at, '') AS due_at, COALESCE(agent, '') AS agent, COALESCE(media, '[]') AS media FROM posts ORDER BY due_at IS NULL, due_at, id"
-        "SELECT post_id, platform, text FROM post_versions ORDER BY post_id, position"
-    ]) catch { core.Refusal { .. } => .None }
-
-    if db_posts is .Some(tables) {
-        snap.db_exists = true
-        let posts_rows = tables[0]
-        let ver_rows = tables[1]
-        // Map first version platform + snippet per post_id.
-        let first_plat: Map<i64, str> = Map.new()
-        let first_text: Map<i64, str> = Map.new()
-        for i in 0..ver_rows.rows.len() {
-            let pid = ver_rows.int(i, "post_id")
-            if !first_plat.contains(pid) {
-                first_plat.insert(pid, ver_rows.text(i, "platform"))
-                first_text.insert(pid, ver_rows.text(i, "text"))
-            }
-        }
-        for i in 0..posts_rows.rows.len() {
-            let id = posts_rows.int(i, "id")
-            let title = clean_text(posts_rows.text(i, "title"))
-            let status = posts_rows.text(i, "status")
-            let due_at = posts_rows.text(i, "due_at")
-            let agent = posts_rows.text(i, "agent")
-            let (mcount, has_vid, has_img, mpaths, mkinds) = parse_media_json(posts_rows.text(i, "media"))
-            let plat = first_plat.lookup(id) ?? ""
-            let text = clean_text(first_text.lookup(id) ?? "")
-            if status == "needs_you" { snap.pending_count += 1 }
-            else if status == "scheduled" {
-                snap.scheduled_count += 1
-                if !due_at.is_empty() && (snap.next_due.is_empty() || due_at < snap.next_due) {
-                    snap.next_due = due_at.clone()
-                    snap.next_title = if title.is_empty() { "Untitled post" } else { title.clone() }
-                }
-            } else if status == "working" { snap.working_count += 1 }
-            else if status == "posted" { snap.posted_count += 1 }
-            add_platform_post(mut snap.platforms, plat, status)
-            snap.posts.push(PostItem {
-                id, title: if title.is_empty() { "Untitled post" } else { title }, status, due_at: due_at.clone()
-                date_day: day_prefix(due_at), platform: plat, text, agent
-                media_count: mcount, has_video: has_vid, has_image: has_img, media_paths: mpaths, media_kinds: mkinds
-            })
-        }
-
-        // CMO role + agent presence (tolerant of older DBs without cmo_terms).
-        if (try core.studio.ask(root, [
-            "SELECT agent, COALESCE(doing, '') AS doing, listening, last_seen_at FROM agent_presence ORDER BY last_seen_at DESC LIMIT 5"
-        ])).ok() is .Some(.Some(ap_tables)) {
-            let ap = ap_tables[0]
-            if ap.rows.len() > 0 {
-                snap.cmo_agent = ap.text(0, "agent")
-                snap.cmo_doing = clean_text(ap.text(0, "doing"))
-                let listening = ap.int(0, "listening")
-                snap.cmo_state = if listening == 2 || listening == 1 { "listening" } else { "working" }
-            }
-        }
-        if (try core.studio.ask(root, [
-            "SELECT agent FROM cmo_terms WHERE until IS NULL ORDER BY id DESC LIMIT 1"
-        ])).ok() is .Some(.Some(cmo_tables)) {
-            if cmo_tables[0].rows.len() > 0 {
-                let role_agent = cmo_tables[0].text(0, "agent")
-                if !role_agent.is_empty() { snap.cmo_agent = role_agent }
-            }
-        }
-
-        // Post engagement results + daily sparkline series.
-        if (try core.studio.ask(root, [
-            "SELECT platform, LOWER(metric) AS metric, value, COALESCE(measured_at, '') AS measured_at FROM post_results ORDER BY measured_at ASC"
-        ])).ok() is .Some(.Some(res_tables)) {
-            let r = res_tables[0]
-            let by_day: Map<str, f64> = Map.new()
-            let day_order: Vec<str> = []
-            for i in 0..r.rows.len() {
-                let plat = r.text(i, "platform")
-                let metric = r.text(i, "metric")
-                let raw_val = r.real(i, "value")
-                let val_i = std.f64.round(raw_val).to_i64()
-                add_platform_result(mut snap.platforms, plat, metric, val_i)
-                if metric == "likes" || metric == "like" { snap.total_likes += val_i }
-                else if metric == "replies" || metric == "comments" { snap.total_replies += val_i }
-                else if metric == "reposts" || metric == "shares" || metric == "retweets" { snap.total_reposts += val_i }
-                else if metric == "views" || metric == "impressions" { snap.total_views += val_i }
-                let d = day_prefix(r.text(i, "measured_at"))
-                if !d.is_empty() {
-                    if !by_day.contains(d) { day_order.push(d.clone()) }
-                    let prev = by_day.lookup(d) ?? 0.0
-                    by_day.insert(d, prev + raw_val)
-                }
-            }
-            for d in day_order {
-                snap.engagement_spark.push(by_day.lookup(d) ?? 0.0)
-            }
-        }
-    }
-
-    // Leads direct disk read (never triggers network).
-    if (try core.leads.load(root)).ok() is .Some(l) {
-        snap.leads.total = l.rows.len()
-        if l.fit is .Some(f) { snap.leads.fit = clean_text(f.who) }
-        let rows = l.rows_of("", .None, .None)
-        for row in rows {
-            let st = row.state.word()
-            if st == "ready" || st == "new" { snap.leads.waiting += 1 }
-            else if st == "replied" || st == "answered" { snap.leads.answered += 1 }
-            else if st == "customer" || st == "won" { snap.leads.customers += 1 }
-            if snap.leads.top.len() < 8 {
-                let who_contact = if row.contact is .Some(ct) { ct.clone() } else if row.site is .Some(st_url) { st_url.clone() } else { "" }
-                snap.leads.top.push(LeadRow {
-                    name: clean_text(row.name)
-                    state: st
-                    score: if row.score is .Some(n) { n.to_i64() } else { -1 }
-                    contact: clean_text(who_contact)
-                })
-            }
-        }
-    }
-
-    // SEO direct local settings read (zero network calls).
-    let seo_settings = core.disk.json_or_null("$root/.seo/settings.json")
-    if seo_settings is .Object { .. } {
-        snap.seo.site = clean_text(core.shape.said(seo_settings, "site"))
-        snap.seo.country = clean_text(core.shape.said(seo_settings, "country"))
-        let searches = core.shape.texts(seo_settings, "searches")
-        snap.seo.searches = searches.len()
-        for i in 0..std.num.min<u64>(searches.len(), 8) {
-            snap.seo.ranks.push((clean_text(searches[i]), "tracked"))
-        }
-    }
-
-    // AEO direct local program read (zero network calls).
-    let aeo_prog = core.disk.json_or_null("$root/.aeo/program.json")
-    if aeo_prog is .Object { .. } {
-        let agreed = core.shape.child(aeo_prog, "agreed")
-        let qs = core.shape.list(agreed, "questions")
-        snap.aeo.questions = qs.len()
-        let engs = core.shape.texts(agreed, "engines")
-        for e in engs { snap.aeo.engines.push((clean_text(e), "tracked")) }
-        let runs_dir = "$root/.aeo/runs"
-        if core.disk.is_folder(runs_dir) {
-            let names = core.disk.names_or_none(runs_dir)
-            if !names.is_empty() { snap.aeo.last_check = names[names.len() - 1].clone() }
-        }
-    }
-
-    snap
 }
