@@ -1196,7 +1196,7 @@ class RexTerminal:
                     f"(frames={len(self.frames)}, probes={self.probes}, "
                     f"patch_probe={self.patch_probe_seen}, status={self.status_updates}{extra})"
                 )
-            self.step(end)
+            self.step(min(end, now() + 0.05))
 
     def pump(self, duration: float) -> None:
         end = now() + duration
@@ -1252,10 +1252,14 @@ def region_color_stats(
     }
 
 
+def node_label(node: dict) -> str:
+    return str(node.get("name") or node.get("value") or "")
+
+
 def screen_texts(screen: dict) -> list[str]:
     out = []
     for n in screen.get("nodes", []):
-        text = n.get("name") or n.get("value") or ""
+        text = node_label(n)
         if text:
             out.append(text)
     return out
@@ -1278,7 +1282,7 @@ def find_video_box(screen: dict, dims: tuple[int, int, int, int]) -> tuple[int, 
     """Locate the video frame node in /api/screen, falling back to the center stage."""
     node = find_node(
         screen,
-        lambda n: "Press any frame to say what should change" in (n.get("name") or "")
+        lambda n: "Press any frame to say what should change" in node_label(n)
         and n.get("w", 0) >= 80
         and n.get("h", 0) >= 80,
     )
@@ -1539,7 +1543,7 @@ def test_2_made_inline_playback(
             lambda: t.patch_probe_seen
             and (scr := t.try_screen()) is not None
             and any(
-                n.get("name") in ("Play video", "Pause video", "Seek video timeline")
+                node_label(n) in ("Play video", "Pause video", "Seek video timeline")
                 for n in scr.get("nodes", [])
             ),
             timeout=6.0,
@@ -1659,7 +1663,7 @@ def test_3_review_stage_and_markup(
         t.wait(
             lambda: (scr := t.try_screen()) is not None
             and scr.get("page") == "/review"
-            and find_node(scr, lambda n: n.get("name") == "Play video") is not None,
+            and find_node(scr, lambda n: node_label(n) == "Play video") is not None,
             timeout=6.0,
             label="Test 3 Review video card with Play button",
         )
@@ -1667,7 +1671,7 @@ def test_3_review_stage_and_markup(
 
         screen = t.screen()
         assert_no_bad_stage(screen, "Test 3 Review initial")
-        play_btn = find_node(screen, lambda n: n.get("name") == "Play video")
+        play_btn = find_node(screen, lambda n: node_label(n) == "Play video")
         assert play_btn is not None, "Play video button missing on Review Stage"
 
         # 1. Click Play directly on the Review Stage card (must NOT be swallowed by markup overlay!)
@@ -1676,7 +1680,7 @@ def test_3_review_stage_and_markup(
         t.write(sgr_click(play_x, play_y))
         t.wait(
             lambda: (scr := t.try_screen()) is not None
-            and find_node(scr, lambda n: n.get("name") == "Pause video") is not None,
+            and find_node(scr, lambda n: node_label(n) == "Pause video") is not None,
             timeout=3.0,
             label="Test 3 Review Play click accepted (Pause video visible)",
         )
@@ -1693,7 +1697,7 @@ def test_3_review_stage_and_markup(
         t.write(csi_u(" "))
         t.wait(
             lambda: (scr := t.try_screen()) is not None
-            and find_node(scr, lambda n: n.get("name") == "Play video") is not None,
+            and find_node(scr, lambda n: node_label(n) == "Play video") is not None,
             timeout=2.5,
             label="Test 3 Space pauses Review video",
         )
@@ -1703,7 +1707,7 @@ def test_3_review_stage_and_markup(
         t.write(csi_u(" "))
         t.wait(
             lambda: (scr := t.try_screen()) is not None
-            and find_node(scr, lambda n: n.get("name") == "Pause video") is not None,
+            and find_node(scr, lambda n: node_label(n) == "Pause video") is not None,
             timeout=2.5,
             label="Test 3 Space resumes Review video",
         )
@@ -1711,7 +1715,7 @@ def test_3_review_stage_and_markup(
         t.write(csi_u("."))
         t.wait(
             lambda: (scr := t.try_screen()) is not None
-            and find_node(scr, lambda n: n.get("name") == "Play video") is not None,
+            and find_node(scr, lambda n: node_label(n) == "Play video") is not None,
             timeout=2.5,
             label="Test 3 '.' frame-step auto-pauses Review video",
         )
@@ -1725,29 +1729,29 @@ def test_3_review_stage_and_markup(
 
         rate_node = find_node(
             screen_after_rbracket,
-            lambda n: (n.get("name") or "").startswith("Playback speed "),
+            lambda n: node_label(n).startswith("Playback speed "),
         )
-        speed_after = rate_node["name"] if rate_node else None
+        speed_after = node_label(rate_node) if rate_node else None
         if rate_node is not None and speed_after == "Playback speed 1x":
             rx, ry = node_center(rate_node, 1)
             t.write(sgr_click(rx, ry))
             t.wait(
                 lambda: (scr := t.try_screen()) is not None
-                and (rn := find_node(scr, lambda n: (n.get("name") or "").startswith("Playback speed ")))
+                and (rn := find_node(scr, lambda n: node_label(n).startswith("Playback speed ")))
                 is not None
-                and rn["name"] != "Playback speed 1x",
+                and node_label(rn) != "Playback speed 1x",
                 timeout=2.5,
                 label="Test 3 Playback speed pill cycles beyond 1x",
             )
-            rate_node = find_node(t.screen(), lambda n: (n.get("name") or "").startswith("Playback speed "))
-            speed_after = rate_node["name"] if rate_node else None
+            rate_node = find_node(t.screen(), lambda n: node_label(n).startswith("Playback speed "))
+            speed_after = node_label(rate_node) if rate_node else None
 
         # Ensure paused state before markup check
-        if find_node(t.screen(), lambda n: n.get("name") == "Pause video") is not None:
+        if find_node(t.screen(), lambda n: node_label(n) == "Pause video") is not None:
             t.write(csi_u(" "))
             t.wait(
                 lambda: (scr := t.try_screen()) is not None
-                and find_node(scr, lambda n: n.get("name") == "Play video") is not None,
+                and find_node(scr, lambda n: node_label(n) == "Play video") is not None,
                 timeout=2.5,
                 label="Test 3 final pause on Review",
             )
@@ -1756,7 +1760,7 @@ def test_3_review_stage_and_markup(
         t.write(csi_u("p"))
         t.wait(
             lambda: (scr := t.try_screen()) is not None
-            and (pin_tool := find_node(scr, lambda n: (n.get("name") or "").startswith("Pin tool")))
+            and (pin_tool := find_node(scr, lambda n: node_label(n).startswith("Pin tool")))
             is not None
             and pin_tool.get("is_chosen") is True,
             timeout=2.5,
@@ -1764,7 +1768,7 @@ def test_3_review_stage_and_markup(
         )
         pin_screen = t.screen()
         # Click inside the upper-middle of the active video area (well above the bottom transport bar).
-        play_overlay = find_node(pin_screen, lambda n: n.get("name") == "Play video" and n.get("h", 0) >= 80)
+        play_overlay = find_node(pin_screen, lambda n: node_label(n) == "Play video" and n.get("h", 0) >= 80)
         if play_overlay is not None:
             pin_x = round(play_overlay["x"] + play_overlay["w"] * 0.45)
             pin_y = round(play_overlay["y"] + play_overlay["h"] * 0.38)
@@ -1794,7 +1798,7 @@ def test_3_review_stage_and_markup(
         # Submit the timed markup through the Review composer and confirm persistence in Studio API.
         composer = find_node(
             t.screen(),
-            lambda n: n.get("role") == "field" and "feedback" in (n.get("name") or "").lower(),
+            lambda n: n.get("role") == "field" and "feedback" in node_label(n).lower(),
         )
         assert composer is not None, "Review feedback composer field not found"
         cx, cy = node_center(composer, 1)
@@ -1861,7 +1865,7 @@ def test_4_portrait_and_webm(
         t.wait(
             lambda: (scr := t.try_screen()) is not None
             and any(
-                n.get("name") in ("Play video", "Pause video", "Seek video timeline")
+                node_label(n) in ("Play video", "Pause video", "Seek video timeline")
                 for n in scr.get("nodes", [])
             ),
             timeout=6.0,
@@ -1912,7 +1916,7 @@ def test_4_portrait_and_webm(
             tw.wait(
                 lambda: (scr := tw.try_screen()) is not None
                 and any(
-                    n.get("name") in ("Play video", "Pause video", "Seek video timeline")
+                    node_label(n) in ("Play video", "Pause video", "Seek video timeline")
                     for n in scr.get("nodes", [])
                 ),
                 timeout=6.0,
@@ -1973,7 +1977,7 @@ def test_5_and_6_hot_reload_and_teardown(
         t.wait(
             lambda: (scr := t.try_screen()) is not None
             and any(
-                n.get("name") in ("Play video", "Pause video", "Seek video timeline")
+                node_label(n) in ("Play video", "Pause video", "Seek video timeline")
                 for n in scr.get("nodes", [])
             ),
             timeout=6.0,

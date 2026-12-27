@@ -704,3 +704,77 @@ test "in-place Kitty a=f patch updates exact video sub-rect with zero placement 
         RexWire.acked(handle)
     }
 }
+
+test "in-place Kitty a=f patches split exclusive video and scrub bands without uploading the static gap" {
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let sz = rex_size(80, 24, 640, 384, 1)
+        let pane = RexPane { can_patch: false }
+        let pixels = Vec.filled<u8>(640 * 384 * 4, 240)
+        for y in 0..384 {
+            for x in 0..640 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = ((x + y) % 256).to_u8()
+                pixels[off + 1] = ((x * 2 + y * 3) % 256).to_u8()
+                pixels[off + 2] = ((y * 5 + 17) % 256).to_u8()
+            }
+        }
+        assert pane.frame(handle, sz, 640, 384, pixels, 100) is .Some(_)
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // First slice the column into bands (static top, video y=40..200, static gap y=200..300, scrub y=300..312, static bottom).
+        for y in 40..200 {
+            for x in 100..500 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = ((x * 3 + y) % 256).to_u8()
+                pixels[off + 1] = 20u8
+                pixels[off + 2] = 200u8
+            }
+        }
+        for y in 300..312 {
+            for x in 100..500 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = 250u8
+                pixels[off + 1] = ((x + y) % 256).to_u8()
+                pixels[off + 2] = 40u8
+            }
+        }
+        assert pane.frame(handle, sz, 640, 384, pixels, 200) is .Some(_)
+        assert pane.visible.len() >= 4
+        let prev_images: Vec<u64> = [b.image for b in pane.visible]
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // Now enable a=f patching + raw SHM and mutate BOTH the video band and scrub band in the same frame.
+        pane.can_patch = true
+        pane.raw_shm = true
+        for y in 40..200 {
+            for x in 100..500 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = ((x * 5 + y * 2) % 256).to_u8()
+                pixels[off + 1] = 90u8
+                pixels[off + 2] = 180u8
+            }
+        }
+        for y in 300..312 {
+            for x in 100..500 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = 210u8
+                pixels[off + 1] = ((x * 2 + y) % 256).to_u8()
+                pixels[off + 2] = 80u8
+            }
+        }
+        let .Some(patched) = pane.frame(handle, sz, 640, 384, pixels, 300) else { assert false; return }
+        assert patched.uploads == 2 && patched.uploaded == 172
+        assert patched.bytes == 400 * 172 * 3
+        assert patched.body.contains("a=f,") && !patched.body.contains("a=T,") && !patched.body.contains("a=d,")
+        let next_images: Vec<u64> = [b.image for b in pane.visible]
+        assert next_images == prev_images
+        assert pane.accept(pane.waiting, 0)
+        RexWire.acked(handle)
+    }
+}

@@ -270,7 +270,7 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
     if !pane.full && !pane.tentative && pane.can_patch {
         let dbox: [u32; 15] = [0u32; 15]
         let pcount = RexWire.dirty_box(handle, mut dbox)
-        if pcount >= 1 && pcount <= 3 && pcount.to_u64() <= pane.slots {
+        if pcount >= 1 && pcount <= 3 {
             let n = pcount.to_u64()
             let targets: Vec<(u64, u64, u64, u64, u64, u64, u64)> = []
             let all_ok = for k in 0..n {
@@ -280,29 +280,46 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
                 let dy = dbox[base + 2].to_u64()
                 let dw = dbox[base + 3].to_u64()
                 let dh = dbox[base + 4].to_u64()
-                if col >= columns || dw == 0 || dh == 0 { break false }
+                if col >= columns || dw == 0 || dh == 0 || dy + dh > height { break false }
                 let col_left = cuts[col]
-                let found: Option<u64> = .None
-                for i in 0..pane.visible.len() {
-                    let b = pane.visible[i]
-                    if b.left == col_left && b.image != 0 && b.place != 0 && b.top <= dy && dy + dh <= b.top + b.high && dx + dw <= b.span {
-                        found = .Some(i)
-                        break
-                    }
+                let col_off = col * height
+                let total_dirty: u64 = 0
+                for y in dy..dy + dh {
+                    if from[col_off + y] != y.to_i32() { total_dirty += 1 }
                 }
-                let .Some(idx) = found else { break false }
-                let b = pane.visible[idx]
-                let refs = [() for other in pane.visible if other.image == b.image].len()
-                if refs != 1 { break false }
-                targets.push((b.image, dx, b.source + (dy - b.top), col_left + dx, dy, dw, dh))
+                let covered: u64 = 0
+                let col_ok = for i in 0..pane.visible.len() {
+                    let b = pane.visible[i]
+                    if b.left != col_left { continue }
+                    let lo = std.num.max(dy, b.top)
+                    let hi = std.num.min(dy + dh, b.top + b.high)
+                    if lo >= hi { continue }
+                    let y_first = height
+                    let y_last: u64 = 0
+                    let band_dirty: u64 = 0
+                    for y in lo..hi {
+                        if from[col_off + y] != y.to_i32() {
+                            if y < y_first { y_first = y }
+                            y_last = y
+                            band_dirty += 1
+                        }
+                    }
+                    if band_dirty == 0 { continue }
+                    if b.image == 0 || b.place == 0 || dx + dw > b.span { break false }
+                    let refs = [() for other in pane.visible if other.image == b.image].len()
+                    if refs != 1 { break false }
+                    covered += band_dirty
+                    targets.push((b.image, dx, b.source + (y_first - b.top), col_left + dx, y_first, dw, y_last - y_first + 1))
+                } else { true }
+                if !col_ok || covered != total_dirty { break false }
             } else { true }
-            if all_ok && targets.len() == n {
+            if all_ok && !targets.is_empty() && targets.len() <= pane.slots {
                 let pout = RexPacket { body: "\u{1b}[?2026h" }
                 let last_img: u64 = 0
-                let max_dh: u64 = 0
-                for k in 0..n {
+                let total_dh: u64 = 0
+                for k in 0..targets.len() {
                     let (img, dx, img_y, src_left, dy, dw, dh) = targets[k]
-                    let quiet: u64 = if k + 1 == n { 0u64 } else { 2u64 }
+                    let quiet: u64 = if k + 1 == targets.len() { 0u64 } else { 2u64 }
                     let first = dy * stride * 4
                     let .Some(one) = pane.upload_patch(handle, img, dx, img_y, src_left, dw, dh, stride, quiet, pixels[first..first + dh * stride * 4]) else {
                         RexWire.abort(handle, pout.uploads.to_u32())
@@ -313,11 +330,11 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
                     pout.bytes += one.bytes
                     pout.uploads += 1
                     pout.uploaded += dh
-                    if dh > max_dh { max_dh = dh }
+                    total_dh += dh
                     last_img = img
                 }
                 pout.body.push("\u{1b}[H\u{1b}[?2026l")
-                pout.reused = if max_dh <= height { height - max_dh } else { 0 }
+                pout.reused = if total_dh <= height { height - total_dh } else { 0 }
                 pane.waiting = last_img
                 pane.placement = 0
                 pane.sent_at = now
