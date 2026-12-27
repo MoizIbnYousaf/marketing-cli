@@ -15,12 +15,12 @@ const TICK: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
 const EARLY: u64 = 120
 const STEP: std.time.Duration = std.time.Duration { ns: 3_000_000 }
 
-pub bundle Window = { Disk, Hand, server.near.Near, server.table.Inside, ground.cmem.CMemory, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, Views, VideoDeck, Unseen, MacView, Sizes }
+pub bundle Window = { Disk, Hand, server.near.Near, server.table.Inside, ground.cmem.CMemory, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.MacUnsafeHost, Views, VideoDeck, Unseen, MacView, Sizes }
 
 pub fn main() -> u8 {
     provide {
         std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
-        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, HeadlessUi, RexWire, Views, VideoDeck, Unseen, Ring, Sizes
+        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, ui.MacUnsafeHost, HeadlessUi, RexWire, Views, VideoDeck, Unseen, Ring, Sizes
     } {
         ground.web.start()
         let args = std.os.args()
@@ -263,7 +263,6 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         let _ = r.with_window(ui.app.MAIN) { mut w => s.ask_pictures(mut w) }
         screen.follow(s, talk.port, at.page)
         s.run_pages(talk.port, at.made)
-        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = s.sync_video_window(mut w, VideoSync {}) }
         s.lay_words(at.words)
         s.pick_day(at.day)
         s.pick_colour()
@@ -273,12 +272,17 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         // This comes last, for what it changes has to be drawn before the keyboard can go there.
         s.read_choice()
         for line in heard_views() {
-            // The main window slot may already be closing; dropping a late decoded picture then is harmless.
-            if line == "video-frame" { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = s.sync_video_window(mut w, VideoSync {}) }; continue }
+            // Video frame/waveform/storyboard notifications are coalesced into one sync pass below.
+            if line == "video-frame" || line == "video-waveform" || line == "video-storyboard" { continue }
             if line.starts_with("picture ") { let _ = r.with_window(ui.app.MAIN) { mut w => s.take_picture(mut w, line) }; continue }
             if s.open_inline_picker(line) { continue }
             if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }
         }
+        let now_ms = std.time.wall_ns().to_u64() / 1_000_000
+        let vstep = VideoStep.None
+        let _ = r.with_window(ui.app.MAIN) { mut w => vstep = s.sync_video_window(mut w, VideoSync {}, now_ms) }
+        s.flush_video_sync(now_ms)
+        s.flush_video_openers(talk.port)
         if s.to_copy is .Some(text) { MacView.copy(std.bytes.of_str(text).view_of()); s.to_copy = .None }
         if s.to_browse is .Some(url) { MacView.browse(std.bytes.of_str(url).view_of()); s.to_browse = .None }
         if s.news != before {
@@ -286,6 +290,14 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
             // A turn draws and then waits. What lies over the window and what takes the keyboard need the
             // new picture, so the next turn does not wait.
             r.wake_now()
+        } else {
+            match vstep {
+                // 4 Hz scrub/timecode or layout redraw without bumping s.news (no A11y JSON storm or double-spin).
+                .Rebuild | .HudOnly => r.invalidate_all()
+                // Pure zero-copy video frame: paint-only GPU submit (0 Scene rebuild, 0 layout, 0 A11y JSON).
+                .PaintOnly => mark_paint_only(mut r)
+                .None | .DirectFrame => ()
+            }
         }
         if !each(mut r, mut s) { break }
     }
@@ -363,7 +375,7 @@ fn Studio.window_wakes(s: Studio) -> Vec<WindowWake> needs { std.sys.Clock } {
         items.push(WindowWake { name: "countdown", delay: std.time.millis(200), what: .Wake })
     }
     if s.video.playing || s.video.want_playing {
-        items.push(WindowWake { name: "video-tick", delay: std.time.millis(80), what: .Wake })
+        items.push(WindowWake { name: "video-tick", delay: std.time.millis(250), what: .Wake })
     }
     if s.next_due() is .Some((post, left)) { items.push(WindowWake { name: "due-$post", delay: left, what: .Wake }) }
     if s.misread.len() > 0 { items.push(WindowWake { name: "again", delay: AGAIN, what: .Again }) }
@@ -376,7 +388,14 @@ fn Studio.window_wakes(s: Studio) -> Vec<WindowWake> needs { std.sys.Clock } {
     items
 }
 
-pub struct Seats { made: Option<ui.engine.SurfacePlacement> = .None, page: Option<ui.engine.SurfacePlacement> = .None, words: Option<ui.engine.SurfacePlacement> = .None, day: Option<ui.engine.SurfacePlacement> = .None, video: Option<ui.engine.SurfacePlacement> = .None }
+pub struct Seats {
+    made: Option<ui.engine.SurfacePlacement> = .None
+    page: Option<ui.engine.SurfacePlacement> = .None
+    words: Option<ui.engine.SurfacePlacement> = .None
+    day: Option<ui.engine.SurfacePlacement> = .None
+    video: Option<ui.engine.SurfacePlacement> = .None
+    video_bar: Option<ui.engine.SurfacePlacement> = .None
+}
 
 /// What was drawn, where the next turn needs it: how wide the window is, and the button of an open
 /// menu. Gives back the places for what lies over the window, while there are any.
@@ -414,7 +433,15 @@ pub fn Studio.look_around_scene(mut s: Studio, mut scene: ui.Scene<Msg>) -> Seat
         return Seats {}
     }
     s.check_video_visibility(video_place)
-    Seats { made: made_place, page: scene.surface(SCREEN), words: scene.surface(WORDS), day: scene.surface(PICKED), video: video_place }
+    Seats { made: made_place, page: scene.surface(SCREEN), words: scene.surface(WORDS), day: scene.surface(PICKED), video: video_place, video_bar: scene.surface(VIDEO_BAR_PLACE) }
+}
+
+priv fn mark_paint_only(mut r: ui.app.Runner<ui.app.Main, Msg>) {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = move r.take_slot(at) else { return }
+    defer r.restore_slot(at, move slot)
+    slot.session.scene.pending = slot.session.scene.pending.join(ui.engine.FrameKind.Paint)
+    slot.session.dirty = true
 }
 
 priv fn Studio.look_around(mut s: Studio, mut r: ui.app.Runner<ui.app.Main, Msg>) -> Seats {

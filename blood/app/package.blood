@@ -14,7 +14,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["studio_*"]
-        macos: Link { c_sources: ["views.m", "screens.m", "editor.m", "date.m", "brand.m", "pictures.m", "leads.m", "made.m", "video_inline.m", "headless_mac_stub.c", "rex_shm.c"], libs: ["z"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "WebKit", "UniformTypeIdentifiers", "ImageIO", "QuartzCore", "AVFoundation", "CoreMedia", "CoreVideo"] }
+        macos: Link { c_sources: ["views.m", "screens.m", "editor.m", "date.m", "brand.m", "pictures.m", "leads.m", "made.m", "video_inline.m", "headless_mac_stub.c", "rex_shm.c"], libs: ["z"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "WebKit", "UniformTypeIdentifiers", "ImageIO", "QuartzCore", "AVFoundation", "CoreMedia", "CoreVideo", "Accelerate"] }
         linux: Link {
             c_sources: ["headless_ui.c", "linux_views.c", "rex_shm.c"]
             include_dirs: ["."]

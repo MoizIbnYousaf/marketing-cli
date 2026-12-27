@@ -23,6 +23,8 @@ pub struct Markup {
     kind: MarkKind
     /// Video timestamp in seconds when annotating a video frame (None for images/text).
     at_sec: Option<f64> = .None
+    /// Optional end timestamp in seconds when annotating an A-B range `[at 0:04.2 - 0:07.8]`.
+    end_sec: Option<f64> = .None
 }
 
 pub struct ReviewControls {
@@ -70,8 +72,9 @@ pub struct ReviewState {
     /// Normalized 0..1 drag points while sketching a Box or Arrow.
     drag_start: Option<(f32, f32)> = .None
     drag_now: Option<(f32, f32)> = .None
-    /// Video timestamp frozen when starting a Box or Arrow drag on a video post.
+    /// Video timestamp (and optional A-B end timestamp) frozen when starting a Box or Arrow drag.
     drag_at_sec: Option<f64> = .None
+    drag_end_sec: Option<f64> = .None
     /// Horizontal drag offset in pixels while swiping a card in Select mode.
     swipe_dx: f32 = 0.0
     swipe_start_x: Option<f32> = .None
@@ -139,7 +142,7 @@ pub fn format_markup_summary(platform: str, marks: Vec<Markup>) -> str {
     let parts: Vec<str> = []
     for i in 0..marks.len() {
         let num = i + 1
-        let at_tag = if marks[i].at_sec is .Some(t) { " [at ${format_at_sec(t)}]" } else { "" }
+        let at_tag = if marks[i].at_sec is .Some(t) { " ${format_at_range(t, marks[i].end_sec)}" } else { "" }
         match marks[i].kind {
             .Box { x0, y0, x1, y1 } => {
                 let lx = mark_pct(std.f32.min(x0, x1))
@@ -426,7 +429,10 @@ priv fn Studio.try_review_control_down(mut s: Studio, post: Post, x: f32, y: f32
     if hit_rect(c.video_step_back, x, y) { s.on_video(.Step { frames: -1 }); return true }
     if hit_rect(c.video_step_fwd, x, y) { s.on_video(.Step { frames: 1 }); return true }
     if hit_rect(c.video_rate, x, y) { s.on_video(.CycleRate); return true }
-    if hit_rect(c.video_mute, x, y) { s.on_video(.ToggleMute); return true }
+    if hit_rect(c.video_mute, x, y) {
+        if s.video.remote_muted || std.os.linux() { s.on_video(.OpenRemoteAudio) } else { s.on_video(.ToggleMute) }
+        return true
+    }
     if hit_rect(c.video_loop, x, y) { s.on_video(.ToggleLoop); return true }
     if c.video_scrub is .Some(b) && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h {
         let bw = std.f32.max(b.w, 1.0)
@@ -462,22 +468,29 @@ pub fn Studio.handle_stage_down(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
         }
         .Pin => {
             if s.try_review_control_down(post, x, y) { return }
-            let at_sec: Option<f64> = if s.is_film(post) {
+            let (at_sec, end_sec): (Option<f64>, Option<f64>) = if s.is_film(post) {
                 s.pause_video()
-                .Some(if s.is_video_for_post(post) { s.video.pos_sec } else { 0.0 })
-            } else { .None }
+                if s.is_video_for_post(post) {
+                    if s.video.ab_range() is .Some((t0, t1)) { (.Some(t0), .Some(t1)) }
+                    else { (.Some(s.video.pos_sec), .None) }
+                } else { (.Some(0.0), .None) }
+            } else { (.None, .None) }
             let num = s.next_pin_num(post.id, platform)
             let id = s.review.next_mark_id
             s.review.next_mark_id += 1
-            s.review.marks.push(Markup { id, post: post.id, platform, kind: .Pin { x: nx, y: ny, num }, at_sec })
+            s.review.marks.push(Markup { id, post: post.id, platform, kind: .Pin { x: nx, y: ny, num }, at_sec, end_sec })
         }
         .Box | .Arrow => {
             if s.try_review_control_down(post, x, y) { return }
-            let at_sec: Option<f64> = if s.is_film(post) {
+            let (at_sec, end_sec): (Option<f64>, Option<f64>) = if s.is_film(post) {
                 s.pause_video()
-                .Some(if s.is_video_for_post(post) { s.video.pos_sec } else { 0.0 })
-            } else { .None }
+                if s.is_video_for_post(post) {
+                    if s.video.ab_range() is .Some((t0, t1)) { (.Some(t0), .Some(t1)) }
+                    else { (.Some(s.video.pos_sec), .None) }
+                } else { (.Some(0.0), .None) }
+            } else { (.None, .None) }
             s.review.drag_at_sec = at_sec
+            s.review.drag_end_sec = end_sec
             s.review.drag_start = .Some((nx, ny))
             s.review.drag_now = .Some((nx, ny))
         }
@@ -524,11 +537,13 @@ pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut
     }
     let .Some((x0, y0)) = s.review.drag_start else { return }
     let at_sec = s.review.drag_at_sec
+    let end_sec = s.review.drag_end_sec
     let x1 = clamp01(x / rw)
     let y1 = clamp01(y / rh)
     s.review.drag_start = .None
     s.review.drag_now = .None
     s.review.drag_at_sec = .None
+    s.review.drag_end_sec = .None
     let .Some(post) = s.review_active_post() else { return }
     let platform = s.review_platform(post)
     let dx = x1 - x0
@@ -541,5 +556,5 @@ pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut
         .Arrow => .Arrow { x0, y0, x1, y1 }
         _ => return
     }
-    s.review.marks.push(Markup { id, post: post.id, platform, kind, at_sec })
+    s.review.marks.push(Markup { id, post: post.id, platform, kind, at_sec, end_sec })
 }

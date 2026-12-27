@@ -538,6 +538,12 @@ priv layer TestRexSurface(sz: RexSize): RexSurface, TestSurfaceCtrl {
     fn ready() -> RexReady { std.sync.Mutex.with(state, { s => s.ready }) }
     fn rtt_ms() -> u64 { 0 }
     fn set_video(_active: bool) {}
+    fn can_direct_video() -> bool { false }
+    fn write_ui_cutout(_width: u64, _height: u64, _bgra: [u8], _cutout: RexCutout) -> bool { true }
+    fn write_video_direct(_place: RexVideoPlace) -> bool { true }
+    fn write_hud_strip(_x: u64, _y: u64, _w: u64, _h: u64, _stride: u64, _bgra: [u8]) -> bool { true }
+    fn clear_video_layer() -> bool { true }
+    fn last_video_bytes() -> u64 { 0 }
     fn wait_ns(limit: u64) -> u64 { limit }
     fn write_frame(width: u64, height: u64, _bgra: [u8]) -> bool {
         std.sync.Mutex.with(state, { mut s => s.frames += 1; s.last_w = width; s.last_h = height })
@@ -776,5 +782,75 @@ test "in-place Kitty a=f patches split exclusive video and scrub bands without u
         assert next_images == prev_images
         assert pane.accept(pane.waiting, 0)
         RexWire.acked(handle)
+    }
+}
+
+test "3-layer z=0/z=1/z=2 video bypass uses single-axis scaling, RGBA cutout, atomic HUD swap, and 2-slot pipelining" {
+    // 1. Single-axis GPU scaling: emits c= OR r=, never both (zero aspect distortion).
+    let sz = rex_size(120, 40, 1200, 800, 1)
+    let wide_place = RexVideoPlace { x: 100, y: 80, w: 640, h: 360, src_w: 1280, src_h: 720 }
+    let (_, _, _, _, wide_axis) = rex_video_axis(sz, wide_place)
+    assert (wide_axis.starts_with("c=") && !wide_axis.contains("r=")) || (wide_axis.starts_with("r=") && !wide_axis.contains("c="))
+    let tall_place = RexVideoPlace { x: 300, y: 40, w: 270, h: 480, src_w: 540, src_h: 960 }
+    let (_, _, _, _, tall_axis) = rex_video_axis(sz, tall_place)
+    assert (tall_axis.starts_with("c=") && !tall_axis.contains("r=")) || (tall_axis.starts_with("r=") && !tall_axis.contains("c="))
+
+    // 2. 2-slot pipelining in RexQueue.room() while playing video (even when moving == false).
+    let q = RexQueue { playing: true }
+    let qp = RexPane { waiting: REX_VIDEO_ID, placement: 1 }
+    q.sent(mut qp, 1)
+    assert !q.moving && q.playing
+    assert q.room() == REX_SLOTS / 2
+    qp.waiting = REX_VIDEO_ID
+    qp.placement = 0
+    q.sent(mut qp, 1)
+    assert q.room() == 0
+    assert q.reply(REX_VIDEO_ID, 1, true) == 1
+    assert q.room() == REX_SLOTS / 2
+
+    // 3. z=1 RGBA32 cutout + z=2 atomic HUD swap + clear_video_layers().
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let grid = rex_size(80, 24, 640, 384, 1)
+        let pane = RexPane { can_patch: true }
+        let pixels = Vec.filled<u8>(640 * 384 * 4, 240)
+        // Paint chroma-key sentinel VIDEO_KEY_RGB (0x010203 -> BGRA: B=3, G=2, R=1, A=255) inside (120..440, 40..220).
+        for y in 40..220 {
+            for x in 120..440 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = 3u8
+                pixels[off + 1] = 2u8
+                pixels[off + 2] = 1u8
+                pixels[off + 3] = 255u8
+            }
+        }
+        let cut = RexCutout { x: 120, y: 40, w: 320, h: 180, radius: 12 }
+        let .Some(ui_pkt) = pane.frame_cutout(handle, grid, 640, 384, pixels.view_of(), cut, 100) else { assert false; return }
+        assert ui_pkt.body.contains("z=1,") && ui_pkt.body.contains("f=32,") && ui_pkt.uploads == 1
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // Atomic z=2 HUD swap toggles between REX_HUD_BASE (7091) and 7092, retiring the prior HUD ID.
+        let .Some(h1) = pane.hud_strip(handle, grid, 120, 220, 320, 40, 640, pixels.view_of(), 200) else { assert false; return }
+        assert h1.body.contains("i=${REX_HUD_BASE},p=1,z=2,") && h1.body.contains("f=32,")
+        assert pane.hud_active == REX_HUD_BASE
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        let .Some(h2) = pane.hud_strip(handle, grid, 120, 220, 320, 40, 640, pixels.view_of(), 300) else { assert false; return }
+        assert h2.body.contains("i=${REX_HUD_BASE + 1},p=1,z=2,") && h2.body.contains("a=d,d=I,i=${REX_HUD_BASE},q=2")
+        assert pane.hud_active == REX_HUD_BASE + 1
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // clear_video_layers deletes HUD + marks pane.full = true for seamless composited fallback.
+        pane.video_placed = true
+        let clear = pane.clear_video_layers()
+        assert clear.contains("a=d,d=I,i=${REX_VIDEO_ID},q=2")
+        assert clear.contains("a=d,d=I,i=${REX_HUD_BASE + 1},q=2")
+        assert !pane.video_placed && pane.hud_active == 0 && pane.full
     }
 }

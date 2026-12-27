@@ -217,12 +217,12 @@ pub fn fit_frame(fw: f32, fh: f32, wide: f32, high: f32, cover: bool) -> ui.Size
     ui.Size { w: fw * by, h: fh * by }
 }
 
-/// Collects Review markup timestamps for `post` on `platform` so the video scrub bar renders clickable ticks.
-priv fn post_video_mark_secs(s: Studio, post: Post, platform: str) -> Vec<f64> {
+/// Collects Review markup timestamps/ranges for `post` on `platform` so the video scrub bar renders ticks & brackets.
+priv fn post_video_marks(s: Studio, post: Post, platform: str) -> Vec<VideoMark> {
     if s.here() != .Review { return [] }
-    let out: Vec<f64> = []
+    let out: Vec<VideoMark> = []
     for m in s.marks_for(post.id, platform) {
-        if m.at_sec is .Some(t) { out.push(t) }
+        if m.at_sec is .Some(t) { out.push(VideoMark { at_sec: t, end_sec: m.end_sec }) }
     }
     out
 }
@@ -235,7 +235,7 @@ priv fn post_video_box(s: Studio, mut v: ui.View<Msg>, post: Post, platform: str
     v.col("media", ui.Box { style: box_style, w: .Fixed(wide), h: .Hug }) { mut v =>
         video_canvas(s, mut v, post, wide, high, cover)
         if is_active {
-            draw_video_bar(s, mut v, wide, .PlayVideo { post: post.id }, true, post_video_mark_secs(s, post, platform))
+            draw_video_bar(s, mut v, wide, .PlayVideo { post: post.id }, true, post_video_marks(s, post, platform))
         }
     }
 }
@@ -244,10 +244,14 @@ priv fn post_video_box(s: Studio, mut v: ui.View<Msg>, post: Post, platform: str
 priv fn video_canvas(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, high: f32, cover: bool) {
     let idx = s.media_at(post)
     let is_active = s.is_video_for_post(post)
+    let is_direct = is_active && s.video.direct_layer
     let has_live = is_active && !s.video.image_id.is_none() && s.video.frame_w > 0.0 && s.video.frame_h > 0.0
     v.stack("stage", ui.Box { style: v.style(ui.Style { bg: .Some(hex(0x000000)) }), w: .Fill, h: .Fixed(high) }) { mut v =>
         v.row("frame", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            if has_live {
+            if is_direct {
+                let sz = fit_frame(s.video.frame_w, s.video.frame_h, wide, high, cover)
+                v.rect("cutout-key", ui.Box { style: v.style(ui.Style { bg: .Some(hex(VIDEO_KEY_RGB)) }), w: .Fixed(sz.w), h: .Fixed(sz.h) })
+            } else if has_live {
                 v.image("picture", fit_frame(s.video.frame_w, s.video.frame_h, wide, high, cover), s.video.image_id)
             } else if s.picture(post) is .Some(picture) {
                 v.image("picture", fit_frame(picture.w, picture.h, wide, high, cover), picture.id)
@@ -273,6 +277,10 @@ priv fn video_canvas(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, high
             if !is_active && s.picture(post) is .Some(pic) && pic.duration > 0.0 {
                 draw_duration_pill(mut v, pic.duration)
             }
+        }
+        if is_active {
+            draw_storyboard_popup(s, mut v, wide)
+            draw_video_stats_hud(s, mut v)
         }
         one_of(s, mut v, post)
     }
@@ -352,7 +360,7 @@ priv fn clip(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, place: Plac
             }
         }
         if is_active {
-            draw_video_bar(s, mut v, CLIP.w, .PlayVideo { post: post.id }, true, post_video_mark_secs(s, post, w.platform))
+            draw_video_bar(s, mut v, CLIP.w, .PlayVideo { post: post.id }, true, post_video_marks(s, post, w.platform))
         }
     }
     v.col("rest", ui.Box { w: .Fixed(room), h: .Hug }) { mut v => text(s, mut v, post, w, room, .None) }

@@ -129,7 +129,7 @@ test "Review Select mode passes clicks directly to Play, video transport control
     assert s.video.duration_sec == 15.0
 
     // Inline transport bar renders with Play/Pause, Rate, Loop, and Scrub controls clickable in Select mode.
-    let bar = under(seen, ["media", "video-bar"])
+    let bar = under(seen, ["media", "video-bar-shell", "video-bar"])
     assert scene.rect_of(bar) is .Some(_)
     assert click_node(mut s, mut scene, bar.child("video-play"))
     assert !s.video.want_playing
@@ -440,5 +440,233 @@ test "macOS native VideoDeck decodes real silent mp4 and webm frames and fast du
             if poster_ok { break }
         }
         assert poster_ok
+
+        // Verify macOS v0.12.0 zero-copy CVPixelBuffer binding, direct SHM video writer,
+        // Accelerate vDSP waveform, 16-tile storyboard atlas, and mpv stats telemetry.
+        let av_mp4 = "${tmp.path()}/voiced.mp4"
+        let c5 = std.sys.command(ffmpeg)
+        for a in [
+            "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", "-shortest", av_mp4.clone(),
+        ] { std.sys.arg(mut c5, a) }
+        let _ = std.sys.Process.run(c5)?
+
+        assert VideoDeck.open(std.bytes.of_str(av_mp4).view_of(), 640, 360, 30, true, true, true)
+        let zmeta: [f64; 6] = [0.0; 6]
+        let zseq: u64 = 0
+        for _ in 0..80 {
+            zseq = VideoDeck.poll(mut zmeta)
+            if zseq > 0 && zmeta[2] > 0.0 && zmeta[3] > 0.0 { break }
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(50_000_000))?
+            let _ = heard_views()
+        }
+        assert zseq > 0 && zmeta[2] == 320.0 && zmeta[3] == 180.0
+
+        // 1. Zero-copy take_pb / bind_external / release_pb.
+        let pdims: [u32; 2] = [0u32; 2]
+        let pb = VideoDeck.take_pb(mut pdims)
+        assert pb != 0u64 && pdims[0] == 320u32 && pdims[1] == 180u32
+        provide { ui.WindowHost, ui.MacUnsafeHost } {
+            let sz = rex_size(80, 24, 640, 384, 1)
+            let (win, _) = open_mac_rex_window(sz, .Night, own_fonts())
+            if win.is_open() {
+                defer { win.close() }
+                assert win.bind_external(VIDEO_SLOT, .PixelBuffer, pb, false)
+                win.clear_external(VIDEO_SLOT)
+            }
+        }
+        VideoDeck.release_pb(pb)
+
+        // 2. Direct-to-SHM z=0 video writer via RexPane.video_frame_direct.
+        provide { RexWire } {
+            let rh = RexWire.open(0)
+            assert rh != 0
+            defer { assert RexWire.close(rh) == 1 }
+            let rsz = rex_size(80, 24, 640, 384, 1)
+            let rpane = RexPane { can_patch: true }
+            let vplace = RexVideoPlace { x: 80, y: 40, w: 320, h: 180 }
+            let .Some(vpkt1) = rpane.video_frame_direct(rh, rsz, vplace, 100) else { assert false; return }
+            assert vpkt1.body.contains("a=T,i=${REX_VIDEO_ID},p=1,z=0,") && vpkt1.body.contains("f=24,s=320,v=180,")
+            assert !vpkt1.body.contains("o=z")
+            assert vpkt1.bytes == 320 * 180 * 3
+            assert rpane.accept(REX_VIDEO_ID, 1)
+            RexWire.acked(rh)
+
+            // Second frame reuses i=7090 via in-place a=f,r=1,X=1 with zero placement churn!
+            let .Some(vpkt2) = rpane.video_frame_direct(rh, rsz, vplace, 200) else { assert false; return }
+            assert vpkt2.body.contains("a=f,i=${REX_VIDEO_ID},r=1,X=1,x=0,y=0,") && !vpkt2.body.contains("a=T,")
+            assert rpane.accept(REX_VIDEO_ID, 0)
+            RexWire.acked(rh)
+        }
+
+        // 3. Background Accelerate vDSP waveform + 16-tile storyboard atlas + telemetry stats.
+        let wf_got: u64 = 0
+        let sb_got: u64 = 0
+        let wf_buf = Vec.zeroed_u8(WAVEFORM_BUCKETS * 2)
+        let wf_meta: [u32; 3] = [0u32; 3]
+        let sb_buf = Vec.zeroed_u8(STORY_ATLAS_BYTES)
+        let sb_meta: [u32; 3] = [0u32; 3]
+        for _ in 0..80 {
+            if wf_got == 0 { wf_got = VideoDeck.take_waveform(mut wf_buf.slice_mut(0, WAVEFORM_BUCKETS * 2), mut wf_meta) }
+            if sb_got == 0 { sb_got = VideoDeck.take_storyboard(mut sb_buf.slice_mut(0, STORY_ATLAS_BYTES), mut sb_meta) }
+            if wf_got > 0 && sb_got > 0 { break }
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(50_000_000))?
+            let _ = heard_views()
+        }
+        assert wf_got == WAVEFORM_BUCKETS && wf_meta[2] == 1u32
+        let peak_max: u8 = 0
+        for bi in 0..WAVEFORM_BUCKETS {
+            if wf_buf[bi * 2] > peak_max { peak_max = wf_buf[bi * 2] }
+        }
+        assert peak_max > 20u8
+        assert sb_got == STORY_TILES && sb_meta[1] == STORY_TW.to_u32() && sb_meta[2] == STORY_TH.to_u32()
+
+        let st: [f64; 7] = [0.0; 7]
+        let cbuf: [u8; 32] = [0u8; 32]
+        let clen = VideoDeck.stats(mut st, mut cbuf)
+        assert st[0] == 320.0 && st[1] == 180.0 && clen > 0
+        VideoDeck.set_ab_loop(0.3, 1.2)
+        VideoDeck.close()
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hot_video_math_zero_alloc(pos: f64, lo: f64, hi: f64, frac: f32) -> (bool, u64) {
+    let wrap = ab_loop_should_wrap(pos, .Some(lo), .Some(hi))
+    let tile = storyboard_tile_index(frac, STORY_TILES)
+    (wrap, tile)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hot_video_poll_zero_alloc(mut meta: [f64; 6]) -> u64 needs { VideoDeck } {
+    poll_video_hot(mut meta)
+}
+
+test "hot frame-sync math and VideoDeck.poll satisfy @budget(max_heap_allocs: 0)" {
+    let (w1, t1) = hot_video_math_zero_alloc(5.0, 2.0, 4.5, 0.5)
+    let (w2, t2) = hot_video_math_zero_alloc(3.0, 2.0, 4.5, 0.0)
+    let (w3, t3) = hot_video_math_zero_alloc(4.5, 2.0, 4.5, 1.0)
+    assert w1 && !w2 && w3
+    assert t1 == 8 && t2 == 0 && t3 == 15
+
+    provide { VideoDeck } {
+        let meta: [f64; 6] = [0.0; 6]
+        let _ = hot_video_poll_zero_alloc(mut meta)
+        // dlopen(libav*) status loader is always safe (0 on macOS AVFoundation, 0 or 1 on Linux).
+        let lv = VideoDeck.libav_status()
+        assert lv >= 0 && lv <= 1
+    }
+}
+
+test "A-B loop bounds, range comments [at M:SS.t - M:SS.t], stats HUD, and remote audio/open intents" {
+    // 1. Range tag formatting & parsing (with full backward compat for single timestamp).
+    assert format_at_range(4.2, .None) == "[at 0:04.2]"
+    assert format_at_range(4.2, .Some(7.8)) == "[at 0:04.2 - 0:07.8]"
+    assert parse_at_range_tag("Pin 1 at (40%, 33%) [at 0:04.2 - 0:07.8]") == .Some((4.2, .Some(7.8)))
+    assert parse_at_range_tag("Pin 1 at (40%, 33%) [at 0:04.2]") == .Some((4.2, .None))
+    assert parse_at_sec_tag("Pin 1 at (40%, 33%) [at 0:04.2 - 0:07.8]") == .Some(4.2)
+
+    let s = video_review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    s.video.duration_sec = 15.0
+
+    // 2. Setting A-B loop with i / o (including reversed out < in auto-swap) + Shift+L clear.
+    s.video.pos_sec = 7.8
+    on(mut s, .Video { what: .SetLoopIn }, mut cmds)
+    s.video.pos_sec = 4.2
+    on(mut s, .Video { what: .SetLoopOut }, mut cmds)
+    assert s.video.ab_range() == .Some((4.2, 7.8))
+    assert ab_loop_should_wrap(7.81, s.video.ab_in, s.video.ab_out)
+    assert !ab_loop_should_wrap(6.0, s.video.ab_in, s.video.ab_out)
+
+    // 3. Review Pin auto-stamps active A-B range into Markup.end_sec and emits range tag.
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 120.0, y: 140.0, w: 300.0, h: 420.0 } }, mut cmds)
+    let marks = s.marks_for(10, "instagram")
+    assert marks.len() == 1 && marks[0].at_sec == .Some(4.2) && marks[0].end_sec == .Some(7.8)
+    let summary = format_markup_summary("instagram", marks)
+    assert summary.contains("[at 0:04.2 - 0:07.8]")
+
+    // 4. Made for you PressVideo also stamps active A-B range.
+    let vid_open = MadeOpen { id: "v-ab", path: "marketing/reel.mp4", kind: "video", name: "Launch Reel", changed_at: "2026-12-23T14:30:00Z", version: "v1", frame: "" }
+    let sm = studio()
+    sm.home.project.root = .Some("/tmp/project")
+    let _ = sm.made_now.known.insert("v-ab", vid_open.clone())
+    on(mut sm, .Go { to: "/made/v-ab" }, mut cmds)
+    sm.open_made_video(vid_open, false)
+    sm.video.ab_in = .Some(4.2)
+    sm.video.ab_out = .Some(7.8)
+    on(mut sm, .Made { what: .PressVideo { x: 100.0, y: 100.0, across: 0.5, down: 0.5 } }, mut cmds)
+    assert sm.made_now.about is .Some(a) && a.label.contains("[at 0:04.2 - 0:07.8]")
+
+    // Clear A-B loop.
+    on(mut s, .Video { what: .ClearAbLoop }, mut cmds)
+    assert s.video.ab_range() is .None
+
+    // 5. Stats HUD toggle (I), Remote Audio companion (A), and Open file (O).
+    assert !s.video.show_stats
+    on(mut s, .Video { what: .ToggleStats }, mut cmds)
+    assert s.video.show_stats
+    on(mut s, .Video { what: .OpenRemoteAudio }, mut cmds)
+    assert s.video.pending_open_audio
+    on(mut s, .Video { what: .OpenVideoFile }, mut cmds)
+    assert s.video.pending_open_video
+
+    // 6. Remote audio companion sync JSON contract matches POST /api/video/sync schema.
+    s.video.opened_path = "/tmp/project/marketing/reel.mp4"
+    s.video.pos_sec = 4.2
+    s.video.rate = 1.25
+    s.video.muted = true
+    let payload = s.video_sync_json(7)
+    assert payload.contains("\"path\":\"marketing/reel.mp4\"")
+    assert payload.contains("\"rate\":1.25")
+    assert payload.contains("\"muted\":true")
+    assert payload.contains("\"seq\":7")
+    assert payload.contains("\"duration_sec\":15")
+}
+
+test "3-layer z=0 direct video bypass activates only when unclipped and unobstructed, falling back automatically" {
+    let s = video_review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    s.video.frame_w = 400.0
+    s.video.frame_h = 300.0
+    let sz = rex_size(120, 40, 1200, 800, 1)
+    let clean_place = ui.engine.SurfacePlacement {
+        slot_id: VIDEO_PLACE
+        rect: ui.Rect { x: 200.0, y: 100.0, w: 400.0, h: 300.0 }
+        radii: ui.CornerRadii { tl: 12.0, tr: 12.0, br: 12.0, bl: 12.0 }
+        clip: ui.Rect { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 }
+        visible: true
+        overlay: false
+    }
+
+    // Eligible when active, a=f supported, unclipped, and no overlays.
+    let ok = s.video_bypass_geometry(.Some(clean_place), sz, true)
+    assert ok is .Some((vp, cut)) && cut.x == 200 && cut.y == 100 && cut.w == 400 && cut.h == 300 && cut.radius == 12
+    assert ok is .Some((vp2, _)) && vp2.x == 200 && vp2.y == 100 && vp2.w == 400 && vp2.h == 300
+
+    // Falls back automatically when terminal lacks a=f support.
+    assert s.video_bypass_geometry(.Some(clean_place), sz, false) is .None
+
+    // Falls back automatically when scrolled partially clipped by parent container.
+    let clipped = ui.engine.SurfacePlacement { clip: ui.Rect { x: 0.0, y: 150.0, w: 1200.0, h: 650.0 }, ..clean_place }
+    assert s.video_bypass_geometry(.Some(clipped), sz, true) is .None
+
+    // Falls back automatically when modal / drawer / swipe overlays video.
+    s.is_side_over = true
+    assert s.video_bypass_geometry(.Some(clean_place), sz, true) is .None
+    s.is_side_over = false
+    s.review.swipe_dx = 12.0
+    assert s.video_bypass_geometry(.Some(clean_place), sz, true) is .None
+    s.review.swipe_dx = 0.0
+    s.is_down = true
+    assert s.video_bypass_geometry(.Some(clean_place), sz, true) is .None
+    s.is_down = false
+    assert s.video_bypass_geometry(.Some(clean_place), sz, true) is .Some(_)
 }

@@ -231,17 +231,26 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
     loop {
         let before = s.news
         sh.theme = if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-        if force_draw {
-            session.scene.invalidate()
-            force_draw = false
-        }
-        // The frame kind is already recorded by the backend. Only dirty frames need painting.
-        let _ = session.scene.step_with(s, mut sh, metrics, draw)
-        if o.is_rex {
-            if !pane.show(host, mut sh, s) { return 1 }
-        } else if sh.dirty && sh.flush() == 0 {
-            std.sys.Stdio.eprintln("Studio could not draw this window")
-            return 1
+        let pure_direct = o.is_rex && target_frames == 0 && !force_draw && !pane.direct_hud_only && pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_)
+        if pure_direct {
+            // Hot path: 0 Scene rebuild, 0 Cairo paint, 0 row hashing!
+            if !pane.show_direct_video(mut s) { return 1 }
+        } else {
+            if force_draw || pane.direct_hud_only {
+                session.scene.invalidate()
+                force_draw = false
+            }
+            // The frame kind is already recorded by the backend. Only dirty frames need painting.
+            let _ = session.scene.step_with(s, mut sh, metrics, draw)
+            if o.is_rex {
+                if !pane.show(host, mut sh, s) { return 1 }
+                if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
+                    if !pane.show_direct_video(mut s) { return 1 }
+                }
+            } else if sh.dirty && sh.flush() == 0 {
+                std.sys.Stdio.eprintln("Studio could not draw this window")
+                return 1
+            }
         }
         if target_frames > 0 && sh.presented >= target_frames {
             if !png.is_empty() && HeadlessUi.screenshot(host, std.bytes.of_str(png).view_of()) == 0 {
@@ -306,10 +315,18 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         screen.follow(s, talk.port, at.page)
         s.run_pages(talk.port, at.made)
         if at.made is .Some(_) && s.show_plate(mut talk) { force_draw = true }
-        if o.is_rex && RexSurface.ready() == .Text { s.stop_video() }
-        let can_upload = !o.is_rex || RexSurface.ready() == .Pixels
-        let rtt = if o.is_rex { RexSurface.rtt_ms() } else { 0u64 }
-        if s.sync_video_hl(host, VideoSync { is_rex: o.is_rex, ready_for_frame: can_upload, rtt_ms: rtt }) { force_draw = true }
+        if o.is_rex && RexSurface.ready() == .Text {
+            if s.video.direct_layer {
+                s.video.direct_layer = false
+                pane.direct_cutout = .None
+                pane.direct_place = .None
+                pane.direct_hud = .None
+                pane.direct_frame_pending = false
+                pane.direct_hud_only = false
+                let _ = RexSurface.clear_video_layer()
+            }
+            s.stop_video()
+        }
         s.lay_words(at.words)
         s.pick_day(at.day)
         s.pick_colour()
@@ -319,15 +336,65 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
 
         s.read_choice()
         for line in heard_views() {
-            if line == "video-frame" {
-                let can_up = !o.is_rex || RexSurface.ready() == .Pixels
-                let rtt_now = if o.is_rex { RexSurface.rtt_ms() } else { 0u64 }
-                if s.sync_video_hl(host, VideoSync { is_rex: o.is_rex, ready_for_frame: can_up, rtt_ms: rtt_now }) { force_draw = true }
-                continue
-            }
+            if line == "video-frame" || line == "video-waveform" || line == "video-storyboard" { continue }
             if line.starts_with("picture ") { s.take_picture_hl(host, line); continue }
             if s.open_inline_picker(line) { continue }
             if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }
+        }
+        if o.is_rex && target_frames == 0 {
+            let geo = s.video_bypass_geometry(at.video, pane.size, RexSurface.can_direct_video())
+            if geo is .Some((vplace, cutout)) {
+                let geom_changed = !s.video.direct_layer || pane.direct_cutout != .Some(cutout) || pane.direct_place != .Some(vplace)
+                s.video.direct_layer = true
+                pane.direct_cutout = .Some(cutout)
+                pane.direct_place = .Some(vplace)
+                if geom_changed {
+                    force_draw = true
+                    pane.direct_frame_pending = true
+                }
+            } else if s.video.direct_layer {
+                s.video.direct_layer = false
+                pane.direct_cutout = .None
+                pane.direct_place = .None
+                pane.direct_hud = .None
+                pane.direct_frame_pending = false
+                pane.direct_hud_only = false
+                let _ = RexSurface.clear_video_layer()
+                force_draw = true
+            }
+            if at.video_bar is .Some(bp) && bp.visible {
+                pane.direct_hud = .Some(bp.rect)
+            } else {
+                pane.direct_hud = .None
+            }
+        }
+        let can_upload = !o.is_rex || RexSurface.ready() == .Pixels
+        let rtt = if o.is_rex { RexSurface.rtt_ms() } else { 0u64 }
+        let now_ms = std.time.wall_ns().to_u64() / 1_000_000
+        let vstep = s.sync_video_hl(host, VideoSync {
+            is_rex: o.is_rex
+            ready_for_frame: can_upload
+            rtt_ms: rtt
+            direct_layer: s.video.direct_layer
+        }, now_ms)
+        s.flush_video_sync(now_ms)
+        s.flush_video_openers(talk.port)
+        match vstep {
+            .DirectFrame => {
+                pane.direct_frame_pending = true
+            }
+            .HudOnly => {
+                if o.is_rex && s.video.direct_layer && pane.direct_hud is .Some(_) && !force_draw && s.news == before && !s.video.show_stats && s.video.hover_frac is .None && !s.video.scrubbing {
+                    pane.direct_hud_only = true
+                } else {
+                    force_draw = true
+                }
+            }
+            .Rebuild | .PaintOnly => {
+                force_draw = true
+                if s.video.direct_layer { pane.direct_frame_pending = true }
+            }
+            .None => ()
         }
         if s.to_copy is .Some(text) { MacView.copy(std.bytes.of_str(text).view_of()); s.to_copy = .None }
         if s.to_browse is .Some(url) {
