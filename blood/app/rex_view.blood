@@ -52,6 +52,7 @@ pub fn RexView.report(mut r: RexView, s: Studio) -> bool needs { RexSurface } {
 
 pub fn RexView.show(mut r: RexView, host: u64, mut sh: CairoShell, s: Studio) -> bool needs { RexSurface, HeadlessUi } {
     if !r.report(s) { return false }
+    RexSurface.set_video(s.video.playing || s.video.want_playing)
     match RexSurface.ready() {
         .Closed => return false
         .Waiting => return true
@@ -92,11 +93,13 @@ pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: 
         force = true
     }
     let text = RexSurface.ready() == .Text
+    if text { s.stop_video() }
     for e in input.events {
         if text {
             if !r.radar.input(e, mut s, r.size) { return false }
             continue
         }
+        if e is .Cancel { s.pause_video() }
         if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None { return false }
         if e is .Commit { .. } && scene.eph.caret is .None { continue }
         // Static HTML consumes its own hit regions, just like the Door.

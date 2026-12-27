@@ -29,6 +29,8 @@ pub enum Msg {
     /// Plays a post's film right inside its preview, or stops playback.
     PlayVideo { post: u64 }
     StopVideo
+    /// Inline video playback transport actions (play/pause, scrub, step, mute, loop).
+    Video { what: VideoMsg }
     /// Writes a new post directly as the person.
     NewPost { what: NewPostMsg }
     /// First-start guided set-up cards on Home.
@@ -309,6 +311,8 @@ pub struct Studio {
     reduce_motion: bool = false
     /// The post whose film is currently playing inline, when any.
     playing_video: Option<u64> = .None
+    /// Unified inline video player state shared across Home, Posts, Review, and Made for you.
+    video: VideoState = VideoState {}
     /// A new post being written directly by the person in Marketing Studio.
     new_post: Option<NewPostDraft> = .None
     /// First-start guided set-up state for the three Home cards.
@@ -364,10 +368,11 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
         .Home | .Posts { .. } => if s.desk.draft is .None {
             letter_keys(mut v, [(97, .Approve), (102, .Feedback), (115, .Skip), (101, .Edit), (122, .Undo)])
             step_keys(mut v)
+            video_keys(s, mut v)
             if s.here() != .Home { v.key(.Escape, ui.Mods {}, .Go { to: HOME }) }
         }
-        .Review => review_keys(s, mut v)
-        .Made { at } => if at.is_empty() { () } else { made_keys(s, mut v) }
+        .Review => { review_keys(s, mut v); video_keys(s, mut v) }
+        .Made { at } => if at.is_empty() { () } else { made_keys(s, mut v); video_keys(s, mut v) }
         .Notebook => letter_keys(mut v, [(97, .Approve), (115, .Skip), (108, .Later), (122, .Undo)])
         .Plan { .. } => { letter_keys(mut v, [(97, .Approve), (102, .Feedback), (115, .Skip)]); step_keys(mut v) }
         _ => ()
@@ -403,7 +408,7 @@ priv fn step_keys(mut v: ui.View<Msg>) {
 
 /// What a press or a key does.
 pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if !(msg is .Wake | .Wrote { .. } | .Typed { .. }) { s.news += 1 }
+    if !(msg is .Wake | .Wrote { .. } | .Typed { .. } | .Video { what: .ScrubHover { .. } }) { s.news += 1 }
     match move msg {
         .Made { what } => s.on_made(what, mut cmds)
         // On one of what was made a press points already. The others are meant as a whole.
@@ -411,7 +416,7 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Point { what } => s.on_point(what, mut cmds)
         .Talk { what } => s.on_talk(what, mut cmds)
         .Doubt { what } => s.on_doubt(what)
-        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.playing_video = .None; s.new_post = .None }
+        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
         .Web { to } => { s.path = to; s.on_web = true; s.told = .None }
         .ToggleSide => s.toggle_side()
         .Heard => s.told = .None
@@ -426,9 +431,13 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Give { to } => { s.menu = .None; s.kept = .None; s.decide(.Give { to }, .None) }
         .Copy { text } => { s.to_copy = .Some(text.clone()); s.copied = .Some(text.clone()); cmds.after(READ, .Copied) }
         .Copied => s.copied = .None
-        .See { post, platform } => { let _ = s.seen_as.insert(post, platform) }
-        .PlayVideo { post } => { s.playing_video = .Some(post) }
-        .StopVideo => { s.playing_video = .None }
+        .See { post, platform } => {
+            let _ = s.seen_as.insert(post, platform)
+            if s.video.owner is .Post { post: vp, .. } && vp == post { s.pause_video() }
+        }
+        .PlayVideo { post } => if s.post(post) is .Some(p) { s.play_post_video(post, s.media_at(p)) }
+        .StopVideo => s.stop_video()
+        .Video { what } => s.on_video(what)
         .NewPost { what } => s.on_new_post(what)
         .Setup { what } => s.on_setup(what, mut cmds)
         .Review { what } => s.on_review(what, mut cmds)

@@ -17,6 +17,8 @@ pub service RexSurface {
     fn read_input(wait_ms: i32) -> RexInput
     fn sources() -> Vec<i32>
     fn ready() -> RexReady
+    fn rtt_ms() -> u64
+    fn set_video(active: bool)
     fn wait_ns(limit: u64) -> u64
     fn write_frame(width: u64, height: u64, bgra: [u8]) -> bool
     fn write_text(body: str) -> bool
@@ -41,6 +43,7 @@ pub extern service RexWire {
     fn abort(handle: u64, n: u32) = "studio_rex_abort"
     fn acked(handle: u64) = "studio_rex_acked"
     fn columns(handle: u64, width: u32, height: u32, stride: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
+    fn dirty_box(handle: u64, mut out: [u32]) -> i32 = "studio_rex_dirty_box"
     fn commit(handle: u64) -> i32 = "studio_rex_commit"
 }
 
@@ -111,6 +114,7 @@ struct RexQueue {
     used: u64 = 0
     retry: bool = false
     moving: bool = false
+    rtt_ms: u64 = 0
 }
 
 fn RexQueue.room(q: RexQueue) -> u64 {
@@ -130,10 +134,19 @@ fn RexQueue.sent(mut q: RexQueue, mut pane: RexPane, uploads: u64) {
     q.moving = false
 }
 
-fn RexQueue.reply(mut q: RexQueue, image: u64, place: u64, ok: bool) -> u64 {
+fn RexQueue.note_rtt(mut q: RexQueue, sent_at: u64, now: u64) {
+    if sent_at == 0 || now < sent_at { return }
+    let sample = (now - sent_at) / 1_000_000
+    q.rtt_ms = if q.rtt_ms == 0 { sample } else { (q.rtt_ms * 3 + sample) / 4 }
+}
+
+fn RexQueue.reply(mut q: RexQueue, image: u64, place: u64, ok: bool, now: u64 = 0) -> u64 {
     for i in 0..q.flying.len() {
         if q.flying[i].image != image || (place != 0 && q.flying[i].placement != place) { continue }
-        if q.flying[i].reply is .None { q.flying[i].reply = .Some(ok) }
+        if q.flying[i].reply is .None {
+            q.flying[i].reply = .Some(ok)
+            if ok && now > 0 { q.note_rtt(q.flying[i].sent_at, now) }
+        }
         break
     }
     let released: u64 = 0
@@ -162,6 +175,8 @@ pub struct RexTerminal {
     scale: u64 = 1
     layout: Option<RexSize> = .None
     ask_after: u64 = 0
+    patch_probed: bool = false
+    video_active: bool = false
 }
 
 /// The draft owns its original deadline even when more input arrives.
@@ -261,12 +276,24 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
     t.decoder.idle(now)
     for (image, place, ok) in t.decoder.replies {
         if t.display != .Pixels { break }
+        if image == REX_PATCH_PROBE {
+            if ok { t.pane.can_patch = true }
+            continue
+        }
+        let probe_sent = t.pane.sent_at
         if t.pane.accept(image, place) {
             // Only a capability probe can be outside the frame queue.
+            if ok {
+                t.queue.note_rtt(probe_sent, now)
+                if !t.patch_probed {
+                    t.patch_probed = true
+                    if !rex_write(handle, REX_PATCH_PROBE_SEQ) { t.display = .Closed }
+                }
+            }
             RexWire.acked(handle)
             if !ok { t.try_files(handle, now) }
         } else {
-            let done = t.queue.reply(image, place, ok)
+            let done = t.queue.reply(image, place, ok, now)
             if done > 0 { RexWire.release(handle, done.to_u32()) }
         }
     }
@@ -320,6 +347,7 @@ priv fn RexTerminal.transmit(mut t: RexTerminal, handle: u64, packet: RexPacket)
 priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width: u64, height: u64, bgra: [u8]) -> bool needs { RexWire, std.sys.Clock } {
     if !t.matches_layout(sz) { return true }
     t.pane.slots = t.queue.room()
+    t.pane.raw_shm = t.video_active && !t.pane.temporary && t.queue.rtt_ms < 8
     if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return false }
     // Only an actual replacement supersedes an unsent scroll. At the end
     // of a list the scene can stay idle after one more wheel event.
@@ -371,6 +399,8 @@ pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, g
     fn start(text_only: bool) -> bool { std.sync.Mutex.with(terminal, { mut t => t.start(handle, text_only) }) }
     fn read_input(wait_ms: i32) -> RexInput { std.sync.Mutex.with(terminal, { mut t => t.hear(handle, wait_ms) }) }
     fn ready() -> RexReady { std.sync.Mutex.with(terminal, { t => if t.display == .Pixels && (t.pane.waiting != 0 || t.queue.room() == 0) { .Waiting } else { t.display } }) }
+    fn rtt_ms() -> u64 { std.sync.Mutex.with(terminal, { t => t.queue.rtt_ms }) }
+    fn set_video(active: bool) { std.sync.Mutex.with(terminal, { mut t => t.video_active = active }) }
     fn wait_ns(limit: u64) -> u64 {
         let .Some(until) = std.sync.Mutex.with(terminal, { t => t.draft_due() }) else { return limit }
         let now = std.sys.Clock.now()

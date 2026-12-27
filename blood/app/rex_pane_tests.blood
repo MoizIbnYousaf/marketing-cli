@@ -536,6 +536,8 @@ priv layer TestRexSurface(sz: RexSize): RexSurface, TestSurfaceCtrl {
     fn read_input(_wait_ms: i32) -> RexInput { RexInput {} }
     fn sources() -> Vec<i32> { [] }
     fn ready() -> RexReady { std.sync.Mutex.with(state, { s => s.ready }) }
+    fn rtt_ms() -> u64 { 0 }
+    fn set_video(_active: bool) {}
     fn wait_ns(limit: u64) -> u64 { limit }
     fn write_frame(width: u64, height: u64, _bgra: [u8]) -> bool {
         std.sync.Mutex.with(state, { mut s => s.frames += 1; s.last_w = width; s.last_h = height })
@@ -632,5 +634,73 @@ test "InRexPane routes file picker and date cancel inline with zero AppKit popup
         assert std.text.from_utf8_lossy(buf[0..n]) == "Line one\nLine two"
         MacView.close()
         assert MacView.words(0, mut buf) == 0
+    }
+}
+
+test "in-place Kitty a=f patch updates exact video sub-rect with zero placement churn and raw local SHM" {
+    let dec = RexDecoder {}
+    rex_line(mut dec, "\u{1b}_Gi=7098;OK\u{1b}\\")
+    assert dec.replies == [(REX_PATCH_PROBE, 0, true)]
+
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let sz = rex_size(80, 24, 640, 384, 1)
+        let pane = RexPane { can_patch: true }
+        let pixels = Vec.filled<u8>(640 * 384 * 4, 240)
+        for y in 0..384 {
+            for x in 0..640 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = ((x + y) % 256).to_u8()
+                pixels[off + 1] = ((x * 2 + y) % 256).to_u8()
+                pixels[off + 2] = ((y * 3) % 256).to_u8()
+            }
+        }
+        let first = pane.frame(handle, sz, 640, 384, pixels, 100)
+        assert first is .Some(p1) && p1.uploads == 1 && p1.body.contains("a=T,")
+        let img_id = pane.visible[0].image
+        let place_id = pane.visible[0].place
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // Mutate only a 120x200 portrait video rectangle at (x=260..380, y=60..260).
+        for y in 60..260 {
+            for x in 260..380 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = ((x * 7 + y * 5) % 256).to_u8()
+                pixels[off + 1] = ((x * 3 + y * 11) % 256).to_u8()
+                pixels[off + 2] = ((x + y * 13) % 256).to_u8()
+            }
+        }
+        // Local SHM raw video mode skips zlib and emits 1 zero-flicker a=f,r=1,X=1 patch.
+        pane.raw_shm = true
+        let .Some(p2) = pane.frame(handle, sz, 640, 384, pixels, 200) else { assert false; return }
+        assert p2.uploads == 1 && p2.uploaded == 200
+        assert p2.bytes == 120 * 200 * 3
+        assert p2.body.contains("a=f,i=$img_id,r=1,X=1,x=260,y=60,t=s,f=24,s=120,v=200,")
+        assert !p2.body.contains("o=z")
+        assert !p2.body.contains("a=d,") && !p2.body.contains("a=T,")
+        assert pane.visible.len() == 1 && pane.visible[0].image == img_id && pane.visible[0].place == place_id
+        assert pane.waiting == img_id && pane.placement == 0
+        assert pane.accept(img_id, 0)
+        RexWire.acked(handle)
+
+        // Remote mode (raw_shm = false) keeps zlib compression (o=z) on the exact same a=f sub-rect.
+        pane.raw_shm = false
+        for y in 60..260 {
+            for x in 260..380 {
+                let off = (y * 640 + x) * 4
+                pixels[off] = 42u8
+                pixels[off + 1] = 84u8
+                pixels[off + 2] = 126u8
+            }
+        }
+        let .Some(p3) = pane.frame(handle, sz, 640, 384, pixels, 300) else { assert false; return }
+        assert p3.body.contains("a=f,i=$img_id,r=1,X=1,x=260,y=60,")
+        assert p3.body.contains(",o=z,") && p3.bytes < 120 * 200 * 3
+        assert pane.accept(img_id, 0)
+        RexWire.acked(handle)
     }
 }

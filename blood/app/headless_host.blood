@@ -187,7 +187,10 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
     let host = HeadlessUi.open(wide.to_u64(), high.to_u64(), std.bytes.of_str("Studio").view_of(), light_kind)
     if host == 0u64 { return 1 }
     // A host already gone has no live surfaces left to release.
-    defer { let _ = HeadlessUi.close(host) }
+    defer {
+        VideoDeck.close()
+        let _ = HeadlessUi.close(host)
+    }
 
     let fonts = o.fonts.clone() ?? own_fonts()
     load_headless_fonts(host, fonts)
@@ -251,7 +254,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         s.report_window(mut session.scene, mut screen_news)
 
         // Wait for events, wake pipe, or next timer.
-        let wait_ms: u64 = if target_frames > 0 || o.is_asked { 2u64 } else if session.scene.wants_frame_now() { 8u64 } else { 50u64 }
+        let wait_ms: u64 = if target_frames > 0 || o.is_asked { 2u64 } else if session.scene.wants_frame_now() { 8u64 } else if (s.video.playing || s.video.want_playing) && (!o.is_rex || RexSurface.ready() == .Pixels) { 16u64 } else { 50u64 }
         let n = if o.is_rex { HeadlessUi.poll_ns(host, RexSurface.wait_ns(wait_ms * 1_000_000), mut evs) } else { HeadlessUi.poll(host, wait_ms, mut evs) }
         if o.is_rex && !pane.hear(host, mut session.scene, mut s, o, mut force_draw) { break }
         if watch != 0u64 && HeadlessUi.rearm_fd(watch) == 0 {
@@ -303,7 +306,10 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         screen.follow(s, talk.port, at.page)
         s.run_pages(talk.port, at.made)
         if at.made is .Some(_) && s.show_plate(mut talk) { force_draw = true }
-        s.lay_video(at.video)
+        if o.is_rex && RexSurface.ready() == .Text { s.stop_video() }
+        let can_upload = !o.is_rex || RexSurface.ready() == .Pixels
+        let rtt = if o.is_rex { RexSurface.rtt_ms() } else { 0u64 }
+        if s.sync_video_hl(host, VideoSync { is_rex: o.is_rex, ready_for_frame: can_upload, rtt_ms: rtt }) { force_draw = true }
         s.lay_words(at.words)
         s.pick_day(at.day)
         s.pick_colour()
@@ -313,6 +319,12 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
 
         s.read_choice()
         for line in heard_views() {
+            if line == "video-frame" {
+                let can_up = !o.is_rex || RexSurface.ready() == .Pixels
+                let rtt_now = if o.is_rex { RexSurface.rtt_ms() } else { 0u64 }
+                if s.sync_video_hl(host, VideoSync { is_rex: o.is_rex, ready_for_frame: can_up, rtt_ms: rtt_now }) { force_draw = true }
+                continue
+            }
             if line.starts_with("picture ") { s.take_picture_hl(host, line); continue }
             if s.open_inline_picker(line) { continue }
             if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }

@@ -5,7 +5,7 @@ namespace studio
 
 /// How large a picture is, and what the window holds of it. Without a width there is nothing to show yet.
 @derive(Copy)
-pub struct Picture { w: f32 = 0.0, h: f32 = 0.0, stamp: u64 = 0, id: ui.ImageId, is: Reading = .Not }
+pub struct Picture { w: f32 = 0.0, h: f32 = 0.0, stamp: u64 = 0, id: ui.ImageId, is: Reading = .Not, duration: f64 = 0.0 }
 
 @derive(Copy, Eq)
 pub enum Reading {
@@ -64,13 +64,18 @@ pub fn Studio.wanted(s: Studio, is_near: bool) -> Vec<Wanted> {
         }
         for id in s.drawn_cards() {
             let .Some(post) = s.post(id) else { continue }
-            let .Some(file) = post.picture() else { continue }
-            if (s.is_open(post) || post.status == .Working) && (!is_near || s.is_card_near(id)) { out.push(large(file, post)) }
+            let .Some(m) = s.media_of(post) else { continue }
+            if (s.is_open(post) || post.status == .Working) && (!is_near || s.is_card_near(id)) { out.push(large_media(m)) }
         }
     } else if here is .Canvas { .. } { out = s.canvas_pictures(is_near) } else if here is .Made { .. } {
         // The list shows them small, and one alone as large as there is room.
-        if s.made() is .Some(m) { if m.kind == "picture" { out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 2 * POST_WIDE, high: 2 * POST_WIDE }) } }
-            else if s.made_now.list is .Some(all) { for m in all.made { if m.kind != "page" { out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 540, high: 540, is_film: m.kind == "video" }) } } }
+        if s.made() is .Some(m) {
+            if m.kind == "picture" || m.kind == "video" {
+                out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 2 * POST_WIDE, high: 2 * POST_WIDE, is_film: m.kind == "video" })
+            }
+        } else if s.made_now.list is .Some(all) {
+            for m in all.made { if m.kind != "page" { out.push(Wanted { name: made_picture(m.path), file: m.path.clone(), wide: 540, high: 540, is_film: m.kind == "video" }) } }
+        }
     } else if here is .Calendar { at } {
         let span = span_of(at, s.clock.today())
         let by = by_day(s.home.posts, s.clock, span.days)
@@ -79,18 +84,23 @@ pub fn Studio.wanted(s: Studio, is_near: bool) -> Vec<Wanted> {
             for idx in by.lookup(day_key(day)) ?? [] {
                 let post = s.home.posts[idx].clone()
                 if seen_ids.contains(post.id) { continue }
-                let .Some(file) = post.picture() else { continue }
+                let .Some(m) = post.media.get_cloned(0) else { continue }
                 let _ = seen_ids.insert(post.id)
-                out.push(thumb(file, post))
+                out.push(thumb_media(m))
             }
         }
     } else if here == .Review {
         if s.review_active_post() is .Some(post) {
-            if s.media_of(post) is .Some(m) { out.push(large(m.path, post)) }
-            for m in post.media { out.push(large(m.path, post)) }
+            let cur = s.media_at(post)
+            if post.media.get_cloned(cur) is .Some(m) { out.push(large_media(m)) }
+            for i in 0..post.media.len() { if i != cur { out.push(large_media(post.media[i])) } }
         }
-        if s.review_next_post() is .Some(next) && next.picture() is .Some(file) { out.push(large(file, next)) }
-    } else if here is .Posts { .. } && s.open_post() is .Some(post) && post.picture() is .Some(file) { out.push(large(file, post)) }
+        if s.review_next_post() is .Some(next) && s.media_of(next) is .Some(m) { out.push(large_media(m)) }
+    } else if here is .Posts { .. } && s.open_post() is .Some(post) {
+        let cur = s.media_at(post)
+        if post.media.get_cloned(cur) is .Some(m) { out.push(large_media(m)) }
+        for i in 0..post.media.len() { if i != cur { out.push(large_media(post.media[i])) } }
+    }
     out
 }
 
@@ -98,8 +108,8 @@ fn Wanted.path_in(w: Wanted, folder: str) -> str { if w.is_whole { w.file.clone(
 priv fn small_file(name: str, file: str) -> Wanted { Wanted { name: name.clone(), file: file.clone(), wide: 2 * ALONG.to_u32(), high: 2 * ALONG.to_u32(), is_whole: true } }
 /// Whatever else stands in the talk leads to no file.
 priv fn is_spoken_name(name: str) -> bool { core.requests.is_picture(name) }
-priv fn large(file: str, post: Post) -> Wanted { Wanted { name: file.clone(), file: file.clone(), wide: POST_WIDE, high: POST_HIGH, is_film: post.is_film() } }
-priv fn thumb(file: str, post: Post) -> Wanted { Wanted { name: file.clone(), file: file.clone(), wide: THUMB_WIDE, high: THUMB_HIGH, is_film: post.is_film() } }
+priv fn large_media(m: Media) -> Wanted { Wanted { name: m.path.clone(), file: m.path.clone(), wide: POST_WIDE, high: POST_HIGH, is_film: m.kind == "video" } }
+priv fn thumb_media(m: Media) -> Wanted { Wanted { name: m.path.clone(), file: m.path.clone(), wide: THUMB_WIDE, high: THUMB_HIGH, is_film: m.kind == "video" } }
 
 priv fn Studio.is_card_near(s: Studio, id: u64) -> bool {
     if s.near.len() > 0 { s.near.contains(id) } else if s.desk.cards.find_index({ c => c == id }) is .Some(at) { at < FIRST_CARDS } else { false }
@@ -129,11 +139,16 @@ pub fn Studio.measure_pictures(mut s: Studio) needs { Disk } {
 }
 
 /// A film says how large it is only once its first picture was read.
-pub fn Studio.measured(mut s: Studio, name: str, stamp: u64, w: f32, h: f32) {
+pub fn Studio.measured(mut s: Studio, name: str, stamp: u64, w: f32, h: f32, duration: f64 = 0.0) {
     let _ = s.measuring.remove(name)
     let is_there = stamp != 0 && (w > 0.0 || s.films.contains(name))
-    let id = if s.pictures.lookup(name) is .Some(p) { p.id } else { ui.ImageId.none() }
-    let _ = s.pictures.insert(name.clone(), Picture { w, h, stamp, id, is: if is_there { .Not } else { .Lost } })
+    let prev = s.pictures.lookup(name)
+    let id = if prev is .Some(p) { p.id } else { ui.ImageId.none() }
+    let prev_stamp = if prev is .Some(p) { p.stamp } else { 0u64 }
+    let _ = s.pictures.insert(name.clone(), Picture { w, h, stamp, id, is: if is_there { .Not } else { .Lost }, duration })
+    if stamp != 0 && prev_stamp != 0 && stamp != prev_stamp {
+        s.note_video_file_changed(name, stamp)
+    }
     s.news += 1
 }
 

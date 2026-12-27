@@ -31,6 +31,7 @@
 #define RX_LIMIT (64U * 1024U * 1024U)
 #define RX_SHM 1
 #define RX_TEMP 2
+#define RX_RAW 4
 #define RX_STEM "mktg-rx-"
 #define RX_TEMP_STEM "tty-graphics-protocol-mktg-"
 
@@ -61,6 +62,8 @@ typedef struct {
     RxColumn history[3];
     size_t rgb_cap;
     uint32_t width, height, left, right;
+    uint32_t patch_cols;
+    uint32_t patch_box[3][5]; // [col, x, y, w, h] for each in-place dirty column
     uint64_t *hashes;
     int32_t *index, *next;
     size_t buckets;
@@ -336,12 +339,25 @@ uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
                           uint32_t stride, uint32_t left, uint32_t width,
                           int32_t mode, uint8_t *out, uint64_t cap) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
+    int medium = mode & 3;
+    bool raw = (mode & RX_RAW) != 0;
     if (!r || !bgra || !len || len % 4 || len/4 > RX_LIMIT || !out || cap < 192 ||
-        r->used >= RX_SLOTS || (mode != RX_SHM && mode != RX_TEMP)) return 0;
+        r->used >= RX_SLOTS || (medium != RX_SHM && medium != RX_TEMP)) return 0;
     if (!stride || !width || width > stride || left > stride - width || (len/4) % stride) return 0;
     size_t rows = (size_t)(len / 4) / stride;
     size_t n = rows * width * 3;
-    size_t work = n * 2u;
+    RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
+    if (raw && medium == RX_SHM) {
+        // Fast local SHM video path: NEON BGRA->RGB24 directly into mapped SHM, zero zlib or extra copy.
+        if (!r->shm || !rx_grow(r, s, n)) return 0;
+        if (stride == width) rx_rgb24(bgra, s->base, (size_t)(len/4));
+        else for (size_t y = 0; y < rows; ++y)
+            rx_rgb24(bgra + 4 * (y * stride + left), s->base + 3 * y * width, width);
+        if (!rx_alias(r, s, (char *)out)) return 0;
+        ++r->used;
+        return n;
+    }
+    size_t work = raw ? n : (n * 2u);
     if (work > r->rgb_cap) {
         uint8_t *p = realloc(r->rgb, work);
         if (!p) return 0;
@@ -351,17 +367,17 @@ uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
     if (stride == width) rx_rgb24(bgra, r->rgb, (size_t)(len/4));
     else for (size_t y = 0; y < rows; ++y)
         rx_rgb24(bgra + 4 * (y * stride + left), r->rgb + 3 * y * width, width);
-    size_t bytes = rx_pack(r, r->rgb, n, r->rgb + n);
-    RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
-    if (mode == RX_SHM) {
+    const uint8_t *payload = raw ? r->rgb : (r->rgb + n);
+    size_t bytes = raw ? n : rx_pack(r, r->rgb, n, r->rgb + n);
+    if (medium == RX_SHM) {
         if (!r->shm || !rx_grow(r, s, bytes)) return 0;
-        memcpy(s->base, r->rgb + n, bytes);
+        memcpy(s->base, payload, bytes);
         if (!rx_alias(r, s, (char *)out)) return 0;
     } else {
         snprintf(s->tmp, sizeof s->tmp, "/tmp/" RX_TEMP_STEM "%d-XXXXXX", (int)getpid());
         int fd = mkstemp(s->tmp);
         if (fd < 0) { s->tmp[0] = 0; return 0; }
-        bool ok = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && rx_all(fd, r->rgb + n, bytes);
+        bool ok = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && rx_all(fd, payload, bytes);
         if (close(fd) || !ok) { rx_release(s); return 0; }
         strcpy((char *)out, s->tmp);
     }
@@ -515,11 +531,44 @@ int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, uint32_t pit
     }
     // Fixed margins need neither a staged copy nor a second allocation.
     // Pack the moving column contiguously so swapping it costs one pointer.
+    r->patch_cols = 0;
+    bool can_patch = !fresh && !tentative;
+    uint32_t pcount = 0;
     for (size_t col = 0; col < columns; ++col) {
         size_t span = cuts[col+1] - cuts[col], bytes = 4 * span;
         RxColumn *history = &r->history[col];
         rx_match_column(r, p, stride, out + col*h, col, columns, cuts[col], span, fresh);
         if (!history->changed) continue;
+        if (can_patch) {
+            uint32_t dmin_x = (uint32_t)span, dmax_x = 0, dmin_y = h, dmax_y = 0;
+            for (size_t y = 0; y < h; ++y) {
+                int32_t m = out[col*h + y];
+                if (m == (int32_t)y) continue;
+                if (m >= 0) { can_patch = false; break; }
+                const uint32_t *cur = (const uint32_t *)(p + y * stride + cuts[col] * 4);
+                const uint32_t *prev = (const uint32_t *)(history->visible + y * bytes);
+                size_t lx = 0;
+                while (lx < span && cur[lx] == prev[lx]) ++lx;
+                if (lx < span) {
+                    size_t rx = span - 1;
+                    while (rx > lx && cur[rx] == prev[rx]) --rx;
+                    if ((uint32_t)lx < dmin_x) dmin_x = (uint32_t)lx;
+                    if ((uint32_t)rx > dmax_x) dmax_x = (uint32_t)rx;
+                    if ((uint32_t)y < dmin_y) dmin_y = (uint32_t)y;
+                    if ((uint32_t)y > dmax_y) dmax_y = (uint32_t)y;
+                }
+            }
+            if (can_patch && dmin_x <= dmax_x && dmin_y <= dmax_y && pcount < 3u) {
+                r->patch_box[pcount][0] = (uint32_t)col;
+                r->patch_box[pcount][1] = dmin_x;
+                r->patch_box[pcount][2] = dmin_y;
+                r->patch_box[pcount][3] = dmax_x - dmin_x + 1u;
+                r->patch_box[pcount][4] = dmax_y - dmin_y + 1u;
+                pcount++;
+            } else {
+                can_patch = false;
+            }
+        }
         if (tentative && !history->draft) {
             history->draft = malloc(h * bytes);
             if (!history->draft) return 0;
@@ -530,9 +579,21 @@ int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, uint32_t pit
             memcpy(dest + y * bytes, p + y * stride + cuts[col] * 4, bytes);
         }
     }
+    if (can_patch && pcount > 0u) r->patch_cols = pcount;
     if (tentative) r->draft_ready = true;
     else rx_publish_rows(r);
     return 1;
+}
+
+// Returns the number of in-place dirty columns (0..3) and packs [col, x, y, w, h] * count
+// into `out` when the last non-tentative columns() call had pure in-place changes (no scroll shift).
+int32_t studio_rex_dirty_box(uint64_t handle, uint32_t *out, uint64_t cap) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (!r || r->patch_cols == 0u || !out || cap < (uint64_t)r->patch_cols * 5u) return 0;
+    for (uint32_t i = 0; i < r->patch_cols; ++i) {
+        for (uint32_t k = 0; k < 5u; ++k) out[i * 5u + k] = r->patch_box[i][k];
+    }
+    return (int32_t)r->patch_cols;
 }
 
 int32_t studio_rex_rows(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,

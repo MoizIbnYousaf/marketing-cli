@@ -70,8 +70,6 @@ pub layer InRexPane: MacView needs { Views } {
     fn made_keys(_place: u32, _into: bool) {}
     fn made_drop(_place: u32) {}
     fn made_hear(mut _into: [u8]) -> u64 { 0 }
-    fn video_show(_path: [u8], _x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {}
-    fn video_hide() {}
 }
 
 /// Opens a Metal offscreen `ui.Window` matching `sz` (1x, 2x, or 3x) with all 10 Studio fonts.
@@ -144,6 +142,8 @@ priv fn reset_picture_ids(mut s: Studio) {
             let _ = s.pictures.insert(name.clone(), Picture { id: ui.ImageId.none(), is: .Not, ..p })
         }
     }
+    s.video.image_id = ui.ImageId.none()
+    s.video.frame_seq = 0
 }
 
 priv fn apply_mac_rex_resize(
@@ -218,6 +218,7 @@ pub fn MacRexPane.show(
     s: Studio,
 ) -> bool needs { RexSurface, ui.WindowHost } {
     if !p.report(s) { return false }
+    RexSurface.set_video(s.video.playing || s.video.want_playing)
     match RexSurface.ready() {
         .Closed => return false
         .Waiting => return true
@@ -276,6 +277,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
     let rex_wakes: Vec<ui.FdWake> = []
     let views_wake: Vec<ui.FdWake> = []
     defer {
+        VideoDeck.close()
         close_wakes(mut rex_wakes)
         close_wakes(mut views_wake)
         window.close()
@@ -315,7 +317,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
 
         let state = RexSurface.ready()
         if state == .Closed { return 1 }
-        let wait_ms: u64 = if state == .Waiting { 25u64 } else if state != .Text && session.scene.wants_frame_now() { 8u64 } else { 50u64 }
+        let wait_ms: u64 = if state == .Waiting { 25u64 } else if state != .Text && session.scene.wants_frame_now() { 8u64 } else if state == .Pixels && (s.video.playing || s.video.want_playing) { 16u64 } else { 50u64 }
         let wait_ns = RexSurface.wait_ns(wait_ms * 1_000_000)
         let poll_ms: u64 = if wait_ns == 0 { 0u64 } else { (wait_ns + 999_999) / 1_000_000 }
         let n = window.poll(poll_ms, mut evs)
@@ -350,11 +352,16 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             force_draw = true
         }
         let text_mode = RexSurface.ready() == .Text
+        if text_mode {
+            s.stop_video()
+            let _ = s.sync_video_window(mut window, VideoSync { is_rex: true, ready_for_frame: false, rtt_ms: 0 })
+        }
         let quit_input = for e in input.events {
             if text_mode {
                 if !pane.radar.input(e, mut s, pane.size) { break true }
                 continue
             }
+            if e is .Cancel { s.pause_video() }
             if e is .Key { key: .Char { ch: 113 }, mods } && (mods == ui.Mods {}) && session.scene.eph.caret is .None && !s.is_typing && s.desk.draft is .None {
                 break true
             }
@@ -381,6 +388,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             return 1
         }
         for line in view_lines {
+            if line == "video-frame" { continue }
             if line.starts_with("picture ") { s.take_picture(mut window, line); continue }
             if s.open_inline_picker(line) { continue }
             // Remaining lines belong to editor, date, colour, or file dialogs.
@@ -400,6 +408,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             let at = s.look_around_scene(mut session.scene)
             s.measure_pictures()
             s.ask_pictures(mut window)
+            if s.sync_video_window(mut window, VideoSync { is_rex: true, ready_for_frame: RexSurface.ready() == .Pixels, rtt_ms: RexSurface.rtt_ms() }) { force_draw = true }
             s.lay_words(at.words)
             s.pick_day(at.day)
             s.pick_colour()

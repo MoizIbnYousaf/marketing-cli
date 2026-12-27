@@ -1,0 +1,444 @@
+/// End-to-end tests for unified inline video playback across Home/Posts, Review Stage,
+/// Calendar, and Made for you, including Review `.Select` pass-through, timestamped markups,
+/// carousel index >= 1 playback, auto-pause/teardown, hot-reload, and real macOS mp4/webm decode.
+namespace studio
+
+priv fn video_scene_step(mut s: Studio, mut scene: ui.Scene<Msg>) {
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let _ = s.look_around_scene(mut scene)
+}
+
+priv fn click_node(mut s: Studio, mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(r) = scene.rect_of(id) else { return false }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    s.do_by_hand(mut scene, .Move { x: cx, y: cy })
+    s.do_by_hand(mut scene, .Down { x: cx, y: cy })
+    s.do_by_hand(mut scene, .Up { x: cx, y: cy })
+    video_scene_step(mut s, mut scene)
+    true
+}
+
+priv fn video_review_fixture() -> Studio {
+    let p1 = post(10, .NeedsYou, [
+        version("instagram", "Launch reel on Instagram"),
+        version("tiktok", "Launch reel on TikTok"),
+        version("youtube", "Launch reel on YouTube"),
+    ])
+    p1.title = "Product launch reel"
+    p1.due_at = .Some("2026-12-25T10:00:00Z")
+    p1.media = [
+        Media { path: "marketing/reel.mp4", kind: "video", alt: "Launch reel" },
+        Media { path: "marketing/still.png", kind: "image", alt: "Cover still" },
+    ]
+
+    let p2 = post(11, .NeedsYou, [version("x", "Carousel with video on slide 2")])
+    p2.title = "Carousel slide video"
+    p2.due_at = .Some("2026-12-26T10:00:00Z")
+    p2.media = [
+        Media { path: "marketing/slide-0.png", kind: "image", alt: "Intro image" },
+        Media { path: "marketing/slide-1.webm", kind: "video", alt: "Demo video" },
+    ]
+
+    let s = answered([p1, p2])
+    s.home.project.name = "Harbor Coffee"
+    s.home.project.root = .Some("/tmp/project")
+    let _ = s.pictures.insert("marketing/reel.mp4", Picture { w: 1080.0, h: 1920.0, stamp: 100, id: ui.ImageId { raw: 1 }, is: .Held, duration: 15.0 })
+    let _ = s.pictures.insert("marketing/still.png", Picture { w: 1080.0, h: 1080.0, stamp: 101, id: ui.ImageId { raw: 2 }, is: .Held })
+    let _ = s.pictures.insert("marketing/slide-0.png", Picture { w: 1200.0, h: 900.0, stamp: 102, id: ui.ImageId { raw: 3 }, is: .Held })
+    let _ = s.pictures.insert("marketing/slide-1.webm", Picture { w: 1280.0, h: 720.0, stamp: 103, id: ui.ImageId { raw: 4 }, is: .Held, duration: 8.5 })
+    s.path = "/review"
+    s.arrive()
+    s
+}
+
+test "video timecodes, rate cycle, quality tiers, and tick snapping behave accurately" {
+    assert format_mm_ss(0.0) == "00:00"
+    assert format_mm_ss(4.2) == "00:04"
+    assert format_mm_ss(65.9) == "01:05"
+    assert format_mm_ss(-3.0) == "00:00"
+    assert format_at_sec(0.0) == "0:00.0"
+    assert format_at_sec(4.2) == "0:04.2"
+    assert format_at_sec(65.94) == "1:05.9"
+
+    assert parse_at_sec_tag("Video [at 0:04.2], 40% from the left, 50% from the top") == .Some(4.2)
+    assert parse_at_sec_tag("Video [at 1:05.9], 10% from the left, 20% from the top") == .Some(65.9)
+    assert parse_at_sec_tag("Picture, 40% from the left, 50% from the top") is .None
+
+    let r = 1.0
+    r = next_video_rate(r); assert format_video_rate(r) == "1.25x"
+    r = next_video_rate(r); assert format_video_rate(r) == "1.5x"
+    r = next_video_rate(r); assert format_video_rate(r) == "2x"
+    r = next_video_rate(r); assert format_video_rate(r) == "0.5x"
+    r = next_video_rate(r); assert format_video_rate(r) == "1x"
+
+    assert video_quality_for(.Native, 0) == VideoQuality { max_w: 1280, max_h: 720, max_fps: 60 }
+    assert video_quality_for(.LocalRex, 2) == VideoQuality { max_w: 960, max_h: 540, max_fps: 30 }
+    assert video_quality_for(.LocalRex, 25) == VideoQuality { max_w: 640, max_h: 360, max_fps: 15 }
+    assert video_quality_for(.RemoteRex, 5) == VideoQuality { max_w: 640, max_h: 360, max_fps: 15 }
+    assert video_quality_for(.RemoteRex, 80) == VideoQuality { max_w: 480, max_h: 270, max_fps: 10 }
+
+    // Click within 8pt of the 4.0s tick on a 10.0s, 200pt track (tick at x=80.0).
+    assert snap_mark_sec([4.0, 8.0], 10.0, 200.0, 84.0) == .Some(4.0)
+    assert snap_mark_sec([4.0, 8.0], 10.0, 200.0, 120.0) is .None
+}
+
+test "carousel index >= 1 video playback resolves media[idx], guards path traversal, and stops on slide change" {
+    let s = video_review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    let p = s.post(11) ?? post(11, .NeedsYou, [])
+    // Slide 0 is an image; slide 1 is a .webm video.
+    assert !s.is_film(p)
+    on(mut s, .Review { what: .MediaStep { post: 11, by: 1 } }, mut cmds)
+    assert s.media_at(p) == 1
+    assert s.is_film(p)
+
+    on(mut s, .Video { what: .PlayPost { post: 11, media_idx: 1 } }, mut cmds)
+    assert s.video.owner == (.Post { post: 11, media_idx: 1 })
+    assert s.video.want_playing
+    assert s.video_path() == .Some("/tmp/project/marketing/slide-1.webm")
+
+    // Stepping carousel back to slide 0 cleanly stops playback.
+    on(mut s, .Review { what: .MediaStep { post: 11, by: -1 } }, mut cmds)
+    assert s.media_at(p) == 0
+    assert !s.video.is_active()
+
+    // Reject paths attempting directory escape.
+    s.home.posts[1].media[1].path = "../secret.mp4"
+    on(mut s, .Video { what: .PlayPost { post: 11, media_idx: 1 } }, mut cmds)
+    assert !s.video.is_active()
+}
+
+test "Review Select mode passes clicks directly to Play, video transport controls, and < 1/N > carousel arrows" {
+    let s = video_review_fixture()
+    let scene = ui.Scene.open<Msg>(2_000, 1280.0, 900.0)
+    video_scene_step(mut s, mut scene)
+
+    let card = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "review", "stage", "deck-scroll", "deck-center", "arena", "deck-offset", "card-stack", "front-pad", "active-card"])
+    let seen = under(card, ["preview", "seen"])
+    let play_btn = under(seen, ["media", "stage", "play"])
+    let next_btn = under(seen, ["media", "stage", "one-of", "shape", "next-media"])
+
+    // Clicking Play in Select mode starts inline playback instead of being swallowed by swipe layer.
+    assert s.review.tool == .Select
+    assert click_node(mut s, mut scene, play_btn)
+    assert s.video.owner == (.Post { post: 10, media_idx: 0 })
+    assert s.video.want_playing
+    assert s.video.duration_sec == 15.0
+
+    // Inline transport bar renders with Play/Pause, Rate, Loop, and Scrub controls clickable in Select mode.
+    let bar = under(seen, ["media", "video-bar"])
+    assert scene.rect_of(bar) is .Some(_)
+    assert click_node(mut s, mut scene, bar.child("video-play"))
+    assert !s.video.want_playing
+
+    // Cycling playback rate directly in Select mode.
+    assert click_node(mut s, mut scene, bar.child("video-rate"))
+    assert format_video_rate(s.video.rate) == "1.25x"
+
+    // Clicking Loop toggle directly in Select mode.
+    assert s.video.looping
+    assert click_node(mut s, mut scene, bar.child("video-loop"))
+    assert !s.video.looping
+
+    // Clicking `>` carousel arrow advances slide 0 -> 1 and cleanly stops video playback.
+    assert click_node(mut s, mut scene, next_btn)
+    let p = s.post(10) ?? post(10, .NeedsYou, [])
+    assert s.media_at(p) == 1
+    assert !s.video.is_active()
+
+    // Clicking `<` returns to slide 0.
+    let prev_btn = under(seen, ["media", "one-of", "shape", "prev-media"])
+    assert click_node(mut s, mut scene, prev_btn)
+    assert s.media_at(p) == 0
+}
+
+test "Review video markups auto-pause playback, record at_sec, format [at M:SS.t], and forward transport clicks" {
+    let s = video_review_fixture()
+    let scene = ui.Scene.open<Msg>(2_000, 1280.0, 900.0)
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Start playing video at 4.2s.
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    s.video.pos_sec = 4.2
+    s.video.duration_sec = 15.0
+    video_scene_step(mut s, mut scene)
+
+    // Switch to Pin tool and click the video frame -> auto-pauses and stamps at_sec = 4.2.
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    video_scene_step(mut s, mut scene)
+    on(mut s, .Review { what: .StageDown { x: 120.0, y: 140.0, w: 300.0, h: 420.0 } }, mut cmds)
+    assert !s.video.want_playing
+    let marks1 = s.marks_for(10, "instagram")
+    assert marks1.len() == 1 && marks1[0].at_sec == .Some(4.2)
+
+    // Resume playback at 7.5s, switch to Box tool and drag -> auto-pauses and stamps at_sec = 7.5.
+    on(mut s, .Video { what: .TogglePlay }, mut cmds)
+    assert s.video.want_playing
+    s.video.pos_sec = 7.5
+    on(mut s, .Review { what: .Tool { which: .Box } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 40.0, y: 60.0, w: 300.0, h: 420.0 } }, mut cmds)
+    assert !s.video.want_playing
+    on(mut s, .Review { what: .StageMove { x: 180.0, y: 200.0, w: 300.0, h: 420.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageUp { x: 180.0, y: 200.0, w: 300.0, h: 420.0 } }, mut cmds)
+
+    let all_marks = s.marks_for(10, "instagram")
+    assert all_marks.len() == 2
+    assert all_marks[1].at_sec == .Some(7.5)
+
+    let summary = format_markup_summary("instagram", all_marks)
+    assert summary.contains("Pin 1 at (40%, 33%) [at 0:04.2]")
+    assert summary.contains("Box 2 (13%, 14% to 60%, 48%) [at 0:07.5]")
+    let combined = compose_review_feedback("Tighten hook pacing", "instagram", all_marks)
+    assert combined.starts_with("Tighten hook pacing\n\n") && combined.contains("[at 0:04.2]")
+
+    // Clicking Play or Scrub tick in markup mode routes to the control without placing stray markups.
+    video_scene_step(mut s, mut scene)
+    assert s.review.controls.video_play is .Some(_)
+    if s.review.controls.video_play is .Some(r) {
+        on(mut s, .Review { what: .StageDown { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5, w: s.review.stage_w, h: s.review.stage_h } }, mut cmds)
+    }
+    assert s.video.want_playing
+    assert s.marks_for(10, "instagram").len() == 2
+
+    // Clicking near the 4.2s golden tick on the scrub bar in markup mode jumps & pauses straight to 4.2s.
+    if s.review.controls.video_scrub is .Some(b) {
+        let frac: f64 = 4.2 / 15.0
+        let tx = b.x + frac.to_f32() * b.w
+        on(mut s, .Review { what: .StageDown { x: tx, y: b.y + b.h * 0.5, w: s.review.stage_w, h: s.review.stage_h } }, mut cmds)
+    }
+    assert !s.video.want_playing
+    assert std.f64.abs(s.video.pos_sec - 4.2) < 0.05
+    assert s.marks_for(10, "instagram").len() == 2
+
+    // Image posts do not attach video timestamps to markups.
+    on(mut s, .Review { what: .MediaStep { post: 10, by: 1 } }, mut cmds)
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 100.0, y: 100.0, w: 300.0, h: 420.0 } }, mut cmds)
+    let img_mark = s.marks_for(10, "instagram")[2].clone()
+    assert img_mark.at_sec is .None
+    assert !format_markup_summary("instagram", [img_mark]).contains("[at ")
+}
+
+test "video auto-pauses and tears down across navigation, Review transitions, visibility loss, focus-out, and hot-reload" {
+    let s = video_review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+
+    // 1. Navigation (.Go) stops video completely.
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    assert s.video.want_playing
+    on(mut s, .Go { to: "/calendar" }, mut cmds)
+    assert !s.video.is_active() && !s.video.want_playing
+
+    // 2. Review step / platform switch / deck switch stop or pause cleanly.
+    on(mut s, .Go { to: "/review" }, mut cmds)
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    on(mut s, .Review { what: .Platform { idx: 1 } }, mut cmds)
+    assert !s.video.want_playing
+
+    on(mut s, .Video { what: .TogglePlay }, mut cmds)
+    assert s.video.want_playing
+    on(mut s, .Review { what: .Step { by: 1 } }, mut cmds)
+    assert !s.video.is_active()
+
+    on(mut s, .Review { what: .Step { by: -1 } }, mut cmds)
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    on(mut s, .Review { what: .Park }, mut cmds)
+    assert !s.video.is_active()
+
+    // 3. Scrolled off-screen (!visible) pauses playback once it has been shown.
+    on(mut s, .Review { what: .Deck { which: .ReviewPile } }, mut cmds)
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    s.check_video_visibility(.Some(ui.engine.SurfacePlacement { slot_id: VIDEO_PLACE, rect: ui.Rect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 }, radii: ui.CornerRadii.zero(), clip: ui.Rect.zero(), visible: true, overlay: false }))
+    assert s.video.want_playing && s.video.was_shown
+    s.check_video_visibility(.Some(ui.engine.SurfacePlacement { slot_id: VIDEO_PLACE, rect: ui.Rect { x: 0.0, y: -500.0, w: 300.0, h: 200.0 }, radii: ui.CornerRadii.zero(), clip: ui.Rect.zero(), visible: false, overlay: false }))
+    assert !s.video.want_playing
+
+    // 4. Terminal focus-out (CSI O) decodes to .Cancel, which hosts use to pause video.
+    let dec = RexDecoder {}
+    dec.feed(std.bytes.of_str("\u{1b}[O").view_of(), 2, 100)
+    let evs = dec.take().events
+    assert evs.len() == 1 && evs[0] is .Cancel
+
+    // 5. Live v2 hot-reload marks active video for seamless reopen when file stamp changes on disk.
+    on(mut s, .Video { what: .PlayPost { post: 10, media_idx: 0 } }, mut cmds)
+    s.video.opened_stamp = 100
+    s.measured("marketing/reel.mp4", 202, 1080.0, 1920.0, 18.0)
+    assert s.video.need_reload
+}
+
+test "Made for you video renders inline player with zero raw-MP4 web load, Play tile badge, and [at M:SS.t] comments" {
+    let vid_tile = Made { id: "v1", path: "marketing/demo.mp4", kind: "video", name: "Launch Cut", changed_at: "2026-12-23T14:30:00Z" }
+    let vid_open = MadeOpen { id: "v1", path: "marketing/demo.mp4", kind: "video", name: "Launch Cut", changed_at: "2026-12-23T14:30:00Z", version: "v1", frame: "" }
+    let s = studio()
+    s.home.project.root = .Some("/tmp/project")
+    s.made_now.list = .Some(MadeList { made: [vid_tile] })
+    let _ = s.made_now.known.insert("v1", vid_open.clone())
+    let _ = s.pictures.insert(made_picture("marketing/demo.mp4"), Picture { w: 1920.0, h: 1080.0, stamp: 55, id: ui.ImageId { raw: 9 }, is: .Held, duration: 12.0 })
+
+    // 1. /made grid shows video badge and duration pill.
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/made" }, mut cmds)
+    let grid_said = all_said(s, 1280.0)
+    assert grid_said.contains("Video")
+    assert grid_said.contains("00:12")
+
+    // 2. /made/v1 never requests raw MP4 in WKWebView/litehtml (`made_wants` is empty).
+    on(mut s, .Go { to: "/made/v1" }, mut cmds)
+    s.arrive()
+    assert s.made_wants() == Wants {}
+
+    // 3. /made/v1 renders the inline player and transport bar (never blank stage), plus Muted (remote) badge.
+    s.open_made_video(vid_open, true)
+    s.video.pos_sec = 4.2
+    s.video.duration_sec = 12.0
+    s.video.remote_muted = true
+    let scene = ui.Scene.open<Msg>(2_000, 1280.0, 860.0)
+    video_scene_step(mut s, mut scene)
+    assert s.made_now.stage is .Some(_)
+    let said = all_said(s, 1280.0)
+    assert said.contains("Muted (remote)")
+    assert said.contains("00:04 / 00:12")
+
+    // 4. Clicking on a video frame auto-pauses and opens timestamped point-and-comment.
+    on(mut s, .Made { what: .PressVideo { x: 240.0, y: 180.0, across: 0.42, down: 0.35 } }, mut cmds)
+    assert !s.video.want_playing
+    assert s.made_now.about is .Some(a) && a.label == "Video [at 0:04.2], 42% from the left, 35% from the top"
+    assert s.made_meant() is .Some(meant) && meant.label.contains("[at 0:04.2]")
+}
+
+test "Calendar shows poster thumbnail, Play glyph, and duration pill for video posts" {
+    let p = post(21, .NeedsYou, [version("youtube", "Launch film")])
+    p.title = "Launch film"
+    p.due_at = .Some("2026-12-25T15:00:00Z")
+    p.media = [Media { path: "marketing/film.mp4", kind: "video", alt: "Film" }]
+    let s = answered([p])
+    s.home.project.name = "Harbor Coffee"
+    let _ = s.pictures.insert("marketing/film.mp4", Picture { w: 1920.0, h: 1080.0, stamp: 77, id: ui.ImageId { raw: 5 }, is: .Held, duration: 24.0 })
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: "/calendar" }, mut cmds)
+    let said = all_said(s, 1280.0)
+    assert said.contains("Launch film")
+    assert said.contains("00:24")
+}
+
+test "macOS native VideoDeck decodes real silent mp4 and webm frames and fast duration" {
+    if !std.os.macos() { return }
+    provide { std.sys.Host, VideoDeck, Sizes, Views } {
+        let ffmpeg = if std.sys.Fs.exists("/opt/homebrew/bin/ffmpeg") ?? false { "/opt/homebrew/bin/ffmpeg" }
+            else if std.sys.Fs.exists("/usr/local/bin/ffmpeg") ?? false { "/usr/local/bin/ffmpeg" }
+            else { "" }
+        if ffmpeg.is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("mktg-vid-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let mp4 = "${tmp.path()}/clip.mp4"
+        let webm = "${tmp.path()}/clip.webm"
+        let portrait = "${tmp.path()}/reel916.mp4"
+        // Silent synthetic testsrc2 videos (zero audio/music).
+        let c1 = std.sys.command(ffmpeg)
+        for a in ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=1", "-pix_fmt", "yuv420p", "-c:v", "libx264", mp4.clone()] { std.sys.arg(mut c1, a) }
+        let _ = std.sys.Process.run(c1)?
+        let c2 = std.sys.command(ffmpeg)
+        for a in ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=1", "-c:v", "libvpx", "-b:v", "200k", webm.clone()] { std.sys.arg(mut c2, a) }
+        let _ = std.sys.Process.run(c2)?
+        let portrait_raw = "${tmp.path()}/reel916-raw.mp4"
+        let c3 = std.sys.command(ffmpeg)
+        for a in ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15:duration=1", "-pix_fmt", "yuv420p", "-c:v", "libx264", portrait_raw.clone()] { std.sys.arg(mut c3, a) }
+        let _ = std.sys.Process.run(c3)?
+        let c4 = std.sys.command(ffmpeg)
+        for a in ["-y", "-v", "error", "-display_rotation", "90", "-i", portrait_raw.clone(), "-c", "copy", portrait.clone()] { std.sys.arg(mut c4, a) }
+        let _ = std.sys.Process.run(c4)?
+
+        // Fast zero-fork moov->mvhd duration on mp4 and ffprobe duration on webm.
+        let d_mp4 = Sizes.duration(std.bytes.of_str(mp4).view_of())
+        let d_webm = Sizes.duration(std.bytes.of_str(webm).view_of())
+        assert d_mp4 >= 0.8 && d_mp4 <= 1.3
+        assert d_webm >= 0.8 && d_webm <= 1.3
+
+        // Wait on the real Views wakeup pipe (zero sleep; verifies video-frame & picture wakeups).
+        let bell = std.sys.Poll.open()?
+        defer { let _ = (try std.sys.Poll.close(mut bell)).ok() }
+        std.sys.Poll.register(mut bell, Views.open(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        let _ = heard_views()
+
+        // Verify AVFoundation MP4 decode -> RGBA frame -> seek -> step -> rate -> close.
+        assert VideoDeck.open(std.bytes.of_str(mp4).view_of(), 320, 240, 15, true, false, false)
+        let meta: [f64; 6] = [0.0; 6]
+        let seq: u64 = 0
+        for _ in 0..80 {
+            seq = VideoDeck.poll(mut meta)
+            if seq > 0 && meta[2] > 0.0 && meta[3] > 0.0 { break }
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(50_000_000))?
+            let _ = heard_views()
+        }
+        assert seq > 0 && meta[2] == 160.0 && meta[3] == 120.0
+        let need = 160u64 * 120u64 * 4u64
+        let pixels = Vec.zeroed_u8(need)
+        let dims: [u32; 2] = [0u32; 2]
+        assert VideoDeck.take_frame(mut dims, mut pixels.slice_mut(0, need))
+        assert dims[0] == 160 && dims[1] == 120
+        // Non-black real video frame pixels.
+        let non_zero = [() for b in pixels if b > 0 && b < 255].len()
+        assert non_zero > 100
+        VideoDeck.set_rate(1.5)
+        VideoDeck.seek(0.4)
+        VideoDeck.step(1)
+        VideoDeck.pause()
+        VideoDeck.close()
+
+        // Verify 9:16 portrait rotated MP4 decodes upright (height > width, never sideways).
+        assert VideoDeck.open(std.bytes.of_str(portrait).view_of(), 320, 320, 15, true, false, false)
+        let pmeta: [f64; 6] = [0.0; 6]
+        let pseq: u64 = 0
+        for _ in 0..80 {
+            pseq = VideoDeck.poll(mut pmeta)
+            if pseq > 0 && pmeta[2] > 0.0 && pmeta[3] > 0.0 { break }
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(50_000_000))?
+            let _ = heard_views()
+        }
+        assert pseq > 0 && pmeta[3] > pmeta[2]
+        VideoDeck.close()
+
+        // Verify ffmpeg .webm fallback decode -> RGBA frame -> close.
+        assert VideoDeck.open(std.bytes.of_str(webm).view_of(), 320, 240, 15, true, false, false)
+        let wmeta: [f64; 6] = [0.0; 6]
+        let wseq: u64 = 0
+        for _ in 0..80 {
+            wseq = VideoDeck.poll(mut wmeta)
+            if wseq > 0 && wmeta[2] > 0.0 && wmeta[3] > 0.0 { break }
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(50_000_000))?
+            let _ = heard_views()
+        }
+        assert wseq > 0 && wmeta[2] == 160.0 && wmeta[3] == 120.0
+        let wdims: [u32; 2] = [0u32; 2]
+        assert VideoDeck.take_frame(mut wdims, mut pixels.slice_mut(0, need))
+        assert wdims[0] == 160 && wdims[1] == 120
+        VideoDeck.close()
+
+        // Verify pictures.m .webm poster extraction via ffmpeg fallback.
+        let pic_num = Views.ask_picture(std.bytes.of_str(webm).view_of(), 320, 240)
+        assert pic_num > 0
+        let poster_ok = false
+        for _ in 0..40 {
+            let rung: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut bell, mut rung, .Some(100_000_000))?
+            for line in heard_views() {
+                if line.starts_with("picture $pic_num ") {
+                    let parts = line.split(" ")
+                    if parts.len() == 4 && parts[2] == "160" && parts[3] == "120" {
+                        let pbuf = Vec.zeroed_u8(need)
+                        if Views.take_picture(pic_num, mut pbuf) { poster_ok = true }
+                    }
+                }
+            }
+            if poster_ok { break }
+        }
+        assert poster_ok
+    }
+}

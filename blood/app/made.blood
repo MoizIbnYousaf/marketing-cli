@@ -43,8 +43,9 @@ pub enum MadeMsg {
     AskOntoSite
     /// A field about all of it.
     About
-    /// They pressed a picture there, in points of the stage and as a share of the picture.
+    /// They pressed a picture or video frame there, in points of the stage and as a share of the frame.
     Press { x: f32, y: f32, across: f32, down: f32 }
+    PressVideo { x: f32, y: f32, across: f32, down: f32 }
     Close
     Save
     /// Where the link led is not said any more.
@@ -274,6 +275,12 @@ pub fn Studio.on_made(mut s: Studio, what: MadeMsg, mut cmds: ui.Cmds<Msg>) {
             let part = "Picture, ${share_of(across)}% from the left, ${share_of(down)}% from the top"
             s.say_of_made(AboutMade { label: part, at: .Some(SpotBox { x: x.to_f64(), y: y.to_f64(), width: 0.0, height: 0.0 }) })
         }
+        .PressVideo { x, y, across, down } => if s.made_now.about is .None {
+            s.pause_video()
+            let at_sec = if s.is_video_for_made(m.id) { s.video.pos_sec } else { 0.0 }
+            let part = "Video [at ${format_at_sec(at_sec)}], ${share_of(across)}% from the left, ${share_of(down)}% from the top"
+            s.say_of_made(AboutMade { label: part, at: .Some(SpotBox { x: x.to_f64(), y: y.to_f64(), width: 0.0, height: 0.0 }) })
+        }
         .Close => { s.close_made(); cmds.focus(ui.Id.none()) }
         .Save => { s.menu = .None; s.made_now.saves.push(m.path.clone()) }
         .Led => s.made_now.leads = .None
@@ -302,11 +309,11 @@ pub fn Studio.file_saved(mut s: Studio, name: str, is_there: bool) {
 
 // --- The page on the screen
 
-/// What the window wants to have in its web views.
+/// What the window wants to have in its web views. Videos and pictures render inline in `ui.Scene`.
 pub fn Studio.made_wants(s: Studio) -> Wants {
     if s.is_down { return Wants {} }
     if s.made() is .Some(m) {
-        if m.kind == "picture" || s.made_now.gone.contains(m.id) { return Wants {} }
+        if m.kind == "picture" || m.kind == "video" || s.made_now.gone.contains(m.id) { return Wants {} }
         let main = if s.made_now.earlier && m.before is .Some(b) { b.frame.clone() } else { m.address() }
         return Wants { of: m.id.clone(), main }
     }
@@ -367,7 +374,7 @@ pub fn Studio.run_pages(mut s: Studio, port: u16, over: Option<ui.engine.Surface
 /// The page that is on the screen now is the one they have seen.
 priv fn Studio.see_page(mut s: Studio, wants: Wants) {
     let .Some(m) = s.made() else { return }
-    if m.kind != "picture" {
+    if m.kind != "picture" && m.kind != "video" {
         let .Some(i) = s.made_now.pages.front() else { return }
         if s.made_now.pages.all[i].path != wants.main || s.made_now.earlier { return }
     }

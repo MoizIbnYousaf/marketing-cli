@@ -31,7 +31,7 @@ pub enum Fetched {
     /// `.None`: nobody can read it.
     Chosen { path: str, what: FileFor, inside: Option<str> }
     /// Stamp 0: there is no such file. Without a width it is a film, or nobody can read it.
-    Measured { name: str, stamp: u64, w: f32, h: f32 }
+    Measured { name: str, stamp: u64, w: f32, h: f32, duration: f64 = 0.0 }
     Same { name: str }
     Copied { name: str, is_there: bool }
     VisitFailed
@@ -172,8 +172,12 @@ fn Errand.done(e: Errand) -> Option<Fetched> needs { Sizes, std.os.Libc, std.sys
             let now = Sizes.stamp(at.view_of())
             if stamp == .Some(now) { return .Some(.Same { name: name.clone() }) }
             let size: [f32; 2] = [0.0; 2]
-            if now != 0 { let _ = Sizes.size(at.view_of(), mut size) }
-            .Some(.Measured { name: name.clone(), stamp: now, w: size[0], h: size[1] })
+            let dur: f64 = 0.0
+            if now != 0 {
+                let _ = Sizes.size(at.view_of(), mut size)
+                dur = Sizes.duration(at.view_of())
+            }
+            .Some(.Measured { name: name.clone(), stamp: now, w: size[0], h: size[1], duration: dur })
         }
         .Copy { from, folder } => { let name = std.path.file_name(from) ?? from; .Some(.Copied { name: name.clone(), is_there: copy_beside(from, folder, name) }) }
         // Replay fixtures may never launch a browser.
@@ -189,7 +193,7 @@ pub fn Studio.unpack(mut s: Studio) needs { Disk, std.sys.Env } {
             .Recalled { ids } => s.recalled(ids)
             .RecalledWords { inside } => s.recalled_words(inside)
             .Chosen { path, what, inside } => s.take_file(path, what, inside)
-            .Measured { name, stamp, w, h } => s.measured(name, stamp, w, h)
+            .Measured { name, stamp, w, h, duration } => s.measured(name, stamp, w, h, duration)
             .Copied { name, is_there } => s.file_saved(name, is_there)
             .VisitFailed => s.tell("I could not open that page. Check the browser for this pane and try again.", .None, true)
             .Same { name } => { let _ = s.measuring.remove(name) }

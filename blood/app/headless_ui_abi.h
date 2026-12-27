@@ -210,10 +210,9 @@ typedef uint64_t (*StudioLiveEventFn)(uint64_t target_host, const StudioHostEven
 #define SHL_CAP_UI_SCALE         (1uLL << 7)
 #define SHL_CAP_LAYER_OVERLAY    (1uLL << 9)
 
-// Overlay slot indices for rich headless previews composited between base and overlay layers.
+// Overlay slot index for rich headless HTML page previews composited between base and overlay layers.
 #define SHL_OVERLAY_MADE         0u
-#define SHL_OVERLAY_VIDEO        1u
-#define SHL_OVERLAY_SLOTS        2u
+#define SHL_OVERLAY_SLOTS        1u
 
 // Shared cross-module hooks between headless_ui.c and linux_views.c
 void studio_hl_set_overlay_rgba(uint32_t slot, const uint8_t *rgba, uint32_t img_w, uint32_t img_h,

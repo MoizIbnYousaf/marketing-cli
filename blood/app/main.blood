@@ -15,12 +15,12 @@ const TICK: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
 const EARLY: u64 = 120
 const STEP: std.time.Duration = std.time.Duration { ns: 3_000_000 }
 
-pub bundle Window = { Disk, Hand, server.near.Near, server.table.Inside, ground.cmem.CMemory, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, Views, Unseen, MacView }
+pub bundle Window = { Disk, Hand, server.near.Near, server.table.Inside, ground.cmem.CMemory, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, Views, VideoDeck, Unseen, MacView, Sizes }
 
 pub fn main() -> u8 {
     provide {
         std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
-        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, HeadlessUi, RexWire, Views, Unseen, Ring, Sizes
+        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, HeadlessUi, RexWire, Views, VideoDeck, Unseen, Ring, Sizes
     } {
         ground.web.start()
         let args = std.os.args()
@@ -208,7 +208,10 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
 
     if o.is_unseen { Unseen.quiet() }
     let r = if o.is_asked && !o.is_unseen { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
-    defer r.close()
+    defer {
+        VideoDeck.close()
+        r.close()
+    }
     let fonts = o.fonts.clone() ?? own_fonts()
     for (face, file) in [(TEXT, "text"), (STRONG, "strong"), (MARK, "mark"), (HELLO, "hello"), (TITLE, "title"), (LEAD, "lead"), (LOUD, "loud"), (SIGNS, "signs"), (SLANT, "slant"), (HIDDEN, "hidden")] { r.font(face, "$fonts/$file.ttf", 1) }
     MacView.face(std.bytes.of_str("$fonts/text.ttf").view_of())
@@ -260,7 +263,7 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         let _ = r.with_window(ui.app.MAIN) { mut w => s.ask_pictures(mut w) }
         screen.follow(s, talk.port, at.page)
         s.run_pages(talk.port, at.made)
-        s.lay_video(at.video)
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = s.sync_video_window(mut w, VideoSync {}) }
         s.lay_words(at.words)
         s.pick_day(at.day)
         s.pick_colour()
@@ -271,6 +274,7 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         s.read_choice()
         for line in heard_views() {
             // The main window slot may already be closing; dropping a late decoded picture then is harmless.
+            if line == "video-frame" { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = s.sync_video_window(mut w, VideoSync {}) }; continue }
             if line.starts_with("picture ") { let _ = r.with_window(ui.app.MAIN) { mut w => s.take_picture(mut w, line) }; continue }
             if s.open_inline_picker(line) { continue }
             if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }
@@ -358,6 +362,9 @@ fn Studio.window_wakes(s: Studio) -> Vec<WindowWake> needs { std.sys.Clock } {
     if s.home.posts.any({ p => p.leaves_at is .Some(_) && p.hold_seconds(s.clock.now) > 0 }) {
         items.push(WindowWake { name: "countdown", delay: std.time.millis(200), what: .Wake })
     }
+    if s.video.playing || s.video.want_playing {
+        items.push(WindowWake { name: "video-tick", delay: std.time.millis(80), what: .Wake })
+    }
     if s.next_due() is .Some((post, left)) { items.push(WindowWake { name: "due-$post", delay: left, what: .Wake }) }
     if s.misread.len() > 0 { items.push(WindowWake { name: "again", delay: AGAIN, what: .Again }) }
     if s.made_now.pages.due(s.made_wants(), std.time.wall_ns().to_u64() / 1_000_000) is .Some(left) { items.push(WindowWake { name: "pages-${s.news}", delay: std.time.millis(left.to_i64()), what: .Wake }) }
@@ -396,8 +403,18 @@ pub fn Studio.look_around_scene(mut s: Studio, mut scene: ui.Scene<Msg>) -> Seat
     s.look_along(scene)
     s.look_for_yes(scene)
     s.follow_words(mut scene)
-    if s.is_side_over { return Seats {} }
-    Seats { made: scene.surface(MADE_PLACE), page: scene.surface(SCREEN), words: scene.surface(WORDS), day: scene.surface(PICKED), video: scene.surface(VIDEO_PLACE) }
+    let made_place = scene.surface(MADE_PLACE)
+    if made_place is .Some(place) && s.made_now.stage != .Some(place.rect) {
+        s.made_now.stage = .Some(place.rect)
+        s.news += 1
+    }
+    let video_place = scene.surface(VIDEO_PLACE)
+    if s.is_side_over {
+        s.pause_video()
+        return Seats {}
+    }
+    s.check_video_visibility(video_place)
+    Seats { made: made_place, page: scene.surface(SCREEN), words: scene.surface(WORDS), day: scene.surface(PICKED), video: video_place }
 }
 
 priv fn Studio.look_around(mut s: Studio, mut r: ui.app.Runner<ui.app.Main, Msg>) -> Seats {
