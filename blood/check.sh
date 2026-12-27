@@ -33,7 +33,11 @@ mkdir -p bin
 # Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.
 stage=$(mktemp -d bin/.install.XXXXXX)
 trap '/bin/rm -rf "$HOME" "$stage"' EXIT
-blood build studio.main -o "$stage/studio"
+if [ "${MKTG_NO_LTO-}" = 1 ]; then
+    blood build studio.main -o "$stage/studio"
+else
+    blood build --lto thin studio.main -o "$stage/studio"
+fi
 if [ "$OS" = Linux ]; then
     linked=$(ldd "$stage/studio")
     if printf '%s\n' "$linked" | grep -Ei 'not found|lib(X11|Xext|xcb|Xrender|wayland|vulkan|wgpu|GLX|EGL|OpenGL|GLES|GL\.)|\.framework/'; then

@@ -171,7 +171,7 @@ pub layer Listens: http.SseHub needs { http.SseHub, Near, server.live.Audience }
     fn unsubscribe(conn: http.ConnId, topic: str) { http.SseHub.unsubscribe(conn, topic) }
     fn unsubscribe_all(conn: http.ConnId) { http.SseHub.unsubscribe_all(conn) }
     fn publish(topic: str, frame: http.SseFrame) -> u64 {
-        if topic == server.live.ALL { Near.say(.News { line: frame.data.clone() }) }
+        if topic == server.live.ALL && !frame.data.starts_with("{\"type\":\"video-sync\"") { Near.say(.News { line: frame.data.clone() }) }
         http.SseHub.publish(topic, frame)
     }
     fn push_to(conn: http.ConnId, frame: http.SseFrame) -> bool { http.SseHub.push_to(conn, frame) }
