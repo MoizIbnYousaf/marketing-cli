@@ -877,10 +877,10 @@ def brand(binary, output):
         base = Path("marketing/brand")
         store = t.project / base
         store.mkdir(exist_ok=True)
-        sources = {"logo.png": "app/icon.png", "head.woff2": "core/words/slop-sans.woff2",
-                   "text.ttf": "app/fonts/text.ttf"}
+        sources = {"logo.png": "assets/icon.png", "head.woff2": "blood/core/words/slop-sans.woff2",
+                   "text.ttf": "blood/app/fonts/text.ttf"}
         for name, path in sources.items():
-            (store / name).write_bytes((ROOT / "blood" / path).read_bytes())
+            (store / name).write_bytes((ROOT / path).read_bytes())
         kit = {
             "positioning.md": "# Positioning\n\n## Core Positioning\n\n"
                               "- **Name:** Harbor Coffee (from: harbor.example)\n"

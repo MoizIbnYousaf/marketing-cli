@@ -132,7 +132,7 @@ Compound Engineering Plugin informed architectural patterns in `marketing-cli`, 
 
 ## Marketing Studio Fonts and Icons
 
-Compiled into `blood/app/fonts/` (`make.py`) and embedded in the native Studio window. The texts of the Open Font and ISC/MIT licenses are [at the end](#license-texts):
+Bundled in `blood/app/fonts/` (and `Resources/fonts/` in release archives and platform npm packages) for the native Studio window. The texts of the Open Font and ISC/MIT licenses are [at the end](#license-texts):
 
 | Part | Source | License | Copyright |
 |---|---|---|---|
@@ -142,10 +142,10 @@ Compiled into `blood/app/fonts/` (`make.py`) and embedded in the native Studio w
 ## Slop Sans (`context-dot-dev/slopsans`)
 
 - Source: https://github.com/context-dot-dev/slopsans
-- License: SIL Open Font License 1.1, in full in `blood/core/words/OFL.txt` (and `data/slop-sans/OFL.txt`)
+- License: SIL Open Font License 1.1, in full in `blood/core/words/OFL.txt`
 - Slop Sans by Context.dev, based on Inter. Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
 
-`blood/core/words/slop-sans.woff2` (and `data/slop-sans/slop-sans.woff2`) is a changed version of their font: cut to
+`blood/core/words/slop-sans.woff2` is a changed version of their font: cut to
 Latin letters and to the rules that underline phrases. Its score of a whole text
 is left out, with the models it is made from. The repository names no license
 for its code, so none of it is here: `blood/core/words/stock.blood` was written for

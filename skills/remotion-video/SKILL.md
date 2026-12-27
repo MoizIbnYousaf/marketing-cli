@@ -96,28 +96,34 @@ See [references/recipes.md](references/recipes.md) for composition archetypes, p
 
 People decide in the first seconds whether they stay, and a full render of the wrong opening is lost time. So the opening is chosen before the rest is rendered.
 
-1. **Look at stills first:** `npx remotion still <id> out/frame-mid.png --frame=<n>`. Clipped text, contrast, a sharp logo, readable at phone size.
+1. **Look at stills first:** `npx remotion still <id> out/.scratch/frame-mid.png --frame=<n>`. Clipped text, contrast, a sharp logo, readable at phone size. Keeping stills, opening previews, raw renders, and frame samples in `out/.scratch/` keeps Made for you clean so only `out/final.mp4` surfaces.
 2. **Make three openings of about four seconds.** Each is its own composition, or one composition with a prop:
    - from the **problem**: the moment the customer knows
    - from the **proof**: a real number, result or screen
    - from **how it is done**: the product already at work
 
    Each has to be understood with the sound off, and the rest of the video has to answer it: a question at the start that nobody answers is a trick. Without real proof there is no proof opening. Make two and say why.
-3. **Render only those seconds:** `npx remotion render <id> out/opening-problem.mp4 --frames=0-119` (four seconds at 30 fps).
+3. **Render only those seconds:** `npx remotion render <id> out/.scratch/opening-problem.mp4 --frames=0-119` (four seconds at 30 fps).
 4. **Show the three together** with the beat sheet and the length, and say which one you would take and why, in one line. The person picks. Wait for that.
-5. **Render the whole:** `npx remotion render <id> out/raw.mp4`. With a license key in the project, add `--is-production` to the render that goes out.
+5. **Render the whole:** `npx remotion render <id> out/.scratch/raw.mp4`. With a license key in the project, add `--is-production` to the render that goes out.
 6. **Finish and check:**
    ```bash
-   mktg media encode out/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16
-   mktg media sample out/final.mp4 --out out/look --cuts --json
+   mktg media encode out/.scratch/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16
+   mktg media sample out/final.mp4 --out out/.scratch/look --cuts --json
    mktg media check out/final.mp4 --json
    ```
    Then look at the message before the numbers: does the video say what the brief says, is each number and screen in it real, do captions cover anything? Name each finding with its time.
-7. **Report** the file, what `check` said, which frames you looked at, and whether anybody has watched it at full speed with sound. Stills do not show a stutter.
+7. **Show in Studio, stage if social, and report:**
+   - Surface the finished video in Made for you immediately:
+     ```bash
+     mktg show marketing/video/{slug}/project/out/final.mp4 --as <agent> --json
+     ```
+   - When the video is prepared as a social or campaign post, stage it into Review and Calendar via `mktg studio do post.create --as <agent> --input - --json` (attaching `"media": [{"path": "marketing/video/{slug}/project/out/final.mp4", "kind": "video", "alt": "<short description>"}]`, `dueAt`, and per-platform `versions`) followed by `mktg studio do post.ready --as <agent> --json '{"id":<id>}'`.
+   - Report the file path, what `check` said, which frames you looked at, and whether anybody has watched it at full speed with sound. Stills do not show a stutter.
 
 A change to a video that is already agreed skips steps 2 to 4.
 
-Then add a row to `brand/assets.md` (`| <date> | video | <path> | remotion-video | <what it is, seconds, format> |`), run `mktg run remotion-video --complete --writes <paths> --result success --json`, and hand back to `/cmo`. Posting is a separate step with its own yes.
+Then add a row to `brand/assets.md` (`| <date> | video | <path> | remotion-video | <what it is, seconds, format> |`), run `mktg run remotion-video --complete --writes <paths> --result success --json`, and hand back to `/cmo`. Posting and approval stay the person's separate yes.
 
 ## Anti-Patterns
 

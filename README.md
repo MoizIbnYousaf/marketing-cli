@@ -8,15 +8,18 @@ Marketing for one person who runs a business alone. marketing-cli turns the agen
 </picture>
 
 ```bash
-npm i -g marketing-cli
-mktg update --plugins
+# Direct install (macOS arm64 / Linux x86_64 & arm64, zero Node.js required)
+curl -fsSL https://www.marketing-cli.com/install.sh | sh
+
+# Or via npm (Node.js 20.9+)
+npm i -g marketing-cli && mktg update --plugins
 ```
 
-The first line installs the program, the second adds it to the agent apps on your computer. It does that with the app's own command, such as `claude` or `codex`, and says where to get one that is missing. `mktg` and Studio compile to a native Blood binary on macOS and Linux (no Node.js or Bun runtime required once built; see [docs/PACKAGING.md](docs/PACKAGING.md)). Close your agent app and open it again, then say:
+The direct installer downloads the verified native binary for your machine, links `mktg` and `mktg-studio`, and registers the plugin in your detected agent apps (`--no-plugins` skips plugin wiring). With npm, `mktg update --plugins` wires each app using its own command, such as `claude` or `codex` (see [docs/PACKAGING.md](docs/PACKAGING.md)). Restart your agent app, then say:
 
 > Set up the marketing for my-site.com
 
-No site yet? One sentence about what you sell is enough. Did you use 0.10? [Close its dashboard first](#install-update-remove).
+No site yet? One sentence about what you sell is enough.
 
 **What happens then.** It reads your site and shows you who it thinks buys from you and how you sound. You correct what is wrong. Then you see your first post, finished, the way people will meet it. It asks two or three questions, one at a time. It is set up when that first post is out.
 
@@ -352,19 +355,26 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 
 ## Install, update, remove
 
-`mktg` and Marketing Studio are built as native binaries in Blood for macOS (arm64) and Linux (x86_64 and arm64). Node.js 20.9 or newer is only needed when running the standalone `mktg tool` scripts or installing via npm. Windows is not tested. See [`docs/PACKAGING.md`](docs/PACKAGING.md) for the release archive layout.
+`mktg` and Marketing Studio are built as native binaries in Blood for macOS (arm64) and Linux (x86_64 and arm64), with Studio's bundled fonts included. Node.js 20.9 or newer is only needed when running the standalone `mktg tool` scripts or installing via npm. Windows is not tested. See [`docs/PACKAGING.md`](docs/PACKAGING.md) for the release archive layout.
+
+**Direct install (zero Node.js):**
+
+```bash
+curl -fsSL https://www.marketing-cli.com/install.sh | sh
+```
+
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.11.1` to pin a version).
+
+**Or via npm:**
 
 ```bash
 npm i -g marketing-cli
-```
-
-Installs `mktg`. It writes nothing into your agent apps. npm 11 warns "1 package has install scripts not yet covered by allowScripts". You can leave it so: the script only prints how to add the plugin, which is the next line here.
-
-```bash
 mktg update --plugins
 ```
 
-Runs each app's own installer for the agent apps it finds. `mktg update` alone changes nothing and only says what each app needs. The skills run `mktg`, so you need both. Claude Code may add that "the packages it lists were not installed". That is fine, the plugin needs none.
+`npm i -g marketing-cli` installs `mktg` and writes nothing into your agent apps. npm 11 warns "1 package has install scripts not yet covered by allowScripts". You can leave it so: the script only prints the next step (`mktg update --plugins`).
+
+`mktg update --plugins` runs each app's own installer for the agent apps it finds. `mktg update` alone changes nothing and only says what each app needs. The skills run `mktg`, so you need both. Claude Code may add that "the packages it lists were not installed". That is fine, the plugin needs none.
 
 ```bash
 mktg doctor
@@ -372,15 +382,15 @@ mktg doctor
 
 Says what is there, what is missing and how to fix it. With `--json`, read `passed`: the exit code is `0` either way.
 
-**Update:** close Studio first, because an open one keeps running the old program. Then the same two lines as above, and open your agent app again.
+**Update:** close Studio first, because an open one keeps running the old program. Then re-run the installer (or npm upgrade), and open your agent app again.
 
 ```bash
 mktg studio --close      # in each project where it is open
-npm i -g marketing-cli@latest
-mktg update --plugins
+curl -fsSL https://www.marketing-cli.com/install.sh | sh
+# or: npm i -g marketing-cli@latest && mktg update --plugins
 ```
 
-**From 0.10:** its dashboard closes with Ctrl+C in the terminal where it runs. When you have updated already, `mktg studio --close` closes it too. That version also copied the skills into your agent apps. When the plugin is there, remove those copies, or the app shows every skill twice:
+**Upgrading from 0.10:** close its dashboard first with Ctrl+C in the terminal where it runs (if you updated already, `mktg studio --close` closes it too). Version 0.10 also copied the skills into your agent apps. Once the plugin is installed, remove those copies so the app does not show every skill twice:
 
 ```bash
 mktg cleanup             # lists what can go, changes nothing
@@ -422,7 +432,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.11.0`.
+The first line reports `0.11.1`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
@@ -610,7 +620,6 @@ The small commands of `mktg tool` read the keys in [their table](#tools-it-can-u
 | `MKTG_STUDIO_AUTH` | `disabled` opens every address of Studio to every program. For tests only |
 | `MKTG_STUDIO_UNDO_SECONDS` | How long an approved post can be taken back. For tests. Ten without it |
 | `MKTG_START_TEST_SITE` | A made-up address and the local one that stands in for it. For tests |
-| `MKTG_INSTALL_OPTIONAL_DEPS` | `1`: `npm i -g marketing-cli` also installs `@higgsfield/cli` |
 | `MKTG_POSTINSTALL_FORCE`, `MKTG_POSTINSTALL_QUIET` | Always or never print the message after an install |
 | `MKTG_PREPACK_QUIET`, `MKTG_RELEASE_SKIP_TESTS` | Quiet packing; no tests inside `mktg release`. For tests |
 | `NPM_CONFIG_TOKEN` | A token for npm. With one, `mktg release` does not ask npm whether you are signed in |
@@ -723,8 +732,10 @@ node scripts/derive-counts.cjs --check   # names, counts and versions agree ever
 node scripts/verify-bundle.mjs --source-only  # manifests, skills and adapters are intact
 bun scripts/check-brand-io.ts            # skill reads/writes match skills-manifest.json
 sh blood/pack-stamps.sh                  # embedded pack stamps are up to date
+sh -n install.sh                         # universal installer parses cleanly
+sh -n blood/check.sh                     # build/check script parses cleanly
 sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly
-node --check rex/mktg-radar-open         # Rex launcher script parses cleanly
+node --check rex/mktg-radar rex/mktg-radar-open  # Rex launcher scripts parse cleanly
 clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm
 ```
 

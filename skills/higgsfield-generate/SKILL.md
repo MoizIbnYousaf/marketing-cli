@@ -11,6 +11,7 @@ reads:
   - brand/voice-profile.md
   - brand/creative-kit.md
 writes:
+  - marketing/video/*/
   - brand/assets.md
 license: MIT
 metadata:
@@ -69,8 +70,15 @@ Read `brand/voice-profile.md` and `brand/creative-kit.md` when they exist, for t
    ```
 
    When the waiting breaks off, the job goes on and is paid for. Find it with `higgsfield generate list` and wait again with `higgsfield generate wait <id> --timeout 30m`. Do not submit it a second time.
-7. **Look before you hand over.** Save the file in the project. Look at a picture at full size. For a video, `mktg media sample clip.mp4 --out look --json` gives frames. Is the product still the real one: shape, label, color? Are hands, faces and letters right? Does it show something the product cannot do? If it is wrong, say so and say what you would change.
-8. **Report** the file, the model, the length and the credits it took. Ids and raw JSON stay out of the chat. Add a row to `brand/assets.md`: `| <date> | video | <path> | higgsfield-generate | <what it shows, model> |`, and run `mktg run higgsfield-generate --complete --writes <paths> --result success --json`.
+7. **Save and inspect before handover.** Save generated videos under `marketing/video/<slug>/` (for example `marketing/video/<slug>/final.mp4`, matching `video-content` and `remotion-video`) so Marketing Studio discovers them in Made for you; keep rough or intermediate renders under `marketing/video/<slug>/.scratch/` and never save generated videos in the project root, `assets/`, or `public/`. Save still images under `marketing/images/<slug>/` (or `marketing/video/<slug>/` when they belong to a video) and inspect at full size. For a video, run `mktg media sample marketing/video/<slug>/final.mp4 --out marketing/video/<slug>/.scratch/look --json` to inspect frames. Is the product still the real one: shape, label, color? Are hands, faces and letters right? Does it show something the product cannot do? If it is wrong, say so and say what you would change.
+8. **Show in Studio, stage if social, and report.**
+   - Surface every finished video in Made for you immediately:
+     ```bash
+     mktg show marketing/video/<slug>/final.mp4 --as <agent> --json
+     ```
+   - When the video is prepared as a social or campaign post, stage it into Review and Calendar via `mktg studio do post.create --as <agent> --input - --json` (attaching `"media": [{"path": "marketing/video/<slug>/final.mp4", "kind": "video", "alt": "<short description>"}]`, `dueAt`, and per-platform `versions`) followed by `mktg studio do post.ready --as <agent> --json '{"id":<id>}'`. Publishing and approval remain the person's separate yes.
+   - Report the file path, the model, the length and the credits it took. Ids and raw JSON stay out of the chat.
+   - Add a row to `brand/assets.md`: `| <date> | video | <path> | higgsfield-generate | <what it shows, model> |`, and run `mktg run higgsfield-generate --complete --writes <paths> --result success --json`.
 
 A made person is not a customer. Never give an avatar a customer's name, a review or a result, and say "made with AI" where the place asks for it.
 

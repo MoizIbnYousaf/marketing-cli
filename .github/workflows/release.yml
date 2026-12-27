@@ -65,8 +65,10 @@ jobs:
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
           sh blood/pack-stamps.sh
+          sh -n install.sh
+          sh -n blood/check.sh
           sh -n scripts/install-linux.sh
-          node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar-open
+          node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar rex/mktg-radar-open
 
   build:
     name: Build native Blood release (${{ matrix.target }})
@@ -204,14 +206,17 @@ jobs:
           CPU: ${{ matrix.cpu }}
         run: |
           STAGE="marketing-cli-v${VERSION}-${TARGET}"
-          mkdir -p "release-assets/${STAGE}/bin"
+          mkdir -p "release-assets/${STAGE}/bin" "release-assets/${STAGE}/Resources/fonts" "release-assets/${STAGE}/data" "release-assets/${STAGE}/rex"
           if [ "blood/bin/studio" -ef "blood/bin/mktg" ]; then
             cp -P blood/bin/mktg blood/bin/mktg-studio "release-assets/${STAGE}/bin/"
             ln "release-assets/${STAGE}/bin/mktg" "release-assets/${STAGE}/bin/studio"
           else
             cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "release-assets/${STAGE}/bin/"
           fi
-          cp -R data rex skills tools "release-assets/${STAGE}/"
+          cp blood/app/fonts/*.ttf "release-assets/${STAGE}/Resources/fonts/"
+          cp data/hosts.json "release-assets/${STAGE}/data/"
+          cp rex/mktg.lua rex/mktg_radar.lua rex/mktg-radar rex/mktg-radar-open rex/package.json "release-assets/${STAGE}/rex/"
+          cp -R skills tools "release-assets/${STAGE}/"
           cp skills-manifest.json catalogs-manifest.json plugin.json package.json LICENSE PRIVACY.md THIRD_PARTY_NOTICES.md "release-assets/${STAGE}/"
           COPYFILE_DISABLE=1 tar -C release-assets -czf "release-assets/${STAGE}.tar.gz" "${STAGE}"
           rm -rf "release-assets/${STAGE}"
@@ -220,6 +225,9 @@ jobs:
           SMOKE_HOME="$(mktemp -d)"
           trap 'rm -rf "$SMOKE_DIR" "$SMOKE_HOME"' EXIT
           tar -C "$SMOKE_DIR" -xzf "release-assets/${STAGE}.tar.gz"
+          test -f "${SMOKE_DIR}/${STAGE}/Resources/fonts/text.ttf"
+          test ! -e "${SMOKE_DIR}/${STAGE}/data/published-files.json"
+          test ! -e "${SMOKE_DIR}/${STAGE}/data/slop-sans"
           (
             cd "$SMOKE_HOME"
             HOME="$SMOKE_HOME" "${SMOKE_DIR}/${STAGE}/bin/mktg" --version --json
@@ -227,24 +235,25 @@ jobs:
           )
 
           PKG_DIR="platform-packages/${TARGET}"
-          mkdir -p "${PKG_DIR}/bin"
+          mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/Resources/fonts"
           if [ "blood/bin/studio" -ef "blood/bin/mktg" ]; then
             cp -P blood/bin/mktg blood/bin/mktg-studio "${PKG_DIR}/bin/"
             ln "${PKG_DIR}/bin/mktg" "${PKG_DIR}/bin/studio"
           else
             cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "${PKG_DIR}/bin/"
           fi
-          cp LICENSE "${PKG_DIR}/"
+          cp blood/app/fonts/*.ttf "${PKG_DIR}/Resources/fonts/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "${PKG_DIR}/"
           PKG_DIR="${PKG_DIR}" node -e '
             const fs = require("node:fs");
             const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const manifest = {
               name: `@moizibnyousaf/marketing-cli-${process.env.TARGET}`,
               version: process.env.VERSION,
-              description: `Native Blood binaries for marketing-cli (${process.env.TARGET}).`,
+              description: `Native Blood binaries and Studio fonts for marketing-cli (${process.env.TARGET}).`,
               os: [process.env.PLATFORM],
               cpu: [process.env.CPU],
-              files: ["bin", "LICENSE"],
+              files: ["bin", "Resources", "LICENSE", "THIRD_PARTY_NOTICES.md"],
               license: rootPkg.license,
               author: rootPkg.author,
               repository: rootPkg.repository,
@@ -347,6 +356,7 @@ jobs:
             const missingOpt = targets.filter((t) => opt[`@moizibnyousaf/marketing-cli-${t}`] !== version);
             const missingBins = targets.filter(
               (t) => !fs.existsSync(`platform-packages/${t}/bin/mktg`) ||
+                     !fs.existsSync(`platform-packages/${t}/Resources/fonts/text.ttf`) ||
                      !fs.existsSync(`platform-packages/${t}/package.json`),
             );
             const bundlesSingleArch = Array.isArray(pkg.files) && pkg.files.includes("blood/bin");
