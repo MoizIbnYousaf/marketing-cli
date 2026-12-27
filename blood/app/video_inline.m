@@ -164,9 +164,13 @@ static bool ff_probe_file(const char *path, uint32_t *out_w, uint32_t *out_h, do
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         const char *bin = find_tool("ffprobe");
         execlp(bin, "ffprobe", "-v", "error", "-select_streams", "v:0",
                "-show_entries", "stream=width,height,r_frame_rate:stream_tags=rotate:stream_side_data=rotation:format=duration",
@@ -273,9 +277,13 @@ static void *ff_worker(void *arg) {
         if (pid == 0) {
             close(pfd[0]);
             dup2(pfd[1], STDOUT_FILENO);
-            int dn = open("/dev/null", O_WRONLY);
-            if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-            close(pfd[1]);
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                dup2(dn, STDIN_FILENO);
+                dup2(dn, STDERR_FILENO);
+                if (dn > 2) close(dn);
+            }
+            if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
             const char *bin = find_tool("ffmpeg");
             char ss_coarse[48], ss_fine[48], vf[160];
             if (stream) {
@@ -285,7 +293,7 @@ static void *ff_worker(void *arg) {
                 } else {
                     snprintf(vf, sizeof(vf), "fps=%u,scale=%u:%u:flags=fast_bilinear", fps > 0 ? fps : 15u, vw, vh);
                 }
-                execlp(bin, "ffmpeg", "-v", "error", "-ss", ss_coarse, "-i", path,
+                execlp(bin, "ffmpeg", "-nostdin", "-v", "error", "-ss", ss_coarse, "-i", path,
                        "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgba", "-", (char *)NULL);
             } else {
                 double coarse = fmax(0.0, start_sec - 2.0);
@@ -293,7 +301,7 @@ static void *ff_worker(void *arg) {
                 snprintf(ss_coarse, sizeof(ss_coarse), "%.3f", coarse);
                 snprintf(ss_fine, sizeof(ss_fine), "%.3f", fine);
                 snprintf(vf, sizeof(vf), "scale=%u:%u:flags=fast_bilinear", vw, vh);
-                execlp(bin, "ffmpeg", "-v", "error", "-ss", ss_coarse, "-i", path,
+                execlp(bin, "ffmpeg", "-nostdin", "-v", "error", "-ss", ss_coarse, "-i", path,
                        "-ss", ss_fine, "-frames:v", "1", "-vf", vf,
                        "-f", "rawvideo", "-pix_fmt", "rgba", "-", (char *)NULL);
             }

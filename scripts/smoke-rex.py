@@ -390,6 +390,18 @@ class Terminal:
         fields, _, payload = body.partition(b";")
         opts = dict(x.split("=", 1) for x in fields.decode().split(","))
         op, image, place = opts["a"], int(opts["i"]), int(opts.get("p", 0))
+        if image == 7098:
+            if op == "t":
+                assert opts["f"] == "24" and opts["s"] == "1" and opts["v"] == "1"
+                return
+            if op == "f":
+                assert opts.get("r") == "1" and opts.get("X") == "1"
+                if self.medium != "silent" and opts.get("q", "0") == "0":
+                    self.write(kitty_ack(image, 0, False))
+                return
+            if op == "d":
+                self.images.pop(image, None)
+                return
         if op == "q":
             assert image == 7099 and opts["q"] == "0"
             self.probes.append(opts["t"])
@@ -399,7 +411,7 @@ class Terminal:
             return
         if op == "d":
             if opts["d"] == "I":
-                self.images.pop(image)
+                self.images.pop(image, None)
                 for key in list(self.placement):
                     if key[0] == image:
                         del self.placement[key]

@@ -50,15 +50,19 @@ static CGImageRef first_of_ffmpeg(NSString *film, NSSize most) {
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         uint32_t mw = (uint32_t)fmax(16.0, fmin(4096.0, round(most.width)));
         uint32_t mh = (uint32_t)fmax(16.0, fmin(4096.0, round(most.height)));
         char vf[128];
         snprintf(vf, sizeof(vf), "scale='min(%u,iw)':'min(%u,ih)':force_original_aspect_ratio=decrease", mw, mh);
         const char *bin = find_ffmpeg();
-        execlp(bin, "ffmpeg", "-v", "error", "-y", "-i", cpath, "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-", (char *)NULL);
+        execlp(bin, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", cpath, "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-", (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
@@ -233,9 +237,13 @@ double studio_picture_duration(const uint8_t *path, size_t length) {
         if (pid == 0) {
             close(pfd[0]);
             dup2(pfd[1], STDOUT_FILENO);
-            int dn = open("/dev/null", O_WRONLY);
-            if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-            close(pfd[1]);
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                dup2(dn, STDIN_FILENO);
+                dup2(dn, STDERR_FILENO);
+                if (dn > 2) close(dn);
+            }
+            if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
             const char *fp = (access("/opt/homebrew/bin/ffprobe", X_OK) == 0) ? "/opt/homebrew/bin/ffprobe"
                            : (access("/usr/local/bin/ffprobe", X_OK) == 0) ? "/usr/local/bin/ffprobe"
                            : "ffprobe";

@@ -397,9 +397,13 @@ double studio_picture_duration(const uint8_t *path, size_t length) {
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         execlp("ffprobe", "ffprobe", "-v", "error", "-show_entries", "format=duration",
                "-of", "default=noprint_wrappers=1:nokey=1", cpath, (char *)NULL);
         _exit(127);
@@ -554,12 +558,16 @@ static uint8_t *decode_video_first_frame(const char *path, uint32_t max_w, uint3
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
-        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         char vf[128];
         snprintf(vf, sizeof(vf), "scale='min(%u,iw)':'min(%u,ih)':force_original_aspect_ratio=decrease", max_w, max_h);
-        execlp("ffmpeg", "ffmpeg", "-v", "error", "-y", "-i", path, "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-", (char *)NULL);
+        execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-", (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
@@ -1009,9 +1017,13 @@ static bool vid_probe_file(const char *path, uint32_t *out_w, uint32_t *out_h, d
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         execlp("ffprobe", "ffprobe", "-v", "error", "-select_streams", "v:0",
                "-show_entries", "stream=width,height,r_frame_rate:stream_tags=rotate:stream_side_data=rotation:format=duration",
                "-of", "default=noprint_wrappers=1", path, (char *)NULL);
@@ -1148,9 +1160,13 @@ static void *video_thread_fn(void *arg) {
         if (pid == 0) {
             close(pfd[0]);
             dup2(pfd[1], STDOUT_FILENO);
-            int dn = open("/dev/null", O_WRONLY);
-            if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
-            close(pfd[1]);
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                dup2(dn, STDIN_FILENO);
+                dup2(dn, STDERR_FILENO);
+                if (dn > 2) close(dn);
+            }
+            if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
             char ss_coarse[48], ss_fine[48], vf[160];
             if (stream) {
                 snprintf(ss_coarse, sizeof(ss_coarse), "%.3f", fmax(0.0, start_sec));
@@ -1159,7 +1175,7 @@ static void *video_thread_fn(void *arg) {
                 } else {
                     snprintf(vf, sizeof(vf), "fps=%u,scale=%u:%u:flags=fast_bilinear", fps > 0 ? fps : 15u, vw, vh);
                 }
-                execlp("ffmpeg", "ffmpeg", "-v", "error", "-ss", ss_coarse, "-i", path,
+                execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-ss", ss_coarse, "-i", path,
                        "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgba", "-", (char *)NULL);
             } else {
                 double coarse = fmax(0.0, start_sec - 2.0);
@@ -1167,7 +1183,7 @@ static void *video_thread_fn(void *arg) {
                 snprintf(ss_coarse, sizeof(ss_coarse), "%.3f", coarse);
                 snprintf(ss_fine, sizeof(ss_fine), "%.3f", fine);
                 snprintf(vf, sizeof(vf), "scale=%u:%u:flags=fast_bilinear", vw, vh);
-                execlp("ffmpeg", "ffmpeg", "-v", "error", "-ss", ss_coarse, "-i", path,
+                execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-ss", ss_coarse, "-i", path,
                        "-ss", ss_fine, "-frames:v", "1", "-vf", vf,
                        "-f", "rawvideo", "-pix_fmt", "rgba", "-", (char *)NULL);
             }
