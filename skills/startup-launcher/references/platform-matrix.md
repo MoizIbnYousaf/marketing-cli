@@ -11,7 +11,7 @@ Collected in March 2026. Small directories come and go: open the page before you
 | Software that replaces a known one | AlternativeTo, SaaSHub, OpenAlternative when it is open source |
 | Something not open yet | BetaList |
 | A product with a story and real numbers | Indie Hackers |
-| Something people who love new software would try | Product Hunt, Uneed, Peerlist |
+| Something people who love new software would try | Product Hunt, Uneed, Peerlist, [RankInPublic](https://rankinpublic.xyz) (DR 55, keyless Agent API `POST /api/agent/submit`, `/llms.txt`) |
 | A product where AI does one clear job | There's an AI for That |
 | An app for phones | The app stores first. Then Launch Your App |
 | A shop, a local service, a practice | None of these. The places your buyers already look: maps, the trade association, the local paper |
