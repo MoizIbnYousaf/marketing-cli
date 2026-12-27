@@ -39,6 +39,7 @@
 #define RX_FILE 3
 #define RX_RAW 4
 #define RX_ALPHA 8
+#define RX_PROBE_FLAG 16
 #define RX_STEM "mktg-rx-"
 #define RX_TEMP_STEM "tty-graphics-protocol-mktg-"
 #define RX_FILE_STEM "mktg-rxf-"
@@ -63,6 +64,7 @@ typedef struct {
     RxSlot slots[RX_SLOTS];
     unsigned cursor, used;
     bool tty, shm, draft_ready;
+    char fprobe[192];
     struct termios saved;
     struct sigaction old[4];
     int sigs, wake[2];
@@ -251,6 +253,7 @@ int32_t studio_rex_close(uint64_t handle) {
         if (sigaction(rx_signals[i], &r->old[i], NULL)) ok = 0;
     for (int i = 0; i < 2; ++i) if (r->wake[i] >= 0) close(r->wake[i]);
     for (int i = 0; i < RX_SLOTS; ++i) rx_free_slot(&r->slots[i]);
+    if (r->fprobe[0]) { unlink(r->fprobe); r->fprobe[0] = 0; }
     if (r->zinit) deflateEnd(&r->stream);
     rx_clear_history(r);
     free(r->rgb);
@@ -459,6 +462,19 @@ uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
     if (!stride || !width || width > stride || left > stride - width || (len/4) % stride) return 0;
     size_t rows = (size_t)(len / 4) / stride;
     size_t n = rows * width * 3;
+    if ((mode & RX_PROBE_FLAG) && medium == RX_FILE) {
+        if (r->fprobe[0]) { unlink(r->fprobe); r->fprobe[0] = 0; }
+        snprintf(r->fprobe, sizeof r->fprobe, "/tmp/" RX_FILE_STEM "%d-%llx", (int)getpid(), (unsigned long long)++r->serial);
+        int fd = open(r->fprobe, O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd < 0) { r->fprobe[0] = 0; return 0; }
+        uint8_t tiny[12];
+        if (n > sizeof tiny) { close(fd); unlink(r->fprobe); r->fprobe[0] = 0; return 0; }
+        rx_rgb24(bgra, tiny, (size_t)(len / 4));
+        bool ok = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && rx_all(fd, tiny, n);
+        if (close(fd) || !ok) { unlink(r->fprobe); r->fprobe[0] = 0; return 0; }
+        strcpy((char *)out, r->fprobe);
+        return n;
+    }
     RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
     if (raw && (medium == RX_SHM || medium == RX_FILE)) {
         // Fast local video path: SIMD BGRA->RGB24 directly into mapped SHM/pinned file, zero zlib or extra copy.

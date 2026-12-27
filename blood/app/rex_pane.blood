@@ -252,11 +252,11 @@ pub fn RexPane.clear_video_layers(mut pane: RexPane) -> str {
     out
 }
 
-/// Probes pinned `t=f` file transfer on macOS so `z=0` video can reuse pinned mmap'd ring slots.
+/// Probes pinned `t=f` file transfer on macOS without consuming a frame ring slot.
 pub fn RexPane.probe_file(pane: RexPane, handle: u64) -> Option<str> needs { RexWire } {
     if pane.temporary || std.os.linux() { return .None }
     let name: [u8; 192] = [0u8; 192]
-    let size = RexWire.strip(handle, [0u8, 0u8, 0u8, 255u8], 1u32, 0u32, 1u32, 3 + 4, mut name)
+    let size = RexWire.strip(handle, [0u8, 0u8, 0u8, 255u8], 1u32, 0u32, 1u32, 3 + 4 + 16, mut name)
     if size == 0 { return .None }
     let end: u64 = 0
     while end < 192 && name[end] != 0 { end += 1 }

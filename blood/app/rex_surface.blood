@@ -291,12 +291,12 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
         }
         if image == REX_FILE_PROBE {
             if ok { t.pane.can_file = true }
-            RexWire.release(handle, 1u32)
             continue
         }
         let probe_sent = t.pane.sent_at
         if t.pane.accept(image, place) {
             // Only a capability probe can be outside the frame queue.
+            RexWire.acked(handle)
             if ok {
                 t.queue.note_rtt(probe_sent, now)
                 if !t.patch_probed {
@@ -310,7 +310,6 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
                     }
                 }
             }
-            RexWire.acked(handle)
             if !ok { t.try_files(handle, now) }
         } else {
             let done = t.queue.reply(image, place, ok, now)

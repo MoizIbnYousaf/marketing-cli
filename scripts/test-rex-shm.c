@@ -401,8 +401,18 @@ static void simd_pinned_and_cutout(void) {
     // Review pin inside cutout (20, 15) -> opaque alpha=255 with exact coral RGB!
     assert(got_rgba[15][20][0] == 217 && got_rgba[15][20][1] == 72 && got_rgba[15][20][2] == 59 && got_rgba[15][20][3] == 255);
 
+    // 1b. RX_PROBE_FLAG + RX_FILE writes a standalone probe file without consuming any ring slot.
+    unsigned used_before = r->used;
+    uint8_t probe_px[4] = {0, 0, 0, 255};
+    uint8_t probe_path[192] = {0};
+    assert(studio_rex_strip(handle, probe_px, sizeof probe_px, 1, 0, 1, RX_FILE | RX_RAW | RX_PROBE_FLAG, probe_path, sizeof probe_path) == 3u);
+    assert(r->used == used_before);
+    assert(access((char *)probe_path, R_OK) == 0);
+
     studio_rex_acked(handle);
+    assert(r->used == 0);
     assert(studio_rex_close(handle));
+    assert(access((char *)probe_path, F_OK) == -1 && errno == ENOENT);
     // Verify pinned files were cleanly unlinked on close.
     for (unsigned i = 0; i < RX_SLOTS; ++i) {
         assert(access(saved_path[i], F_OK) == -1 && errno == ENOENT);
