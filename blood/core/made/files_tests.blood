@@ -32,6 +32,31 @@ test "pages, pictures and videos of the known folders, and pages beside them" {
     }
 }
 
+test "scratch intermediate videos under marketing/video/ are excluded unless explicitly shown" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made-video")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        for path in [
+            "marketing/video/launch/project/out/raw.mp4"
+            "marketing/video/launch/project/out/opening-1.mp4"
+            "marketing/video/launch/project/out/opening-hook.mov"
+            "marketing/video/launch/.scratch/preview.mp4"
+            "marketing/video/launch/project/out/final.mp4"
+            "marketing/video/launch/launch.mp4"
+            "marketing/video/teaser/final.mp4"
+        ] { put(root, path, "x")? }
+        assert all(root) == [
+            "marketing/video/launch/launch.mp4"
+            "marketing/video/launch/project/out/final.mp4"
+            "marketing/video/teaser/final.mp4"
+        ]
+        // Anything explicitly shown via `mktg show` is never hidden.
+        let (_, trouble) = keep(root, new(root, "marketing/video/launch/project/out/raw.mp4")?, News {})
+        assert trouble is .None && all(root).contains("marketing/video/launch/project/out/raw.mp4")
+    }
+}
+
 test "a page is one by its name and by where it really is" {
     provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
         let tmp = std.r#test.TempDir.with_prefix("made")?

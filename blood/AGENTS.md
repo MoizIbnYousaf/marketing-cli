@@ -4,8 +4,8 @@ mktg and Marketing Studio in Blood.
 
 - `ground/`: the only place that calls C or uses `regex` and `time`: files, folders, locks, time zones, JSON as JavaScript writes it, patterns, Unicode, hashes, SQLite, HTTPS, other programs, embedded files.
 - `core/`: the rules. Prints nothing and knows no HTTP. `core/` itself is the store in `marketing.db`, `core/files/` is what a project keeps in files, `core/words/` is how copy is checked, `core/send/` is what sending stands on: accounts, the outbox, the record of a yes, one way to call a platform.
-- `mktg/`: the one program: the command, and with `mktg studio` or under the name `mktg-studio` Studio. `server/`: what Studio answers. `app/`: the native window. `try/`: proofs of single things, and `try/walls/`, what Blood does wrong today.
-- Nothing here reads a file outside of this folder while it is checked, tested, built or run. Its assets live here: `core/tables/`, `core/words/slop-sans.woff2`, `app/icon.png`, `server/in-page.js`, and the packs that a program carries inside (`mktg/inside.pack`, `mktg/package.pack`, `server/api.pack`).
+- `mktg/`: the one program: the command, and with `mktg studio` or under the name `mktg-studio` Studio. `server/`: what Studio answers. `app/`: the native window.
+- Nothing here reads a file outside of this folder while it is checked, tested, built or run. Its assets live here: `core/tables/`, `core/words/slop-sans.woff2`, `app/fonts/*.ttf`, `server/in-page.js`, and the packs that a program carries inside (`mktg/inside.pack`, `mktg/package.pack`, `server/api.pack`).
 
 ## Rules
 
@@ -64,9 +64,8 @@ mktg and Marketing Studio in Blood.
     blood check                               # types, borrows, effects
     ./lint.sh                                 # nothing may come out
     blood test core                           # one package; a file or a name works too
-    blood build mktg.main -o bin/mktg && ln -sf mktg bin/mktg-studio   # one program with two names
-    blood build studio.main -o bin/studio                            # native Studio window
+    blood build studio.main -o bin/studio && ln -f bin/studio bin/mktg && ln -sf mktg bin/mktg-studio   # one unified binary (argv[0] dispatches CLI vs Studio)
 
 On Linux, running `blood` directly outside `./check.sh` requires sourcing `. ./linux-env.sh` inside `blood/` (selects the headerless paths when desktop headers are installed). Run `./prepare-renderer.sh` once online to cache static headless Cairo/Pango so subsequent builds work offline with `STUDIO_OFFLINE=1 ./check.sh` and link with zero X11, Wayland, or GPU dependencies (`ldd bin/studio`).
 
-After editing any embedded pack (`mktg/inside.pack`, `mktg/package.pack`, `server/api.pack`) or `server/in-page.js`, run `sh blood/pack-stamps.sh --write` before `./check.sh` so Blood 0.0.19's C object cache rebuilds with the updated inputs.
+After editing any embedded asset (`mktg/inside.pack`, `mktg/package.pack`, `server/api.pack`, `server/in-page.js`, `core/words/slop-sans.woff2`, `core/tables/*.sql`, or `core/page/*.js`), run `sh blood/pack-stamps.sh --write` before `./check.sh` so Blood 0.0.19's C object cache rebuilds with the updated inputs.

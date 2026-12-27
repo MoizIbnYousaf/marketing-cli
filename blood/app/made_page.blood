@@ -45,13 +45,28 @@ priv fn tile(s: Studio, mut v: ui.View<Msg>, m: Made, wide: f32) {
         v.describe(0u8, "${m.name}, ${m.note(s.clock)}")
         if m.kind == "page" { page_tile(look, mut v, wide, high) } else {
             let is_svg = m.kind == "picture" && std.text.ascii_lower_str(m.path).ends_with(".svg")
-            let shape = v.style(ui.Style { bg: .Some(if m.kind == "picture" && !is_svg { hex(DAY) } else { look.soft }), radius: BUBBLE, clip_children: true })
-            v.row("shows", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center }) { mut v =>
-                if s.pictures.lookup(made_picture(m.path)) is .Some(p) && p.w > 0.0 {
-                    // Drawings keep every edge in sight; photos fill the tile.
-                    let much = if is_svg { std.f32.min(wide / p.w, high / p.h) } else { std.f32.max(wide / p.w, high / p.h) }
-                    let (w, h) = (p.w * much, p.h * much)
-                    v.image("picture", ui.Size { w, h }, p.id)
+            let is_video = m.kind == "video"
+            let shape = v.style(ui.Style { bg: .Some(if is_video { hex(0x0E1015) } else if m.kind == "picture" && !is_svg { hex(DAY) } else { look.soft }), radius: BUBBLE, clip_children: true })
+            v.stack("shows", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+                v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    if s.pictures.lookup(made_picture(m.path)) is .Some(p) && p.w > 0.0 {
+                        // Drawings keep every edge in sight; photos and videos fill the tile.
+                        let much = if is_svg { std.f32.min(wide / p.w, high / p.h) } else { std.f32.max(wide / p.w, high / p.h) }
+                        let (w, h) = (p.w * much, p.h * much)
+                        v.image("picture", ui.Size { w, h }, p.id)
+                    }
+                }
+                if is_video {
+                    v.row("video-badge", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        let orb = v.style(ui.Style { corners: .Circle, bg: .Some(hex(0x000000).with_alpha(0.58)), border: .Some(hex(0xFFFFFF).with_alpha(0.28)), border_w: 1.5 })
+                        v.row("orb", ui.Box { style: orb, w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center, pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.describe(0u8, "Video")
+                            sign(mut v, "play", studio.signs.PLAY, 18.0, hex(0xFFFFFF).with_alpha(0.95))
+                        }
+                    }
+                    if s.pictures.lookup(made_picture(m.path)) is .Some(p) && p.duration > 0.0 {
+                        draw_duration_pill(mut v, p.duration)
+                    }
                 }
             }
         }
@@ -118,10 +133,13 @@ priv fn made_one(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
         let unsure = s.doubts_on_file(m.path)
         if unsure.len() > 0 { doubt_notes(s, mut v, unsure, room, ui.Insets { left: 18.0, top: 10.0, right: 24.0, bottom: 12.0 }); line(mut v, "under-doubts", look) }
         let is_picture = m.kind == "picture"
+        let is_video = m.kind == "video"
         v.stack("stage", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: ROUND, bl: ROUND }), clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
             v.surface("page", MADE_PLACE, .Fill, .Fill)
             v.describe(0u8, "What your CMO made")
-            if is_picture { still(s, mut v, m) } else {
+            if is_picture { still(s, mut v, m) }
+            else if is_video { made_video(s, mut v, m) }
+            else {
                 let stand = s.made_now.pages.stands(s.made_wants().main)
                 if stand is .Tried | .Gone | .Ended { lost_page(look, mut v, stand == .Tried) }
             }
@@ -195,7 +213,8 @@ fn hint_of(s: Studio, m: MadeOpen, is_known: bool) -> str {
     if m.is_page() && s.made_now.tries { return TRY_IT.clone() }
     if m.look == "faults" { return FAULTS.clone() }
     if m.is_page() && s.made_now.pages.stands(m.address()) == .Silent { return NO_PARTS.clone() }
-    if m.kind == "video" || is_known { return "" }
+    if is_known { return "" }
+    if m.kind == "video" { return "Press any frame to say what should change." }
     if m.is_page() { PRESS_PART.clone() } else { PRESS_PLACE.clone() }
 }
 
@@ -306,6 +325,67 @@ priv fn still(s: Studio, mut v: ui.View<Msg>, m: MadeOpen) {
                 .Down { .. } => .Send(.Made { what: .Press { x: x + e.x, y: y + e.y, across: e.x / w, down: e.y / h } })
                 _ => .Pass
             } }
+        }
+    }
+    if s.made_now.about is .Some(a) && a.at is .Some(at) {
+        v.col("point", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x.to_f32() - 7.0, top: at.y.to_f32() - 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.unread), border: .Some(look.paper), border_w: 2.0, radius: 7.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+        }
+    }
+}
+
+/// Unified inline video player for Made for you (`/made/:id`), with frame-accurate point-and-comment.
+priv fn made_video(s: Studio, mut v: ui.View<Msg>, m: MadeOpen) {
+    let look = s.look
+    let stage = s.made_now.stage ?? ui.Rect { x: 0.0, y: 0.0, w: std.f32.max(v.vp().w - 48.0, 320.0), h: std.f32.max(v.vp().h - 140.0, 240.0) }
+    let is_active = s.is_video_for_made(m.id)
+    let has_live = is_active && !s.video.image_id.is_none() && s.video.frame_w > 0.0 && s.video.frame_h > 0.0
+    let poster = s.pictures.lookup(made_picture(m.path))
+    let (nat_w, nat_h): (f32, f32) = if has_live {
+        (s.video.frame_w, s.video.frame_h)
+    } else if poster is .Some(p) && p.w > 0.0 && p.h > 0.0 {
+        (p.w, p.h)
+    } else { (16.0, 9.0) }
+    let avail_w = std.f32.max(stage.w - 48.0, 200.0)
+    let avail_h = std.f32.max(stage.h - 48.0 - VIDEO_BAR_H, 140.0)
+    let scale = std.f32.min(avail_w / nat_w, avail_h / nat_h)
+    let img_sz = fit_frame(nat_w, nat_h, avail_w, avail_h, false)
+    let vw = std.f32.max(nat_w * scale, 180.0)
+    let vh = std.f32.max(nat_h * scale, 120.0)
+    let total_h = vh + VIDEO_BAR_H
+    let x = std.f32.max((stage.w - vw) / 2.0, 12.0)
+    let y = std.f32.max((stage.h - total_h) / 2.0, 12.0)
+
+    v.col("made-video", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let shell = v.style(ui.Style { bg: .Some(hex(0x000000)), border: .Some(look.line), border_w: 1.0, radius: 12.0, clip_children: true })
+        v.col("player", ui.Box { style: shell, w: .Fixed(vw), h: .Hug }) { mut v =>
+            v.stack("press", ui.Box { style: v.style(ui.Style { bg: .Some(hex(0x000000)) }), w: .Fixed(vw), h: .Fixed(vh) }) { mut v =>
+                v.row("frame", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    if has_live {
+                        v.image("picture", img_sz, s.video.image_id)
+                    } else if poster is .Some(p) && !p.id.is_none() {
+                        v.image("picture", img_sz, p.id)
+                    } else if is_active && s.video.failed {
+                        words(mut v, "err", "Could not decode this video.", TEXT, 13.0, hex(0xFFFFFF).with_alpha(0.8))
+                    }
+                }
+                if is_active {
+                    v.surface("video-vis", VIDEO_PLACE, .Fill, .Fill)
+                }
+                if !(is_active && s.video.want_playing) && poster is .Some(p) && p.duration > 0.0 {
+                    draw_duration_pill(mut v, p.duration)
+                }
+                v.describe(0u8, "${m.name}. Press any frame to say what should change")
+                v.on_input { move e => match e.kind {
+                    .Down { .. } => .Send(.Made { what: .PressVideo { x: x + e.x, y: y + e.y, across: e.x / vw, down: e.y / vh } })
+                    _ => .Pass
+                } }
+            }
+            let remark_ticks: Vec<f64> = []
+            for r in s.remarks(m.id) {
+                if parse_at_sec_tag(r.part) is .Some(t) { remark_ticks.push(t) }
+            }
+            draw_video_bar(s, mut v, vw, .Video { what: .TogglePlay }, is_active, remark_ticks)
         }
     }
     if s.made_now.about is .Some(a) && a.at is .Some(at) {

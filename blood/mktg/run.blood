@@ -91,7 +91,7 @@ priv fn checked(c: mktg.call.Call) -> Asked needs { std.sys.Fs } fails { core.Re
     for given in c.each("--writes") { for w in given.split(",") { if ground.text.trim(w) != "" { writes.push(ground.text.trim(w)) } } }
     if !completes && (result is .Some(_) || writes.len() > 0) {
         fail core.invalid("--result and --writes require --complete", [
-            "Usage: mktg run <skill> --complete [--result success] [--writes path1,path2]", "A bare 'mktg run' logs event: loaded \u{2014} completions must be explicit"
+            "Usage: mktg run <skill> --complete [--result success] [--writes path1,path2]", "A bare 'mktg run' logs event: loaded; completions must be explicit"
         ])
     }
     let budget = mktg.call.budget(c) catch { mktg.call.NoNumber => fail core.invalid("--budget must be a positive integer", ["Example: mktg run seo-content --with-context --budget 4000"]) }

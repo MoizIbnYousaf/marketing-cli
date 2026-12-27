@@ -2,11 +2,11 @@
 namespace mktg.compete
 
 const WATCH: str = "mktg compete watch <url>"
-const NOTHING: str = "No competitors tracked \u{2014} run $WATCH"
-const START: str = "$WATCH \u{2014} start tracking a competitor"
-const DETAILS: str = "mktg compete diff <url> --json \u{2014} detailed changes for one competitor"
-const FETCH: str = "mktg compete scan --json \u{2014} fetch + detect changes (network)"
-const SHOW: str = "mktg compete list --json \u{2014} show tracked URLs"
+const NOTHING: str = "No competitors tracked - run $WATCH"
+const START: str = "$WATCH - start tracking a competitor"
+const DETAILS: str = "mktg compete diff <url> --json - detailed changes for one competitor"
+const FETCH: str = "mktg compete scan --json - fetch + detect changes (network)"
+const SHOW: str = "mktg compete list --json - show tracked URLs"
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -68,7 +68,7 @@ priv fn list(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here } 
     let urls = core.compete.watched(s.cwd)?
     let lines: Vec<str> = []
     if !s.json {
-        lines = ["", "  ${s.bold("mktg compete")} ${s.dim("\u{2014} ${urls.len()} tracked")}"]
+        lines = ["", "  ${s.bold("mktg compete")} ${s.dim("- ${urls.len()} tracked")}"]
         if urls.is_empty() { lines.push("  ${s.dim(WATCH)}") }
         for u in urls {
             let when = if core.shape.text(u, "lastScan") is .Some(at) { " (last: ${at.split("T")[0]})" } else { " (never scanned)" }
@@ -87,7 +87,7 @@ priv fn scan(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, mktg
     let results = provide { Aside(c.has("--ndjson")) } { core.compete.scan(s.cwd, s.dry)? }
     let of = [0u64, 0, 0, 0]
     let lines: Vec<str> = []
-    if !s.json { lines = ["", "  ${s.bold("mktg compete scan")} ${s.dim("\u{2014} ${results.len()} competitors")}", ""]; if results.is_empty() { lines.push("  ${s.dim(WATCH)}") } }
+    if !s.json { lines = ["", "  ${s.bold("mktg compete scan")} ${s.dim("- ${results.len()} competitors")}", ""]; if results.is_empty() { lines.push("  ${s.dim(WATCH)}") } }
     for r in results {
         let (at, sign, word): (u64, str, str) = match r.status {
             .Changed => (0, s.red("!"), "changed")

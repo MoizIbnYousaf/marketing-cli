@@ -97,7 +97,11 @@ pub fn at_the_door(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Studio, mut le
     if left > 0 {
         left -= 1
         r.wake_now()
-        if left == 0 { tell(std.json.encode(DoorSays { window: window_in_words(mut r, s), over: Door.paper() })) }
+        if left == 0 {
+            let vid = s.video_path()
+            if Door.paper().video != vid { Door.put(Paper { video: vid, ..Door.paper() }) }
+            tell(std.json.encode(DoorSays { window: window_in_words(mut r, s), over: Door.paper() }))
+        }
         return true
     }
     let .Some(line) = Door.next() else { return true }
@@ -149,7 +153,11 @@ pub fn at_the_door_headless(host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, 
     }
     if left > 0 {
         left -= 1
-        if left == 0 { tell(std.json.encode(DoorSays { window: window_in_words_scene(mut scene, s), over: Door.paper() })) }
+        if left == 0 {
+            let vid = s.video_path()
+            if Door.paper().video != vid { Door.put(Paper { video: vid, ..Door.paper() }) }
+            tell(std.json.encode(DoorSays { window: window_in_words_scene(mut scene, s), over: Door.paper() }))
+        }
         return true
     }
     let .Some(line) = Door.next() else { return true }
@@ -221,11 +229,6 @@ pub layer OnPaper: MacView needs { Door, Views } {
     fn made_keys(place: u32, into: bool) { if Door.is_unseen() { Views.made_keys(place, into) } }
     fn made_drop(place: u32) { if Door.is_unseen() { Views.made_drop(place) } }
     fn made_hear(mut into: [u8]) -> u64 { if Door.is_unseen() { Views.made_hear(mut into) } else { 0 } }
-    fn video_show(path: [u8], _x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {
-        let next = letters_of(path)
-        if Door.paper().video != .Some(next.clone()) { Door.put(Paper { video: .Some(next), ..Door.paper() }) }
-    }
-    fn video_hide() { if Door.paper().video is .Some(_) { Door.put(Paper { video: .None, ..Door.paper() }) } }
     fn browse(link: [u8]) { let p = Door.paper(); p.browsed.push(letters_of(link)); Door.put(p) }
     fn colour(now: u32) { Door.put(Paper { panel: "colour $now", ..Door.paper() }) }
     fn file(ends: [u8]) { Door.put(Paper { panel: "file ${letters_of(ends)}", ..Door.paper() }) }

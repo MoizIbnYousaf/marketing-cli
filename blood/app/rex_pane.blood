@@ -4,8 +4,11 @@
 namespace studio
 
 pub const REX_SLOTS: u64 = 16
+pub const REX_PATCH_PROBE: u64 = 7098
 pub const REX_PROBE: u64 = 7099
 const REX_FIRST: u64 = 7100
+/// Fire-and-forget Kitty `a=f` frame-1 in-place patch probe (supported on Rex 1.0+, Kitty, Ghostty 1.4+).
+pub const REX_PATCH_PROBE_SEQ: str = "\u{1b}_Ga=t,i=7098,f=24,s=1,v=1,q=2;AAAA\u{1b}\\\u{1b}_Ga=f,i=7098,r=1,X=1,x=0,y=0,s=1,v=1,f=24,q=0;AAAA\u{1b}\\\u{1b}_Ga=d,d=I,i=7098,q=2\u{1b}\\"
 
 @derive(Copy, Eq)
 pub struct RexSize {
@@ -70,6 +73,10 @@ pub struct RexPane {
     temporary: bool = false
     slots: u64 = REX_SLOTS
     tentative: bool = false
+    /// Terminal confirmed support for in-place `a=f,r=1,X=1` rectangular pixel patches.
+    can_patch: bool = false
+    /// Skip zlib on fast local SHM strips during active video playback.
+    raw_shm: bool = false
 }
 
 pub fn RexPane.serial(mut pane: RexPane) -> u64 {
@@ -192,11 +199,13 @@ pub struct RexPacket {
 }
 
 /// One graphics escape and its out-of-band payload. Never advertise page
-/// padding. A short payload is compressed with zlib at level one.
+/// padding. A short payload is compressed with zlib at level one unless local raw video SHM is active.
 pub fn RexPane.upload(pane: RexPane, handle: u64, band: RexBand, stride: u64, offset: u64, quiet: u64, pixels: [u8]) -> Option<RexPacket> needs { RexWire } {
     let name: [u8; 192] = [0u8; 192]
     let span = if band.span == 0 { stride } else { band.span }
-    let size = RexWire.strip(handle, pixels, stride.to_u32(), band.left.to_u32(), span.to_u32(), if pane.temporary { 2 } else { 1 }, mut name)
+    let base_mode: i32 = if pane.temporary { 2 } else { 1 }
+    let mode: i32 = if pane.raw_shm && !pane.temporary && band.image != REX_PROBE { base_mode + 4 } else { base_mode }
+    let size = RexWire.strip(handle, pixels, stride.to_u32(), band.left.to_u32(), span.to_u32(), mode, mut name)
     if size == 0 { return .None }
     let end: u64 = 0
     while end < 192 && name[end] != 0 { end += 1 }
@@ -207,6 +216,23 @@ pub fn RexPane.upload(pane: RexPane, handle: u64, band: RexBand, stride: u64, of
     let pos = if band.image == REX_PROBE { "" } else { ",p=${band.place},X=0,Y=$offset,C=1" }
     let body = "\u{1b}_Ga=$verb,i=${band.image},t=$medium,f=24,s=$span,v=${band.high},S=$size${format}${pos},q=$quiet;$payload\u{1b}\\"
     .Some(RexPacket { body, bytes: size, uploaded: band.high })
+}
+
+/// In-place Frame-1 rectangular pixel patch (`a=f,r=1,X=1`) overwriting only the exact dirty sub-rect
+/// of an existing visible image with zero new image IDs, zero placement churn, and zero flicker.
+pub fn RexPane.upload_patch(pane: RexPane, handle: u64, image: u64, dst_x: u64, dst_y: u64, src_left: u64, w: u64, h: u64, stride: u64, quiet: u64, pixels: [u8]) -> Option<RexPacket> needs { RexWire } {
+    let name: [u8; 192] = [0u8; 192]
+    let base_mode: i32 = if pane.temporary { 2 } else { 1 }
+    let mode: i32 = if pane.raw_shm && !pane.temporary { base_mode + 4 } else { base_mode }
+    let size = RexWire.strip(handle, pixels, stride.to_u32(), src_left.to_u32(), w.to_u32(), mode, mut name)
+    if size == 0 { return .None }
+    let end: u64 = 0
+    while end < 192 && name[end] != 0 { end += 1 }
+    let payload = std.enc.base64_str(name[0..end], .Standard)
+    let format = if size < w * h * 3 { ",o=z" } else { "" }
+    let medium = if pane.temporary { "t" } else { "s" }
+    let body = "\u{1b}_Ga=f,i=$image,r=1,X=1,x=$dst_x,y=$dst_y,t=$medium,f=24,s=$w,v=$h,S=$size${format},q=$quiet;$payload\u{1b}\\"
+    .Some(RexPacket { body, bytes: size, uploaded: h, uploads: 1 })
 }
 
 pub fn RexPane.probe(mut pane: RexPane, handle: u64, now: u64) -> Option<str> needs { RexWire } {
@@ -239,6 +265,84 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
     if !pane.full {
         let identical = for i in 0..count { if from[i] != (i % height).to_i32() { break false } } else { true }
         if identical { return .Some(RexPacket {}) }
+    }
+    // SOTA fast path: pure in-place dirty rect(s) inside exclusive band(s) -> zero-flicker `a=f` patch(es).
+    if !pane.full && !pane.tentative && pane.can_patch {
+        let dbox: [u32; 15] = [0u32; 15]
+        let pcount = RexWire.dirty_box(handle, mut dbox)
+        if pcount >= 1 && pcount <= 3 {
+            let n = pcount.to_u64()
+            let targets: Vec<(u64, u64, u64, u64, u64, u64, u64)> = []
+            let all_ok = for k in 0..n {
+                let base = k * 5
+                let col = dbox[base].to_u64()
+                let dx = dbox[base + 1].to_u64()
+                let dy = dbox[base + 2].to_u64()
+                let dw = dbox[base + 3].to_u64()
+                let dh = dbox[base + 4].to_u64()
+                if col >= columns || dw == 0 || dh == 0 || dy + dh > height { break false }
+                let col_left = cuts[col]
+                let col_off = col * height
+                let total_dirty: u64 = 0
+                for y in dy..dy + dh {
+                    if from[col_off + y] != y.to_i32() { total_dirty += 1 }
+                }
+                let covered: u64 = 0
+                let col_ok = for i in 0..pane.visible.len() {
+                    let b = pane.visible[i]
+                    if b.left != col_left { continue }
+                    let lo = std.num.max(dy, b.top)
+                    let hi = std.num.min(dy + dh, b.top + b.high)
+                    if lo >= hi { continue }
+                    let y_first = height
+                    let y_last: u64 = 0
+                    let band_dirty: u64 = 0
+                    for y in lo..hi {
+                        if from[col_off + y] != y.to_i32() {
+                            if y < y_first { y_first = y }
+                            y_last = y
+                            band_dirty += 1
+                        }
+                    }
+                    if band_dirty == 0 { continue }
+                    if b.image == 0 || b.place == 0 || dx + dw > b.span { break false }
+                    let refs = [() for other in pane.visible if other.image == b.image].len()
+                    if refs != 1 { break false }
+                    covered += band_dirty
+                    targets.push((b.image, dx, b.source + (y_first - b.top), col_left + dx, y_first, dw, y_last - y_first + 1))
+                } else { true }
+                if !col_ok || covered != total_dirty { break false }
+            } else { true }
+            if all_ok && !targets.is_empty() && targets.len() <= pane.slots {
+                let pout = RexPacket { body: "\u{1b}[?2026h" }
+                let last_img: u64 = 0
+                let total_dh: u64 = 0
+                for k in 0..targets.len() {
+                    let (img, dx, img_y, src_left, dy, dw, dh) = targets[k]
+                    let quiet: u64 = if k + 1 == targets.len() { 0u64 } else { 2u64 }
+                    let first = dy * stride * 4
+                    let .Some(one) = pane.upload_patch(handle, img, dx, img_y, src_left, dw, dh, stride, quiet, pixels[first..first + dh * stride * 4]) else {
+                        RexWire.abort(handle, pout.uploads.to_u32())
+                        pane.full = true
+                        return .None
+                    }
+                    pout.body.push(one.body)
+                    pout.bytes += one.bytes
+                    pout.uploads += 1
+                    pout.uploaded += dh
+                    total_dh += dh
+                    last_img = img
+                }
+                pout.body.push("\u{1b}[H\u{1b}[?2026l")
+                pout.reused = if total_dh <= height { height - total_dh } else { 0 }
+                pane.waiting = last_img
+                pane.placement = 0
+                pane.sent_at = now
+                pane.grid = .Some(sz)
+                pane.full = false
+                return .Some(pout)
+            }
+        }
     }
     let bands: Vec<RexBand> = []
     let room = pane.slots

@@ -21,6 +21,20 @@ pub struct Markup {
     post: u64
     platform: str
     kind: MarkKind
+    /// Video timestamp in seconds when annotating a video frame (None for images/text).
+    at_sec: Option<f64> = .None
+}
+
+pub struct ReviewControls {
+    prev_media: Option<ui.Rect> = .None
+    next_media: Option<ui.Rect> = .None
+    video_play: Option<ui.Rect> = .None
+    video_step_back: Option<ui.Rect> = .None
+    video_step_fwd: Option<ui.Rect> = .None
+    video_scrub: Option<ui.Rect> = .None
+    video_rate: Option<ui.Rect> = .None
+    video_mute: Option<ui.Rect> = .None
+    video_loop: Option<ui.Rect> = .None
 }
 
 @derive(Copy)
@@ -56,6 +70,8 @@ pub struct ReviewState {
     /// Normalized 0..1 drag points while sketching a Box or Arrow.
     drag_start: Option<(f32, f32)> = .None
     drag_now: Option<(f32, f32)> = .None
+    /// Video timestamp frozen when starting a Box or Arrow drag on a video post.
+    drag_at_sec: Option<f64> = .None
     /// Horizontal drag offset in pixels while swiping a card in Select mode.
     swipe_dx: f32 = 0.0
     swipe_start_x: Option<f32> = .None
@@ -64,6 +80,9 @@ pub struct ReviewState {
     /// Last rendered preview dimensions (used by tests and fallback sizing).
     stage_w: f32 = 0.0
     stage_h: f32 = 0.0
+    /// Card-relative rects of interactive media controls so markup tools never swallow them.
+    controls: ReviewControls = ReviewControls {}
+    scrubbing_control: bool = false
 }
 
 pub fn ReviewState.new() -> ReviewState { ReviewState { media_index: Map.new() } }
@@ -114,24 +133,26 @@ pub fn Studio.next_pin_num(s: Studio, post_id: u64, platform: str) -> u64 {
 /// Generates a compact spatial summary of all callouts for the CMO prompt.
 /// Example:
 /// [Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]
+/// For video posts, each callout also carries its exact timestamp, e.g. `Pin 1 at (60%, 35%) [at 0:04.2]`.
 pub fn format_markup_summary(platform: str, marks: Vec<Markup>) -> str {
     if marks.len() == 0 { return "" }
     let parts: Vec<str> = []
     for i in 0..marks.len() {
         let num = i + 1
+        let at_tag = if marks[i].at_sec is .Some(t) { " [at ${format_at_sec(t)}]" } else { "" }
         match marks[i].kind {
             .Box { x0, y0, x1, y1 } => {
                 let lx = mark_pct(std.f32.min(x0, x1))
                 let ty = mark_pct(std.f32.min(y0, y1))
                 let rx = mark_pct(std.f32.max(x0, x1))
                 let by = mark_pct(std.f32.max(y0, y1))
-                parts.push("Box $num ($lx%, $ty% to $rx%, $by%)")
+                parts.push("Box $num ($lx%, $ty% to $rx%, $by%)$at_tag")
             }
             .Arrow { x1, y1, .. } => {
-                parts.push("Arrow $num -> (${mark_pct(x1)}%, ${mark_pct(y1)}%)")
+                parts.push("Arrow $num -> (${mark_pct(x1)}%, ${mark_pct(y1)}%)$at_tag")
             }
             .Pin { x, y, .. } => {
-                parts.push("Pin $num at (${mark_pct(x)}%, ${mark_pct(y)}%)")
+                parts.push("Pin $num at (${mark_pct(x)}%, ${mark_pct(y)}%)$at_tag")
             }
         }
     }
@@ -218,27 +239,47 @@ priv fn markup_action_pill(mut v: ui.View<Msg>, look: Look, key: str, label: str
     }
 }
 
-/// Renders all committed markups, live drag preview, and pointer capture over the preview stage.
+/// Swipe capture backdrop mounted BEHIND `preview` in Select mode so all interactive preview
+/// controls (Play, video transport bar, `< 1/N >` carousel arrows) receive clicks directly.
+pub fn draw_select_swipe_layer(mut v: ui.View<Msg>) {
+    v.rect("select-hit", ui.Box { w: .Fill, h: .Fill })
+    v.on_input { move e =>
+        let rw = std.f32.max(e.rect.w, 1.0)
+        let rh = std.f32.max(e.rect.h, 1.0)
+        match e.kind {
+            .Down { .. } => .Send(.Review { what: .StageDown { x: e.x, y: e.y, w: rw, h: rh } })
+            .Move => .Send(.Review { what: .StageMove { x: e.x, y: e.y, w: rw, h: rh } })
+            .Up { .. } => .Send(.Review { what: .StageUp { x: e.x, y: e.y, w: rw, h: rh } })
+            .Leave => .Send(.Review { what: .StageLeave })
+            _ => .Pass
+        }
+    }
+    v.decorative()
+}
+
+/// Renders all committed markups, live drag preview, and (in Box/Arrow/Pin tools) pointer capture
+/// over the preview stage. In Select mode no blocking hit layer sits over `as_seen` controls.
 pub fn draw_markup_overlay(s: Studio, mut v: ui.View<Msg>, post_id: u64, platform: str, wide: f32, high: f32) {
     let marks = s.marks_for(post_id, platform)
     let box_n: u64 = 0
     let active_w = std.f32.max(wide, 1.0)
     let active_h = std.f32.max(high, 1.0)
     v.stack("markup-layer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        // Interactive pointer capture surface (always active for Select swipe or markup sketching).
-        v.rect("hit", ui.Box { w: .Fill, h: .Fill })
-        v.on_input { move e =>
-            let rw = std.f32.max(e.rect.w, 1.0)
-            let rh = std.f32.max(e.rect.h, 1.0)
-            match e.kind {
-                .Down { .. } => .Send(.Review { what: .StageDown { x: e.x, y: e.y, w: rw, h: rh } })
-                .Move => .Send(.Review { what: .StageMove { x: e.x, y: e.y, w: rw, h: rh } })
-                .Up { .. } => .Send(.Review { what: .StageUp { x: e.x, y: e.y, w: rw, h: rh } })
-                .Leave => .Send(.Review { what: .StageLeave })
-                _ => .Pass
+        if s.review.tool != .Select {
+            v.rect("hit", ui.Box { w: .Fill, h: .Fill })
+            v.on_input { move e =>
+                let rw = std.f32.max(e.rect.w, 1.0)
+                let rh = std.f32.max(e.rect.h, 1.0)
+                match e.kind {
+                    .Down { .. } => .Send(.Review { what: .StageDown { x: e.x, y: e.y, w: rw, h: rh } })
+                    .Move => .Send(.Review { what: .StageMove { x: e.x, y: e.y, w: rw, h: rh } })
+                    .Up { .. } => .Send(.Review { what: .StageUp { x: e.x, y: e.y, w: rw, h: rh } })
+                    .Leave => .Send(.Review { what: .StageLeave })
+                    _ => .Pass
+                }
             }
+            v.decorative()
         }
-        v.decorative()
 
         // Committed rounded callout boxes + numbered pills.
         for i in 0..marks.len() {
@@ -352,6 +393,60 @@ priv fn draw_vector_arrow(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f
     c.tri_solid(tip, left, right, ink, 0u32)
 }
 
+priv fn hit_rect(r: Option<ui.Rect>, x: f32, y: f32) -> bool {
+    let .Some(b) = r else { return false }
+    x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+}
+
+/// If a press in markup mode lands on `< 1/N >` or the inline video transport bar, route it
+/// straight to that control instead of placing a stray callout on top of a button.
+priv fn Studio.try_review_control_down(mut s: Studio, post: Post, x: f32, y: f32) -> bool {
+    let c = s.review.controls
+    if hit_rect(c.prev_media, x, y) {
+        if post.media.len() >= 2 {
+            let cur = s.media_at(post).to_i64()
+            let len = post.media.len().to_i64()
+            let next = ((cur - 1) % len + len) % len
+            if s.video.owner is .Post { post: vp, .. } && vp == post.id { s.stop_video() }
+            let _ = s.review.media_index.insert(post.id, next.to_u64())
+        }
+        return true
+    }
+    if hit_rect(c.next_media, x, y) {
+        if post.media.len() >= 2 {
+            let cur = s.media_at(post).to_i64()
+            let len = post.media.len().to_i64()
+            let next = ((cur + 1) % len + len) % len
+            if s.video.owner is .Post { post: vp, .. } && vp == post.id { s.stop_video() }
+            let _ = s.review.media_index.insert(post.id, next.to_u64())
+        }
+        return true
+    }
+    if hit_rect(c.video_play, x, y) { s.on_video(.TogglePlay); return true }
+    if hit_rect(c.video_step_back, x, y) { s.on_video(.Step { frames: -1 }); return true }
+    if hit_rect(c.video_step_fwd, x, y) { s.on_video(.Step { frames: 1 }); return true }
+    if hit_rect(c.video_rate, x, y) { s.on_video(.CycleRate); return true }
+    if hit_rect(c.video_mute, x, y) { s.on_video(.ToggleMute); return true }
+    if hit_rect(c.video_loop, x, y) { s.on_video(.ToggleLoop); return true }
+    if c.video_scrub is .Some(b) && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h {
+        let bw = std.f32.max(b.w, 1.0)
+        let platform = s.review_platform(post)
+        let ticks: Vec<f64> = []
+        for m in s.marks_for(post.id, platform) {
+            if m.at_sec is .Some(t) { ticks.push(t) }
+        }
+        if snap_mark_sec(ticks, s.video.duration_sec, bw, x - b.x) is .Some(sec) {
+            s.on_video(.JumpPause { sec })
+            return true
+        }
+        let frac = clamp01((x - b.x) / bw)
+        s.review.scrubbing_control = true
+        s.on_video(.ScrubStart { frac })
+        return true
+    }
+    false
+}
+
 /// Applies pointer events on the markup stage (handles both Select swiping and markup drawing).
 pub fn Studio.handle_stage_down(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
     let .Some(post) = s.review_active_post() else { return }
@@ -366,12 +461,23 @@ pub fn Studio.handle_stage_down(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
             s.review.swipe_dx = 0.0
         }
         .Pin => {
+            if s.try_review_control_down(post, x, y) { return }
+            let at_sec: Option<f64> = if s.is_film(post) {
+                s.pause_video()
+                .Some(if s.is_video_for_post(post) { s.video.pos_sec } else { 0.0 })
+            } else { .None }
             let num = s.next_pin_num(post.id, platform)
             let id = s.review.next_mark_id
             s.review.next_mark_id += 1
-            s.review.marks.push(Markup { id, post: post.id, platform, kind: .Pin { x: nx, y: ny, num } })
+            s.review.marks.push(Markup { id, post: post.id, platform, kind: .Pin { x: nx, y: ny, num }, at_sec })
         }
         .Box | .Arrow => {
+            if s.try_review_control_down(post, x, y) { return }
+            let at_sec: Option<f64> = if s.is_film(post) {
+                s.pause_video()
+                .Some(if s.is_video_for_post(post) { s.video.pos_sec } else { 0.0 })
+            } else { .None }
+            s.review.drag_at_sec = at_sec
             s.review.drag_start = .Some((nx, ny))
             s.review.drag_now = .Some((nx, ny))
         }
@@ -381,6 +487,12 @@ pub fn Studio.handle_stage_down(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
 pub fn Studio.handle_stage_move(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
     let rw = std.f32.max(w, 1.0)
     let rh = std.f32.max(h, 1.0)
+    if s.review.scrubbing_control {
+        if s.review.controls.video_scrub is .Some(b) {
+            s.on_video(.ScrubMove { frac: clamp01((x - b.x) / std.f32.max(b.w, 1.0)) })
+        }
+        return
+    }
     if s.review.tool == .Select {
         if s.review.swipe_start_x is .Some(sx) {
             s.review.swipe_dx = std.f32.clamp(x - sx, -220.0, 220.0)
@@ -395,6 +507,13 @@ pub fn Studio.handle_stage_move(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
 pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut cmds: ui.Cmds<Msg>) {
     let rw = std.f32.max(w, 1.0)
     let rh = std.f32.max(h, 1.0)
+    if s.review.scrubbing_control {
+        s.review.scrubbing_control = false
+        if s.review.controls.video_scrub is .Some(b) {
+            s.on_video(.ScrubEnd { frac: clamp01((x - b.x) / std.f32.max(b.w, 1.0)) })
+        }
+        return
+    }
     if s.review.tool == .Select {
         let dx = s.review.swipe_dx
         s.review.swipe_start_x = .None
@@ -404,10 +523,12 @@ pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut
         return
     }
     let .Some((x0, y0)) = s.review.drag_start else { return }
+    let at_sec = s.review.drag_at_sec
     let x1 = clamp01(x / rw)
     let y1 = clamp01(y / rh)
     s.review.drag_start = .None
     s.review.drag_now = .None
+    s.review.drag_at_sec = .None
     let .Some(post) = s.review_active_post() else { return }
     let platform = s.review_platform(post)
     let dx = x1 - x0
@@ -420,5 +541,5 @@ pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut
         .Arrow => .Arrow { x0, y0, x1, y1 }
         _ => return
     }
-    s.review.marks.push(Markup { id, post: post.id, platform, kind })
+    s.review.marks.push(Markup { id, post: post.id, platform, kind, at_sec })
 }

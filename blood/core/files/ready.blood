@@ -10,8 +10,8 @@ pub struct Missing { pub skills: Vec<str> = [], pub brand_files: Vec<str> = [], 
 pub struct Status { pub satisfied: bool = false, pub missing: Missing = .{}, pub remediation: Vec<str> = [] }
 
 /// How to get the programs that skills call.
-pub const PROGRAMS: [(str, str); 11] = [
-    ("bun", "curl -fsSL https://bun.sh/install | bash"), ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "brew install ffmpeg")
+pub const PROGRAMS: [(str, str); 10] = [
+    ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "brew install ffmpeg")
     ("remotion", "Install official Remotion plugin: https://remotion.dev/plugins"), ("whisper-cpp", "brew install whisper-cpp"), ("yt-dlp", "brew install yt-dlp")
     ("summarize", "npm i -g @steipete/summarize"), ("gh", "brew install gh"), ("higgsfield", "npm i -g @higgsfield/cli && higgsfield auth login")
 ]
@@ -33,14 +33,14 @@ pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services
         s.missing.brand_files.push(file.clone())
         s.remediation.push(if r.with("writes", file).get_cloned(0) is .Some(writer) {
             if state.blank { "Run /$writer to populate $file (currently template)" } else { "Run /$writer to create $file" }
-        } else if state.blank { "Populate brand/$file (currently template content)" } else { "Create brand/$file (no skill writes this file \u{2014} create manually)" })
+        } else if state.blank { "Populate brand/$file (currently template content)" } else { "Create brand/$file (no skill writes this file; create manually)" })
     }
 
     let ours: Vec<core.catalogs.Service> = [c.clone() for c in services if core.shape.texts(c.entry, "skills").contains(name)]
     for key in core.shape.texts(entry, "env_vars") {
         if ours.view_of().any({ c => c.has_default(key) }) || (std.sys.Env.var(key) ?? "") != "" || s.missing.envs.contains(key) { continue }
         s.missing.envs.push(key.clone())
-        s.remediation.push("Set $key \u{2014} mktg doctor shows integration status + signup links")
+        s.remediation.push("Set $key (mktg doctor shows integration status + signup links)")
     }
     for tool in core.shape.texts(entry, "tools") {
         if has_program(tool) || s.missing.tools.contains(tool) { continue }
@@ -53,7 +53,7 @@ pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services
         for key in missing {
             if s.missing.envs.contains(key) { continue }
             s.missing.envs.push(key.clone())
-            s.remediation.push("Set $key for catalog '${c.name}' \u{2014} mktg catalog info ${c.name} --json --fields missing_envs")
+            s.remediation.push("Set $key for catalog '${c.name}' (run mktg catalog info ${c.name} --json --fields missing_envs)")
         }
     }
     let m = s.missing

@@ -131,7 +131,12 @@ pub fn beside(argv: Vec<str>, set: Vec<(str, str)>) -> u8 needs { std.sys.Env, s
 /// Starts this program once more, which goes on when this one ends. It says nothing to anybody. When it cannot start,
 /// whoever waits does its work.
 pub fn leave_behind(args: [str]) needs { Package, std.sys.Process } {
-    let cmd = std.sys.command(Package.program())
+    leave_behind_program(Package.program(), args)
+}
+
+/// Starts another program detached from this terminal. Used when handing off to a sibling binary such as native Studio.
+pub fn leave_behind_program(program: str, args: [str]) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null

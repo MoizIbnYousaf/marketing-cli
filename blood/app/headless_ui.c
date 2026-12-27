@@ -1599,17 +1599,30 @@ static bool hl_fill_image_rgba(HlImage *dst, const uint8_t *rgba, uint64_t rgba_
     if (!rgba || w == 0u || h == 0u) return false;
     uint64_t need = (uint64_t)w * (uint64_t)h * 4uLL;
     if (rgba_len < need) return false;
-    uint8_t *bgra = (uint8_t *)malloc(need);
+    bool reuse = (dst->surf != NULL && dst->bgra != NULL && dst->w == w && dst->h == h);
+    uint8_t *bgra = reuse ? dst->bgra : (uint8_t *)malloc(need);
     if (!bgra) return false;
-    for (uint64_t i = 0; i < (uint64_t)w * h; i++) {
+    uint64_t px_count = (uint64_t)w * h;
+    for (uint64_t i = 0; i < px_count; i++) {
         uint8_t r = is_bgra ? rgba[i * 4 + 2] : rgba[i * 4 + 0];
         uint8_t g = rgba[i * 4 + 1];
         uint8_t b = is_bgra ? rgba[i * 4 + 0] : rgba[i * 4 + 2];
         uint8_t a = rgba[i * 4 + 3];
-        bgra[i * 4 + 0] = (uint8_t)((b * a + 127) / 255);
-        bgra[i * 4 + 1] = (uint8_t)((g * a + 127) / 255);
-        bgra[i * 4 + 2] = (uint8_t)((r * a + 127) / 255);
-        bgra[i * 4 + 3] = a;
+        if (a == 255u) {
+            bgra[i * 4 + 0] = b;
+            bgra[i * 4 + 1] = g;
+            bgra[i * 4 + 2] = r;
+            bgra[i * 4 + 3] = 255u;
+        } else {
+            bgra[i * 4 + 0] = (uint8_t)((b * a + 127) / 255);
+            bgra[i * 4 + 1] = (uint8_t)((g * a + 127) / 255);
+            bgra[i * 4 + 2] = (uint8_t)((r * a + 127) / 255);
+            bgra[i * 4 + 3] = a;
+        }
+    }
+    if (reuse) {
+        cairo_surface_mark_dirty(dst->surf);
+        return true;
     }
     if (dst->surf) cairo_surface_destroy(dst->surf);
     free(dst->bgra);

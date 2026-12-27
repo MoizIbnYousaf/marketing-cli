@@ -40,7 +40,7 @@ pub fn program(p: ground.pack.Pack, s: mktg.call.Shared) -> str needs { ground.c
         let shared: Vec<str> = ["--json", "--pretty", "--format", "--dry-run", "--fields", "--cwd", "--input"]
         return mktg.output.pretty(std.json.encode(Program { version, commands: all, global_flags: shared }), s)
     }
-    let out: Vec<str> = ["mktg v$version \u{2014} Agent-native marketing playbook CLI", "", "Commands:"]
+    let out: Vec<str> = ["mktg v$version - Agent-native marketing playbook CLI", "", "Commands:"]
     for c in all { out.push("  ${padded(c.name, 10)} ${in_short(c.description)}") }
     out.push("")
     out.push(ground.text.trim(SHARED))
@@ -88,7 +88,7 @@ pub fn in_brief(subs: Vec<std.json.Value>) -> std.json.Value {
 
 priv fn page(c: std.json.Value, parent: Option<str>) -> str {
     let name = core.shape.said(c, "name")
-    let out: Vec<str> = ["mktg ${if parent is .Some(p) { "$p " } else { "" }}$name \u{2014} ${core.shape.said(c, "description")}"]
+    let out: Vec<str> = ["mktg ${if parent is .Some(p) { "$p " } else { "" }}$name - ${core.shape.said(c, "description")}"]
     let subs = core.shape.list(c, "subcommands")
     if subs.len() > 0 { out.push(""); out.push("Subcommands:") }
     for sub in subs { out.push("  ${padded(core.shape.said(sub, "name"), 14)} ${core.shape.said(sub, "description")}") }

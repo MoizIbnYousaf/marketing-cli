@@ -70,9 +70,9 @@ pub fn Studio.media_at(s: Studio, post: Post) -> u64 {
     if raw < post.media.len() { raw } else { 0 }
 }
 
-/// Current media item shown for a post.
+/// Current media item shown for a post at its active carousel index.
 pub fn Studio.media_of(s: Studio, post: Post) -> Option<Media> {
-    let idx = if s.here() == .Review { s.media_at(post) } else { 0 }
+    let idx = s.media_at(post)
     post.media.get_cloned(idx)
 }
 
@@ -95,6 +95,7 @@ pub fn Studio.review_can_approve(s: Studio, post: Post) -> (bool, str) {
 
 /// Advance active card to the next post in the deck without deciding.
 pub fn Studio.review_step(mut s: Studio, by: i64) {
+    s.stop_video()
     let ids = s.review_ids()
     if ids.len() == 0 { s.review.active_post = .None; return }
     let cur_idx: i64 = if s.review_active_post() is .Some(cur) { (ids.find_index({ id => id == cur.id }) ?? 0).to_i64() } else { 0 }
@@ -122,6 +123,7 @@ pub fn Studio.review_approve(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
     let (can, _) = s.review_can_approve(post)
     if !can { return }
     let id = post.id
+    s.stop_video()
     s.advance_after(id)
     s.approve(id, mut cmds)
     if s.post(id) is .Some(after) && after.status == .Scheduled {
@@ -138,6 +140,7 @@ pub fn Studio.return_to_review(mut s: Studio, id: u64) {
     let .Some(post) = s.post(id) else { return }
     if post.change_open || post.group(s.clock.now) != .NeedsYou { return }
     if !s.review.left_pile.contains(id) { return }
+    s.stop_video()
     s.review.left_pile = [x for x in s.review.left_pile if x != id]
     if s.review.piled_count > 0 { s.review.piled_count -= 1 }
     s.review.deck = .ToReview
@@ -160,6 +163,7 @@ pub fn Studio.review_park(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
         return
     }
     let _ = cmds
+    s.stop_video()
     s.advance_after(id)
     if !s.review.left_pile.contains(id) {
         s.review.left_pile.push(id)
@@ -180,6 +184,7 @@ pub fn Studio.review_send_feedback(mut s: Studio) {
     let marks = s.marks_for(id, platform)
     let body = compose_review_feedback(draft, platform, marks)
     if body.is_empty() { return }
+    s.stop_video()
     s.advance_after(id)
     if !s.review.left_pile.contains(id) {
         s.review.left_pile.push(id)
@@ -197,6 +202,7 @@ pub fn Studio.review_send_feedback(mut s: Studio) {
 pub fn Studio.on_review(mut s: Studio, what: ReviewMsg, mut cmds: ui.Cmds<Msg>) {
     match what {
         .Deck { which } => {
+            s.stop_video()
             s.review.deck = which
             s.review.active_post = .None
             s.review.drag_start = .None
@@ -235,6 +241,7 @@ pub fn Studio.on_review(mut s: Studio, what: ReviewMsg, mut cmds: ui.Cmds<Msg>) 
         .Platform { idx } => {
             let .Some(post) = s.review_active_post() else { return }
             if post.versions.get_view(idx) is .Some(w) {
+                s.pause_video()
                 let _ = s.seen_as.insert(post.id, w.platform.clone())
                 s.review.drag_start = .None
                 s.review.drag_now = .None
@@ -246,6 +253,7 @@ pub fn Studio.on_review(mut s: Studio, what: ReviewMsg, mut cmds: ui.Cmds<Msg>) 
             let cur = s.media_at(p).to_i64()
             let len = p.media.len().to_i64()
             let next = ((cur + by) % len + len) % len
+            if s.video.owner is .Post { post: vp, .. } && vp == post { s.stop_video() }
             let _ = s.review.media_index.insert(post, next.to_u64())
         }
         .FocusInput => {
@@ -289,7 +297,8 @@ pub fn review_keys(s: Studio, mut v: ui.View<Msg>) {
     }
 }
 
-/// Captures the exact rendered size of the active Review Stage card so markup coordinates align pixel-for-pixel.
+/// Captures the exact rendered size of the active Review Stage card and the card-relative rects
+/// of interactive video/carousel controls so markup tools never block transport or carousel clicks.
 pub fn Studio.look_at_review(mut s: Studio, scene: ui.Scene<Msg>) {
     if s.here() != .Review { return }
     let card = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "review", "stage", "deck-scroll", "deck-center", "arena", "deck-offset", "card-stack", "front-pad", "active-card"])
@@ -298,6 +307,56 @@ pub fn Studio.look_at_review(mut s: Studio, scene: ui.Scene<Msg>) {
         s.review.stage_w = at.w
         s.review.stage_h = at.h
         s.news += 1
+    }
+    if s.review_active_post() is .Some(post) {
+        s.review.controls = review_controls_in(scene, card, at, s.review_platform(post), s.is_film(post))
+    } else {
+        s.review.controls = ReviewControls {}
+    }
+}
+
+priv fn rel_rect(scene: ui.Scene<Msg>, id: ui.Id, base: ui.Rect) -> Option<ui.Rect> {
+    let .Some(r) = scene.rect_of(id) else { return .None }
+    .Some(ui.Rect { x: r.x - base.x, y: r.y - base.y, w: r.w, h: r.h })
+}
+
+priv fn review_controls_in(scene: ui.Scene<Msg>, card: ui.Id, base: ui.Rect, platform: str, is_film: bool) -> ReviewControls {
+    let seen = under(card, ["preview", "seen"])
+    let how = place_of(platform).how
+    let (media_box, bar_parent) = match how {
+        .Side => {
+            let m = under(seen, ["both", "rest", "media"])
+            let box_id = if is_film { m.child("media") } else { m }
+            (box_id, box_id)
+        }
+        .Page => {
+            let m = under(seen, ["ground", "media"])
+            let box_id = if is_film { m.child("media") } else { m }
+            (box_id, box_id)
+        }
+        .Plain => {
+            let m = seen.child("media")
+            let box_id = if is_film { m.child("media") } else { m }
+            (box_id, box_id)
+        }
+        .Clip => {
+            let wrap = under(seen, ["both", "clip-wrap"])
+            (under(wrap, ["clip", "media"]), wrap)
+        }
+        .Photo | .Watch => (seen.child("media"), seen.child("media"))
+    }
+    let stage = if is_film { media_box.child("stage") } else { media_box }
+    let bar = bar_parent.child("video-bar")
+    ReviewControls {
+        prev_media: rel_rect(scene, under(stage, ["one-of", "shape", "prev-media"]), base)
+        next_media: rel_rect(scene, under(stage, ["one-of", "shape", "next-media"]), base)
+        video_play: rel_rect(scene, bar.child("video-play"), base)
+        video_step_back: rel_rect(scene, bar.child("video-step-back"), base)
+        video_step_fwd: rel_rect(scene, bar.child("video-step-fwd"), base)
+        video_scrub: rel_rect(scene, bar.child("video-scrub"), base)
+        video_rate: rel_rect(scene, bar.child("video-rate"), base)
+        video_mute: rel_rect(scene, bar.child("video-mute"), base)
+        video_loop: rel_rect(scene, bar.child("video-loop"), base)
     }
 }
 
@@ -623,6 +682,11 @@ priv fn stacked_preview_card(s: Studio, mut v: ui.View<Msg>, post: Post, version
             })
             in_column(mut v, "front-pad", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: extra_pad, bottom: extra_pad } }) { mut v =>
                 in_stack(mut v, "active-card", ui.Box { style: card_shape, w: .Fixed(preview_w), h: .Hug }) { mut v =>
+                    // In Select mode, mount swipe capture BEHIND `preview` so Play, video transport
+                    // controls, and `< 1/N >` carousel arrows sit on top and receive clicks directly.
+                    if s.review.tool == .Select {
+                        draw_select_swipe_layer(mut v)
+                    }
                     if version is .Some(w) {
                         in_column(mut v, "preview", ui.Box { w: .Fixed(preview_w), h: .Hug }) { mut v =>
                             as_seen(s, mut v, post, w, preview_w)

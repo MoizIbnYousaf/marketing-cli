@@ -56,7 +56,12 @@ pub fn finish(next: mktg.shell.Next) -> u8 needs { Computer } {
             let program = server.place.real(std.os.self_path() ?? "")
             let window = std.path.join(std.path.parent(program) ?? ".", "studio")
             if !core.disk.is_file(window) || program == window {
-                std.sys.Stdio.eprintln("This CLI needs Marketing Studio beside it. Run scripts/install-linux.sh to install both.")
+                let fix = if std.os.linux() {
+                    "Run scripts/install-linux.sh or ./blood/check.sh to install both."
+                } else {
+                    "Reinstall marketing-cli or run ./blood/check.sh to build both binaries."
+                }
+                std.sys.Stdio.eprintln("This CLI needs Marketing Studio beside it. $fix")
                 return 3
             }
             let argv: Vec<str> = [window]

@@ -97,8 +97,8 @@ Local queue profiles under `mktg-native` (`localOnly: true`, `connectionMethod: 
 Install the portable Marketing Studio Radar custom block (`com.moiz.mktg.radar`) and Rex actions for macOS and Linux without modifying a symlinked `~/.config/rex/init.lua`:
 
 ```sh
-mktg setup --rex --dry-run --json
-mktg setup --rex
+mktg setup-rex --dry-run --json
+mktg setup-rex
 ```
 
 Then add `require("mktg")` to your Rex `init.lua` and verify with `rex config check --json` that `"diagnostics": []` is empty (`rex config check` exits `0` even when Rex ignores a duplicate plugin registration). See [rex/README.md](../rex/README.md) for RPCs, keyboard shortcuts, and Rex 1.0.1 bridge details.

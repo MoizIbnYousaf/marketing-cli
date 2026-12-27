@@ -39,8 +39,8 @@ struct List { catalogs: Vec<std.json.Value>, installed: u64, total: u64, help: V
 
 priv fn list(c: mktg.call.Call, all: Vec<core.catalogs.Service>) -> mktg.output.Done needs { std.sys.Env } {
     let whole = c.has("--verbose") || c.shared.fields.view_of().any({ f => let first = ground.text.without_start(f, "catalogs.").split(".")[0]; WHOLE.any({ w => w == first }) })
-    let l = List { catalogs: [], installed: 0, total: all.len(), help: ["mktg catalog info <name> --json \u{2014} full record incl. configured/missing_envs"] }
-    if !whole { l.help = ["mktg catalog list --verbose --json \u{2014} full CatalogEntry per item", l.help[0].clone()] }
+    let l = List { catalogs: [], installed: 0, total: all.len(), help: ["mktg catalog info <name> --json - full record incl. configured/missing_envs"] }
+    if !whole { l.help = ["mktg catalog list --verbose --json - full CatalogEntry per item", l.help[0].clone()] }
     for s in all {
         let set = ground.js.of(s.missing().is_empty())
         if set.as_bool() == .Some(true) { l.installed += 1 }

@@ -8,6 +8,7 @@ pub struct Asked {
     pub help: bool = false
     /// `--open`, `--no-open`, or neither.
     pub open: Option<bool> = .None
+    pub port: Option<u64> = .None
     pub browser: Option<str> = .None
     /// What it is opened for and the session it belongs to, for the agent that reads /api/project/current.
     pub intent: Option<str> = .None
@@ -42,10 +43,12 @@ pub fn asked(args: [str]) -> Asked {
             "--open" => a.open = .Some(true)
             "--no-open" => if a.open.is_none() { a.open = .Some(false) }
             "--behind" => a.behind = true
+            "--port" => if next is .Some(v) && valid_port(v) is .Some(p) { a.port = .Some(p) }
             "--browser" => a.browser = next
             "--intent" => a.intent = next
             "--session" => a.session = next
             _ => {
+                if ground.text.after(arg, "--port=") is .Some(v) && valid_port(v) is .Some(p) { a.port = .Some(p) }
                 if ground.text.after(arg, "--browser=") is .Some(v) { a.browser = .Some(v) }
                 if ground.text.after(arg, "--intent=") is .Some(v) { a.intent = .Some(v) }
                 if ground.text.after(arg, "--session=") is .Some(v) { a.session = .Some(v) }
@@ -53,6 +56,11 @@ pub fn asked(args: [str]) -> Asked {
         }
     }
     a
+}
+
+priv fn valid_port(raw: str) -> Option<u64> {
+    let n = ground.text.count(raw) ?? 0
+    if n > 0 && n <= 65_535 { .Some(n) } else { .None }
 }
 
 priv fn safe_browser(name: str) -> bool {
@@ -134,21 +142,24 @@ pub fn open(way: Vec<str>, shell: Vec<str>, reap: bool = false) needs { std.sys.
 
 pub fn help() -> str {
     """
-    Marketing Studio, on this computer
+    Marketing Studio local server, on this computer
 
-      mktg-studio                    open Studio in the browser
-      mktg-studio --no-open          start it without the browser
-      mktg-studio --browser <name>   open it in this browser: a macOS app name, or a path
+      mktg-studio                    start Marketing Studio's local API server
+      mktg-studio --port <n>         listen on this port (default 3001, or STUDIO_PORT)
+      mktg-studio --no-open          start the server without opening a browser tab
+      mktg-studio --browser <name>   open the local status URL in this browser: a macOS app name, or a path
       mktg-studio --intent <word>    what it is opened for, for the agent that reads /api/project/current
       mktg-studio --session <id>     the session it belongs to, for the same agent
       mktg-studio --behind           end by itself when nobody has looked at it for eight hours (an agent opened it)
       mktg-studio --version
       mktg-studio --help
 
+    For the native Studio interface, run: mktg studio
+
     Environment
       STUDIO_PORT           the port (3001)
       DASHBOARD_HOST        0.0.0.0 opens Studio to your whole network
-      MKTG_STUDIO_OPEN      false: do not open the browser
+      MKTG_STUDIO_OPEN      false: do not open a browser tab
       MKTG_STUDIO_BROWSER   the browser to open it in, else BROWSER
       MKTG_PROJECT_ROOT     the folder of the project
       MKTG_STUDIO_DB        its database

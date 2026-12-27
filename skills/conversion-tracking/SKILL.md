@@ -95,7 +95,6 @@ Bundled for the **11 core universal and modern SaaS tools** (`thank-you-page`, `
 - Snippets: [assets/snippets/README.md](assets/snippets/README.md)
 - GTM recipes and event names: [assets/gtm-recipes/README.md](assets/gtm-recipes/README.md), [assets/gtm-recipes/event-map.json](assets/gtm-recipes/event-map.json)
 - Build one importable container: `python3 scripts/build_recipe.py --tool {tool} --send {platform} --{ids}`
-- Verify snippet/recipe parity: `python3 scripts/check_recipes.py`
 
 ## Anti-Patterns
 

@@ -48,8 +48,6 @@ pub extern service Views {
     fn made_keys(place: u32, into: bool) = "studio_made_keys"
     fn made_drop(place: u32) = "studio_made_drop"
     fn made_hear(mut into: [u8]) -> u64 = "studio_made_hear"
-    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64) = "studio_video_show"
-    fn video_hide() = "studio_video_hide"
 }
 
 /// What only a judge asks for: the real window that nobody sees, and presses that go to it alone.
@@ -91,9 +89,6 @@ pub service MacView {
     fn made_drop(place: u32)
     /// The next thing one of them said: the number of its loading, and what.
     fn made_hear(mut into: [u8]) -> u64
-    /// Plays a post's film inside its frame, or stops and hides the player.
-    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64)
-    fn video_hide()
 }
 pub layer OfTheMac: MacView needs { Views } {
     fn is_dark() -> bool { Views.is_dark() }
@@ -120,14 +115,13 @@ pub layer OfTheMac: MacView needs { Views } {
     fn made_keys(place: u32, into: bool) { Views.made_keys(place, into) }
     fn made_drop(place: u32) { Views.made_drop(place) }
     fn made_hear(mut into: [u8]) -> u64 { Views.made_hear(mut into) }
-    fn video_show(path: [u8], x: f64, y: f64, wide: f64, high: f64, radius: f64) { Views.video_show(path, x, y, wide, high, radius) }
-    fn video_hide() { Views.video_hide() }
 }
 
 /// What the disk says of a picture, from any thread.
 pub shareable extern service Sizes {
     fn stamp(path: [u8]) -> u64 = "studio_picture_stamp"
     fn size(path: [u8], mut size: [f32]) -> bool = "studio_picture_size"
+    fn duration(path: [u8]) -> f64 = "studio_picture_duration"
 }
 
 /// Wakes the window, from any thread.

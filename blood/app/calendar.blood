@@ -109,6 +109,15 @@ pub fn post_thumb(s: Studio, mut v: ui.View<Msg>, post: Post, w: f32, h: f32, ra
                 sign(mut v, "icon", studio.signs.PLAY, std.f32.min(24.0, h * 0.45), hex(0xFFFFFF).with_alpha(0.92))
             }
         }
+        if is_film && w >= 80.0 && s.picture(post) is .Some(pic) && pic.duration > 0.0 {
+            let align_end = post.media.len() <= 1
+            v.row("duration", ui.Box { w: .Fill, h: .Fill, align: .End, justify: if align_end { .End } else { .Start }, pad: ui.Insets.all(4.0) }) { mut v =>
+                let badge_s = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x000000).with_alpha(0.74)) })
+                v.row("pill", ui.Box { style: badge_s, w: .Hug, h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                    words(mut v, "is", format_mm_ss(pic.duration), STRONG, 9.5, hex(0xFFFFFF))
+                }
+            }
+        }
         if post.media.len() > 1 && w >= 72.0 {
             v.row("count", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
                 let badge_s = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x000000).with_alpha(0.72)) })

@@ -181,8 +181,8 @@ The intermediate `.wav` is deleted by default (pass `--keep-wav` to retain).
 
 ## Security
 
-- **SSRF protection:** URLs are validated via `validatePublicUrl()`: loopback, RFC1918, link-local (169.254.x.x), CGNAT, and non-http schemes are rejected before any network call
-- **Path sandboxing:** Local file paths are sandboxed to `--cwd` via `sandboxPath()`: absolute paths, `..` traversal, and symlink escapes are blocked
+- **SSRF protection:** URLs are validated via `core.public.url()` (`blood/core/film/transcribe.blood`): loopback, RFC1918, link-local (169.254.x.x), CGNAT, and non-http schemes are rejected before any network call
+- **Path sandboxing:** Local file paths are sandboxed to `--cwd` via `core.project.inside()` (`blood/core/film/transcribe.blood`): absolute paths, `..` traversal, and symlink escapes are blocked
 - **Input hardening:** Control characters and URL-encoded path components (`%2e`, `%2f`, `%5c`) are rejected upfront
 - **`--output` sandboxed:** Output directory must stay within `--cwd`
 

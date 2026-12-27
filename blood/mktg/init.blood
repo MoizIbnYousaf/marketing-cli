@@ -128,7 +128,7 @@ priv fn read(c: mktg.call.Call, url: str, brand: core.brand.Begun) -> (Option<co
         return (.Some(core.from.report(s.cwd, url, .WouldRead, .None)), .Some(page))
     }
     told(s, "  Reading $url...")
-    let page = try { provide { mktg.start.Around(s.cwd.clone(), .None) } { core.start.read_page(url)? } } catch { r => {
+    let page = try { provide { mktg.start.Around(s.cwd.clone(), .None), core.start.Pace.Quiet } { core.start.read_page(url)? } } catch { r => {
         mktg.output.aside("warning: --from $url: ${r.message}. brand/ gets blank templates.")
         return (.Some(core.from.report(s.cwd, url, .Failed, .Some(r.message))), .None)
     } }

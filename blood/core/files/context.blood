@@ -83,7 +83,7 @@ priv fn cut(text: str, most: u64) -> str {
     "$kept\n${hint(ground.text.units(text), ground.text.units(kept))}"
 }
 
-priv fn hint(all: u64, shown: u64) -> str { "[...truncated \u{2014} $all chars total, $shown shown; raise --budget or omit it for the complete body]" }
+priv fn hint(all: u64, shown: u64) -> str { "[...truncated ($all chars total, $shown shown; raise --budget or omit it for the complete body)]" }
 
 /// The files that a skill works from, and why these: those it names itself, those of its layer, or all.
 pub fn for_skill(entry: std.json.Value) -> (str, Option<Vec<str>>) {

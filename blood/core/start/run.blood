@@ -4,7 +4,7 @@ namespace core.start
 
 /// What reading a site takes.
 pub bundle Web = { core.about.Sites, core.site.walk.Reads, std.tasks.Tasks }
-pub bundle Reading = { Walks, Web }
+pub bundle Reading = { Walks, Web, Pace }
 
 /// Somebody waits, so these few pages are asked for twice as fast as a whole site.
 const MOST_PAGES: u64 = 9
@@ -15,10 +15,10 @@ const SITE_MS: i64 = 12_000
 
 /// What a stranger finds there, for the rules of the Notebook and for whoever writes. `pages`: each as it came.
 struct Walked { walk: core.site.walk.Walk, pages: Vec<core.site.visit.Visit> }
-priv fn walk_through(address: str) -> Walked needs { core.site.walk.Reads } {
+priv fn walk_through(address: str) -> Walked needs { core.site.walk.Reads, Pace } {
     let pages: Vec<core.site.visit.Visit> = []
     let v = core.site.visit.visitor_quick(WALK_MS, BETWEEN_MS)
-    let walk = core.site.walk.walk_reading(address, MOST_PAGES, mut v, { _, _ => () }, { got => pages.push(got.clone()) })
+    let walk = core.site.walk.walk_reading(address, MOST_PAGES, mut v, { done, _ => Pace.say("Read page $done of $MOST_PAGES...") }, { got => pages.push(got.clone()) })
     let read: Vec<core.site.visit.Visit> = [p.clone() for p in pages if walk.seen.view_of().any({ s => s.page is .Some(_) && s.address == p.address })]
     Walked { walk, pages: read }
 }
@@ -52,12 +52,16 @@ priv fn read_all(s: Source, dry: bool) -> ReadAll needs { Reading } {
     let root = core.Place.root()
     let keep = core.about.Keep { root: root.clone(), dry }
     let out = ReadAll {}
+    Pace.say("Scanning project folder...")
     let folder: Option<core.about.Reading> = try { .Some(core.about.read_folder(keep, s.folder ?? ".")?) } catch { core.about.Closed { folders, .. } => { out.closed = folders.clone(); .None } }
     if folder is .Some(f) { out.closed = f.closed.clone() }
     out.closed = ["${if path == "." { "The folder" } else { "The folder $path" }} could not be opened, so nothing in it was read" for path in out.closed]
     let given: Option<str> = if s.url is .Some(u) && profile_place(u) is .None { .Some(u.clone()) } else { .None }
     let named: Option<str> = if given is .Some(_) { given.clone() } else if s.url is .None && folder is .Some(f) && f.site is .Some(one) { .Some(one.value.clone()) } else { .None }
     let address: Option<str> = if named is .Some(n) && core.site.address.read(n) is .Some(_) { .Some(core.address.href(n)) } else { .None }
+    if address is .Some(url) {
+        Pace.say(if dry { "Checking $url..." } else { "Reading $url (up to $MOST_PAGES pages)..." })
+    }
     let invented = core.fetch.invented()
     let (site, walked) = scope {
         let site = fork {
@@ -147,6 +151,7 @@ pub fn go_on(asked: Asked, mode: GoMode) -> Done needs { Reading } fails { core.
             let kept: Option<State> = if before is .Some(_) || is_lost || source.url is .Some(_) { .Some(State { source, read: .None, ..before ?? new_state() }) } else { .None }
             return finish(kept, Talk { first: if asked.local { first } else { .None } }, all.closed)?
         }
+        Pace.say("Saving brand kit and first notebook page...")
         core.project.write_all(root, [(WORDS_FILE.clone(), "${got.words}\n")])?
         let state = before ?? new_state()
         if kit_text(got.facts) is .Some(kit) { state.write_own(root, KIT, kit)? }

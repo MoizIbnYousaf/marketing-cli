@@ -210,8 +210,90 @@ static void columns(void) {
     puts("PASS independent columns, cut changes and exact odd-stride RGB24 crops");
 }
 
+// Pure in-place updates expose exact per-column dirty boxes; scroll shifts clear them.
+// RX_RAW writes uncompressed RGB24 directly to SHM even above the 1 KiB zlib threshold.
+static void dirty_box_and_raw(void) {
+    enum { w = 80, h = 64, left = 16, right = 64 };
+    uint8_t base[h][w][4], next[h][w][4], name[192];
+    int32_t map[3*h];
+    uint32_t boxes[15];
+    uint64_t handle = studio_rex_open(0);
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    assert(r && r->shm);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            base[y][x][0] = (uint8_t)(x + 1);
+            base[y][x][1] = (uint8_t)(y + 2);
+            base[y][x][2] = (uint8_t)((x ^ y) + 3);
+            base[y][x][3] = 255;
+        }
+    }
+    // Fresh frame has no dirty box.
+    assert(studio_rex_columns(handle, w, h, w, &base[0][0][0], sizeof base, left, right, 0, map, 3*h));
+    assert(studio_rex_dirty_box(handle, boxes, 15) == 0);
+    // In-place rectangle in center column [x=5..20, y=10..29] relative to center column.
+    memcpy(next, base, sizeof next);
+    for (int y = 10; y <= 29; ++y) {
+        for (int x = left + 5; x <= left + 20; ++x) {
+            next[y][x][2] ^= 0x55;
+        }
+    }
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    assert(studio_rex_dirty_box(handle, boxes, 4) == 0); // cap too small
+    assert(studio_rex_dirty_box(handle, boxes, 15) == 1);
+    assert(boxes[0] == 1 && boxes[1] == 5 && boxes[2] == 10 && boxes[3] == 16 && boxes[4] == 20);
+    // Multi-column in-place update (left + right columns).
+    next[2][3][0] ^= 0xff;
+    next[40][right + 7][1] ^= 0xff;
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    assert(studio_rex_dirty_box(handle, boxes, 15) == 2);
+    assert(boxes[0] == 0 && boxes[1] == 3 && boxes[2] == 2 && boxes[3] == 1 && boxes[4] == 1);
+    assert(boxes[5] == 2 && boxes[6] == 7 && boxes[7] == 40 && boxes[8] == 1 && boxes[9] == 1);
+    // A scroll shift in the center column disables dirty_box patching.
+    for (int y = 0; y < h - 4; ++y) memcpy(next[y] + left, base[y + 4] + left, 4 * (right - left));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    assert(studio_rex_dirty_box(handle, boxes, 15) == 0);
+    // RX_RAW | RX_SHM writes exact 3*w*h RGB24 bytes directly into SHM (uncompressed).
+    uint64_t raw_bytes = studio_rex_strip(handle, &base[0][0][0], sizeof base, w, 0, w, RX_SHM | RX_RAW, name, sizeof name);
+    assert(raw_bytes == (uint64_t)w * h * 3u);
+    int fd = shm_open((char *)name, O_RDONLY, 0);
+    assert(fd >= 0 && !shm_unlink((char *)name));
+    uint8_t *wire = mmap(NULL, raw_bytes, PROT_READ, MAP_SHARED, fd, 0);
+    assert(wire != MAP_FAILED);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            size_t o = (size_t)(y * w + x) * 3u;
+            assert(wire[o] == base[y][x][2] && wire[o + 1] == base[y][x][1] && wire[o + 2] == base[y][x][0]);
+        }
+    }
+    assert(!munmap(wire, raw_bytes) && !close(fd));
+    studio_rex_release(handle, 1);
+    // Sub-crop with RX_RAW | RX_SHM (odd width to exercise NEON tail + scalar path).
+    enum { crop_x = 7, crop_w = 37, crop_h = 20 };
+    uint64_t crop_bytes = studio_rex_strip(handle, &base[10][0][0], 4u * w * crop_h, w, crop_x, crop_w, RX_SHM | RX_RAW, name, sizeof name);
+    assert(crop_bytes == (uint64_t)crop_w * crop_h * 3u);
+    fd = shm_open((char *)name, O_RDONLY, 0);
+    assert(fd >= 0 && !shm_unlink((char *)name));
+    wire = mmap(NULL, crop_bytes, PROT_READ, MAP_SHARED, fd, 0);
+    assert(wire != MAP_FAILED);
+    for (int y = 0; y < crop_h; ++y) {
+        for (int x = 0; x < crop_w; ++x) {
+            size_t o = (size_t)(y * crop_w + x) * 3u;
+            assert(wire[o] == base[10 + y][crop_x + x][2] &&
+                   wire[o + 1] == base[10 + y][crop_x + x][1] &&
+                   wire[o + 2] == base[10 + y][crop_x + x][0]);
+        }
+    }
+    assert(!munmap(wire, crop_bytes) && !close(fd));
+    studio_rex_release(handle, 1);
+    assert(!r->used);
+    assert(studio_rex_close(handle));
+    puts("PASS dirty_box multi-column bounds, scroll invalidation and RX_RAW direct SHM");
+}
+
 int main(void) {
     columns();
+    dirty_box_and_raw();
     staged_rows();
     slots(4096); slots(16384);
     uint64_t h = studio_rex_open(0);

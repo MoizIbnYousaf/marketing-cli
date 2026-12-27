@@ -20,6 +20,14 @@ const KEPT: str = ".mktg/made"
 /// other brands.
 const NOT_MADE: [str; 4] = ["assets/", "public/", "marketing/brand/", "teardowns/"]
 priv fn is_theirs(path: str) -> bool { NOT_MADE.any({ folder => path.starts_with(folder) }) }
+/// Scratch video renders under `marketing/video/` that are intermediate build artifacts rather than deliverables.
+priv fn is_scratch_video(path: str) -> bool {
+    if !path.starts_with("marketing/video/") { return false }
+    if path.contains("/.scratch/") { return true }
+    let file = (std.path.file_name(path) ?? "").lower()
+    if file.starts_with("raw.") || file.starts_with("opening-") { return true }
+    false
+}
 /// The page of the plan has a place of its own in Studio.
 const NOT_HERE: str = "marketing/plan.html"
 const DEEPEST: u64 = 6
@@ -48,7 +56,7 @@ priv fn each(root: str, f: |str| -> bool) needs { ground.hash.CommonCrypto, grou
                 let path = "$folder/${e.name}"
                 if e.kind == .Dir { below.push(path); continue }
                 let .Some(kind) = kind_of(path) else { continue }
-                if path == NOT_HERE || (kind != .Page && is_theirs(path)) { continue }
+                if path == NOT_HERE || (kind != .Page && is_theirs(path)) || (kind == .Video && is_scratch_video(path)) { continue }
                 let _ = given.insert(path.clone())
                 if !f(path) { return }
             }

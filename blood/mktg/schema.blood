@@ -25,11 +25,11 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { ground.cmem.CMemory, m
 priv fn index(p: ground.pack.Pack, names: Vec<str>, whole: bool) -> str needs { ground.cmem.CMemory } {
     let all: Vec<std.json.Value> = []
     for n in names { if mktg.inside.command(p, n) is .Some(c) { all.push(if whole { full(c) } else { short(c) }) } }
-    let help: Vec<str> = if whole { ["mktg schema <command> --json \u{2014} single command schema"] } else {
+    let help: Vec<str> = if whole { ["mktg schema <command> --json - single command schema"] } else {
         [
-            "mktg schema <command> --json \u{2014} full schema (output map, examples, subcommands) for one command"
-            "mktg schema <command> <subcommand> --json \u{2014} subcommand schema"
-            "mktg schema --full --json \u{2014} full schemas for every command"
+            "mktg schema <command> --json - full schema (output map, examples, subcommands) for one command"
+            "mktg schema <command> <subcommand> --json - subcommand schema"
+            "mktg schema --full --json - full schemas for every command"
         ]
     }
     std.json.encode(Index {

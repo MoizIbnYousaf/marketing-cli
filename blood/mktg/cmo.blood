@@ -7,6 +7,37 @@ namespace mktg.cmo
 /// What a person pastes into any agent: it takes the role, and hears what they write in Studio.
 pub const BE_MY_CMO: str = "Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write."
 
+/// Detects the active or installed coding agent app id on this computer, if any.
+pub fn detected_agent_name(home: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let env_hints: [(str, str); 10] = [
+        ("CLAUDECODE", "claude"), ("CLAUDE_CODE_ENTRYPOINT", "claude")
+        ("CODEX_CI", "codex"), ("CODEX_THREAD_ID", "codex"), ("CODEX_SANDBOX", "codex")
+        ("CURSOR_AGENT", "cursor"), ("CURSOR_TRACE_ID", "cursor")
+        ("ANTIGRAVITY_AGENT", "antigravity"), ("OPENCODE", "opencode"), ("PI_CODING_AGENT", "pi")
+    ]
+    for (var, name) in env_hints {
+        if std.sys.Env.var_non_empty(var) is .Some(_) { return .Some(name.clone()) }
+    }
+    let here = core.hosts.here(home)
+    for h in here {
+        if h.route == .Plugin && core.plugins.of(h.id, home, false).on { return .Some(h.id.clone()) }
+    }
+    if here.get_cloned(0) is .Some(first) { return .Some(first.id) }
+    for (bin, name) in [("claude", "claude"), ("codex", "codex"), ("agy", "antigravity"), ("opencode", "opencode"), ("pi", "pi")] {
+        if core.ready.has_program(bin) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// Returns `BE_MY_CMO` with the detected agent name pre-filled when an agent app is detected.
+pub fn be_my_cmo(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if detected_agent_name(home) is .Some(agent) {
+        "Be my CMO. Run mktg cmo take --as $agent, then mktg cmo listen --as $agent, and answer what I write."
+    } else {
+        BE_MY_CMO.clone()
+    }
+}
+
 const FOR_A_PROGRAM: [str; 4] = ["--runner", "--model", "--timeout", "--allowed-tools"]
 const OF_THE_ROLE: [str; 14] = ["--as", "--app", "--because", "--reply", "--choices", "--to", "--for", "--follow", "--since", "--rex", "--post", "--file", "--move", "--why"]
 
@@ -43,8 +74,8 @@ priv fn now(c: mktg.call.Call) -> (std.json.Value, Now) needs { mktg.local.Near 
 }
 priv fn read(answer: std.json.Value) -> Now fails { core.Refusal } { ground.js.decoded<Now>(ground.js.compact(answer)) ?? fail mktg.local.silent("it does not say who the CMO is") }
 
-fn Now.shown(n: Now, s: mktg.call.Shared) -> str {
-    let lines: Vec<str> = [if n.cmo is .Some(a) { "  ${s.bold(a.name())} is the CMO since ${a.since}. ${s.dim(a.doing)}" } else { "  Nobody is the CMO now. Paste this into any agent:\n  $BE_MY_CMO" }]
+fn Now.shown(n: Now, s: mktg.call.Shared, prompt: str = BE_MY_CMO) -> str {
+    let lines: Vec<str> = [if n.cmo is .Some(a) { "  ${s.bold(a.name())} is the CMO since ${a.since}. ${s.dim(a.doing)}" } else { "  Nobody is the CMO now. Paste this into any agent:\n  $prompt" }]
     // Older Studios report presence alone. Only describe a connection the server has checked.
     if n.cmo is .Some(_) && n.listener_connected is .Some(connected) {
         lines.push(if connected { "  A feedback listener is connected." } else { "  No feedback listener is connected right now." })
@@ -55,7 +86,7 @@ fn Now.shown(n: Now, s: mktg.call.Shared) -> str {
 
 priv fn who(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
     let (answer, now) = now(c)?
-    .{ json: ground.js.compact(answer), display: .Some(now.shown(c.shared)) }
+    .{ json: ground.js.compact(answer), display: .Some(now.shown(c.shared, be_my_cmo(mktg.place.home()))) }
 }
 
 fn nobody(agent: str) -> core.Refusal { core.Refusal { code: "NO_CMO", exit: 1, message: "Nobody is the CMO now", fixes: ["mktg cmo take --as $agent"] } }
@@ -78,7 +109,7 @@ priv fn asked(c: mktg.call.Call, agent: str, word: str, more: Vec<str>) -> std.j
 priv fn leave(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
     let answer = asked(c, caller(c, "leave", "leaves")?, "leave", [])?
     if c.shared.dry { return .{ json: ground.js.compact(answer) } }
-    let words = read(answer)?.shown(c.shared)
+    let words = read(answer)?.shown(c.shared, be_my_cmo(mktg.place.home()))
     // The role is given up all the same when the outbox cannot be read, and `mktg outbox` says why it cannot.
     if (core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => .None }) is .Some(waits) {
         let notes: Vec<str> = [waits.clone()]
@@ -97,7 +128,7 @@ priv fn take(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fa
     // Somebody else can take the role between the two calls.
     let brief = mktg.local.call(.{ path: "/api/cmo/brief?agent=${core.calls.escaped(agent)}" }, c.shared.cwd)?
     let whole = core.shape.with(core.shape.with(answer, "brief", brief), "next", ground.js.of(listen_again(agent, .None, "")))
-    let words = read(answer)?.shown(c.shared)
+    let words = read(answer)?.shown(c.shared, be_my_cmo(mktg.place.home()))
     if ground.js.decoded<Before>(ground.js.compact(core.shape.child(brief, "before"))) is .Some(b) {
         words.push("\n  ${b.agent} had the role until ${b.until} and ${if b.ended == "left" { "left it" } else { "was replaced" }}.")
     }

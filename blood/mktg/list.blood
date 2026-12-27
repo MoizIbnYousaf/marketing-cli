@@ -51,9 +51,9 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.place.Package, st
         a.skills.push(described(r.names[i], r.entries[i], found.installed, long, routing, found.installed && long && finder.is_ours(r.names[i], found)))
     }
     a.external_total = a.external.len()
-    if !long { a.help.push("mktg list --verbose --json \u{2014} add layer, triggers, versions per skill") }
-    if !routing { a.help.push("mktg list --routing --json \u{2014} add CMO routing metadata") }
-    a.help.push("mktg list --fields name,installed --json \u{2014} pick fields")
+    if !long { a.help.push("mktg list --verbose --json - add layer, triggers, versions per skill") }
+    if !routing { a.help.push("mktg list --routing --json - add CMO routing metadata") }
+    a.help.push("mktg list --fields name,installed --json - pick fields")
 
     if c.has("--ndjson") { return .{ json: std.json.encode(a), lines: lines(a.skills, c.shared.fields)? } }
     .{ json: std.json.encode(a), display: .Some(shown(a, r, c.shared)) }

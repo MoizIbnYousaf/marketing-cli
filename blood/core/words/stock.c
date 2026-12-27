@@ -1,3 +1,4 @@
+// Embedded inputs core/words/slop-sans.woff2 3802125970-153916
 #include <stdint.h>
 
 // The font Slop Sans, with its rules. Its licence stands beside it, in OFL.txt.
