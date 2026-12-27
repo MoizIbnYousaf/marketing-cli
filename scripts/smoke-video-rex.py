@@ -866,21 +866,21 @@ class RexTerminal:
                 assert name not in self.consumed_names, f"duplicate transfer name reused: {name}"
                 self.consumed_names.add(name)
             wire_bytes = int(opts["S"])
-            if medium == "s":
-                raw = read_shm_payload(name, wire_bytes, self.pid)
-            elif medium == "t":
-                raw = read_temp_payload(name, wire_bytes, self.pid)
-            elif medium == "f":
-                try:
+            try:
+                if medium == "s":
+                    raw = read_shm_payload(name, wire_bytes, self.pid)
+                elif medium == "t":
+                    raw = read_temp_payload(name, wire_bytes, self.pid)
+                elif medium == "f":
                     raw = read_pinned_file_payload(name, wire_bytes, self.pid)
-                except FileNotFoundError:
-                    if not self._quitting:
-                        raise
-                    fmt_q = opts.get("f", "32")
-                    bpp_q = 3 if fmt_q == "24" else 4
-                    return bytes(int(opts["s"]) * int(opts["v"]) * bpp_q), bpp_q, wire_bytes
-            else:
-                raise AssertionError(f"unsupported Kitty transfer medium t={medium!r}")
+                else:
+                    raise AssertionError(f"unsupported Kitty transfer medium t={medium!r}")
+            except FileNotFoundError:
+                if not self._quitting:
+                    raise
+                fmt_q = opts.get("f", "32")
+                bpp_q = 3 if fmt_q == "24" else 4
+                return bytes(int(opts["s"]) * int(opts["v"]) * bpp_q), bpp_q, wire_bytes
             assert len(raw) == wire_bytes, f"payload length mismatch {len(raw)} != S={wire_bytes}"
 
         fmt = opts.get("f", "32")
