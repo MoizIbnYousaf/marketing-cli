@@ -1,0 +1,880 @@
+/// Rex 1.1 external block plugin control-pipe and data-socket transport.
+/// Reads `REX_PLUGIN_PIPES=<read_fd>,<write_fd>` (inherited FDs > 2), runs a
+/// non-blocking `std.sys.Poller` loop, handles the full Rex 1.1 rev 64-69
+/// handshake/lifecycle/RPC protocol, and dual-writes non-sensitive block state
+/// to both Rex `block.snapshot` (`$dir/state.json`) and atomic
+/// `hello.state_dir/blocks/<id>.json`.
+namespace mktg.rex_plugin
+
+pub const CREATOR: str = "com.moiz.mktg"
+pub const API_REVISION: u64 = 69
+pub const API_OLDEST: u64 = 64
+pub const PLUGIN_VERSION: str = "0.12.0"
+
+// --- Offer schema types
+
+pub struct Field {
+    pub name: str
+    pub kind: str = "string"
+    pub about: str = ""
+    pub needed: bool = false
+    pub words: Vec<str> = []
+    pub range: Option<(f64, f64)> = Option<(f64, f64)>.None
+}
+
+pub struct BlockAction {
+    pub name: str
+    pub title: str
+    pub about: str
+    pub words: str = ""
+    pub args: str = "{}"
+}
+
+pub struct OpenClaim {
+    pub types: Vec<str>
+    pub rank: str = "fallback"
+    pub many: bool = true
+}
+
+pub struct Method {
+    pub name: str
+    pub about: str
+    pub args: Vec<Field> = []
+    pub entries: Vec<BlockAction> = []
+    /// Optional raw JSON Schema override for complex Rex 1.1 methods (`drop`, `open`).
+    pub raw_input_schema: str = ""
+    pub raw_output_schema: str = ""
+}
+
+pub struct Flavor {
+    pub name: str
+    pub title: str
+    pub about: str
+    pub options: Vec<Field> = []
+    pub drop: Vec<str> = []
+    pub open: Vec<OpenClaim> = []
+}
+
+pub struct Offer {
+    pub creator: str
+    pub title: str
+    pub about: str
+    pub version: str
+    pub flavors: Vec<Flavor>
+    pub methods: Vec<Method> = []
+}
+
+priv fn build_schema(fields: Vec<Field>) -> str {
+    let props = ""
+    let req = ""
+    for f in fields {
+        if !props.is_empty() { props.push(",") }
+        let about = if f.about.is_empty() { "" } else { ",\"description\":${std.json.encode(f.about)}" }
+        let kind = if f.kind == "json" { "[\"object\",\"string\"]" } else { std.json.encode(f.kind) }
+        let words = if f.words.is_empty() {
+            ""
+        } else {
+            let encoded: Vec<str> = [std.json.encode(w) for w in f.words]
+            ",\"enum\":[${std.text.join(encoded, ",")}]"
+        }
+        let range = if f.range is .Some(r) { ",\"minimum\":${r.0},\"maximum\":${r.1}" } else { "" }
+        props.push("${std.json.encode(f.name)}:{\"type\":$kind$about$words$range}")
+        if f.needed {
+            if !req.is_empty() { req.push(",") }
+            req.push(std.json.encode(f.name))
+        }
+    }
+    let must = if req.is_empty() { "" } else { ",\"required\":[$req]" }
+    "{\"type\":\"object\",\"properties\":{$props}$must,\"additionalProperties\":false}"
+}
+
+priv fn build_actions(m: Method, category: str) -> str {
+    if m.entries.is_empty() { return "" }
+    let list: Vec<str> = []
+    for e in m.entries {
+        list.push("{\"name\":${std.json.encode(e.name)},\"title\":${std.json.encode(e.title)},\"category\":${std.json.encode(category)},\"description\":${std.json.encode(e.about)},\"keywords\":${std.json.encode(e.words)},\"args\":${e.args}}")
+    }
+    ",\"actions\":[${std.text.join(list, ",")}]"
+}
+
+priv fn build_open_claims(claims: Vec<OpenClaim>) -> str {
+    if claims.is_empty() { return "" }
+    let list: Vec<str> = []
+    for cl in claims {
+        let ts: Vec<str> = [std.json.encode(t) for t in cl.types]
+        list.push("{\"types\":[${std.text.join(ts, ",")}],\"rank\":${std.json.encode(cl.rank)},\"many\":${cl.many}}")
+    }
+    ",\"open\":[${std.text.join(list, ",")}]"
+}
+
+priv fn build_drop_list(drops: Vec<str>) -> str {
+    if drops.is_empty() { return "" }
+    let ds: Vec<str> = [std.json.encode(d) for d in drops]
+    ",\"drop\":[${std.text.join(ds, ",")}]"
+}
+
+pub fn welcome_json(o: Offer) -> str {
+    let flavors = ""
+    for f in o.flavors {
+        if !flavors.is_empty() { flavors.push(",") }
+        let drop_part = build_drop_list(f.drop)
+        let open_part = build_open_claims(f.open)
+        flavors.push("{\"name\":${std.json.encode(f.name)},\"title\":${std.json.encode(f.title)},\"description\":${std.json.encode(f.about)},\"options_schema\":${build_schema(f.options)},\"ui\":[\"terminal\"]$drop_part$open_part}")
+    }
+    let methods = ""
+    for m in o.methods {
+        if !methods.is_empty() { methods.push(",") }
+        let in_schema = if m.raw_input_schema.is_empty() { build_schema(m.args) } else { m.raw_input_schema.clone() }
+        let out_part = if m.raw_output_schema.is_empty() { "" } else { ",\"output_schema\":${m.raw_output_schema}" }
+        methods.push("${std.json.encode(m.name)}:{\"description\":${std.json.encode(m.about)},\"input_schema\":$in_schema$out_part${build_actions(m, o.title)}}")
+    }
+    let api = if methods.is_empty() { "" } else { ",\"api\":{\"methods\":{$methods}}" }
+    "{\"type\":\"welcome\",\"api_revision\":$API_REVISION,\"version\":${std.json.encode(o.version)},\"creators\":[{\"name\":${std.json.encode(o.creator)},\"title\":${std.json.encode(o.title)},\"description\":${std.json.encode(o.about)},\"flavors\":[$flavors]$api}]}"
+}
+
+/// Validates block creation options against the flavor's schema fields.
+pub fn wrong_options(fields: Vec<Field>, raw: str) -> str fails { std.json.Bad } {
+    let given: Vec<str> = []
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    while c.next_field()? is .Some(f) {
+        let name = std.text.from_utf8_lossy(f.key_raw)
+        let want_kind = ""
+        let want_words: Vec<str> = []
+        for want in fields {
+            if want.name == name {
+                want_kind = want.kind.clone()
+                want_words = want.words.clone()
+            }
+        }
+        if want_kind.is_empty() {
+            return "options: validating root: unexpected additional properties [${std.json.encode(name)}]"
+        }
+        let ok = match f.value.kind()? {
+            .Str => {
+                if want_kind != "string" {
+                    false
+                } else if !want_words.is_empty() {
+                    let s = f.value.as_str()?
+                    want_words.contains(s)
+                } else {
+                    true
+                }
+            }
+            .Bool => want_kind == "boolean"
+            .Number => want_kind == "number" || (want_kind == "integer" && (try f.value.as_i64()).is_ok())
+            _ => false
+        }
+        if !ok { return "options: validating /properties/$name: wants type ${std.json.encode(want_kind)}" }
+        given.push(name)
+    }
+    for want in fields {
+        if want.needed && !given.contains(want.name) {
+            return "options: validating root: required: missing properties: [${std.json.encode(want.name)}]"
+        }
+    }
+    ""
+}
+
+// --- Incoming messages
+
+pub enum Message {
+    Create { request: u64, block: str, session: str, flavor: str, options: str, caller: str }
+    Restore { request: u64, block: str, session: str, flavor: str, options: str, state: str }
+    Call { request: u64, block: str, method: str, args: str, caller: str }
+    Cancel { request: u64 }
+    Event { block: str, name: str, payload: str }
+    Input { at: u64, input: StreamInput }
+    Gone { key: u64 }
+    Close { block: str }
+    Stopping
+    End { why: str }
+    Idle
+}
+
+pub struct Hello {
+    pub api: u64 = 0
+    pub version: str = ""
+    pub state_dir: str = ""
+    pub scratch_dir: str = ""
+    pub host: str = ""
+    pub data: str = ""
+}
+
+pub struct Served {
+    pub id: str
+    pub session: str
+    pub flavor: str
+    priv state: str = ""
+    priv saved: bool = false
+    priv seen: u64 = 0
+    priv told: u64 = 0
+}
+
+pub struct Stream {
+    pub key: u64
+    pub block: str
+    pub face: BlockStream
+    priv id: u64
+    priv fd: i32
+    priv header: u64
+    priv ready: bool = true
+    priv armed: bool = false
+    priv done: bool = false
+}
+
+priv struct Request {
+    id: u64
+    block: str
+    opens: bool
+}
+
+@derive(std.Eq, std.Show)
+pub struct Refused {
+    pub why: str
+}
+
+pub linear struct Plugin {
+    pub hello: Hello = Hello {}
+    pub blocks: Vec<Served> = []
+    pub streams: Vec<Stream> = []
+    priv offer: Offer
+    priv guard: std.sys.SigpipeGuard
+    priv poll: std.sys.Poller
+    priv events: Vec<std.sys.PollEvent> = []
+    priv input: i32
+    priv output: i32
+    priv heard: std.bytes.Bytes
+    priv heard_at: u64 = 0
+    priv say: std.bytes.Bytes
+    priv said: u64 = 0
+    priv armed: bool = false
+    priv cut: bool = false
+    priv ended: str = ""
+    priv buf: std.bytes.Bytes
+    priv requests: Vec<Request> = []
+    priv gone: Vec<u64> = []
+    priv keys: u64 = 0
+}
+
+priv const READ_BUF: u64 = 65_536
+priv const TOKEN_IN: u64 = 0
+priv const TOKEN_OUT: u64 = 1
+priv const TOKEN_STREAMS: u64 = 1
+priv const HELLO_WAIT_NS: u64 = 10_000_000_000
+priv const BYE_WAIT_NS: u64 = 500_000_000
+priv const HELD_MOST: u64 = 4_194_304
+priv const CLOSED_TAIL: str = "\"code\":7,\"message\":\"EOF\",\"terminal_result\":\"failed\""
+priv const LATER: i64 = -1
+priv const GONE: i64 = -2
+
+/// Parses `REX_PLUGIN_PIPES=<read_fd>,<write_fd>` requiring inherited FDs > 2.
+pub fn parse_pipes_env(named: str) -> Option<(i32, i32)> {
+    let ends = named.split(",")
+    if ends.len() != 2 { return .None }
+    let r = std.num.parse_u64(ends[0]) ?? return .None
+    let w = std.num.parse_u64(ends[1]) ?? return .None
+    if r <= 2 || r >= 65_536 || w <= 2 || w >= 65_536 { return .None }
+    .Some((r.to_i32(), w.to_i32()))
+}
+
+pub fn Plugin.start(move offer: Offer) -> Plugin
+    needs { std.sys.Env, std.sys.Poll, std.sys.Process, std.os.Libc } fails { Refused } {
+    let named = std.sys.Env.var("REX_PLUGIN_PIPES") ?? ""
+    let .Some((in_fd, out_fd)) = parse_pipes_env(named) else {
+        fail Refused { why: "REX_PLUGIN_PIPES does not name two inherited pipe descriptors (> 2)" }
+    }
+    Plugin.over(in_fd, out_fd, move offer)?
+}
+
+pub fn Plugin.over(input: i32, output: i32, move offer: Offer) -> Plugin
+    needs { std.sys.Poll, std.sys.Process, std.os.Libc } fails { Refused } {
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => fail Refused { why: "could not open kernel poll queue" } }
+    let guard = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { code } => fail Refused { why: "SIGPIPE setup failed: error $code" } }
+    let buf = std.bytes.Bytes.with_capacity(READ_BUF)
+    for _ in 0..READ_BUF { buf.push_byte(0) }
+    let p = Plugin { offer, guard, poll, input, output, heard: std.bytes.Bytes.new(), say: std.bytes.Bytes.new(), buf }
+    let why = p.meet()
+    if !why.is_empty() {
+        Plugin.close(move p)
+        fail Refused { why }
+    }
+    p
+}
+
+priv fn Plugin.meet(mut p: Plugin) -> str needs { std.sys.Poll, std.os.Libc } {
+    try {
+        std.os.fcntl_nonblocking(p.input, true)?
+        std.os.fcntl_nonblocking(p.output, true)?
+        std.sys.Poll.register(mut p.poll, p.input, std.sys.Token { raw: TOKEN_IN }, std.sys.Interest.of(.Readable))?
+    } catch {
+        std.os.Errno { code } => return "Rex control pipes failed: error $code"
+        std.sys.IoError { .. } => return "Rex control pipes cannot be watched"
+    }
+    let until = std.perf.now_ns() + HELLO_WAIT_NS
+    let line = loop {
+        if p.line() is .Some(line) { break line }
+        if !p.ended.is_empty() { return p.ended.clone() }
+        if std.perf.now_ns() >= until { return "Rex did not send hello before timeout" }
+        p.wait(until)
+    }
+    let ok = try {
+        let c = std.json.Cursor.new(line.view_of())
+        if c.str_or("type", "")? != "hello" { return "Rex first control message was not hello" }
+        p.hello = Hello {
+            api: c.u64_or("api_revision", 0)?
+            version: c.str_or("rex_version", "")?
+            state_dir: c.str_or("state_dir", "")?
+            scratch_dir: c.str_or("scratch_dir", "")?
+            host: c.str_or("host_id", "")?
+            data: c.str_or("data_endpoint", "")?
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !ok { return "Rex hello message could not be parsed" }
+    if p.hello.api < API_OLDEST {
+        let why = "${p.offer.title} needs Rex API revision $API_OLDEST or newer. Rex ${p.hello.version} has ${p.hello.api}."
+        p.send("{\"type\":\"bye\",\"reason\":${std.json.encode(why)}}")
+        p.ended = why.clone()
+        return why
+    }
+    p.send(welcome_json(p.offer))
+    p.speak()
+    ""
+}
+
+pub fn Plugin.close(move p: Plugin) needs { std.sys.Poll, std.sys.Process, std.os.Libc } {
+    while p.streams.len() > 0 { p.finish(p.streams.len() - 1, CLOSED_TAIL) }
+    if p.ended == "shutdown" { p.send("{\"type\":\"bye\",\"reason\":\"shutdown\"}") }
+    let until = std.perf.now_ns() + BYE_WAIT_NS
+    loop {
+        p.speak()
+        let now = std.perf.now_ns()
+        if p.cut || p.said == p.say.len() || now >= until { break }
+        let _n = std.sys.Poll.wait(mut p.poll, mut p.events, .Some(until - now)) catch { std.sys.IoError { .. } => 0 }
+    }
+    std.sys.Poll.close(mut p.poll) ?? ()
+    std.os.close_quiet(std.os.from_raw(p.input))
+    if p.output != p.input { std.os.close_quiet(std.os.from_raw(p.output)) }
+    let Plugin { guard, .. } = move p
+    std.sys.SigpipeGuard.restore(move guard)
+}
+
+/// Waits for the next control message, stream input, or deadline.
+pub fn Plugin.next(mut p: Plugin, until: u64) -> Message needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    loop {
+        while p.line() is .Some(line) {
+            if p.hear(line.view_of()) is .Some(m) { return m }
+        }
+        if p.gone.len() > 0 { return .Gone { key: p.gone.pop() ?? 0 } }
+        let now = std.perf.now_ns()
+        if p.did() is .Some(m) { return m }
+        p.acknowledge()
+        if !p.ended.is_empty() { return .End { why: p.ended.clone() } }
+        if until != 0 && now >= until { return .Idle }
+        p.wait(until)
+    }
+}
+
+pub fn Plugin.find(p: Plugin, key: u64) -> Option<u64> {
+    for at in 0..p.streams.len() { if p.streams[at].key == key { return .Some(at) } }
+    .None
+}
+
+priv fn Plugin.block_at(p: Plugin, block: str) -> Option<u64> {
+    for at in 0..p.blocks.len() { if p.blocks[at].id == block { return .Some(at) } }
+    .None
+}
+
+priv fn Plugin.did(mut p: Plugin) -> Option<Message> {
+    for at in 0..p.streams.len() {
+        if p.streams[at].done || !p.streams[at].ready { continue }
+        if p.streams[at].face.next() is .Some(input) {
+            p.streams[at].ready = true
+            return .Some(.Input { at, input })
+        }
+        p.streams[at].ready = false
+    }
+    .None
+}
+
+// --- Replies and lifecycle
+
+priv fn Plugin.send(mut p: Plugin, line: str) {
+    if p.cut { return }
+    if line.contains("\n") { p.say.push_str(line.replace("\n", " ")) } else { p.say.push_str(line) }
+    p.say.push_byte(10)
+}
+
+priv fn Plugin.settle(mut p: Plugin, request: u64) -> Option<Request> {
+    for i in 0..p.requests.len() { if p.requests[i].id == request { return (try p.requests.remove(i)).ok() } }
+    .None
+}
+
+pub fn Plugin.accept(mut p: Plugin, request: u64) {
+    if p.settle(request) is .Some(_) { p.send("{\"type\":\"reply\",\"id\":$request}") }
+}
+
+pub fn Plugin.reply(mut p: Plugin, request: u64, result: str) {
+    if p.settle(request) is .Some(_) { p.send("{\"type\":\"reply\",\"id\":$request,\"result\":$result}") }
+}
+
+pub fn Plugin.refuse(mut p: Plugin, request: u64, code: str, why: str) needs { std.sys.Poll, std.os.Libc } {
+    let .Some(r) = p.settle(request) else { return }
+    p.fail_request(request, code, why)
+    if r.opens { p.forget(r.block) }
+}
+
+priv fn Plugin.fail_request(mut p: Plugin, id: u64, code: str, why: str) {
+    p.send("{\"type\":\"reply\",\"id\":$id,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(why)}}}")
+}
+
+pub fn Plugin.done(mut p: Plugin, at: u64) {
+    if at < p.streams.len() {
+        p.streams[at].face.push_exit()
+        p.streams[at].done = true
+    }
+}
+
+// --- Dual-write non-sensitive navigation state
+
+pub fn Plugin.remember(mut p: Plugin, block: str, state: str) {
+    if p.block_at(block) is .Some(at) { p.blocks[at].state = state.clone() }
+}
+
+/// Sanitizes block ID to a safe filename under `hello.state_dir/blocks/<id>.json`.
+pub fn sanitize_block_id(block: str) -> str {
+    let name = ""
+    for c in block.chars() {
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' {
+            std.text.push_scalar(mut name, c)
+        }
+    }
+    name
+}
+
+pub fn own_state_path(state_dir: str, block: str) -> str {
+    let name = sanitize_block_id(block)
+    if state_dir.is_empty() || name.is_empty() { "" } else { "$state_dir/blocks/$name.json" }
+}
+
+priv fn Plugin.own_file(p: Plugin, block: str) -> str { own_state_path(p.hello.state_dir, block) }
+
+/// Atomically writes remembered navigation state to `hello.state_dir/blocks/<id>.json`.
+pub fn Plugin.save(mut p: Plugin, block: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(at) = p.block_at(block) else { return true }
+    let path = p.own_file(block)
+    if path.is_empty() || p.blocks[at].state.is_empty() { return true }
+    try {
+        std.sys.Fs.make_dir_all("${p.hello.state_dir}/blocks")?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(p.blocks[at].state))?
+        p.blocks[at].saved = true
+        true
+    } catch { std.sys.IoError { .. } => {
+        plugin_log("could not save block state for $block")
+        false
+    } }
+}
+
+priv fn read_valid_json(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let _ = std.json.decode_value_bytes(std.bytes.of_str(text), 64)?
+        .Some(text)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn plugin_log(what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mktg rex-plugin: $what")
+}
+
+// --- Incoming control messages
+
+priv fn Plugin.line(mut p: Plugin) -> Option<std.bytes.Bytes> {
+    let n = p.heard.len()
+    let end = std.bytes.find_byte(p.heard.view_of(), p.heard_at, n, 10)
+    if end >= n {
+        if p.heard_at > 0 {
+            p.heard.consume(p.heard_at)
+            p.heard_at = 0
+        }
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(end - p.heard_at)
+    out.push_bytes(p.heard.view_of()[p.heard_at..end])
+    p.heard_at = end + 1
+    .Some(out)
+}
+
+priv fn Plugin.hear(mut p: Plugin, line: [u8]) -> Option<Message> needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    if line.len == 0 { return .None }
+    try { p.read(line)? } catch { std.json.Bad { .. } => {
+        plugin_log("could not parse control message from Rex")
+        let id = std.json.Cursor.new(line).u64_or("id", 0) ?? 0
+        if id > 0 { p.fail_request(id, "internal", "could not parse request JSON") }
+        .None
+    } }
+}
+
+priv fn json_member(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return "" }
+    std.text.from_utf8_lossy(v.raw()?)
+}
+
+priv fn Plugin.read(mut p: Plugin, line: [u8]) -> Option<Message>
+    needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    let kind = c.str_or("type", "")?
+    let id = c.u64_or("id", 0)?
+    let block = c.str_or("block_id", "")?
+    match kind {
+        "block.event" => return p.event(c, block)?
+        "ack" => {}
+        "ping" => p.send("{\"type\":\"reply\",\"id\":$id}")
+        "block.create" => {
+            let flavor = c.str_or("flavor", "")?
+            let given = json_member(c, "options")?
+            let options = if given.is_empty() || given == "null" { "{}" } else { given }
+            let known = false
+            let why = ""
+            for f in p.offer.flavors {
+                if f.name == flavor {
+                    known = true
+                    why = wrong_options(f.options, options)?
+                }
+            }
+            if !known {
+                p.fail_request(id, "not_found", "no flavor ${std.json.encode(flavor)}")
+                return .None
+            }
+            if !why.is_empty() {
+                p.fail_request(id, "invalid_input", why)
+                return .None
+            }
+            let session = c.str_or("session_id", "")?
+            p.open_block(id, block, session, flavor)
+            return .Some(.Create { request: id, block, session, flavor, options, caller: json_member(c, "caller")? })
+        }
+        "block.restore" => {
+            let flavor = c.str_or("flavor", "")?
+            let given = json_member(c, "options")?
+            let options = if given.is_empty() || given == "null" { "{}" } else { given }
+            let dir = c.str_or("dir", "")?
+            let session = c.str_or("session_id", "")?
+            p.open_block(id, block, session, flavor)
+            let own = read_valid_json(p.own_file(block))
+            let state = if own is .Some(text) {
+                text.clone()
+            } else if dir.is_empty() {
+                ""
+            } else {
+                read_valid_json("$dir/state.json") ?? ""
+            }
+            if p.block_at(block) is .Some(at) {
+                p.blocks[at].state = state.clone()
+                p.blocks[at].saved = own.is_some()
+            }
+            return .Some(.Restore { request: id, block, session, flavor, options, state })
+        }
+        "block.snapshot" => p.snapshot(id, block, c.str_or("dir", "")?)
+        "block.call" => {
+            if p.block_at(block) is .None {
+                p.fail_request(id, "not_found", "no such block")
+                return .None
+            }
+            p.requests.push(Request { id, block: block.clone(), opens: false })
+            let given = json_member(c, "args")?
+            let args = if given.is_empty() || given == "null" { "{}" } else { given }
+            return .Some(.Call { request: id, block, method: c.str_or("method", "")?, args, caller: json_member(c, "caller")? })
+        }
+        "block.close" => {
+            let known = p.block_at(block) is .Some(_)
+            p.forget(block)
+            let own = p.own_file(block)
+            if !own.is_empty() { std.sys.Fs.remove(own) ?? () }
+            p.send("{\"type\":\"reply\",\"id\":$id}")
+            if known { return .Some(.Close { block }) }
+        }
+        "terminal.open" => {
+            let size = c.field("size")?
+            let why = p.open_stream(block, c.u64_or("stream_id", 0)?, c.str_or("token", "")?, size.u64_or("columns", 0)?, size.u64_or("rows", 0)?)
+            if why.is_empty() { p.send("{\"type\":\"reply\",\"id\":$id}") } else { p.fail_request(id, "internal", why) }
+        }
+        "data.cancel" => {
+            let stream = c.u64_or("stream_id", 0)?
+            for at in 0..p.streams.len() {
+                if p.streams[at].id == stream && p.streams[at].block == block {
+                    p.end_stream(at, CLOSED_TAIL)
+                    break
+                }
+            }
+        }
+        "cancel" => {
+            if p.settle(id) is .Some(r) {
+                p.fail_request(id, "canceled", "request was canceled")
+                if r.opens { p.forget(r.block) }
+                return .Some(.Cancel { request: id })
+            }
+        }
+        "stopping" => return .Some(.Stopping)
+        "shutdown" => p.ended = "shutdown"
+        _ => {
+            if id > 0 { p.fail_request(id, "not_supported", "unknown request ${std.json.encode(kind)}") }
+        }
+    }
+    .None
+}
+
+priv fn Plugin.event(mut p: Plugin, c: std.json.Cursor, block: str) -> Option<Message> fails { std.json.Bad } {
+    let .Some(at) = p.block_at(block) else { return .None }
+    let seq = c.u64_or("seq", 0)?
+    if seq > p.blocks[at].seen { p.blocks[at].seen = seq }
+    let event = c.field("event")?
+    let name = event.str_or("type", "")?
+    let payload = json_member(event, "payload")?
+    .Some(.Event { block: block.clone(), name, payload: if payload.is_empty() { "{}" } else { payload } })
+}
+
+priv fn Plugin.acknowledge(mut p: Plugin) {
+    for at in 0..p.blocks.len() {
+        let seq = p.blocks[at].seen
+        if seq <= p.blocks[at].told { continue }
+        p.blocks[at].told = seq
+        let id = std.json.encode(p.blocks[at].id)
+        p.send("{\"type\":\"ack\",\"block_id\":$id,\"seq\":$seq}")
+    }
+}
+
+priv fn Plugin.open_block(mut p: Plugin, request: u64, block: str, session: str, flavor: str) {
+    p.requests.push(Request { id: request, block: block.clone(), opens: true })
+    p.drop_block(block)
+    p.blocks.push(Served { id: block.clone(), session: session.clone(), flavor: flavor.clone() })
+}
+
+priv fn Plugin.drop_block(mut p: Plugin, block: str) {
+    p.blocks = p.blocks.filter { b => b.id != block }
+}
+
+priv fn Plugin.forget(mut p: Plugin, block: str) needs { std.sys.Poll, std.os.Libc } {
+    loop (at: u64 = 0) {
+        if at >= p.streams.len() { break }
+        if p.streams[at].block == block {
+            p.end_stream(at, CLOSED_TAIL)
+            continue(at)
+        }
+        continue(at + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= p.requests.len() { break }
+        if p.requests[i].block != block { continue(i + 1) }
+        let id = p.requests[i].id
+        let _ = p.settle(id)
+        p.fail_request(id, "not_found", "the block is gone")
+        continue(i)
+    }
+    p.drop_block(block)
+}
+
+priv fn Plugin.snapshot(mut p: Plugin, id: u64, block: str, dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(at) = p.block_at(block) else {
+        p.fail_request(id, "not_found", "no such block")
+        return
+    }
+    let state = if p.blocks[at].state.is_empty() { "{}" } else { p.blocks[at].state.clone() }
+    let ok = !dir.is_empty() && (try std.sys.Fs.write_atomic("$dir/state.json", std.bytes.of_str(state))).is_ok()
+    if !ok {
+        p.fail_request(id, "internal", "could not write snapshot state")
+        return
+    }
+    // Dual-write so our local state file is never older than Rex's snapshot.
+    let _ = p.save(block)
+    p.send("{\"type\":\"reply\",\"id\":$id}")
+}
+
+// --- Terminal data streams
+
+/// Builds the 17-byte `rex.data.terminal` authentication header: `[0x01] + base64url_nopad_decode(token)`.
+pub fn build_stream_header(token: str) -> Option<Vec<u8>> {
+    let secret = std.enc.base64_decode_vec_with(std.bytes.of_str(token), .UrlNoPad, .Lenient) ?? return .None
+    if secret.len() != 16 { return .None }
+    let head = std.bytes.Bytes.with_capacity(17)
+    head.push_byte(1)
+    head.push_bytes(secret.view_of())
+    .Some(head.into_vec())
+}
+
+priv fn Plugin.open_stream(mut p: Plugin, block: str, stream: u64, token: str, cols: u64, rows: u64) -> str needs { std.sys.Poll, std.os.Libc } {
+    if p.block_at(block) is .None { return "no such block" }
+    let .Some(head) = build_stream_header(token) else { return "invalid terminal stream token" }
+    let face = BlockStream.stream(cols, rows)
+    let raw = try { std.os.into_raw(std.os.unix_connect_nonblocking(p.hello.data)?) } catch {
+        std.os.Errno { code } => return "could not connect to Rex data socket: error $code"
+    }
+    face.lead(head.view_of())
+    p.keys += 1
+    let key = p.keys
+    try { std.sys.Poll.register(mut p.poll, raw, std.sys.Token { raw: key + TOKEN_STREAMS }, std.sys.Interest.of(.Readable))? } catch {
+        std.sys.IoError { .. } => {
+            std.os.close_quiet(std.os.from_raw(raw))
+            return "could not watch Rex data socket"
+        }
+    }
+    p.streams.push(Stream { key, block: block.clone(), face, id: stream, fd: raw, header: head.len() })
+    ""
+}
+
+priv fn Plugin.finish(mut p: Plugin, at: u64, how: str) needs { std.sys.Poll, std.os.Libc } {
+    if at >= p.streams.len() { return }
+    let fd = p.streams[at].fd
+    std.sys.Poll.deregister(mut p.poll, fd) ?? ()
+    std.os.close_quiet(std.os.from_raw(fd))
+    let sent = p.streams[at].face.written
+    let count = if sent > p.streams[at].header { sent - p.streams[at].header } else { 0 }
+    p.send("{\"type\":\"data.closed\",\"block_id\":${std.json.encode(p.streams[at].block)},\"stream_id\":${p.streams[at].id},\"count\":$count,$how}")
+    let _removed = p.streams.remove(at) catch { std.NotFound { .. } => return }
+}
+
+priv fn Plugin.end_stream(mut p: Plugin, at: u64, how: str) needs { std.sys.Poll, std.os.Libc } {
+    if at >= p.streams.len() { return }
+    p.gone.push(p.streams[at].key)
+    p.finish(at, how)
+}
+
+// --- Non-blocking I/O
+
+priv fn Plugin.speak(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
+    while p.said < p.say.len() && !p.cut {
+        let n = write_some(p.output, p.say.view_of()[p.said..p.say.len()])
+        if n == GONE { p.lost() } else if n == LATER { break } else { p.said += n.to_u64() }
+    }
+    if p.said == p.say.len() || p.cut {
+        p.say.clear()
+        p.said = 0
+    }
+    if p.say.len() - p.said > HELD_MOST { p.lost() }
+    let want = p.said < p.say.len()
+    if want != p.armed {
+        p.armed = want
+        if want { std.sys.Poll.register(mut p.poll, p.output, std.sys.Token { raw: TOKEN_OUT }, std.sys.Interest.of(.Writable)) catch { std.sys.IoError { .. } => p.armed = false } }
+        else { std.sys.Poll.deregister(mut p.poll, p.output) ?? () }
+    }
+}
+
+priv fn Plugin.lost(mut p: Plugin) {
+    p.cut = true
+    if p.ended.is_empty() { p.ended = "Rex control pipe closed" }
+}
+
+priv fn Plugin.pour(mut p: Plugin, at: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
+    let fd = p.streams[at].fd
+    while p.streams[at].face.waiting().len > 0 {
+        let n = write_some(fd, p.streams[at].face.waiting())
+        if n == GONE {
+            p.end_stream(at, CLOSED_TAIL)
+            return false
+        }
+        if n == LATER { break }
+        p.streams[at].face.wrote(n.to_u64())
+    }
+    let want = p.streams[at].face.waiting().len > 0
+    if p.streams[at].done && !want {
+        p.end_stream(at, "\"terminal_result\":\"done\"")
+        return false
+    }
+    if want != p.streams[at].armed {
+        p.streams[at].armed = want
+        let interest = std.sys.Interest.of(.Readable)
+        if want { interest = interest.with(.Writable) }
+        std.sys.Poll.modify(mut p.poll, fd, std.sys.Token { raw: p.streams[at].key + TOKEN_STREAMS }, interest) catch { std.sys.IoError { .. } => p.streams[at].armed = false }
+    }
+    true
+}
+
+priv fn write_some(fd: i32, bytes: [u8]) -> i64 needs { std.os.Libc } {
+    loop {
+        let n = try { std.os.Libc.write(fd, bytes)? } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                return if code == std.os.EAGAIN { LATER } else { GONE }
+            }
+        }
+        break if n > 0 { n } else { LATER }
+    }
+}
+
+priv fn read_some(fd: i32, mut buf: [u8]) -> i64 needs { std.os.Libc } {
+    loop {
+        let n = try { std.os.Libc.read(fd, mut buf)? } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                return if code == std.os.EAGAIN { LATER } else { GONE }
+            }
+        }
+        break if n > 0 { n } else { GONE }
+    }
+}
+
+priv fn Plugin.wait(mut p: Plugin, until: u64) needs { std.sys.Poll, std.os.Libc } {
+    loop (at: u64 = 0) {
+        if at >= p.streams.len() { break }
+        continue(if p.pour(at) { at + 1 } else { at })
+    }
+    p.speak()
+    let now = std.perf.now_ns()
+    let busy = p.gone.len() > 0 || !p.ended.is_empty()
+    for s in p.streams {
+        if s.done { continue }
+        busy = busy || s.ready
+    }
+    let limit: Option<u64> = if busy {
+        .Some(0)
+    } else if until == 0 {
+        .None
+    } else {
+        .Some(if until > now { until - now } else { 0 })
+    }
+    let got = (try std.sys.Poll.wait(mut p.poll, mut p.events, limit)).is_ok()
+    if !got { return }
+    for i in 0..p.events.len() {
+        let e = p.events[i]
+        if !e.readable && !e.hangup { continue }
+        if e.token.raw == TOKEN_IN {
+            p.listen()
+        } else if e.token.raw > TOKEN_STREAMS {
+            p.take(e.token.raw - TOKEN_STREAMS)
+        }
+    }
+}
+
+priv fn Plugin.listen(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
+    for _ in 0..16 {
+        let n = read_some(p.input, mut p.buf.slice_mut(0, READ_BUF))
+        if n == LATER { return }
+        if n == GONE {
+            std.sys.Poll.deregister(mut p.poll, p.input) ?? ()
+            p.lost()
+            return
+        }
+        p.heard.push_bytes(p.buf.view_of()[0..n.to_u64()])
+        if p.heard.len() > HELD_MOST { p.lost() }
+        if n.to_u64() < READ_BUF { return }
+    }
+}
+
+priv fn Plugin.take(mut p: Plugin, key: u64) needs { std.sys.Poll, std.os.Libc } {
+    let .Some(at) = p.find(key) else { return }
+    let n = read_some(p.streams[at].fd, mut p.buf.slice_mut(0, READ_BUF))
+    if n == LATER { return }
+    if n == GONE {
+        p.end_stream(at, CLOSED_TAIL)
+        return
+    }
+    p.streams[at].ready = true
+    if !p.streams[at].face.feed(p.buf.view_of()[0..n.to_u64()]) {
+        p.end_stream(at, "\"code\":1,\"message\":\"bad frame\",\"terminal_result\":\"failed\"")
+    }
+}

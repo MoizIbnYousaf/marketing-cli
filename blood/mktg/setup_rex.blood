@@ -62,6 +62,8 @@ priv fn link(name: str, from: str, to: str) -> Link needs { std.sys.Fs } fails {
     Link { name: name.clone(), source, destination, status }
 }
 
+const OWN_PLUGIN_MARKER: str = "__mktg_own__"
+
 /// A successful exit alone is insufficient. Rex accepts duplicate plugin
 /// names with a warning, and quietly ignores the second owner.
 priv fn check(bin: str, path: str, expected: Option<str>) -> Option<str> needs { std.sys.Process } fails { core.Refusal } {
@@ -77,11 +79,21 @@ priv fn check(bin: str, path: str, expected: Option<str>) -> Option<str> needs {
     let seen: Vec<str> = []
     for plugin in core.shape.list(report, "plugins") {
         if core.shape.said(plugin, "name") == "com.moiz.mktg" && core.shape.yes(plugin, "enabled") {
-            seen.push(core.shape.said(plugin, "module"))
+            let owner = core.shape.said(plugin, "module")
+            if owner.is_empty() && !core.shape.said(plugin, "program").is_empty() {
+                owner = "mktg rex-plugin"
+            }
+            seen.push(owner)
         }
     }
     match expected {
         .Some(want) => {
+            if want == OWN_PLUGIN_MARKER {
+                if seen.len() != 1 || !(seen[0] == "mktg rex-plugin" || seen[0] == "mktg_radar") {
+                    fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex did not select the Marketing Studio plugin as the single com.moiz.mktg owner", fixes: ["Keep one com.moiz.mktg registration"] }
+                }
+                return .Some(seen[0].clone())
+            }
             if seen.len() != 1 || seen[0] != want {
                 fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex did not select $want as the single Marketing Studio radar", fixes: ["Keep one com.moiz.mktg registration"] }
             }
@@ -549,7 +561,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     let expected_init_module: Option<str> = if active_owner is .Some(owner) {
         if owner.module is .Some(m) { .Some(m.clone()) } else { .None }
     } else if init_loaded {
-        .Some("mktg_radar")
+        .Some(OWN_PLUGIN_MARKER)
     } else {
         .None
     }
@@ -568,7 +580,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     let checked = !bin.is_empty()
     let module: Option<str> = .None
     if checked {
-        module = check(bin, links[0].source, .Some("mktg_radar"))?
+        module = check(bin, links[0].source, .Some(OWN_PLUGIN_MARKER))?
         if active_owner is .Some(_) && !init_loaded { module = check(bin, init_path, expected_init_module)? }
         if init_loaded && s.dry {
             // With missing imports only the supplied module can be checked.

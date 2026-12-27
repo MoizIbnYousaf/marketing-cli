@@ -1,0 +1,362 @@
+/// Unit tests for the compiled Blood Rex 1.1 external block plugin (`mktg rex-plugin`).
+/// Covers:
+///   - Control-pipe handshake, API version mismatch graceful `bye`, and full `welcome`
+///   - All 5 flavor schemas (`radar`, `calendar`, `metrics`, `review`, `door`) & option checks
+///   - Non-sensitive navigation snapshot/restore round-trip & dual-write to `state_dir/blocks/<id>.json`
+///   - Immediate confirmation prompt clearing on stream disconnect (`Gone`) and `block.restore`
+///   - `block.call` RPC dispatch across all 5 flavors on real temp SQLite `marketing.db`
+///   - Security invariant: zero approval/publish/spend RPCs exposed
+///   - `BlockStream` binary framing (`kind=1` input, `kind=2` resize, 17-byte auth header, SGR mouse)
+namespace mktg.rex_plugin
+
+priv const TEST_BLOCK_1: str = "block:01950000-0000-7000-8000-000000000001"
+priv const TEST_BLOCK_2: str = "block:01950000-0000-7000-8000-000000000002"
+priv const TEST_SECRET_B64: str = "AAAAAAAAAAAAAAAAAAAAAA"
+
+priv fn make_pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (std.os.into_raw(move a), std.os.into_raw(move b))
+}
+
+priv fn write_line(fd: i32, line: str) needs { std.os.Libc } {
+    let full = "$line\n"
+    std.os.write_raw_all(fd, std.bytes.of_str(full)) ?? ()
+}
+
+priv fn read_nonblock_lines(fd: i32) -> Vec<str> needs { std.os.Libc } {
+    std.os.fcntl_nonblocking(fd, true) ?? ()
+    let raw = std.bytes.Bytes.new()
+    let buf: [u8; 65536] = [0; 65536]
+    for _ in 0..8 {
+        let n = std.os.Libc.read(fd, mut buf[..]) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        raw.push_bytes(buf[..][0..n.to_u64()])
+    }
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        if !line.is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn seed_test_project(root: str) needs { ground.cmem.CMemory, ground.db.Sqlite, core.tables.Steps, std.sys.Fs } fails { core.Refusal, ground.db.Error, std.sys.IoError } {
+    ground.files.make_folder("$root/brand", 0o755)?
+    ground.files.write_whole("$root/brand/voice-profile.md", "# Voice\nDirect and crisp.\n")?
+    ground.files.write_whole("$root/clip.mp4", "fake-mp4-bytes")?
+    ground.files.write_whole("$root/hero.png", "fake-png-bytes")?
+    ground.files.write_whole("$root/notes.txt", "plain text file")?
+    ground.files.make_folder("$root/.seo", 0o755)?
+    ground.files.write_whole("$root/.seo/settings.json", "{\"site\":\"harbor.coffee\",\"country\":\"US\",\"searches\":[\"specialty coffee\",\"pour over guide\"]}")?
+    ground.files.make_folder("$root/.aeo", 0o755)?
+    ground.files.write_whole("$root/.aeo/program.json", "{\"version\":1,\"agreed\":{\"questions\":[{\"id\":\"q1\",\"text\":\"Best specialty coffee?\"}],\"engines\":[\"chatgpt\",\"perplexity\"]}}")?
+
+    let db_path = "$root/marketing.db"
+    provide { ground.db.Db.Open(db_path) } {
+        core.tables.bring_up()?
+        let _ = core.sql.run(
+            "INSERT INTO posts (id, title, status, due_at, rev, agent, media, created_at, updated_at) VALUES (1, 'Launch Trailer', 'needs_you', '2026-12-28T15:00:00.000Z', 1, 'codex', '[{\"path\":\"clip.mp4\",\"kind\":\"video\",\"alt\":\"trailer\"}]', '2026-12-27T10:00:00.000Z', '2026-12-27T10:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO post_versions (post_id, platform, position, text, edited_by, updated_at) VALUES (1, 'x', 0, 'Fresh trailer draft for launch day.', 'agent', '2026-12-27T10:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO posts (id, title, status, due_at, rev, agent, media, created_at, updated_at) VALUES (2, 'Brew Guide Carousel', 'scheduled', '2026-12-29T18:30:00.000Z', 2, 'codex', '[{\"path\":\"hero.png\",\"kind\":\"image\",\"alt\":\"hero\"}]', '2026-12-27T11:00:00.000Z', '2026-12-27T11:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO post_versions (post_id, platform, position, text, edited_by, updated_at) VALUES (2, 'linkedin', 0, 'Step-by-step pour over notes.', 'agent', '2026-12-27T11:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO agent_presence (agent, doing, listening, last_seen_at) VALUES ('codex', 'Drafting Q1 launch thread', 2, '2026-12-27T12:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO cmo_terms (agent, app, since) VALUES ('codex', 'Codex', '2026-12-27T09:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (2, 'linkedin', 'likes', 142, '2026-12-27T12:00:00.000Z')"
+            []
+        )?
+        let _ = core.sql.run(
+            "INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (2, 'linkedin', 'views', 4850, '2026-12-27T12:00:00.000Z')"
+            []
+        )?
+    }
+}
+
+test "handshake sends graceful bye on Rex API revision mismatch and welcome on rev 69" {
+    provide { std.os.Libc, std.sys.Host } {
+        // 1. Old API revision (< 64) must send {"type":"bye","reason":...} and fail with Refused.
+        let (to_old, in_old) = make_pair()?
+        let (from_old, out_old) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_old))
+            std.os.close_quiet(std.os.from_raw(from_old))
+        }
+        write_line(to_old, "{\"type\":\"hello\",\"api_revision\":31,\"rex_version\":\"1.0.1\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let rejected = try Plugin.over(in_old, out_old, mktg_offer())
+        match move rejected {
+            .Ok(p) => {
+                Plugin.close(move p)
+                assert false
+            }
+            .Err(_) => {}
+        }
+        let old_lines = read_nonblock_lines(from_old)
+        assert old_lines.len() == 1
+        assert old_lines[0].contains("\"type\":\"bye\"")
+        assert old_lines[0].contains("64")
+
+        // 2. Current API revision (69) succeeds and emits welcome with all 5 flavors.
+        let (to_ok, in_ok) = make_pair()?
+        let (from_ok, out_ok) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_ok))
+            std.os.close_quiet(std.os.from_raw(from_ok))
+        }
+        write_line(to_ok, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"/tmp/s\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"/tmp/d.sock\"}")
+        let plugin = Plugin.over(in_ok, out_ok, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        // Drain welcome from the 8 KiB macOS unix_pair buffer before queueing ping + shutdown on the same thread.
+        let welcome_raw = std.bytes.Bytes.new()
+        std.os.fcntl_nonblocking(from_ok, true) ?? ()
+        let rbuf: [u8; 65536] = [0; 65536]
+        for _ in 0..8 {
+            let n = std.os.Libc.read(from_ok, mut rbuf[..]) catch { std.os.Errno { .. } => 0 }
+            if n <= 0 { break }
+            welcome_raw.push_bytes(rbuf[..][0..n.to_u64()])
+        }
+        let welcome_text = std.text.from_utf8_lossy(welcome_raw.view_of())
+        assert welcome_text.contains("\"type\":\"welcome\"")
+        assert welcome_text.contains("\"api_revision\":69")
+        assert welcome_text.contains("\"name\":\"com.moiz.mktg\"")
+        write_line(to_ok, "{\"type\":\"ping\",\"id\":7}")
+        write_line(to_ok, "{\"type\":\"shutdown\"}")
+        let end_msg = plugin.next(std.perf.now_ns() + 200_000_000)
+        assert end_msg is .End { .. }
+        Plugin.close(move plugin)
+
+        let ok_lines = read_nonblock_lines(from_ok)
+        assert ok_lines.any({ l => l.contains("\"type\":\"reply\",\"id\":7") })
+        assert ok_lines.any({ l => l.contains("\"type\":\"bye\"") })
+    }
+}
+
+test "offer declares all 5 flavors, review drop/open claims, option validation, and zero approval or spend bypass RPCs" {
+    let offer = mktg_offer()
+    let raw = welcome_json(offer)
+    // Verify valid JSON and zero em dashes.
+    let parsed = std.json.decode_value_bytes(std.bytes.of_str(raw), 64)?
+    let _ = parsed
+    assert !raw.contains("\u{2014}")
+
+    // Verify all 5 flavors exist.
+    assert offer.flavors.len() == 5
+    let names: Vec<str> = [f.name.clone() for f in offer.flavors]
+    assert names == ["radar", "calendar", "metrics", "review", "door"]
+
+    // Review declares drop: ["file"] and open MIME handler.
+    let review = offer.flavors[3]
+    assert review.drop == ["file"]
+    assert review.open.len() == 1
+    assert raw.contains("\"drop\":[\"file\"]")
+    assert raw.contains("\"video/*\"")
+
+    // Security invariant: zero approve/publish/spend/send bypass methods in offer.
+    let forbidden: [str; 9] = ["approve", "post.approve", "publish", "send", "spend", "yes", "confirm", "pay", "outbox_send"]
+    for m in offer.methods {
+        let low = std.text.lower(m.name)
+        for bad in forbidden {
+            assert low != bad && !low.contains("approve") && !low.contains("publish") && !low.contains("spend")
+        }
+    }
+
+    // Option validation checks.
+    assert wrong_options(offer.flavors[0].options, "{\"project\":\"/tmp/p\",\"theme\":\"night\"}")? == ""
+    assert !wrong_options(offer.flavors[0].options, "{\"bogus\":true}")?.is_empty()
+    assert !wrong_options(offer.flavors[2].options, "{\"tab\":\"unknown\"}")?.is_empty()
+    assert !wrong_options(offer.flavors[3].options, "{\"post_id\":\"not-int\"}")?.is_empty()
+    assert wrong_options(offer.flavors[3].options, "{\"post_id\":42}")? == ""
+
+    // REX_PLUGIN_PIPES parsing rejects stdin/stdout/stderr (<= 2).
+    assert parse_pipes_env("3,4") == .Some((3, 4))
+    assert parse_pipes_env("0,1").is_none()
+    assert parse_pipes_env("2,5").is_none()
+    assert parse_pipes_env("bad").is_none()
+}
+
+test "snapshot and restore preserve non-sensitive nav state, omit drafts and secrets, and clear confirmation prompts" {
+    provide { std.os.Libc, std.sys.Host, std.sys.FsSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-snap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/shop"
+        let home = "${tmp.path()}/home"
+        ground.files.make_folder(project, 0o755)?
+        ground.files.make_folder(home, 0o755)?
+        seed_test_project(project)?
+
+        let inst = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "sess-1", kind: .Metrics, options: "{\"project\":${std.json.encode(project)},\"tab\":\"seo\",\"range\":\"7d\",\"theme\":\"day\"}", fallback_project: project.clone(), home: home.clone() })
+        inst.selected_post = 2
+        inst.date = "2026-12-29"
+        inst.filter = "scheduled"
+        inst.confirm_prompt = .Some("Confirm sensitive action?")
+        inst.note = "transient note"
+
+        let saved = inst.serialize_state()
+        assert saved.contains("\"tab\":\"seo\"")
+        assert saved.contains("\"range\":\"7d\"")
+        assert saved.contains("\"theme\":\"day\"")
+        assert saved.contains("\"selected_post\":2")
+        assert saved.contains("\"date\":\"2026-12-29\"")
+        // Sensitive or transient content must NEVER be serialized.
+        assert !saved.contains("Confirm sensitive")
+        assert !saved.contains("Fresh trailer draft")
+        assert !saved.contains("transient note")
+        assert !saved.contains("token") && !saved.contains("secret")
+
+        // Stream disconnect immediately clears confirmation prompt.
+        inst.on_stream_disconnect()
+        assert inst.confirm_prompt is .None
+
+        // Restore brings back nav state and guarantees confirmation prompt is cleared.
+        let restored = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "sess-1", kind: .Metrics, options: "{}", saved_state: saved.clone(), fallback_project: project.clone(), home: home.clone() })
+        assert restored.tab == "seo"
+        assert restored.range == "7d"
+        assert restored.theme == "day"
+        assert restored.selected_post == 2
+        assert restored.date == "2026-12-29"
+        assert restored.filter == "scheduled"
+        assert restored.confirm_prompt is .None
+
+        // End-to-end dual-write over control pipes (`block.snapshot` + `hello.state_dir/blocks/<id>.json` -> `block.restore`).
+        let state_dir = "${tmp.path()}/plugin-state"
+        let snap_dir = "${tmp.path()}/rex-snap"
+        ground.files.make_folder(state_dir, 0o755)?
+        ground.files.make_folder(snap_dir, 0o755)?
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":${std.json.encode(state_dir)},\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"metrics\",\"options\":{\"tab\":\"seo\"}}")
+        let created = plugin.next(std.perf.now_ns() + 200_000_000)
+        assert created is .Create { request: 1, .. }
+        plugin.remember(TEST_BLOCK_1, saved)
+        plugin.accept(1)
+        write_line(to_p, "{\"type\":\"block.snapshot\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"dir\":${std.json.encode(snap_dir)}}")
+        let _ = plugin.next(std.perf.now_ns() + 50_000_000)
+        // Both Rex's snapshot file AND plugin's own atomic state file must exist with matching state.
+        let snap_text = (try std.sys.Fs.read_text("$snap_dir/state.json")).ok() ?? ""
+        let own_path = own_state_path(state_dir, TEST_BLOCK_1)
+        let own_text = (try std.sys.Fs.read_text(own_path)).ok() ?? ""
+
+        // `block.restore` loads state back cleanly.
+        write_line(to_p, "{\"type\":\"block.restore\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"metrics\",\"options\":{},\"dir\":${std.json.encode(snap_dir)}}")
+        let rest_msg = plugin.next(std.perf.now_ns() + 200_000_000)
+        plugin.accept(3)
+        Plugin.close(move plugin)
+        assert snap_text == saved && own_text == saved
+        assert rest_msg is .Restore { state, .. } && state == saved
+    }
+}
+
+test "block.call RPC dispatch works across all 5 flavors on real SQLite marketing.db" {
+    provide { std.os.Libc, std.sys.Host, std.sys.FsSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-rpc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/Harbor Coffee"
+        let home = "${tmp.path()}/home"
+        ground.files.make_folder(project, 0o755)?
+        ground.files.make_folder(home, 0o755)?
+        seed_test_project(project)?
+        let now = std.perf.now_ns()
+        let opts = "{\"project\":${std.json.encode(project)}}"
+
+        // 1. Radar: status, focus, open_preview, refresh, render.
+        let radar = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "s1", kind: .Radar, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
+        assert radar.handle_call("status", "{}", now) is .Ok { json } && json.contains("\"pending\":1") && json.contains("\"scheduled\":1") && json.contains("\"cmo\":\"codex\"")
+        assert radar.handle_call("focus", "{\"target\":\"calendar\"}", now) is .Ok { json } && json.contains("\"selected\":\"calendar\"")
+        assert radar.handle_call("open_preview", "{\"target\":\"review\"}", now) is .Ok { json } && json.contains("\"opened\":true")
+        assert radar.handle_call("approve", "{}", now) is .Err { code: "not_supported", .. }
+        let radar_vt = radar.render(80, 28)
+        assert radar_vt.contains("Harbor Coffee") && radar_vt.contains("1 post needs you") && !radar_vt.contains("\u{2014}")
+
+        // 2. Calendar: goto_date, filter, focus_post, media/video badges.
+        let cal = BlockInstance.create(CreateSpec { id: TEST_BLOCK_2, session: "s1", kind: .Calendar, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
+        assert cal.handle_call("goto_date", "{\"date\":\"2026-12-28\"}", now) is .Ok { json } && json.contains("\"date\":\"2026-12-28\"")
+        assert cal.handle_call("filter", "{\"platform\":\"x\"}", now) is .Ok { json } && json.contains("\"filtered_posts\":1")
+        assert cal.handle_call("focus_post", "{\"id\":1}", now) is .Ok { json } && json.contains("\"selected_post\":1")
+        let cal_vt = cal.render(80, 24)
+        assert cal_vt.contains("Launch Trailer") && cal_vt.contains("[VID]")
+
+        // 3. Metrics: tab, range, refresh, sparklines.
+        let met = BlockInstance.create(CreateSpec { id: "block:m1", session: "s1", kind: .Metrics, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
+        assert met.handle_call("status", "{}", now) is .Ok { json } && json.contains("\"total_likes\":142") && json.contains("\"total_views\":4850")
+        assert met.handle_call("tab", "{\"tab\":\"seo\"}", now) is .Ok { json } && json.contains("\"tab\":\"seo\"") && json.contains("\"seo_searches\":2")
+        assert met.handle_call("range", "{\"range\":\"7d\"}", now) is .Ok { json } && json.contains("\"range\":\"7d\"")
+        let met_vt = met.render(80, 24)
+        assert met_vt.contains("harbor.coffee") && met_vt.contains("7d")
+
+        // 4. Review: select_post, jump_to, highlight, drop (file staging), open (MIME handler).
+        let rev = BlockInstance.create(CreateSpec { id: "block:r1", session: "s1", kind: .Review, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
+        assert rev.handle_call("select_post", "{\"id\":2}", now) is .Ok { json } && json.contains("\"selected_post\":2")
+        assert rev.handle_call("jump_to", "{\"sec\":12.5}", now) is .Ok { json } && json.contains("\"jump_sec\":12.50")
+        assert rev.handle_call("highlight", "{\"target\":\"h1\",\"note\":\"Check contrast\"}", now) is .Ok { json } && json.contains("\"target\":\"h1\"")
+        let drop_args = "{\"items\":[{\"kind\":\"file\",\"name\":\"clip.mp4\",\"mime\":\"video/mp4\",\"path\":${std.json.encode("$project/clip.mp4")}}]}"
+        assert rev.handle_call("drop", drop_args, now) is .Ok { json: "{}" }
+        assert rev.staged.len() == 1 && rev.staged[0].kind == "video"
+        let open_img = "{\"items\":[{\"kind\":\"file\",\"name\":\"hero.png\",\"mime\":\"image/png\",\"path\":${std.json.encode("$project/hero.png")}}],\"index\":0}"
+        assert rev.handle_call("open", open_img, now) is .Ok { json: "{}" }
+        assert rev.staged.len() == 2
+        let open_txt = "{\"items\":[{\"kind\":\"file\",\"name\":\"notes.txt\",\"mime\":\"text/plain\",\"path\":${std.json.encode("$project/notes.txt")}}],\"index\":0}"
+        assert rev.handle_call("open", open_txt, now) is .Ok { json } && json.contains("\"declined\":true")
+        let rev_vt = rev.render(80, 28)
+        assert rev_vt.contains("Brew Guide Carousel") && rev_vt.contains("clip.mp4")
+
+        // 5. Door: compose all 4 multi-pane layouts.
+        let door = BlockInstance.create(CreateSpec { id: "block:d1", session: "s1", kind: .Door, options: opts, fallback_project: project, home })
+        for op in ["workspace", "review_split", "brand_files", "cmo_attach"] {
+            assert door.handle_call("compose", "{\"op\":\"$op\"}", now) is .Ok { json } && json.contains("\"op\":\"$op\"") && json.contains("\"panes\":[")
+        }
+        assert door.handle_call("compose", "{\"op\":\"unknown\"}", now) is .Err { code: "invalid_input", .. }
+    }
+}
+
+test "BlockStream binary framing handles fragmented kind=1 input, kind=2 resize, 17-byte token header, and SGR mouse" {
+    // 17-byte auth header: [0x01] + 16 decoded bytes from base64url_nopad token.
+    let .Some(head) = build_stream_header(TEST_SECRET_B64) else { assert false; return }
+    assert head.len() == 17 && head[0] == 1
+    assert build_stream_header("too-short").is_none()
+
+    // Fragmented frames across reads: kind=1 ("jk") + kind=2 (100x35, cell 18x40).
+    let s = BlockStream.stream(80, 24)
+    s.lead(head.view_of())
+    assert s.next() is .Some(.Size { columns: 80, rows: 24, .. })
+    assert s.feed([1u8, 0, 0, 0])
+    assert s.pending.is_empty()
+    assert s.feed([2u8, 106, 107, 2, 0, 0, 0, 16, 0, 0, 0, 100, 0, 0, 0, 35, 0, 0, 0, 18, 0, 0, 0, 40])
+    assert s.next() is .Some(.Bytes { data }) && std.bytes.eq(data, "jk")
+    assert s.next() is .Some(.Size { columns: 100, rows: 35, cell_w: 18, cell_h: 40 })
+    assert s.columns == 100 && s.rows == 35 && s.cell_w == 18 && s.cell_h == 40
+    // Oversized frame is rejected safely.
+    assert !s.feed([1u8, 255, 255, 255, 255])
+
+    // SGR mouse press/move/wheel + arrow + key decoding.
+    let events = parse_vt_input(std.bytes.of_str("\u{1b}[<0;12;5M\u{1b}[<35;14;6M\u{1b}[B\r"))
+    assert events.len() == 4
+    assert events[0] == .Mouse(MouseEvent { kind: "press", button: "left", x: 12, y: 5 })
+    assert events[1] == .Mouse(MouseEvent { kind: "move", button: "none", x: 14, y: 6 })
+    assert events[2] == .Key(KeyEvent { name: "down" })
+    assert events[3] == .Key(KeyEvent { name: "enter" })
+
+    // Sparkline helper produces bounded Unicode bars.
+    let sp = sparkline([0.0, 25.0, 50.0, 100.0])
+    assert std.text.str_width(sp) == 4
+}

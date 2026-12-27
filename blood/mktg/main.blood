@@ -70,6 +70,7 @@ pub fn finish(next: mktg.shell.Next) -> u8 needs { Computer } {
         }
         .Another { argv, set } => mktg.place.become(argv, set)
         .Beside { argv, set, asked } => asked.over(mktg.place.beside(argv, set))
+        .RexPlugin => mktg.rex_plugin.serve()
     }
 }
 

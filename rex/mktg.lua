@@ -1,4 +1,4 @@
--- Marketing Studio integration for Rex 1.0.1 and Rex 1.1+.
+-- Marketing Studio and Marketing OS native Rex integration for Rex 1.0.1 and Rex 1.1+.
 -- Usage in ~/.config/rex/init.lua:
 --   require("mktg")
 -- Or with defaults:
@@ -17,7 +17,7 @@ end
 
 local MODULE_DIR = script_dir()
 
--- Ensure sibling mktg_radar.lua is resolvable even when loaded via dofile() or repo path.
+-- Ensure sibling mktg_radar.lua is resolvable when needed as fallback.
 if MODULE_DIR and type(package) == "table" and type(package.path) == "string" then
   local pattern = MODULE_DIR .. "/?.lua"
   if not package.path:find(pattern, 1, true) then
@@ -44,12 +44,27 @@ local function expand_home(path)
   return path
 end
 
-local function find_bin(override, env_name, candidates, fallback)
+local function find_on_path(name)
+  local path_env = os.getenv("PATH") or ""
+  for dir in path_env:gmatch("[^:]+") do
+    if dir:sub(1, 1) == "/" then
+      local candidate = dir .. "/" .. name
+      if file_exists(candidate) then return candidate end
+    end
+  end
+  return nil
+end
+
+local function find_bin(override, env_name, candidates, fallback, search_path_name)
   if type(override) == "string" and override ~= "" then return expand_home(override) end
   local from_env = env_name and os.getenv(env_name) or nil
-  if type(from_env) == "string" and from_env ~= "" then return from_env end
+  if type(from_env) == "string" and from_env ~= "" then return expand_home(from_env) end
   for _, p in ipairs(candidates) do
     if file_exists(p) then return p end
+  end
+  if search_path_name then
+    local on_path = find_on_path(search_path_name)
+    if on_path then return on_path end
   end
   return fallback
 end
@@ -84,9 +99,10 @@ end
 local function resolve_mktg()
   local candidates = {}
   if home ~= "" then candidates[#candidates + 1] = home .. "/.local/bin/mktg" end
+  if MODULE_DIR then candidates[#candidates + 1] = MODULE_DIR .. "/../blood/bin/mktg" end
   candidates[#candidates + 1] = "/opt/homebrew/bin/mktg"
   candidates[#candidates + 1] = "/usr/local/bin/mktg"
-  return find_bin(state.mktg, "MKTG_BIN", candidates, "mktg")
+  return find_bin(state.mktg, "MKTG_BIN", candidates, "mktg", "mktg")
 end
 
 local function resolve_opener()
@@ -141,11 +157,11 @@ local function open_layout(ctx, layout, label, split)
   })
 end
 
--- Both the palette and the native block use this path. A project owns
+-- Both the palette and the legacy Lua block use this path. A project owns
 -- one window. A second invocation should take the person to that window.
 local terminal = "com.superlogical.terminal"
 local function same_studio(session, block, project)
-  local ids = {session_id=session, block_id=block}
+  local ids = { session_id = session, block_id = block }
   local status = rex.block.call(terminal, "program_status", ids)
   for _, record in ipairs(status and status.records or {}) do
     if record.app == "mktg" then
@@ -205,24 +221,20 @@ local function open_studio(ctx, project, mktg, path, split, hint, current)
   if current and not current() then return nil end
   if err then return nil, err end
   if existing then
-    -- Keep the session operations together. On preview.4 a state save can
-    -- wait for this RPC while a focus change after rex.exec waits for the
-    -- same save. Focus the verified project first, then change its page.
     if not focus(session, existing) then return nil, "Studio has closed" end
     if current and not current() then return nil end
     if path and path ~= "" then
       local page = path:gsub("^/", "")
       if page == "" then page = "for-you" end
-      local request = rex.json.encode({page = page})
-      -- login_path is present in the plugin runtime but absent on 1.0.1.
+      local request = rex.json.encode({ page = page })
       local path_env = rex.exec.login_path and rex.exec.login_path() or os.getenv("PATH")
-      local result = rex.exec({mktg, "studio", "do", "screen.open", "--as", "radar",
-                              "--input", request, "--json"},
-                              {cwd = project, timeout = 5, stderr = false,
-                               env = {PATH = path_env}})
+      local result = rex.exec({ mktg, "studio", "do", "screen.open", "--as", "radar",
+                                "--input", request, "--json" },
+                              { cwd = project, timeout = 5, stderr = false,
+                                env = { PATH = path_env } })
       if not result or not result.ok then return nil, "Could not open that Studio view" end
     end
-    return { block_ids = {existing}, reused = true }
+    return { block_ids = { existing }, reused = true }
   end
   if mktg:sub(1, 1) == "/" and not file_exists(mktg) then return nil, "Could not open a Studio pane" end
   local cmd = { mktg, "studio", "--rex", "--project", project }
@@ -233,14 +245,14 @@ local function open_studio(ctx, project, mktg, path, split, hint, current)
   return open_layout(ctx, studio_terminal(project, cmd), "Marketing Studio", split)
 end
 
--- The plugin has a separate Lua runtime. Importing navigation helpers
+-- The Lua fallback plugin has a separate runtime. Importing navigation helpers
 -- there must never register more palette actions or a second plugin.
 if rex.block_type then
   return { open_studio = open_studio, focus = focus, same_studio = same_studio }
 end
 
 -- One server can register a plugin name only once. Rex 1.1 accepts a
--- duplicate with a warning and silently keeps the first module. If the
+-- duplicate with a warning and silently keeps the first owner. If the
 -- active Rex config already registers plugin "com.moiz.mktg" or block
 -- type "com.moiz.mktg.radar" in another file (regardless of filename),
 -- yield ownership even when mktg loads first.
@@ -496,8 +508,6 @@ local function host_radar()
     end
   end
   if not debug or not debug.getinfo then return false end
-  -- GopherLua reports the source of the init file as an absolute path.
-  -- Inspect the caller config statically without running any module twice.
   for level = 3, 10 do
     local info = debug.getinfo(level, "S")
     if not info then break end
@@ -512,8 +522,17 @@ end
 
 local has_plugin = rex.plugin ~= nil
 local host_owns_radar = has_plugin and host_radar()
+local compiled_plugin = false
 if rex.plugin and not host_owns_radar then
-  rex.plugin{ name = "com.moiz.mktg", module = "mktg_radar" }
+  local mktg_bin = resolve_mktg()
+  -- Rex 1.1 external command plugins require an absolute executable path.
+  -- Fall back to the Lua mktg_radar module only when no compiled binary is present.
+  if type(mktg_bin) == "string" and mktg_bin:sub(1, 1) == "/" and file_exists(mktg_bin) then
+    rex.plugin{ name = "com.moiz.mktg", command = { mktg_bin, "rex-plugin" } }
+    compiled_plugin = true
+  else
+    rex.plugin{ name = "com.moiz.mktg", module = "mktg_radar" }
+  end
 end
 
 -- Allow Rex Session Restore to resume native Marketing Studio panes cleanly.
@@ -529,12 +548,34 @@ if type(rex.set) == "function" and type(rex.match) == "table" and type(rex.match
   })
 end
 
+local function open_native_or_studio(ctx, args, flavor, label, fallback_page, extra_opts)
+  local project = resolve_project(ctx, args)
+  if has_plugin and compiled_plugin then
+    local opts = {
+      project = project,
+      theme = (args and args.theme) or state.theme,
+    }
+    if extra_opts then
+      for k, v in pairs(extra_opts) do opts[k] = v end
+    end
+    local layout = rex.layout.block{
+      flavor = flavor,
+      label = label,
+      options = opts,
+    }
+    return open_layout(ctx, layout, label, args and args.split)
+  end
+  local result, err = open_studio(ctx, project, resolve_mktg(), fallback_page, args and args.split)
+  if err then error(err, 0) end
+  return result
+end
+
 rex.action{
   name = "mktg_studio_radar",
-  title = "Open Marketing Studio Radar",
+  title = "Marketing OS: Open Radar",
   category = "Marketing Studio",
-  description = "View the approval queue, CMO status, and first post preview. Open Studio or channel tabs.",
-  args = { project = "string?", split = "string?", studio = "string?", cmo = "string?", theme = "string?" },
+  description = "View the approval queue, CMO status, and studio destinations in a native Blood block.",
+  args = { project = "string?", split = "string?", studio = "string?", cmo = "string?", theme = "string?", filter = "string?" },
   run = function(ctx, args)
     local project = resolve_project(ctx, args)
     local layout
@@ -547,10 +588,12 @@ rex.action{
         cmo = (args and args.cmo) or ctx.block_id,
         theme = (args and args.theme) or state.theme,
       }
+      if args and args.filter then opts.filter = args.filter end
       local opener = resolve_opener()
       if opener then opts.opener = opener end
       layout = rex.layout.block{
         flavor = "com.moiz.mktg.radar",
+        label = "Marketing Radar",
         options = opts,
       }
     else
@@ -565,7 +608,114 @@ rex.action{
       end
       layout = studio_terminal(project, cmd)
     end
-    return open_layout(ctx, layout, "Marketing Studio", args and args.split)
+    return open_layout(ctx, layout, "Marketing Radar", args and args.split)
+  end,
+}
+
+rex.action{
+  name = "mktg_calendar",
+  title = "Marketing OS: Open Calendar",
+  category = "Marketing Studio",
+  description = "Open the live publishing schedule block with day grouping and media badges.",
+  args = { project = "string?", date = "string?", platform = "string?", theme = "string?", split = "string?" },
+  run = function(ctx, args)
+    local extra = {}
+    if args and args.date then extra.date = args.date end
+    if args and args.platform then extra.platform = args.platform end
+    return open_native_or_studio(ctx, args, "com.moiz.mktg.calendar", "Marketing Calendar", "/calendar", extra)
+  end,
+}
+
+rex.action{
+  name = "mktg_metrics",
+  title = "Marketing OS: Open Metrics",
+  category = "Marketing Studio",
+  description = "Open the live Results, SEO, AEO, and Leads KPI scoreboard block.",
+  args = { project = "string?", tab = "string?", range = "string?", theme = "string?", split = "string?" },
+  run = function(ctx, args)
+    local extra = {}
+    if args and args.tab then extra.tab = args.tab end
+    if args and args.range then extra.range = args.range end
+    return open_native_or_studio(ctx, args, "com.moiz.mktg.metrics", "Marketing Metrics", "/results", extra)
+  end,
+}
+
+rex.action{
+  name = "mktg_review",
+  title = "Marketing OS: Open Review & Media Queue",
+  category = "Marketing Studio",
+  description = "Open the focused post review and creative file-drop staging queue.",
+  args = { project = "string?", post_id = "integer?", theme = "string?", split = "string?" },
+  run = function(ctx, args)
+    local extra = {}
+    if args and args.post_id then extra.post_id = args.post_id end
+    return open_native_or_studio(ctx, args, "com.moiz.mktg.review", "Review Queue", "/review", extra)
+  end,
+}
+
+rex.action{
+  name = "mktg_workspace",
+  title = "Marketing OS: Compose Workspace",
+  category = "Marketing Studio",
+  description = "Compose a multi-pane Marketing OS layout (workspace, review_split, brand_files, or cmo_attach).",
+  args = { op = "string?", project = "string?", agent = "string?", cmo = "string?", theme = "string?" },
+  run = function(ctx, args)
+    local project = resolve_project(ctx, args)
+    local op = (args and args.op) or "workspace"
+    local theme = (args and args.theme) or state.theme
+    if not (has_plugin and compiled_plugin and rex.layout and rex.layout.split) then
+      local result, err = open_studio(ctx, project, resolve_mktg(), "/", nil)
+      if err then error(err, 0) end
+      return result
+    end
+    local radar = rex.layout.block{
+      flavor = "com.moiz.mktg.radar",
+      label = "Marketing Radar",
+      options = { project = project, session = ctx.session_id, cmo = (args and args.cmo) or ctx.block_id, theme = theme },
+    }
+    local layout
+    local label = "Marketing OS"
+    if op == "review_split" then
+      label = "Marketing Review"
+      local review = rex.layout.block{
+        flavor = "com.moiz.mktg.review",
+        label = "Review Queue",
+        options = { project = project, theme = theme },
+      }
+      layout = rex.layout.split{ direction = "horizontal", ratio = 0.62, before = review, after = radar }
+    elseif op == "brand_files" then
+      label = "Brand Files"
+      local brand_dir = project .. "/brand"
+      local files = rex.layout.block{
+        flavor = "com.superlogical.fs.browser",
+        label = "Brand Files",
+        options = { path = brand_dir },
+      }
+      layout = rex.layout.split{ direction = "horizontal", ratio = 0.58, before = files, after = radar }
+    elseif op == "cmo_attach" then
+      label = "CMO Workspace"
+      local target = (args and args.cmo) or ctx.block_id
+      if type(target) ~= "string" or target == "" then
+        error("Focus an agent pane or pass cmo block ID for cmo_attach", 0)
+      end
+      local agent = (args and args.agent) or state.agent or "codex"
+      local listener = studio_terminal(project, { resolve_mktg(), "cmo", "listen", "--follow", "--as", agent, "--rex", target })
+      layout = rex.layout.split{ direction = "vertical", ratio = 0.65, before = radar, after = listener }
+    else
+      local calendar = rex.layout.block{
+        flavor = "com.moiz.mktg.calendar",
+        label = "Calendar",
+        options = { project = project, theme = theme },
+      }
+      local metrics = rex.layout.block{
+        flavor = "com.moiz.mktg.metrics",
+        label = "Metrics",
+        options = { project = project, theme = theme },
+      }
+      local right_col = rex.layout.split{ direction = "vertical", ratio = 0.52, before = calendar, after = metrics }
+      layout = rex.layout.split{ direction = "horizontal", ratio = 0.45, before = radar, after = right_col }
+    end
+    return open_layout(ctx, layout, label, nil)
   end,
 }
 
@@ -574,7 +724,7 @@ local function studio_action(name, title, split)
     name = name,
     title = title,
     category = "Marketing Studio",
-    description = "Open the full Studio for the active project. Switch to text if graphics are unavailable.",
+    description = "Open full-pixel Marketing Studio for the active project. Auto-falls back to text without Kitty graphics.",
     args = { project = "string?", page = "string?", split = "string?" },
     run = function(ctx, args)
       local result, err = open_studio(ctx, resolve_project(ctx, args), resolve_mktg(),
@@ -616,6 +766,7 @@ rex.action{
 
 local M = {
   has_plugin = has_plugin,
+  compiled_plugin = compiled_plugin,
   host_owns_radar = host_owns_radar,
 }
 
@@ -627,10 +778,14 @@ function M.configure(opts)
   if opts.radar_bridge ~= nil then state.radar_bridge = opts.radar_bridge end
   if opts.agent ~= nil then state.agent = opts.agent end
   if opts.theme ~= nil then state.theme = opts.theme end
-  -- Leave people's keymaps alone unless they request a binding.
+  -- Leave keymaps alone unless the user requests explicit bindings.
   if opts.beside_key then rex.bind(opts.beside_key, "mktg_studio_beside") end
   if opts.tab_key then rex.bind(opts.tab_key, "mktg_studio_pane") end
   if opts.radar_key then rex.bind(opts.radar_key, "mktg_studio_radar") end
+  if opts.calendar_key then rex.bind(opts.calendar_key, "mktg_calendar") end
+  if opts.metrics_key then rex.bind(opts.metrics_key, "mktg_metrics") end
+  if opts.review_key then rex.bind(opts.review_key, "mktg_review") end
+  if opts.workspace_key then rex.bind(opts.workspace_key, "mktg_workspace") end
   return M
 end
 
