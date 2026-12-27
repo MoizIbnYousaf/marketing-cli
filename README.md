@@ -363,7 +363,7 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.11.1` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.11.2` to pin a version).
 
 **Or via npm:**
 
@@ -432,7 +432,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.11.1`.
+The first line reports `0.11.2`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
