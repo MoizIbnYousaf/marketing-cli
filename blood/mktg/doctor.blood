@@ -149,26 +149,32 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
         else if summary.failed > 0 { ["mktg doctor --fix --json", "mktg doctor --configure --json", "mktg doctor --fields checks.name,checks.status,checks.fix --json"] }
         else if is_open { ["mktg start --json", "mktg status --json", "mktg plan --json"] }
         else { ["mktg status --json", "mktg plan --json"] }
-    let display = page(s, sections, fixes ?? [], ending(checks, is_open, missing))
+    let display = page(s, sections, fixes ?? [], ending(checks, is_open, missing), c.has("--all"))
     .{ json: std.json.encode(Answer { passed: summary.failed == 0, line: summary.line(), checks, summary, fixes }), display: .Some(display), help }
 }
 
-/// What a person reads. What only some jobs need is counted and not listed.
-priv fn page(s: mktg.call.Shared, sections: [core.doctor.Section], fixes: Vec<core.doctor.Fix>, end: str) -> str {
+/// What a person reads. Optional items are summarized calmly unless `--all` is passed.
+priv fn page(s: mktg.call.Shared, sections: [core.doctor.Section], fixes: Vec<core.doctor.Fix>, end: str, show_all: bool) -> str {
     let lines: Vec<str> = ["", "  ${s.bold("mktg doctor")}", ""]
     let later = 0
     for part in sections {
-        let now = [c.clone() for c in part.checks if !c.is_for_later()]
+        let now = if show_all { part.checks.clone() } else { [c.clone() for c in part.checks if !c.is_for_later()] }
         later += part.checks.len() - now.len()
         if now.is_empty() { continue }
         lines.push("  ${s.dim(part.title)}")
         for c in now {
             let how = if c.fix is .Some(fix) && c.status != .Pass { s.dim(" -> $fix") } else { "" }
-            lines.push("  ${match c.status { .Pass => s.green("\u{25CF}"), .Fail => s.red("\u{25CF}"), .Warn => s.yellow("\u{25CF}") }} ${c.detail}$how")
+            let glyph = match c.status {
+                .Pass => s.green("\u{2713}")
+                .Fail => s.red("\u{2717}")
+                .Warn => s.yellow("!")
+                .Optional => s.dim("\u{25CB}")
+            }
+            lines.push("  $glyph ${c.detail}$how")
         }
         lines.push("")
     }
-    if later > 0 { lines.push("  ${s.dim("$later more things are only for some jobs, and your agent says so when it needs one. The list: mktg doctor --json")}\n") }
+    if later > 0 { lines.push("  ${s.dim("\u{25CB} $later optional tools & keys not connected (run `mktg doctor --all` to list)")}\n") }
     if fixes.len() > 0 {
         lines.push("  ${s.dim("Fixes")}")
         for f in fixes { lines.push("  ${match f.result { .Fixed => s.green("\u{2713}"), .Skipped => s.yellow("-"), .Failed => s.red("\u{2717}") }} ${f.check}: ${f.detail}") }
@@ -177,25 +183,48 @@ priv fn page(s: mktg.call.Shared, sections: [core.doctor.Section], fixes: Vec<co
     "${std.text.join(lines, "\n")}\n  ${s.bold(end)}\n"
 }
 
-/// The one line below it: what is broken comes before a set-up that is open, and that before what could be better.
+/// The one line below it: failures first, then real warnings, then setup status, else calm ready.
 priv fn ending(checks: [core.doctor.Check], is_open: bool, missing: Option<str>) -> str {
-    let broken = core.doctor.summary(checks).failed
-    if broken > 0 { return "${if broken == 1 { "One thing has" } else { "$broken things have" }} to be repaired, marked red above. mktg doctor --fix tries it." }
+    let counts = core.doctor.summary(checks)
+    if counts.failed > 0 { return "${if counts.failed == 1 { "1 issue has" } else { "${counts.failed} issues have" }} to be repaired, marked \u{2717} above. Run: mktg doctor --fix" }
     if is_open { return "${if missing is .Some(what) { "$what. " } else { "" }}${mktg.init.TELL_YOUR_AGENT}" }
-    if checks.any({ c => c.status == .Warn && !c.is_for_later() }) { "Everything runs. What is yellow can be better, and what to do stands beside it." } else { "Everything runs. You have to do nothing here." }
+    if counts.warned > 0 {
+        "${if counts.warned == 1 { "1 warning" } else { "${counts.warned} warnings" }} to review, marked ! above."
+    } else { "Ready. 0 issues to fix." }
 }
 
-test "the last line names what is broken, then the set-up, then what can be better" {
+test "the last line names what is broken, then the set-up, then real warnings vs optional items" {
     let one: fn(str, core.doctor.Status) -> core.doctor.Check = { name, status => core.doctor.Check { name: name.clone(), status, detail: "" } }
     let good = one("skills", .Pass)
     let what: Option<str> = .Some("I do not know yet what you sell")
-    assert ending([good.clone()], false, .None) == "Everything runs. You have to do nothing here."
-    assert ending([good.clone(), one("catalog-postiz", .Warn), one("integration-resend", .Warn)], false, .None) == "Everything runs. You have to do nothing here."
-    assert ending([good.clone(), one("old-files", .Warn)], false, .None).starts_with("Everything runs. What is yellow")
+    assert ending([good.clone()], false, .None) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("catalog-postiz", .Optional), one("integration-resend", .Optional)], false, .None) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("catalog-postiz", .Warn), one("integration-resend", .Warn)], false, .None) == "Ready. 0 issues to fix."
+    assert ending([good.clone(), one("old-files", .Warn)], false, .None) == "1 warning to review, marked ! above."
     assert ending([one("old-files", .Warn)], true, what) == "I do not know yet what you sell. Tell your agent: set up the marketing."
     assert ending([one("old-files", .Warn)], true, .None) == "Tell your agent: set up the marketing."
-    assert ending([one("skills", .Fail)], true, what) == "One thing has to be repaired, marked red above. mktg doctor --fix tries it."
-    assert ending([one("skills", .Fail), one("catalog-postiz", .Fail)], true, what).starts_with("2 things have to be repaired")
+    assert ending([one("skills", .Fail)], true, what) == "1 issue has to be repaired, marked \u{2717} above. Run: mktg doctor --fix"
+    assert ending([one("skills", .Fail), one("catalog-postiz", .Fail)], true, what).starts_with("2 issues have to be repaired")
+}
+
+test "doctor TTY page uses accessible distinct glyphs and collapses optional items unless --all" {
+    let s = mktg.call.Shared { json: false, color: false, cwd: "/shop" }
+    let sections: Vec<core.doctor.Section> = [
+        .{ title: "Brand", checks: [core.doctor.Check { name: "project-setup", status: .Optional, detail: "This project is not set up yet", fix: .Some("mktg start <your-site.com>") }] }
+        .{ title: "Skills", checks: [core.doctor.Check { name: "skills", status: .Pass, detail: "Claude Code ready" }, core.doctor.Check { name: "old-files", status: .Warn, detail: "1 old file", fix: .Some("mktg cleanup") }] }
+        .{ title: "Tools", checks: [core.doctor.Check { name: "cli-gh", status: .Optional, severity: .Some(.Info), detail: "gh not found (optional)" }] }
+        .{ title: "Integrations", checks: [core.doctor.Check { name: "integration-RESEND_API_KEY", status: .Optional, severity: .Some(.Info), detail: "RESEND_API_KEY not set" }] }
+    ]
+    let compact = page(s, sections, [], "Ready. 0 issues to fix.", false)
+    assert compact.contains("\u{2713} Claude Code ready")
+    assert compact.contains("! 1 old file -> mktg cleanup")
+    assert compact.contains("\u{25CB} This project is not set up yet -> mktg start <your-site.com>")
+    assert compact.contains("2 optional tools & keys not connected")
+    assert !compact.contains("RESEND_API_KEY not set")
+    assert !compact.contains("\u{25CF}")
+    let expanded = page(s, sections, [], "Ready. 0 issues to fix.", true)
+    assert expanded.contains("\u{25CB} gh not found (optional)")
+    assert expanded.contains("\u{25CB} RESEND_API_KEY not set")
 }
 
 test "parse_mktg_version reads plain, prefixed, and piped JSON version output" {

@@ -23,7 +23,8 @@ pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { 
     if name.contains("/") || kind == "" { return with_headers(http.Response.text(404, "Not found")) }
     let bytes: Option<Vec<u8>> = if name.starts_with("slop-sans-") { .Some(core.Stock.font()) } else if app.screens == "" { .None } else { core.disk.bytes_or_none(std.path.join(app.screens, name)) }
     let .Some(bytes) = bytes else {
-        return with_headers(if is_file { http.Response.text(404, "Not found") } else { http.Response.text(503, NO_SCREENS.clone()) })
+        if is_file { return with_headers(http.Response.text(404, "Not found")) }
+        return with_headers(http.Response.text(200, STATUS_CARD.clone())).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")
     }
     if is_file { return with_headers(http.Response.bytes(200, move bytes)).with_content_type(kind).with_header("Cache-Control", "public, max-age=31536000, immutable") }
     let facts = facts(app) catch { core.Refusal { message, .. } => return with_headers(http.Response.text(500, message)) }
@@ -32,7 +33,44 @@ pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { 
     with_policy(http.Response.text(200, html), "$POLICY; frame-src http://$host/shut/").with_content_type(kind).with_header("Cache-Control", "no-store")
 }
 
-const NO_SCREENS: str = "This program came without the web screens. Set MKTG_CLI_ROOT to a marketing-cli folder that has them, or open Studio directly in your terminal with: mktg studio --rex"
+const STATUS_CARD: str = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marketing Studio</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f6f6f4; color: #161614; }
+  @media (prefers-color-scheme: dark) { body { background: #141413; color: #f2f2ee; } .card { background: #1d1d1b; border-color: #2f2f2b; } code { background: #2a2a27; } a { color: #9ecbff; } }
+  .card { max-width: 460px; width: 100%; background: #ffffff; border: 1px solid #e2e2dc; border-radius: 14px; padding: 28px; box-shadow: 0 8px 28px rgba(0,0,0,0.06); }
+  .pill { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; color: #166534; background: rgba(22,163,74,0.12); border-radius: 999px; padding: 4px 10px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; }
+  h1 { margin: 14px 0 8px; font-size: 20px; line-height: 1.25; }
+  p { margin: 0 0 14px; font-size: 14px; line-height: 1.55; opacity: 0.85; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; background: #f0f0ec; padding: 2px 6px; border-radius: 5px; }
+  .cmd { display: block; padding: 10px 12px; margin: 8px 0 16px; border-radius: 8px; }
+  .links { display: flex; gap: 16px; font-size: 13px; margin-top: 6px; }
+  a { color: #0f52ba; text-decoration: none; font-weight: 500; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <span class="pill"><span class="dot"></span>Local API running</span>
+    <h1>Marketing Studio runs natively</h1>
+    <p>Open the native Marketing Studio app from your project folder instead of a web browser:</p>
+    <code class="cmd">mktg studio</code>
+    <p>The local HTTP API is live for your marketing agent and CLI commands.</p>
+    <div class="links">
+      <a href="/api/health">API health (/api/health)</a>
+      <a href="/api/help">API reference (/api/help)</a>
+    </div>
+  </main>
+</body>
+</html>
+"""
 
 /// So many lines of the talk stand on Home from the start.
 const LINES: i64 = 8

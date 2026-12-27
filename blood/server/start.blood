@@ -14,7 +14,7 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
     let project = at.project
     if !core.disk.is_folder(project) { fail server.Stopped { why: "Studio could not start: there is no folder $project. Go to the folder of your project, then open Studio again." } }
     let home = std.sys.Env.var_non_empty("HOME") ?? "/"
-    let port = ground.text.count(std.sys.Env.var_non_empty("STUDIO_PORT") ?? "3001") ?? 0
+    let port = if asked.port is .Some(p) { p } else { ground.text.count(std.sys.Env.var_non_empty("STUDIO_PORT") ?? "3001") ?? 0 }
     if port == 0 || port > 65_535 { fail core.invalid("STUDIO_PORT is not a port", ["Set it to a number such as 3001"]) }
     let folder = server.place.folder(home)
     server.place.prepare(folder)?

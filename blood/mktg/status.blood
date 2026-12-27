@@ -109,12 +109,12 @@ priv fn Answer.next(mut a: Answer, p: core.assess.Project) {
             if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Run /${core.assess.skill_for(name)} to populate $name (still template)") }
         }
     }
-    if !p.as_needed { for f in p.files { if !f.exists { a.next_actions.push("Create brand/${f.file.name} \u{2014} run 'mktg init' to scaffold it") } } }
-    for f in p.files { if f.freshness() == .Stale { a.next_actions.push("Refresh brand/${f.file.name} \u{2014} last updated ${f.age} days ago") } }
+    if !p.as_needed { for f in p.files { if !f.exists { a.next_actions.push("Create brand/${f.file.name} - run 'mktg init' to scaffold it") } } }
+    for f in p.files { if f.freshness() == .Stale { a.next_actions.push("Refresh brand/${f.file.name} - last updated ${f.age} days ago") } }
     if !led {
         for name in core.assess.THEN { if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Populate brand/$name (still template)") } }
     }
-    if a.recent_activity_count == 0 && p.health == .Ready { a.next_actions.push("Brand is ready \u{2014} run /cmo to start marketing execution") }
+    if a.recent_activity_count == 0 && p.health == .Ready { a.next_actions.push("Brand is ready - run /cmo to start marketing execution") }
 }
 
 priv fn Answer.help(a: Answer) -> Vec<str> {
@@ -130,7 +130,7 @@ const RUNS: u64 = 5
 const STEPS: u64 = 3
 
 priv fn shown(a: Answer, p: core.assess.Project, s: mktg.call.Shared) -> str {
-    let out: Vec<str> = [s.bold("mktg status \u{2014} ${a.project}"), ""]
+    let out: Vec<str> = [s.bold("mktg status - ${a.project}"), ""]
     let health = match a.health { .Ready => s.green("$DOT Ready"), .Incomplete => s.yellow("$DOT Incomplete"), .NeedsSetup => s.red("$DOT Needs setup") }
     out.push("  Health: $health")
     if a.growth.goal is .Some(goal) {
@@ -155,7 +155,7 @@ priv fn shown(a: Answer, p: core.assess.Project, s: mktg.call.Shared) -> str {
         out.push(s.bold("  Integrations"))
         for name in a.integrations.keys_view() {
             let .Some(k) = a.integrations.lookup(name) else { continue }
-            let about = "(${if k.configured { "configured" } else { "not configured" }} \u{2014} ${std.text.join(k.skills, ", ")})"
+            let about = "(${if k.configured { "configured" } else { "not configured" }} - ${std.text.join(k.skills, ", ")})"
             out.push("    ${if k.configured { s.green(DOT) } else { s.yellow(DOT) }} $name ${s.dim(about)}")
         }
         out.push("")

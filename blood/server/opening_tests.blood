@@ -5,7 +5,10 @@ test "the flags, and words that are not known" {
     assert asked([]).open == .None && !asked(["marketing"]).help
     assert asked(["--no-open"]).open == .Some(false) && asked(["--no-open", "--open"]).open == .Some(true) && asked(["--open", "--no-open"]).open == .Some(true)
     assert asked(["--browser", "Safari"]).browser == .Some("Safari") && asked(["--browser=/opt/b"]).browser == .Some("/opt/b") && asked(["--browser"]).browser == .None
+    assert asked(["--port", "3005"]).port == .Some(3005) && asked(["--port=3006"]).port == .Some(3006)
+    assert asked(["--port", "0"]).port is .None && asked(["--port=70000"]).port is .None && asked(["--port", "abc"]).port is .None
     assert asked(["-v"]).version && asked(["-h"]).help && asked(["--behind", "--intent", "posts"]).behind
+    assert !help().contains("open Studio in the browser") && help().contains("--port") && help().contains("mktg studio")
 }
 
 test "a page may come up unless somebody said no, in the browser they named" {

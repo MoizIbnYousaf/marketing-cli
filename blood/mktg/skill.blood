@@ -100,11 +100,11 @@ priv fn wrong(why: str) -> core.Refusal { core.invalid(why, ["Check the SKILL.md
 priv fn unregister(c: mktg.call.Call, root: str, name: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     if name == "" { fail core.invalid("Missing skill name", ["Usage: mktg skill unregister <name> --confirm"]) }
     if !c.has("--confirm") && !c.shared.dry {
-        fail core.invalid("skill unregister removes '$name' from the project manifest \u{2014} pass --confirm to proceed", ["mktg skill unregister $name --confirm", "mktg skill unregister $name --dry-run"])
+        fail core.invalid("skill unregister removes '$name' from the project manifest; pass --confirm to proceed", ["mktg skill unregister $name --confirm", "mktg skill unregister $name --dry-run"])
     }
     core.skills.of_project(root)?
     let fixes: Vec<str> = ["mktg list --json to see registered skills"]
-    if core.skills.of_package(mktg.place.Package.root())?.find(name) is .Some(_) { fail core.invalid("Cannot unregister package skill '$name' \u{2014} only project-registered skills can be removed", fixes) }
+    if core.skills.of_package(mktg.place.Package.root())?.find(name) is .Some(_) { fail core.invalid("Cannot unregister package skill '$name': only project-registered skills can be removed", fixes) }
     core.own_skills.unregister(root, name, c.shared.dry) catch { r => fail if r.code == "INVALID_ARGS" { core.invalid(r.message, fixes) } else { r } }
     .{ json: std.json.encode(Registered { name: name.clone(), action: if c.shared.dry { "would-remove" } else { "removed" }, manifest_path: "$root/${core.skills.MANIFEST}" }) }
 }
@@ -115,7 +115,7 @@ struct Chained { name: str, mode: str, source_path: str, action: str, conflicts:
 priv fn add(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     // Only behind "--" may a name begin like a flag.
     let source = for w in c.rest() { if c.has("--") || !w.starts_with("-") { break w.clone() } } else { "" }
-    if source == "" { fail core.invalid("Missing source \u{2014} provide a skill name or path", ["Usage: mktg skill add <name-or-path>", "Example: mktg skill add last30days --json", "Example: mktg skill add ~/.claude/skills/remotion --json"]) }
+    if source == "" { fail core.invalid("Missing source: provide a skill name or path", ["Usage: mktg skill add <name-or-path>", "Example: mktg skill add last30days --json", "Example: mktg skill add ~/.claude/skills/remotion --json"]) }
     core.say.refuse_control(source, "source")?
     core.say.refuse_encoded(source, "Use plain skill names or plain paths")?
     core.skills.of_project(root)?

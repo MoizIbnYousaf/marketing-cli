@@ -117,7 +117,7 @@ struct No { why: str }
 const SUMMARY_MS: u64 = 1_800_000
 
 priv fn summarized(transcript: str) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { No } {
-    if std.sys.which("summarize", .BinaryOnly) is .None { fail No { why: "--summarize: 'summarize' CLI not on PATH \u{2014} skipping" } }
+    if std.sys.which("summarize", .BinaryOnly) is .None { fail No { why: "--summarize: 'summarize' CLI not on PATH, skipping" } }
     let ran = ground.programs.told("summarize", [], transcript, SUMMARY_MS, .None, { => false })
     let said = ground.text.trim(ran.out)
     if ran.code != .Some(0) || said == "" { fail No { why: "summarize failed: summarize CLI exited ${if ran.code is .Some(n) { "$n" } else { "by itself" }} with ${said.len()} bytes" } }

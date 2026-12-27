@@ -94,9 +94,11 @@ test "only our own names, and only with the token" {
             assert call(http.TestReq.get("/ui/app.js").host(here), ui).status == 200
             assert call(http.TestReq.get("/ui/%2e%2e%2fsecret.js").host(here), ui).status != 200
             assert call(http.TestReq.get("/ui/index.txt").host(here), ui).status == 404
-            // Without the web screens the program says where to get them, and its own font is there all the same.
+            // Without the web screens, GET / serves a clean HTML status card explaining native Studio and /api/health.
             let without = call(http.TestReq.get("/").host(here), "")
-            assert without.status == 503 && std.text.from_utf8_lossy(without.body).contains("MKTG_CLI_ROOT")
+            let card = std.text.from_utf8_lossy(without.body)
+            assert without.status == 200 && (without.header("content-type") ?? "").contains("text/html")
+            assert card.contains("Marketing Studio") && card.contains("mktg studio") && card.contains("/api/health") && !card.contains("\u{2014}")
             assert call(http.TestReq.get("/ui/app.js").host(here), "").status == 404
             assert call(http.TestReq.get("/ui/slop-sans-1.woff2").host(here), "").status == 200
         }

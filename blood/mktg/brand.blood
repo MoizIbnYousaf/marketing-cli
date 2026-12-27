@@ -47,7 +47,7 @@ priv fn import(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.
     let file = c.text("--file") ?? ""
     if file == "" { fail core.invalid("Missing --file argument", ["Usage: mktg brand import --file <path> --confirm --json", "Example: mktg brand import --file brand-bundle.json --confirm"]) }
     if !c.has("--confirm") && !c.shared.dry {
-        fail core.invalid("brand import overwrites existing brand files \u{2014} pass --confirm to proceed, or --dry-run to preview", ["mktg brand import --file bundle.json --confirm", "mktg brand import --file bundle.json --dry-run"])
+        fail core.invalid("brand import overwrites existing brand files; pass --confirm to proceed, or --dry-run to preview", ["mktg brand import --file bundle.json --confirm", "mktg brand import --file bundle.json --dry-run"])
     }
     let path = core.project.resolve(root, file)
     if !core.disk.is_file(path) { fail core.not_found("Bundle file: $file", ["Verify the file path is correct", "Export first: mktg brand export --json > bundle.json"]) }
@@ -220,7 +220,7 @@ priv fn delete(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.sh
     if !c.has("--confirm") && !c.shared.dry {
         let fixes: Vec<str> = ["mktg brand delete $name --confirm", "mktg brand delete $name --dry-run"]
         if readers.len() > 0 { fixes.push("Warning: ${readers.len()} skill(s) read this file: ${std.text.join(readers, ", ")}") }
-        fail core.invalid("brand delete is destructive \u{2014} pass --confirm to proceed, or --dry-run to preview", fixes)
+        fail core.invalid("brand delete is destructive; pass --confirm to proceed, or --dry-run to preview", fixes)
     }
     if !c.shared.dry { std.sys.Fs.remove("$root/brand/$name") catch { std.sys.IoError { kind, .. } => fail core.io("brand/$name", core.disk.why(kind)) } }
     .{ json: std.json.encode(Deleted { deleted: "brand/$name", dependent_skills: readers, dry_run: c.shared.dry }) }
@@ -232,7 +232,7 @@ struct Reset { cleared: Vec<str>, kept: Vec<str>, dry_run: bool, included_learni
 
 priv fn reset(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.files.Turns } fails { core.Refusal } {
     if !c.has("--confirm") && !c.shared.dry {
-        fail core.invalid("brand reset is destructive \u{2014} pass --confirm to proceed, or --dry-run to preview", [
+        fail core.invalid("brand reset is destructive; pass --confirm to proceed, or --dry-run to preview", [
             "mktg brand reset --confirm", "mktg brand reset --dry-run", "mktg brand reset --confirm --include-learnings  (also clears learnings.md entries)"
         ])
     }
