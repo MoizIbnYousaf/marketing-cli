@@ -10,6 +10,7 @@ namespace mktg.rex_plugin
 priv const TICK_INTERVAL_NS: u64 = 250_000_000
 priv const DEFAULT_CALL_TIMEOUT_NS: u64 = 10_000_000_000
 priv const DEFAULT_STATUS_TIMEOUT_NS: u64 = 5_000_000_000
+priv const DETACH_CLOSE_WAIT_NS: u64 = 300_000_000
 priv const CLOSE_GRACE_MS: u64 = 150
 priv const TERM_GRACE_MS: u64 = 200
 priv const KILL_GRACE_MS: u64 = 50
@@ -131,9 +132,24 @@ priv fn wait_for_exit(pids: Vec<i32>, grace_ms: u64) -> Vec<i32> needs { ground.
     alive
 }
 
+/// Releases parent-held `SCM_RIGHTS` stream FDs once the child confirms receipt (or closes all on `up_to_seq == 0`).
+priv fn close_pending_stream_fds(mut block: HostedBlock, up_to_seq: u64) needs { std.os.Libc } {
+    loop (j: u64 = 0) {
+        if j >= block.pending_stream_fds.len() { break }
+        let (seq, fd) = block.pending_stream_fds[j]
+        if up_to_seq == 0 || seq <= up_to_seq {
+            if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
+            let _ = block.pending_stream_fds.remove(j) catch { std.NotFound { .. } => break }
+            continue(j)
+        }
+        continue(j + 1)
+    }
+}
+
 priv fn begin_block_close(mut block: HostedBlock, mut plugin: Plugin) -> i32
     needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Poll } {
     plugin.unwatch_child(block.id)
+    close_pending_stream_fds(mut block, 0)
     if block.ctrl_fd >= 0 {
         let close_msg = format_close_line()
         let _sent = (try ground.unix_fd.send_fd(block.ctrl_fd, -1, std.bytes.of_str(close_msg))).is_ok()
@@ -142,6 +158,8 @@ priv fn begin_block_close(mut block: HostedBlock, mut plugin: Plugin) -> i32
     }
     block.ready = false
     block.active_stream_id = .None
+    block.closing_stream_id = .None
+    block.closing_stream_at = 0
     block.pending_calls.clear()
     let pid = block.pid
     block.pid = -1
@@ -184,6 +202,12 @@ pub fn HostSupervisor.tick(mut host: HostSupervisor, mut plugin: Plugin, now: u6
                 host.blocks[i].pid = -1
             }
         }
+        // Fallback flush if child did not report detached byte count within the grace window.
+        if host.blocks[i].closing_stream_id is .Some(csid) && now >= host.blocks[i].closing_stream_at {
+            host.blocks[i].closing_stream_id = .None
+            host.blocks[i].closing_stream_at = 0
+            plugin.send_data_closed(host.blocks[i].id, csid, false, 0)
+        }
         // Guard against hung pending calls so Rex never stalls waiting on a reply.
         loop (j: u64 = 0) {
             if j >= host.blocks[i].pending_calls.len() { break }
@@ -207,6 +231,7 @@ pub fn HostSupervisor.next_deadline(host: HostSupervisor, now: u64) -> u64 {
     let due = now + TICK_INTERVAL_NS
     for b in host.blocks {
         if b.state_dirty && b.state_save_at > 0 && b.state_save_at < due { due = b.state_save_at }
+        if b.closing_stream_id.is_some() && b.closing_stream_at > 0 && b.closing_stream_at < due { due = b.closing_stream_at }
         for pc in b.pending_calls {
             if pc.deadline_ns > 0 && pc.deadline_ns < due { due = pc.deadline_ns }
         }
@@ -314,28 +339,39 @@ priv fn HostSupervisor.handle_stream_open(
     }
     let c = if cols == 0 { 80u64 } else { cols }
     let r = if rows == 0 { 24u64 } else { rows }
-    let attach = format_attach_line(c, r, cell_w, cell_h)
+    host.blocks[i].attach_seq += 1
+    let seq = host.blocks[i].attach_seq
+    let attach = format_attach_line(c, r, cell_w, cell_h, seq)
     let handed = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, raw_stream, std.bytes.of_str(attach))).is_ok()
-    // ALWAYS close stream_fd in parent immediately after SCM_RIGHTS handoff (zero proxy bytes!).
-    std.os.close_quiet(std.os.from_raw(raw_stream))
     if !handed {
+        std.os.close_quiet(std.os.from_raw(raw_stream))
         plugin.refuse(request, "internal", "could not transfer Rex data stream to Marketing Studio")
         return
     }
+    // Keep raw_stream open in parent ONLY until child sends `{"type":"attached","seq":...}` after
+    // recvmsg(), preventing macOS XNU POLLHUP on unreceived in-flight AF_UNIX SCM_RIGHTS sockets.
+    host.blocks[i].pending_stream_fds.push((seq, raw_stream))
     host.blocks[i].active_stream_id = .Some(stream_id)
     plugin.accept(request)
 }
 
-priv fn HostSupervisor.handle_stream_close(mut host: HostSupervisor, mut plugin: Plugin, block_id: str, stream_id: u64)
-    needs { ground.unix_fd.UnixFd } {
+priv fn HostSupervisor.handle_stream_close(mut host: HostSupervisor, mut plugin: Plugin, block_id: str, stream_id: u64, now: u64)
+    needs { ground.unix_fd.UnixFd, std.os.Libc } {
     let .Some(i) = host.find(block_id) else { return }
+    close_pending_stream_fds(mut host.blocks[i], 0)
+    let notified = false
     if host.blocks[i].kind == .Studio && host.blocks[i].ctrl_fd >= 0 {
         let detach = format_detach_line()
-        let _sent = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, -1, std.bytes.of_str(detach))).is_ok()
+        notified = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, -1, std.bytes.of_str(detach))).is_ok()
     }
     if host.blocks[i].active_stream_id == .Some(stream_id) {
         host.blocks[i].active_stream_id = .None
-        plugin.send_data_closed(block_id, stream_id, false)
+        if notified {
+            host.blocks[i].closing_stream_id = .Some(stream_id)
+            host.blocks[i].closing_stream_at = now + DETACH_CLOSE_WAIT_NS
+        } else {
+            plugin.send_data_closed(block_id, stream_id, false, 0)
+        }
     }
 }
 
@@ -393,6 +429,20 @@ priv fn HostSupervisor.handle_child_line(mut host: HostSupervisor, mut plugin: P
             host.blocks[i].apply_child_state(project, page, post_id, theme, sidebar, now)
             plugin.remember(block_id, host.blocks[i].serialize_state())
         }
+        .Attached { seq } => {
+            close_pending_stream_fds(mut host.blocks[i], seq)
+        }
+        .Detached { bytes } => {
+            close_pending_stream_fds(mut host.blocks[i], 0)
+            if host.blocks[i].closing_stream_id is .Some(sid) {
+                host.blocks[i].closing_stream_id = .None
+                host.blocks[i].closing_stream_at = 0
+                plugin.send_data_closed(block_id, sid, false, bytes)
+            } else if host.blocks[i].active_stream_id is .Some(sid) {
+                host.blocks[i].active_stream_id = .None
+                plugin.send_data_closed(block_id, sid, false, bytes)
+            }
+        }
         .ReplyOk { id, json } => {
             if pop_pending_call(mut host.blocks[i].pending_calls, id) is .Some(_) {
                 plugin.reply(id, json)
@@ -414,6 +464,7 @@ priv fn HostSupervisor.handle_child_line(mut host: HostSupervisor, mut plugin: P
 priv fn HostSupervisor.handle_child_closed(mut host: HostSupervisor, mut plugin: Plugin, block_id: str)
     needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Fs, std.sys.Poll } {
     let .Some(i) = host.find(block_id) else { return }
+    close_pending_stream_fds(mut host.blocks[i], 0)
     if host.blocks[i].ctrl_fd >= 0 {
         std.os.close_quiet(std.os.from_raw(host.blocks[i].ctrl_fd))
         host.blocks[i].ctrl_fd = -1
@@ -424,9 +475,14 @@ priv fn HostSupervisor.handle_child_closed(mut host: HostSupervisor, mut plugin:
             host.blocks[i].pid = -1
         }
     }
+    if host.blocks[i].closing_stream_id is .Some(csid) {
+        host.blocks[i].closing_stream_id = .None
+        host.blocks[i].closing_stream_at = 0
+        plugin.send_data_closed(block_id, csid, false, 0)
+    }
     if host.blocks[i].active_stream_id is .Some(sid) {
         host.blocks[i].active_stream_id = .None
-        plugin.send_data_closed(block_id, sid, false)
+        plugin.send_data_closed(block_id, sid, false, 0)
     }
     let pending = std.mem.take(mut host.blocks[i].pending_calls)
     for call in pending {
@@ -477,7 +533,7 @@ pub fn HostSupervisor.step(mut host: HostSupervisor, mut plugin: Plugin, move ms
             host.handle_stream_open(mut plugin, request, block, stream_id, token, cols, rows, cell_w, cell_h)
         }
         .StreamClose { block, stream_id } => {
-            host.handle_stream_close(mut plugin, block, stream_id)
+            host.handle_stream_close(mut plugin, block, stream_id, now)
         }
         .Call { request, block, method, args, .. } => {
             host.handle_call(mut plugin, request, block, method, args, now)

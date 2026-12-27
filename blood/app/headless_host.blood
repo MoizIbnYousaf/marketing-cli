@@ -326,7 +326,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         let ctrl_rc = pump_headless_ctrl(mut ctrl, host, ctrl_watch, mut pane, mut session, mut s, mut force_draw)
         if ctrl_rc < 0 { return 1 }
         if ctrl_rc > 0 { break }
-        if o.is_rex && !pane.hear(host, mut session.scene, mut s, o, ctrl.light_override(), mut force_draw) { break }
+        if o.is_rex && !pane.hear(host, mut session.scene, mut s, o, ctrl.light_override(), mut force_draw, ctrl) { break }
         if watch != 0u64 && HeadlessUi.rearm_fd(watch) == 0 {
             std.sys.Stdio.eprintln("Studio lost its window event source.")
             return 1

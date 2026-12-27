@@ -97,6 +97,7 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "buf = b''"
         "stream_sock = None"
         "detached = 0"
+        "written_bytes = 0"
         "while True:"
         "    data, ancdata, flags, addr = sock.recvmsg(4096, socket.CMSG_SPACE(16))"
         "    fds = []"
@@ -121,12 +122,17 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "                fd = fds.pop(0)"
         "                stream_sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)"
         "                os.close(fd)"
-        "                payload = ('FULLPIXEL:' + str(msg['cols']) + 'x' + str(msg['rows'])).encode('utf-8')"
+        "                payload = ('FULLPIXEL:' + str(msg['cols']) + 'x' + str(msg['rows']) + '@' + str(msg.get('cell_w', 0)) + 'x' + str(msg.get('cell_h', 0))).encode('utf-8')"
         "                stream_sock.sendall(payload)"
+        "                written_bytes = len(payload)"
+        "            if msg.get('seq', 0):"
+        "                send({'type': 'attached', 'seq': msg['seq'], 'ok': stream_sock is not None})"
         "        elif t == 'detach':"
         "            detached += 1"
         "            if stream_sock is not None:"
         "                stream_sock.close(); stream_sock = None"
+        "            send({'type': 'detached', 'bytes': written_bytes})"
+        "            written_bytes = 0"
         "        elif t == 'call':"
         "            cid = msg['id']"
         "            m = msg['method']"
@@ -443,8 +449,8 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
         }
         assert host.blocks[0].ready
 
-        // 2. terminal.open triggers direct dial -> 17-byte auth header -> SCM_RIGHTS attach -> close in parent!
-        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":11,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":120,\"rows\":40}}")
+        // 2. terminal.open triggers direct dial -> 17-byte auth header -> SCM_RIGHTS attach -> ack-gated close in parent!
+        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":11,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":120,\"rows\":40,\"cell_width\":10,\"cell_height\":20}}")
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":11", 2_000, mut out_lines)
 
         // Accept the connection on Rex's mock data_endpoint and read auth header + child's direct pixel write!
@@ -465,7 +471,7 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
             let n = std.os.Libc.read(srv_fd, mut rbuf[..]) catch { std.os.Errno { .. } => -1 }
             if n > 0 {
                 received.push_bytes(rbuf[..][0..n.to_u64()])
-                if received.len() >= 33 { break }
+                if received.len() >= 39 { break }
             } else {
                 std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
             }
@@ -474,9 +480,16 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
         assert received.len() >= 17
         assert received.view_of()[0] == 1
         for k in 1..17 { assert received.view_of()[k] == 0 }
-        // Remaining bytes came DIRECTLY from mock studio child over the transferred FD!
+        // Remaining bytes came DIRECTLY from mock studio child over the transferred FD with parsed cell_width/cell_height!
         let child_payload = std.text.from_utf8_lossy(received.view_of()[17..received.len()])
-        assert child_payload == "FULLPIXEL:120x40"
+        assert child_payload == "FULLPIXEL:120x40@10x20"
+        // Pump child `attached` ack so parent releases its dup of raw_stream immediately.
+        let ack_deadline = std.perf.now_ns() + 1_000_000_000
+        while !host.blocks[0].pending_stream_fds.is_empty() && std.perf.now_ns() < ack_deadline {
+            let msg = plugin.next(std.perf.now_ns() + 20_000_000)
+            let _ = host.step(mut plugin, move msg, std.perf.now_ns())
+        }
+        assert host.blocks[0].pending_stream_fds.is_empty()
 
         // 3. Forwarded block.call (ok + error) and forbidden method refusal.
         write_line(to_p, "{\"type\":\"block.call\",\"id\":12,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"navigate\",\"args\":{\"page\":\"calendar\",\"sidebar\":false}}")
@@ -493,9 +506,10 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":14", 2_000, mut out_lines)
         assert out_lines.any({ l => l.contains("\"id\":14") && l.contains("\"code\":\"not_supported\"") })
 
-        // 4. data.cancel sends detach to child + data.closed to Rex, while child stays alive!
+        // 4. data.cancel sends detach to child + exact byte-count data.closed to Rex, while child stays alive!
         write_line(to_p, "{\"type\":\"data.cancel\",\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77}")
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"data.closed\"", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"type\":\"data.closed\"") && l.contains("\"count\":22") })
         write_line(to_p, "{\"type\":\"block.call\",\"id\":15,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"status\",\"args\":{}}")
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":15", 2_000, mut out_lines)
         assert out_lines.any({ l => l.contains("\"id\":15") && l.contains("\"detached\":1") && l.contains("\"attached\":false") })

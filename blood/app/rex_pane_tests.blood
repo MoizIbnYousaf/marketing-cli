@@ -545,6 +545,7 @@ priv layer TestRexSurface(sz: RexSize): RexSurface, TestSurfaceCtrl {
         std.sync.Mutex.with(state, { mut s => s.attached = false; s.detach_count += 1 })
     }
     fn is_stream_attached() -> bool { std.sync.Mutex.with(state, { s => s.attached }) }
+    fn stream_bytes() -> u64 { 0 }
     fn force_redraw() { std.sync.Mutex.with(state, { mut s => s.redraw_count += 1 }) }
     fn read_input(_wait_ms: i32) -> RexInput { RexInput {} }
     fn sources() -> Vec<i32> { [] }
@@ -1131,6 +1132,8 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             let co3 = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
             assert co3.detached && !co3.should_close
             assert !RexSurface.is_stream_attached() && RexSurface.sources().is_empty() && !s.video.want_playing && s.sure is .None
+            let det_line = read_ctrl_reply_line(ctrl_fds[0])
+            assert det_line.contains("\"type\":\"detached\"") && det_line.contains("\"bytes\":")
 
             // 9. Close requests clean exit.
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str("{\"type\":\"close\"}\n").view_of()) == 1

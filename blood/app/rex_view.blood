@@ -119,7 +119,7 @@ pub fn RexView.show_direct_video(mut r: RexView, mut s: Studio) -> bool needs { 
     true
 }
 
-pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, light_override: Option<Light>, mut force: bool) -> bool needs { RexSurface, HeadlessUi } {
+pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, light_override: Option<Light>, mut force: bool, ctrl: RexBlockCtrl = RexBlockCtrl {}) -> bool needs { RexSurface, RexWire, HeadlessUi } {
     let input = RexSurface.read_input(0)
     if input.detached && o.is_rex_block {
         s.pause_video()
@@ -131,6 +131,7 @@ pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: 
         r.direct_frame_pending = false
         r.direct_hud_only = false
         r.status = ""
+        if ctrl.active { ctrl.emit_detached() }
         return r.rewatch(host)
     }
     for w in r.watch { if HeadlessUi.rearm_fd(w) == 0 { return false } }

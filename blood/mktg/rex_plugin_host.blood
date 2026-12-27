@@ -225,8 +225,12 @@ pub fn build_studio_argv(exe: str, ctrl_fd: i32, state: PersistedStudioState) ->
 
 // --- Pinned control-socket JSON protocol (Host <-> Studio)
 
-pub fn format_attach_line(cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> str {
-    "{\"type\":\"attach\",\"cols\":$cols,\"rows\":$rows,\"cell_w\":$cell_w,\"cell_h\":$cell_h}\n"
+pub fn format_attach_line(cols: u64, rows: u64, cell_w: u64, cell_h: u64, seq: u64 = 0) -> str {
+    if seq > 0 {
+        "{\"type\":\"attach\",\"seq\":$seq,\"cols\":$cols,\"rows\":$rows,\"cell_w\":$cell_w,\"cell_h\":$cell_h}\n"
+    } else {
+        "{\"type\":\"attach\",\"cols\":$cols,\"rows\":$rows,\"cell_w\":$cell_w,\"cell_h\":$cell_h}\n"
+    }
 }
 
 pub fn format_detach_line() -> str {
@@ -247,6 +251,8 @@ pub fn format_call_line(id: u64, method: str, args_json: str) -> str {
 pub enum ChildMessage {
     Ready { version: str, project: str, page: str, post_id: i64, theme: str, sidebar: bool }
     State { project: str, page: str, post_id: i64, theme: str, sidebar: bool }
+    Attached { seq: u64 }
+    Detached { bytes: u64 }
     ReplyOk { id: u64, json: str }
     ReplyErr { id: u64, code: str, message: str }
     Unknown
@@ -274,6 +280,8 @@ pub fn parse_child_message(line: str) -> ChildMessage {
                 theme: normalize_theme(c.str_or("theme", "auto")?)
                 sidebar: c.bool_or("sidebar", true)?
             }
+            "attached" => .Attached { seq: c.u64_or("seq", 0)? }
+            "detached" => .Detached { bytes: c.u64_or("bytes", 0)? }
             "reply" => {
                 let id = c.u64_or("id", 0)?
                 let ok = c.bool_or("ok", false)?
@@ -338,6 +346,10 @@ pub struct HostedBlock {
     pub ready: bool = false
     pub child_version: str = PLUGIN_VERSION
     pub active_stream_id: Option<u64> = Option<u64>.None
+    pub closing_stream_id: Option<u64> = Option<u64>.None
+    pub closing_stream_at: u64 = 0
+    pub attach_seq: u64 = 0
+    pub pending_stream_fds: Vec<(u64, i32)> = []
     pub pending_calls: Vec<PendingCall> = []
     // Debounced atomic state persistence
     pub state_dirty: bool = false

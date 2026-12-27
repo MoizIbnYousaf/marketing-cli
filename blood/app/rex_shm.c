@@ -88,6 +88,7 @@ typedef struct {
     bool stream_mode, stream_detached_pending;
     int in_fd, out_fd;
     uint32_t stream_cols, stream_rows, stream_px_w, stream_px_h;
+    uint64_t stream_bytes_written;
     uint8_t *wire_buf;
     size_t wire_len, wire_cap, wire_pending_kind1;
     char fprobe[192];
@@ -153,7 +154,7 @@ static bool rx_set_nonblock_cloexec(int fd) {
     return true;
 }
 
-static bool rx_write_nonblock(int fd, const uint8_t *p, size_t len) {
+static bool rx_write_nonblock(int fd, const uint8_t *p, size_t len, uint64_t *written) {
     if (fd < 0) return false;
     rx_no_sigpipe(fd);
     while (len) {
@@ -167,6 +168,7 @@ static bool rx_write_nonblock(int fd, const uint8_t *p, size_t len) {
         if (n > 0) {
             p += (size_t)n;
             len -= (size_t)n;
+            if (written) *written += (uint64_t)n;
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -442,9 +444,15 @@ int32_t studio_rex_swap_stream(uint64_t handle, int32_t new_sock_fd, uint32_t co
     if (new_sock_fd >= 0) {
         if (!rx_set_nonblock_cloexec(new_sock_fd)) return 0;
         r->in_fd = r->out_fd = new_sock_fd;
+        r->stream_bytes_written = 0;
         rx_set_stream_dims(r, cols, rows, cell_w, cell_h);
     }
     return 1;
+}
+
+uint64_t studio_rex_stream_bytes(uint64_t handle) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    return (r && r->stream_mode) ? r->stream_bytes_written : 0ULL;
 }
 
 int32_t studio_rex_set_stream_px(uint64_t handle, uint32_t px_w, uint32_t px_h) {
@@ -629,7 +637,7 @@ int32_t studio_rex_write(uint64_t handle, const uint8_t *bytes, uint64_t len) {
     if (!r || (!bytes && len > 0)) return 0;
     if (r->stream_mode) {
         if (r->out_fd < 0 || len == 0) return 1;
-        if (!rx_write_nonblock(r->out_fd, bytes, (size_t)len)) {
+        if (!rx_write_nonblock(r->out_fd, bytes, (size_t)len, &r->stream_bytes_written)) {
             rx_close_stream_fds(r);
             r->stream_detached_pending = true;
         }
@@ -774,7 +782,7 @@ int32_t studio_rex_recv_ctrl(int32_t ctrl_fd, uint8_t *out, uint64_t cap, int32_
 int32_t studio_rex_write_ctrl(int32_t ctrl_fd, const uint8_t *bytes, uint64_t len) {
     if (ctrl_fd < 0 || (!bytes && len > 0)) return 0;
     if (len == 0) return 1;
-    return rx_write_nonblock(ctrl_fd, bytes, (size_t)len) ? 1 : 0;
+    return rx_write_nonblock(ctrl_fd, bytes, (size_t)len, NULL) ? 1 : 0;
 }
 
 int32_t studio_rex_send_fd_test(int32_t sock, int32_t fd, const uint8_t *msg, uint64_t len) {

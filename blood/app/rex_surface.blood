@@ -18,6 +18,7 @@ pub service RexSurface {
     fn attach_stream(fd: i32, cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> bool
     fn detach_stream()
     fn is_stream_attached() -> bool
+    fn stream_bytes() -> u64
     fn force_redraw()
     fn read_input(wait_ms: i32) -> RexInput
     fn sources() -> Vec<i32>
@@ -48,6 +49,7 @@ pub extern service RexWire {
     fn swap_stream(handle: u64, sock_fd: i32, cols: u32, rows: u32, cell_w: u32, cell_h: u32) -> i32 = "studio_rex_swap_stream"
     fn set_stream_px(handle: u64, px_w: u32, px_h: u32) -> i32 = "studio_rex_set_stream_px"
     fn stream_fd(handle: u64) -> i32 = "studio_rex_stream_fd"
+    fn stream_bytes(handle: u64) -> u64 = "studio_rex_stream_bytes"
     fn close_fd(fd: i32) = "studio_rex_close_fd"
     fn recv_ctrl(ctrl_fd: i32, mut out: [u8], @ptr mut out_fd: [i32]) -> i32 = "studio_rex_recv_ctrl"
     fn write_ctrl(ctrl_fd: i32, bytes: [u8]) -> i32 = "studio_rex_write_ctrl"
@@ -314,10 +316,7 @@ priv fn RexTerminal.attach_stream(mut t: RexTerminal, handle: u64, fd: i32, cols
     let now = std.sys.Clock.now()
     let init = "$REX_ENTER\u{1b}[14t\u{1b}[16t$REX_COLORS\u{1b}[?996n$REX_PATCH_PROBE_SEQ"
     t.patch_probed = true
-    if !std.os.linux() {
-        t.file_probed = true
-        if t.pane.probe_file(handle) is .Some(fseq) { init.push(fseq) }
-    }
+    t.file_probed = true
     if t.pane.probe(handle, now) is .Some(pseq) {
         init.push(pseq)
     } else {
@@ -414,7 +413,7 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32, stream_mode: 
                     t.patch_probed = true
                     if !rex_write(handle, REX_PATCH_PROBE_SEQ) { t.display = .Closed }
                 }
-                if !t.file_probed && !std.os.linux() {
+                if !t.file_probed && !t.stream_mode && !std.os.linux() {
                     t.file_probed = true
                     if t.pane.probe_file(handle) is .Some(fseq) {
                         if !rex_write(handle, fseq) { t.display = .Closed }
@@ -598,6 +597,9 @@ pub layer Kitty(handle: u64, override_scale: u64, stream_mode: bool): RexSurface
     fn detach_stream() { std.sync.Mutex.with(terminal, { mut t => t.detach_stream(handle) }) }
     fn is_stream_attached() -> bool {
         std.sync.Mutex.with(terminal, { t => if stream_mode { t.attached && RexWire.stream_fd(handle) >= 0 } else { t.display != .Closed } })
+    }
+    fn stream_bytes() -> u64 {
+        if stream_mode { RexWire.stream_bytes(handle) } else { 0u64 }
     }
     fn force_redraw() {
         std.sync.Mutex.with(terminal, { mut t => t.pane.full = true; t.decoder.input.redraw = true })

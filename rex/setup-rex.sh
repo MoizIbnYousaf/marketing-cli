@@ -274,8 +274,10 @@ function check(path, module) {
   let report;
   try { report = JSON.parse(result.stdout); } catch { /* Fail with a safe message below. */ }
   const plugins = report?.plugins?.filter(p => p.name === "com.moiz.mktg" && p.enabled);
+  const pluginOk = (p, wanted) => p.module === wanted
+    || (wanted === "mktg_radar" && typeof p.program === "string" && p.program.length > 0);
   const pluginBad = plugins && (module !== null
-    ? (plugins.length !== 1 || plugins[0].module !== module)
+    ? (plugins.length !== 1 || !pluginOk(plugins[0], module))
     : plugins.length > 1);
   if (result.status !== 0 || !report?.exists || !Array.isArray(report.diagnostics) || report.diagnostics.length || pluginBad) {
     throw Error("Rex could not validate " + path + " without warnings. Run rex config check.");

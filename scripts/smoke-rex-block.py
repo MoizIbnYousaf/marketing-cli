@@ -157,6 +157,13 @@ def find_lingering_processes(marker: str, pgid: int | None = None) -> list[str]:
     return hits
 
 
+EXPECTED_HTTP_REFUSAL_RE = re.compile(
+    r" WARN\s+control request complete\b.*component=server/http\b.*"
+    r"netapi_method=(?:block\.method|session\.new_split)\b.*"
+    r"rpc_status=(?:400|404|409)\b"
+)
+
+
 def server_log_warnings(log_path: Path) -> list[str]:
     if not log_path.is_file():
         return []
@@ -168,6 +175,11 @@ def server_log_warnings(log_path: Path) -> list[str]:
             or '"level":"error"' in line.lower()
             or '"level":"warn"' in line.lower()
         ):
+            # Rex 1.1 logs intentional client-side 4xx refusals (Gate 6 traversal drop,
+            # Gate 8 same-project conflict, Gate 9 mid-restart status poll) at WARN in
+            # its HTTP control access log. Every plugin, stream, 5xx, or ERROR line fails.
+            if EXPECTED_HTTP_REFUSAL_RE.search(line):
+                continue
             bad.append(sanitize_line(line))
     return bad
 
@@ -619,10 +631,8 @@ def run_smoke(mktg_bin: Path, studio_bin: Path, rex_bin: Path, timeout: float, k
     if not rex_bin.is_file() or not os.access(rex_bin, os.X_OK):
         raise FileNotFoundError(f"rex binary not found or not executable: {rex_bin}")
 
-    tmp_ctx = tempfile.TemporaryDirectory(prefix="mktg-rex-block-", dir="/tmp")
-    tmp_path = Path(tmp_ctx.name)
+    tmp_path = Path(tempfile.mkdtemp(prefix="mktg-rex-block-", dir="/tmp"))
     lab = ScratchRexLab(tmp_path, mktg_bin, studio_bin, rex_bin, timeout)
-    failed = False
     try:
         check_step_1_config(lab)
         lab.start_server()
@@ -636,7 +646,6 @@ def run_smoke(mktg_bin: Path, studio_bin: Path, rex_bin: Path, timeout: float, k
         check_step_10_close_and_shutdown(lab, block_id)
         print("PASS ALL 10/10 com.moiz.mktg.studio scratch-Rex 1.1 E2E checks", flush=True)
     except Exception:
-        failed = True
         lab.stop_server()
         if lab.log_path.is_file():
             tail = [sanitize_line(l) for l in lab.log_path.read_text(errors="replace").splitlines()[-25:]]
@@ -649,10 +658,8 @@ def run_smoke(mktg_bin: Path, studio_bin: Path, rex_bin: Path, timeout: float, k
         lab.stop_server()
         if keep_tmp:
             print(f"Kept scratch directory: {tmp_path}", file=sys.stderr)
-        elif not failed:
-            tmp_ctx.cleanup()
         else:
-            tmp_ctx.cleanup()
+            shutil.rmtree(tmp_path, ignore_errors=True)
 
 
 def main() -> None:

@@ -224,6 +224,13 @@ pub fn RexBlockCtrl.emit_ready(mut ctrl: RexBlockCtrl, s: Studio) needs { RexWir
     ctrl.send_line("{\"type\":\"ready\",\"version\":$ver,\"project\":$proj,\"page\":$page,\"post_id\":${ctrl.last_post_id},\"theme\":$theme,\"sidebar\":$sb}")
 }
 
+/// Reports exact bytes written on the closed Rex data stream so the plugin host can send accurate `data.closed`.
+pub fn RexBlockCtrl.emit_detached(ctrl: RexBlockCtrl) needs { RexSurface, RexWire } {
+    if !ctrl.active { return }
+    let bytes = RexSurface.stream_bytes()
+    ctrl.send_line("{\"type\":\"detached\",\"bytes\":$bytes}")
+}
+
 /// Emits a `state` event when `page`, `post_id`, `theme`, or `sidebar` changed.
 pub fn RexBlockCtrl.emit_state(mut ctrl: RexBlockCtrl, s: Studio, force: bool = false) needs { RexWire } {
     if !ctrl.active { return }
@@ -616,7 +623,11 @@ pub fn RexBlockCtrl.handle_line(
     match kind {
         "attach" => {
             s.clear_block_prompts()
-            if attached_fd < 0 { return out }
+            let seq = opt_u64(msg, "seq") ?? 0
+            if attached_fd < 0 {
+                if seq > 0 { ctrl.send_line("{\"type\":\"attached\",\"seq\":$seq,\"ok\":false}") }
+                return out
+            }
             let cols = std.num.max<u64>(1, opt_u64(msg, "cols") ?? 80)
             let rows = std.num.max<u64>(1, opt_u64(msg, "rows") ?? 24)
             let cell_w = opt_u64(msg, "cell_w") ?? 0
@@ -633,6 +644,10 @@ pub fn RexBlockCtrl.handle_line(
                 out.force_emit = true
                 ctrl.emit_state(s, true)
             }
+            if seq > 0 {
+                let ok_str = if ok { "true" } else { "false" }
+                ctrl.send_line("{\"type\":\"attached\",\"seq\":$seq,\"ok\":$ok_str}")
+            }
         }
         "detach" => {
             s.pause_video()
@@ -640,6 +655,7 @@ pub fn RexBlockCtrl.handle_line(
             on_swap(false)
             RexSurface.detach_stream()
             on_swap(true)
+            ctrl.emit_detached()
             out.detached = true
         }
         "close" => {

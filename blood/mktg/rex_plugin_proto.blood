@@ -428,9 +428,9 @@ pub fn Plugin.flush_output(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
 }
 
 /// Emits `data.closed` to Rex when a stream ends or is rejected cleanly (e.g. `door`).
-pub fn Plugin.send_data_closed(mut p: Plugin, block: str, stream_id: u64, done: bool) {
+pub fn Plugin.send_data_closed(mut p: Plugin, block: str, stream_id: u64, done: bool, count: u64 = 0) {
     let tail = if done { DONE_TAIL } else { CLOSED_TAIL }
-    p.send("{\"type\":\"data.closed\",\"block_id\":${std.json.encode(block)},\"stream_id\":$stream_id,\"count\":0,$tail}")
+    p.send("{\"type\":\"data.closed\",\"block_id\":${std.json.encode(block)},\"stream_id\":$stream_id,\"count\":$count,$tail}")
 }
 
 priv fn Plugin.block_at(p: Plugin, block: str) -> Option<u64> {
@@ -681,8 +681,10 @@ priv fn Plugin.read(mut p: Plugin, line: [u8]) -> Option<Message>
             let size = c.field("size")?
             let cols = size.u64_or("columns", 0)?
             let rows = size.u64_or("rows", 0)?
-            let cell_w = size.u64_or("cell_w", 0) ?? 0
-            let cell_h = size.u64_or("cell_h", 0) ?? 0
+            let cw = size.u64_or("cell_width", 0) ?? 0
+            let cell_w = if cw > 0 { cw } else { size.u64_or("cell_w", 0) ?? 0 }
+            let ch = size.u64_or("cell_height", 0) ?? 0
+            let cell_h = if ch > 0 { ch } else { size.u64_or("cell_h", 0) ?? 0 }
             p.requests.push(Request { id, block: block.clone(), opens: false })
             return .Some(.StreamOpen {
                 request: id
