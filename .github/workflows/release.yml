@@ -241,11 +241,10 @@ jobs:
           cp blood/bin/mktg "${PKG_DIR}/bin/mktg"
           chmod 755 "${PKG_DIR}/bin/mktg"
           if [ "$TARGET" = "darwin-arm64" ]; then
-            cat > "${PKG_DIR}/bin/studio" <<'EOF'
-#!/bin/bash
-DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
-exec -a studio "$DIR/mktg" "$@"
-EOF
+            printf '%s\n' \
+              '#!/bin/bash' \
+              'DIR="$(cd -- "$(dirname -- "$0")" && pwd)"' \
+              'exec -a studio "$DIR/mktg" "$@"' > "${PKG_DIR}/bin/studio"
             chmod 755 "${PKG_DIR}/bin/studio"
             STUDIO_VER="$("${PKG_DIR}/bin/studio" --version)"
             echo "darwin-arm64 npm studio wrapper: ${STUDIO_VER}"
