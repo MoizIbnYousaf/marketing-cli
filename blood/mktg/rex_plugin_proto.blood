@@ -1,9 +1,14 @@
-/// Rex 1.1 external block plugin control-pipe and data-socket transport.
+/// Rex 1.1 external block plugin control-pipe and child-control-socket transport.
 /// Reads `REX_PLUGIN_PIPES=<read_fd>,<write_fd>` (inherited FDs > 2), runs a
-/// non-blocking `std.sys.Poller` loop, handles the full Rex 1.1 rev 64-69
-/// handshake/lifecycle/RPC protocol, and dual-writes non-sensitive block state
-/// to both Rex `block.snapshot` (`$dir/state.json`) and atomic
-/// `hello.state_dir/blocks/<id>.json`.
+/// non-blocking `std.sys.Poller` loop watching BOTH Rex's control pipes AND all
+/// active `studio --rex-block` child control sockets (`parent_ctrl` FDs), and
+/// dual-writes non-sensitive block state to both Rex `block.snapshot`
+/// (`$dir/state.json`) and atomic `hello.state_dir/blocks/<id>.json`.
+///
+/// Zero-proxy data plane: `terminal.open` yields `Message.StreamOpen` so the
+/// supervisor dials `hello.data_endpoint`, writes the 17-byte `[0x01]+secret`
+/// auth header, transfers the connected FD directly to `studio` via `SCM_RIGHTS`,
+/// and immediately closes it in the parent. Zero pixel bytes flow through `Plugin`.
 namespace mktg.rex_plugin
 
 pub const CREATOR: str = "com.moiz.mktg"
@@ -183,8 +188,10 @@ pub enum Message {
     Call { request: u64, block: str, method: str, args: str, caller: str }
     Cancel { request: u64 }
     Event { block: str, name: str, payload: str }
-    Input { at: u64, input: StreamInput }
-    Gone { key: u64 }
+    StreamOpen { request: u64, block: str, stream_id: u64, token: str, cols: u64, rows: u64, cell_w: u64, cell_h: u64 }
+    StreamClose { block: str, stream_id: u64 }
+    ChildLine { block: str, line: str }
+    ChildClosed { block: str }
     Close { block: str }
     Stopping
     End { why: str }
@@ -210,16 +217,13 @@ pub struct Served {
     priv told: u64 = 0
 }
 
-pub struct Stream {
-    pub key: u64
-    pub block: str
-    pub face: BlockStream
-    priv id: u64
-    priv fd: i32
-    priv header: u64
-    priv ready: bool = true
-    priv armed: bool = false
-    priv done: bool = false
+priv struct ChildWatch {
+    key: u64
+    block: str
+    fd: i32
+    heard: std.bytes.Bytes
+    heard_at: u64 = 0
+    closed: bool = false
 }
 
 priv struct Request {
@@ -236,7 +240,6 @@ pub struct Refused {
 pub linear struct Plugin {
     pub hello: Hello = Hello {}
     pub blocks: Vec<Served> = []
-    pub streams: Vec<Stream> = []
     priv offer: Offer
     priv guard: std.sys.SigpipeGuard
     priv poll: std.sys.Poller
@@ -252,18 +255,19 @@ pub linear struct Plugin {
     priv ended: str = ""
     priv buf: std.bytes.Bytes
     priv requests: Vec<Request> = []
-    priv gone: Vec<u64> = []
+    priv children: Vec<ChildWatch> = []
     priv keys: u64 = 0
 }
 
 priv const READ_BUF: u64 = 65_536
 priv const TOKEN_IN: u64 = 0
 priv const TOKEN_OUT: u64 = 1
-priv const TOKEN_STREAMS: u64 = 1
+priv const TOKEN_CHILDREN: u64 = 1
 priv const HELLO_WAIT_NS: u64 = 10_000_000_000
 priv const BYE_WAIT_NS: u64 = 500_000_000
 priv const HELD_MOST: u64 = 4_194_304
 priv const CLOSED_TAIL: str = "\"code\":7,\"message\":\"EOF\",\"terminal_result\":\"failed\""
+priv const DONE_TAIL: str = "\"terminal_result\":\"done\""
 priv const LATER: i64 = -1
 priv const GONE: i64 = -2
 
@@ -275,6 +279,16 @@ pub fn parse_pipes_env(named: str) -> Option<(i32, i32)> {
     let w = std.num.parse_u64(ends[1]) ?? return .None
     if r <= 2 || r >= 65_536 || w <= 2 || w >= 65_536 { return .None }
     .Some((r.to_i32(), w.to_i32()))
+}
+
+/// Builds the 17-byte `rex.data.terminal` authentication header: `[0x01] + base64url_nopad_decode(token)`.
+pub fn build_stream_header(token: str) -> Option<Vec<u8>> {
+    let secret = std.enc.base64_decode_vec_with(std.bytes.of_str(token), .UrlNoPad, .Lenient) ?? return .None
+    if secret.len() != 16 { return .None }
+    let head = std.bytes.Bytes.with_capacity(17)
+    head.push_byte(1)
+    head.push_bytes(secret.view_of())
+    .Some(head.into_vec())
 }
 
 pub fn Plugin.start(move offer: Offer) -> Plugin
@@ -343,7 +357,12 @@ priv fn Plugin.meet(mut p: Plugin) -> str needs { std.sys.Poll, std.os.Libc } {
 }
 
 pub fn Plugin.close(move p: Plugin) needs { std.sys.Poll, std.sys.Process, std.os.Libc } {
-    while p.streams.len() > 0 { p.finish(p.streams.len() - 1, CLOSED_TAIL) }
+    for cw in p.children {
+        if !cw.closed && cw.fd >= 0 {
+            std.sys.Poll.deregister(mut p.poll, cw.fd) ?? ()
+        }
+    }
+    p.children.clear()
     if p.ended == "shutdown" { p.send("{\"type\":\"bye\",\"reason\":\"shutdown\"}") }
     let until = std.perf.now_ns() + BYE_WAIT_NS
     loop {
@@ -359,25 +378,59 @@ pub fn Plugin.close(move p: Plugin) needs { std.sys.Poll, std.sys.Process, std.o
     std.sys.SigpipeGuard.restore(move guard)
 }
 
-/// Waits for the next control message, stream input, or deadline.
+/// Registers a child's `parent_ctrl` FD on the shared `std.sys.Poller` for non-blocking line reads.
+/// Ownership of closing `fd` remains with the caller (`HostedBlock`).
+pub fn Plugin.watch_child(mut p: Plugin, block: str, fd: i32) -> bool needs { std.sys.Poll } {
+    p.unwatch_child(block)
+    if fd < 0 { return false }
+    p.keys += 1
+    let key = p.keys
+    try {
+        std.sys.Poll.register(mut p.poll, fd, std.sys.Token { raw: key + TOKEN_CHILDREN }, std.sys.Interest.of(.Readable))?
+    } catch { std.sys.IoError { .. } => return false }
+    p.children.push(ChildWatch { key, block: block.clone(), fd, heard: std.bytes.Bytes.new() })
+    true
+}
+
+/// Removes a child's `parent_ctrl` FD from `std.sys.Poller` without closing the descriptor.
+pub fn Plugin.unwatch_child(mut p: Plugin, block: str) needs { std.sys.Poll } {
+    loop (i: u64 = 0) {
+        if i >= p.children.len() { break }
+        if p.children[i].block == block {
+            if !p.children[i].closed && p.children[i].fd >= 0 {
+                std.sys.Poll.deregister(mut p.poll, p.children[i].fd) ?? ()
+            }
+            let _ = p.children.remove(i) catch { std.NotFound { .. } => break }
+            continue(i)
+        }
+        continue(i + 1)
+    }
+}
+
+/// Waits for the next Rex control message, child control line/EOF, or deadline.
 pub fn Plugin.next(mut p: Plugin, until: u64) -> Message needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     loop {
         while p.line() is .Some(line) {
             if p.hear(line.view_of()) is .Some(m) { return m }
         }
-        if p.gone.len() > 0 { return .Gone { key: p.gone.pop() ?? 0 } }
-        let now = std.perf.now_ns()
-        if p.did() is .Some(m) { return m }
+        if p.next_child_message() is .Some(m) { return m }
         p.acknowledge()
         if !p.ended.is_empty() { return .End { why: p.ended.clone() } }
+        let now = std.perf.now_ns()
         if until != 0 && now >= until { return .Idle }
         p.wait(until)
     }
 }
 
-pub fn Plugin.find(p: Plugin, key: u64) -> Option<u64> {
-    for at in 0..p.streams.len() { if p.streams[at].key == key { return .Some(at) } }
-    .None
+/// Flushes queued control-pipe responses immediately.
+pub fn Plugin.flush_output(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
+    p.speak()
+}
+
+/// Emits `data.closed` to Rex when a stream ends or is rejected cleanly (e.g. `door`).
+pub fn Plugin.send_data_closed(mut p: Plugin, block: str, stream_id: u64, done: bool) {
+    let tail = if done { DONE_TAIL } else { CLOSED_TAIL }
+    p.send("{\"type\":\"data.closed\",\"block_id\":${std.json.encode(block)},\"stream_id\":$stream_id,\"count\":0,$tail}")
 }
 
 priv fn Plugin.block_at(p: Plugin, block: str) -> Option<u64> {
@@ -385,16 +438,44 @@ priv fn Plugin.block_at(p: Plugin, block: str) -> Option<u64> {
     .None
 }
 
-priv fn Plugin.did(mut p: Plugin) -> Option<Message> {
-    for at in 0..p.streams.len() {
-        if p.streams[at].done || !p.streams[at].ready { continue }
-        if p.streams[at].face.next() is .Some(input) {
-            p.streams[at].ready = true
-            return .Some(.Input { at, input })
-        }
-        p.streams[at].ready = false
-    }
+priv fn Plugin.child_by_key(p: Plugin, key: u64) -> Option<u64> {
+    for at in 0..p.children.len() { if p.children[at].key == key { return .Some(at) } }
     .None
+}
+
+priv fn Plugin.next_child_message(mut p: Plugin) -> Option<Message> {
+    loop (at: u64 = 0) {
+        if at >= p.children.len() { return .None }
+        let n = p.children[at].heard.len()
+        let start = p.children[at].heard_at
+        let end = std.bytes.find_byte(p.children[at].heard.view_of(), start, n, 10)
+        if end < n {
+            let line_end = if end > start && p.children[at].heard.view_of()[end - 1] == 13 { end - 1 } else { end }
+            let line = std.text.from_utf8_lossy(p.children[at].heard.view_of()[start..line_end])
+            p.children[at].heard_at = end + 1
+            let block = p.children[at].block.clone()
+            return .Some(.ChildLine { block, line })
+        }
+        if start > 0 {
+            p.children[at].heard.consume(start)
+            p.children[at].heard_at = 0
+        }
+        if p.children[at].closed {
+            let block = p.children[at].block.clone()
+            let _ = p.children.remove(at) catch { std.NotFound { .. } => return .None }
+            return .Some(.ChildClosed { block })
+        }
+        continue(at + 1)
+    }
+}
+
+priv fn Plugin.has_pending_child_message(p: Plugin) -> bool {
+    for cw in p.children {
+        if cw.closed { return true }
+        let n = cw.heard.len()
+        if std.bytes.find_byte(cw.heard.view_of(), cw.heard_at, n, 10) < n { return true }
+    }
+    false
 }
 
 // --- Replies and lifecycle
@@ -426,13 +507,6 @@ pub fn Plugin.refuse(mut p: Plugin, request: u64, code: str, why: str) needs { s
 
 priv fn Plugin.fail_request(mut p: Plugin, id: u64, code: str, why: str) {
     p.send("{\"type\":\"reply\",\"id\":$id,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(why)}}}")
-}
-
-pub fn Plugin.done(mut p: Plugin, at: u64) {
-    if at < p.streams.len() {
-        p.streams[at].face.push_exit()
-        p.streams[at].done = true
-    }
 }
 
 // --- Dual-write non-sensitive navigation state
@@ -600,18 +674,29 @@ priv fn Plugin.read(mut p: Plugin, line: [u8]) -> Option<Message>
             if known { return .Some(.Close { block }) }
         }
         "terminal.open" => {
+            if p.block_at(block) is .None {
+                p.fail_request(id, "not_found", "no such block")
+                return .None
+            }
             let size = c.field("size")?
-            let why = p.open_stream(block, c.u64_or("stream_id", 0)?, c.str_or("token", "")?, size.u64_or("columns", 0)?, size.u64_or("rows", 0)?)
-            if why.is_empty() { p.send("{\"type\":\"reply\",\"id\":$id}") } else { p.fail_request(id, "internal", why) }
+            let cols = size.u64_or("columns", 0)?
+            let rows = size.u64_or("rows", 0)?
+            let cell_w = size.u64_or("cell_w", 0) ?? 0
+            let cell_h = size.u64_or("cell_h", 0) ?? 0
+            p.requests.push(Request { id, block: block.clone(), opens: false })
+            return .Some(.StreamOpen {
+                request: id
+                block
+                stream_id: c.u64_or("stream_id", 0)?
+                token: c.str_or("token", "")?
+                cols
+                rows
+                cell_w
+                cell_h
+            })
         }
         "data.cancel" => {
-            let stream = c.u64_or("stream_id", 0)?
-            for at in 0..p.streams.len() {
-                if p.streams[at].id == stream && p.streams[at].block == block {
-                    p.end_stream(at, CLOSED_TAIL)
-                    break
-                }
-            }
+            return .Some(.StreamClose { block, stream_id: c.u64_or("stream_id", 0)? })
         }
         "cancel" => {
             if p.settle(id) is .Some(r) {
@@ -660,14 +745,7 @@ priv fn Plugin.drop_block(mut p: Plugin, block: str) {
 }
 
 priv fn Plugin.forget(mut p: Plugin, block: str) needs { std.sys.Poll, std.os.Libc } {
-    loop (at: u64 = 0) {
-        if at >= p.streams.len() { break }
-        if p.streams[at].block == block {
-            p.end_stream(at, CLOSED_TAIL)
-            continue(at)
-        }
-        continue(at + 1)
-    }
+    p.unwatch_child(block)
     loop (i: u64 = 0) {
         if i >= p.requests.len() { break }
         if p.requests[i].block != block { continue(i + 1) }
@@ -695,55 +773,6 @@ priv fn Plugin.snapshot(mut p: Plugin, id: u64, block: str, dir: str) needs { st
     p.send("{\"type\":\"reply\",\"id\":$id}")
 }
 
-// --- Terminal data streams
-
-/// Builds the 17-byte `rex.data.terminal` authentication header: `[0x01] + base64url_nopad_decode(token)`.
-pub fn build_stream_header(token: str) -> Option<Vec<u8>> {
-    let secret = std.enc.base64_decode_vec_with(std.bytes.of_str(token), .UrlNoPad, .Lenient) ?? return .None
-    if secret.len() != 16 { return .None }
-    let head = std.bytes.Bytes.with_capacity(17)
-    head.push_byte(1)
-    head.push_bytes(secret.view_of())
-    .Some(head.into_vec())
-}
-
-priv fn Plugin.open_stream(mut p: Plugin, block: str, stream: u64, token: str, cols: u64, rows: u64) -> str needs { std.sys.Poll, std.os.Libc } {
-    if p.block_at(block) is .None { return "no such block" }
-    let .Some(head) = build_stream_header(token) else { return "invalid terminal stream token" }
-    let face = BlockStream.stream(cols, rows)
-    let raw = try { std.os.into_raw(std.os.unix_connect_nonblocking(p.hello.data)?) } catch {
-        std.os.Errno { code } => return "could not connect to Rex data socket: error $code"
-    }
-    face.lead(head.view_of())
-    p.keys += 1
-    let key = p.keys
-    try { std.sys.Poll.register(mut p.poll, raw, std.sys.Token { raw: key + TOKEN_STREAMS }, std.sys.Interest.of(.Readable))? } catch {
-        std.sys.IoError { .. } => {
-            std.os.close_quiet(std.os.from_raw(raw))
-            return "could not watch Rex data socket"
-        }
-    }
-    p.streams.push(Stream { key, block: block.clone(), face, id: stream, fd: raw, header: head.len() })
-    ""
-}
-
-priv fn Plugin.finish(mut p: Plugin, at: u64, how: str) needs { std.sys.Poll, std.os.Libc } {
-    if at >= p.streams.len() { return }
-    let fd = p.streams[at].fd
-    std.sys.Poll.deregister(mut p.poll, fd) ?? ()
-    std.os.close_quiet(std.os.from_raw(fd))
-    let sent = p.streams[at].face.written
-    let count = if sent > p.streams[at].header { sent - p.streams[at].header } else { 0 }
-    p.send("{\"type\":\"data.closed\",\"block_id\":${std.json.encode(p.streams[at].block)},\"stream_id\":${p.streams[at].id},\"count\":$count,$how}")
-    let _removed = p.streams.remove(at) catch { std.NotFound { .. } => return }
-}
-
-priv fn Plugin.end_stream(mut p: Plugin, at: u64, how: str) needs { std.sys.Poll, std.os.Libc } {
-    if at >= p.streams.len() { return }
-    p.gone.push(p.streams[at].key)
-    p.finish(at, how)
-}
-
 // --- Non-blocking I/O
 
 priv fn Plugin.speak(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
@@ -767,31 +796,6 @@ priv fn Plugin.speak(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
 priv fn Plugin.lost(mut p: Plugin) {
     p.cut = true
     if p.ended.is_empty() { p.ended = "Rex control pipe closed" }
-}
-
-priv fn Plugin.pour(mut p: Plugin, at: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
-    let fd = p.streams[at].fd
-    while p.streams[at].face.waiting().len > 0 {
-        let n = write_some(fd, p.streams[at].face.waiting())
-        if n == GONE {
-            p.end_stream(at, CLOSED_TAIL)
-            return false
-        }
-        if n == LATER { break }
-        p.streams[at].face.wrote(n.to_u64())
-    }
-    let want = p.streams[at].face.waiting().len > 0
-    if p.streams[at].done && !want {
-        p.end_stream(at, "\"terminal_result\":\"done\"")
-        return false
-    }
-    if want != p.streams[at].armed {
-        p.streams[at].armed = want
-        let interest = std.sys.Interest.of(.Readable)
-        if want { interest = interest.with(.Writable) }
-        std.sys.Poll.modify(mut p.poll, fd, std.sys.Token { raw: p.streams[at].key + TOKEN_STREAMS }, interest) catch { std.sys.IoError { .. } => p.streams[at].armed = false }
-    }
-    true
 }
 
 priv fn write_some(fd: i32, bytes: [u8]) -> i64 needs { std.os.Libc } {
@@ -819,17 +823,9 @@ priv fn read_some(fd: i32, mut buf: [u8]) -> i64 needs { std.os.Libc } {
 }
 
 priv fn Plugin.wait(mut p: Plugin, until: u64) needs { std.sys.Poll, std.os.Libc } {
-    loop (at: u64 = 0) {
-        if at >= p.streams.len() { break }
-        continue(if p.pour(at) { at + 1 } else { at })
-    }
     p.speak()
     let now = std.perf.now_ns()
-    let busy = p.gone.len() > 0 || !p.ended.is_empty()
-    for s in p.streams {
-        if s.done { continue }
-        busy = busy || s.ready
-    }
+    let busy = !p.ended.is_empty() || p.has_pending_child_message()
     let limit: Option<u64> = if busy {
         .Some(0)
     } else if until == 0 {
@@ -841,11 +837,15 @@ priv fn Plugin.wait(mut p: Plugin, until: u64) needs { std.sys.Poll, std.os.Libc
     if !got { return }
     for i in 0..p.events.len() {
         let e = p.events[i]
+        if e.token.raw == TOKEN_OUT && e.writable {
+            p.speak()
+            continue
+        }
         if !e.readable && !e.hangup { continue }
         if e.token.raw == TOKEN_IN {
             p.listen()
-        } else if e.token.raw > TOKEN_STREAMS {
-            p.take(e.token.raw - TOKEN_STREAMS)
+        } else if e.token.raw > TOKEN_CHILDREN {
+            p.read_child(e.token.raw - TOKEN_CHILDREN)
         }
     }
 }
@@ -865,16 +865,23 @@ priv fn Plugin.listen(mut p: Plugin) needs { std.sys.Poll, std.os.Libc } {
     }
 }
 
-priv fn Plugin.take(mut p: Plugin, key: u64) needs { std.sys.Poll, std.os.Libc } {
-    let .Some(at) = p.find(key) else { return }
-    let n = read_some(p.streams[at].fd, mut p.buf.slice_mut(0, READ_BUF))
-    if n == LATER { return }
-    if n == GONE {
-        p.end_stream(at, CLOSED_TAIL)
-        return
-    }
-    p.streams[at].ready = true
-    if !p.streams[at].face.feed(p.buf.view_of()[0..n.to_u64()]) {
-        p.end_stream(at, "\"code\":1,\"message\":\"bad frame\",\"terminal_result\":\"failed\"")
+priv fn Plugin.read_child(mut p: Plugin, key: u64) needs { std.sys.Poll, std.os.Libc } {
+    let .Some(at) = p.child_by_key(key) else { return }
+    for _ in 0..16 {
+        let fd = p.children[at].fd
+        let n = read_some(fd, mut p.buf.slice_mut(0, READ_BUF))
+        if n == LATER { return }
+        if n == GONE {
+            std.sys.Poll.deregister(mut p.poll, fd) ?? ()
+            p.children[at].closed = true
+            return
+        }
+        p.children[at].heard.push_bytes(p.buf.view_of()[0..n.to_u64()])
+        if p.children[at].heard.len() > HELD_MOST {
+            std.sys.Poll.deregister(mut p.poll, fd) ?? ()
+            p.children[at].closed = true
+            return
+        }
+        if n.to_u64() < READ_BUF { return }
     }
 }

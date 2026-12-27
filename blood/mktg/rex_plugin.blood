@@ -1,15 +1,22 @@
-/// Main daemon loop for `mktg rex-plugin`: serves all five native Rex 1.1
-/// custom block flavors (`radar`, `calendar`, `metrics`, `review`, `door`)
-/// inside one non-blocking `std.sys.Poller` process with direct in-process
-/// SQLite and `core` reads, file-watch auto-refresh, and debounced atomic
-/// state survival across `SIGKILL`, `server.plugin_restart`, and restarts.
+/// Main daemon loop and zero-proxy supervisor for `mktg rex-plugin`.
+///
+/// Serves ONLY TWO clean native Rex 1.1 block flavors under `com.moiz.mktg`:
+///   - `com.moiz.mktg.studio`: spawns `studio --rex-block --rex-ctrl-fd <fd> ...`
+///     and hands off authenticated `rex.data.terminal` Unix sockets directly to the
+///     child via `SCM_RIGHTS` (`sendmsg`) so ZERO pixel bytes ever pass through this host.
+///   - `com.moiz.mktg.door`: detached layout composer for full-pixel Studio + Brand files + CMO splits.
 namespace mktg.rex_plugin
 
-priv const WATCH_INTERVAL_NS: u64 = 500_000_000
+priv const TICK_INTERVAL_NS: u64 = 250_000_000
+priv const DEFAULT_CALL_TIMEOUT_NS: u64 = 10_000_000_000
+priv const DEFAULT_STATUS_TIMEOUT_NS: u64 = 5_000_000_000
+priv const CLOSE_GRACE_MS: u64 = 150
+priv const TERM_GRACE_MS: u64 = 200
+priv const KILL_GRACE_MS: u64 = 50
 
 pub fn help_text() -> str {
     std.text.join([
-        "mktg rex-plugin - Compiled Blood Rex 1.1 external block plugin daemon (com.moiz.mktg)"
+        "mktg rex-plugin - Compiled Blood Rex 1.1 zero-proxy supervisor for full-pixel Marketing Studio (com.moiz.mktg)"
         ""
         "Usage:"
         "  Launched automatically by Rex Server 1.1+ via ~/.config/rex/init.lua:"
@@ -18,11 +25,8 @@ pub fn help_text() -> str {
         "    rex.plugin{ name = \"com.moiz.mktg\", command = { \"/abs/path/mktg\", \"rex-plugin\" } }"
         ""
         "Block flavors:"
-        "  com.moiz.mktg.radar     CMO Command and Approval Radar"
-        "  com.moiz.mktg.calendar  Live Publishing Schedule"
-        "  com.moiz.mktg.metrics   Results / SEO / AEO / Leads KPI Scoreboard"
-        "  com.moiz.mktg.review    Focused Review and Media Queue (file drops + MIME open)"
-        "  com.moiz.mktg.door      Detached Workspace Composer (workspace, review_split, brand_files, cmo_attach)"
+        "  com.moiz.mktg.studio    Full-pixel Retina Marketing Studio + 100x Video Engine (direct SCM_RIGHTS handoff)"
+        "  com.moiz.mktg.door      Detached Workspace Composer (Studio + Brand Files + CMO splits)"
         ""
         "Protocol:"
         "  Communicates over REX_PLUGIN_PIPES=<read_fd>,<write_fd> (API rev 64-69)."
@@ -30,166 +34,504 @@ pub fn help_text() -> str {
     ], "\n")
 }
 
-priv fn find_block(blocks: Vec<BlockInstance>, id: str) -> Option<u64> {
-    for i in 0..blocks.len() {
-        if blocks[i].id == id { return .Some(i) }
+pub struct HostConfig {
+    pub studio_bin: str
+    pub fallback_project: str
+    pub home: str
+    pub call_timeout_ns: u64 = DEFAULT_CALL_TIMEOUT_NS
+    pub status_timeout_ns: u64 = DEFAULT_STATUS_TIMEOUT_NS
+}
+
+pub struct HostSupervisor {
+    pub config: HostConfig
+    pub blocks: Vec<HostedBlock> = []
+}
+
+pub fn HostSupervisor.new(move config: HostConfig) -> HostSupervisor {
+    HostSupervisor { config }
+}
+
+priv fn HostSupervisor.find(host: HostSupervisor, id: str) -> Option<u64> {
+    for i in 0..host.blocks.len() {
+        if host.blocks[i].id == id { return .Some(i) }
     }
     .None
 }
 
-priv fn remove_block(mut blocks: Vec<BlockInstance>, id: str) {
-    blocks.retain { b => b.id != id }
-}
-
-priv fn flush_streams(mut plugin: Plugin, mut blocks: Vec<BlockInstance>) {
-    for at in 0..plugin.streams.len() {
-        let bid = plugin.streams[at].block.clone()
-        let .Some(i) = find_block(blocks, bid) else { continue }
-        if blocks[i].want_close {
-            plugin.done(at)
-            continue
-        }
-        if plugin.streams[at].face.waiting().len > 0 { continue }
-        if blocks[i].dirty || plugin.streams[at].face.dirty {
-            let cols = plugin.streams[at].face.columns
-            let rows = plugin.streams[at].face.rows
-            let frame = blocks[i].render(cols, rows)
-            plugin.streams[at].face.push_frame(frame)
+/// Checks whether another live `com.moiz.mktg.studio` block already owns `canon_project`.
+pub fn HostSupervisor.find_project_conflict(host: HostSupervisor, block_id: str, canon_project: str) -> Option<str> {
+    if canon_project.is_empty() { return .None }
+    for b in host.blocks {
+        if b.kind == .Studio && b.id != block_id && b.canonical_project == canon_project {
+            return .Some(b.id.clone())
         }
     }
+    .None
 }
 
-priv fn flush_saved_states(mut plugin: Plugin, mut blocks: Vec<BlockInstance>, now: u64, force: bool) needs { std.sys.Fs, std.sys.Stdio } {
-    for i in 0..blocks.len() {
-        if !blocks[i].state_dirty && !force { continue }
-        if !force && now < blocks[i].state_save_at { continue }
-        let state = blocks[i].serialize_state()
-        plugin.remember(blocks[i].id, state)
-        if plugin.save(blocks[i].id) {
-            blocks[i].state_dirty = false
-            blocks[i].state_save_at = 0
+/// Spawns `studio --rex-block --rex-ctrl-fd <child_fd> ...` and registers `parent_ctrl` in `plugin`'s poller.
+priv fn spawn_studio_child(mut block: HostedBlock, mut plugin: Plugin, studio_bin: str) -> str
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Poll } {
+    if studio_bin.is_empty() {
+        return "Could not locate Marketing Studio binary. Set MKTG_STUDIO_BIN or install studio beside mktg."
+    }
+    let (parent_fd, child_fd) = ground.unix_fd.socketpair() catch {
+        ground.unix_fd.UnixFdError { why } => return "Could not create control socketpair: $why"
+    }
+    let argv = build_studio_argv(studio_bin, child_fd, block.state)
+    let pid = ground.unix_fd.spawn_with_fd(studio_bin, argv, child_fd) catch {
+        ground.unix_fd.UnixFdError { why } => {
+            std.os.close_quiet(std.os.from_raw(parent_fd))
+            std.os.close_quiet(std.os.from_raw(child_fd))
+            return "Could not start Marketing Studio ($studio_bin): $why"
+        }
+    }
+    // Close child end in parent immediately so EOF is observed if child exits.
+    std.os.close_quiet(std.os.from_raw(child_fd))
+    if !plugin.watch_child(block.id, parent_fd) {
+        std.os.close_quiet(std.os.from_raw(parent_fd))
+        let _ = ground.unix_fd.kill_child(pid, 15)
+        let _reaped = (try ground.unix_fd.waitpid_nonblock(pid)).is_ok()
+        return "Could not watch Marketing Studio control socket."
+    }
+    block.pid = pid
+    block.ctrl_fd = parent_fd
+    block.ready = false
+    ""
+}
+
+/// Reaps a list of PIDs together: brief grace wait, then SIGTERM + wait, then SIGKILL + reap.
+priv fn reap_pids(pids: Vec<i32>) needs { ground.unix_fd.UnixFd, std.sys.Clock } {
+    let alive: Vec<i32> = [p for p in pids if p > 0]
+    if alive.is_empty() { return }
+    let remaining = wait_for_exit(alive, CLOSE_GRACE_MS)
+    if remaining.is_empty() { return }
+    for p in remaining { let _ = ground.unix_fd.kill_child(p, 15) }
+    let stubborn = wait_for_exit(remaining, TERM_GRACE_MS)
+    if stubborn.is_empty() { return }
+    for p in stubborn { let _ = ground.unix_fd.kill_child(p, 9) }
+    let _ = wait_for_exit(stubborn, KILL_GRACE_MS)
+}
+
+priv fn wait_for_exit(pids: Vec<i32>, grace_ms: u64) -> Vec<i32> needs { ground.unix_fd.UnixFd, std.sys.Clock } {
+    let alive = pids.clone()
+    let slices = std.num.max<u64>(1, grace_ms / 10)
+    for _ in 0..slices {
+        let next: Vec<i32> = []
+        for p in alive {
+            match (try ground.unix_fd.waitpid_nonblock(p)) {
+                .Ok(.Alive) => next.push(p)
+                _ => {}
+            }
+        }
+        alive = next
+        if alive.is_empty() { return [] }
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+    }
+    alive
+}
+
+priv fn begin_block_close(mut block: HostedBlock, mut plugin: Plugin) -> i32
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Poll } {
+    plugin.unwatch_child(block.id)
+    if block.ctrl_fd >= 0 {
+        let close_msg = format_close_line()
+        let _sent = (try ground.unix_fd.send_fd(block.ctrl_fd, -1, std.bytes.of_str(close_msg))).is_ok()
+        std.os.close_quiet(std.os.from_raw(block.ctrl_fd))
+        block.ctrl_fd = -1
+    }
+    block.ready = false
+    block.active_stream_id = .None
+    block.pending_calls.clear()
+    let pid = block.pid
+    block.pid = -1
+    pid
+}
+
+priv fn HostSupervisor.remove_and_stop(mut host: HostSupervisor, mut plugin: Plugin, id: str)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Poll } {
+    let .Some(i) = host.find(id) else { return }
+    let pid = begin_block_close(mut host.blocks[i], mut plugin)
+    let _ = host.blocks.remove(i) catch { std.NotFound { .. } => return }
+    if pid > 0 { reap_pids([pid]) }
+}
+
+/// Saves non-sensitive state for all dirty (or all when `force == true`) blocks.
+pub fn HostSupervisor.flush_saved_states(mut host: HostSupervisor, mut plugin: Plugin, now: u64, force: bool)
+    needs { std.sys.Fs, std.sys.Stdio } {
+    for i in 0..host.blocks.len() {
+        if !host.blocks[i].state_dirty && !force { continue }
+        if !force && now < host.blocks[i].state_save_at { continue }
+        let state_json = host.blocks[i].serialize_state()
+        plugin.remember(host.blocks[i].id, state_json)
+        if plugin.save(host.blocks[i].id) {
+            host.blocks[i].state_dirty = false
+            host.blocks[i].state_save_at = 0
         } else {
-            blocks[i].state_save_at = now + 2_000_000_000
+            host.blocks[i].state_save_at = now + 2_000_000_000
         }
     }
 }
 
-/// Runs the compiled Blood Rex 1.1 custom blocks daemon until Rex shuts down.
+/// Periodic maintenance: flushes debounced state saves, checks pending RPC timeouts, and reaps any exited children.
+pub fn HostSupervisor.tick(mut host: HostSupervisor, mut plugin: Plugin, now: u64)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    host.flush_saved_states(mut plugin, now, false)
+    for i in 0..host.blocks.len() {
+        // Non-blocking reap if child already exited without closing ctrl_fd first.
+        if host.blocks[i].pid > 0 {
+            if (try ground.unix_fd.waitpid_nonblock(host.blocks[i].pid)).ok() is .Some(.Exited { .. }) {
+                host.blocks[i].pid = -1
+            }
+        }
+        // Guard against hung pending calls so Rex never stalls waiting on a reply.
+        loop (j: u64 = 0) {
+            if j >= host.blocks[i].pending_calls.len() { break }
+            if now >= host.blocks[i].pending_calls[j].deadline_ns {
+                let call = host.blocks[i].pending_calls.remove(j) catch { std.NotFound { .. } => break }
+                if call.method == "status" {
+                    plugin.reply(call.request, host.blocks[i].fallback_status_json())
+                } else {
+                    plugin.refuse(call.request, "timeout", "Marketing Studio did not reply to ${call.method} in time.")
+                }
+                continue(j)
+            }
+            continue(j + 1)
+        }
+    }
+    plugin.flush_output()
+}
+
+/// Computes the earliest timer wakeup across pending calls, debounced saves, and periodic tick.
+pub fn HostSupervisor.next_deadline(host: HostSupervisor, now: u64) -> u64 {
+    let due = now + TICK_INTERVAL_NS
+    for b in host.blocks {
+        if b.state_dirty && b.state_save_at > 0 && b.state_save_at < due { due = b.state_save_at }
+        for pc in b.pending_calls {
+            if pc.deadline_ns > 0 && pc.deadline_ns < due { due = pc.deadline_ns }
+        }
+    }
+    due
+}
+
+/// Cleanly saves all states, sends `close` to all children, closes all `parent_ctrl` FDs,
+/// and reaps every spawned `studio` process so ZERO orphans ever linger.
+pub fn HostSupervisor.shutdown_all(mut host: HostSupervisor, mut plugin: Plugin)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    host.flush_saved_states(mut plugin, std.perf.now_ns(), true)
+    let pids: Vec<i32> = []
+    for b in mut host.blocks {
+        let pid = begin_block_close(mut b, mut plugin)
+        if pid > 0 { pids.push(pid) }
+    }
+    host.blocks.clear()
+    reap_pids(pids)
+}
+
+/// Handles `block.create` and `block.restore` identically with same-project conflict deduplication.
+priv fn HostSupervisor.open_hosted(mut host: HostSupervisor, mut plugin: Plugin, request: u64, spec: CreateBlockSpec)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    // Cleanly replace if restoring/recreating the same block ID.
+    host.remove_and_stop(mut plugin, spec.id)
+
+    let inst = HostedBlock.from_spec(spec)
+    if inst.kind == .Studio {
+        if host.find_project_conflict(inst.id, inst.canonical_project) is .Some(existing_id) {
+            plugin.refuse(
+                request
+                "conflict"
+                "Marketing Studio is already open for ${inst.canonical_project} in block $existing_id. Focus or navigate $existing_id instead."
+            )
+            return
+        }
+        let err = spawn_studio_child(mut inst, mut plugin, host.config.studio_bin)
+        if !err.is_empty() {
+            plugin.refuse(request, "internal", err)
+            return
+        }
+    }
+
+    let initial_state = inst.serialize_state()
+    plugin.remember(inst.id, initial_state)
+    let _ = plugin.save(inst.id)
+    host.blocks.push(inst)
+    plugin.accept(request)
+}
+
+/// Handles `terminal.open`: dials `hello.data_endpoint`, writes the 17-byte `[0x01]+secret`
+/// auth header synchronously, transfers `stream_fd` directly to `studio` via `SCM_RIGHTS`,
+/// and immediately closes `stream_fd` in this parent process!
+priv fn HostSupervisor.handle_stream_open(
+    mut host: HostSupervisor
+    mut plugin: Plugin
+    request: u64
+    block_id: str
+    stream_id: u64
+    token: str
+    cols: u64
+    rows: u64
+    cell_w: u64
+    cell_h: u64
+) needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Poll } {
+    let .Some(i) = host.find(block_id) else {
+        plugin.refuse(request, "not_found", "Block is not active.")
+        return
+    }
+    if host.blocks[i].kind == .Door {
+        // Detached workspace composer has no interactive terminal UI: accept and close stream cleanly.
+        plugin.accept(request)
+        plugin.send_data_closed(block_id, stream_id, true)
+        return
+    }
+    let .Some(head) = build_stream_header(token) else {
+        plugin.refuse(request, "invalid_input", "invalid terminal stream token")
+        return
+    }
+    if plugin.hello.data.is_empty() {
+        plugin.refuse(request, "internal", "Rex hello did not provide data_endpoint")
+        return
+    }
+    // If the child exited earlier while the block stayed open, respawn it seamlessly before attach.
+    if host.blocks[i].ctrl_fd < 0 {
+        let respawn_err = spawn_studio_child(mut host.blocks[i], mut plugin, host.config.studio_bin)
+        if !respawn_err.is_empty() {
+            plugin.refuse(request, "internal", respawn_err)
+            return
+        }
+    }
+    let raw_stream = try { std.os.into_raw(std.os.unix_connect_nonblocking(plugin.hello.data)?) } catch {
+        std.os.Errno { code } => {
+            plugin.refuse(request, "internal", "could not connect to Rex data socket: error $code")
+            return
+        }
+    }
+    // Synchronously write 17-byte [0x01] + secret auth header to the Rex data socket.
+    let auth_ok = (try ground.unix_fd.send_fd(raw_stream, -1, head.view_of())).is_ok()
+    if !auth_ok {
+        std.os.close_quiet(std.os.from_raw(raw_stream))
+        plugin.refuse(request, "internal", "could not authenticate Rex data socket")
+        return
+    }
+    let c = if cols == 0 { 80u64 } else { cols }
+    let r = if rows == 0 { 24u64 } else { rows }
+    let attach = format_attach_line(c, r, cell_w, cell_h)
+    let handed = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, raw_stream, std.bytes.of_str(attach))).is_ok()
+    // ALWAYS close stream_fd in parent immediately after SCM_RIGHTS handoff (zero proxy bytes!).
+    std.os.close_quiet(std.os.from_raw(raw_stream))
+    if !handed {
+        plugin.refuse(request, "internal", "could not transfer Rex data stream to Marketing Studio")
+        return
+    }
+    host.blocks[i].active_stream_id = .Some(stream_id)
+    plugin.accept(request)
+}
+
+priv fn HostSupervisor.handle_stream_close(mut host: HostSupervisor, mut plugin: Plugin, block_id: str, stream_id: u64)
+    needs { ground.unix_fd.UnixFd } {
+    let .Some(i) = host.find(block_id) else { return }
+    if host.blocks[i].kind == .Studio && host.blocks[i].ctrl_fd >= 0 {
+        let detach = format_detach_line()
+        let _sent = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, -1, std.bytes.of_str(detach))).is_ok()
+    }
+    if host.blocks[i].active_stream_id == .Some(stream_id) {
+        host.blocks[i].active_stream_id = .None
+        plugin.send_data_closed(block_id, stream_id, false)
+    }
+}
+
+priv fn HostSupervisor.handle_call(mut host: HostSupervisor, mut plugin: Plugin, request: u64, block_id: str, method: str, args: str, now: u64)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Fs, std.sys.Poll } {
+    let .Some(i) = host.find(block_id) else {
+        plugin.refuse(request, "not_found", "Block is not active.")
+        return
+    }
+    if host.blocks[i].kind == .Door {
+        match host.blocks[i].handle_door_call(method, args) {
+            .Ok { json } => plugin.reply(request, json)
+            .Err { code, message } => plugin.refuse(request, code, message)
+        }
+        return
+    }
+    // Security gate: ONLY whitelisted navigation/media/display methods are forwarded.
+    if !is_studio_method(method) {
+        plugin.refuse(request, "not_supported", "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.studio.")
+        return
+    }
+    if host.blocks[i].ctrl_fd < 0 {
+        if method == "status" {
+            plugin.reply(request, host.blocks[i].fallback_status_json())
+        } else {
+            plugin.refuse(request, "unavailable", "Marketing Studio process is not running.")
+        }
+        return
+    }
+    let line = format_call_line(request, method, args)
+    let sent = (try ground.unix_fd.send_fd(host.blocks[i].ctrl_fd, -1, std.bytes.of_str(line))).is_ok()
+    if !sent {
+        if method == "status" {
+            plugin.reply(request, host.blocks[i].fallback_status_json())
+        } else {
+            plugin.refuse(request, "internal", "Could not forward call to Marketing Studio.")
+        }
+        return
+    }
+    let timeout = if method == "status" { host.config.status_timeout_ns } else { host.config.call_timeout_ns }
+    host.blocks[i].pending_calls.push(PendingCall { request, method: method.clone(), deadline_ns: now + timeout })
+}
+
+priv fn HostSupervisor.handle_child_line(mut host: HostSupervisor, mut plugin: Plugin, block_id: str, line: str, now: u64)
+    needs { std.os.Libc, std.sys.Poll, std.sys.Stdio } {
+    let .Some(i) = host.find(block_id) else { return }
+    match parse_child_message(line) {
+        .Ready { version, project, page, post_id, theme, sidebar } => {
+            host.blocks[i].ready = true
+            if !version.is_empty() { host.blocks[i].child_version = version }
+            host.blocks[i].apply_child_state(project, page, post_id, theme, sidebar, now)
+            plugin.remember(block_id, host.blocks[i].serialize_state())
+        }
+        .State { project, page, post_id, theme, sidebar } => {
+            host.blocks[i].apply_child_state(project, page, post_id, theme, sidebar, now)
+            plugin.remember(block_id, host.blocks[i].serialize_state())
+        }
+        .ReplyOk { id, json } => {
+            if pop_pending_call(mut host.blocks[i].pending_calls, id) is .Some(_) {
+                plugin.reply(id, json)
+            }
+        }
+        .ReplyErr { id, code, message } => {
+            if pop_pending_call(mut host.blocks[i].pending_calls, id) is .Some(_) {
+                plugin.refuse(id, code, message)
+            }
+        }
+        .Unknown => {
+            if !ground.text.trim(line).is_empty() {
+                plugin_log("ignoring unrecognized message from studio child for $block_id")
+            }
+        }
+    }
+}
+
+priv fn HostSupervisor.handle_child_closed(mut host: HostSupervisor, mut plugin: Plugin, block_id: str)
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Fs, std.sys.Poll } {
+    let .Some(i) = host.find(block_id) else { return }
+    if host.blocks[i].ctrl_fd >= 0 {
+        std.os.close_quiet(std.os.from_raw(host.blocks[i].ctrl_fd))
+        host.blocks[i].ctrl_fd = -1
+    }
+    host.blocks[i].ready = false
+    if host.blocks[i].pid > 0 {
+        if (try ground.unix_fd.waitpid_nonblock(host.blocks[i].pid)).ok() is .Some(.Exited { .. }) {
+            host.blocks[i].pid = -1
+        }
+    }
+    if host.blocks[i].active_stream_id is .Some(sid) {
+        host.blocks[i].active_stream_id = .None
+        plugin.send_data_closed(block_id, sid, false)
+    }
+    let pending = std.mem.take(mut host.blocks[i].pending_calls)
+    for call in pending {
+        if call.method == "status" {
+            plugin.reply(call.request, host.blocks[i].fallback_status_json())
+        } else {
+            plugin.refuse(call.request, "unavailable", "Marketing Studio process exited before replying.")
+        }
+    }
+}
+
+priv fn pop_pending_call(mut calls: Vec<PendingCall>, request: u64) -> Option<PendingCall> {
+    for i in 0..calls.len() {
+        if calls[i].request == request {
+            return (try calls.remove(i)).ok()
+        }
+    }
+    .None
+}
+
+/// Processes one `Message` from `Plugin.next()`. Returns `false` when `End` is received.
+pub fn HostSupervisor.step(mut host: HostSupervisor, mut plugin: Plugin, move msg: Message, now: u64) -> bool
+    needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    match move msg {
+        .Create { request, block, session, flavor, options, .. } => {
+            let .Some(kind) = kind_from_flavor(flavor) else {
+                plugin.refuse(request, "not_found", "Unknown flavor $flavor")
+                return true
+            }
+            host.open_hosted(mut plugin, request, CreateBlockSpec {
+                id: block, session, kind, options
+                fallback_project: host.config.fallback_project.clone()
+                home: host.config.home.clone()
+            })
+        }
+        .Restore { request, block, session, flavor, options, state } => {
+            let .Some(kind) = kind_from_flavor(flavor) else {
+                plugin.refuse(request, "not_found", "Unknown flavor $flavor")
+                return true
+            }
+            host.open_hosted(mut plugin, request, CreateBlockSpec {
+                id: block, session, kind, options, saved_state: state
+                fallback_project: host.config.fallback_project.clone()
+                home: host.config.home.clone()
+            })
+        }
+        .StreamOpen { request, block, stream_id, token, cols, rows, cell_w, cell_h } => {
+            host.handle_stream_open(mut plugin, request, block, stream_id, token, cols, rows, cell_w, cell_h)
+        }
+        .StreamClose { block, stream_id } => {
+            host.handle_stream_close(mut plugin, block, stream_id)
+        }
+        .Call { request, block, method, args, .. } => {
+            host.handle_call(mut plugin, request, block, method, args, now)
+        }
+        .Cancel { request } => {
+            for b in mut host.blocks {
+                let _ = pop_pending_call(mut b.pending_calls, request)
+            }
+        }
+        .ChildLine { block, line } => {
+            host.handle_child_line(mut plugin, block, line, now)
+        }
+        .ChildClosed { block } => {
+            host.handle_child_closed(mut plugin, block)
+        }
+        .Close { block } => {
+            host.remove_and_stop(mut plugin, block)
+        }
+        .Stopping => {
+            host.shutdown_all(mut plugin)
+        }
+        .End { .. } => {
+            host.shutdown_all(mut plugin)
+            return false
+        }
+        .Event { .. } | .Idle => {}
+    }
+    plugin.flush_output()
+    true
+}
+
+/// Runs the compiled Blood Rex 1.1 full-pixel plugin supervisor until Rex shuts down.
 pub fn serve() -> u8 needs { mktg.Computer } {
-    let .Ok(plugin) = try Plugin.start(mktg_offer()) else {
-        std.sys.Stdio.eprintln("mktg rex-plugin must be started by Rex Server 1.1+ with REX_PLUGIN_PIPES set.")
-        return 1
+    provide { ground.unix_fd.Live } {
+        let .Ok(plugin) = try Plugin.start(mktg_offer()) else {
+            std.sys.Stdio.eprintln("mktg rex-plugin must be started by Rex Server 1.1+ with REX_PLUGIN_PIPES set.")
+            return 1
+        }
+        let home = mktg.place.home()
+        let fallback_project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? mktg.here()
+        let studio_bin = resolve_studio_binary()
+        let host = HostSupervisor.new(HostConfig { studio_bin, fallback_project, home })
+        let running = true
+
+        while running {
+            let now = std.perf.now_ns()
+            host.tick(mut plugin, now)
+            let due = host.next_deadline(now)
+            let msg = plugin.next(due)
+            running = host.step(mut plugin, move msg, std.perf.now_ns())
+        }
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+        0
     }
-    let home = mktg.place.home()
-    let fallback_project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? mktg.here()
-    let blocks: Vec<BlockInstance> = []
-    let next_watch = std.perf.now_ns() + WATCH_INTERVAL_NS
-    let running = true
-
-    while running {
-        let now = std.perf.now_ns()
-        if now >= next_watch {
-            next_watch = now + WATCH_INTERVAL_NS
-            for i in 0..blocks.len() {
-                let fp = project_fingerprint(blocks[i].project)
-                if fp != blocks[i].snapshot.stamp { blocks[i].reload() }
-            }
-        }
-        flush_saved_states(mut plugin, mut blocks, now, false)
-        flush_streams(mut plugin, mut blocks)
-
-        let due = next_watch
-        for b in blocks {
-            if b.state_dirty && b.state_save_at > 0 && b.state_save_at < due { due = b.state_save_at }
-        }
-
-        match plugin.next(due) {
-            .Create { request, block, session, flavor, options, .. } => {
-                let .Some(kind) = kind_from_flavor(flavor) else {
-                    plugin.refuse(request, "not_found", "Unknown flavor $flavor")
-                    continue
-                }
-                remove_block(mut blocks, block)
-                let inst = BlockInstance.create(CreateSpec { id: block.clone(), session, kind, options, fallback_project: fallback_project.clone(), home: home.clone() })
-                let initial_state = inst.serialize_state()
-                plugin.remember(block, initial_state)
-                let _ = plugin.save(block)
-                blocks.push(inst)
-                plugin.accept(request)
-            }
-            .Restore { request, block, session, flavor, options, state } => {
-                let .Some(kind) = kind_from_flavor(flavor) else {
-                    plugin.refuse(request, "not_found", "Unknown flavor $flavor")
-                    continue
-                }
-                remove_block(mut blocks, block)
-                let inst = BlockInstance.create(CreateSpec { id: block.clone(), session, kind, options, saved_state: state, fallback_project: fallback_project.clone(), home: home.clone() })
-                let synced = inst.serialize_state()
-                plugin.remember(block, synced)
-                let _ = plugin.save(block)
-                blocks.push(inst)
-                plugin.accept(request)
-            }
-            .Call { request, block, method, args, .. } => {
-                let .Some(i) = find_block(blocks, block) else {
-                    plugin.refuse(request, "not_found", "Block is not active.")
-                    continue
-                }
-                let call_now = std.perf.now_ns()
-                match blocks[i].handle_call(method, args, call_now) {
-                    .Ok { json } => {
-                        plugin.remember(block, blocks[i].serialize_state())
-                        plugin.reply(request, json)
-                    }
-                    .Err { code, message } => plugin.refuse(request, code, message)
-                }
-            }
-            .Event { block, name, payload } => {
-                if find_block(blocks, block) is .Some(i) {
-                    blocks[i].handle_event(name, payload, std.perf.now_ns())
-                    plugin.remember(block, blocks[i].serialize_state())
-                }
-            }
-            .Input { at, input } => {
-                if at < plugin.streams.len() {
-                    let bid = plugin.streams[at].block.clone()
-                    if find_block(blocks, bid) is .Some(i) {
-                        let ev_now = std.perf.now_ns()
-                        match input {
-                            .Bytes { data } => {
-                                for parsed in parse_vt_input(data.view_of()) {
-                                    match parsed {
-                                        .Key(k) => blocks[i].handle_key(k, ev_now)
-                                        .Mouse(m) => blocks[i].handle_mouse(m, ev_now)
-                                    }
-                                }
-                            }
-                            .Size { .. } => {
-                                blocks[i].dirty = true
-                            }
-                        }
-                        plugin.remember(bid, blocks[i].serialize_state())
-                    }
-                }
-            }
-            .Gone { key } => {
-                // Clear any open confirmation prompt immediately on stream disconnect.
-                let active_blocks: Vec<str> = [st.block.clone() for st in plugin.streams]
-                for i in 0..blocks.len() {
-                    if !active_blocks.contains(blocks[i].id) {
-                        blocks[i].on_stream_disconnect()
-                    }
-                }
-                let _ = key
-            }
-            .Close { block } => remove_block(mut blocks, block)
-            .Stopping => flush_saved_states(mut plugin, mut blocks, std.perf.now_ns(), true)
-            .End { .. } => running = false
-            .Cancel { .. } | .Idle => {}
-        }
-    }
-
-    flush_saved_states(mut plugin, mut blocks, std.perf.now_ns(), true)
-    Plugin.close(move plugin)
-    0
 }

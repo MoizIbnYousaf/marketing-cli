@@ -1,0 +1,476 @@
+/// Unified Full-Pixel Native Rex 1.1 Custom Block catalog, binary resolver,
+/// control-socket wire codec, and workspace composer for `com.moiz.mktg`.
+///
+/// Advertises ONLY TWO flavors:
+///   1. `com.moiz.mktg.studio` (Full-Pixel Retina Marketing Studio via zero-proxy `studio --rex-block`)
+///   2. `com.moiz.mktg.door`   (Detached multi-pane workspace composer)
+///
+/// Security invariant: NO RPC here exposes approval, publishing, sending, or spending.
+/// Human approvals remain strictly interactive inside Marketing Studio.
+namespace mktg.rex_plugin
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum BlockKind {
+    Studio
+    Door
+}
+
+pub fn kind_from_flavor(flavor: str) -> Option<BlockKind> {
+    match flavor {
+        "studio" | "com.moiz.mktg.studio" => .Some(.Studio)
+        "door" | "com.moiz.mktg.door" => .Some(.Door)
+        _ => .None
+    }
+}
+
+pub fn BlockKind.flavor_name(k: BlockKind) -> str {
+    match k {
+        .Studio => "studio"
+        .Door => "door"
+    }
+}
+
+pub fn BlockKind.full_flavor(k: BlockKind) -> str {
+    "$CREATOR.${k.flavor_name()}"
+}
+
+// --- Offer definition
+
+priv const DROP_INPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"at\":{\"type\":[\"null\",\"object\"],\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false},\"path\":{\"type\":\"string\"},\"paths\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"string\"}},\"items\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"size\":{\"type\":[\"null\",\"integer\"]},\"path\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"ref\":{\"type\":\"string\"}},\"additionalProperties\":false}}},\"additionalProperties\":false}"
+priv const DROP_OUTPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"send\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"integer\"},\"ref\":{\"type\":\"string\"}},\"required\":[\"item\",\"ref\"],\"additionalProperties\":false}},\"imported\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"page\":{\"type\":\"string\"}},\"additionalProperties\":true}"
+
+priv const OPEN_INPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"paths\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"string\"}},\"items\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"size\":{\"type\":[\"null\",\"integer\"]}},\"additionalProperties\":false}},\"index\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+priv const OPEN_OUTPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"declined\":{\"type\":\"boolean\"},\"imported\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"page\":{\"type\":\"string\"}},\"additionalProperties\":true}"
+
+priv fn theme_field(needed: bool = false) -> Field {
+    Field { name: "theme", about: "Color theme: auto, night, or day.", needed, words: ["auto", "night", "day"] }
+}
+
+/// Builds the complete Rex 1.1 `welcome` offer for `com.moiz.mktg`.
+/// Contains ONLY `studio` and `door` flavors and strictly safe navigation/media/layout RPCs.
+pub fn mktg_offer() -> Offer {
+    Offer {
+        creator: CREATOR
+        title: "Marketing Studio"
+        about: "Full-pixel Retina Marketing Studio and hardware-accelerated video engine inside native Rex 1.1 blocks."
+        version: PLUGIN_VERSION
+        flavors: [
+            Flavor {
+                name: "studio"
+                title: "Marketing Studio"
+                about: "Full-pixel Retina Marketing Studio with 100x video playback, file drops, and live RPC navigation."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "page", about: "Initial page (home, review, calendar, results, leads, made, brand, accounts, activity, notebook, plan, search, answers, rules, sources, or deep path like /posts/21)." }
+                    Field { name: "post", kind: "integer", about: "Optional post ID to open in Review Stage." }
+                    theme_field()
+                    Field { name: "sidebar", kind: "boolean", about: "Whether the left sidebar rail is visible." }
+                ]
+                drop: ["file"]
+                open: [
+                    OpenClaim {
+                        types: ["video/mp4", "video/quicktime", "video/webm", "image/png", "image/jpeg", "image/webp", "image/gif"]
+                        rank: "fallback"
+                        many: true
+                    }
+                ]
+            }
+            Flavor {
+                name: "door"
+                title: "Marketing Workspace Composer"
+                about: "Invisible detached workspace composer for full-pixel Marketing Studio, Brand files, and CMO pane layouts."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "session", about: "Target Rex session ID." }
+                    Field { name: "cmo", about: "CMO agent terminal block ID." }
+                    Field { name: "agent", about: "CMO agent name (for example codex or claude)." }
+                    theme_field()
+                ]
+            }
+        ]
+        methods: [
+            Method {
+                name: "status"
+                about: "Return current non-sensitive Marketing Studio status, active route, and counts."
+            }
+            Method {
+                name: "navigate"
+                about: "Navigate Marketing Studio live to a page, post ID, or sidebar state."
+                args: [
+                    Field { name: "page", about: "Target page name or deep path (such as review, calendar, results, leads, made, brand, accounts, or /posts/21)." }
+                    Field { name: "post", kind: "integer", about: "Optional post ID to open in Review Stage." }
+                    Field { name: "sidebar", kind: "boolean", about: "Optional sidebar visibility override." }
+                ]
+                entries: [
+                    BlockAction { name: "mktg_studio_nav_home", title: "Marketing Studio: Home", about: "Open Marketing Studio Home", words: "home overview studio", args: "{\"page\":\"home\"}" }
+                    BlockAction { name: "mktg_studio_nav_review", title: "Marketing Studio: Review", about: "Open Review Stage", words: "review queue video", args: "{\"page\":\"review\"}" }
+                    BlockAction { name: "mktg_studio_nav_calendar", title: "Marketing Studio: Calendar", about: "Open Publishing Calendar", words: "calendar schedule posts", args: "{\"page\":\"calendar\"}" }
+                    BlockAction { name: "mktg_studio_nav_results", title: "Marketing Studio: Command Center", about: "Open Command Center metrics", words: "results command center kpi", args: "{\"page\":\"results\"}" }
+                    BlockAction { name: "mktg_studio_nav_leads", title: "Marketing Studio: Leads", about: "Open Leads pipeline", words: "leads prospects icp", args: "{\"page\":\"leads\"}" }
+                    BlockAction { name: "mktg_studio_nav_made", title: "Marketing Studio: Made for you", about: "Open Made for you creative gallery", words: "made media creatives", args: "{\"page\":\"made\"}" }
+                    BlockAction { name: "mktg_studio_nav_brand", title: "Marketing Studio: Brand", about: "Open Brand voice and guidelines", words: "brand voice identity", args: "{\"page\":\"brand\"}" }
+                    BlockAction { name: "mktg_studio_nav_accounts", title: "Marketing Studio: Accounts", about: "Open Connected Accounts", words: "accounts channels social", args: "{\"page\":\"accounts\"}" }
+                ]
+            }
+            Method {
+                name: "jump_to"
+                about: "Seek the active Review Stage video player to a timestamp in seconds."
+                args: [
+                    Field { name: "sec", kind: "number", about: "Timestamp in seconds (>= 0).", needed: true, range: .Some((0.0, 86400.0)) }
+                    Field { name: "play", kind: "boolean", about: "Optional playback flag after seeking." }
+                ]
+            }
+            Method {
+                name: "theme"
+                about: "Switch live Marketing Studio theme between auto, night, and day."
+                args: [theme_field(true)]
+            }
+            Method {
+                name: "sidebar"
+                about: "Show, hide, or toggle the Marketing Studio left sidebar rail."
+                args: [
+                    Field { name: "visible", kind: "boolean", about: "Explicit sidebar visibility." }
+                    Field { name: "toggle", kind: "boolean", about: "Toggle current sidebar visibility when true." }
+                ]
+            }
+            Method {
+                name: "drop"
+                about: "Accept dropped local media files on the same host and open them inside full-pixel Marketing Studio."
+                raw_input_schema: DROP_INPUT_SCHEMA
+                raw_output_schema: DROP_OUTPUT_SCHEMA
+            }
+            Method {
+                name: "open"
+                about: "Open local video or image files inside full-pixel Marketing Studio."
+                raw_input_schema: OPEN_INPUT_SCHEMA
+                raw_output_schema: OPEN_OUTPUT_SCHEMA
+            }
+            Method {
+                name: "redraw"
+                about: "Force a full-pixel Retina repaint in Marketing Studio."
+            }
+            Method {
+                name: "compose"
+                about: "Compose a full-pixel multi-pane Marketing Studio layout via com.moiz.mktg.door."
+                args: [
+                    Field { name: "op", about: "Layout operation.", needed: true, words: ["workspace", "review_split", "brand_files", "cmo_attach"] }
+                    Field { name: "project", about: "Optional project folder override." }
+                    Field { name: "agent", about: "Optional CMO agent name for cmo_attach." }
+                    Field { name: "cmo", about: "Optional CMO target pane block ID." }
+                    theme_field()
+                ]
+            }
+        ]
+    }
+}
+
+/// Strictly allowed RPC methods forwarded to a live `studio --rex-block` child.
+/// Guarantees zero approval, publish, send, or spend RPCs can ever be forwarded.
+pub fn is_studio_method(method: str) -> bool {
+    method is "status" | "navigate" | "jump_to" | "theme" | "sidebar" | "drop" | "open" | "redraw"
+}
+
+// --- Studio binary resolution & CLI argv construction
+
+/// Resolves the `studio` executable path:
+///   1. `MKTG_STUDIO_BIN` env override
+///   2. Sibling `studio` beside `real(self_path)` (macOS separate binaries or Linux hardlink)
+///   3. `real(self_path)` (unified binary where `argv[0] = "studio"` selects Studio mode)
+pub fn resolve_studio_binary_with(env_bin: str, self_path: str, cwd: str) -> str needs { std.sys.Fs } {
+    let named = ground.text.trim(env_bin)
+    if !named.is_empty() {
+        return if named.starts_with("/") { named } else { std.path.normalize(std.path.join(cwd, named)) }
+    }
+    let real_self = if self_path.is_empty() { "" } else { ground.files.real(self_path) }
+    if !real_self.is_empty() {
+        let dir = std.path.parent(real_self) ?? ""
+        if !dir.is_empty() {
+            let sibling = std.path.join(dir, "studio")
+            if core.disk.is_file(sibling) { return sibling }
+        }
+        return real_self
+    }
+    ""
+}
+
+pub fn resolve_studio_binary() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    let env_bin = std.sys.Env.var("MKTG_STUDIO_BIN") ?? ""
+    let self_path = std.os.self_path() ?? ""
+    let cwd = std.sys.cwd() catch { std.sys.IoError { .. } => "/" }
+    resolve_studio_binary_with(env_bin, self_path, cwd)
+}
+
+/// Builds exact CLI argv matching the pinned cross-track contract:
+/// `studio --rex-block --rex-ctrl-fd <fd> --project <dir> [--page <path>] [--night|--day] [--no-sidebar]`
+pub fn build_studio_argv(exe: str, ctrl_fd: i32, state: PersistedStudioState) -> Vec<str> {
+    let base = std.path.file_name(exe) ?? ""
+    // When running from the unified binary named `mktg` or `mktg-studio`, pass argv[0] = "studio"
+    // so `studio.is_command()` dispatches into Studio flag mode rather than CLI command mode.
+    let argv0 = if base == "mktg" || base == "mktg-studio" { "studio" } else { exe.clone() }
+    let argv: Vec<str> = [argv0, "--rex-block", "--rex-ctrl-fd", "$ctrl_fd", "--project", state.project.clone()]
+    if page_to_cli_path(state.page, state.post_id) is .Some(page_path) {
+        argv.push("--page")
+        argv.push(page_path)
+    }
+    if state.theme == "night" {
+        argv.push("--night")
+    } else if state.theme == "day" {
+        argv.push("--day")
+    }
+    if !state.sidebar {
+        argv.push("--no-sidebar")
+    }
+    argv
+}
+
+// --- Pinned control-socket JSON protocol (Host <-> Studio)
+
+pub fn format_attach_line(cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> str {
+    "{\"type\":\"attach\",\"cols\":$cols,\"rows\":$rows,\"cell_w\":$cell_w,\"cell_h\":$cell_h}\n"
+}
+
+pub fn format_detach_line() -> str {
+    "{\"type\":\"detach\"}\n"
+}
+
+pub fn format_close_line() -> str {
+    "{\"type\":\"close\"}\n"
+}
+
+pub fn format_call_line(id: u64, method: str, args_json: str) -> str {
+    let safe_args = if ground.text.trim(args_json).is_empty() { "{}" } else { args_json.replace("\n", " ") }
+    "{\"type\":\"call\",\"id\":$id,\"method\":${std.json.encode(method)},\"args\":$safe_args}\n"
+}
+
+/// Decoded newline-delimited JSON message received from `studio --rex-block` over `parent_ctrl`.
+@derive(std.Eq, std.Show)
+pub enum ChildMessage {
+    Ready { version: str, project: str, page: str, post_id: i64, theme: str, sidebar: bool }
+    State { project: str, page: str, post_id: i64, theme: str, sidebar: bool }
+    ReplyOk { id: u64, json: str }
+    ReplyErr { id: u64, code: str, message: str }
+    Unknown
+}
+
+pub fn parse_child_message(line: str) -> ChildMessage {
+    let trimmed = ground.text.trim(line)
+    if trimmed.is_empty() { return .Unknown }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(trimmed))
+        let kind = c.str_or("type", "")?
+        match kind {
+            "ready" => .Ready {
+                version: c.str_or("version", PLUGIN_VERSION)?
+                project: c.str_or("project", "")?
+                page: normalize_page(c.str_or("page", "home")?)
+                post_id: c.i64_or("post_id", 0)?
+                theme: normalize_theme(c.str_or("theme", "auto")?)
+                sidebar: c.bool_or("sidebar", true)?
+            }
+            "state" => .State {
+                project: c.str_or("project", "")?
+                page: normalize_page(c.str_or("page", "home")?)
+                post_id: c.i64_or("post_id", 0)?
+                theme: normalize_theme(c.str_or("theme", "auto")?)
+                sidebar: c.bool_or("sidebar", true)?
+            }
+            "reply" => {
+                let id = c.u64_or("id", 0)?
+                let ok = c.bool_or("ok", false)?
+                if ok {
+                    let raw = if c.get_field("json")? is .Some(v) {
+                        std.text.from_utf8_lossy(v.raw()?)
+                    } else {
+                        "{}"
+                    }
+                    .ReplyOk { id, json: if raw.is_empty() || raw == "null" { "{}" } else { raw } }
+                } else {
+                    .ReplyErr {
+                        id
+                        code: c.str_or("code", "internal")?
+                        message: c.str_or("message", "Studio call failed")?
+                    }
+                }
+            }
+            _ => .Unknown
+        }
+    } catch { std.json.Bad { .. } => .Unknown }
+}
+
+// --- Non-sensitive persisted state & HostedBlock model
+
+/// Strictly non-sensitive navigation state persisted across restarts and `SIGKILL`.
+/// NEVER stores drafts, post text, auth tokens, secrets, or open confirmation prompts.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PersistedStudioState {
+    pub version: u64 = 2
+    pub flavor: str = "studio"
+    pub project: str = ""
+    pub page: str = "home"
+    pub post_id: i64 = 0
+    pub theme: str = "auto"
+    pub sidebar: bool = true
+}
+
+pub struct PendingCall {
+    pub request: u64
+    pub method: str
+    pub deadline_ns: u64
+}
+
+pub enum RpcReply {
+    Ok { json: str }
+    Err { code: str, message: str }
+}
+
+pub struct HostedBlock {
+    pub id: str
+    pub session: str
+    pub kind: BlockKind
+    pub canonical_project: str
+    pub state: PersistedStudioState
+    // Door-specific options
+    pub cmo_pane: str = ""
+    pub agent: str = "codex"
+    // Supervised Studio child process (kind == .Studio)
+    pub pid: i32 = -1
+    pub ctrl_fd: i32 = -1
+    pub ready: bool = false
+    pub child_version: str = PLUGIN_VERSION
+    pub active_stream_id: Option<u64> = Option<u64>.None
+    pub pending_calls: Vec<PendingCall> = []
+    // Debounced atomic state persistence
+    pub state_dirty: bool = false
+    pub state_save_at: u64 = 0
+}
+
+pub struct CreateBlockSpec {
+    pub id: str
+    pub session: str
+    pub kind: BlockKind
+    pub options: str
+    pub saved_state: str = ""
+    pub fallback_project: str
+    pub home: str
+}
+
+/// Builds a `HostedBlock` from `block.create` or `block.restore` options + optional saved state.
+/// On `block.restore`, Rex passes the original creation `options` alongside the latest `saved_state`,
+/// so persisted navigation fields take precedence over initial creation options.
+pub fn HostedBlock.from_spec(spec: CreateBlockSpec) -> HostedBlock needs { std.sys.Fs } {
+    let state = PersistedStudioState { flavor: spec.kind.flavor_name() }
+    let opt = std.json.Cursor.new(std.bytes.of_str(spec.options))
+    let opt_proj = opt.str_or("project", "") ?? ""
+    if !opt_proj.is_empty() { state.project = opt_proj }
+    if (try opt.get_field("page")) is .Ok(.Some(_)) {
+        state.page = normalize_page(opt.str_or("page", "home") ?? "home")
+    }
+    if (try opt.get_field("post")) is .Ok(.Some(_)) {
+        let p = opt.i64_or("post", 0) ?? 0
+        if p > 0 { state.post_id = p }
+    }
+    if (try opt.get_field("theme")) is .Ok(.Some(_)) {
+        state.theme = normalize_theme(opt.str_or("theme", "auto") ?? "auto")
+    }
+    if (try opt.get_field("sidebar")) is .Ok(.Some(_)) {
+        state.sidebar = opt.bool_or("sidebar", true) ?? true
+    }
+
+    if !spec.saved_state.is_empty() {
+        if (try std.json.decode<PersistedStudioState>(spec.saved_state)).ok() is .Some(prev) {
+            if prev.version == 2 {
+                if !prev.project.is_empty() { state.project = prev.project.clone() }
+                if !prev.page.is_empty() { state.page = normalize_page(prev.page) }
+                if prev.post_id >= 0 { state.post_id = prev.post_id }
+                state.theme = normalize_theme(prev.theme)
+                state.sidebar = prev.sidebar
+            }
+        }
+    }
+
+    let canon = canonical_project(state.project, spec.fallback_project, spec.home)
+    state.project = canon.clone()
+
+    let cmo_pane = opt.str_or("cmo", "") ?? ""
+    let agent = opt.str_or("agent", "codex") ?? "codex"
+    HostedBlock {
+        id: spec.id.clone()
+        session: spec.session.clone()
+        kind: spec.kind
+        canonical_project: canon
+        state
+        cmo_pane
+        agent: if agent.is_empty() { "codex" } else { agent }
+    }
+}
+
+pub fn HostedBlock.serialize_state(b: HostedBlock) -> str {
+    std.json.encode(b.state)
+}
+
+pub fn HostedBlock.apply_child_state(mut b: HostedBlock, project: str, page: str, post_id: i64, theme: str, sidebar: bool, now: u64) {
+    if !project.is_empty() { b.state.project = project.clone() }
+    if !page.is_empty() { b.state.page = normalize_page(page) }
+    if post_id >= 0 { b.state.post_id = post_id }
+    b.state.theme = normalize_theme(theme)
+    b.state.sidebar = sidebar
+    b.state_dirty = true
+    b.state_save_at = now + 200_000_000
+}
+
+/// Fallback host-side status JSON used when `status` is answered for `door` or before `studio` is ready.
+pub fn HostedBlock.fallback_status_json(b: HostedBlock) -> str needs { std.sys.Fs } {
+    match b.kind {
+        .Studio => {
+            let attached = b.active_stream_id.is_some()
+            let running = b.ctrl_fd >= 0 && b.pid > 0
+            "{\"flavor\":\"com.moiz.mktg.studio\",\"version\":${std.json.encode(b.child_version)},\"project\":${std.json.encode(b.state.project)},\"page\":${std.json.encode(b.state.page)},\"post_id\":${b.state.post_id},\"theme\":${std.json.encode(b.state.theme)},\"sidebar\":${b.state.sidebar},\"ready\":${b.ready},\"running\":$running,\"stream_attached\":$attached}"
+        }
+        .Door => {
+            let info = inspect_door_project(b.state.project)
+            "{\"flavor\":\"com.moiz.mktg.door\",\"project\":${std.json.encode(info.project_name)},\"project_root\":${std.json.encode(b.state.project)},\"brand_dir\":${info.brand_dir_exists},\"made_dir\":${info.made_dir_exists},\"media_dir\":${info.media_dir_exists},\"cmo\":${std.json.encode(b.cmo_pane)},\"agent\":${std.json.encode(b.agent)},\"theme\":${std.json.encode(b.state.theme)},\"ops\":[\"workspace\",\"review_split\",\"brand_files\",\"cmo_attach\"]}"
+        }
+    }
+}
+
+/// Handles `block.call` locally for `com.moiz.mktg.door` (composes ONLY full-pixel Studio, fs.browser, and terminal.shell).
+pub fn HostedBlock.handle_door_call(b: HostedBlock, method: str, args: str) -> RpcReply needs { std.sys.Fs } {
+    if method == "status" {
+        return .Ok { json: b.fallback_status_json() }
+    }
+    if method != "compose" {
+        return .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.door." }
+    }
+    let c = std.json.Cursor.new(std.bytes.of_str(args))
+    let op = c.str_or("op", "") ?? ""
+    let proj_raw = c.str_or("project", "") ?? ""
+    let proj = if proj_raw.is_empty() { b.state.project.clone() } else { proj_raw }
+    let theme = normalize_theme(c.str_or("theme", b.state.theme) ?? b.state.theme)
+    let agent = c.str_or("agent", b.agent) ?? b.agent
+    let cmo = c.str_or("cmo", b.cmo_pane) ?? b.cmo_pane
+    let info = inspect_door_project(proj)
+    let brand_path = if info.brand_dir_exists { "$proj/brand" } else { proj.clone() }
+    let media_path = if info.made_dir_exists { "$proj/made" } else { proj.clone() }
+    let ep = std.json.encode(proj)
+    let et = std.json.encode(theme)
+    let ea = std.json.encode(if agent.is_empty() { "codex" } else { agent })
+    let ec = std.json.encode(cmo)
+    let eb = std.json.encode(brand_path)
+    let em = std.json.encode(media_path)
+
+    match op {
+        "workspace" => .Ok {
+            json: "{\"op\":\"workspace\",\"project\":$ep,\"theme\":$et,\"panes\":[{\"flavor\":\"com.moiz.mktg.studio\",\"label\":\"Marketing Studio\",\"options\":{\"project\":$ep,\"page\":\"home\",\"theme\":$et}},{\"flavor\":\"com.superlogical.fs.browser\",\"label\":\"Brand Files\",\"options\":{\"path\":$eb}}]}"
+        }
+        "review_split" => .Ok {
+            json: "{\"op\":\"review_split\",\"project\":$ep,\"theme\":$et,\"panes\":[{\"flavor\":\"com.moiz.mktg.studio\",\"label\":\"Marketing Studio: Review\",\"options\":{\"project\":$ep,\"page\":\"review\",\"theme\":$et}},{\"flavor\":\"com.superlogical.fs.browser\",\"label\":\"Creatives\",\"options\":{\"path\":$em}}]}"
+        }
+        "brand_files" => .Ok {
+            json: "{\"op\":\"brand_files\",\"project\":$ep,\"theme\":$et,\"panes\":[{\"flavor\":\"com.superlogical.fs.browser\",\"label\":\"Brand Files\",\"options\":{\"path\":$eb}},{\"flavor\":\"com.moiz.mktg.studio\",\"label\":\"Marketing Studio: Brand\",\"options\":{\"project\":$ep,\"page\":\"brand\",\"theme\":$et}}]}"
+        }
+        "cmo_attach" => .Ok {
+            json: "{\"op\":\"cmo_attach\",\"project\":$ep,\"agent\":$ea,\"cmo\":$ec,\"panes\":[{\"flavor\":\"com.moiz.mktg.studio\",\"label\":\"Marketing Studio\",\"options\":{\"project\":$ep,\"page\":\"home\",\"theme\":$et}},{\"flavor\":\"com.superlogical.terminal.shell\",\"label\":\"CMO Listener\",\"command\":[\"mktg\",\"cmo\",\"listen\",\"--follow\",\"--as\",$ea,\"--rex\",$ec],\"shell\":\"none\",\"login\":false}]}"
+        }
+        _ => .Err { code: "invalid_input", message: "Unsupported compose op. Expected workspace, review_split, brand_files, or cmo_attach." }
+    }
+}

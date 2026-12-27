@@ -1,0 +1,269 @@
+/// POSIX AF_UNIX socketpair, SCM_RIGHTS file-descriptor passing, and inherit-FD child spawn.
+namespace ground.unix_fd
+
+shareable extern service Sys {
+    fn socketpair(@ptr mut out_fds: [i32]) -> i32 = "ground_unix_socketpair"
+    fn send_fd(sock: i32, fd_to_send: i32, @ptr msg: [u8], len: u64) -> i32 = "ground_unix_send_fd"
+    fn recv_fd(sock: i32, @ptr mut out: [u8], cap: u64, @ptr mut out_fd: [i32]) -> i32 = "ground_unix_recv_fd"
+    fn spawn_with_fd(exe: std.ffi.CStr, @ptr argv_nul: [u8], argv_len: u64, inherit_fd: i32, @ptr mut out_pid: [i32]) -> i32 = "ground_spawn_with_fd"
+    fn waitpid_nonblock(pid: i32, @ptr mut out_status: [i32]) -> i32 = "ground_waitpid_nonblock"
+    fn kill_child(pid: i32, sig: i32) -> i32 = "ground_kill_child"
+}
+
+@derive(std.Eq, std.Show)
+pub struct UnixFdError {
+    pub why: str
+}
+
+/// Non-blocking `recvmsg` result carrying optional received file descriptor (`-1` when none).
+@derive(std.Eq, std.Show)
+pub enum RecvFd {
+    Data { bytes: Vec<u8>, fd: i32 }
+    WouldBlock
+    Eof
+}
+
+/// Non-blocking child status from `waitpid(WNOHANG)`.
+@derive(Copy, std.Eq, std.Show)
+pub enum WaitState {
+    Alive
+    Exited { status: i32 }
+}
+
+/// Service interface for POSIX `AF_UNIX` `socketpair`, `SCM_RIGHTS` FD passing, and inherit-FD child spawning.
+pub shareable service UnixFd {
+    fn socketpair() -> (i32, i32) fails { UnixFdError }
+    fn send_fd(sock: i32, fd_to_send: i32, msg: [u8]) fails { UnixFdError }
+    fn recv_fd(sock: i32, cap: u64) -> RecvFd fails { UnixFdError }
+    fn spawn_with_fd(exe: str, argv: [str], inherit_fd: i32) -> i32 fails { UnixFdError }
+    fn waitpid_nonblock(pid: i32) -> WaitState fails { UnixFdError }
+    fn kill_child(pid: i32, sig: i32) -> bool
+}
+
+/// Live POSIX implementation backed by `blood/ground/sys.c`.
+pub layer Live: UnixFd needs { Sys } {
+    fn socketpair() -> (i32, i32) fails { UnixFdError } {
+        let fds: [i32; 2] = [-1, -1]
+        if Sys.socketpair(mut fds) != 0 {
+            fail UnixFdError { why: "socketpair failed" }
+        }
+        (fds[0], fds[1])
+    }
+
+    fn send_fd(sock: i32, fd_to_send: i32, msg: [u8]) fails { UnixFdError } {
+        let dummy: [u8; 1] = [0]
+        let rc = if msg.len() == 0 {
+            Sys.send_fd(sock, fd_to_send, dummy, 0)
+        } else {
+            Sys.send_fd(sock, fd_to_send, msg, msg.len())
+        }
+        if rc != 0 {
+            fail UnixFdError { why: "sendmsg failed" }
+        }
+    }
+
+    fn recv_fd(sock: i32, cap: u64) -> RecvFd fails { UnixFdError } {
+        if cap == 0 { fail UnixFdError { why: "recv buffer capacity must be > 0" } }
+        let buf = Vec.zeroed_u8(cap)
+        let out_fd: [i32; 1] = [-1]
+        let n = Sys.recv_fd(sock, mut buf.slice_mut(0, cap), cap, mut out_fd)
+        if n == -2 { return .WouldBlock }
+        if n < 0 { fail UnixFdError { why: "recvmsg failed" } }
+        if n == 0 { return .Eof }
+        buf.truncate(n.to_u64())
+        .Data { bytes: buf, fd: out_fd[0] }
+    }
+
+    fn spawn_with_fd(exe: str, argv: [str], inherit_fd: i32) -> i32 fails { UnixFdError } {
+        if exe.is_empty() { fail UnixFdError { why: "executable path is empty" } }
+        let packed = std.bytes.Bytes.new()
+        if argv.len() == 0 {
+            packed.push_str(exe)
+            packed.push_byte(0)
+        } else {
+            for a in argv {
+                let bs = std.bytes.of_str(a)
+                if bs.contains(0u8) { fail UnixFdError { why: "argument contains NUL byte" } }
+                packed.push_bytes(bs)
+                packed.push_byte(0)
+            }
+        }
+        let out_pid: [i32; 1] = [-1]
+        let rc = provide { std.mem.Arena } {
+            let c_exe = std.ffi.CStr.from_str(exe) catch { std.Malformed { .. } => fail UnixFdError { why: "executable path contains NUL byte" } }
+            Sys.spawn_with_fd(c_exe, packed.view_of(), packed.len(), inherit_fd, mut out_pid)
+        }
+        if rc != 0 || out_pid[0] <= 0 {
+            fail UnixFdError { why: "spawn_with_fd failed for $exe" }
+        }
+        out_pid[0]
+    }
+
+    fn waitpid_nonblock(pid: i32) -> WaitState fails { UnixFdError } {
+        let st: [i32; 1] = [0]
+        let rc = Sys.waitpid_nonblock(pid, mut st)
+        if rc < 0 { fail UnixFdError { why: "waitpid failed" } }
+        if rc == 0 { .Alive } else { .Exited { status: st[0] } }
+    }
+
+    fn kill_child(pid: i32, sig: i32) -> bool {
+        Sys.kill_child(pid, sig) == 0
+    }
+}
+
+/// Creates a connected `AF_UNIX` `SOCK_STREAM` socketpair.
+/// Both ends have `FD_CLOEXEC`; `parent` (`.0`) also has `O_NONBLOCK`.
+pub fn socketpair() -> (i32, i32) needs { UnixFd } fails { UnixFdError } {
+    UnixFd.socketpair()?
+}
+
+/// Sends `msg` and optional `fd_to_send` (`>= 0`) atomically over `sock` via `SCM_RIGHTS`.
+pub fn send_fd(sock: i32, fd_to_send: i32, msg: [u8]) needs { UnixFd } fails { UnixFdError } {
+    UnixFd.send_fd(sock, fd_to_send, msg)?
+}
+
+/// Non-blocking `recvmsg` on `sock`, receiving up to `cap` bytes and an optional ancillary FD.
+pub fn recv_fd(sock: i32, cap: u64) -> RecvFd needs { UnixFd } fails { UnixFdError } {
+    UnixFd.recv_fd(sock, cap)?
+}
+
+/// Spawns `exe` with `argv` directly via `fork` + `execv` (zero shell, zero PTY).
+/// Redirects stdin/stdout to `/dev/null`, keeps stderr (fd 2), and clears `FD_CLOEXEC` ONLY on `inherit_fd`.
+pub fn spawn_with_fd(exe: str, argv: [str], inherit_fd: i32) -> i32 needs { UnixFd } fails { UnixFdError } {
+    UnixFd.spawn_with_fd(exe, argv, inherit_fd)?
+}
+
+/// Non-blocking `waitpid(pid, WNOHANG)`.
+pub fn waitpid_nonblock(pid: i32) -> WaitState needs { UnixFd } fails { UnixFdError } {
+    UnixFd.waitpid_nonblock(pid)?
+}
+
+/// Sends POSIX signal `sig` to child `pid`.
+pub fn kill_child(pid: i32, sig: i32) -> bool needs { UnixFd } {
+    UnixFd.kill_child(pid, sig)
+}
+
+test "socketpair and SCM_RIGHTS pass a live FD across AF_UNIX and read/write over it" {
+    provide { Live, std.os.Libc, std.sys.Host } {
+        let (parent, child) = socketpair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(parent))
+            std.os.close_quiet(std.os.from_raw(child))
+        }
+        // Create a second socketpair to simulate an authenticated Rex data stream FD.
+        let (stream_peer, stream_end) = socketpair()?
+        defer std.os.close_quiet(std.os.from_raw(stream_peer))
+
+        // Send attach JSON + stream_end over parent -> child, then immediately close stream_end in parent.
+        let attach = "{\"type\":\"attach\",\"cols\":120,\"rows\":40,\"cell_w\":0,\"cell_h\":0}\n"
+        send_fd(parent, stream_end, std.bytes.of_str(attach))?
+        std.os.close_quiet(std.os.from_raw(stream_end))
+
+        // Child receives JSON message AND the passed FD via SCM_RIGHTS.
+        let got = recv_fd(child, 4096)?
+        let .Data { bytes, fd: recv_stream } = got else { assert false; return }
+        defer if recv_stream >= 0 { std.os.close_quiet(std.os.from_raw(recv_stream)) }
+        assert std.text.from_utf8_lossy(bytes) == attach
+        assert recv_stream >= 0
+
+        // Write from received FD -> read from stream_peer (proves kernel transferred the open file description).
+        send_fd(recv_stream, -1, std.bytes.of_str("pixel-frame-ok"))?
+        let from_peer = recv_fd(stream_peer, 256)?
+        assert from_peer is .Data { bytes: echoed, fd: -1 } && std.text.from_utf8_lossy(echoed) == "pixel-frame-ok"
+
+        // Empty read returns WouldBlock.
+        assert recv_fd(parent, 64)? is .WouldBlock
+    }
+}
+
+test "spawn_with_fd inherits ONLY the designated control FD, communicates over it, and reaps cleanly" {
+    provide { Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-spawn-fd")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let script = "${tmp.path()}/child.sh"
+        std.sys.Fs.write(script, std.bytes.of_str(
+            "#!/bin/sh\nfd=\"$$1\"\nprintf '{\"type\":\"ready\",\"fd\":%s}\\n' \"$$fd\" >&\"$$fd\"\nsleep 10\n"
+        ))?
+        assert ground.programs.run("/bin/chmod", ["+x", script.clone()], 5_000, .None).code == .Some(0u8)
+
+        let (parent, child) = socketpair()?
+        defer std.os.close_quiet(std.os.from_raw(parent))
+
+        let pid = spawn_with_fd(script, [script.clone(), "$child"], child)?
+        // Parent closes child end immediately after spawn.
+        std.os.close_quiet(std.os.from_raw(child))
+        assert pid > 0
+
+        // Poll until child writes its ready line on the inherited FD.
+        let received = ""
+        for _ in 0..100 {
+            match recv_fd(parent, 1024)? {
+                .Data { bytes, .. } => {
+                    received.push(std.text.from_utf8_lossy(bytes))
+                    if received.contains("\n") { break }
+                }
+                .WouldBlock => std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                .Eof => break
+            }
+        }
+        assert received == "{\"type\":\"ready\",\"fd\":$child}\n"
+        assert waitpid_nonblock(pid)? is .Alive
+
+        // SIGTERM + non-blocking waitpid reaps cleanly with zero orphan.
+        assert kill_child(pid, 15)
+        let reaped = false
+        for _ in 0..100 {
+            if waitpid_nonblock(pid)? is .Exited { .. } {
+                reaped = true
+                break
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+        assert reaped
+
+        // Spawning a missing binary fails synchronously with zero zombie.
+        assert (try spawn_with_fd("/no/such/binary-xyz", ["/no/such/binary-xyz"], -1)).is_err()
+    }
+}
+
+test "spawn_with_fd closes unrelated descriptors so parent control pipes never leak to child" {
+    provide { Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-fd-leak")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Create an unrelated pipe without FD_CLOEXEC (like REX_PLUGIN_PIPES inherited from Rex).
+        let (other_a, other_b) = socketpair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(other_a))
+            std.os.close_quiet(std.os.from_raw(other_b))
+        }
+        let (parent, child) = socketpair()?
+        defer std.os.close_quiet(std.os.from_raw(parent))
+
+        // Child checks whether `other_a` is closed (writing to it must fail) while `child` is open.
+        let script = "${tmp.path()}/check-fds.sh"
+        std.sys.Fs.write(script, std.bytes.of_str(
+            "#!/bin/sh\nctrl=\"$$1\"\nleaked=\"$$2\"\nif ( : >&\"$$leaked\" ) 2>/dev/null; then\n  printf 'LEAKED\\n' >&\"$$ctrl\"\nelse\n  printf 'ISOLATED\\n' >&\"$$ctrl\"\nfi\n"
+        ))?
+        assert ground.programs.run("/bin/chmod", ["+x", script.clone()], 5_000, .None).code == .Some(0u8)
+
+        let pid = spawn_with_fd(script, [script.clone(), "$child", "$other_a"], child)?
+        std.os.close_quiet(std.os.from_raw(child))
+
+        let received = ""
+        for _ in 0..100 {
+            match recv_fd(parent, 128)? {
+                .Data { bytes, .. } => {
+                    received.push(std.text.from_utf8_lossy(bytes))
+                    if received.contains("\n") { break }
+                }
+                .WouldBlock => std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                .Eof => break
+            }
+        }
+        assert received == "ISOLATED\n"
+        for _ in 0..100 {
+            if waitpid_nonblock(pid)? is .Exited { .. } { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+    }
+}

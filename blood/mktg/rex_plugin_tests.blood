@@ -1,16 +1,21 @@
-/// Unit tests for the compiled Blood Rex 1.1 external block plugin (`mktg rex-plugin`).
+/// Unit and real-child integration tests for the compiled Blood Rex 1.1
+/// zero-proxy full-pixel plugin supervisor (`mktg rex-plugin`).
 /// Covers:
-///   - Control-pipe handshake, API version mismatch graceful `bye`, and full `welcome`
-///   - All 5 flavor schemas (`radar`, `calendar`, `metrics`, `review`, `door`) & option checks
-///   - Non-sensitive navigation snapshot/restore round-trip & dual-write to `state_dir/blocks/<id>.json`
-///   - Immediate confirmation prompt clearing on stream disconnect (`Gone`) and `block.restore`
-///   - `block.call` RPC dispatch across all 5 flavors on real temp SQLite `marketing.db`
-///   - Security invariant: zero approval/publish/spend RPCs exposed
-///   - `BlockStream` binary framing (`kind=1` input, `kind=2` resize, 17-byte auth header, SGR mouse)
+///   - Control-pipe handshake, API version mismatch graceful `bye`, and rev 69 `welcome`
+///   - Unified 2-flavor offer (`com.moiz.mktg.studio`, `com.moiz.mktg.door`), MIME open claims,
+///     Command Palette actions, option validation, binary resolution, and ZERO approval/publish/spend RPCs
+///   - Non-sensitive state persistence (`project`, `page`, `post_id`, `theme`, `sidebar`) across
+///     `block.snapshot`, `hello.state_dir/blocks/<id>.json`, and `block.restore`
+///   - Real mock `studio` child spawn over `socketpair`, `SCM_RIGHTS` authenticated stream FD handoff,
+///     zero-proxy data transfer, `call`/`reply`/`state`/`detach`/`close`, and zero orphan reaping
+///   - Same-project conflict protection across canonical paths and symlinks
+///   - `com.moiz.mktg.door` full-pixel workspace composition and stream close
+///   - Pending RPC timeout guard so Rex never hangs when a child is silent
 namespace mktg.rex_plugin
 
 priv const TEST_BLOCK_1: str = "block:01950000-0000-7000-8000-000000000001"
 priv const TEST_BLOCK_2: str = "block:01950000-0000-7000-8000-000000000002"
+priv const TEST_BLOCK_3: str = "block:01950000-0000-7000-8000-000000000003"
 priv const TEST_SECRET_B64: str = "AAAAAAAAAAAAAAAAAAAAAA"
 
 priv fn make_pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
@@ -40,53 +45,146 @@ priv fn read_nonblock_lines(fd: i32) -> Vec<str> needs { std.os.Libc } {
     out
 }
 
-priv fn seed_test_project(root: str) needs { ground.cmem.CMemory, ground.db.Sqlite, core.tables.Steps, std.sys.Fs } fails { core.Refusal, ground.db.Error, std.sys.IoError } {
-    ground.files.make_folder("$root/brand", 0o755)?
-    ground.files.write_whole("$root/brand/voice-profile.md", "# Voice\nDirect and crisp.\n")?
-    ground.files.write_whole("$root/clip.mp4", "fake-mp4-bytes")?
-    ground.files.write_whole("$root/hero.png", "fake-png-bytes")?
-    ground.files.write_whole("$root/notes.txt", "plain text file")?
-    ground.files.make_folder("$root/.seo", 0o755)?
-    ground.files.write_whole("$root/.seo/settings.json", "{\"site\":\"harbor.coffee\",\"country\":\"US\",\"searches\":[\"specialty coffee\",\"pour over guide\"]}")?
-    ground.files.make_folder("$root/.aeo", 0o755)?
-    ground.files.write_whole("$root/.aeo/program.json", "{\"version\":1,\"agreed\":{\"questions\":[{\"id\":\"q1\",\"text\":\"Best specialty coffee?\"}],\"engines\":[\"chatgpt\",\"perplexity\"]}}")?
-
-    let db_path = "$root/marketing.db"
-    provide { ground.db.Db.Open(db_path) } {
-        core.tables.bring_up()?
-        let _ = core.sql.run(
-            "INSERT INTO posts (id, title, status, due_at, rev, agent, media, created_at, updated_at) VALUES (1, 'Launch Trailer', 'needs_you', '2026-12-28T15:00:00.000Z', 1, 'codex', '[{\"path\":\"clip.mp4\",\"kind\":\"video\",\"alt\":\"trailer\"}]', '2026-12-27T10:00:00.000Z', '2026-12-27T10:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO post_versions (post_id, platform, position, text, edited_by, updated_at) VALUES (1, 'x', 0, 'Fresh trailer draft for launch day.', 'agent', '2026-12-27T10:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO posts (id, title, status, due_at, rev, agent, media, created_at, updated_at) VALUES (2, 'Brew Guide Carousel', 'scheduled', '2026-12-29T18:30:00.000Z', 2, 'codex', '[{\"path\":\"hero.png\",\"kind\":\"image\",\"alt\":\"hero\"}]', '2026-12-27T11:00:00.000Z', '2026-12-27T11:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO post_versions (post_id, platform, position, text, edited_by, updated_at) VALUES (2, 'linkedin', 0, 'Step-by-step pour over notes.', 'agent', '2026-12-27T11:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO agent_presence (agent, doing, listening, last_seen_at) VALUES ('codex', 'Drafting Q1 launch thread', 2, '2026-12-27T12:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO cmo_terms (agent, app, since) VALUES ('codex', 'Codex', '2026-12-27T09:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (2, 'linkedin', 'likes', 142, '2026-12-27T12:00:00.000Z')"
-            []
-        )?
-        let _ = core.sql.run(
-            "INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (2, 'linkedin', 'views', 4850, '2026-12-27T12:00:00.000Z')"
-            []
-        )?
+priv fn drain_fd(fd: i32) -> str needs { std.os.Libc } {
+    std.os.fcntl_nonblocking(fd, true) ?? ()
+    let raw = std.bytes.Bytes.new()
+    let buf: [u8; 65536] = [0; 65536]
+    for _ in 0..8 {
+        let n = std.os.Libc.read(fd, mut buf[..]) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        raw.push_bytes(buf[..][0..n.to_u64()])
     }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let py = std.sys.which("python3", .BinaryOnly) ?? "/usr/bin/python3"
+    let path = "$dir/mock-studio"
+    let script = std.text.join([
+        "#!$py"
+        "import array, json, os, socket, sys"
+        "args = sys.argv[1:]"
+        "ctrl_fd = -1"
+        "project = ''"
+        "page = 'home'"
+        "theme = 'auto'"
+        "sidebar = True"
+        "i = 0"
+        "while i < len(args):"
+        "    a = args[i]"
+        "    if a == '--rex-ctrl-fd' and i + 1 < len(args):"
+        "        ctrl_fd = int(args[i + 1]); i += 2"
+        "    elif a == '--project' and i + 1 < len(args):"
+        "        project = args[i + 1]; i += 2"
+        "    elif a == '--page' and i + 1 < len(args):"
+        "        page = args[i + 1].lstrip('/') or 'home'; i += 2"
+        "    elif a == '--night':"
+        "        theme = 'night'; i += 1"
+        "    elif a == '--day':"
+        "        theme = 'day'; i += 1"
+        "    elif a == '--no-sidebar':"
+        "        sidebar = False; i += 1"
+        "    else:"
+        "        i += 1"
+        "sock = socket.fromfd(ctrl_fd, socket.AF_UNIX, socket.SOCK_STREAM)"
+        "os.close(ctrl_fd)"
+        "def send(obj):"
+        "    try:"
+        "        sock.sendall((json.dumps(obj, separators=(',', ':')) + '\\n').encode('utf-8'))"
+        "    except OSError:"
+        "        sys.exit(0)"
+        "send({'type': 'ready', 'version': '0.12.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
+        "buf = b''"
+        "stream_sock = None"
+        "detached = 0"
+        "while True:"
+        "    data, ancdata, flags, addr = sock.recvmsg(4096, socket.CMSG_SPACE(16))"
+        "    fds = []"
+        "    for lvl, typ, cdata in ancdata:"
+        "        if lvl == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:"
+        "            arr = array.array('i')"
+        "            arr.frombytes(cdata[:len(cdata) - (len(cdata) % arr.itemsize)])"
+        "            fds.extend(arr)"
+        "    if not data:"
+        "        break"
+        "    buf += data"
+        "    while b'\\n' in buf:"
+        "        raw, buf = buf.split(b'\\n', 1)"
+        "        if not raw:"
+        "            continue"
+        "        msg = json.loads(raw.decode('utf-8'))"
+        "        t = msg.get('type')"
+        "        if t == 'attach':"
+        "            if stream_sock is not None:"
+        "                stream_sock.close(); stream_sock = None"
+        "            if fds:"
+        "                fd = fds.pop(0)"
+        "                stream_sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)"
+        "                os.close(fd)"
+        "                payload = ('FULLPIXEL:' + str(msg['cols']) + 'x' + str(msg['rows'])).encode('utf-8')"
+        "                stream_sock.sendall(payload)"
+        "        elif t == 'detach':"
+        "            detached += 1"
+        "            if stream_sock is not None:"
+        "                stream_sock.close(); stream_sock = None"
+        "        elif t == 'call':"
+        "            cid = msg['id']"
+        "            m = msg['method']"
+        "            cargs = msg.get('args') or {}"
+        "            if m == 'navigate':"
+        "                if 'page' in cargs: page = str(cargs['page'])"
+        "                if 'sidebar' in cargs: sidebar = bool(cargs['sidebar'])"
+        "                pid_val = int(cargs.get('post', 0) or 0)"
+        "                send({'type': 'state', 'project': project, 'page': page, 'post_id': pid_val, 'theme': theme, 'sidebar': sidebar})"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'page': page, 'post_id': pid_val, 'sidebar': sidebar}})"
+        "            elif m == 'status':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'project': project, 'page': page, 'theme': theme, 'sidebar': sidebar, 'detached': detached, 'attached': stream_sock is not None}})"
+        "            elif m == 'jump_to':"
+        "                sec = float(cargs.get('sec', -1))"
+        "                if sec < 0:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': False, 'code': 'invalid_input', 'message': 'sec must be >= 0'})"
+        "                else:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'sec': sec}})"
+        "            else:"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'method': m}})"
+        "        elif t == 'close':"
+        "            if stream_sock is not None: stream_sock.close()"
+        "            sock.close()"
+        "            sys.exit(0)"
+        "    for extra in fds:"
+        "        os.close(extra)"
+    ], "\n")
+    std.sys.Fs.write(path, std.bytes.of_str("$script\n"))?
+    assert ground.programs.run("/bin/chmod", ["+x", path.clone()], 5_000, .None).code == .Some(0u8)
+    path
+}
+
+priv fn write_silent_studio(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/silent-studio"
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\nsleep 30\n"))?
+    assert ground.programs.run("/bin/chmod", ["+x", path.clone()], 5_000, .None).code == .Some(0u8)
+    path
+}
+
+priv fn pump_until(
+    mut host: HostSupervisor
+    mut plugin: Plugin
+    from_plugin: i32
+    needle: str
+    max_ms: u64
+    mut acc: Vec<str>
+) -> bool needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    let deadline = std.perf.now_ns() + max_ms * 1_000_000
+    while std.perf.now_ns() < deadline {
+        let now = std.perf.now_ns()
+        host.tick(mut plugin, now)
+        let msg = plugin.next(now + 20_000_000)
+        let alive = host.step(mut plugin, move msg, std.perf.now_ns())
+        for l in read_nonblock_lines(from_plugin) { acc.push(l.clone()) }
+        if !needle.is_empty() && acc.any({ l => l.contains(needle) }) { return true }
+        if !alive { return false }
+    }
+    false
 }
 
 test "handshake sends graceful bye on Rex API revision mismatch and welcome on rev 69" {
@@ -112,7 +210,7 @@ test "handshake sends graceful bye on Rex API revision mismatch and welcome on r
         assert old_lines[0].contains("\"type\":\"bye\"")
         assert old_lines[0].contains("64")
 
-        // 2. Current API revision (69) succeeds and emits welcome with all 5 flavors.
+        // 2. Current API revision (69) succeeds and emits unified 2-flavor welcome.
         let (to_ok, in_ok) = make_pair()?
         let (from_ok, out_ok) = make_pair()?
         defer {
@@ -121,19 +219,12 @@ test "handshake sends graceful bye on Rex API revision mismatch and welcome on r
         }
         write_line(to_ok, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"/tmp/s\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"/tmp/d.sock\"}")
         let plugin = Plugin.over(in_ok, out_ok, mktg_offer()) catch { Refused { .. } => { assert false; return } }
-        // Drain welcome from the 8 KiB macOS unix_pair buffer before queueing ping + shutdown on the same thread.
-        let welcome_raw = std.bytes.Bytes.new()
-        std.os.fcntl_nonblocking(from_ok, true) ?? ()
-        let rbuf: [u8; 65536] = [0; 65536]
-        for _ in 0..8 {
-            let n = std.os.Libc.read(from_ok, mut rbuf[..]) catch { std.os.Errno { .. } => 0 }
-            if n <= 0 { break }
-            welcome_raw.push_bytes(rbuf[..][0..n.to_u64()])
-        }
-        let welcome_text = std.text.from_utf8_lossy(welcome_raw.view_of())
+        let welcome_text = drain_fd(from_ok)
         assert welcome_text.contains("\"type\":\"welcome\"")
         assert welcome_text.contains("\"api_revision\":69")
         assert welcome_text.contains("\"name\":\"com.moiz.mktg\"")
+        assert welcome_text.contains("\"name\":\"studio\"")
+        assert welcome_text.contains("\"name\":\"door\"")
         write_line(to_ok, "{\"type\":\"ping\",\"id\":7}")
         write_line(to_ok, "{\"type\":\"shutdown\"}")
         let end_msg = plugin.next(std.perf.now_ns() + 200_000_000)
@@ -146,97 +237,120 @@ test "handshake sends graceful bye on Rex API revision mismatch and welcome on r
     }
 }
 
-test "offer declares all 5 flavors, review drop/open claims, option validation, and zero approval or spend bypass RPCs" {
+test "offer declares ONLY studio and door flavors, MIME open claims, Command Palette actions, option checks, and ZERO approval or spend RPCs" {
     let offer = mktg_offer()
     let raw = welcome_json(offer)
-    // Verify valid JSON and zero em dashes.
-    let parsed = std.json.decode_value_bytes(std.bytes.of_str(raw), 64)?
-    let _ = parsed
+    let _ = std.json.decode_value_bytes(std.bytes.of_str(raw), 64)?
     assert !raw.contains("\u{2014}")
 
-    // Verify all 5 flavors exist.
-    assert offer.flavors.len() == 5
+    // ONLY two clean flavors: studio and door (all legacy ANSI TUI flavors are gone).
+    assert offer.flavors.len() == 2
     let names: Vec<str> = [f.name.clone() for f in offer.flavors]
-    assert names == ["radar", "calendar", "metrics", "review", "door"]
+    assert names == ["studio", "door"]
+    assert kind_from_flavor("com.moiz.mktg.studio") == .Some(.Studio)
+    assert kind_from_flavor("com.moiz.mktg.door") == .Some(.Door)
+    assert kind_from_flavor("com.moiz.mktg.radar") is .None
+    assert kind_from_flavor("com.moiz.mktg.calendar") is .None
+    assert kind_from_flavor("com.moiz.mktg.metrics") is .None
+    assert kind_from_flavor("com.moiz.mktg.review") is .None
 
-    // Review declares drop: ["file"] and open MIME handler.
-    let review = offer.flavors[3]
-    assert review.drop == ["file"]
-    assert review.open.len() == 1
-    assert raw.contains("\"drop\":[\"file\"]")
-    assert raw.contains("\"video/*\"")
+    // Studio flavor declares drop: ["file"] and exact video/image MIME open claims.
+    let studio = offer.flavors[0]
+    assert studio.drop == ["file"]
+    assert studio.open.len() == 1
+    assert studio.open[0].rank == "fallback" && studio.open[0].many
+    for mime in ["video/mp4", "video/quicktime", "video/webm", "image/png", "image/jpeg", "image/webp", "image/gif"] {
+        assert studio.open[0].types.contains(mime)
+        assert raw.contains("\"$mime\"")
+    }
 
-    // Security invariant: zero approve/publish/spend/send bypass methods in offer.
+    // Command Palette actions on navigate cover all 8 primary Marketing Studio destinations.
+    for title in [
+        "Marketing Studio: Home"
+        "Marketing Studio: Review"
+        "Marketing Studio: Calendar"
+        "Marketing Studio: Command Center"
+        "Marketing Studio: Leads"
+        "Marketing Studio: Made for you"
+        "Marketing Studio: Brand"
+        "Marketing Studio: Accounts"
+    ] {
+        assert raw.contains(title)
+    }
+
+    // Security invariant: ZERO approval, publish, send, or spend RPCs in welcome_json or offer methods.
     let forbidden: [str; 9] = ["approve", "post.approve", "publish", "send", "spend", "yes", "confirm", "pay", "outbox_send"]
     for m in offer.methods {
         let low = std.text.lower(m.name)
         for bad in forbidden {
             assert low != bad && !low.contains("approve") && !low.contains("publish") && !low.contains("spend")
+            assert !is_studio_method(bad)
         }
     }
 
     // Option validation checks.
-    assert wrong_options(offer.flavors[0].options, "{\"project\":\"/tmp/p\",\"theme\":\"night\"}")? == ""
-    assert !wrong_options(offer.flavors[0].options, "{\"bogus\":true}")?.is_empty()
-    assert !wrong_options(offer.flavors[2].options, "{\"tab\":\"unknown\"}")?.is_empty()
-    assert !wrong_options(offer.flavors[3].options, "{\"post_id\":\"not-int\"}")?.is_empty()
-    assert wrong_options(offer.flavors[3].options, "{\"post_id\":42}")? == ""
+    assert wrong_options(studio.options, "{\"project\":\"/tmp/p\",\"page\":\"/posts/21\",\"post\":21,\"theme\":\"night\",\"sidebar\":false}")? == ""
+    assert !wrong_options(studio.options, "{\"bogus\":true}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"theme\":\"neon\"}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"post\":\"not-int\"}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"sidebar\":\"yes\"}")?.is_empty()
 
-    // REX_PLUGIN_PIPES parsing rejects stdin/stdout/stderr (<= 2).
+    // REX_PLUGIN_PIPES + 17-byte stream header helpers.
     assert parse_pipes_env("3,4") == .Some((3, 4))
     assert parse_pipes_env("0,1").is_none()
     assert parse_pipes_env("2,5").is_none()
     assert parse_pipes_env("bad").is_none()
+    let .Some(head) = build_stream_header(TEST_SECRET_B64) else { assert false; return }
+    assert head.len() == 17 && head[0] == 1
+    assert build_stream_header("too-short").is_none()
 }
 
-test "snapshot and restore preserve non-sensitive nav state, omit drafts and secrets, and clear confirmation prompts" {
-    provide { std.os.Libc, std.sys.Host, std.sys.FsSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+test "binary resolution prefers MKTG_STUDIO_BIN, then sibling studio, then unified real self_path with studio argv0" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-bin-resolve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bin_dir = "${tmp.path()}/bin"
+        ground.files.make_folder(bin_dir, 0o755)?
+        let mktg_path = "$bin_dir/mktg"
+        let studio_path = "$bin_dir/studio"
+        let custom_path = "${tmp.path()}/custom-studio"
+        std.sys.Fs.write(mktg_path, std.bytes.of_str("bin"))?
+        std.sys.Fs.write(custom_path, std.bytes.of_str("bin"))?
+
+        // 1. MKTG_STUDIO_BIN override wins.
+        assert resolve_studio_binary_with(custom_path, mktg_path, tmp.path()) == custom_path
+        // 2. Without sibling studio, falls back to real(self_path).
+        let self_resolved = resolve_studio_binary_with("", mktg_path, tmp.path())
+        assert self_resolved == ground.files.real(mktg_path)
+        // Unified binary named `mktg` gets argv[0] = "studio" so Studio flag parser activates.
+        let unified_argv = build_studio_argv(self_resolved, 7, PersistedStudioState {
+            project: "/work/shop", page: "review", post_id: 21, theme: "night", sidebar: false
+        })
+        assert unified_argv == ["studio", "--rex-block", "--rex-ctrl-fd", "7", "--project", "/work/shop", "--page", "/posts/21", "--night", "--no-sidebar"]
+
+        // 3. When sibling `studio` exists beside `real(self_path)`, prefers sibling `studio`.
+        std.sys.Fs.write(studio_path, std.bytes.of_str("bin"))?
+        let sib_resolved = resolve_studio_binary_with("", mktg_path, tmp.path())
+        assert sib_resolved == ground.files.real(studio_path)
+        let sib_argv = build_studio_argv(sib_resolved, 9, PersistedStudioState {
+            project: "/work/shop", page: "calendar", post_id: 0, theme: "day", sidebar: true
+        })
+        assert sib_argv == [sib_resolved, "--rex-block", "--rex-ctrl-fd", "9", "--project", "/work/shop", "--page", "/calendar", "--day"]
+    }
+}
+
+test "snapshot and restore preserve non-sensitive studio state and round-trip dual-write files" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("mktg-rex-snap")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let project = "${tmp.path()}/shop"
-        let home = "${tmp.path()}/home"
-        ground.files.make_folder(project, 0o755)?
-        ground.files.make_folder(home, 0o755)?
-        seed_test_project(project)?
-
-        let inst = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "sess-1", kind: .Metrics, options: "{\"project\":${std.json.encode(project)},\"tab\":\"seo\",\"range\":\"7d\",\"theme\":\"day\"}", fallback_project: project.clone(), home: home.clone() })
-        inst.selected_post = 2
-        inst.date = "2026-12-29"
-        inst.filter = "scheduled"
-        inst.confirm_prompt = .Some("Confirm sensitive action?")
-        inst.note = "transient note"
-
-        let saved = inst.serialize_state()
-        assert saved.contains("\"tab\":\"seo\"")
-        assert saved.contains("\"range\":\"7d\"")
-        assert saved.contains("\"theme\":\"day\"")
-        assert saved.contains("\"selected_post\":2")
-        assert saved.contains("\"date\":\"2026-12-29\"")
-        // Sensitive or transient content must NEVER be serialized.
-        assert !saved.contains("Confirm sensitive")
-        assert !saved.contains("Fresh trailer draft")
-        assert !saved.contains("transient note")
-        assert !saved.contains("token") && !saved.contains("secret")
-
-        // Stream disconnect immediately clears confirmation prompt.
-        inst.on_stream_disconnect()
-        assert inst.confirm_prompt is .None
-
-        // Restore brings back nav state and guarantees confirmation prompt is cleared.
-        let restored = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "sess-1", kind: .Metrics, options: "{}", saved_state: saved.clone(), fallback_project: project.clone(), home: home.clone() })
-        assert restored.tab == "seo"
-        assert restored.range == "7d"
-        assert restored.theme == "day"
-        assert restored.selected_post == 2
-        assert restored.date == "2026-12-29"
-        assert restored.filter == "scheduled"
-        assert restored.confirm_prompt is .None
-
-        // End-to-end dual-write over control pipes (`block.snapshot` + `hello.state_dir/blocks/<id>.json` -> `block.restore`).
         let state_dir = "${tmp.path()}/plugin-state"
         let snap_dir = "${tmp.path()}/rex-snap"
+        ground.files.make_folder(project, 0o755)?
         ground.files.make_folder(state_dir, 0o755)?
         ground.files.make_folder(snap_dir, 0o755)?
+        let mock = write_mock_studio(tmp.path())?
+
         let (to_p, in_p) = make_pair()?
         let (from_p, out_p) = make_pair()?
         defer {
@@ -245,118 +359,302 @@ test "snapshot and restore preserve non-sensitive nav state, omit drafts and sec
         }
         write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":${std.json.encode(state_dir)},\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
         let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
-        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"metrics\",\"options\":{\"tab\":\"seo\"}}")
-        let created = plugin.next(std.perf.now_ns() + 200_000_000)
-        assert created is .Create { request: 1, .. }
-        plugin.remember(TEST_BLOCK_1, saved)
-        plugin.accept(1)
-        write_line(to_p, "{\"type\":\"block.snapshot\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"dir\":${std.json.encode(snap_dir)}}")
-        let _ = plugin.next(std.perf.now_ns() + 50_000_000)
-        // Both Rex's snapshot file AND plugin's own atomic state file must exist with matching state.
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"calendar\",\"theme\":\"night\",\"sidebar\":false}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 2_000, mut out_lines)
+
+        // Navigate live so child sends a state update (page=leads, post_id=42, sidebar=true).
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"navigate\",\"args\":{\"page\":\"leads\",\"post\":42,\"sidebar\":true}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 2_000, mut out_lines)
+
+        // Take a Rex snapshot and verify dual-write to both snap_dir/state.json and state_dir/blocks/<id>.json.
+        write_line(to_p, "{\"type\":\"block.snapshot\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"dir\":${std.json.encode(snap_dir)}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 2_000, mut out_lines)
+
         let snap_text = (try std.sys.Fs.read_text("$snap_dir/state.json")).ok() ?? ""
-        let own_path = own_state_path(state_dir, TEST_BLOCK_1)
-        let own_text = (try std.sys.Fs.read_text(own_path)).ok() ?? ""
+        let own_text = (try std.sys.Fs.read_text(own_state_path(state_dir, TEST_BLOCK_1))).ok() ?? ""
+        assert snap_text == own_text && !snap_text.is_empty()
+        assert snap_text.contains("\"page\":\"leads\"")
+        assert snap_text.contains("\"post_id\":42")
+        assert snap_text.contains("\"theme\":\"night\"")
+        assert snap_text.contains("\"sidebar\":true")
+        assert !snap_text.contains("token") && !snap_text.contains("secret")
 
-        // `block.restore` loads state back cleanly.
-        write_line(to_p, "{\"type\":\"block.restore\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"metrics\",\"options\":{},\"dir\":${std.json.encode(snap_dir)}}")
-        let rest_msg = plugin.next(std.perf.now_ns() + 200_000_000)
-        plugin.accept(3)
+        // Restore the block passing original creation options: saved state (leads, post 42, sidebar true) must win!
+        write_line(to_p, "{\"type\":\"block.restore\",\"id\":4,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"calendar\",\"theme\":\"night\",\"sidebar\":false},\"dir\":${std.json.encode(snap_dir)}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":4", 2_000, mut out_lines)
+        assert host.blocks.len() == 1
+        assert host.blocks[0].state.page == "leads"
+        assert host.blocks[0].state.post_id == 42
+        assert host.blocks[0].state.theme == "night"
+        assert host.blocks[0].state.sidebar
+
+        host.shutdown_all(mut plugin)
         Plugin.close(move plugin)
-        assert snap_text == saved && own_text == saved
-        assert rest_msg is .Restore { state, .. } && state == saved
     }
 }
 
-test "block.call RPC dispatch works across all 5 flavors on real SQLite marketing.db" {
-    provide { std.os.Libc, std.sys.Host, std.sys.FsSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
-        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-rpc")?
+test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zero-proxy write, call/reply/state, detach, and clean close" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-e2e")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let project = "${tmp.path()}/Harbor Coffee"
-        let home = "${tmp.path()}/home"
+        let project = "${tmp.path()}/harbor"
+        let state_dir = "${tmp.path()}/state"
+        // Keep AF_UNIX socket path well under macOS 104-byte sun_path limit regardless of TMPDIR length.
+        let data_sock = "/tmp/mktg-rx-${std.perf.now_ns() % 1_000_000_000}.sock"
+        std.sys.Fs.remove(data_sock) ?? ()
         ground.files.make_folder(project, 0o755)?
-        ground.files.make_folder(home, 0o755)?
-        seed_test_project(project)?
-        let now = std.perf.now_ns()
-        let opts = "{\"project\":${std.json.encode(project)}}"
+        ground.files.make_folder(state_dir, 0o755)?
+        let mock = write_mock_studio(tmp.path())?
 
-        // 1. Radar: status, focus, open_preview, refresh, render.
-        let radar = BlockInstance.create(CreateSpec { id: TEST_BLOCK_1, session: "s1", kind: .Radar, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
-        assert radar.handle_call("status", "{}", now) is .Ok { json } && json.contains("\"pending\":1") && json.contains("\"scheduled\":1") && json.contains("\"cmo\":\"codex\"")
-        assert radar.handle_call("focus", "{\"target\":\"calendar\"}", now) is .Ok { json } && json.contains("\"selected\":\"calendar\"")
-        assert radar.handle_call("open_preview", "{\"target\":\"review\"}", now) is .Ok { json } && json.contains("\"opened\":true")
-        assert radar.handle_call("approve", "{}", now) is .Err { code: "not_supported", .. }
-        let radar_vt = radar.render(80, 28)
-        assert radar_vt.contains("Harbor Coffee") && radar_vt.contains("1 post needs you") && !radar_vt.contains("\u{2014}")
-
-        // 2. Calendar: goto_date, filter, focus_post, media/video badges.
-        let cal = BlockInstance.create(CreateSpec { id: TEST_BLOCK_2, session: "s1", kind: .Calendar, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
-        assert cal.handle_call("goto_date", "{\"date\":\"2026-12-28\"}", now) is .Ok { json } && json.contains("\"date\":\"2026-12-28\"")
-        assert cal.handle_call("filter", "{\"platform\":\"x\"}", now) is .Ok { json } && json.contains("\"filtered_posts\":1")
-        assert cal.handle_call("focus_post", "{\"id\":1}", now) is .Ok { json } && json.contains("\"selected_post\":1")
-        let cal_vt = cal.render(80, 24)
-        assert cal_vt.contains("Launch Trailer") && cal_vt.contains("[VID]")
-
-        // 3. Metrics: tab, range, refresh, sparklines.
-        let met = BlockInstance.create(CreateSpec { id: "block:m1", session: "s1", kind: .Metrics, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
-        assert met.handle_call("status", "{}", now) is .Ok { json } && json.contains("\"total_likes\":142") && json.contains("\"total_views\":4850")
-        assert met.handle_call("tab", "{\"tab\":\"seo\"}", now) is .Ok { json } && json.contains("\"tab\":\"seo\"") && json.contains("\"seo_searches\":2")
-        assert met.handle_call("range", "{\"range\":\"7d\"}", now) is .Ok { json } && json.contains("\"range\":\"7d\"")
-        let met_vt = met.render(80, 24)
-        assert met_vt.contains("harbor.coffee") && met_vt.contains("7d")
-
-        // 4. Review: select_post, jump_to, highlight, drop (file staging), open (MIME handler).
-        let rev = BlockInstance.create(CreateSpec { id: "block:r1", session: "s1", kind: .Review, options: opts.clone(), fallback_project: project.clone(), home: home.clone() })
-        assert rev.handle_call("select_post", "{\"id\":2}", now) is .Ok { json } && json.contains("\"selected_post\":2")
-        assert rev.handle_call("jump_to", "{\"sec\":12.5}", now) is .Ok { json } && json.contains("\"jump_sec\":12.50")
-        assert rev.handle_call("highlight", "{\"target\":\"h1\",\"note\":\"Check contrast\"}", now) is .Ok { json } && json.contains("\"target\":\"h1\"")
-        let drop_args = "{\"items\":[{\"kind\":\"file\",\"name\":\"clip.mp4\",\"mime\":\"video/mp4\",\"path\":${std.json.encode("$project/clip.mp4")}}]}"
-        assert rev.handle_call("drop", drop_args, now) is .Ok { json: "{}" }
-        assert rev.staged.len() == 1 && rev.staged[0].kind == "video"
-        let open_img = "{\"items\":[{\"kind\":\"file\",\"name\":\"hero.png\",\"mime\":\"image/png\",\"path\":${std.json.encode("$project/hero.png")}}],\"index\":0}"
-        assert rev.handle_call("open", open_img, now) is .Ok { json: "{}" }
-        assert rev.staged.len() == 2
-        let open_txt = "{\"items\":[{\"kind\":\"file\",\"name\":\"notes.txt\",\"mime\":\"text/plain\",\"path\":${std.json.encode("$project/notes.txt")}}],\"index\":0}"
-        assert rev.handle_call("open", open_txt, now) is .Ok { json } && json.contains("\"declined\":true")
-        let rev_vt = rev.render(80, 28)
-        assert rev_vt.contains("Brew Guide Carousel") && rev_vt.contains("clip.mp4")
-
-        // 5. Door: compose all 4 multi-pane layouts.
-        let door = BlockInstance.create(CreateSpec { id: "block:d1", session: "s1", kind: .Door, options: opts, fallback_project: project, home })
-        for op in ["workspace", "review_split", "brand_files", "cmo_attach"] {
-            assert door.handle_call("compose", "{\"op\":\"$op\"}", now) is .Ok { json } && json.contains("\"op\":\"$op\"") && json.contains("\"panes\":[")
+        // Bind a real AF_UNIX server pretending to be Rex's `data_endpoint`.
+        let listener = std.sys.Unix.listen(data_sock, 8)?
+        defer {
+            std.os.close_quiet(move listener)
+            std.sys.Fs.remove(data_sock) ?? ()
         }
-        assert door.handle_call("compose", "{\"op\":\"unknown\"}", now) is .Err { code: "invalid_input", .. }
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":${std.json.encode(state_dir)},\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":${std.json.encode(data_sock)}}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        // 1. block.create spawns mock studio child and replies immediately.
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":10,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"review\",\"theme\":\"night\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":10", 2_000, mut out_lines)
+        let child_pid = host.blocks[0].pid
+        assert child_pid > 0
+
+        // Wait for child `ready` message to arrive over parent_ctrl via Plugin.next().
+        let ready_deadline = std.perf.now_ns() + 2_000_000_000
+        while !host.blocks[0].ready && std.perf.now_ns() < ready_deadline {
+            let msg = plugin.next(std.perf.now_ns() + 20_000_000)
+            let _ = host.step(mut plugin, move msg, std.perf.now_ns())
+        }
+        assert host.blocks[0].ready
+
+        // 2. terminal.open triggers direct dial -> 17-byte auth header -> SCM_RIGHTS attach -> close in parent!
+        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":11,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":120,\"rows\":40}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":11", 2_000, mut out_lines)
+
+        // Accept the connection on Rex's mock data_endpoint and read auth header + child's direct pixel write!
+        let srv_fd = match (try std.sys.Unix.accept(listener)) {
+            .Ok(accepted) => std.os.into_raw(move accepted)
+            .Err(_) => {
+                host.shutdown_all(mut plugin)
+                Plugin.close(move plugin)
+                assert false
+                return
+            }
+        }
+        defer std.os.close_quiet(std.os.from_raw(srv_fd))
+        std.os.fcntl_nonblocking(srv_fd, true) ?? ()
+        let received = std.bytes.Bytes.new()
+        let rbuf: [u8; 256] = [0; 256]
+        for _ in 0..100 {
+            let n = std.os.Libc.read(srv_fd, mut rbuf[..]) catch { std.os.Errno { .. } => -1 }
+            if n > 0 {
+                received.push_bytes(rbuf[..][0..n.to_u64()])
+                if received.len() >= 33 { break }
+            } else {
+                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            }
+        }
+        // First 17 bytes: [0x01] + 16 zero bytes from TEST_SECRET_B64.
+        assert received.len() >= 17
+        assert received.view_of()[0] == 1
+        for k in 1..17 { assert received.view_of()[k] == 0 }
+        // Remaining bytes came DIRECTLY from mock studio child over the transferred FD!
+        let child_payload = std.text.from_utf8_lossy(received.view_of()[17..received.len()])
+        assert child_payload == "FULLPIXEL:120x40"
+
+        // 3. Forwarded block.call (ok + error) and forbidden method refusal.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":12,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"navigate\",\"args\":{\"page\":\"calendar\",\"sidebar\":false}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":12", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":12") && l.contains("\"page\":\"calendar\"") && l.contains("\"sidebar\":false") })
+        assert host.blocks[0].state.page == "calendar" && !host.blocks[0].state.sidebar
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":13,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"jump_to\",\"args\":{\"sec\":-5}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":13", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":13") && l.contains("\"code\":\"invalid_input\"") })
+
+        // Security gate: approve/publish/spend are NEVER forwarded.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":14,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"approve\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":14", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":14") && l.contains("\"code\":\"not_supported\"") })
+
+        // 4. data.cancel sends detach to child + data.closed to Rex, while child stays alive!
+        write_line(to_p, "{\"type\":\"data.cancel\",\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"data.closed\"", 2_000, mut out_lines)
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":15,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"status\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":15", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":15") && l.contains("\"detached\":1") && l.contains("\"attached\":false") })
+
+        // 5. block.close sends close to child and reaps PID with ZERO orphans!
+        write_line(to_p, "{\"type\":\"block.close\",\"id\":16,\"block_id\":\"$TEST_BLOCK_1\"}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":16", 2_000, mut out_lines)
+        assert host.blocks.is_empty()
+        // Child PID must already be reaped (kill(pid, 0) returns false / ESRCH).
+        assert !ground.unix_fd.kill_child(child_pid, 0)
+
+        Plugin.close(move plugin)
     }
 }
 
-test "BlockStream binary framing handles fragmented kind=1 input, kind=2 resize, 17-byte token header, and SGR mouse" {
-    // 17-byte auth header: [0x01] + 16 decoded bytes from base64url_nopad token.
-    let .Some(head) = build_stream_header(TEST_SECRET_B64) else { assert false; return }
-    assert head.len() == 17 && head[0] == 1
-    assert build_stream_header("too-short").is_none()
+test "same-project conflict protection refuses duplicate studio block cleanly while allowing door and post-close recreate" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-conflict")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/brand-shop"
+        let alias = "${tmp.path()}/brand-link"
+        ground.files.make_folder(project, 0o755)?
+        std.sys.Fs.symlink(project, alias)?
+        let mock = write_mock_studio(tmp.path())?
 
-    // Fragmented frames across reads: kind=1 ("jk") + kind=2 (100x35, cell 18x40).
-    let s = BlockStream.stream(80, 24)
-    s.lead(head.view_of())
-    assert s.next() is .Some(.Size { columns: 80, rows: 24, .. })
-    assert s.feed([1u8, 0, 0, 0])
-    assert s.pending.is_empty()
-    assert s.feed([2u8, 106, 107, 2, 0, 0, 0, 16, 0, 0, 0, 100, 0, 0, 0, 35, 0, 0, 0, 18, 0, 0, 0, 40])
-    assert s.next() is .Some(.Bytes { data }) && std.bytes.eq(data, "jk")
-    assert s.next() is .Some(.Size { columns: 100, rows: 35, cell_w: 18, cell_h: 40 })
-    assert s.columns == 100 && s.rows == 35 && s.cell_w == 18 && s.cell_h == 40
-    // Oversized frame is rejected safely.
-    assert !s.feed([1u8, 255, 255, 255, 255])
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
 
-    // SGR mouse press/move/wheel + arrow + key decoding.
-    let events = parse_vt_input(std.bytes.of_str("\u{1b}[<0;12;5M\u{1b}[<35;14;6M\u{1b}[B\r"))
-    assert events.len() == 4
-    assert events[0] == .Mouse(MouseEvent { kind: "press", button: "left", x: 12, y: 5 })
-    assert events[1] == .Mouse(MouseEvent { kind: "move", button: "none", x: 14, y: 6 })
-    assert events[2] == .Key(KeyEvent { name: "down" })
-    assert events[3] == .Key(KeyEvent { name: "enter" })
+        // 1. First studio block succeeds.
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 2_000, mut out_lines)
+        assert host.blocks.len() == 1
 
-    // Sparkline helper produces bounded Unicode bars.
-    let sp = sparkline([0.0, 25.0, 50.0, 100.0])
-    assert std.text.str_width(sp) == 4
+        // 2. Second studio block via symlink + trailing slash for the SAME canonical project is refused with conflict naming TEST_BLOCK_1!
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":2,\"block_id\":\"$TEST_BLOCK_2\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode("$alias/")}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":2") && l.contains("\"code\":\"conflict\"") && l.contains(TEST_BLOCK_1) })
+        assert host.blocks.len() == 1
+
+        // 3. A door block on the same project is ALLOWED (detached composer does not lock the project).
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":3,\"block_id\":\"$TEST_BLOCK_3\",\"session_id\":\"s1\",\"flavor\":\"door\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 2_000, mut out_lines)
+        assert host.blocks.len() == 2
+
+        // 4. Closing TEST_BLOCK_1 frees the project so TEST_BLOCK_2 now succeeds cleanly.
+        write_line(to_p, "{\"type\":\"block.close\",\"id\":4,\"block_id\":\"$TEST_BLOCK_1\"}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":4", 2_000, mut out_lines)
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":5,\"block_id\":\"$TEST_BLOCK_2\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(alias)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":5", 2_000, mut out_lines)
+        assert out_lines.any({ l => l == "{\"type\":\"reply\",\"id\":5}" })
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+    }
+}
+
+test "com.moiz.mktg.door composes full-pixel studio layouts with zero ANSI TUI flavors and closes streams cleanly" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-door")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/studio-proj"
+        ground.files.make_folder("$project/brand", 0o755)?
+        ground.files.make_folder("$project/made", 0o755)?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: "", fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"door\",\"options\":{\"project\":${std.json.encode(project)},\"cmo\":\"block:cmo-1\",\"agent\":\"codex\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 1_000, mut out_lines)
+
+        // All 4 compose ops emit ONLY com.moiz.mktg.studio / fs.browser / terminal.shell (zero legacy TUI flavors).
+        let req_id: u64 = 10
+        for op in ["workspace", "review_split", "brand_files", "cmo_attach"] {
+            write_line(to_p, "{\"type\":\"block.call\",\"id\":$req_id,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"compose\",\"args\":{\"op\":\"$op\"}}")
+            assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":$req_id", 1_000, mut out_lines)
+            let matched = false
+            for l in out_lines {
+                if l.contains("\"id\":$req_id") {
+                    matched = true
+                    assert l.contains("com.moiz.mktg.studio")
+                    assert !l.contains("com.moiz.mktg.radar")
+                    assert !l.contains("com.moiz.mktg.calendar")
+                    assert !l.contains("com.moiz.mktg.metrics")
+                    assert !l.contains("com.moiz.mktg.review")
+                }
+            }
+            assert matched
+            req_id += 1
+        }
+
+        // Opening a terminal stream on detached door accepts and immediately closes with done.
+        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":20,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":5,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":80,\"rows\":24}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"terminal_result\":\"done\"", 1_000, mut out_lines)
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+    }
+}
+
+test "pending RPC timeout guard returns fallback status and refuses hung non-status calls without hanging Rex" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-timeout")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/quiet"
+        ground.files.make_folder(project, 0o755)?
+        let silent = write_silent_studio(tmp.path())?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig {
+            studio_bin: silent
+            fallback_project: project.clone()
+            home: tmp.path().clone()
+            call_timeout_ns: 80_000_000
+            status_timeout_ns: 80_000_000
+        })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 1_000, mut out_lines)
+
+        // Status on an unresponsive child times out cleanly into host fallback status JSON.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"status\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 1_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":2") && l.contains("\"ready\":false") })
+
+        // Non-status call times out cleanly with code: "timeout".
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"redraw\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 1_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":3") && l.contains("\"code\":\"timeout\"") })
+
+        let pid = host.blocks[0].pid
+        host.shutdown_all(mut plugin)
+        assert !ground.unix_fd.kill_child(pid, 0)
+        Plugin.close(move plugin)
+    }
 }

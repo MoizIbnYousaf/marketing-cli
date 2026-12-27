@@ -8,12 +8,21 @@
 #define OPENSSL_SUPPRESS_DEPRECATED 1
 #endif
 
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -597,9 +606,7 @@ void ground_cut_close(uint64_t handle) { free((void *)(uintptr_t)handle); }
 
 #if defined(__linux__)
 #include <pthread.h>
-#include <signal.h>
 #include <termios.h>
-#include <unistd.h>
 
 // A non-interactive shell can start Studio in its own foreground group.
 // Ctrl+C would also kill that shell even after Studio shut down cleanly.
@@ -640,4 +647,344 @@ int32_t ground_studio_return(int32_t group) {
     (void)group;
 #endif
     return 0;
+}
+
+// --- POSIX AF_UNIX socketpair, SCM_RIGHTS FD passing, and inherit-FD child spawn ---
+
+static int ground_set_cloexec(int fd) {
+    int flags = fcntl(fd, F_GETFD, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+int32_t ground_unix_socketpair(int32_t *out_fds) {
+    if (!out_fds) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fds[2] = { -1, -1 };
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        return -1;
+    }
+    if (ground_set_cloexec(fds[0]) != 0 || ground_set_cloexec(fds[1]) != 0) {
+        int saved = errno;
+        close(fds[0]);
+        close(fds[1]);
+        errno = saved;
+        return -1;
+    }
+    int fl = fcntl(fds[0], F_GETFL, 0);
+    if (fl < 0 || fcntl(fds[0], F_SETFL, fl | O_NONBLOCK) != 0) {
+        int saved = errno;
+        close(fds[0]);
+        close(fds[1]);
+        errno = saved;
+        return -1;
+    }
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    (void)setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    out_fds[0] = (int32_t)fds[0];
+    out_fds[1] = (int32_t)fds[1];
+    return 0;
+}
+
+int32_t ground_unix_send_fd(int32_t sock, int32_t fd_to_send, const uint8_t *msg, uint64_t len) {
+    if (sock < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    if (len == 0) {
+        if (fd_to_send >= 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    }
+    if (!msg) {
+        errno = EINVAL;
+        return -1;
+    }
+    int flags = 0;
+#if defined(MSG_NOSIGNAL)
+    flags = MSG_NOSIGNAL;
+#endif
+    const uint64_t deadline = ground_clock_monotonic_ns() + 2000000000ULL;
+    uint64_t offset = 0;
+    int fd_sent = 0;
+    while (offset < len) {
+        struct iovec iov;
+        iov.iov_base = (void *)(msg + offset);
+        iov.iov_len = (size_t)(len - offset);
+        struct msghdr hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.msg_iov = &iov;
+        hdr.msg_iovlen = 1;
+        union {
+            char buf[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } ctrl;
+        if (!fd_sent && fd_to_send >= 0) {
+            memset(&ctrl, 0, sizeof(ctrl));
+            hdr.msg_control = ctrl.buf;
+            hdr.msg_controllen = sizeof(ctrl.buf);
+            struct cmsghdr *cmsg = CMSG_FIRSTHDR(&hdr);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type = SCM_RIGHTS;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+            int fd_val = (int)fd_to_send;
+            memcpy(CMSG_DATA(cmsg), &fd_val, sizeof(int));
+        }
+        ssize_t n = sendmsg((int)sock, &hdr, flags);
+        if (n > 0) {
+            offset += (uint64_t)n;
+            fd_sent = 1;
+            continue;
+        }
+        if (n == 0) {
+            errno = EPIPE;
+            return -1;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            uint64_t now = ground_clock_monotonic_ns();
+            if (now >= deadline) {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            int wait_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
+            if (wait_ms < 1) wait_ms = 1;
+            if (wait_ms > 2000) wait_ms = 2000;
+            struct pollfd pfd;
+            pfd.fd = (int)sock;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, wait_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                if (pr == 0) errno = ETIMEDOUT;
+                return -1;
+            }
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+int32_t ground_unix_recv_fd(int32_t sock, uint8_t *out, uint64_t cap, int32_t *out_fd) {
+    if (out_fd) *out_fd = -1;
+    if (sock < 0 || !out || cap == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t want = cap > 0x7fffffffULL ? (size_t)0x7fffffffULL : (size_t)cap;
+    int flags = MSG_DONTWAIT;
+#if defined(MSG_CMSG_CLOEXEC)
+    flags |= MSG_CMSG_CLOEXEC;
+#endif
+    for (;;) {
+        struct iovec iov;
+        iov.iov_base = out;
+        iov.iov_len = want;
+        union {
+            char buf[CMSG_SPACE(sizeof(int) * 4)];
+            struct cmsghdr align;
+        } ctrl;
+        memset(&ctrl, 0, sizeof(ctrl));
+        struct msghdr hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.msg_iov = &iov;
+        hdr.msg_iovlen = 1;
+        hdr.msg_control = ctrl.buf;
+        hdr.msg_controllen = sizeof(ctrl.buf);
+        ssize_t n = recvmsg((int)sock, &hdr, flags);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+            return -1;
+        }
+        int received_fd = -1;
+        for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&hdr); cmsg != NULL; cmsg = CMSG_NXTHDR(&hdr, cmsg)) {
+            if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                if (cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                    size_t data_len = (size_t)(cmsg->cmsg_len - CMSG_LEN(0));
+                    size_t count = data_len / sizeof(int);
+                    const unsigned char *ptr = CMSG_DATA(cmsg);
+                    for (size_t i = 0; i < count; i++) {
+                        int fd = -1;
+                        memcpy(&fd, ptr + i * sizeof(int), sizeof(int));
+                        if (fd < 0) continue;
+                        (void)ground_set_cloexec(fd);
+                        if (received_fd < 0) {
+                            received_fd = fd;
+                        } else {
+                            close(fd);
+                        }
+                    }
+                }
+            }
+        }
+        if (out_fd) {
+            *out_fd = (int32_t)received_fd;
+        } else if (received_fd >= 0) {
+            close(received_fd);
+        }
+        return (int32_t)n;
+    }
+}
+
+int32_t ground_spawn_with_fd(const char *exe, const char *argv_nul, uint64_t argv_len, int32_t inherit_fd, int32_t *out_pid) {
+    if (out_pid) *out_pid = -1;
+    if (!exe || exe[0] == '\0' || !out_pid) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *copy = (char *)malloc((size_t)argv_len + 1);
+    if (!copy) return -1;
+    if (argv_len > 0 && argv_nul) {
+        memcpy(copy, argv_nul, (size_t)argv_len);
+    }
+    copy[argv_len] = '\0';
+
+    size_t cap_args = 2;
+    for (uint64_t i = 0; i < argv_len; i++) {
+        if (copy[i] == '\0') cap_args++;
+    }
+    char **argv = (char **)calloc(cap_args + 1, sizeof(char *));
+    if (!argv) {
+        free(copy);
+        return -1;
+    }
+    size_t argc = 0;
+    if (argv_len > 0 && argv_nul) {
+        uint64_t p = 0;
+        while (p < argv_len) {
+            argv[argc++] = copy + p;
+            while (p < argv_len && copy[p] != '\0') p++;
+            if (p < argv_len) p++;
+        }
+    }
+    if (argc == 0) {
+        argv[argc++] = (char *)exe;
+    }
+    argv[argc] = NULL;
+
+    int errpipe[2] = { -1, -1 };
+    if (pipe(errpipe) != 0) {
+        int saved = errno;
+        free(argv);
+        free(copy);
+        errno = saved;
+        return -1;
+    }
+    if (ground_set_cloexec(errpipe[0]) != 0 || ground_set_cloexec(errpipe[1]) != 0) {
+        int saved = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        free(argv);
+        free(copy);
+        errno = saved;
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int saved = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        free(argv);
+        free(copy);
+        errno = saved;
+        return -1;
+    }
+    if (pid == 0) {
+        close(errpipe[0]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            if (inherit_fd != 0) (void)dup2(devnull, 0);
+            if (inherit_fd != 1) (void)dup2(devnull, 1);
+            if (devnull > 2 && devnull != inherit_fd && devnull != errpipe[1]) {
+                close(devnull);
+            }
+        }
+        // Close any non-CLOEXEC descriptors > 2 (such as REX_PLUGIN_PIPES) except inherit_fd.
+        struct rlimit rl;
+        int max_fd = 4096;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+            if (rl.rlim_cur < (rlim_t)max_fd) max_fd = (int)rl.rlim_cur;
+        }
+        if (inherit_fd >= max_fd) max_fd = inherit_fd + 1;
+        if (errpipe[1] >= max_fd) max_fd = errpipe[1] + 1;
+        for (int fd = 3; fd < max_fd; fd++) {
+            if (fd == inherit_fd || fd == errpipe[1]) continue;
+            int ffl = fcntl(fd, F_GETFD, 0);
+            if (ffl >= 0 && !(ffl & FD_CLOEXEC)) {
+                close(fd);
+            }
+        }
+        if (inherit_fd >= 0) {
+            int fl = fcntl(inherit_fd, F_GETFD, 0);
+            if (fl >= 0) (void)fcntl(inherit_fd, F_SETFD, fl & ~FD_CLOEXEC);
+        }
+        (void)signal(SIGPIPE, SIG_DFL);
+        execv(exe, argv);
+        int err = errno;
+        ssize_t written = write(errpipe[1], &err, sizeof(err));
+        (void)written;
+        close(errpipe[1]);
+        _exit(127);
+    }
+
+    close(errpipe[1]);
+    free(argv);
+    free(copy);
+
+    int child_err = 0;
+    ssize_t got = 0;
+    do {
+        got = read(errpipe[0], &child_err, sizeof(child_err));
+    } while (got < 0 && errno == EINTR);
+    close(errpipe[0]);
+
+    if (got == (ssize_t)sizeof(child_err)) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        errno = child_err;
+        return -1;
+    }
+    *out_pid = (int32_t)pid;
+    return 0;
+}
+
+int32_t ground_waitpid_nonblock(int32_t pid, int32_t *out_status) {
+    if (pid <= 0) {
+        if (out_status) *out_status = 0;
+        errno = EINVAL;
+        return -1;
+    }
+    int st = 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t)pid, &st, WNOHANG);
+    } while (r < 0 && errno == EINTR);
+    if (r == 0) {
+        if (out_status) *out_status = 0;
+        return 0;
+    }
+    if (r == (pid_t)pid) {
+        if (out_status) *out_status = (int32_t)st;
+        return 1;
+    }
+    if (out_status) *out_status = 0;
+    return -1;
+}
+
+int32_t ground_kill_child(int32_t pid, int32_t sig) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return kill((pid_t)pid, (int)sig) == 0 ? 0 : -1;
 }

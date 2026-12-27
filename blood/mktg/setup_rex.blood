@@ -1,5 +1,7 @@
-/// Install the four Rex entry points as one plan. User files, links
-/// belonging to another checkout and the init file are never replaced.
+/// Install the Marketing Studio Rex integration (`mktg.lua` for the unified
+/// full-pixel `com.moiz.mktg.studio` Rex 1.1 custom block, plus Rex 1.0.1
+/// fallback helpers) as one plan. User files, links belonging to another
+/// checkout and the init file are never replaced.
 namespace mktg.setup_rex
 
 @derive(std.Json)
@@ -23,7 +25,7 @@ struct Answer {
     links: Vec<Link>
 }
 
-struct RadarOwner {
+struct PluginOwner {
     file: str
     module: Option<str>
 }
@@ -95,7 +97,7 @@ priv fn check(bin: str, path: str, expected: Option<str>) -> Option<str> needs {
                 return .Some(seen[0].clone())
             }
             if seen.len() != 1 || seen[0] != want {
-                fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex did not select $want as the single Marketing Studio radar", fixes: ["Keep one com.moiz.mktg registration"] }
+                fail core.Refusal { code: "REX_CONFIG", exit: 2, message: "Rex did not select $want as the single Marketing Studio plugin", fixes: ["Keep one com.moiz.mktg registration"] }
             }
             .Some(want.clone())
         }
@@ -316,16 +318,17 @@ priv fn lua_table_string_field(body: str, key: str) -> Option<str> {
     .None
 }
 
-/// Detect whether comment-stripped Lua registers plugin `com.moiz.mktg` or block type `com.moiz.mktg.radar`.
-priv fn inspect_lua_source(clean: str, file: str) -> Option<RadarOwner> {
+/// Detect whether comment-stripped Lua registers plugin `com.moiz.mktg`
+/// or a `com.moiz.mktg.*` block type (such as `com.moiz.mktg.studio` or legacy `com.moiz.mktg.radar`).
+priv fn inspect_lua_source(clean: str, file: str) -> Option<PluginOwner> {
     for tbl in extract_call_tables(clean, "plugin") {
         if lua_table_string_field(tbl, "name") == .Some("com.moiz.mktg") {
-            return .Some(RadarOwner { file: file.clone(), module: lua_table_string_field(tbl, "module") })
+            return .Some(PluginOwner { file: file.clone(), module: lua_table_string_field(tbl, "module") })
         }
     }
     for tbl in extract_call_tables(clean, "block_type") {
-        if lua_table_string_field(tbl, "name") == .Some("com.moiz.mktg.radar") {
-            return .Some(RadarOwner { file: file.clone(), module: .None })
+        if lua_table_string_field(tbl, "name") is .Some(name) && name.starts_with("com.moiz.mktg.") {
+            return .Some(PluginOwner { file: file.clone(), module: .None })
         }
     }
     .None
@@ -420,8 +423,8 @@ priv fn expand_dofile_path(raw: str, base_dir: str, home: str) -> str {
     std.path.normalize(std.path.join(base_dir, raw))
 }
 
-priv fn find_active_owner(clean_init: str, search_dirs: [str], home: str) -> Option<RadarOwner> needs { std.sys.Fs } {
-    let fallback: Option<RadarOwner> = .None
+priv fn find_active_owner(clean_init: str, search_dirs: [str], home: str) -> Option<PluginOwner> needs { std.sys.Fs } {
+    let fallback: Option<PluginOwner> = .None
     if inspect_lua_source(clean_init, "init.lua") is .Some(owner) {
         if owner.module is .Some(_) { return .Some(owner) }
         fallback = .Some(owner)
@@ -475,9 +478,9 @@ priv fn find_active_owner(clean_init: str, search_dirs: [str], home: str) -> Opt
 }
 
 /// Scan every `*.lua` file in `config_dir` (except `init.lua`, `mktg.lua`, `mktg_radar.lua`)
-/// for an existing registration of `com.moiz.mktg` or `com.moiz.mktg.radar`.
-priv fn find_dir_owner(config_dir: str) -> Option<RadarOwner> needs { std.sys.Fs } fails { core.Refusal } {
-    let fallback: Option<RadarOwner> = .None
+/// for an existing registration of `com.moiz.mktg` or any `com.moiz.mktg.*` block type.
+priv fn find_dir_owner(config_dir: str) -> Option<PluginOwner> needs { std.sys.Fs } fails { core.Refusal } {
+    let fallback: Option<PluginOwner> = .None
     for name in core.disk.names(config_dir)? {
         if !name.ends_with(".lua") || name == "init.lua" || is_own_lua(name) { continue }
         let full = std.path.join(config_dir, name)
@@ -598,20 +601,28 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
         } catch { err => { undo(links)?; fail err } }
     }
     let snippet = if host || blocked || init_loaded { "" } else { "require(\"mktg\")" }
-    let lines: Vec<str> = [s.bold("Marketing Studio for Rex")]
+    let lines: Vec<str> = [s.bold("Marketing Studio for Rex (com.moiz.mktg.studio)")]
     for item in links { lines.push("  ${item.name}  ${item.status}  ${item.destination}") }
     lines.push("  Left $init_path untouched${if init_symlink { " (symlink)" } else { "" }}.")
     if existing_owner_file is .Some(owner_file) {
-        lines.push("  An existing Rex config ($owner_file) already owns the radar. Keep its existing registration.")
+        lines.push("  An existing Rex config ($owner_file) already owns com.moiz.mktg. Keep its existing registration.")
     } else if !init_loaded && !snippet.is_empty() {
         lines.push("  Add this line to your Rex config: $snippet")
+        lines.push("  Then open full-pixel Marketing Studio from the Rex palette or: rex block new com.moiz.mktg.studio")
     }
     if blocked { lines.push("  Some destinations are in use. No files will change.") }
-    if checked { lines.push("  rex config check passed.") }
-    else { lines.push("  Rex was not found on PATH. Check the config after installing Rex.") }
+    if checked {
+        if module == .Some("mktg rex-plugin") {
+            lines.push("  rex config check passed (native full-pixel plugin com.moiz.mktg via mktg rex-plugin).")
+        } else {
+            lines.push("  rex config check passed.")
+        }
+    } else {
+        lines.push("  Rex was not found on PATH. Check the config after installing Rex.")
+    }
     let answer = Answer {
         dry_run: s.dry, changed, blocked, config_dir, bin_dir, init_path, init_symlink, init_loaded, snippet
-        verify_command: "rex config check", checked, module, links
+        verify_command: "rex config check --json", checked, module, links
     }
-    .{ json: std.json.encode(answer), display: .Some("${std.text.join(lines, "\n")}\n"), help: ["rex config check", "mktg studio --rex --dry-run --json"] }
+    .{ json: std.json.encode(answer), display: .Some("${std.text.join(lines, "\n")}\n"), help: ["rex config check --json", "rex block types --json", "mktg studio --rex --dry-run --json"] }
 }
