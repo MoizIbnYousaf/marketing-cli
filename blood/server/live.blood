@@ -25,6 +25,10 @@ pub shareable service Audience {
 
     /// A page listens from now on. What the hub has for it is brought here, and `next` writes it into its stream.
     fn listens(conn: http.ConnId)
+    /// An audio companion listens on `/api/video/sync` and receives 2-second drift heartbeats while playing.
+    fn listens_video(conn: http.ConnId)
+    fn set_video_sync(kept: server.audio.KeptSync)
+    fn video_sync() -> Option<server.audio.KeptSync>
     fn bring(news: Vec<http.SseDelivery>)
     fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep
     fn hangs_up(conn: http.ConnId)
@@ -32,7 +36,7 @@ pub shareable service Audience {
     fn ends()
 }
 /// The stream of one page. `waiting`: written at the next turn of the server. `told`: when it last heard that Studio is there.
-struct Line { conn: http.ConnId, waiting: Vec<http.SseFrame>, told: u64 }
+struct Line { conn: http.ConnId, waiting: Vec<http.SseFrame>, told: u64, is_video: bool = false, synced: u64 = 0 }
 /// Whatever stands between may close a stream that is quiet for half a minute. For whoever listens it is the sign that
 /// Studio is still there.
 const PING_NS: u64 = 5_000_000_000
@@ -48,6 +52,7 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     let bell: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(-1)
     let since: str = core.now()
     let pages: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new<Vec<Line>>([])
+    let video: std.sync.Mutex<Option<server.audio.KeptSync>> = std.sync.Mutex.new<Option<server.audio.KeptSync>>(.None)
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     fn tell(kind: str, is_stored: bool) {
         let _ = n.fetch_add(1, .Relaxed)
@@ -67,16 +72,31 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     fn rings_at(fd: i32) { bell.store(fd, .Release) }
     fn opened() -> str { since.clone() }
     fn listens(conn: http.ConnId) { let now = std.sys.Clock.now(); std.sync.Mutex.with(pages, { mut v => v.push(Line { conn, waiting: [], told: now }) }) }
+    fn listens_video(conn: http.ConnId) { let now = std.sys.Clock.now(); std.sync.Mutex.with(pages, { mut v => v.push(Line { conn, waiting: [], told: now, is_video: true, synced: now }) }) }
+    fn set_video_sync(kept: server.audio.KeptSync) { std.sync.Mutex.with(video, { mut v => v = .Some(kept.clone()) }) }
+    fn video_sync() -> Option<server.audio.KeptSync> { std.sync.Mutex.with(video, { v => v.clone() }) }
     fn bring(news: Vec<http.SseDelivery>) {
         std.sync.Mutex.with(pages, { mut v => for l in mut v { for d in news { if d.conn == l.conn { l.waiting.push(d.frame.clone()) } } } })
     }
     fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
         let (now, wall) = (std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000)
+        let kept_video = std.sync.Mutex.with(video, { v => v.clone() })
         std.sync.Mutex.with(pages, { mut v =>
             for l in mut v { if l.conn == conn {
                 if l.waiting.len() > MOST_WAITING { return .Abort }
                 let news = std.mem.take(mut l.waiting)
+                let had_news = !news.is_empty()
                 for f in news { http.sse_event(mut out, f.event, f.id, f.data) }
+                if l.is_video && had_news { l.synced = now }
+                if l.is_video && now >= l.synced + server.audio.DRIFT_HEARTBEAT_NS {
+                    if kept_video is .Some(kept) && kept.state.playing {
+                        let cur = kept.at(now, wall)
+                        let beat = std.json.encode(Frame { kind: "video-sync", payload: std.json.encode(cur), ts: wall })
+                        http.sse_event(mut out, "", "", beat)
+                        l.told = now
+                    }
+                    l.synced = now
+                }
                 if now >= l.told + PING_NS { out.push_str(": ping $wall\n\n"); l.told = now }
                 return if is_over.load(.Acquire) { .Done } else { .Wait }
             } }
@@ -133,6 +153,17 @@ pub fn open(meta: http.RequestMeta, channel: str) -> http.Outcome needs { Audien
     Audience.listens(meta.conn_id)
     let _ = http.SseHub.push_to(meta.conn_id, frame("connected", std.json.encode(Connected { channel: if channel == ALL { "*" } else { channel.clone() }, said: Audience.said() })))
     // The http package has a heartbeat of its own, with other words than the pages and agents of today know.
+    .Pull { head: http.ResponseHead.sse() }
+}
+/// Opens the dedicated `/api/video/sync` SSE stream with immediate state snapshot and 2-second drift heartbeat.
+pub fn open_video(meta: http.RequestMeta) -> http.Outcome needs { Audience, http.SseHub, std.sys.Clock } {
+    if !http.SseHub.subscribe(meta.conn_id, server.audio.CHANNEL) { return .Reply(server.answer.problem(503, "UPSTREAM_FAILED", "Too many screens are open", "Close one and try again")) }
+    Audience.listens_video(meta.conn_id)
+    let _ = http.SseHub.push_to(meta.conn_id, frame("connected", std.json.encode(Connected { channel: server.audio.CHANNEL.clone(), said: Audience.said() })))
+    if Audience.video_sync() is .Some(kept) {
+        let cur = kept.at(std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000)
+        let _ = http.SseHub.push_to(meta.conn_id, frame("video-sync", std.json.encode(cur)))
+    }
     .Pull { head: http.ResponseHead.sse() }
 }
 /// What was said before this one began to listen.

@@ -32,6 +32,14 @@ const SCREENS: u32 = 1_000
 const SHUT: u32 = 2_000
 /// Live snapshot of what stands in front of the person in the native window (`GET /api/screen`).
 const SCREEN: u32 = 2_001
+/// Lightweight clock-offset endpoint for synced remote audio (`GET /api/time`).
+const TIME: u32 = 2_002
+/// Remote audio sync state update (`POST /api/video/sync`).
+const VIDEO_SYNC_POST: u32 = 2_003
+/// Remote audio sync SSE stream (`GET /api/video/sync`).
+const VIDEO_SYNC_GET: u32 = 2_004
+/// Self-contained HTML5 WebAudio companion (`GET /audio`).
+const AUDIO_PAGE: u32 = 2_005
 
 /// Whatever a worker does is with [[server.lanes]] and never comes here.
 pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
@@ -42,7 +50,7 @@ pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
         .Reply(here(app, meta, req))
     }
     fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
-        if name_of(app, meta) != "" && app.table.rows[meta.route_id.to_u64() - 1].runs is .Stream { server.live.next(meta.conn_id, mut out) } else { server.films.Films.next(meta.conn_id, mut out) }
+        if meta.route_id == VIDEO_SYNC_GET || (name_of(app, meta) != "" && app.table.rows[meta.route_id.to_u64() - 1].runs is .Stream) { server.live.next(meta.conn_id, mut out) } else { server.films.Films.next(meta.conn_id, mut out) }
     }
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { gone(meta) }
 }
@@ -59,6 +67,10 @@ pub fn add_all(app: App, mut b: http.RouterBuilder) fails { http.RouteConflict }
         b.add(method, r.pattern(), id, http.RoutePolicy { encoding: .Encoded, body_plan: if is_here { .Buffer {} } else { .Worker {} } })?
     }
     b.add(.Get, "/api/screen", SCREEN, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Get, "/api/time", TIME, http.RoutePolicy { encoding: .Encoded, body_plan: .Buffer {} })?
+    b.add(.Post, "/api/video/sync", VIDEO_SYNC_POST, http.RoutePolicy { encoding: .Encoded, body_plan: .Buffer {} })?
+    b.add_stream(.Get, "/api/video/sync", VIDEO_SYNC_GET)?
+    b.add(.Get, "/audio", AUDIO_PAGE)?
     b.add(.Get, "/", SCREENS)?
     b.add(.Get, "/*page", SCREENS + 1)?
     // They come from the disk, so a worker gives them out.
@@ -82,11 +94,13 @@ priv fn name_of(app: App, meta: http.RequestMeta) -> str {
     match app.table.rows.get_cloned(meta.route_id.to_u64() - 1) { .Some(r) => r.name.clone(), .None => "" }
 }
 pub fn stream(app: App, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub, server.jobs.Jobs, server.live.Audience, std.sys.Clock } {
-    if name_of(app, meta) == server.addresses.JOB { server.jobs.stream(meta, server.asked.named(req, 0)) } else { server.live.open(meta, server.live.ALL) }
+    if meta.route_id == VIDEO_SYNC_GET { server.audio.stream_sync(meta, req) } else if name_of(app, meta) == server.addresses.JOB { server.jobs.stream(meta, server.asked.named(req, 0)) } else { server.live.open(meta, server.live.ALL) }
 }
 /// Who does it.
 pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs {
+    if meta.route_id == VIDEO_SYNC_GET { return .Stream }
     if meta.route_id == SHUT || meta.route_id == SCREEN { return .Folders }
+    if meta.route_id == TIME || meta.route_id == VIDEO_SYNC_POST || meta.route_id == AUDIO_PAGE { return .Here }
     let name = name_of(app, meta)
     if name == "" { return .Here }
     if name != server.addresses.ACTIONS { return app.table.rows[meta.route_id.to_u64() - 1].runs }
@@ -142,6 +156,8 @@ pub fn near(app: App, wish: server.near.Wish) -> Turn needs { server.addresses.H
         }
         .Send { address, input } => if address == "posts/own" {
             Turn { call: server.addresses.Call { name: "POST /api/posts/own", asked: .Some(server.asked.own(input)) }, action: .None, runs: .Here }
+        } else if address == "video/sync" {
+            Turn { call: server.addresses.Call { name: "POST /api/video/sync", asked: .Some(server.asked.own(input)) }, action: .None, runs: .Here }
         } else {
             of_window(app.found("POST", address)?, "confirm=true", .Some(input.clone()))?
         }
@@ -206,6 +222,11 @@ priv fn is_dry(req: http.Request) -> bool {
 
 /// On the thread that answers everybody.
 pub fn here(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { Here } {
+    if meta.route_id == TIME { return server.audio.time_now() }
+    if meta.route_id == AUDIO_PAGE { return server.audio.page(req) }
+    if meta.route_id == VIDEO_SYNC_POST {
+        return try { server.audio.update_sync(req.body_bytes())? } catch { r => server.answer.refused(r) }
+    }
     let path = std.text.from_utf8_lossy(req.path())
     server.turns.changing(!(req.method() is .Get) && !is_dry(req)) { =>
         try {

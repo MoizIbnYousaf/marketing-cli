@@ -1,0 +1,268 @@
+/// Tests for the synced remote audio companion: `/api/time`, `/api/video/sync`,
+/// `/audio`, and `?track=audio` cached remux + safe fallback.
+namespace server.audio
+
+const TEST_TOKEN: str = "0123456789abcdef0123456789abcdef"
+const TEST_SESSION: str = "352af7b368767426a7a9325a5288ccc2df72265d0a2d5b654d10819ec3d3945b"
+const HERE: str = "127.0.0.1:4900"
+
+layer TestNoMktg: server.command.Mktg {
+    fn run(_args: Vec<str>, _yes: server.command.Yes, _ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn told(_args: Vec<str>, _given: server.command.Given, _ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn start(_args: Vec<str>, _yes: server.command.Yes, _ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+}
+
+priv fn call(move req: http.TestReq) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    provide { server.near.Near.Nobody, std.sys.Env.Fixed(server.settings.around()), server.Inline(server.routes.App { table: server.table.read(), screens: "" }.with_runs()) } { http.call_exchange(req) }
+}
+
+priv fn pull_text(conn: http.ConnId) -> (str, bool) needs { server.live.Audience, http.SseHub } {
+    let out = std.bytes.Bytes.new()
+    let step = server.live.next(conn, mut out)
+    (std.text.from_utf8_lossy(out.view_of()), step is .Wait)
+}
+
+test "GET /api/time and GET /audio enforce Studio host/auth security and emit valid zero-em-dash companion HTML" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("audio-page")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TEST_TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TestNoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Host DNS-rebinding guard and auth still apply to /api/time.
+            assert call(http.TestReq.get("/api/time").host("evil.example")).status == 400
+            assert call(http.TestReq.get("/api/time").host(HERE)).status == 401
+            let t_bearer = call(http.TestReq.get("/api/time").host(HERE).bearer(TEST_TOKEN))
+            assert t_bearer.status == 200 && (t_bearer.header("cache-control") ?? "") == "no-store"
+            let t_json = ground.js.parse(t_bearer.body_text()?)?
+            assert (t_json.get_view("serverWallMs") is .Some(v) && (v.as_u64() ?? 0) > 1_700_000_000_000)
+
+            let t_cookie = call(http.TestReq.get("/api/time").host(HERE).header("cookie", "mktg_studio_session=$TEST_SESSION"))
+            assert t_cookie.status == 200 && t_cookie.body_text()?.contains("\"serverWallMs\":")
+
+            // GET /audio enforces localhost Host guard, sets unique CSP nonce, and contains zero em dashes.
+            assert call(http.TestReq.get("/audio").host("evil.example")).status == 400
+            let page1 = call(http.TestReq.get("/audio").host(HERE))
+            let page2 = call(http.TestReq.get("/audio").host(HERE))
+            assert page1.status == 200 && (page1.header("content-type") ?? "").contains("text/html")
+            assert (page1.header("cache-control") ?? "") == "no-store"
+            assert (page1.header("x-frame-options") ?? "") == "DENY"
+            assert (page1.header("x-content-type-options") ?? "") == "nosniff"
+            let csp1 = page1.header("content-security-policy") ?? ""
+            let csp2 = page2.header("content-security-policy") ?? ""
+            assert csp1.contains("script-src 'nonce-") && csp2.contains("script-src 'nonce-") && csp1 != csp2
+
+            let html = page1.body_text()?
+            assert !html.contains("\u{2014}") && !html.contains("__NONCE__")
+            assert html.contains("<!doctype html>") && html.contains("Enable Audio Sync")
+            assert html.contains("/api/auth/bootstrap") && html.contains("/api/time") && html.contains("/api/video/sync")
+            assert html.contains("/api/cmo/content/media?path=") && html.contains("&track=audio")
+            assert html.contains("playbackRate") && html.contains("0.98") && html.contains("1.02") && html.contains("150")
+            assert call(http.TestReq.post("/audio").host(HERE).body_text("")).status == 405
+        }
+    }
+}
+
+test "POST and GET /api/video/sync validate paths strictly, store state, reject traversal, and work via Near" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("video-sync")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/proj"
+        let outside = "${tmp.path()}/outside.mp4"
+        ground.files.write_whole("$project/content/demo.mp4", "fake-mp4-bytes")?
+        ground.files.write_whole("$project/brand/voice.md", "# Voice\n")?
+        ground.files.write_whole("$project/.secret.mp4", "hidden")?
+        ground.files.write_whole(outside, "external-secret")?
+        std.sys.Fs.symlink(outside, "$project/content/escape.mp4")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Knock.Silent, server.near.Near.Kept
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TEST_TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TestNoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Auth, origin, and content-type rules remain enforced.
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).body_json("{}")).status == 401
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).header("cookie", "mktg_studio_session=$TEST_SESSION").header("origin", "http://localhost:3000").body_json("{}")).status == 403
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).header("content-type", "text/plain").body_text("{}")).status == 415
+
+            // Traversal, absolute, hidden, symlink escape, non-video, missing, and invalid payloads are rejected.
+            for bad_path in ["../outside.mp4", "/etc/passwd", ".secret.mp4", "content/escape.mp4"] {
+                let res = call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"$bad_path\",\"playing\":true,\"pos_sec\":1.0,\"rate\":1.0,\"muted\":false,\"seq\":1}"))
+                assert res.status == 400 && res.body_text()?.contains("PATH_TRAVERSAL")
+            }
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"content/missing.mp4\",\"playing\":true,\"pos_sec\":1.0}")).status == 404
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"brand/voice.md\",\"playing\":true,\"pos_sec\":1.0}")).status == 400
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"\",\"playing\":true,\"pos_sec\":0.0}")).status == 400
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"content/demo.mp4\",\"playing\":true,\"pos_sec\":-1.0}")).status == 400
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"content/demo.mp4\",\"playing\":true,\"pos_sec\":1.0,\"rate\":9.0}")).status == 400
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"content/demo.mp4\",\"playing\":true,\"pos_sec\":1.0,\"extra\":1}")).status == 400
+            assert call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"__proto__\":{},\"path\":\"content/demo.mp4\",\"playing\":false,\"pos_sec\":0}")).status == 400
+
+            // Before any valid sync, GET /api/video/sync?format=json returns null data.
+            let initial = call(http.TestReq.get("/api/video/sync?format=json").host(HERE).bearer(TEST_TOKEN))
+            assert initial.status == 200 && initial.body_text()? == "{\"ok\":true,\"data\":null}"
+
+            // Valid POST normalizes path, stamps serverWallMs, and stores state.
+            let ok_post = call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"./content/demo.mp4\",\"playing\":true,\"pos_sec\":12.5,\"rate\":1.5,\"muted\":false,\"seq\":7}"))
+            assert ok_post.status == 200
+            let ok_body = ok_post.body_text()?
+            assert ok_body.contains("\"path\":\"content/demo.mp4\"") && ok_body.contains("\"playing\":true") && ok_body.contains("\"rate\":1.5") && ok_body.contains("\"seq\":7") && ok_body.contains("\"serverWallMs\":")
+
+            // GET /api/video/sync?format=json reads the stored state back.
+            let snap = call(http.TestReq.get("/api/video/sync?format=json").host(HERE).header("cookie", "mktg_studio_session=$TEST_SESSION"))
+            assert snap.status == 200 && snap.body_text()?.contains("\"path\":\"content/demo.mp4\"")
+
+            // Rapid scrubbing POSTs never hit 429 rate-limit.
+            for i in 10u64..75 {
+                let r = call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"content/demo.mp4\",\"playing\":false,\"pos_sec\":$i,\"rate\":1.0,\"muted\":false,\"seq\":$i}"))
+                assert r.status == 200
+            }
+
+            // Empty path while paused cleanly clears playback.
+            let cleared = call(http.TestReq.post("/api/video/sync").host(HERE).bearer(TEST_TOKEN).body_json("{\"path\":\"\",\"playing\":false,\"pos_sec\":0,\"rate\":1.0,\"muted\":false,\"seq\":99}"))
+            assert cleared.status == 200 && cleared.body_text()?.contains("\"path\":\"\"") && cleared.body_text()?.contains("\"playing\":false")
+
+            // In-process native window sync via server.near works and does not echo .News back to Near.
+            let app = server.routes.App { table: server.table.read(), screens: "" }.with_runs()
+            provide { server.near.Listens } {
+                let near_res = server.near.done(app, server.near.Call {
+                    number: 1
+                    wish: .Send { address: "video/sync", input: "{\"path\":\"content/demo.mp4\",\"playing\":true,\"pos_sec\":3.25,\"rate\":1.25,\"muted\":false,\"seq\":100}" }
+                }, false)
+                assert near_res is .Some(r) && r.status == 200
+                assert server.near.Near.heard().is_empty()
+            }
+            assert current() is .Some(s) && s.path == "content/demo.mp4" && s.seq == 100
+        }
+    }
+}
+
+test "GET /api/video/sync SSE stream delivers initial state, live updates, 2s drift heartbeat while playing, and /api/events broadcast" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("video-sse")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        ground.files.write_whole("$project/content/clip.mp4", "mp4")?
+        provide { std.sys.Clock.Test, http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.bell.Bell.Silent, core.Place.At(project.clone(), project.clone()) } {
+            let audio_conn = http.ConnId { slot: 10, gen: 1 }
+            let events_conn = http.ConnId { slot: 11, gen: 1 }
+            let meta_audio = http.RequestMeta { conn_id: audio_conn, route_id: 2_004 }
+            let meta_events = http.RequestMeta { conn_id: events_conn, route_id: 1 }
+
+            assert server.live.open_video(meta_audio) is .Pull { .. }
+            assert server.live.open(meta_events, server.live.ALL) is .Pull { .. }
+
+            // Drain initial connected frames.
+            let (init_a, alive_a) = pull_text(audio_conn)
+            let (init_e, alive_e) = pull_text(events_conn)
+            assert alive_a && alive_e && init_a.contains("\"channel\":\"video-sync\"") && init_e.contains("\"channel\":\"*\"")
+
+            // Broadcast a playing sync state -> both /api/video/sync and /api/events receive it.
+            let posted = update_sync(std.bytes.of_str("{\"path\":\"content/clip.mp4\",\"playing\":true,\"pos_sec\":10.0,\"rate\":1.5,\"muted\":false,\"seq\":1}").view_of())?
+            assert posted.status == 200
+            let (live_a, _) = pull_text(audio_conn)
+            let (live_e, _) = pull_text(events_conn)
+            assert live_a.contains("\"type\":\"video-sync\"") && live_a.contains("\"pos_sec\":10")
+            assert live_e.contains("\"type\":\"video-sync\"") && live_e.contains("\"path\":\"content/clip.mp4\"")
+
+            // Before 2s elapses: no drift heartbeat yet.
+            std.sys.Clock.Test.advance(std.time.millis(1_999))
+            assert pull_text(audio_conn).0 == ""
+
+            // At 2s: /api/video/sync emits drift heartbeat with pos_sec advanced by 2.0 * 1.5 = 13.0s; /api/events stays quiet.
+            std.sys.Clock.Test.advance(std.time.millis(1))
+            let (beat, _) = pull_text(audio_conn)
+            assert beat.contains("\"type\":\"video-sync\"") && beat.contains("\"pos_sec\":13")
+            assert pull_text(events_conn).0 == ""
+
+            // Late-joining /api/video/sync companion receives immediate extrapolated position.
+            let late_conn = http.ConnId { slot: 12, gen: 1 }
+            assert server.live.open_video(http.RequestMeta { conn_id: late_conn, route_id: 2_004 }) is .Pull { .. }
+            let (late_msg, _) = pull_text(late_conn)
+            assert late_msg.contains("\"type\":\"video-sync\"") && late_msg.contains("\"pos_sec\":13")
+
+            // Pause playback -> advancing 2s emits no drift heartbeat.
+            let paused = update_sync(std.bytes.of_str("{\"path\":\"content/clip.mp4\",\"playing\":false,\"pos_sec\":13.0,\"rate\":1.5,\"muted\":false,\"seq\":2}").view_of())?
+            assert paused.status == 200
+            let _ = pull_text(audio_conn)
+            std.sys.Clock.Test.advance(std.time.millis(2_000))
+            assert pull_text(audio_conn).0 == ""
+        }
+    }
+}
+
+test "GET /api/cmo/content/media?track=audio rejects traversal, falls back safely, and serves cached 206 audio when ffmpeg exists" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("media-audio")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        let host_path = std.sys.Env.var_non_empty("PATH") ?? ""
+        ground.files.write_whole("$project/content/noaudio.mp4", "0123456789abcdef")?
+        ground.files.write_whole("$project/brand/readme.md", "hello")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TEST_TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TestNoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Path traversal rejected even with track=audio.
+            assert call(http.TestReq.get("/api/cmo/content/media?path=..%2Fetc%2Fpasswd&track=audio").host(HERE).bearer(TEST_TOKEN)).status == 400
+
+            // Standard full media HTTP 206 byte-range stays 100% intact.
+            let plain = call(http.TestReq.get("/api/cmo/content/media?path=content/noaudio.mp4").host(HERE).bearer(TEST_TOKEN).header("range", "bytes=0-3"))
+            assert plain.status == 206 && plain.body_text()? == "0123" && plain.header("x-audio-track").is_none()
+            assert (plain.header("content-range") ?? "") == "bytes 0-3/16"
+
+            // Without ffmpeg in PATH (Shell.Of([])), ?track=audio falls back cleanly with full 206 Range support.
+            let fb = call(http.TestReq.get("/api/cmo/content/media?path=content/noaudio.mp4&track=audio").host(HERE).bearer(TEST_TOKEN).header("range", "bytes=4-7"))
+            assert fb.status == 206 && fb.body_text()? == "4567" && fb.header("x-audio-track") == .Some("fallback")
+            assert (fb.header("content-type") ?? "") == "video/mp4"
+
+            // Non-video file with track=audio serves normally without invoking ffmpeg.
+            let md = call(http.TestReq.get("/api/cmo/content/media?path=brand/readme.md&track=audio").host(HERE).bearer(TEST_TOKEN))
+            assert md.status == 200 && md.body_text()? == "hello" && md.header("x-audio-track").is_none()
+        }
+
+        // When ffmpeg is available on the host, test real cached AAC audio-only extraction + 206 Range streaming.
+        let ffmpeg = ground.programs.resolve("ffmpeg", ["PATH=$host_path"])
+        if ffmpeg.contains("/") {
+            let gen = ground.programs.run(ffmpeg, [
+                "-nostdin", "-y", "-v", "error"
+                "-f", "lavfi", "-i", "testsrc=duration=1:size=160x90:rate=15"
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1"
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-shortest"
+                "$project/content/real.mp4"
+            ], 15_000, .Some(["PATH=$host_path"]))
+            if gen.code == .Some(0) {
+                provide {
+                    http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TEST_TOKEN.clone()))
+                    ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+                    core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, TestNoMktg
+                    server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of(["PATH=$host_path"]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+                } {
+                    let first = call(http.TestReq.get("/api/cmo/content/media?path=content/real.mp4&track=audio").host(HERE).bearer(TEST_TOKEN).header("range", "bytes=0-255"))
+                    assert first.status == 206 && first.header("x-audio-track") == .Some("audio")
+                    assert (first.header("content-type") ?? "") == "audio/mp4" && first.body.len() == 256
+                    assert (first.header("content-range") ?? "").starts_with("bytes 0-255/")
+
+                    // Second request serves from cache cleanly.
+                    let second = call(http.TestReq.get("/api/cmo/content/media?path=content/real.mp4&track=audio").host(HERE).bearer(TEST_TOKEN))
+                    assert second.status == 200 && second.header("x-audio-track") == .Some("audio")
+                    assert (second.header("content-type") ?? "") == "audio/mp4" && second.body.len() > 512
+
+                    // Invalid/non-audio mp4 falls back cleanly even when ffmpeg is on PATH.
+                    let fb2 = call(http.TestReq.get("/api/cmo/content/media?path=content/noaudio.mp4&track=audio").host(HERE).bearer(TEST_TOKEN))
+                    assert fb2.status == 200 && fb2.header("x-audio-track") == .Some("fallback") && fb2.body_text()? == "0123456789abcdef"
+                }
+            }
+        }
+    }
+}

@@ -84,6 +84,7 @@ pub fn here(c: Call, app: server.routes.App) -> Did needs { Here } fails { core.
         "queue.take-over" => c.does { a => server.posts.take_over(a)? }?
         "POST /api/posts" | "post.create" => c.does { a => server.posts.create(a)? }?
         "POST /api/posts/own" => c.does { a => server.posts.create_by_person(a)? }?
+        "POST /api/video/sync" => c.does { a => server.audio.update_sync_near(a)? }?
         "DELETE /api/posts/:id" | "post.delete" => c.does { a => server.posts.remove(a)? }?
         "POST /api/posts/:id/ask" | "post.ask" => c.does { a => server.posts.question(a)? }?
         "POST /api/posts/:id/note" | "post.note" => c.does { a => server.posts.note(a)? }?
