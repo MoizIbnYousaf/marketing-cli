@@ -20,6 +20,10 @@ pub enum Errand {
     Measure { name: str, path: str, stamp: Option<u64> }
     /// Leave the event loop free while the browser starts.
     Visit { url: str }
+    /// Opens Studio's remote `/audio` web companion via `rex open` or loopback desktop opener.
+    OpenAudio { url: str }
+    /// Opens a validated project video file via `rex open <abs-path>` or native system opener.
+    OpenVideo { path: str }
     /// What Studio said to one of these, see [[Ask.is_long]].
     Read { ask: Ask, body: str }
 }
@@ -132,9 +136,38 @@ pub fn serve_the_disk() needs { Disk, Sizes, std.os.Libc, std.sys.Fs, std.sys.En
             if !ground.desktop.open_page(url) { Disk.bring(.VisitFailed) }
             continue
         }
+        if e is .OpenAudio { url } {
+            if !open_via_rex_or_desktop(url, true) { Disk.bring(.VisitFailed) }
+            continue
+        }
+        if e is .OpenVideo { path } {
+            if !open_via_rex_or_desktop(path, false) { Disk.bring(.VisitFailed) }
+            continue
+        }
         if e is .Read { ask, body } { Disk.lay(long_of(ask, body)); continue }
         if e.done() is .Some(f) { Disk.bring(f) }
     }
+}
+
+priv fn open_via_rex_or_desktop(target: str, is_audio_url: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if is_audio_url {
+        if !ground.web.local_http(target) { return false }
+    } else {
+        if target.is_empty() || !target.starts_with("/") || target.contains("..") || !(std.sys.Fs.exists(target) ?? false) {
+            return false
+        }
+    }
+    let in_rex = ground.desktop.in_pane() || std.sys.Env.var_non_empty("REX_SESSION") is .Some(_)
+    if in_rex {
+        if ground.programs.run("rex", ["open", target.clone()], 8_000, .None).code == .Some(0) {
+            return true
+        }
+    }
+    if is_audio_url {
+        return ground.desktop.open_account(target)
+    }
+    let opener = if std.os.macos() { "open" } else { "xdg-open" }
+    ground.programs.run(opener, [target.clone()], 8_000, .None).code == .Some(0)
 }
 
 priv fn inside_of(file: str) -> str needs { std.sys.Fs } { ((try ground.files.read(file)).ok() ?? .None) ?? "" }
@@ -180,8 +213,8 @@ fn Errand.done(e: Errand) -> Option<Fetched> needs { Sizes, std.os.Libc, std.sys
             .Some(.Measured { name: name.clone(), stamp: now, w: size[0], h: size[1], duration: dur })
         }
         .Copy { from, folder } => { let name = std.path.file_name(from) ?? from; .Some(.Copied { name: name.clone(), is_there: copy_beside(from, folder, name) }) }
-        // Replay fixtures may never launch a browser.
-        .Visit { .. } => .Some(.VisitFailed)
+        // Replay fixtures may never launch a browser or open external files.
+        .Visit { .. } | .OpenAudio { .. } | .OpenVideo { .. } => .Some(.VisitFailed)
         .Read { .. } => .None
     }
 }

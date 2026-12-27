@@ -346,7 +346,7 @@ priv fn review_controls_in(scene: ui.Scene<Msg>, card: ui.Id, base: ui.Rect, pla
         .Photo | .Watch => (seen.child("media"), seen.child("media"))
     }
     let stage = if is_film { media_box.child("stage") } else { media_box }
-    let bar = bar_parent.child("video-bar")
+    let bar = under(bar_parent, ["video-bar-shell", "video-bar"])
     ReviewControls {
         prev_media: rel_rect(scene, under(stage, ["one-of", "shape", "prev-media"]), base)
         next_media: rel_rect(scene, under(stage, ["one-of", "shape", "next-media"]), base)

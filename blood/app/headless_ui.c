@@ -814,11 +814,13 @@ static void hl_draw_text_run_locked(cairo_t *cr, HlWindow *win, const StudioText
     hl_get_ft_metrics(primary, size_pt, m);
     double asc = m[0], desc = m[1], cap = m[3];
 
-    double run_w = (double)hl_shape_width_locked(primary, str, slen, size_pt);
     uint8_t h_align = tr->align & 3u;
     double pen_x = rx;
-    if (h_align == 1u) pen_x = rx + (rw - run_w) * 0.5;
-    else if (h_align == 2u) pen_x = rx + rw - run_w;
+    if (h_align == 1u || h_align == 2u) {
+        double run_w = (double)hl_shape_width_locked(primary, str, slen, size_pt);
+        if (h_align == 1u) pen_x = rx + (rw - run_w) * 0.5;
+        else pen_x = rx + rw - run_w;
+    }
 
     double baseline_y;
     if ((tr->align & SHL_RUN_TRIM_CAP) != 0u) {
@@ -833,6 +835,12 @@ static void hl_draw_text_run_locked(cairo_t *cr, HlWindow *win, const StudioText
     if (a <= 0.001) { cairo_restore(cr); return; }
     cairo_set_source_rgba(cr, (double)tr->rgba[0] / 255.0, (double)tr->rgba[1] / 255.0,
                           (double)tr->rgba[2] / 255.0, a);
+
+    cairo_font_options_t *fo = cairo_font_options_create();
+    cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
+    cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_SLIGHT);
+    cairo_set_font_options(cr, fo);
+    cairo_font_options_destroy(fo);
 
     uint64_t pos = 0uLL;
     while (pos < slen) {
@@ -870,11 +878,6 @@ static void hl_draw_text_run_locked(cairo_t *cr, HlWindow *win, const StudioText
                 }
                 cairo_set_font_face(cr, rf->cr_face);
                 cairo_set_font_size(cr, (double)size_pt);
-                cairo_font_options_t *fo = cairo_font_options_create();
-                cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
-                cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_SLIGHT);
-                cairo_set_font_options(cr, fo);
-                cairo_font_options_destroy(fo);
                 cairo_show_glyphs(cr, cg, (int)n);
                 if (cg != stack_g) free(cg);
             }

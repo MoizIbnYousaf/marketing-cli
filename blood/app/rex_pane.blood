@@ -4,11 +4,58 @@
 namespace studio
 
 pub const REX_SLOTS: u64 = 16
+pub const REX_VIDEO_ID: u64 = 7090
+pub const REX_HUD_BASE: u64 = 7091
+pub const REX_FILE_PROBE: u64 = 7097
 pub const REX_PATCH_PROBE: u64 = 7098
 pub const REX_PROBE: u64 = 7099
 const REX_FIRST: u64 = 7100
+/// Chroma-key sentinel RGB(1, 2, 3) painted in the video frame when z=0 direct bypass is active;
+/// `studio_rex_strip_cutout` punches this exact sentinel inside the rounded video box to alpha=0.
+pub const VIDEO_KEY_RGB: u32 = 0x010203
 /// Fire-and-forget Kitty `a=f` frame-1 in-place patch probe (supported on Rex 1.0+, Kitty, Ghostty 1.4+).
 pub const REX_PATCH_PROBE_SEQ: str = "\u{1b}_Ga=t,i=7098,f=24,s=1,v=1,q=2;AAAA\u{1b}\\\u{1b}_Ga=f,i=7098,r=1,X=1,x=0,y=0,s=1,v=1,f=24,q=0;AAAA\u{1b}\\\u{1b}_Ga=d,d=I,i=7098,q=2\u{1b}\\"
+
+@derive(Copy, Eq)
+pub struct RexCutout {
+    x: u32 = 0
+    y: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    radius: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub struct RexVideoPlace {
+    x: u32 = 0
+    y: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    src_w: u32 = 0
+    src_h: u32 = 0
+}
+
+/// Computes single-axis GPU scaling (`c=` OR `r=`, never both!) for a classic Kitty `z=0` video
+/// placement so Kitty/Ghostty/Rex scales from native video resolution to Retina with zero distortion.
+pub fn rex_video_axis(sz: RexSize, place: RexVideoPlace) -> (u64, u64, u64, u64, str) {
+    let cell_w = std.num.max<u64>(1, sz.width / std.num.max<u64>(1, sz.cols))
+    let cell_h = std.num.max<u64>(1, sz.height / std.num.max<u64>(1, sz.rows))
+    let vx = place.x.to_u64()
+    let vy = place.y.to_u64()
+    let vw = std.num.max<u64>(1, place.w.to_u64())
+    let vh = std.num.max<u64>(1, place.h.to_u64())
+    let col = vx / cell_w
+    let row = vy / cell_h
+    let ox = vx - col * cell_w
+    let oy = vy - row * cell_h
+    let c_cols = std.num.max<u64>(1, (vw + cell_w - 1) / cell_w)
+    let r_rows = std.num.max<u64>(1, (vh + cell_h - 1) / cell_h)
+    let scaled_h = if place.src_w > 0 && place.src_h > 0 {
+        c_cols * cell_w * place.src_h.to_u64() / place.src_w.to_u64()
+    } else { vh }
+    let axis = if scaled_h >= vh { "c=$c_cols" } else { "r=$r_rows" }
+    (col, row, ox, oy, axis)
+}
 
 @derive(Copy, Eq)
 pub struct RexSize {
@@ -75,8 +122,20 @@ pub struct RexPane {
     tentative: bool = false
     /// Terminal confirmed support for in-place `a=f,r=1,X=1` rectangular pixel patches.
     can_patch: bool = false
+    /// Terminal confirmed support for pinned `t=f` regular-file transfer (avoids macOS SHM thrashing).
+    can_file: bool = false
     /// Skip zlib on fast local SHM strips during active video playback.
     raw_shm: bool = false
+    /// Active 3-layer z=0 direct video placement state.
+    video_placed: bool = false
+    video_place: RexVideoPlace = RexVideoPlace {}
+    video_grid: Option<RexSize> = .None
+    /// Active z=2 atomic-swap HUD strip image id (7091 or 7092; 0 when none).
+    hud_active: u64 = 0
+    /// Active z=1 UI cutout rect (non-zero width/height when 3-layer bypass is engaged).
+    ui_cutout: RexCutout = RexCutout {}
+    /// Last z=0 direct video payload bytes (for I stats HUD).
+    last_video_bytes: u64 = 0
 }
 
 pub fn RexPane.serial(mut pane: RexPane) -> u64 {
@@ -166,7 +225,43 @@ pub fn RexPane.retire(pane: RexPane, bands: Vec<RexBand>) -> str {
             out.push("\u{1b}_Ga=d,d=I,i=${old.image},q=2\u{1b}\\")
         }
     }
+    if bands.is_empty() {
+        if pane.video_placed { out.push("\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\") }
+        if pane.hud_active != 0 { out.push("\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\") }
+    }
     out
+}
+
+/// Retires the dedicated `z=0` video image and any active `z=2` HUD strip, leaving normal UI clean.
+pub fn RexPane.clear_video_layers(mut pane: RexPane) -> str {
+    let out = ""
+    if pane.video_placed {
+        out.push("\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\")
+        pane.video_placed = false
+    }
+    if pane.hud_active != 0 {
+        out.push("\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\")
+        pane.hud_active = 0
+    }
+    pane.video_place = RexVideoPlace {}
+    pane.video_grid = .None
+    if pane.ui_cutout.w > 0 && pane.ui_cutout.h > 0 {
+        pane.ui_cutout = RexCutout {}
+        pane.full = true
+    }
+    out
+}
+
+/// Probes pinned `t=f` file transfer on macOS so `z=0` video can reuse pinned mmap'd ring slots.
+pub fn RexPane.probe_file(pane: RexPane, handle: u64) -> Option<str> needs { RexWire } {
+    if pane.temporary || std.os.linux() { return .None }
+    let name: [u8; 192] = [0u8; 192]
+    let size = RexWire.strip(handle, [0u8, 0u8, 0u8, 255u8], 1u32, 0u32, 1u32, 3 + 4, mut name)
+    if size == 0 { return .None }
+    let end: u64 = 0
+    while end < 192 && name[end] != 0 { end += 1 }
+    let payload = std.enc.base64_str(name[0..end], .Standard)
+    .Some("\u{1b}_Ga=q,i=${REX_FILE_PROBE},t=f,f=24,s=1,v=1,S=$size,q=0;$payload\u{1b}\\")
 }
 
 /// Find the last cell whose rounded-down origin is at or before this pixel.
@@ -392,4 +487,113 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
     pane.grid = .Some(sz)
     pane.full = false
     .Some(out)
+}
+
+/// Uploads the `z=1` RGBA32 UI frame with `alpha=0` punched inside `cutout` (preserving rounded
+/// corners and Review callouts/pins on top) so `z=0` video streams directly underneath at 0 B/f UI cost.
+pub fn RexPane.frame_cutout(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, rows: u64, pixels: [u8], cutout: RexCutout, now: u64) -> Option<RexPacket> needs { RexWire } {
+    let width = sz.width
+    let height = sz.height
+    if pane.waiting != 0 || pane.slots == 0 || width == 0 || height == 0 || stride < width || rows < height ||
+        rows > 32768 || stride > 32768 || pixels.len() != stride * rows * 4 { return .None }
+    let name: [u8; 192] = [0u8; 192]
+    let mode: i32 = if pane.temporary { 2 } else if pane.can_file && !std.os.linux() { 3 } else { 1 }
+    let size = RexWire.strip_cutout(
+        handle, pixels[0..stride * height * 4], stride.to_u32(), 0u32, width.to_u32(), 0u32,
+        cutout.x, cutout.y, cutout.w, cutout.h, cutout.radius, mode, mut name,
+    )
+    if size == 0 { return .None }
+    let end: u64 = 0
+    while end < 192 && name[end] != 0 { end += 1 }
+    let payload = std.enc.base64_str(name[0..end], .Standard)
+    let format = if size < width * height * 4 { ",o=z" } else { "" }
+    let medium = if mode == 2 { "t" } else if mode == 3 { "f" } else { "s" }
+    let img = pane.serial()
+    let plc = pane.serial()
+    let band = RexBand { top: 0, high: height, left: 0, span: width, image: img, place: plc, source: 0 }
+    let out = RexPacket { body: "\u{1b}[?2026h", bytes: size, uploaded: height, uploads: 1 }
+    out.body.push(pane.retire([band]))
+    if pane.hud_active != 0 {
+        out.body.push("\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\")
+        pane.hud_active = 0
+    }
+    out.body.push("\u{1b}[1;1H\u{1b}_Ga=T,i=$img,p=$plc,z=1,t=$medium,f=32,s=$width,v=$height,S=$size${format},X=0,Y=0,C=1,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l")
+    pane.waiting = img
+    pane.placement = plc
+    pane.sent_at = now
+    pane.visible = [band]
+    pane.grid = .Some(sz)
+    pane.ui_cutout = cutout
+    pane.full = false
+    .Some(out)
+}
+
+/// Streams a decoded video frame DIRECTLY from decoder memory into `RxSlot.base` (`z=0`, `f=24`,
+/// `i=REX_VIDEO_ID`), bypassing `ui.Scene`, Metal/Cairo repaint, GPU readback, and FNV-1a row hashing.
+/// Keeps `RX_RAW` active even on remote Rex so Rex Server compresses once over Tailscale.
+pub fn RexPane.video_frame_direct(mut pane: RexPane, handle: u64, sz: RexSize, place: RexVideoPlace, now: u64) -> Option<RexPacket> needs { VideoDeck } {
+    if pane.waiting != 0 || pane.slots == 0 || place.w == 0 || place.h == 0 { return .None }
+    let base_med: i32 = if pane.temporary { 2 } else if pane.can_file && !std.os.linux() { 3 } else { 1 }
+    let mode: i32 = base_med + 4 // RX_RAW: skip slow single-threaded zlib on video frames
+    let dims: [u32; 2] = [0u32; 2]
+    let name: [u8; 192] = [0u8; 192]
+    let size = VideoDeck.write_rex_frame(handle, mode, mut dims, mut name)
+    if size == 0 || dims[0] == 0 || dims[1] == 0 { return .None }
+    let fw = dims[0].to_u64()
+    let fh = dims[1].to_u64()
+    let end: u64 = 0
+    while end < 192 && name[end] != 0 { end += 1 }
+    let payload = std.enc.base64_str(name[0..end], .Standard)
+    let medium = if base_med == 2 { "t" } else if base_med == 3 { "f" } else { "s" }
+    let eff_place = RexVideoPlace { src_w: dims[0], src_h: dims[1], ..place }
+    let same = pane.video_placed && pane.video_place == eff_place && pane.video_grid == .Some(sz)
+    let body = if same {
+        "\u{1b}[?2026h\u{1b}_Ga=f,i=${REX_VIDEO_ID},r=1,X=1,x=0,y=0,t=$medium,f=24,s=$fw,v=$fh,S=$size,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l"
+    } else {
+        let (col, row, ox, oy, axis) = rex_video_axis(sz, eff_place)
+        let clear = if pane.video_placed { "\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\" } else { "" }
+        "\u{1b}[?2026h${clear}\u{1b}[${row + 1};${col + 1}H\u{1b}_Ga=T,i=${REX_VIDEO_ID},p=1,z=0,t=$medium,f=24,s=$fw,v=$fh,S=$size,X=$ox,Y=$oy,$axis,C=1,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l"
+    }
+    pane.video_placed = true
+    pane.video_place = eff_place
+    pane.video_grid = .Some(sz)
+    pane.last_video_bytes = size
+    pane.waiting = REX_VIDEO_ID
+    pane.placement = if same { 0 } else { 1 }
+    pane.sent_at = now
+    .Some(RexPacket { body, bytes: size, uploaded: fh, uploads: 1 })
+}
+
+/// Atomic-swaps a `z=2` RGBA32 dynamic HUD / scrub strip (`CSI ?2026h` + `a=T` new ID + `a=d,d=I` old ID),
+/// immune to Kitty >=0.45 `X=1` alpha ghosting and completely decoupled from full UI repaints.
+pub fn RexPane.hud_strip(mut pane: RexPane, handle: u64, sz: RexSize, x: u64, y: u64, w: u64, h: u64, stride: u64, pixels: [u8], now: u64) -> Option<RexPacket> needs { RexWire } {
+    if pane.waiting != 0 || pane.slots == 0 || w == 0 || h == 0 || stride < x + w || pixels.len() < (y + h) * stride * 4 { return .None }
+    let name: [u8; 192] = [0u8; 192]
+    let base_med: i32 = if pane.temporary { 2 } else if pane.can_file && !std.os.linux() { 3 } else { 1 }
+    let mode: i32 = base_med + 8 // RX_ALPHA: preserve real RGBA alpha on HUD strip
+    let first = y * stride * 4
+    let size = RexWire.strip_cutout(
+        handle, pixels[first..first + h * stride * 4], stride.to_u32(), x.to_u32(), w.to_u32(), 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, mode, mut name,
+    )
+    if size == 0 { return .None }
+    let end: u64 = 0
+    while end < 192 && name[end] != 0 { end += 1 }
+    let payload = std.enc.base64_str(name[0..end], .Standard)
+    let format = if size < w * h * 4 { ",o=z" } else { "" }
+    let medium = if base_med == 2 { "t" } else if base_med == 3 { "f" } else { "s" }
+    let next_id = if pane.hud_active == REX_HUD_BASE { REX_HUD_BASE + 1 } else { REX_HUD_BASE }
+    let old_clear = if pane.hud_active != 0 { "\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\" } else { "" }
+    let cell_w = std.num.max<u64>(1, sz.width / std.num.max<u64>(1, sz.cols))
+    let cell_h = std.num.max<u64>(1, sz.height / std.num.max<u64>(1, sz.rows))
+    let col = x / cell_w
+    let row = y / cell_h
+    let ox = x - col * cell_w
+    let oy = y - row * cell_h
+    let body = "\u{1b}[?2026h\u{1b}[${row + 1};${col + 1}H\u{1b}_Ga=T,i=$next_id,p=1,z=2,t=$medium,f=32,s=$w,v=$h,S=$size${format},X=$ox,Y=$oy,C=1,q=0;$payload\u{1b}\\${old_clear}\u{1b}[H\u{1b}[?2026l"
+    pane.hud_active = next_id
+    pane.waiting = next_id
+    pane.placement = 1
+    pane.sent_at = now
+    .Some(RexPacket { body, bytes: size, uploaded: h, uploads: 1 })
 }

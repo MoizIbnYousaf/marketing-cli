@@ -11,6 +11,11 @@ pub struct RexView {
     count: u64 = 0
     size: RexSize = RexSize { cols: 80, rows: 24, width: 640, height: 384, scale: 1 }
     radar: RexRadar = RexRadar {}
+    direct_cutout: Option<RexCutout> = .None
+    direct_place: Option<RexVideoPlace> = .None
+    direct_hud: Option<ui.Rect> = .None
+    direct_frame_pending: bool = false
+    direct_hud_only: bool = false
 }
 
 pub fn RexView.open(mut r: RexView, host: u64, mut s: Studio, o: Opening) -> bool needs { RexSurface, HeadlessUi } {
@@ -66,7 +71,45 @@ pub fn RexView.show(mut r: RexView, host: u64, mut sh: CairoShell, s: Studio) ->
     if len == 0 || len > 268_435_456 { return false }
     if r.pixels.len() != len { r.pixels = Vec.zeroed_u8(len) }
     if sh.paint(mut r.pixels.slice_mut(0, len)) == 0 { return false }
+    if r.direct_hud_only {
+        r.direct_hud_only = false
+        if r.direct_hud is .Some(hr) {
+            let sc = r.size.scale.to_f32()
+            let hx = std.num.min(sz.w.to_u64(), std.f32.max(0.0, std.f32.floor(hr.x * sc)).to_u64())
+            let hy = std.num.min(sz.h.to_u64(), std.f32.max(0.0, std.f32.floor(hr.y * sc)).to_u64())
+            let hw = std.num.min(sz.w.to_u64() - hx, std.f32.max(0.0, std.f32.ceil(hr.w * sc)).to_u64())
+            let hh = std.num.min(sz.h.to_u64() - hy, std.f32.max(0.0, std.f32.ceil(hr.h * sc)).to_u64())
+            if hw > 0 && hh > 0 {
+                return RexSurface.write_hud_strip(hx, hy, hw, hh, sz.w.to_u64(), r.pixels.view_of())
+            }
+            return true
+        }
+    }
+    if s.video.direct_layer && r.direct_cutout is .Some(cutout) {
+        return RexSurface.write_ui_cutout(sz.w.to_u64(), sz.h.to_u64(), r.pixels.view_of(), cutout)
+    }
     RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), r.pixels.view_of())
+}
+
+/// Zero-compositor `z=0` video stream on Linux Rex: streams decoded video pixels straight to SHM
+/// without touching `ui.Scene`, Cairo paint, or full-screen FNV-1a row hashing.
+pub fn RexView.show_direct_video(mut r: RexView, mut s: Studio) -> bool needs { RexSurface } {
+    if !r.report(s) { return false }
+    RexSurface.set_video(s.video.playing || s.video.want_playing)
+    match RexSurface.ready() {
+        .Closed => return false
+        .Waiting => return true
+        .Text => return r.radar.draw(s, r.size)
+        .Pixels => ()
+    }
+    let .Some(place) = r.direct_place else {
+        r.direct_frame_pending = false
+        return true
+    }
+    if !RexSurface.write_video_direct(place) { return false }
+    s.video.shm_bytes = RexSurface.last_video_bytes()
+    r.direct_frame_pending = false
+    true
 }
 
 pub fn RexView.hear(mut r: RexView, host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, o: Opening, mut force: bool) -> bool needs { RexSurface, HeadlessUi } {

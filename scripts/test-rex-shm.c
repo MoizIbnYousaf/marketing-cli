@@ -291,7 +291,127 @@ static void dirty_box_and_raw(void) {
     puts("PASS dirty_box multi-column bounds, scroll invalidation and RX_RAW direct SHM");
 }
 
+// Exercises SIMD BGRA/RGBA -> RGB24 across every alignment and tail length 0..131,
+// pinned RX_FILE slot reuse (0 munmap/open across full wraps), direct video slot writer,
+// and z=1 RGBA32 rounded-corner cutout encoding.
+static void simd_pinned_and_cutout(void) {
+    // 1. Exhaustive SIMD length sweep (0..131) with canary guards to catch any OOB under ASan.
+    for (size_t n = 0; n <= 131; ++n) {
+        uint8_t *in = malloc(n * 4u + 1u);
+        uint8_t *out = malloc(n * 3u + 1u);
+        assert(in && out);
+        out[n * 3u] = 0xA5;
+        for (size_t i = 0; i < n; ++i) {
+            in[4 * i + 0] = (uint8_t)((i * 7 + 3) & 0xFF);
+            in[4 * i + 1] = (uint8_t)((i * 13 + 5) & 0xFF);
+            in[4 * i + 2] = (uint8_t)((i * 19 + 11) & 0xFF);
+            in[4 * i + 3] = 255;
+        }
+        studio_rex_bgra_to_rgb24(in, out, n);
+        assert(out[n * 3u] == 0xA5);
+        for (size_t i = 0; i < n; ++i) {
+            assert(out[3 * i + 0] == in[4 * i + 2]);
+            assert(out[3 * i + 1] == in[4 * i + 1]);
+            assert(out[3 * i + 2] == in[4 * i + 0]);
+        }
+        studio_rex_rgba_to_rgb24(in, out, n);
+        assert(out[n * 3u] == 0xA5);
+        for (size_t i = 0; i < n; ++i) {
+            assert(out[3 * i + 0] == in[4 * i + 0]);
+            assert(out[3 * i + 1] == in[4 * i + 1]);
+            assert(out[3 * i + 2] == in[4 * i + 2]);
+        }
+        free(in);
+        free(out);
+    }
+
+    // 2. Pinned RX_FILE slot reuse + direct video slot writer across 3 full ring wraps.
+    uint64_t handle = studio_rex_open(0);
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    assert(r != NULL);
+    int saved_fd[RX_SLOTS];
+    uint8_t *saved_base[RX_SLOTS];
+    char saved_path[RX_SLOTS][192];
+    enum { vw = 64, vh = 36 };
+    size_t frame_bytes = (size_t)vw * vh * 3u;
+    uint8_t name[192];
+    for (int wrap = 0; wrap < 3; ++wrap) {
+        for (unsigned i = 0; i < RX_SLOTS; ++i) {
+            uint8_t *dst = studio_rex_slot_begin(handle, frame_bytes, RX_FILE | RX_RAW);
+            assert(dst != NULL);
+            memset(dst, (int)((wrap * 31 + i) & 0xFF), frame_bytes);
+            uint64_t wrote = studio_rex_slot_finish(handle, frame_bytes, RX_FILE | RX_RAW, name, sizeof name);
+            assert(wrote == frame_bytes);
+            RxSlot *slot = &r->slots[(r->cursor + r->used - 1) % RX_SLOTS];
+            assert(slot->pinned_file && slot->fd >= 0 && slot->base == dst);
+            if (wrap == 0) {
+                saved_fd[i] = slot->fd;
+                saved_base[i] = slot->base;
+                strcpy(saved_path[i], slot->fpath);
+            } else {
+                // Zero munmap, zero open, zero ftruncate on subsequent frames!
+                assert(slot->fd == saved_fd[i]);
+                assert(slot->base == saved_base[i]);
+                assert(strcmp(slot->fpath, saved_path[i]) == 0);
+            }
+            int fd = open((char *)name, O_RDONLY);
+            assert(fd >= 0);
+            uint8_t sample[4] = {0};
+            assert(read(fd, sample, sizeof sample) == 4);
+            assert(sample[0] == (uint8_t)((wrap * 31 + i) & 0xFF));
+            close(fd);
+        }
+        studio_rex_acked(handle);
+        assert(r->used == 0);
+    }
+
+    // 3. z=1 RGBA32 cutout strip: punches alpha=0 ONLY on RGB(1,2,3) inside rounded cutout,
+    // preserving opaque UI outside, rounded corner exterior, and overlay pins inside cutout.
+    enum { uw = 40, uh = 30 };
+    uint8_t ui_bgra[uh][uw][4];
+    for (int y = 0; y < uh; ++y) {
+        for (int x = 0; x < uw; ++x) {
+            bool in_box = (x >= 8 && x < 32 && y >= 6 && y < 24);
+            if (in_box) {
+                // Chroma-key sentinel RGB(1,2,3) -> BGRA(3,2,1,255)
+                ui_bgra[y][x][0] = 3; ui_bgra[y][x][1] = 2; ui_bgra[y][x][2] = 1; ui_bgra[y][x][3] = 255;
+            } else {
+                ui_bgra[y][x][0] = 40; ui_bgra[y][x][1] = 50; ui_bgra[y][x][2] = 60; ui_bgra[y][x][3] = 255;
+            }
+        }
+    }
+    // Draw a bright Review pin inside the video rect at (20, 15).
+    ui_bgra[15][20][0] = 59; ui_bgra[15][20][1] = 72; ui_bgra[15][20][2] = 217; ui_bgra[15][20][3] = 255;
+
+    uint64_t cbytes = studio_rex_strip_cutout(
+        handle, &ui_bgra[0][0][0], sizeof ui_bgra, uw, 0, uw, 0,
+        8, 6, 24, 18, 6, RX_FILE | RX_RAW, name, sizeof name);
+    assert(cbytes == (uint64_t)uw * uh * 4u);
+    int cfd = open((char *)name, O_RDONLY);
+    assert(cfd >= 0);
+    uint8_t got_rgba[uh][uw][4];
+    assert(read(cfd, got_rgba, sizeof got_rgba) == (ssize_t)sizeof got_rgba);
+    close(cfd);
+    // Outside cutout: opaque UI
+    assert(got_rgba[0][0][0] == 60 && got_rgba[0][0][1] == 50 && got_rgba[0][0][2] == 40 && got_rgba[0][0][3] == 255);
+    // Corner pixel of cutout box (8, 6) lies outside radius=6 rounded corner -> stays opaque!
+    assert(got_rgba[6][8][3] == 255);
+    // Center of video cutout (19, 15) -> transparent alpha=0!
+    assert(got_rgba[15][19][3] == 0);
+    // Review pin inside cutout (20, 15) -> opaque alpha=255 with exact coral RGB!
+    assert(got_rgba[15][20][0] == 217 && got_rgba[15][20][1] == 72 && got_rgba[15][20][2] == 59 && got_rgba[15][20][3] == 255);
+
+    studio_rex_acked(handle);
+    assert(studio_rex_close(handle));
+    // Verify pinned files were cleanly unlinked on close.
+    for (unsigned i = 0; i < RX_SLOTS; ++i) {
+        assert(access(saved_path[i], F_OK) == -1 && errno == ENOENT);
+    }
+    puts("PASS SIMD length sweep (0..131), RX_FILE pinned reuse, direct video slot, and z=1 cutout");
+}
+
 int main(void) {
+    simd_pinned_and_cutout();
     columns();
     dirty_box_and_raw();
     staged_rows();

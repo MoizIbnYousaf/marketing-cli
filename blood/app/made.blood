@@ -277,8 +277,11 @@ pub fn Studio.on_made(mut s: Studio, what: MadeMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .PressVideo { x, y, across, down } => if s.made_now.about is .None {
             s.pause_video()
-            let at_sec = if s.is_video_for_made(m.id) { s.video.pos_sec } else { 0.0 }
-            let part = "Video [at ${format_at_sec(at_sec)}], ${share_of(across)}% from the left, ${share_of(down)}% from the top"
+            let tag = if s.is_video_for_made(m.id) {
+                if s.video.ab_range() is .Some((t0, t1)) { format_at_range(t0, .Some(t1)) }
+                else { format_at_range(s.video.pos_sec, .None) }
+            } else { format_at_range(0.0, .None) }
+            let part = "Video $tag, ${share_of(across)}% from the left, ${share_of(down)}% from the top"
             s.say_of_made(AboutMade { label: part, at: .Some(SpotBox { x: x.to_f64(), y: y.to_f64(), width: 0.0, height: 0.0 }) })
         }
         .Close => { s.close_made(); cmds.focus(ui.Id.none()) }

@@ -189,6 +189,11 @@ pub struct MacRexPane {
     size: RexSize = RexSize { cols: 80, rows: 24, width: 640, height: 384, scale: 1 }
     radar: RexRadar = RexRadar {}
     force_emit: bool = true
+    direct_cutout: Option<RexCutout> = .None
+    direct_place: Option<RexVideoPlace> = .None
+    direct_hud: Option<ui.Rect> = .None
+    direct_frame_pending: bool = false
+    direct_hud_only: bool = false
 }
 
 pub fn MacRexPane.report(mut p: MacRexPane, s: Studio) -> bool needs { RexSurface } {
@@ -209,7 +214,8 @@ pub fn MacRexPane.report(mut p: MacRexPane, s: Studio) -> bool needs { RexSurfac
     true
 }
 
-/// Presents the latest offscreen Metal frame through `RexSurface`, or draws `RexRadar`
+/// Presents the latest offscreen Metal frame through `RexSurface` (either normal composited,
+/// `z=1` RGBA32 cutout with `z=0` direct video, or `z=2` atomic HUD strip), or draws `RexRadar`
 /// once the terminal falls back to text mode.
 pub fn MacRexPane.show(
     mut p: MacRexPane,
@@ -225,6 +231,29 @@ pub fn MacRexPane.show(
         .Text => return p.radar.draw(s, p.size)
         .Pixels => ()
     }
+    if p.direct_hud_only && !p.force_emit {
+        if p.direct_hud is .Some(hr) {
+            if window.has_pending_offscreen() {
+                let _ = window.flush_offscreen(decl_bytes, .Idle, false)
+            }
+            let sz = window.pixel_size()
+            let len = sz.byte_len()
+            if len == 0 || len > 268_435_456 { return false }
+            if p.pixels.len() != len { p.pixels = Vec.zeroed_u8(len) }
+            if window.read_pixels(mut p.pixels.slice_mut(0, len)) != len { return false }
+            let sc = p.size.scale.to_f32()
+            let hx = std.num.min(sz.w.to_u64(), std.f32.max(0.0, std.f32.floor(hr.x * sc)).to_u64())
+            let hy = std.num.min(sz.h.to_u64(), std.f32.max(0.0, std.f32.floor(hr.y * sc)).to_u64())
+            let hw = std.num.min(sz.w.to_u64() - hx, std.f32.max(0.0, std.f32.ceil(hr.w * sc)).to_u64())
+            let hh = std.num.min(sz.h.to_u64() - hy, std.f32.max(0.0, std.f32.ceil(hr.h * sc)).to_u64())
+            p.direct_hud_only = false
+            if hw > 0 && hh > 0 {
+                if !RexSurface.write_hud_strip(hx, hy, hw, hh, sz.w.to_u64(), p.pixels.view_of()) { return false }
+            }
+            return true
+        }
+        p.direct_hud_only = false
+    }
     if !window.has_pending_offscreen() && !p.force_emit { return true }
     if window.has_pending_offscreen() {
         // flush_offscreen returns GPU microseconds (0 on sub-microsecond frames);
@@ -237,8 +266,35 @@ pub fn MacRexPane.show(
     if p.pixels.len() != len { p.pixels = Vec.zeroed_u8(len) }
     if window.read_pixels(mut p.pixels.slice_mut(0, len)) != len { return false }
     p.force_emit = false
-    if !RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), p.pixels.view_of()) { return false }
+    p.direct_hud_only = false
+    let ok = if s.video.direct_layer && p.direct_cutout is .Some(cutout) {
+        RexSurface.write_ui_cutout(sz.w.to_u64(), sz.h.to_u64(), p.pixels.view_of(), cutout)
+    } else {
+        RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), p.pixels.view_of())
+    }
+    if !ok { return false }
     if RexSurface.ready() == .Text { return p.radar.draw(s, p.size) }
+    true
+}
+
+/// Zero-compositor `z=0` video stream: writes decoded video pixels directly to SHM with zero
+/// `ui.Scene` rebuild, zero Metal repaint, zero GPU readback, and zero FNV-1a row hashing.
+pub fn MacRexPane.show_direct_video(mut p: MacRexPane, mut s: Studio) -> bool needs { RexSurface } {
+    if !p.report(s) { return false }
+    RexSurface.set_video(s.video.playing || s.video.want_playing)
+    match RexSurface.ready() {
+        .Closed => return false
+        .Waiting => return true
+        .Text => return p.radar.draw(s, p.size)
+        .Pixels => ()
+    }
+    let .Some(place) = p.direct_place else {
+        p.direct_frame_pending = false
+        return true
+    }
+    if !RexSurface.write_video_direct(place) { return false }
+    s.video.shm_bytes = RexSurface.last_video_bytes()
+    p.direct_frame_pending = false
     true
 }
 
@@ -303,15 +359,24 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             force_draw = true
         }
         let stepped = RexSurface.ready() != .Text
-        if stepped {
-            if force_draw {
-                session.scene.invalidate()
-                force_draw = false
+        let pure_direct = stepped && !force_draw && !pane.force_emit && !pane.direct_hud_only && pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_)
+        if pure_direct {
+            // Hot path: 0 Scene rebuild, 0 Metal flush, 0 GPU readback, 0 row hashing!
+            if !pane.show_direct_video(mut s) { return 1 }
+        } else {
+            if stepped {
+                if force_draw || pane.direct_hud_only {
+                    session.scene.invalidate()
+                    force_draw = false
+                }
+                // Window.has_pending_offscreen() records whether a new frame was encoded.
+                let _ = session.scene.step_host_with(s, mut window, draw)
             }
-            // Window.has_pending_offscreen() records whether a new frame was encoded.
-            let _ = session.scene.step_host_with(s, mut window, draw)
+            if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
+            if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
+                if !pane.show_direct_video(mut s) { return 1 }
+            }
         }
-        if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
 
         s.report_window(mut session.scene, mut screen_news, stepped)
 
@@ -353,8 +418,17 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         }
         let text_mode = RexSurface.ready() == .Text
         if text_mode {
+            if s.video.direct_layer {
+                s.video.direct_layer = false
+                pane.direct_cutout = .None
+                pane.direct_place = .None
+                pane.direct_hud = .None
+                pane.direct_frame_pending = false
+                pane.direct_hud_only = false
+                let _ = RexSurface.clear_video_layer()
+            }
             s.stop_video()
-            let _ = s.sync_video_window(mut window, VideoSync { is_rex: true, ready_for_frame: false, rtt_ms: 0 })
+            let _ = s.sync_video_window(mut window, VideoSync { is_rex: true, ready_for_frame: false, rtt_ms: 0 }, std.time.wall_ns().to_u64() / 1_000_000)
         }
         let quit_input = for e in input.events {
             if text_mode {
@@ -388,7 +462,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             return 1
         }
         for line in view_lines {
-            if line == "video-frame" { continue }
+            if line == "video-frame" || line == "video-waveform" || line == "video-storyboard" { continue }
             if line.starts_with("picture ") { s.take_picture(mut window, line); continue }
             if s.open_inline_picker(line) { continue }
             // Remaining lines belong to editor, date, colour, or file dialogs.
@@ -408,7 +482,59 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             let at = s.look_around_scene(mut session.scene)
             s.measure_pictures()
             s.ask_pictures(mut window)
-            if s.sync_video_window(mut window, VideoSync { is_rex: true, ready_for_frame: RexSurface.ready() == .Pixels, rtt_ms: RexSurface.rtt_ms() }) { force_draw = true }
+            let geo = s.video_bypass_geometry(at.video, pane.size, RexSurface.can_direct_video())
+            if geo is .Some((vplace, cutout)) {
+                let geom_changed = !s.video.direct_layer || pane.direct_cutout != .Some(cutout) || pane.direct_place != .Some(vplace)
+                s.video.direct_layer = true
+                pane.direct_cutout = .Some(cutout)
+                pane.direct_place = .Some(vplace)
+                if geom_changed {
+                    force_draw = true
+                    pane.force_emit = true
+                    pane.direct_frame_pending = true
+                }
+            } else if s.video.direct_layer {
+                s.video.direct_layer = false
+                pane.direct_cutout = .None
+                pane.direct_place = .None
+                pane.direct_hud = .None
+                pane.direct_frame_pending = false
+                pane.direct_hud_only = false
+                let _ = RexSurface.clear_video_layer()
+                force_draw = true
+                pane.force_emit = true
+            }
+            if at.video_bar is .Some(bp) && bp.visible {
+                pane.direct_hud = .Some(bp.rect)
+            } else {
+                pane.direct_hud = .None
+            }
+            let now_ms = std.time.wall_ns().to_u64() / 1_000_000
+            let vstep = s.sync_video_window(mut window, VideoSync {
+                is_rex: true
+                ready_for_frame: RexSurface.ready() == .Pixels
+                rtt_ms: RexSurface.rtt_ms()
+                direct_layer: s.video.direct_layer
+            }, now_ms)
+            s.flush_video_sync(now_ms)
+            s.flush_video_openers(talk.port)
+            match vstep {
+                .DirectFrame => {
+                    pane.direct_frame_pending = true
+                }
+                .HudOnly => {
+                    if s.video.direct_layer && pane.direct_hud is .Some(_) && !force_draw && !pane.force_emit && s.news == before && !s.video.show_stats && s.video.hover_frac is .None && !s.video.scrubbing {
+                        pane.direct_hud_only = true
+                    } else {
+                        force_draw = true
+                    }
+                }
+                .Rebuild | .PaintOnly => {
+                    force_draw = true
+                    if s.video.direct_layer { pane.direct_frame_pending = true }
+                }
+                .None => ()
+            }
             s.lay_words(at.words)
             s.pick_day(at.day)
             s.pick_colour()

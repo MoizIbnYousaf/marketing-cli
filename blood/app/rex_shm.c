@@ -24,6 +24,11 @@
 #include <zlib.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <tmmintrin.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #endif
 
 #define RX_SLOTS 16
@@ -31,17 +36,22 @@
 #define RX_LIMIT (64U * 1024U * 1024U)
 #define RX_SHM 1
 #define RX_TEMP 2
+#define RX_FILE 3
 #define RX_RAW 4
+#define RX_ALPHA 8
 #define RX_STEM "mktg-rx-"
 #define RX_TEMP_STEM "tty-graphics-protocol-mktg-"
+#define RX_FILE_STEM "mktg-rxf-"
 
 typedef struct {
     int fd;
     size_t cap;
     uint8_t *base;
+    bool pinned_file;
     char name[96];
     char alias[160];
     char tmp[192];
+    char fpath[192];
 } RxSlot;
 
 typedef struct {
@@ -126,11 +136,14 @@ static void rx_free_slot(RxSlot *s) {
     if (s->base) { munmap(s->base, s->cap); s->base = NULL; }
     if (s->fd >= 0) { close(s->fd); s->fd = -1; }
     if (s->name[0]) { shm_unlink(s->name); s->name[0] = 0; }
+    if (s->fpath[0]) { unlink(s->fpath); s->fpath[0] = 0; }
+    s->pinned_file = false;
     s->cap = 0;
 }
 
 static bool rx_grow(RexIo *r, RxSlot *s, size_t need) {
-    if (s->cap >= need) return true;
+    if (s->pinned_file) rx_free_slot(s);
+    if (s->cap >= need && s->base && s->fd >= 0) return true;
     size_t size = ((need + r->page - 1) / r->page) * r->page;
 #ifndef __linux__
     // Darwin/BSD POSIX shared memory objects reject a second ftruncate() with EINVAL.
@@ -147,7 +160,7 @@ static bool rx_grow(RexIo *r, RxSlot *s, size_t need) {
         s->fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
         if (s->fd < 0) return false;
         strcpy(s->name, name);
-        if (fcntl(s->fd, F_SETFD, FD_CLOEXEC)) return false;
+        if (fcntl(s->fd, F_SETFD, FD_CLOEXEC)) { rx_free_slot(s); return false; }
     }
     if (ftruncate(s->fd, (off_t)size)) { if (!s->base) rx_free_slot(s); return false; }
 #ifdef __linux__
@@ -157,7 +170,33 @@ static bool rx_grow(RexIo *r, RxSlot *s, size_t need) {
     uint8_t *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s->fd, 0);
     if (base == MAP_FAILED) { if (!s->base) rx_free_slot(s); return false; }
     if (s->base) munmap(s->base, s->cap);
-    for (size_t j = 0; j < size; j += r->page) base[j] = 0;
+    s->base = base;
+    s->cap = size;
+    return true;
+}
+
+// Pinned regular-file ring slot for Kitty t=f: stays mapped across ACKs on macOS
+// with zero per-frame munmap/shm_open/ftruncate or page-zero-fault storms.
+static bool rx_grow_file(RexIo *r, RxSlot *s, size_t need) {
+    if (s->fd >= 0 && !s->pinned_file) rx_free_slot(s);
+    if (s->pinned_file && s->base && s->fd >= 0 && s->cap >= need) return true;
+    size_t size = ((need + r->page - 1) / r->page) * r->page;
+    if (s->fd < 0) {
+        char path[sizeof s->fpath];
+        snprintf(path, sizeof path, "/tmp/" RX_FILE_STEM "%d-%llx", (int)getpid(), (unsigned long long)++r->serial);
+        s->fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (s->fd < 0) return false;
+        strcpy(s->fpath, path);
+        s->pinned_file = true;
+        if (fcntl(s->fd, F_SETFD, FD_CLOEXEC)) { rx_free_slot(s); return false; }
+    }
+    if (ftruncate(s->fd, (off_t)size)) { if (!s->base) rx_free_slot(s); return false; }
+#ifdef __linux__
+    if (posix_fallocate(s->fd, 0, (off_t)size)) { if (!s->base) rx_free_slot(s); return false; }
+#endif
+    uint8_t *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s->fd, 0);
+    if (base == MAP_FAILED) { if (!s->base) rx_free_slot(s); return false; }
+    if (s->base) munmap(s->base, s->cap);
     s->base = base;
     s->cap = size;
     return true;
@@ -238,6 +277,7 @@ uint64_t studio_rex_open(int32_t terminal) {
         rx_reap("/dev/shm", RX_STEM);
 #endif
         rx_reap("/tmp", RX_TEMP_STEM);
+        rx_reap("/tmp", RX_FILE_STEM);
     }
     r->shm = true;
     for (int i = 0; i < RX_SLOTS; ++i) {
@@ -314,8 +354,81 @@ static void rx_rgb24(const uint8_t *p, uint8_t *out, size_t n) {
         vst3q_u8(out, rgb);
         p += 64; out += 48; n -= 16;
     }
+#elif defined(__x86_64__)
+#if defined(__AVX2__)
+    const __m256i shuf256 = _mm256_setr_epi8(
+        2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1,
+        2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1
+    );
+    // Two overlapping 16B stores cover bytes [0..27], safe whenever 3*n >= 28 (n >= 10).
+    while (n >= 10) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)p);
+        __m256i s = _mm256_shuffle_epi8(v, shuf256);
+        _mm_storeu_si128((__m128i *)out, _mm256_castsi256_si128(s));
+        _mm_storeu_si128((__m128i *)(out + 12), _mm256_extracti128_si256(s, 1));
+        p += 32; out += 24; n -= 8;
+    }
+#endif
+#if defined(__SSSE3__)
+    const __m128i shuf128 = _mm_setr_epi8(
+        2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1
+    );
+    // One 16B store covers bytes [0..15], safe whenever 3*n >= 16 (n >= 6).
+    while (n >= 6) {
+        __m128i v = _mm_loadu_si128((const __m128i *)p);
+        __m128i s = _mm_shuffle_epi8(v, shuf128);
+        _mm_storeu_si128((__m128i *)out, s);
+        p += 16; out += 12; n -= 4;
+    }
+#endif
 #endif
     while (n--) { *out++ = p[2]; *out++ = p[1]; *out++ = p[0]; p += 4; }
+}
+
+void studio_rex_bgra_to_rgb24(const uint8_t *bgra, uint8_t *rgb, size_t pixels) {
+    if (!bgra || !rgb || pixels == 0) return;
+    rx_rgb24(bgra, rgb, pixels);
+}
+
+void studio_rex_rgba_to_rgb24(const uint8_t *rgba, uint8_t *rgb, size_t pixels) {
+    if (!rgba || !rgb || pixels == 0) return;
+    const uint8_t *p = rgba;
+    uint8_t *out = rgb;
+    size_t n = pixels;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    while (n >= 16) {
+        uint8x16x4_t a = vld4q_u8(p);
+        uint8x16x3_t packed = {{ a.val[0], a.val[1], a.val[2] }};
+        vst3q_u8(out, packed);
+        p += 64; out += 48; n -= 16;
+    }
+#elif defined(__x86_64__)
+#if defined(__AVX2__)
+    const __m256i shuf256 = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1,
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1
+    );
+    while (n >= 10) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)p);
+        __m256i s = _mm256_shuffle_epi8(v, shuf256);
+        _mm_storeu_si128((__m128i *)out, _mm256_castsi256_si128(s));
+        _mm_storeu_si128((__m128i *)(out + 12), _mm256_extracti128_si256(s, 1));
+        p += 32; out += 24; n -= 8;
+    }
+#endif
+#if defined(__SSSE3__)
+    const __m128i shuf128 = _mm_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1
+    );
+    while (n >= 6) {
+        __m128i v = _mm_loadu_si128((const __m128i *)p);
+        __m128i s = _mm_shuffle_epi8(v, shuf128);
+        _mm_storeu_si128((__m128i *)out, s);
+        p += 16; out += 12; n -= 4;
+    }
+#endif
+#endif
+    while (n--) { *out++ = p[0]; *out++ = p[1]; *out++ = p[2]; p += 4; }
 }
 
 static size_t rx_pack(RexIo *r, const uint8_t *src, size_t len, uint8_t *dst) {
@@ -342,18 +455,26 @@ uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
     int medium = mode & 3;
     bool raw = (mode & RX_RAW) != 0;
     if (!r || !bgra || !len || len % 4 || len/4 > RX_LIMIT || !out || cap < 192 ||
-        r->used >= RX_SLOTS || (medium != RX_SHM && medium != RX_TEMP)) return 0;
+        r->used >= RX_SLOTS || (medium != RX_SHM && medium != RX_TEMP && medium != RX_FILE)) return 0;
     if (!stride || !width || width > stride || left > stride - width || (len/4) % stride) return 0;
     size_t rows = (size_t)(len / 4) / stride;
     size_t n = rows * width * 3;
     RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
-    if (raw && medium == RX_SHM) {
-        // Fast local SHM video path: NEON BGRA->RGB24 directly into mapped SHM, zero zlib or extra copy.
-        if (!r->shm || !rx_grow(r, s, n)) return 0;
+    if (raw && (medium == RX_SHM || medium == RX_FILE)) {
+        // Fast local video path: SIMD BGRA->RGB24 directly into mapped SHM/pinned file, zero zlib or extra copy.
+        if (medium == RX_FILE) {
+            if (!rx_grow_file(r, s, n)) return 0;
+        } else {
+            if (!r->shm || !rx_grow(r, s, n)) return 0;
+        }
         if (stride == width) rx_rgb24(bgra, s->base, (size_t)(len/4));
         else for (size_t y = 0; y < rows; ++y)
             rx_rgb24(bgra + 4 * (y * stride + left), s->base + 3 * y * width, width);
-        if (!rx_alias(r, s, (char *)out)) return 0;
+        if (medium == RX_FILE) {
+            strcpy((char *)out, s->fpath);
+        } else if (!rx_alias(r, s, (char *)out)) {
+            return 0;
+        }
         ++r->used;
         return n;
     }
@@ -369,7 +490,166 @@ uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
         rx_rgb24(bgra + 4 * (y * stride + left), r->rgb + 3 * y * width, width);
     const uint8_t *payload = raw ? r->rgb : (r->rgb + n);
     size_t bytes = raw ? n : rx_pack(r, r->rgb, n, r->rgb + n);
+    if (medium == RX_FILE) {
+        if (!rx_grow_file(r, s, bytes)) return 0;
+        memcpy(s->base, payload, bytes);
+        strcpy((char *)out, s->fpath);
+    } else if (medium == RX_SHM) {
+        if (!r->shm || !rx_grow(r, s, bytes)) return 0;
+        memcpy(s->base, payload, bytes);
+        if (!rx_alias(r, s, (char *)out)) return 0;
+    } else {
+        snprintf(s->tmp, sizeof s->tmp, "/tmp/" RX_TEMP_STEM "%d-XXXXXX", (int)getpid());
+        int fd = mkstemp(s->tmp);
+        if (fd < 0) { s->tmp[0] = 0; return 0; }
+        bool ok = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && rx_all(fd, payload, bytes);
+        if (close(fd) || !ok) { rx_release(s); return 0; }
+        strcpy((char *)out, s->tmp);
+    }
+    ++r->used;
+    return bytes;
+}
+
+// Acquires a direct writable buffer backed by the next free ring slot (RX_FILE pinned mmap
+// on macOS, RX_SHM on Linux, or staging buffer on RX_TEMP) for zero-copy decoder writes.
+uint8_t *studio_rex_slot_begin(uint64_t handle, size_t bytes, int32_t mode) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    int medium = mode & 3;
+    if (!r || bytes == 0 || bytes > (size_t)RX_LIMIT * 4u || r->used >= RX_SLOTS) return NULL;
+    RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
+    if (medium == RX_FILE) {
+        return rx_grow_file(r, s, bytes) ? s->base : NULL;
+    }
     if (medium == RX_SHM) {
+        return (r->shm && rx_grow(r, s, bytes)) ? s->base : NULL;
+    }
+    if (medium == RX_TEMP) {
+        if (bytes > r->rgb_cap) {
+            uint8_t *p = realloc(r->rgb, bytes);
+            if (!p) return NULL;
+            r->rgb = p;
+            r->rgb_cap = bytes;
+        }
+        return r->rgb;
+    }
+    return NULL;
+}
+
+// Publishes a buffer previously obtained from studio_rex_slot_begin() with zero extra copies
+// for RX_FILE and RX_SHM (and writes the temp file on RX_TEMP).
+uint64_t studio_rex_slot_finish(uint64_t handle, size_t bytes, int32_t mode,
+                                uint8_t *out, uint64_t cap) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    int medium = mode & 3;
+    if (!r || bytes == 0 || bytes > (size_t)RX_LIMIT * 4u || !out || cap < 192 ||
+        r->used >= RX_SLOTS) return 0;
+    RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
+    if (medium == RX_FILE) {
+        if (!s->pinned_file || !s->base || s->cap < bytes || !s->fpath[0]) return 0;
+        strcpy((char *)out, s->fpath);
+        ++r->used;
+        return bytes;
+    }
+    if (medium == RX_SHM) {
+        if (!r->shm || !s->base || s->cap < bytes || !s->name[0]) return 0;
+        if (!rx_alias(r, s, (char *)out)) return 0;
+        ++r->used;
+        return bytes;
+    }
+    if (medium == RX_TEMP) {
+        if (!r->rgb || r->rgb_cap < bytes) return 0;
+        snprintf(s->tmp, sizeof s->tmp, "/tmp/" RX_TEMP_STEM "%d-XXXXXX", (int)getpid());
+        int fd = mkstemp(s->tmp);
+        if (fd < 0) { s->tmp[0] = 0; return 0; }
+        bool ok = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && rx_all(fd, r->rgb, bytes);
+        if (close(fd) || !ok) { rx_release(s); return 0; }
+        strcpy((char *)out, s->tmp);
+        ++r->used;
+        return bytes;
+    }
+    return 0;
+}
+
+static bool rx_inside_rounded_rect(uint32_t px, uint32_t py,
+                                   uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch,
+                                   uint32_t rad) {
+    if (px < cx || px >= cx + cw || py < cy || py >= cy + ch) return false;
+    if (rad == 0u) return true;
+    uint32_t max_r = (cw < ch ? cw : ch) / 2u;
+    uint32_t r = rad < max_r ? rad : max_r;
+    if (r == 0u) return true;
+    uint32_t lx = px - cx;
+    uint32_t ly = py - cy;
+    int64_t dx = 0, dy = 0;
+    if (lx < r) dx = (int64_t)r - (int64_t)lx - 1;
+    else if (lx >= cw - r) dx = (int64_t)lx - (int64_t)(cw - r);
+    if (ly < r) dy = (int64_t)r - (int64_t)ly - 1;
+    else if (ly >= ch - r) dy = (int64_t)ly - (int64_t)(ch - r);
+    if (dx == 0 || dy == 0) return true;
+    return (dx * dx + dy * dy) <= (int64_t)r * (int64_t)r;
+}
+
+// Encodes BGRA8 UI pixels to Kitty f=32 RGBA32 (with optional zlib) for z=1 cutout UI
+// and z=2 atomic HUD strips. Inside (cx, cy, cw, ch) with rounded corners radius_px,
+// pixels matching the chroma-key sentinel RGB(1, 2, 3) get alpha=0 so the z=0 video shows
+// cleanly while rounded corners, Review callout boxes/pins, and overlays stay opaque.
+uint64_t studio_rex_strip_cutout(uint64_t handle, const uint8_t *bgra, uint64_t len,
+                                 uint32_t stride, uint32_t left, uint32_t width,
+                                 uint32_t row_off,
+                                 uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch,
+                                 uint32_t radius_px,
+                                 int32_t mode, uint8_t *out, uint64_t cap) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    int medium = mode & 3;
+    bool raw = (mode & RX_RAW) != 0;
+    bool keep_alpha = (mode & RX_ALPHA) != 0;
+    if (!r || !bgra || !len || len % 4 || len / 4 > RX_LIMIT || !out || cap < 192 ||
+        r->used >= RX_SLOTS || (medium != RX_SHM && medium != RX_TEMP && medium != RX_FILE)) return 0;
+    if (!stride || !width || width > stride || left > stride - width || (len / 4) % stride) return 0;
+    size_t rows = (size_t)(len / 4) / stride;
+    size_t n = rows * width * 4u;
+    size_t work = raw ? n : (n * 2u);
+    if (work > r->rgb_cap) {
+        uint8_t *p = realloc(r->rgb, work);
+        if (!p) return 0;
+        r->rgb = p;
+        r->rgb_cap = work;
+    }
+    bool has_cutout = (cw > 0u && ch > 0u);
+    for (size_t y = 0; y < rows; ++y) {
+        const uint8_t *srow = bgra + 4u * (y * stride + left);
+        uint8_t *drow = r->rgb + 4u * (y * width);
+        uint32_t py = row_off + (uint32_t)y;
+        bool row_in_cut = has_cutout && py >= cy && py < cy + ch;
+        for (size_t x = 0; x < width; ++x) {
+            uint8_t b = srow[x * 4u + 0u];
+            uint8_t g = srow[x * 4u + 1u];
+            uint8_t red = srow[x * 4u + 2u];
+            uint8_t a = keep_alpha ? srow[x * 4u + 3u] : 255u;
+            if (row_in_cut && red == 1u && g == 2u && b == 3u) {
+                uint32_t px = left + (uint32_t)x;
+                if (rx_inside_rounded_rect(px, py, cx, cy, cw, ch, radius_px)) {
+                    drow[x * 4u + 0u] = 0u;
+                    drow[x * 4u + 1u] = 0u;
+                    drow[x * 4u + 2u] = 0u;
+                    drow[x * 4u + 3u] = 0u;
+                    continue;
+                }
+            }
+            drow[x * 4u + 0u] = red;
+            drow[x * 4u + 1u] = g;
+            drow[x * 4u + 2u] = b;
+            drow[x * 4u + 3u] = a;
+        }
+    }
+    const uint8_t *payload = raw ? r->rgb : (r->rgb + n);
+    size_t bytes = raw ? n : rx_pack(r, r->rgb, n, r->rgb + n);
+    RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
+    if (medium == RX_FILE) {
+        if (!rx_grow_file(r, s, bytes)) return 0;
+        memcpy(s->base, payload, bytes);
+        strcpy((char *)out, s->fpath);
+    } else if (medium == RX_SHM) {
         if (!r->shm || !rx_grow(r, s, bytes)) return 0;
         memcpy(s->base, payload, bytes);
         if (!rx_alias(r, s, (char *)out)) return 0;
@@ -395,6 +675,11 @@ static void rx_retire(RexIo *r, unsigned n, bool tail) {
     unsigned start = r->cursor + (tail ? r->used - n : 0);
     for (unsigned i = 0; i < n; ++i) {
         RxSlot *s = &r->slots[(start + i) % RX_SLOTS];
+        if (s->pinned_file) {
+            // Pinned t=f ring slots remain mapped across frames (0 munmap/open/faults).
+            rx_release(s);
+            continue;
+        }
 #ifdef __linux__
         rx_release(s);
 #else
