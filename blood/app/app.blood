@@ -153,6 +153,18 @@ pub enum Msg {
     /// The line at the top has been read, or the CMO has pointed long enough.
     Heard
     Seen
+    /// Dismisses the live CMO presenter spotlight banner (`highlight` block RPC).
+    DismissHighlight
+}
+
+/// Live visual-only presenter spotlight banner driven by `rex block call -b <id> highlight`.
+pub struct AgentHighlight {
+    id: u64 = 0
+    post: Option<u64> = .None
+    target: str = ""
+    note: str = ""
+    expires_at_ms: u64 = 0
+    duration_ms: u64 = 8_000
 }
 
 pub struct Studio {
@@ -325,6 +337,9 @@ pub struct Studio {
     /// Headless Linux inline project file picker state & pending picked path.
     file_picker: Option<FilePicker> = .None
     pending_picked_file: Option<str> = .None
+    /// Live CMO presenter spotlight banner driven by `highlight` block RPC.
+    agent_highlight: Option<AgentHighlight> = .None
+    agent_highlight_seq: u64 = 0
 }
 
 /// So long a button says "Copied".
@@ -433,11 +448,12 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Point { what } => s.on_point(what, mut cmds)
         .Talk { what } => s.on_talk(what, mut cmds)
         .Doubt { what } => s.on_doubt(what)
-        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
+        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.agent_highlight = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
         .Web { to } => { s.path = to; s.on_web = true; s.told = .None }
         .ToggleSide => s.toggle_side()
         .Heard => s.told = .None
         .Seen => s.pointed = .None
+        .DismissHighlight => { s.agent_highlight = .None; s.pointed = .None }
         .Piece { at } => s.moves.piece = at
         .StepPiece { by } => s.step_piece(by)
         .Slide { what, by, most } => { let x = std.f32.clamp((s.moves.slid.lookup(what) ?? 0.0) + by, 0.0, most); let _ = s.moves.slid.insert(what, x) }

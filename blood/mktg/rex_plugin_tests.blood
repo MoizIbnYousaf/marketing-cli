@@ -151,6 +151,18 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "                    send({'type': 'reply', 'id': cid, 'ok': False, 'code': 'invalid_input', 'message': 'sec must be >= 0'})"
         "                else:"
         "                    send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'sec': sec}})"
+        "            elif m == 'screen':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'page': page, 'theme': theme, 'sidebar': sidebar, 'nodes': []}})"
+        "            elif m == 'video':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'action': cargs.get('action', ''), 'sec': float(cargs.get('sec', 0)), 'rate': float(cargs.get('rate', 1.0))}})"
+        "            elif m == 'highlight':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'active': not bool(cargs.get('clear', False)), 'note': str(cargs.get('note', ''))}})"
+        "            elif m == 'snapshot':"
+        "                raw_name = str(cargs.get('name', cargs.get('path', '')) or '')"
+        "                if '..' in raw_name or '/' in raw_name:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': False, 'code': 'invalid_input', 'message': 'invalid snapshot name'})"
+        "                else:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'path': '/tmp/mock.png', 'width': 1200, 'height': 800, 'bytes': 1234, 'renderer': 'metal'}})"
         "            else:"
         "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'method': m}})"
         "        elif t == 'close':"
@@ -284,12 +296,22 @@ test "offer declares ONLY studio and door flavors, MIME open claims, Command Pal
         assert raw.contains(title)
     }
 
-    // Security invariant: ZERO approval, publish, send, or spend RPCs in welcome_json or offer methods.
-    let forbidden: [str; 9] = ["approve", "post.approve", "publish", "send", "spend", "yes", "confirm", "pay", "outbox_send"]
+    // All 4 Agent-Drives-Every-Pixel methods are advertised in welcome_json and whitelisted.
+    for method in ["screen", "video", "highlight", "snapshot"] {
+        assert raw.contains("\"$method\":{")
+        assert is_studio_method(method)
+    }
+    assert raw.contains("\"include_nodes\"")
+    assert raw.contains("\"clear_loop\"")
+    assert raw.contains("\"duration_ms\"")
+    assert raw.contains("\"show_stats\"")
+
+    // Security invariant: ZERO approval, publish, send, spend, delete, or disconnect RPCs in welcome_json or offer methods.
+    let forbidden: [str; 11] = ["approve", "post.approve", "publish", "send", "spend", "delete", "disconnect", "yes", "confirm", "pay", "outbox_send"]
     for m in offer.methods {
         let low = std.text.lower(m.name)
         for bad in forbidden {
-            assert low != bad && !low.contains("approve") && !low.contains("publish") && !low.contains("spend")
+            assert low != bad && !low.contains("approve") && !low.contains("publish") && !low.contains("spend") && !low.contains("delete") && !low.contains("disconnect")
             assert !is_studio_method(bad)
         }
     }
@@ -501,10 +523,39 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":13", 2_000, mut out_lines)
         assert out_lines.any({ l => l.contains("\"id\":13") && l.contains("\"code\":\"invalid_input\"") })
 
-        // Security gate: approve/publish/spend are NEVER forwarded.
+        // Security gate: approve/publish/spend/delete/disconnect are NEVER forwarded.
         write_line(to_p, "{\"type\":\"block.call\",\"id\":14,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"approve\",\"args\":{}}")
         assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":14", 2_000, mut out_lines)
         assert out_lines.any({ l => l.contains("\"id\":14") && l.contains("\"code\":\"not_supported\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":141,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"delete\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":141", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":141") && l.contains("\"code\":\"not_supported\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":142,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"disconnect\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":142", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":142") && l.contains("\"code\":\"not_supported\"") })
+
+        // Forwarded Agent-Drives-Every-Pixel RPCs: screen, video, highlight, snapshot (+ traversal refusal).
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":143,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"screen\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":143", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":143") && l.contains("\"page\":\"calendar\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":144,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"video\",\"args\":{\"action\":\"loop\",\"sec\":4,\"end_sec\":8,\"rate\":1.25}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":144", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":144") && l.contains("\"action\":\"loop\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":145,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"highlight\",\"args\":{\"note\":\"Check hook\",\"duration_ms\":5000}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":145", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":145") && l.contains("\"active\":true") && l.contains("Check hook") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":146,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"snapshot\",\"args\":{\"name\":\"check.png\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":146", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":146") && l.contains("\"/tmp/mock.png\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":147,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"snapshot\",\"args\":{\"path\":\"../escape.png\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":147", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":147") && l.contains("\"code\":\"invalid_input\"") })
 
         // 4. data.cancel sends detach to child + exact byte-count data.closed to Rex, while child stays alive!
         write_line(to_p, "{\"type\":\"data.cancel\",\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77}")

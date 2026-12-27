@@ -163,22 +163,80 @@ priv fn Studio.take_picture_hl(mut s: Studio, host: u64, line: str) needs { Head
     }
 }
 
+/// Captures the exact current Cairo offscreen BGRA framebuffer for `snapshot` block RPC.
+/// Temporarily composites the latest decoded video frame when 3-layer `z=0` bypass is active.
+priv fn capture_headless_snapshot(mut st: Studio, mut sc: ui.Scene<Msg>, host: u64, mut sh: CairoShell, metrics: CairoText) -> FrameSnap needs { HeadlessUi, VideoDeck } {
+    let was_direct = st.video.direct_layer
+    let temp_uploaded = false
+    if was_direct {
+        if st.video.is_active() && st.video.frame_w > 0.0 && st.video.frame_h > 0.0 {
+            let vw = std.f32.round(st.video.frame_w).to_u64()
+            let vh = std.f32.round(st.video.frame_h).to_u64()
+            let need = vw * vh * 4u64
+            if need > 0 && need <= 64_000_000u64 {
+                if st.video.scratch.len() != need { st.video.scratch = Vec.zeroed_u8(need) }
+                let dims: [u32; 2] = [0u32; 2]
+                if VideoDeck.take_frame(mut dims, mut st.video.scratch.slice_mut(0, need)) {
+                    let raw = HeadlessUi.image(host, st.video.image_id.raw.to_u64(), st.video.scratch[0..need], dims[0].to_u64(), dims[1].to_u64())
+                    if raw > 0u64 {
+                        st.video.image_id = ui.ImageId { raw: raw.to_u32() }
+                        temp_uploaded = true
+                    }
+                }
+            }
+        }
+        st.video.direct_layer = false
+    }
+    sc.invalidate()
+    // CairoShell.dirty marks the freshly encoded scene for painting into buf below.
+    let _ = sc.step_with(st, mut sh, metrics, draw)
+    let empty: [u8; 0] = []
+    let sz = ui.PixelSize.unpack(HeadlessUi.read_pixels(host, mut empty))
+    let len = sz.w.to_u64() * sz.h.to_u64() * 4u64
+    let snap = FrameSnap {}
+    if len > 0 && len <= 268_435_456 {
+        let buf = Vec.zeroed_u8(len)
+        if sh.paint(mut buf.slice_mut(0, len)) > 0 {
+            snap = FrameSnap { pixels: move buf, width: sz.w.to_u64(), height: sz.h.to_u64(), stride: sz.w.to_u64() }
+        }
+    }
+    if was_direct {
+        st.video.direct_layer = true
+        if temp_uploaded { sc.invalidate() }
+    }
+    snap
+}
+
 priv fn pump_headless_ctrl(
     mut ctrl: RexBlockCtrl,
     host: u64,
     ctrl_watch: u64,
     mut pane: RexView,
+    mut sh: CairoShell,
+    metrics: CairoText,
     mut session: ui.Session<Msg>,
     mut s: Studio,
     mut force_draw: bool,
-) -> i32 needs { HeadlessUi, RexSurface, RexWire, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+) -> i32 needs { HeadlessUi, RexSurface, RexWire, VideoDeck, ground.hash.CommonCrypto, ground.text.Icu, server.near.Near, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !ctrl.active { return 0 }
     let rewatch_ok = true
     let cur_size = pane.size
     let cur_palette = pane.palette
-    let co = ctrl.pump(mut s, cur_size, cur_palette) { after =>
-        if after { rewatch_ok = pane.rewatch(host) }
-        else { pane.close() }
+    let co = ctrl.pump(mut s, mut session.scene, cur_size, cur_palette) { hook, mut st, mut sc =>
+        match hook {
+            .Swap { after } => {
+                if after { rewatch_ok = pane.rewatch(host) }
+                else { pane.close() }
+                FrameSnap {}
+            }
+            .SyncScene => {
+                sc.invalidate()
+                // Layout + accessibility refresh only; Cairo paint happens in the draw turn.
+                let _ = sc.step_with(st, mut sh, metrics, draw)
+                FrameSnap {}
+            }
+            .Snapshot => capture_headless_snapshot(mut st, mut sc, host, mut sh, metrics)
+        }
     }
     if !rewatch_ok || (ctrl_watch != 0u64 && HeadlessUi.rearm_fd(ctrl_watch) == 0) { return -1 }
     if co.should_close { return 1 }
@@ -323,7 +381,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         // Wait for events, wake pipe, or next timer.
         let wait_ms: u64 = if !attached { 50u64 } else if target_frames > 0 || o.is_asked { 2u64 } else if session.scene.wants_frame_now() { 8u64 } else if (s.video.playing || s.video.want_playing) && (!o.is_rex || RexSurface.ready() == .Pixels) { 16u64 } else { 50u64 }
         let n = if o.is_rex { HeadlessUi.poll_ns(host, RexSurface.wait_ns(wait_ms * 1_000_000), mut evs) } else { HeadlessUi.poll(host, wait_ms, mut evs) }
-        let ctrl_rc = pump_headless_ctrl(mut ctrl, host, ctrl_watch, mut pane, mut session, mut s, mut force_draw)
+        let ctrl_rc = pump_headless_ctrl(mut ctrl, host, ctrl_watch, mut pane, mut sh, metrics, mut session, mut s, mut force_draw)
         if ctrl_rc < 0 { return 1 }
         if ctrl_rc > 0 { break }
         if o.is_rex && !pane.hear(host, mut session.scene, mut s, o, ctrl.light_override(), mut force_draw, ctrl) { break }
@@ -365,6 +423,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         if s.open_post() is .Some(post) && s.picked() is .Some(_) { s.keep_read(post.id) }
         s.ask_all(mut talk, o.answers)
         if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+        if s.expire_highlight(std.time.wall_ns().to_u64() / 1_000_000) { force_draw = true }
         let shown = if o.is_rex { s.look.light } else { o.light ?? light_here() }
         if s.look.light != shown { s.look = look(shown); s.news += 1 }
         let reduced = o.is_rex || o.is_asked || o.answers is .Some(_) || MacView.reduce_motion()

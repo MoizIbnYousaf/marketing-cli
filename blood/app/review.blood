@@ -661,10 +661,13 @@ priv fn stacked_preview_card(s: Studio, mut v: ui.View<Msg>, post: Post, version
             }
 
             // Active hero card with subtle elevated glow border
+            let is_spotlight = s.is_post_spotlighted(post.id)
             let ring_color = if dx >= SWIPE_STAMP_AT {
                 hex(GO)
             } else if dx <= -SWIPE_STAMP_AT {
                 hex(0xE05246)
+            } else if is_spotlight {
+                look.unread
             } else if look.light == .Day {
                 hex(0xCFD5DE)
             } else {
@@ -673,7 +676,7 @@ priv fn stacked_preview_card(s: Studio, mut v: ui.View<Msg>, post: Post, version
             let card_shape = v.style(ui.Style {
                 bg: .Some(look.paper)
                 border: .Some(ring_color)
-                border_w: if std.f32.abs(dx) >= SWIPE_STAMP_AT { 2.5 } else { 1.5 }
+                border_w: if std.f32.abs(dx) >= SWIPE_STAMP_AT || is_spotlight { 2.5 } else { 1.5 }
                 radius: 18.0
                 clip_children: true
                 shadow_blur: 28.0

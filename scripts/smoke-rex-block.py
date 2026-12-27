@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,12 @@ REMOVED_FLAVORS = frozenset({
     "com.moiz.mktg.metrics",
     "com.moiz.mktg.review",
 })
-FORBIDDEN_METHODS = ("approve", "publish", "spend")
-FORBIDDEN_SCHEMA_METHODS = frozenset({"approve", "publish", "spend", "send"})
-REQUIRED_METHODS = ("status", "navigate", "jump_to", "theme", "sidebar", "drop", "open", "redraw")
+FORBIDDEN_METHODS = ("approve", "publish", "send", "spend", "delete", "disconnect")
+FORBIDDEN_SCHEMA_METHODS = frozenset({"approve", "publish", "spend", "send", "delete", "disconnect"})
+REQUIRED_METHODS = (
+    "status", "screen", "navigate", "video", "jump_to",
+    "highlight", "snapshot", "theme", "sidebar", "drop", "open", "redraw",
+)
 REDACT_RE = re.compile(r"(token|auth|password|secret|cookie|session=)", re.IGNORECASE)
 STRIP_ENV_KEYS = (
     "REX_SERVER",
@@ -487,6 +491,19 @@ def check_step_5_live_controls(lab: ScratchRexLab, block_id: str) -> None:
     print("PASS [5/10] live RPCs: navigate(calendar), sidebar(false), theme(night), jump_to(2.5), redraw", flush=True)
 
 
+def verify_png_file(path_str: str, expect_w: int, expect_h: int, expect_bytes: int) -> None:
+    p = Path(path_str)
+    assert p.is_file(), f"snapshot file missing: {p}"
+    data = p.read_bytes()
+    assert len(data) == expect_bytes and len(data) > 33, f"unexpected PNG byte length {len(data)} vs {expect_bytes}"
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"invalid PNG magic bytes: {data[:8]!r}"
+    assert data[12:16] == b"IHDR", f"missing IHDR chunk: {data[12:16]!r}"
+    w, h = struct.unpack(">II", data[16:24])
+    assert w > 0 and h > 0 and w == expect_w and h == expect_h, (
+        f"PNG IHDR dims {w}x{h} != reply {expect_w}x{expect_h}"
+    )
+
+
 def check_step_6_drop(lab: ScratchRexLab, block_id: str) -> None:
     sample_mp4 = generate_silent_mp4(lab.tmp / "drop-input" / "sample-drop.mp4")
     res = lab.call_block(block_id, "drop", {"items": [{"path": str(sample_mp4)}]})
@@ -513,7 +530,88 @@ def check_step_6_drop(lab: ScratchRexLab, block_id: str) -> None:
     assert refused, f"path traversal drop was not refused: rc={traversal.returncode} out={traversal.stdout[:200]}"
     assert not list(lab.project.rglob("*passwd*")), "path traversal wrote a passwd file into project"
 
-    print("PASS [6/10] drop: silent MP4 imported cleanly and ../etc/passwd traversal refused", flush=True)
+    # Exercise Agent-Drives-Every-Pixel RPCs (screen, video, highlight, snapshot) on the live block.
+    scr = lab.call_block(block_id, "screen", {})
+    assert isinstance(scr, dict) and scr.get("version") == "0.12.0", f"unexpected screen reply: {scr}"
+    assert scr.get("renderer") in ("metal", "cairo"), scr
+    assert isinstance(scr.get("counts"), dict) and isinstance(scr.get("video"), dict), scr
+    vp = scr.get("viewport") or {}
+    assert isinstance(vp, dict) and vp.get("width", 0) > 0 and vp.get("height", 0) > 0 and vp.get("scale", 0) >= 1, scr
+    assert isinstance(scr.get("nodes"), list), scr
+
+    # Video director: play, seek, A-B loop, rate, media index, stats toggle, clear_loop, pause.
+    v_loop = lab.call_block(
+        block_id,
+        "video",
+        {"action": "loop", "sec": 0.1, "end_sec": 0.8, "rate": 1.25, "show_stats": True, "play": True},
+    )
+    assert isinstance(v_loop, dict) and v_loop.get("ok") is True, v_loop
+    assert v_loop.get("rate") == 1.25 and v_loop.get("show_stats") is True, v_loop
+    assert v_loop.get("loop_a") is not None and v_loop.get("loop_b") is not None, v_loop
+
+    v_seek = lab.call_block(block_id, "video", {"action": "seek", "sec": 0.4})
+    assert isinstance(v_seek, dict) and v_seek.get("ok") is True, v_seek
+
+    v_media = lab.call_block(block_id, "video", {"action": "media", "index": 0})
+    assert isinstance(v_media, dict) and v_media.get("ok") is True and v_media.get("media_index") == 0, v_media
+
+    v_stats = lab.call_block(block_id, "video", {"action": "stats"})
+    assert isinstance(v_stats, dict) and v_stats.get("ok") is True and v_stats.get("show_stats") is False, v_stats
+
+    v_clr = lab.call_block(block_id, "video", {"action": "clear_loop", "play": False})
+    assert isinstance(v_clr, dict) and v_clr.get("ok") is True and v_clr.get("playing") is False, v_clr
+    assert v_clr.get("loop_a") is None and v_clr.get("loop_b") is None, v_clr
+
+    # Live highlight callout pill + verify visibility in screen + visual PNG snapshot + clear.
+    hl = lab.call_block(
+        block_id,
+        "highlight",
+        {"target": "media", "note": "CMO: Check the 0:00-0:01 hook clip", "duration_ms": 12000},
+    )
+    assert isinstance(hl, dict) and hl.get("ok") is True and hl.get("active") is True, hl
+    assert hl.get("target") == "media" and "0:00-0:01" in str(hl.get("note", "")), hl
+
+    scr_hl = lab.call_block(block_id, "screen", {})
+    assert isinstance(scr_hl.get("highlight"), dict) and scr_hl["highlight"].get("target") == "media", scr_hl
+
+    snap_named = lab.call_block(block_id, "snapshot", {"name": f"e2e-{os.getpid()}.png"})
+    assert isinstance(snap_named, dict) and snap_named.get("ok") is True, snap_named
+    named_path = str(snap_named.get("path", ""))
+    try:
+        verify_png_file(named_path, int(snap_named["width"]), int(snap_named["height"]), int(snap_named["bytes"]))
+    finally:
+        Path(named_path).unlink(missing_ok=True)
+
+    snap_def = lab.call_block(block_id, "snapshot", {})
+    assert isinstance(snap_def, dict) and snap_def.get("ok") is True, snap_def
+    def_path = str(snap_def.get("path", ""))
+    try:
+        verify_png_file(def_path, int(snap_def["width"]), int(snap_def["height"]), int(snap_def["bytes"]))
+    finally:
+        Path(def_path).unlink(missing_ok=True)
+
+    # Snapshot path traversal must be strictly rejected.
+    for bad_args in ({"path": "../escape.png"}, {"name": "/tmp/outside-escape.png"}):
+        bad_snap = lab.call_block(block_id, "snapshot", bad_args, check=False)
+        snap_refused = bad_snap.returncode != 0
+        if not snap_refused and bad_snap.stdout.strip():
+            try:
+                body = json.loads(bad_snap.stdout)
+                snap_refused = body.get("ok") is False or "error" in body
+            except ValueError:
+                snap_refused = False
+        assert snap_refused, f"snapshot traversal {bad_args} was not refused: {bad_snap.stdout[:200]}"
+
+    hl_clr = lab.call_block(block_id, "highlight", {"clear": True})
+    assert isinstance(hl_clr, dict) and hl_clr.get("ok") is True and hl_clr.get("active") is False, hl_clr
+    scr_after = lab.call_block(block_id, "screen", {})
+    assert scr_after.get("highlight") is None, scr_after
+
+    print(
+        "PASS [6/10] drop + pixel director: MP4 import, screen, video, highlight/clear, "
+        "PNG snapshot verified, traversal refused",
+        flush=True,
+    )
 
 
 def check_step_7_security_gate(lab: ScratchRexLab, block_id: str) -> None:
@@ -524,7 +622,7 @@ def check_step_7_security_gate(lab: ScratchRexLab, block_id: str) -> None:
         )
     st = lab.call_block(block_id, "status")
     assert st.get("ready") is True, f"block unhealthy after forbidden RPC checks: {st}"
-    print("PASS [7/10] security gate: approve, publish, and spend RPCs refused", flush=True)
+    print("PASS [7/10] security gate: approve, publish, send, spend, delete, and disconnect RPCs refused", flush=True)
 
 
 def check_step_8_conflict_guard(lab: ScratchRexLab, block_id: str) -> None:

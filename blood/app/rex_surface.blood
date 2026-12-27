@@ -69,6 +69,7 @@ pub extern service RexWire {
     fn columns(handle: u64, width: u32, height: u32, stride: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
     fn dirty_box(handle: u64, mut out: [u32]) -> i32 = "studio_rex_dirty_box"
     fn commit(handle: u64) -> i32 = "studio_rex_commit"
+    fn write_png(path: [u8], bgra: [u8], width: u32, height: u32, stride: u32) -> u64 = "studio_rex_write_png_slice"
 }
 
 pub fn rex_write(handle: u64, text: str) -> bool needs { RexWire } {

@@ -846,6 +846,11 @@ int32_t studio_rex_socketpair_test(int32_t *out_fds) {
         close(fds[1]);
         return 0;
     }
+    int buf_sz = 262144;
+    (void)setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
+    (void)setsockopt(fds[0], SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof buf_sz);
+    (void)setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
+    (void)setsockopt(fds[1], SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof buf_sz);
     out_fds[0] = fds[0];
     out_fds[1] = fds[1];
     return 1;
@@ -1461,4 +1466,153 @@ int32_t studio_rex_commit(uint64_t handle) {
     }
     rx_publish_rows(r);
     return 1;
+}
+
+static void rx_put_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v & 0xFFU);
+}
+
+static bool rx_png_path_safe(const char *path) {
+    if (!path || !path[0]) return false;
+    size_t len = strlen(path);
+    if (len >= PATH_MAX - 32u) return false;
+    const char *seg = path;
+    for (size_t i = 0; i <= len; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (i < len && (c < 32u || c == 127u || c == '\\')) return false;
+        if (i == len || c == '/') {
+            size_t slen = (size_t)(path + i - seg);
+            if (slen == 2u && seg[0] == '.' && seg[1] == '.') return false;
+            seg = path + i + 1u;
+        }
+    }
+    return true;
+}
+
+static bool rx_png_chunk(int fd, const char type[4], const uint8_t *data, uint32_t len, uint64_t *written) {
+    uint8_t hdr[8];
+    rx_put_be32(hdr, len);
+    memcpy(hdr + 4, type, 4);
+    if (!rx_all(fd, hdr, sizeof hdr)) return false;
+    if (len > 0u && !rx_all(fd, data, len)) return false;
+    uLong crc = crc32(0L, Z_NULL, 0);
+    crc = crc32(crc, (const Bytef *)type, 4u);
+    if (len > 0u) crc = crc32(crc, (const Bytef *)data, (uInt)len);
+    uint8_t crc_be[4];
+    rx_put_be32(crc_be, (uint32_t)crc);
+    if (!rx_all(fd, crc_be, sizeof crc_be)) return false;
+    *written += 12u + (uint64_t)len;
+    return true;
+}
+
+// Encodes a BGRA8 framebuffer (width x height, row pitch `stride` pixels) as a valid RGB24 PNG
+// using zlib deflate/crc32 + SIMD rx_rgb24, writing atomically via a 0600 temp file + rename.
+// Returns total PNG bytes written (> 0) on success, or 0 on error / unsafe target path.
+uint64_t studio_rex_write_png(const char *path, const uint8_t *bgra,
+                              uint32_t width, uint32_t height, uint32_t stride) {
+    if (!rx_png_path_safe(path) || !bgra || width == 0u || height == 0u ||
+        width > 32768u || height > 32768u || stride < width ||
+        (uint64_t)stride * (uint64_t)height > RX_LIMIT) {
+        return 0;
+    }
+    struct stat st;
+    if (lstat(path, &st) == 0 && !S_ISREG(st.st_mode)) return 0;
+
+    char tmp_path[PATH_MAX];
+    const char *slash = strrchr(path, '/');
+    int tn;
+    if (slash) {
+        size_t dir_len = (size_t)(slash - path);
+        if (dir_len == 0u) tn = snprintf(tmp_path, sizeof tmp_path, "/.mktg-png-XXXXXX");
+        else tn = snprintf(tmp_path, sizeof tmp_path, "%.*s/.mktg-png-XXXXXX", (int)dir_len, path);
+    } else {
+        tn = snprintf(tmp_path, sizeof tmp_path, ".mktg-png-XXXXXX");
+    }
+    if (tn < 0 || (size_t)tn >= sizeof tmp_path) return 0;
+
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) return 0;
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(tmp_path);
+        return 0;
+    }
+
+    size_t row_len = 1u + (size_t)width * 3u;
+    uint8_t *row = malloc(row_len);
+    uint8_t *out_buf = malloc(65536u);
+    z_stream zs;
+    memset(&zs, 0, sizeof zs);
+    bool z_ok = false;
+    bool ok = (row != NULL && out_buf != NULL && deflateInit(&zs, Z_BEST_SPEED) == Z_OK);
+    if (ok) z_ok = true;
+
+    uint64_t total = 0;
+    static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', '\r', '\n', 0x1Au, '\n'};
+    if (ok) {
+        ok = rx_all(fd, png_sig, sizeof png_sig);
+        if (ok) total += sizeof png_sig;
+    }
+    if (ok) {
+        uint8_t ihdr[13];
+        rx_put_be32(ihdr + 0, width);
+        rx_put_be32(ihdr + 4, height);
+        ihdr[8] = 8u;  // 8-bit depth
+        ihdr[9] = 2u;  // RGB24
+        ihdr[10] = 0u; // deflate
+        ihdr[11] = 0u; // standard filter
+        ihdr[12] = 0u; // non-interlaced
+        ok = rx_png_chunk(fd, "IHDR", ihdr, sizeof ihdr, &total);
+    }
+    for (uint32_t y = 0; ok && y < height; ++y) {
+        row[0] = 0u; // PNG filter: None
+        rx_rgb24(bgra + 4u * ((size_t)y * (size_t)stride), row + 1, width);
+        zs.next_in = row;
+        zs.avail_in = (uInt)row_len;
+        int flush = (y + 1u == height) ? Z_FINISH : Z_NO_FLUSH;
+        for (;;) {
+            zs.next_out = out_buf;
+            zs.avail_out = 65536u;
+            int ret = deflate(&zs, flush);
+            if (ret == Z_STREAM_ERROR) { ok = false; break; }
+            uint32_t have = 65536u - (uint32_t)zs.avail_out;
+            if (have > 0u && !rx_png_chunk(fd, "IDAT", out_buf, have, &total)) { ok = false; break; }
+            if (flush == Z_FINISH) {
+                if (ret == Z_STREAM_END) break;
+                if (have == 0u && ret != Z_OK) { ok = false; break; }
+            } else if (zs.avail_in == 0u) {
+                break;
+            }
+        }
+    }
+    if (ok) ok = rx_png_chunk(fd, "IEND", NULL, 0u, &total);
+
+    if (z_ok) deflateEnd(&zs);
+    free(out_buf);
+    free(row);
+    if (close(fd) != 0) ok = false;
+    if (ok && lstat(path, &st) == 0 && !S_ISREG(st.st_mode)) ok = false;
+    if (!ok || rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        return 0;
+    }
+    return total;
+}
+
+uint64_t studio_rex_write_png_slice(const uint8_t *path, uint64_t path_len,
+                                    const uint8_t *bgra, uint64_t bgra_len,
+                                    uint32_t width, uint32_t height, uint32_t stride) {
+    if (!path || path_len == 0u || path_len >= PATH_MAX - 32u || !bgra) return 0;
+    if (width == 0u || height == 0u || width > 32768u || height > 32768u || stride < width) return 0;
+    if ((uint64_t)stride * (uint64_t)height > RX_LIMIT) return 0;
+    if (bgra_len < (uint64_t)stride * (uint64_t)height * 4u) return 0;
+    if (memchr(path, '\0', (size_t)path_len) != NULL) return 0;
+    char cpath[PATH_MAX];
+    memcpy(cpath, path, (size_t)path_len);
+    cpath[path_len] = '\0';
+    return studio_rex_write_png(cpath, bgra, width, height, stride);
 }

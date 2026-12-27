@@ -593,7 +593,134 @@ static void stream_and_ctrl(void) {
     puts("PASS stream mode (kind=1/2, fragmented, coalesced, swap, EOF -4, inline t=d) and SCM_RIGHTS ctrl socket");
 }
 
+static void png_encoder_and_safety(void) {
+    char dir[] = "/tmp/mktg-png-test-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+
+    // 1. Odd width + padded stride BGRA framebuffer -> valid PNG with exact CRC + zlib roundtrip.
+    enum { w = 37, h = 19, stride = 45 };
+    uint8_t bgra[h][stride][4];
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < stride; ++x) {
+            bgra[y][x][0] = (uint8_t)((x * 5 + y * 3) & 0xFF); // B
+            bgra[y][x][1] = (uint8_t)((x * 11 + y * 7) & 0xFF); // G
+            bgra[y][x][2] = (uint8_t)((x * 17 + y * 13) & 0xFF); // R
+            bgra[y][x][3] = 255;
+        }
+    }
+    char out_path[PATH_MAX];
+    snprintf(out_path, sizeof out_path, "%s/frame.png", dir);
+    uint64_t bytes = studio_rex_write_png(out_path, &bgra[0][0][0], w, h, stride);
+    assert(bytes > 33u);
+
+    struct stat st;
+    assert(lstat(out_path, &st) == 0 && S_ISREG(st.st_mode));
+    assert((st.st_mode & 0777) == 0600);
+    assert((uint64_t)st.st_size == bytes);
+
+    int fd = open(out_path, O_RDONLY);
+    assert(fd >= 0);
+    uint8_t *raw = malloc((size_t)bytes);
+    assert(raw != NULL);
+    assert(read(fd, raw, (size_t)bytes) == (ssize_t)bytes);
+    close(fd);
+
+    static const uint8_t sig[8] = {0x89u, 'P', 'N', 'G', '\r', '\n', 0x1Au, '\n'};
+    assert(memcmp(raw, sig, 8) == 0);
+
+    size_t pos = 8;
+    bool saw_ihdr = false, saw_iend = false;
+    uint8_t *idat_all = malloc((size_t)bytes);
+    size_t idat_len = 0;
+    assert(idat_all != NULL);
+    while (pos + 12u <= (size_t)bytes) {
+        uint32_t clen = rx_be32(raw + pos);
+        const uint8_t *ctype = raw + pos + 4u;
+        assert(pos + 12u + clen <= (size_t)bytes);
+        const uint8_t *cdata = raw + pos + 8u;
+        uint32_t want_crc = rx_be32(raw + pos + 8u + clen);
+        uLong got_crc = crc32(0L, Z_NULL, 0);
+        got_crc = crc32(got_crc, ctype, 4u);
+        if (clen > 0u) got_crc = crc32(got_crc, cdata, clen);
+        assert((uint32_t)got_crc == want_crc);
+        if (memcmp(ctype, "IHDR", 4) == 0) {
+            assert(clen == 13u);
+            assert(rx_be32(cdata) == w && rx_be32(cdata + 4) == h);
+            assert(cdata[8] == 8u && cdata[9] == 2u && cdata[10] == 0u && cdata[11] == 0u && cdata[12] == 0u);
+            saw_ihdr = true;
+        } else if (memcmp(ctype, "IDAT", 4) == 0) {
+            memcpy(idat_all + idat_len, cdata, clen);
+            idat_len += clen;
+        } else if (memcmp(ctype, "IEND", 4) == 0) {
+            assert(clen == 0u);
+            saw_iend = true;
+        }
+        pos += 12u + clen;
+    }
+    assert(pos == (size_t)bytes && saw_ihdr && saw_iend && idat_len > 0u);
+
+    size_t expect_raw = (size_t)h * (1u + (size_t)w * 3u);
+    uint8_t *inflated = malloc(expect_raw);
+    assert(inflated != NULL);
+    uLongf got_raw = (uLongf)expect_raw;
+    assert(uncompress(inflated, &got_raw, idat_all, (uLong)idat_len) == Z_OK);
+    assert(got_raw == expect_raw);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *scan = inflated + (size_t)y * (1u + (size_t)w * 3u);
+        assert(scan[0] == 0u);
+        for (int x = 0; x < w; ++x) {
+            assert(scan[1 + x * 3 + 0] == bgra[y][x][2]);
+            assert(scan[1 + x * 3 + 1] == bgra[y][x][1]);
+            assert(scan[1 + x * 3 + 2] == bgra[y][x][0]);
+        }
+    }
+    free(inflated);
+    free(idat_all);
+    free(raw);
+
+    // 2. Slice wrapper succeeds on exact bounds and rejects short buffers / embedded NULs.
+    char slice_path[PATH_MAX];
+    snprintf(slice_path, sizeof slice_path, "%s/slice.png", dir);
+    uint64_t sb = studio_rex_write_png_slice((const uint8_t *)slice_path, strlen(slice_path),
+                                             &bgra[0][0][0], sizeof bgra, w, h, stride);
+    assert(sb == bytes);
+    assert(studio_rex_write_png_slice((const uint8_t *)slice_path, strlen(slice_path),
+                                      &bgra[0][0][0], sizeof bgra - 4u, w, h, stride) == 0u);
+    char nul_path[64] = "/tmp/a\0b.png";
+    assert(studio_rex_write_png_slice((const uint8_t *)nul_path, 12u,
+                                      &bgra[0][0][0], sizeof bgra, w, h, stride) == 0u);
+    assert(studio_rex_write_png(out_path, &bgra[0][0][0], 0, h, stride) == 0u);
+    assert(studio_rex_write_png(out_path, &bgra[0][0][0], w, h, w - 1) == 0u);
+
+    // 3. Path traversal and symlink targets must be strictly refused without touching victim files.
+    char trav_path[PATH_MAX];
+    snprintf(trav_path, sizeof trav_path, "%s/../escape.png", dir);
+    assert(studio_rex_write_png(trav_path, &bgra[0][0][0], w, h, stride) == 0u);
+
+    char victim_path[PATH_MAX], link_path[PATH_MAX];
+    snprintf(victim_path, sizeof victim_path, "%s/victim.txt", dir);
+    snprintf(link_path, sizeof link_path, "%s/link.png", dir);
+    int vfd = open(victim_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    assert(vfd >= 0 && write(vfd, "SAFE", 4) == 4 && close(vfd) == 0);
+    assert(symlink(victim_path, link_path) == 0);
+    assert(studio_rex_write_png(link_path, &bgra[0][0][0], w, h, stride) == 0u);
+    // Directory target is also refused.
+    assert(studio_rex_write_png(dir, &bgra[0][0][0], w, h, stride) == 0u);
+    // Victim file must remain completely untouched.
+    char vbuf[8] = {0};
+    vfd = open(victim_path, O_RDONLY);
+    assert(vfd >= 0 && read(vfd, vbuf, 4) == 4 && memcmp(vbuf, "SAFE", 4) == 0 && close(vfd) == 0);
+
+    unlink(link_path);
+    unlink(victim_path);
+    unlink(slice_path);
+    unlink(out_path);
+    rmdir(dir);
+    puts("PASS studio_rex_write_png: valid PNG/IHDR/CRC/zlib roundtrip, 0600 perms, traversal & symlink refusal");
+}
+
 int main(void) {
+    png_encoder_and_safety();
     stream_and_ctrl();
     simd_pinned_and_cutout();
     columns();

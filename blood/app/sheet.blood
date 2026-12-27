@@ -33,6 +33,9 @@ pub fn sheet(s: Studio, mut v: ui.View<Msg>, wide: f32, has_side: bool) {
                 .Review => review_page(s, mut v, room, has_side)
                 .Web => { v.surface("screen", SCREEN, .Fill, .Fill); return }
             }
+            if s.agent_highlight is .Some(_) {
+                draw_agent_highlight(s, mut v, room)
+            }
             if s.told is .Some(told) {
                 // Stands at the foot of the sheet, above any bottom controls; only the pill itself is an overlay so the page stays clickable.
                 let lift: f32 = if s.pointing is .Some(_) || s.shows_phone_bar(wide) || s.is_down || s.here() is .Posts { .. } { 64.0 } else { 0.0 }

@@ -315,6 +315,54 @@ pub fn MacRexPane.show_direct_video(mut p: MacRexPane, mut s: Studio) -> bool ne
     true
 }
 
+/// Captures the exact current Metal offscreen BGRA framebuffer for `snapshot` block RPC.
+/// Temporarily composites the latest decoded video frame when 3-layer `z=0` bypass is active.
+priv fn capture_mac_rex_snapshot(mut st: Studio, mut sc: ui.Scene<Msg>, mut window: ui.Window) -> FrameSnap needs { ui.WindowHost, VideoDeck } {
+    let was_direct = st.video.direct_layer
+    let temp_uploaded = false
+    if was_direct {
+        if st.video.is_active() && st.video.frame_w > 0.0 && st.video.frame_h > 0.0 {
+            let vw = std.f32.round(st.video.frame_w).to_u64()
+            let vh = std.f32.round(st.video.frame_h).to_u64()
+            let need = vw * vh * 4u64
+            if need > 0 && need <= 64_000_000u64 {
+                if st.video.scratch.len() != need { st.video.scratch = Vec.zeroed_u8(need) }
+                let dims: [u32; 2] = [0u32; 2]
+                if VideoDeck.take_frame(mut dims, mut st.video.scratch.slice_mut(0, need)) {
+                    let old_id = if st.video.image_id.is_external() { ui.ImageId.none() } else { st.video.image_id }
+                    let next_id = window.replace_image(old_id, st.video.scratch[0..need], dims[0].to_u64(), dims[1].to_u64())
+                    if !next_id.is_none() {
+                        st.video.image_id = next_id
+                        temp_uploaded = true
+                    }
+                }
+            }
+        }
+        st.video.direct_layer = false
+    }
+    sc.invalidate()
+    // Window.has_pending_offscreen() below confirms whether Metal drew a fresh frame.
+    let _ = sc.step_host_with(st, mut window, draw)
+    if window.has_pending_offscreen() {
+        // read_pixels below verifies exact byte count after GPU completion.
+        let _ = window.flush_offscreen(sc.slab.v.decl.bytes.view_of(), .Idle, false)
+    }
+    let sz = window.pixel_size()
+    let len = sz.byte_len()
+    let snap = FrameSnap {}
+    if len > 0 && len <= 268_435_456 {
+        let buf = Vec.zeroed_u8(len)
+        if window.read_pixels(mut buf.slice_mut(0, len)) == len {
+            snap = FrameSnap { pixels: move buf, width: sz.w.to_u64(), height: sz.h.to_u64(), stride: sz.w.to_u64() }
+        }
+    }
+    if was_direct {
+        st.video.direct_layer = true
+        if temp_uploaded { sc.invalidate() }
+    }
+    snap
+}
+
 /// Full-pixel macOS Rex event loop: drives Studio offscreen through Metal `ui.WindowHost`
 /// and streams Kitty Graphics frames via `RexSurface`, falling back cleanly to `RexRadar`.
 pub fn live_mac_rex(o: Opening) -> u8 needs { Window, RexSurface, RexWire, std.sys.Stdio, ground.hash.CommonCrypto, ground.text.Icu } {
@@ -418,9 +466,21 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
             let wake_ok = true
             let cur_size = pane.size
             let cur_palette = pane.palette
-            let co = ctrl.pump(mut s, cur_size, cur_palette) { after =>
-                if after { wake_ok = attach_rex_stream_wakes(window, mut rex_wakes) }
-                else { close_wakes(mut rex_wakes) }
+            let co = ctrl.pump(mut s, mut session.scene, cur_size, cur_palette) { hook, mut st, mut sc =>
+                match hook {
+                    .Swap { after } => {
+                        if after { wake_ok = attach_rex_stream_wakes(window, mut rex_wakes) }
+                        else { close_wakes(mut rex_wakes) }
+                        FrameSnap {}
+                    }
+                    .SyncScene => {
+                        sc.invalidate()
+                        // Layout + accessibility refresh only; GPU flush happens in the draw turn.
+                        let _ = sc.step_host_with(st, mut window, draw)
+                        FrameSnap {}
+                    }
+                    .Snapshot => capture_mac_rex_snapshot(mut st, mut sc, mut window)
+                }
             }
             if !wake_ok || !rearm_wakes(ctrl_wake) { return 1 }
             if co.should_close { break }
@@ -557,6 +617,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
         if s.open_post() is .Some(post) && s.picked() is .Some(_) { s.keep_read(post.id) }
         s.ask_all(mut talk, o.answers)
         if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+        if s.expire_highlight(std.time.wall_ns().to_u64() / 1_000_000) { force_draw = true }
 
         if !text_mode {
             let at = s.look_around_scene(mut session.scene)

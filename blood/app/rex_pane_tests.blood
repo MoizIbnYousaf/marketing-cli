@@ -951,16 +951,52 @@ test "rex-block CLI flag parsing validates ctrl-fd, page names, theme, and no-si
 }
 
 priv fn read_ctrl_reply_line(fd: i32) -> str needs { RexWire } {
-    let buf = Vec.zeroed_u8(16_384)
+    let buf = Vec.zeroed_u8(65_536)
     let fd_box: [i32; 1] = [-1]
-    let n = RexWire.recv_ctrl(fd, mut buf.slice_mut(0, 16_384), mut fd_box)
+    let n = RexWire.recv_ctrl(fd, mut buf.slice_mut(0, 65_536), mut fd_box)
     if fd_box[0] >= 0 { RexWire.close_fd(fd_box[0]) }
     if n <= 0 { return "" }
     std.text.from_utf8_lossy(buf[0..n.to_u64()])
 }
 
+priv fn read_ctrl_rpc_reply(fd: i32) -> str needs { RexWire } {
+    for _ in 0..8 {
+        let line = read_ctrl_reply_line(fd)
+        if line.is_empty() || line.contains("\"type\":\"reply\"") { return line }
+    }
+    ""
+}
+
+priv fn test_ctrl_hook(hook: CtrlHook, mut st: Studio, mut sc: ui.Scene<Msg>) -> FrameSnap {
+    match hook {
+        .Swap { .. } => FrameSnap {}
+        .SyncScene => {
+            let fake = ui.FakeShell {}
+            sc.invalidate()
+            // Test scene refresh for a11y nodes.
+            let _ = sc.step_with(st, mut fake, ui.OutlineText {}, draw)
+            FrameSnap {}
+        }
+        .Snapshot => {
+            let w: u64 = 16
+            let h: u64 = 12
+            let px = Vec.filled<u8>(w * h * 4, 255)
+            for y in 0..h {
+                for x in 0..w {
+                    let o = (y * w + x) * 4
+                    px[o] = (x * 12).to_u8()
+                    px[o + 1] = (y * 16).to_u8()
+                    px[o + 2] = 180u8
+                    px[o + 3] = 255u8
+                }
+            }
+            FrameSnap { pixels: move px, width: w, height: h, stride: w }
+        }
+    }
+}
+
 test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and drop sanitization" {
-    provide { RexWire, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, server.table.Inside, VideoDeck } {
+    provide { RexWire, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, server.table.Inside, server.near.Near.Nobody, VideoDeck } {
         let tmp = std.r#test.TempDir.with_prefix("rex-block-ctrl")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let project = "${tmp.path()}/proj"
@@ -992,6 +1028,7 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             let s = mac_rex_sample_studio()
             s.wide = 1200.0
             s.home.project.root = .Some(project.clone())
+            let scene = ui.Scene.open<Msg>(2_000, 1200.0, 800.0)
             // Seed sensitive pending prompts to verify attach clears them immediately.
             s.sure = .Some("disconnect")
             s.desk.leaving = .Some(1)
@@ -1013,7 +1050,10 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             RexWire.close_fd(stream_fds[0])
 
             let swaps: u64 = 0
-            let co1 = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => swaps += 1 }
+            let co1 = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc =>
+                if hook is .Swap { .. } { swaps += 1 }
+                test_ctrl_hook(hook, mut st, mut sc)
+            }
             assert co1.resized && co1.force_draw && !co1.should_close && swaps == 2
             assert RexSurface.is_stream_attached() && RexSurface.sources().len() == 1
             assert s.sure is .None && s.desk.leaving is .None && s.desk.as_it_is is .None && s.review.swipe_dx == 0.0
@@ -1023,7 +1063,7 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             // 2. Verify status RPC returns all 16 pinned fields.
             let c_status = "{\"type\":\"call\",\"id\":1,\"method\":\"status\",\"args\":{}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_status).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r_status = read_ctrl_reply_line(ctrl_fds[0])
             assert r_status.contains("\"type\":\"reply\"") && r_status.contains("\"id\":1") && r_status.contains("\"ok\":true")
             assert r_status.contains("\"stream_attached\":true") && r_status.contains("\"pending\":1") && r_status.contains("\"sidebar\":true")
@@ -1031,7 +1071,7 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             // 3. Navigate + sidebar + theme + redraw RPCs.
             let batch = "{\"type\":\"call\",\"id\":2,\"method\":\"navigate\",\"args\":{\"page\":\"calendar\",\"sidebar\":false}}\n{\"type\":\"call\",\"id\":3,\"method\":\"theme\",\"args\":{\"theme\":\"day\"}}\n{\"type\":\"call\",\"id\":4,\"method\":\"sidebar\",\"args\":{\"toggle\":true}}\n{\"type\":\"call\",\"id\":5,\"method\":\"redraw\",\"args\":{}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(batch).view_of()) == 1
-            let co2 = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let co2 = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             assert co2.force_draw && co2.theme_changed
             assert s.path == "/calendar" && s.look.light == .Day && s.sidebar_visible()
             // Drain state + reply lines emitted for ids 2..5.
@@ -1050,13 +1090,13 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             // 4. jump_to succeeds cleanly even before a video is mounted, seeks an active video, and rejects invalid sec.
             let c_jump_idle = "{\"type\":\"call\",\"id\":60,\"method\":\"jump_to\",\"args\":{\"sec\":2.5}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_jump_idle).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r_jump_idle = read_ctrl_reply_line(ctrl_fds[0])
             assert r_jump_idle.contains("\"id\":60,\"ok\":true") && r_jump_idle.contains("\"active\":false")
 
             let c_jump_bad = "{\"type\":\"call\",\"id\":61,\"method\":\"jump_to\",\"args\":{\"sec\":-1}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_jump_bad).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r_jump_bad = read_ctrl_reply_line(ctrl_fds[0])
             assert r_jump_bad.contains("\"id\":61,\"ok\":false") && r_jump_bad.contains("\"code\":\"invalid_input\"")
 
@@ -1064,23 +1104,27 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             s.video.duration_sec = 20.0
             let c_jump = "{\"type\":\"call\",\"id\":6,\"method\":\"jump_to\",\"args\":{\"sec\":4.5,\"play\":true}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_jump).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r_jump = read_ctrl_reply_line(ctrl_fds[0])
             assert r_jump.contains("\"id\":6,\"ok\":true") && r_jump.contains("\"active\":true") && s.video.pos_sec == 4.5 && s.video.want_playing
 
-            // 5. Security invariant: approval, publish, send, spend, and unknown RPCs are strictly refused.
-            let bad_calls = "{\"type\":\"call\",\"id\":10,\"method\":\"approve\",\"args\":{\"post\":1}}\n{\"type\":\"call\",\"id\":11,\"method\":\"publish\",\"args\":{}}\n{\"type\":\"call\",\"id\":12,\"method\":\"send\",\"args\":{}}\n{\"type\":\"call\",\"id\":13,\"method\":\"spend\",\"args\":{}}\n{\"type\":\"call\",\"id\":14,\"method\":\"mystery\",\"args\":{}}\n"
+            // 5. Security invariant: approval, publish, send, spend, delete, disconnect, and unknown RPCs are strictly refused.
+            let bad_calls = "{\"type\":\"call\",\"id\":10,\"method\":\"approve\",\"args\":{\"post\":1}}\n{\"type\":\"call\",\"id\":11,\"method\":\"publish\",\"args\":{}}\n{\"type\":\"call\",\"id\":12,\"method\":\"send\",\"args\":{}}\n{\"type\":\"call\",\"id\":13,\"method\":\"spend\",\"args\":{}}\n{\"type\":\"call\",\"id\":131,\"method\":\"delete\",\"args\":{}}\n{\"type\":\"call\",\"id\":132,\"method\":\"disconnect\",\"args\":{}}\n{\"type\":\"call\",\"id\":14,\"method\":\"mystery\",\"args\":{}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(bad_calls).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r10 = read_ctrl_reply_line(ctrl_fds[0])
             let r11 = read_ctrl_reply_line(ctrl_fds[0])
             let r12 = read_ctrl_reply_line(ctrl_fds[0])
             let r13 = read_ctrl_reply_line(ctrl_fds[0])
+            let r131 = read_ctrl_reply_line(ctrl_fds[0])
+            let r132 = read_ctrl_reply_line(ctrl_fds[0])
             let r14 = read_ctrl_reply_line(ctrl_fds[0])
             assert r10.contains("\"ok\":false") && r10.contains("\"code\":\"forbidden\"")
             assert r11.contains("\"ok\":false") && r11.contains("\"code\":\"forbidden\"")
             assert r12.contains("\"ok\":false") && r12.contains("\"code\":\"forbidden\"")
             assert r13.contains("\"ok\":false") && r13.contains("\"code\":\"forbidden\"")
+            assert r131.contains("\"ok\":false") && r131.contains("\"code\":\"forbidden\"")
+            assert r132.contains("\"ok\":false") && r132.contains("\"code\":\"forbidden\"")
             assert r14.contains("\"ok\":false") && r14.contains("\"code\":\"not_found\"")
 
             // 6. Drop sanitization: reject .., dirs, disallowed extensions; safely import valid PNG into content/dropped/.
@@ -1094,7 +1138,7 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
 
             let drop_call = "{\"type\":\"call\",\"id\":15,\"method\":\"drop\",\"args\":{\"items\":[{\"kind\":\"file\",\"path\":${std.json.encode(sample_png)}},{\"kind\":\"file\",\"path\":${std.json.encode(sample_txt)}}]}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(drop_call).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let d1 = read_ctrl_reply_line(ctrl_fds[0])
             let d2 = read_ctrl_reply_line(ctrl_fds[0])
             let d_all = "$d1\n$d2"
@@ -1104,7 +1148,7 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
 
             let open_bad = "{\"type\":\"call\",\"id\":16,\"method\":\"open\",\"args\":{\"items\":[{\"kind\":\"file\",\"path\":${std.json.encode(sample_txt)}}],\"index\":0}}\n"
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(open_bad).view_of()) == 1
-            let _ = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let _ = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             let r_open = read_ctrl_reply_line(ctrl_fds[0])
             assert r_open.contains("\"id\":16,\"ok\":true") && r_open.contains("\"declined\":true")
 
@@ -1119,26 +1163,190 @@ test "rex-block ctrl socket handles attach/detach, RPCs, safety refusals, and dr
             stream_peer = stream_fds2[1]
             assert RexWire.send_fd_test(ctrl_fds[0], stream_fds2[0], std.bytes.of_str(attach_msg).view_of()) == 1
             RexWire.close_fd(stream_fds2[0])
-            let co_re = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let co_re = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             assert co_re.resized && RexSurface.is_stream_attached()
             let _ = read_ctrl_reply_line(ctrl_fds[0])
 
-            // 8. Detach pauses video, clears prompts, detaches stream, and keeps Studio alive.
+            // 8. Detach pauses video, clears prompts and highlights, detaches stream, and keeps Studio alive.
             s.sure = .Some("confirm")
+            s.agent_highlight = .Some(AgentHighlight { id: 1, note: "check hook", expires_at_ms: 999_999_999_999 })
             s.video.owner = .Post { post: 1, media_idx: 0 }
             s.video.want_playing = true
             s.video.playing = true
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str("{\"type\":\"detach\"}\n").view_of()) == 1
-            let co3 = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let co3 = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             assert co3.detached && !co3.should_close
-            assert !RexSurface.is_stream_attached() && RexSurface.sources().is_empty() && !s.video.want_playing && s.sure is .None
+            assert !RexSurface.is_stream_attached() && RexSurface.sources().is_empty() && !s.video.want_playing && s.sure is .None && s.agent_highlight is .None
             let det_line = read_ctrl_reply_line(ctrl_fds[0])
             assert det_line.contains("\"type\":\"detached\"") && det_line.contains("\"bytes\":")
 
             // 9. Close requests clean exit.
             assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str("{\"type\":\"close\"}\n").view_of()) == 1
-            let co4 = ctrl.pump(mut s, RexSurface.size(), RexPalette {}) { _ => () }
+            let co4 = ctrl.pump(mut s, mut scene, RexSurface.size(), RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
             assert co4.should_close
+        }
+    }
+}
+
+test "agent pixel director verbs: screen, video, highlight, and snapshot with security guards" {
+    provide { RexWire, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, server.table.Inside, server.near.Near.Nobody, VideoDeck } {
+        let tmp = std.r#test.TempDir.with_prefix("agent-pixel-dir")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/proj"
+        std.sys.Fs.make_dir_all("$project/marketing")?
+
+        let ctrl_fds: [i32; 2] = [-1, -1]
+        assert RexWire.socketpair_test(mut ctrl_fds) == 1
+        defer {
+            RexWire.close_fd(ctrl_fds[0])
+            RexWire.close_fd(ctrl_fds[1])
+        }
+        let handle = RexWire.open_stream(-1, 100, 40, 12, 24)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        provide { Kitty(handle, 0, true) } {
+            let s = mac_rex_sample_studio()
+            s.wide = 1200.0
+            s.path = "/review"
+            s.home.project.root = .Some(project.clone())
+            s.home.posts[0].title = "Harbor Launch Film"
+            s.home.posts[0].media = [
+                Media { path: "marketing/youtube-16x9.mp4", kind: "video", alt: "YouTube 16:9" }
+                Media { path: "marketing/reel-9x16.mp4", kind: "video", alt: "Harbor 9:16 Reel" }
+            ]
+            // Replace cached poster metadata with explicit durations for both clips.
+            let _ = s.pictures.insert("marketing/youtube-16x9.mp4", Picture { w: 1920.0, h: 1080.0, stamp: 1, id: ui.ImageId.none(), is: .Held, duration: 30.0 })
+            let _ = s.pictures.insert("marketing/reel-9x16.mp4", Picture { w: 1080.0, h: 1920.0, stamp: 2, id: ui.ImageId.none(), is: .Held, duration: 18.0 })
+            let scene = ui.Scene.open<Msg>(2_000, 1200.0, 800.0)
+            let o = Opening { is_rex: true, is_rex_block: true, rex_ctrl_fd: ctrl_fds[1], project: .Some(project.clone()), light: .Some(.Night) }
+            let ctrl = RexBlockCtrl.open(o, project)
+            let sz = rex_size(100, 40, 1200, 960, 1)
+
+            // 1. screen returns structured UI tree, counts, post title, media count, video state, viewport, and scrubs secrets.
+            let c_screen = "{\"type\":\"call\",\"id\":1,\"method\":\"screen\",\"args\":{}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_screen).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_screen = read_ctrl_reply_line(ctrl_fds[0])
+            assert r_screen.contains("\"id\":1,\"ok\":true")
+            assert r_screen.contains("\"page\":\"/review\"")
+            assert r_screen.contains("\"post_id\":1") && r_screen.contains("\"post_title\":\"Harbor Launch Film\"")
+            assert r_screen.contains("\"pending\":1") && r_screen.contains("\"count\":2") && r_screen.contains("\"has_video\":true")
+            assert r_screen.contains("\"width\":1200") && r_screen.contains("\"height\":960") && r_screen.contains("\"nodes\":[")
+
+            // Secret scrubbing unit check guarantees zero API keys or bearer tokens ever leave `screen`.
+            let dirty_nodes: Vec<WindowPart> = [
+                WindowPart { id: "1", parent: "0", role: "field", name: "OpenAI API Key", value: "sk-live-secret123", x: 0.0, y: 0.0, w: 100.0, h: 20.0, is_on: false, is_open: false, is_chosen: false, is_off: false, nth: 0, of: 0 }
+                WindowPart { id: "2", parent: "0", role: "text", name: "Header", value: "Bearer super-secret-token", x: 0.0, y: 20.0, w: 100.0, h: 20.0, is_on: false, is_open: false, is_chosen: false, is_off: false, nth: 0, of: 0 }
+                WindowPart { id: "3", parent: "0", role: "heading", name: "Harbor Coffee", value: "", x: 0.0, y: 40.0, w: 100.0, h: 20.0, is_on: false, is_open: false, is_chosen: false, is_off: false, nth: 0, of: 0 }
+            ]
+            let clean_nodes = sanitize_screen_nodes(dirty_nodes, false)
+            assert clean_nodes[0].value.is_empty()
+            assert !clean_nodes[1].value.contains("super-secret-token")
+            assert clean_nodes[2].name == "Harbor Coffee"
+
+            // 2. video director: switch to clip index 1 (9:16 Reel), set A-B loop [4.0, 8.0], rate 1.25, show_stats, play!
+            let c_vid1 = "{\"type\":\"call\",\"id\":2,\"method\":\"video\",\"args\":{\"action\":\"loop\",\"index\":1,\"sec\":4.0,\"end_sec\":8.0,\"rate\":1.25,\"show_stats\":true,\"play\":true}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_vid1).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_vid1 = read_ctrl_reply_line(ctrl_fds[0])
+            assert r_vid1.contains("\"id\":2,\"ok\":true")
+            assert r_vid1.contains("\"media_index\":1") && r_vid1.contains("\"media_count\":2")
+            assert r_vid1.contains("\"playing\":true") && r_vid1.contains("\"show_stats\":true")
+            assert s.media_at(s.home.posts[0]) == 1 && s.video.owner == (.Post { post: 1, media_idx: 1 })
+            assert s.video.ab_in == .Some(4.0) && s.video.ab_out == .Some(8.0) && s.video.rate == 1.25 && s.video.pos_sec == 4.0
+
+            // Pause, clear_loop, toggle stats, and clamp seek beyond duration.
+            let c_vid2 = "{\"type\":\"call\",\"id\":3,\"method\":\"video\",\"args\":{\"action\":\"clear_loop\",\"sec\":99.0,\"play\":false,\"show_stats\":false}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_vid2).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_vid2 = read_ctrl_reply_line(ctrl_fds[0])
+            assert r_vid2.contains("\"id\":3,\"ok\":true") && r_vid2.contains("\"playing\":false") && r_vid2.contains("\"show_stats\":false")
+            assert s.video.ab_in is .None && s.video.ab_out is .None && s.video.pos_sec == 18.0
+
+            // Invalid video arguments (bad rate, bad index, inverted loop) return invalid_input.
+            let c_vid_bad = "{\"type\":\"call\",\"id\":31,\"method\":\"video\",\"args\":{\"rate\":5.0}}\n{\"type\":\"call\",\"id\":32,\"method\":\"video\",\"args\":{\"index\":9}}\n{\"type\":\"call\",\"id\":33,\"method\":\"video\",\"args\":{\"sec\":8.0,\"end_sec\":4.0}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_vid_bad).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+
+            // 3. highlight: spotlight post 1 with target, sanitized >200 char note, and simultaneous video cue.
+            let long_note = std.text.repeat("Hook check ", 25)
+            let c_hl = "{\"type\":\"call\",\"id\":4,\"method\":\"highlight\",\"args\":{\"post\":1,\"target\":\"hook\",\"note\":${std.json.encode("CMO:\t\n$long_note")},\"sec\":4.0,\"end_sec\":8.0,\"duration_ms\":99999}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_hl).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_hl = read_ctrl_rpc_reply(ctrl_fds[0])
+            assert r_hl.contains("\"id\":4,\"ok\":true") && r_hl.contains("\"active\":true") && r_hl.contains("\"duration_ms\":30000")
+            assert s.is_post_spotlighted(1) && s.agent_highlight is .Some(hl) && hl.note.len() <= 200 && hl.target == "hook"
+            assert s.video.ab_in == .Some(4.0) && s.video.ab_out == .Some(8.0)
+
+            // Render presenter pill in BOTH Night and Day themes and verify screen exposes highlight.
+            let fake = ui.FakeShell {}
+            scene.invalidate()
+            assert scene.step_with(s, mut fake, ui.OutlineText {}, draw) != ui.engine.FrameKind.Idle
+            s.look = look(.Day)
+            scene.invalidate()
+            assert scene.step_with(s, mut fake, ui.OutlineText {}, draw) != ui.engine.FrameKind.Idle
+            let (_, hl_nodes) = window_a11y_parts(mut scene)
+            assert hl_nodes.any({ n => n.name.contains("CMO highlight hook:") || n.value.contains("CMO highlight hook:") })
+            assert hl_nodes.any({ n => n.name == "HOOK" })
+
+            // Timer expiration auto-clears highlight cleanly.
+            assert s.expire_highlight(999_999_999_999_999)
+            assert s.agent_highlight is .None && !s.is_post_spotlighted(1)
+
+            // Explicit clear: true dismisses an active highlight immediately.
+            s.agent_highlight = .Some(AgentHighlight { id: 9, post: .Some(1), target: "media", note: "Look here", expires_at_ms: 999_999_999_999 })
+            let c_hl_clr = "{\"type\":\"call\",\"id\":41,\"method\":\"highlight\",\"args\":{\"clear\":true}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_hl_clr).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_hl_clr = read_ctrl_reply_line(ctrl_fds[0])
+            assert r_hl_clr.contains("\"id\":41,\"ok\":true") && r_hl_clr.contains("\"active\":false") && s.agent_highlight is .None
+
+            // 4. snapshot: valid default + custom sanitized basename PNG writes, and traversal/symlink rejection!
+            assert validate_snapshot_name("review-01.png") == .Some("review-01.png")
+            assert validate_snapshot_name("../escape.png") is .None
+            assert validate_snapshot_name("/etc/escape.png") is .None
+            assert validate_snapshot_name("dir/pic.png") is .None
+            assert validate_snapshot_name(".hidden.png") is .None
+            assert validate_snapshot_name("bad.txt") is .None
+
+            let snap_name = "agent-unit-${std.sys.Process.pid()}.png"
+            let c_snap = "{\"type\":\"call\",\"id\":5,\"method\":\"snapshot\",\"args\":{\"name\":${std.json.encode(snap_name)}}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_snap).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            let r_snap = read_ctrl_reply_line(ctrl_fds[0])
+            assert r_snap.contains("\"id\":5,\"ok\":true") && r_snap.contains("\"width\":16") && r_snap.contains("\"height\":12")
+            let parsed_snap = ground.js.or_null(r_snap)
+            let snap_path = core.shape.said(core.shape.child(parsed_snap, "json"), "path")
+            assert snap_path.ends_with("/mktg-studio-snaps/$snap_name")
+            defer { std.sys.Fs.remove(snap_path) ?? () }
+            let png_bytes = std.sys.Fs.read(snap_path)?
+            assert png_bytes.len() > 33 && png_bytes[0] == 137u8 && png_bytes[1] == 80u8 && png_bytes[2] == 78u8 && png_bytes[3] == 71u8
+
+            // Path traversal and absolute paths must be refused with invalid_input.
+            let c_snap_bad = "{\"type\":\"call\",\"id\":51,\"method\":\"snapshot\",\"args\":{\"path\":\"../escape.png\"}}\n{\"type\":\"call\",\"id\":52,\"method\":\"snapshot\",\"args\":{\"name\":\"/tmp/other.png\"}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_snap_bad).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+
+            // Symlink inside mktg-studio-snaps must be refused with invalid_input and leave victim untouched.
+            let victim = "${tmp.path()}/victim.txt"
+            std.sys.Fs.write(victim, std.bytes.of_str("UNTOUCHED"))?
+            let snap_dir = std.path.parent(snap_path) ?? "/tmp/mktg-studio-snaps"
+            let link_name = "symlink-trap-${std.sys.Process.pid()}.png"
+            let link_full = "$snap_dir/$link_name"
+            std.sys.Fs.remove(link_full) ?? ()
+            std.sys.Fs.symlink(victim, link_full)?
+            defer { std.sys.Fs.remove(link_full) ?? () }
+            let c_snap_sym = "{\"type\":\"call\",\"id\":53,\"method\":\"snapshot\",\"args\":{\"name\":${std.json.encode(link_name)}}}\n"
+            assert RexWire.write_ctrl(ctrl_fds[0], std.bytes.of_str(c_snap_sym).view_of()) == 1
+            let _ = ctrl.pump(mut s, mut scene, sz, RexPalette {}) { hook, mut st, mut sc => test_ctrl_hook(hook, mut st, mut sc) }
+            assert read_ctrl_reply_line(ctrl_fds[0]).contains("\"code\":\"invalid_input\"")
+            assert std.sys.Fs.read_text(victim)? == "UNTOUCHED"
         }
     }
 }

@@ -398,6 +398,11 @@ fn Studio.window_wakes(s: Studio) -> Vec<WindowWake> needs { std.sys.Clock } {
     if s.made_now.leads is .Some(_) { items.push(WindowWake { name: "led", delay: LED, what: .Made { what: .Led } }) }
     if s.told is .Some(told) { items.push(WindowWake { name: "told-${told.nth}", delay: told.stays(), what: .Heard }) }
     if s.pointed is .Some(post) { items.push(WindowWake { name: "pointed-$post", delay: POINTS, what: .Seen }) }
+    if s.agent_highlight is .Some(hl) {
+        let now_ms = std.time.wall_ns().to_u64() / 1_000_000
+        let rem_ms = if hl.expires_at_ms > now_ms { hl.expires_at_ms - now_ms } else { 1u64 }
+        items.push(WindowWake { name: "highlight-${hl.id}", delay: std.time.millis(rem_ms.to_i64()), what: .DismissHighlight })
+    }
     if s.here() == .Notebook && s.book.now is .Some(now) && now.looking { items.push(WindowWake { name: "looking", delay: LOOKS, what: .Reread }) }
     if s.missing() is .Some(ask) && !s.is_slow { items.push(WindowWake { name: "slow-${ask.path()}", delay: SLOW, what: .Slow }) }
     items

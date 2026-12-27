@@ -33,15 +33,20 @@ pub fn Studio.report_window(s: Studio, mut scene: ui.Scene<Msg>, mut reported: O
     reported = .Some(s.news)
 }
 
-pub fn window_in_words_scene(mut scene: ui.Scene<Msg>, s: Studio) -> WindowInWords needs { server.near.Near } {
+pub fn window_a11y_parts(mut scene: ui.Scene<Msg>) -> (str, Vec<WindowPart>) {
     let nodes: Vec<ui.engine.A11yNode> = []
     let gone: Vec<u64> = []
     let text: Vec<u8> = []
     let focus = scene.a11y.pack_full(mut nodes, mut gone, mut text)
+    let focus_id = if focus is .Some(id) { "${id.bits}" } else { "" }
+    (focus_id, [window_part(n, text) for n in nodes])
+}
+
+pub fn window_in_words_scene(mut scene: ui.Scene<Msg>, s: Studio) -> WindowInWords needs { server.near.Near } {
+    let (focus, nodes) = window_a11y_parts(mut scene)
     WindowInWords {
         page: s.path.clone(), is_night: s.look.light == .Night, waits: server.near.Near.open_calls(), why_down: if s.is_down { s.why_down.clone() } else { "" }
-        focus: if focus is .Some(id) { "${id.bits}" } else { "" }
-        nodes: [window_part(n, text) for n in nodes]
+        focus, nodes
     }
 }
 

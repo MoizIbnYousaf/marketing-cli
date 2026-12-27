@@ -94,6 +94,13 @@ pub fn mktg_offer() -> Offer {
                 about: "Return current non-sensitive Marketing Studio status, active route, and counts."
             }
             Method {
+                name: "screen"
+                about: "Return the live structured UI tree, active post, queue counts, video playback state, highlight banner, and viewport geometry (read-only, zero secrets)."
+                args: [
+                    Field { name: "include_nodes", kind: "boolean", about: "Include sanitized accessibility UI nodes (default true)." }
+                ]
+            }
+            Method {
                 name: "navigate"
                 about: "Navigate Marketing Studio live to a page, post ID, or sidebar state."
                 args: [
@@ -113,11 +120,47 @@ pub fn mktg_offer() -> Offer {
                 ]
             }
             Method {
+                name: "video"
+                about: "Direct live inline video playback: play, pause, toggle, seek, A-B loop, playback speed, media clip index, and telemetry stats HUD."
+                args: [
+                    Field { name: "action", about: "Playback action.", words: ["play", "pause", "toggle", "seek", "loop", "clear_loop", "stats", "media"] }
+                    Field { name: "sec", kind: "number", about: "Seek or loop-in timestamp in seconds (>= 0).", range: .Some((0.0, 86400.0)) }
+                    Field { name: "end_sec", kind: "number", about: "A-B loop out timestamp in seconds (> sec).", range: .Some((0.0, 86400.0)) }
+                    Field { name: "rate", kind: "number", about: "Playback speed multiplier (0.25 to 2.0).", range: .Some((0.25, 2.0)) }
+                    Field { name: "index", kind: "integer", about: "0-based media attachment index on the current post." }
+                    Field { name: "show_stats", kind: "boolean", about: "Show or hide the live video engine telemetry HUD." }
+                    Field { name: "play", kind: "boolean", about: "Start or pause playback after applying seek, media, or loop settings." }
+                ]
+            }
+            Method {
                 name: "jump_to"
                 about: "Seek the active Review Stage video player to a timestamp in seconds."
                 args: [
                     Field { name: "sec", kind: "number", about: "Timestamp in seconds (>= 0).", needed: true, range: .Some((0.0, 86400.0)) }
                     Field { name: "play", kind: "boolean", about: "Optional playback flag after seeking." }
+                ]
+            }
+            Method {
+                name: "highlight"
+                about: "Draw a live visual-only CMO spotlight ring or presenter callout pill on the pixels, optionally jumping to a page/post or cueing a video timestamp."
+                args: [
+                    Field { name: "post", kind: "integer", about: "Optional post ID to focus and spotlight." }
+                    Field { name: "page", about: "Optional page name or path to navigate to before highlighting." }
+                    Field { name: "target", about: "Optional element or section label (for example hook, caption, media, calendar, leads)." }
+                    Field { name: "note", about: "Short presenter callout note (max 200 chars)." }
+                    Field { name: "duration_ms", kind: "integer", about: "Auto-clear timer in milliseconds (default 8000, max 30000)." }
+                    Field { name: "clear", kind: "boolean", about: "Dismiss the active highlight immediately when true." }
+                    Field { name: "sec", kind: "number", about: "Optional video timestamp in seconds to cue simultaneously.", range: .Some((0.0, 86400.0)) }
+                    Field { name: "end_sec", kind: "number", about: "Optional A-B loop end timestamp in seconds.", range: .Some((0.0, 86400.0)) }
+                    Field { name: "play", kind: "boolean", about: "Optional playback flag when cueing video." }
+                ]
+            }
+            Method {
+                name: "snapshot"
+                about: "Write the current full-pixel Studio framebuffer as an atomic PNG inside the safe scratch directory for visual verification."
+                args: [
+                    Field { name: "name", about: "Optional sanitized PNG basename ([A-Za-z0-9._-]+.png); no slashes or .. allowed." }
+                    Field { name: "path", about: "Alias for name; sanitized basename only inside the safe scratch directory." }
                 ]
             }
             Method {
@@ -165,9 +208,9 @@ pub fn mktg_offer() -> Offer {
 }
 
 /// Strictly allowed RPC methods forwarded to a live `studio --rex-block` child.
-/// Guarantees zero approval, publish, send, or spend RPCs can ever be forwarded.
+/// Guarantees zero approval, publish, send, spend, delete, or disconnect RPCs can ever be forwarded.
 pub fn is_studio_method(method: str) -> bool {
-    method is "status" | "navigate" | "jump_to" | "theme" | "sidebar" | "drop" | "open" | "redraw"
+    method is "status" | "screen" | "navigate" | "video" | "jump_to" | "highlight" | "snapshot" | "theme" | "sidebar" | "drop" | "open" | "redraw"
 }
 
 // --- Studio binary resolution & CLI argv construction
