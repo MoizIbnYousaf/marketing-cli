@@ -15,6 +15,9 @@ allowed-tools:
   - Bash(mktg status *)
   - Bash(mktg media *)
   - Bash(mktg transcribe *)
+  - Bash(mktg show *)
+  - Bash(mktg studio *)
+  - Bash(mktg run *)
   - Bash(node *)
   - Bash(ffmpeg *)
   - Bash(ffprobe *)
@@ -33,7 +36,7 @@ You turn material that exists into a video that can go out, and you check the fi
 | Only an idea, or text and numbers that have to move | `remotion-video` |
 | Slides to present, and no video | `frontend-slides` |
 
-Needs `ffmpeg`. If `mktg doctor` says it is missing, give the person the install line it prints and stop there. Everything you make goes to `marketing/video/<name>/`. Never write over the original.
+Needs `ffmpeg`. If `mktg doctor` says it is missing, give the person the install line it prints and stop there. Everything you make goes to `marketing/video/<name>/` (keep intermediate cuts, previews and frame samples under `marketing/video/<name>/.scratch/` so Made for you shows only the finished video). Never write over the original.
 
 ## Clips from a long recording
 
@@ -80,9 +83,9 @@ When you build a new video from filmed material, make the first four seconds thr
 **Trigger:** "remove the background noise"
 
 ```bash
-mktg media encode joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide
-mktg media sample final.mp4 --out look --cuts --json                                  # sheets of frames to look at
-mktg media check final.mp4 --platform vertical --require-audio --json                 # drop --require-audio for a silent video
+mktg media encode .scratch/joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide
+mktg media sample final.mp4 --out .scratch/look --cuts --json                                  # sheets of frames to look at
+mktg media check final.mp4 --platform vertical --require-audio --json                          # drop --require-audio for a silent video
 ```
 
 `encode` writes a new file with the size, colors and loudness the platforms take. It does not crop: a wide video stays wide under `--preset vertical`.
@@ -94,10 +97,15 @@ Look at the frames, then go through "Look at the message first" in [references/e
 ## Hand over
 
 1. Say where the file is, its length and size, and report the check in the four lines of [references/edit-and-qa.md](references/edit-and-qa.md). Say when there are no captions, and when nobody has listened to it.
-2. Add a row to `brand/assets.md`: `| <date> | video | <path> | video-content | <what it is, seconds, format> |`
-3. `mktg run video-content --complete --writes <paths> --result success --json`
+2. Surface the finished video in Made for you immediately:
+   ```bash
+   mktg show marketing/video/<name>/final.mp4 --as <agent> --json
+   ```
+3. When the video is prepared as a social or campaign post, stage it into Review and Calendar via `mktg studio do post.create --as <agent> --input - --json` (attaching `"media": [{"path": "marketing/video/<name>/final.mp4", "kind": "video", "alt": "<short description>"}]`, `dueAt`, and per-platform `versions`) followed by `mktg studio do post.ready --as <agent> --json '{"id":<id>}'`.
+4. Add a row to `brand/assets.md`: `| <date> | video | <path> | video-content | <what it is, seconds, format> |`
+5. `mktg run video-content --complete --writes <paths> --result success --json`
 
-Posting is a separate step with its own yes. Hand back to `/cmo` with the path and what is still open.
+Posting and approval stay the person's separate yes. Hand back to `/cmo` with the path and what is still open.
 
 ## Anti-patterns
 

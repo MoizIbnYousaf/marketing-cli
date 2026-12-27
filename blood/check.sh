@@ -33,7 +33,6 @@ mkdir -p bin
 # Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.
 stage=$(mktemp -d bin/.install.XXXXXX)
 trap '/bin/rm -rf "$HOME" "$stage"' EXIT
-blood build mktg.main -o "$stage/mktg-core"
 blood build studio.main -o "$stage/studio"
 if [ "$OS" = Linux ]; then
     linked=$(ldd "$stage/studio")
@@ -42,11 +41,9 @@ if [ "$OS" = Linux ]; then
         exit 1
     fi
     echo 'ok: headless Studio dependencies'
-    # argv[0] selects the CLI, HTTP server or window in this one program.
-    ln "$stage/studio" "$stage/mktg"
-else
-    mv "$stage/mktg-core" "$stage/mktg"
 fi
+# argv[0] selects the CLI, HTTP server or window in this one program on both macOS and Linux.
+ln "$stage/studio" "$stage/mktg"
 ln -s mktg "$stage/mktg-studio"
 for program in studio mktg mktg-studio; do
     mv -f "$stage/$program" "bin/$program"

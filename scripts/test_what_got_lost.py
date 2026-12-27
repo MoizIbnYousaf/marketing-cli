@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run it with: python3 test_what_got_lost.py"""
+"""Run it with: python3 scripts/test_what_got_lost.py"""
 
 import subprocess
 import sys
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name("what_got_lost.py")
+SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "seo-content" / "scripts" / "what_got_lost.py"
 
 OLD = """---
 title: "Cold brew ratio 2024"

@@ -186,21 +186,30 @@ export const packNpm = (source: Source): PackedNpm => {
   const rootPkg = readJson(join(dir, "package.json"));
   const platDir = join(source.root, `platform-${target}`);
   mkdirSync(join(platDir, "bin"), { recursive: true });
+  mkdirSync(join(platDir, "Resources/fonts"), { recursive: true });
   for (const name of ["mktg", "mktg-studio", "studio"]) {
     const src = join(binSource, name);
     if (existsSync(src)) cpSync(src, join(platDir, "bin", name), { verbatimSymlinks: true });
   }
-  if (existsSync(join(dir, "LICENSE"))) cpSync(join(dir, "LICENSE"), join(platDir, "LICENSE"));
+  const fontsDir = join(dir, "blood/app/fonts");
+  if (existsSync(fontsDir)) {
+    for (const file of readdirSync(fontsDir)) {
+      if (file.endsWith(".ttf")) cpSync(join(fontsDir, file), join(platDir, "Resources/fonts", file));
+    }
+  }
+  for (const doc of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+    if (existsSync(join(dir, doc))) cpSync(join(dir, doc), join(platDir, doc));
+  }
   writeFileSync(
     join(platDir, "package.json"),
     `${JSON.stringify(
       {
         name: platformPackageName,
         version: String(rootPkg.version),
-        description: `Native Blood binaries for marketing-cli (${target}).`,
+        description: `Native Blood binaries and Studio fonts for marketing-cli (${target}).`,
         os: [process.platform],
         cpu: [process.arch],
-        files: ["bin", "LICENSE"],
+        files: ["bin", "Resources", "LICENSE", "THIRD_PARTY_NOTICES.md"],
         license: rootPkg.license,
         author: rootPkg.author,
         repository: rootPkg.repository,

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Check that every GTM detect recipe embeds its snippet verbatim.
 
-Part of the conversion-tracking skill in Marketing Skills.
+Maintainer check for the conversion-tracking skill in marketing-cli.
 
-Each assets/gtm-recipes/detect/detect-<tool>.json carries one Custom HTML
-listener tag. Its "html" parameter must equal the matching
-assets/snippets/<tool>.js wrapped like this:
+Each skills/conversion-tracking/assets/gtm-recipes/detect/detect-<tool>.json
+carries one Custom HTML listener tag. Its "html" parameter must equal the
+matching skills/conversion-tracking/assets/snippets/<tool>.js wrapped like this:
 
     "<script>\\n" + <snippet body> + "\\n</script>"
 
@@ -24,7 +24,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent / "skills" / "conversion-tracking"
 DETECT_DIR = ROOT / "assets" / "gtm-recipes" / "detect"
 SNIPPET_DIR = ROOT / "assets" / "snippets"
 HEADER_RE = re.compile(r"\A/\*!.*?\*/\n", re.S)

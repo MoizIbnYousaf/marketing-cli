@@ -110,7 +110,8 @@ echo draft >> "$HOME/handoff"
 
     # Resolve the exact executable first. Some Python runners prepend
     # the system bin directory to PATH, shadowing a user's new release.
-    assert cli("--version")["version"] == "0.11.0"
+    expected_version = json.loads((Path(__file__).resolve().parent.parent / "package.json").read_text())["version"]
+    assert cli("--version")["version"] == expected_version
     cli("init", "--yes", "--skip-skills", "--dry-run")
     assert not list(t.project.iterdir())
     cli("init", "--yes", "--skip-skills")
