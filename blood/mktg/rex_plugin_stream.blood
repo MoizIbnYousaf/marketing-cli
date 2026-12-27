@@ -1,0 +1,598 @@
+/// Binary data-stream framing, VT/SGR input parsing, and truecolor cell-grid
+/// rendering for `mktg rex-plugin` native Rex 1.1 custom blocks.
+namespace mktg.rex_plugin
+
+/// Enter alt screen, hide cursor, enable SGR mouse motion + press, disable wrap.
+pub const STREAM_ENTER: str = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?7l\u{1b}[?1003;1006h"
+/// Restore normal screen, show cursor, disable SGR mouse.
+pub const STREAM_EXIT: str = "\u{1b}[?1003;1006l\u{1b}[?7h\u{1b}[?25h\u{1b}[?1049l"
+
+priv const MAX_FRAME_BYTES: u64 = 2_097_152
+priv const MAX_PENDING_INPUTS: u64 = 8_192
+
+/// One framed message arriving from Rex on the `rex.data.terminal` Unix socket.
+@derive(std.Eq, std.Show)
+pub enum StreamInput {
+    Bytes { data: Vec<u8> }
+    Size { columns: u64, rows: u64, cell_w: u64, cell_h: u64 }
+}
+
+/// Ordered non-blocking byte stream for a single Rex 1.1 terminal block.
+pub struct BlockStream {
+    pub columns: u64
+    pub rows: u64
+    pub cell_w: u64 = 0
+    pub cell_h: u64 = 0
+    pub written: u64 = 0
+    pub dirty: bool = true
+    pub wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub offset: u64 = 0
+    pub pending: Vec<StreamInput> = []
+}
+
+pub fn BlockStream.stream(cols: u64, rows: u64) -> BlockStream {
+    let c = if cols == 0 { 80u64 } else { std.num.min<u64>(cols, 65_535) }
+    let r = if rows == 0 { 24u64 } else { std.num.min<u64>(rows, 65_535) }
+    BlockStream { columns: c, rows: r }
+}
+
+/// Prepends the 17-byte `[0x01] + secret` header and initial VT setup bytes.
+pub fn BlockStream.lead(mut s: BlockStream, header: [u8]) {
+    s.out.push_bytes(header)
+    s.out.push_str(STREAM_ENTER)
+    s.pending.push(.Size { columns: s.columns, rows: s.rows, cell_w: s.cell_w, cell_h: s.cell_h })
+    s.dirty = true
+}
+
+pub fn BlockStream.waiting(s: BlockStream) -> [u8] {
+    s.out.view_of()[s.offset..s.out.len()]
+}
+
+pub fn BlockStream.wrote(mut s: BlockStream, count: u64) {
+    s.offset += count
+    s.written += count
+    if s.offset >= s.out.len() {
+        s.out.clear()
+        s.offset = 0
+    }
+}
+
+/// Queues a synchronized full-frame VT paint wrapped in DEC 2026 sync markers.
+pub fn BlockStream.push_frame(mut s: BlockStream, body: str) {
+    s.out.push_str("\u{1b}[?2026h")
+    s.out.push_str(body)
+    s.out.push_str("\u{1b}[?2026l")
+    s.dirty = false
+}
+
+pub fn BlockStream.push_exit(mut s: BlockStream) {
+    s.out.push_str(STREAM_EXIT)
+}
+
+priv fn read_be32(data: [u8], at: u64) -> u64 {
+    (data[at].to_u64() << 24) | (data[at + 1].to_u64() << 16) | (data[at + 2].to_u64() << 8) | data[at + 3].to_u64()
+}
+
+/// Feeds raw socket bytes in Rex's `[u8 kind][u32be len][payload]` framing.
+/// Returns `false` on malformed/oversized frames so the caller can close the stream.
+pub fn BlockStream.feed(mut s: BlockStream, bytes: [u8]) -> bool {
+    s.wire.push_bytes(bytes)
+    let start: u64 = 0
+    while start + 5 <= s.wire.len() {
+        let buf = s.wire.view_of()
+        let kind = buf[start]
+        let n = read_be32(buf, start + 1)
+        if n > MAX_FRAME_BYTES || s.pending.len() >= MAX_PENDING_INPUTS { return false }
+        let at = start + 5
+        if at + n > buf.len { break }
+        if kind == 1 {
+            let chunk = std.bytes.Bytes.with_capacity(n)
+            chunk.push_bytes(buf[at..at + n])
+            s.pending.push(.Bytes { data: chunk.into_vec() })
+        } else if kind == 2 && n >= 16 {
+            let cols = read_be32(buf, at)
+            let rows = read_be32(buf, at + 4)
+            let cell_w = read_be32(buf, at + 8)
+            let cell_h = read_be32(buf, at + 12)
+            if cols > 0 && rows > 0 {
+                s.columns = std.num.min<u64>(cols, 65_535)
+                s.rows = std.num.min<u64>(rows, 65_535)
+                s.cell_w = cell_w
+                s.cell_h = cell_h
+                s.dirty = true
+            }
+            s.pending.push(.Size { columns: s.columns, rows: s.rows, cell_w, cell_h })
+        }
+        start = at + n
+    }
+    if start > 0 { s.wire.consume(start) }
+    true
+}
+
+pub fn BlockStream.next(mut s: BlockStream) -> Option<StreamInput> {
+    (try s.pending.remove(0)).ok()
+}
+
+// --- Input decoding (VT keys, CSI arrows, Kitty CSI-u, SGR mouse)
+
+@derive(std.Eq, std.Show)
+pub struct KeyEvent {
+    pub name: str
+    pub ch: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct MouseEvent {
+    pub kind: str
+    pub button: str
+    /// 1-based column and row matching terminal SGR coordinates.
+    pub x: u64
+    pub y: u64
+}
+
+@derive(std.Eq, std.Show)
+pub enum ParsedInput {
+    Key(KeyEvent)
+    Mouse(MouseEvent)
+}
+
+priv fn parse_u64_digits(bytes: [u8], from: u64, to: u64) -> Option<u64> {
+    if from >= to || to > bytes.len { return .None }
+    let val: u64 = 0
+    for i in from..to {
+        let b = bytes[i]
+        if b < '0' || b > '9' { return .None }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    .Some(val)
+}
+
+/// Parses an SGR mouse sequence after `\x1b[<`, returning `(event, next_index)`.
+priv fn parse_sgr_mouse(bytes: [u8], start: u64) -> Option<(MouseEvent, u64)> {
+    let i = start
+    while i < bytes.len && bytes[i] != 'M' && bytes[i] != 'm' {
+        let b = bytes[i]
+        if !((b >= '0' && b <= '9') || b == ';') { return .None }
+        i += 1
+    }
+    if i >= bytes.len { return .None }
+    let released = bytes[i] == 'm'
+    let body = std.text.from_utf8_lossy(bytes[start..i])
+    let parts = body.split(";")
+    if parts.len() != 3 { return .None }
+    let code = std.num.parse_u64(parts[0]) ?? return .None
+    let x = std.num.parse_u64(parts[1]) ?? return .None
+    let y = std.num.parse_u64(parts[2]) ?? return .None
+    let low = code & 3
+    let is_wheel = (code & 64) != 0
+    let is_motion = (code & 32) != 0
+    let kind = if is_wheel {
+        if low == 0 { "wheel_up" } else { "wheel_down" }
+    } else if released {
+        "release"
+    } else if is_motion {
+        "move"
+    } else {
+        "press"
+    }
+    let button = if is_wheel {
+        "none"
+    } else if is_motion && low == 3 {
+        "none"
+    } else if low == 0 {
+        "left"
+    } else if low == 1 {
+        "middle"
+    } else if low == 2 {
+        "right"
+    } else {
+        "none"
+    }
+    .Some((MouseEvent { kind, button, x, y }, i + 1))
+}
+
+/// Decodes raw VT input bytes into normalized keyboard and SGR mouse events.
+pub fn parse_vt_input(bytes: [u8]) -> Vec<ParsedInput> {
+    let out: Vec<ParsedInput> = []
+    let i: u64 = 0
+    let n = bytes.len
+    while i < n {
+        let b = bytes[i]
+        if b == 27 {
+            if i + 1 >= n {
+                out.push(.Key(KeyEvent { name: "escape" }))
+                i += 1
+                continue
+            }
+            let next = bytes[i + 1]
+            if next == '[' {
+                if i + 2 < n && bytes[i + 2] == '<' {
+                    if parse_sgr_mouse(bytes, i + 3) is .Some((m, after)) {
+                        out.push(.Mouse(m))
+                        i = after
+                        continue
+                    }
+                }
+                // Find final CSI byte (0x40..0x7E).
+                let j = i + 2
+                while j < n && !(bytes[j] >= 0x40 && bytes[j] <= 0x7E) { j += 1 }
+                if j >= n {
+                    i = n
+                    continue
+                }
+                let fin = bytes[j]
+                if fin == 'A' { out.push(.Key(KeyEvent { name: "up" })) }
+                else if fin == 'B' { out.push(.Key(KeyEvent { name: "down" })) }
+                else if fin == 'C' { out.push(.Key(KeyEvent { name: "right" })) }
+                else if fin == 'D' { out.push(.Key(KeyEvent { name: "left" })) }
+                else if fin == 'H' { out.push(.Key(KeyEvent { name: "home" })) }
+                else if fin == 'F' { out.push(.Key(KeyEvent { name: "end" })) }
+                else if fin == 'Z' { out.push(.Key(KeyEvent { name: "backtab" })) }
+                else if fin == 'u' {
+                    // Kitty keyboard protocol CSI code[;mods[:event]] u
+                    let params = std.text.from_utf8_lossy(bytes[i + 2..j])
+                    if !params.contains(":3") {
+                        let first = params.split(";").get_cloned(0) ?? ""
+                        let code_str = first.split(":").get_cloned(0) ?? ""
+                        if (std.num.parse_u64(code_str) ?? 0) > 0 {
+                            let code = std.num.parse_u64(code_str) ?? 0
+                            if code == 13 { out.push(.Key(KeyEvent { name: "enter" })) }
+                            else if code == 27 { out.push(.Key(KeyEvent { name: "escape" })) }
+                            else if code == 9 { out.push(.Key(KeyEvent { name: "tab" })) }
+                            else if code >= 32 && code < 127 {
+                                let ch = ""
+                                std.text.push_scalar(mut ch, code.to_u32())
+                                out.push(.Key(KeyEvent { name: "char", ch }))
+                            }
+                        }
+                    }
+                }
+                i = j + 1
+                continue
+            }
+            if next == ']' {
+                // Skip OSC response sequence until BEL or ST (`ESC \`).
+                let j = i + 2
+                while j < n {
+                    if bytes[j] == 7 { j += 1; break }
+                    if bytes[j] == 27 && j + 1 < n && bytes[j + 1] == '\\' { j += 2; break }
+                    j += 1
+                }
+                i = j
+                continue
+            }
+            if next == 'O' && i + 2 < n {
+                let fin = bytes[i + 2]
+                if fin == 'A' { out.push(.Key(KeyEvent { name: "up" })) }
+                else if fin == 'B' { out.push(.Key(KeyEvent { name: "down" })) }
+                else if fin == 'C' { out.push(.Key(KeyEvent { name: "right" })) }
+                else if fin == 'D' { out.push(.Key(KeyEvent { name: "left" })) }
+                else if fin == 'H' { out.push(.Key(KeyEvent { name: "home" })) }
+                else if fin == 'F' { out.push(.Key(KeyEvent { name: "end" })) }
+                i += 3
+                continue
+            }
+            out.push(.Key(KeyEvent { name: "escape" }))
+            i += 1
+            continue
+        }
+        if b == 13 || b == 10 {
+            out.push(.Key(KeyEvent { name: "enter" }))
+            i += 1
+            continue
+        }
+        if b == 9 {
+            out.push(.Key(KeyEvent { name: "tab" }))
+            i += 1
+            continue
+        }
+        if b == 3 {
+            out.push(.Key(KeyEvent { name: "ctrl_c" }))
+            i += 1
+            continue
+        }
+        if b >= 32 && b < 127 {
+            let ch = ""
+            std.text.push_scalar(mut ch, b.to_u32())
+            out.push(.Key(KeyEvent { name: "char", ch }))
+            i += 1
+            continue
+        }
+        // Skip other control or multi-byte bytes cleanly.
+        let step = if b >= 0xF0 { 4u64 } else if b >= 0xE0 { 3u64 } else if b >= 0xC0 { 2u64 } else { 1u64 }
+        i = std.num.min<u64>(n, i + step)
+    }
+    out
+}
+
+// --- Truecolor VT cell-grid canvas
+
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+/// Studio Night and Day palettes matching `blood/app/look.blood` and `rex/mktg_radar.lua`.
+@derive(std.Copy)
+pub struct Palette {
+    pub sheet: Rgb
+    pub paper: Rgb
+    pub soft: Rgb
+    pub active: Rgb
+    pub ink: Rgb
+    pub body: Rgb
+    pub muted: Rgb
+    pub line: Rgb
+    pub tag: Rgb
+    pub go: Rgb
+    pub good: Rgb
+    pub bad: Rgb
+    pub on_go: Rgb
+}
+
+pub fn palette_for(theme: str) -> Palette {
+    if theme == "day" || theme == "light" {
+        return Palette {
+            sheet: Rgb { r: 0xFF, g: 0xFF, b: 0xFF }
+            paper: Rgb { r: 0xF4, g: 0xF5, b: 0xF7 }
+            soft: Rgb { r: 0xEE, g: 0xF0, b: 0xF3 }
+            active: Rgb { r: 0xE6, g: 0xE8, b: 0xEC }
+            ink: Rgb { r: 0x0C, g: 0x0E, b: 0x12 }
+            body: Rgb { r: 0x3D, g: 0x42, b: 0x4D }
+            muted: Rgb { r: 0x5E, g: 0x64, b: 0x70 }
+            line: Rgb { r: 0xCF, g: 0xD3, b: 0xDA }
+            tag: Rgb { r: 0x4A, g: 0x6B, b: 0xA8 }
+            go: Rgb { r: 0x2F, g: 0x7A, b: 0x4B }
+            good: Rgb { r: 0x2F, g: 0x7A, b: 0x4B }
+            bad: Rgb { r: 0xB3, g: 0x26, b: 0x1E }
+            on_go: Rgb { r: 0xFF, g: 0xFF, b: 0xFF }
+        }
+    }
+    Palette {
+        sheet: Rgb { r: 0x11, g: 0x12, b: 0x14 }
+        paper: Rgb { r: 0x18, g: 0x19, b: 0x1C }
+        soft: Rgb { r: 0x21, g: 0x22, b: 0x26 }
+        active: Rgb { r: 0x27, g: 0x29, b: 0x2E }
+        ink: Rgb { r: 0xF3, g: 0xF4, b: 0xF6 }
+        body: Rgb { r: 0xC6, g: 0xC9, b: 0xD0 }
+        muted: Rgb { r: 0x99, g: 0x9D, b: 0xA6 }
+        line: Rgb { r: 0x3D, g: 0x40, b: 0x47 }
+        tag: Rgb { r: 0x9D, g: 0xB7, b: 0xEA }
+        go: Rgb { r: 0xE2, g: 0xFF, b: 0x2E }
+        good: Rgb { r: 0x6C, g: 0xC0, b: 0x8C }
+        bad: Rgb { r: 0xFF, g: 0x8F, b: 0x85 }
+        on_go: Rgb { r: 0x0C, g: 0x0E, b: 0x12 }
+    }
+}
+
+/// Clickable 1-based cell hitbox on a rendered block frame.
+@derive(std.Eq, std.Show)
+pub struct HitBox {
+    pub x: u64
+    pub y: u64
+    pub last_x: u64
+    pub last_y: u64
+    pub target: str
+}
+
+pub fn HitBox.contains(h: HitBox, x: u64, y: u64) -> bool {
+    x >= h.x && x <= h.last_x && y >= h.y && y <= h.last_y
+}
+
+priv struct Cell {
+    ch: str
+    fg: Rgb
+    bg: Rgb
+    bold: bool
+}
+
+/// Dense 1-based cell grid with hit-testing and truecolor VT emission.
+pub struct VtCanvas {
+    pub cols: u64
+    pub rows: u64
+    pub pal: Palette
+    pub hits: Vec<HitBox> = []
+    priv cells: Vec<Cell> = []
+}
+
+pub fn VtCanvas.new(cols: u64, rows: u64, theme: str) -> VtCanvas {
+    let c = std.num.clamp<u64>(cols, 12, 320)
+    let r = std.num.clamp<u64>(rows, 4, 160)
+    let pal = palette_for(theme)
+    let total = c * r
+    let cells: Vec<Cell> = Vec.with_capacity<Cell>(total)
+    for _ in 0..total {
+        cells.push(Cell { ch: " ", fg: pal.ink, bg: pal.sheet, bold: false })
+    }
+    VtCanvas { cols: c, rows: r, pal, cells }
+}
+
+/// Cleans control characters and collapses whitespace to one space.
+pub fn clean_text(raw: str) -> str {
+    let out = ""
+    let prev_space = true
+    for c in raw.chars() {
+        let is_ctl = c < 32 || (c >= 127 && c <= 159)
+        if is_ctl || c == ' ' {
+            if !prev_space {
+                out.push(" ")
+                prev_space = true
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+            prev_space = false
+        }
+    }
+    if out.ends_with(" ") { out[0..out.len() - 1].clone() } else { out }
+}
+
+/// Truncates UTF-8 text to fit `max_cells` display columns.
+pub fn fit_cells(raw: str, max_cells: u64) -> str {
+    if max_cells == 0 { return "" }
+    let s = clean_text(raw)
+    if std.text.str_width(s) <= max_cells { return s }
+    if max_cells == 1 { return "\u{2026}" }
+    let out = ""
+    let used: u64 = 0
+    for c in s.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        let w = std.num.max<u64>(1, std.text.str_width(one))
+        if used + w + 1 > max_cells { break }
+        out.push(one)
+        used += w
+    }
+    out.push("\u{2026}")
+    out
+}
+
+pub fn VtCanvas.hit(mut cv: VtCanvas, x: u64, y: u64, w: u64, h: u64, target: str) {
+    if x < 1 || y < 1 || w == 0 || h == 0 || x > cv.cols || y > cv.rows { return }
+    let last_x = std.num.min<u64>(cv.cols, x + w - 1)
+    let last_y = std.num.min<u64>(cv.rows, y + h - 1)
+    cv.hits.push(HitBox { x, y, last_x, last_y, target: target.clone() })
+}
+
+pub fn VtCanvas.fill_rect(mut cv: VtCanvas, x: u64, y: u64, w: u64, h: u64, bg: Rgb) {
+    if x < 1 || y < 1 || w == 0 || h == 0 { return }
+    let x_end = std.num.min<u64>(cv.cols, x + w - 1)
+    let y_end = std.num.min<u64>(cv.rows, y + h - 1)
+    for row in y..=y_end {
+        let base = (row - 1) * cv.cols
+        for col in x..=x_end {
+            cv.cells[base + col - 1] = Cell { ch: " ", fg: bg, bg, bold: false }
+        }
+    }
+}
+
+pub fn VtCanvas.put(mut cv: VtCanvas, x: u64, y: u64, max_w: u64, text: str, fg: Rgb, bg: Rgb, bold: bool) {
+    if x < 1 || y < 1 || y > cv.rows || x > cv.cols || max_w == 0 { return }
+    let room = std.num.min<u64>(max_w, cv.cols - x + 1)
+    let shown = fit_cells(text, room)
+    let base = (y - 1) * cv.cols
+    let col = x
+    for c in shown.chars() {
+        if col > cv.cols || col >= x + room { break }
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        let w = std.num.max<u64>(1, std.text.str_width(one))
+        if col + w - 1 > cv.cols { break }
+        cv.cells[base + col - 1] = Cell { ch: one, fg, bg, bold }
+        if w > 1 && col < cv.cols {
+            cv.cells[base + col] = Cell { ch: "", fg, bg, bold }
+        }
+        col += w
+    }
+}
+
+pub fn VtCanvas.put_right(mut cv: VtCanvas, right_x: u64, y: u64, max_w: u64, text: str, fg: Rgb, bg: Rgb, bold: bool) {
+    if right_x < 1 || max_w == 0 { return }
+    let shown = fit_cells(text, max_w)
+    let w = std.text.str_width(shown)
+    if w == 0 { return }
+    let x = if right_x >= w { right_x - w + 1 } else { 1 }
+    cv.put(x, y, max_w, shown, fg, bg, bold)
+}
+
+pub fn VtCanvas.card(mut cv: VtCanvas, x: u64, y: u64, w: u64, h: u64, bg: Rgb) {
+    if w < 3 || h < 2 {
+        cv.fill_rect(x, y, w, h, bg)
+        return
+    }
+    cv.fill_rect(x, y, w, h, bg)
+    let bar = repeat_str("\u{2500}", w - 2)
+    cv.put(x, y, w, "\u{256d}$bar\u{256e}", cv.pal.line, bg, false)
+    if h >= 3 {
+        for r in y + 1..y + h - 1 {
+            cv.put(x, r, 1, "\u{2502}", cv.pal.line, bg, false)
+            cv.put(x + w - 1, r, 1, "\u{2502}", cv.pal.line, bg, false)
+        }
+    }
+    cv.put(x, y + h - 1, w, "\u{2570}$bar\u{256f}", cv.pal.line, bg, false)
+}
+
+pub fn VtCanvas.gauge(mut cv: VtCanvas, x: u64, y: u64, w: u64, part: u64, total: u64, fg: Rgb, bg: Rgb) {
+    if w == 0 { return }
+    let track = repeat_str("\u{2501}", w)
+    cv.put(x, y, w, track, cv.pal.line, bg, false)
+    if total > 0 && part > 0 {
+        let filled = std.num.min<u64>(w, (w * part + total / 2) / total)
+        if filled > 0 {
+            cv.put(x, y, filled, repeat_str("\u{2501}", filled), fg, bg, false)
+        }
+    }
+}
+
+pub fn repeat_str(unit: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(unit) }
+    out
+}
+
+/// Renders a Unicode block sparkline (`▁`..`█`) from a slice of non-negative numbers.
+pub fn sparkline(values: [f64]) -> str {
+    if values.len == 0 { return "" }
+    let bars: [str; 8] = ["\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}", "\u{2587}", "\u{2588}"]
+    let peak = 0.0
+    for v in values { if v > peak { peak = v } }
+    let out = ""
+    for v in values {
+        let idx = if peak <= 0.0 || v <= 0.0 {
+            0u64
+        } else {
+            let scaled = (v / peak) * 7.0
+            std.num.min<u64>(7, std.f64.round(scaled).to_u64())
+        }
+        out.push(bars[idx])
+    }
+    out
+}
+
+/// Emits the full grid as compact truecolor VT ANSI bytes.
+pub fn VtCanvas.render(cv: VtCanvas) -> str {
+    let out = std.bytes.Bytes.with_capacity(cv.cols * cv.rows * 4)
+    out.push_str("\u{1b}[H")
+    let cur_fg = Rgb { r: 0, g: 0, b: 0 }
+    let cur_bg = Rgb { r: 0, g: 0, b: 0 }
+    let cur_bold = false
+    let styled = false
+    for row in 0..cv.rows {
+        if row > 0 {
+            out.push_str("\u{1b}[")
+            out.push_u64(row + 1)
+            out.push_str(";1H")
+        }
+        let base = row * cv.cols
+        for col in 0..cv.cols {
+            let cell = cv.cells[base + col]
+            if cell.ch.is_empty() { continue }
+            if !styled || cell.fg != cur_fg || cell.bg != cur_bg || cell.bold != cur_bold {
+                out.push_str("\u{1b}[")
+                if cell.bold { out.push_str("1;") } else { out.push_str("0;") }
+                out.push_str("38;2;")
+                out.push_u64(cell.fg.r.to_u64())
+                out.push_byte(';')
+                out.push_u64(cell.fg.g.to_u64())
+                out.push_byte(';')
+                out.push_u64(cell.fg.b.to_u64())
+                out.push_str(";48;2;")
+                out.push_u64(cell.bg.r.to_u64())
+                out.push_byte(';')
+                out.push_u64(cell.bg.g.to_u64())
+                out.push_byte(';')
+                out.push_u64(cell.bg.b.to_u64())
+                out.push_byte('m')
+                cur_fg = cell.fg
+                cur_bg = cell.bg
+                cur_bold = cell.bold
+                styled = true
+            }
+            out.push_str(cell.ch)
+        }
+    }
+    out.push_str("\u{1b}[0m")
+    out.to_str() ?? ""
+}

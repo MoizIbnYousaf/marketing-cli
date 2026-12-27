@@ -124,3 +124,19 @@ test "a commented-out registration in another Rex file does not suppress setup s
         assert core.shape.text(dry.v, "snippet") == .Some("require(\"mktg\")")
     }
 }
+
+test "an existing compiled command plugin registering com.moiz.mktg suppresses duplicate snippet" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("cmd-plugin-rex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let config = "$root/home/.config/rex"
+        let custom_cmd = "if rex.plugin then\n  rex.plugin{ name = \"com.moiz.mktg\", command = { \"/usr/local/bin/mktg\", \"rex-plugin\" } }\nend\n"
+        ground.files.make_folder("$root/shop", 0o755)?
+        ground.files.write_whole("$config/custom_blocks.lua", custom_cmd)?
+        let dry = said_with(root, package, ["setup-rex", "--dry-run", "--json"])?
+        assert dry.exit == 0
+        assert core.shape.text(dry.v, "snippet") == .Some("")
+    }
+}

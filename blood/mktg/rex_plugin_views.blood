@@ -1,0 +1,1382 @@
+/// All five native Rex 1.1 block flavors for `com.moiz.mktg`:
+///   1. `com.moiz.mktg.radar`    (CMO Command & Approval Radar)
+///   2. `com.moiz.mktg.calendar` (Live Publishing Schedule)
+///   3. `com.moiz.mktg.metrics`  (Results / SEO / AEO / Leads KPI Scoreboard)
+///   4. `com.moiz.mktg.review`   (Focused Review & Media Queue with file drop + MIME open)
+///   5. `com.moiz.mktg.door`     (Detached headless Marketing OS workspace composer)
+///
+/// Safety invariant: NO method here can approve, publish, send, or spend.
+/// Human approvals stay strictly interactive inside Marketing Studio.
+namespace mktg.rex_plugin
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum BlockKind {
+    Radar
+    Calendar
+    Metrics
+    Review
+    Door
+}
+
+pub fn kind_from_flavor(flavor: str) -> Option<BlockKind> {
+    match flavor {
+        "radar" | "com.moiz.mktg.radar" => .Some(.Radar)
+        "calendar" | "com.moiz.mktg.calendar" => .Some(.Calendar)
+        "metrics" | "com.moiz.mktg.metrics" => .Some(.Metrics)
+        "review" | "com.moiz.mktg.review" => .Some(.Review)
+        "door" | "com.moiz.mktg.door" => .Some(.Door)
+        _ => .None
+    }
+}
+
+pub fn BlockKind.flavor_name(k: BlockKind) -> str {
+    match k {
+        .Radar => "radar"
+        .Calendar => "calendar"
+        .Metrics => "metrics"
+        .Review => "review"
+        .Door => "door"
+    }
+}
+
+pub fn BlockKind.full_flavor(k: BlockKind) -> str {
+    "$CREATOR.${k.flavor_name()}"
+}
+
+// --- Offer definition
+
+priv const DROP_INPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"at\":{\"type\":[\"null\",\"object\"],\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false},\"items\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"size\":{\"type\":[\"null\",\"integer\"]},\"path\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"ref\":{\"type\":\"string\"}},\"required\":[\"kind\"],\"additionalProperties\":false}}},\"additionalProperties\":false}"
+priv const DROP_OUTPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"send\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"integer\"},\"ref\":{\"type\":\"string\"}},\"required\":[\"item\",\"ref\"],\"additionalProperties\":false}}},\"additionalProperties\":false}"
+
+priv const OPEN_INPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"size\":{\"type\":[\"null\",\"integer\"]}},\"required\":[\"kind\"],\"additionalProperties\":false}},\"index\":{\"type\":\"integer\"}},\"additionalProperties\":false}"
+priv const OPEN_OUTPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"declined\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
+
+priv fn theme_field() -> Field {
+    Field { name: "theme", about: "Color theme: auto, night, dark, day, or light.", words: ["auto", "night", "dark", "day", "light"] }
+}
+
+/// Builds the complete Rex 1.1 `welcome` offer for `com.moiz.mktg`.
+/// Contains strictly read, navigation, media-staging, and layout-composition RPCs.
+pub fn mktg_offer() -> Offer {
+    Offer {
+        creator: CREATOR
+        title: "Marketing Studio"
+        about: "Compiled Blood Marketing OS blocks: Radar, Calendar, Metrics, Review Queue, and Workspace Composer."
+        version: PLUGIN_VERSION
+        flavors: [
+            Flavor {
+                name: "radar"
+                title: "Marketing Radar"
+                about: "CMO command and approval radar with direct SQLite reads and clickable rows."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "session", about: "Owning Rex session ID." }
+                    Field { name: "studio", about: "Existing Marketing Studio block ID hint." }
+                    Field { name: "cmo", about: "CMO agent terminal block ID." }
+                    theme_field()
+                    Field { name: "filter", about: "Initial queue filter.", words: ["all", "needs_you", "scheduled", "working"] }
+                    Field { name: "mktg", about: "Optional mktg binary path." }
+                    Field { name: "opener", about: "Optional opener binary path." }
+                    Field { name: "anchor", about: "Optional anchor block ID." }
+                    Field { name: "browser", about: "Optional browser identifier." }
+                    Field { name: "bridge", kind: "boolean", about: "Compatibility flag for 1.0.1 mirror callers." }
+                ]
+            }
+            Flavor {
+                name: "calendar"
+                title: "Marketing Calendar"
+                about: "Live publishing schedule grouped by day with media and video badges."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "date", about: "Initial date in YYYY-MM-DD format." }
+                    Field { name: "platform", about: "Optional platform filter (x, linkedin, instagram, youtube)." }
+                    theme_field()
+                ]
+            }
+            Flavor {
+                name: "metrics"
+                title: "Marketing Metrics"
+                about: "Live Command Center, Results, SEO, AEO, and Leads KPI scoreboard."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "tab", about: "Initial tab.", words: ["results", "seo", "aeo", "leads"] }
+                    Field { name: "range", about: "Initial date window.", words: ["7d", "14d", "28d", "all"] }
+                    theme_field()
+                ]
+            }
+            Flavor {
+                name: "review"
+                title: "Review & Media Queue"
+                about: "Focused interactive post review and staged creative media drop queue."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "post_id", kind: "integer", about: "Initial post ID to focus." }
+                    theme_field()
+                ]
+                drop: ["file"]
+                open: [
+                    OpenClaim { types: ["video/*", "image/*", "text/html"], rank: "fallback", many: true }
+                ]
+            }
+            Flavor {
+                name: "door"
+                title: "Marketing Workspace Composer"
+                about: "Headless composer for multi-pane Marketing OS Rex layouts."
+                options: [
+                    Field { name: "project", about: "Project folder path." }
+                    Field { name: "session", about: "Target Rex session ID." }
+                    Field { name: "cmo", about: "CMO agent block ID." }
+                    Field { name: "agent", about: "CMO agent name (for example codex or claude)." }
+                    theme_field()
+                ]
+            }
+        ]
+        methods: [
+            Method {
+                name: "status"
+                about: "Return current non-sensitive block status and aggregate counts."
+            }
+            Method {
+                name: "refresh"
+                about: "Reload live project data directly from SQLite and project files."
+                entries: [
+                    BlockAction { name: "mktg_refresh_block", title: "Marketing: Refresh Block", about: "Reload live project data", words: "refresh reload sync" }
+                ]
+            }
+            Method {
+                name: "focus"
+                about: "Select a destination row in the Marketing Radar."
+                args: [Field { name: "target", about: "Destination key (studio, review, calendar, results, leads, made, brand, accounts, cmo)." }]
+            }
+            Method {
+                name: "open_preview"
+                about: "Record and trigger preview selection for a Radar destination."
+                args: [Field { name: "target", about: "Destination key to open." }]
+            }
+            Method {
+                name: "goto_date"
+                about: "Jump the Marketing Calendar to a date (YYYY-MM-DD or today)."
+                args: [Field { name: "date", about: "Target date (YYYY-MM-DD or today).", needed: true }]
+            }
+            Method {
+                name: "filter"
+                about: "Filter posts in Calendar, Radar, or Review by platform or status."
+                args: [
+                    Field { name: "platform", about: "Platform name or all to clear." }
+                    Field { name: "status", about: "Post status filter (all, needs_you, scheduled, working, posted)." }
+                ]
+            }
+            Method {
+                name: "focus_post"
+                about: "Focus a specific post by numeric ID in the Calendar."
+                args: [Field { name: "id", kind: "integer", about: "Post ID.", needed: true }]
+            }
+            Method {
+                name: "tab"
+                about: "Switch active Metrics scoreboard tab."
+                args: [Field { name: "tab", about: "Scoreboard tab.", needed: true, words: ["results", "seo", "aeo", "leads"] }]
+                entries: [
+                    BlockAction { name: "mktg_metrics_results", title: "Metrics: Results", about: "Show Results KPIs", words: "results kpi", args: "{\"tab\":\"results\"}" }
+                    BlockAction { name: "mktg_metrics_seo", title: "Metrics: SEO", about: "Show SEO search metrics", words: "seo search", args: "{\"tab\":\"seo\"}" }
+                    BlockAction { name: "mktg_metrics_aeo", title: "Metrics: AEO", about: "Show AI answer visibility", words: "aeo ai", args: "{\"tab\":\"aeo\"}" }
+                    BlockAction { name: "mktg_metrics_leads", title: "Metrics: Leads", about: "Show Leads pipeline", words: "leads icp", args: "{\"tab\":\"leads\"}" }
+                ]
+            }
+            Method {
+                name: "range"
+                about: "Switch active Metrics reporting range."
+                args: [Field { name: "range", about: "Time window.", needed: true, words: ["7d", "14d", "28d", "all"] }]
+            }
+            Method {
+                name: "select_post"
+                about: "Select a post by numeric ID in the Review Queue."
+                args: [Field { name: "id", kind: "integer", about: "Post ID.", needed: true }]
+            }
+            Method {
+                name: "jump_to"
+                about: "Set the review timecode marker in seconds."
+                args: [Field { name: "sec", kind: "number", about: "Timestamp in seconds (>= 0).", needed: true, range: .Some((0.0, 86400.0)) }]
+            }
+            Method {
+                name: "highlight"
+                about: "Highlight a review target or callout marker (read-only visual focus)."
+                args: [
+                    Field { name: "target", about: "Target selector, post field, or media filename." }
+                    Field { name: "note", about: "Short visual highlight label." }
+                ]
+            }
+            Method {
+                name: "drop"
+                about: "Accept dropped creative files on the same host and stage them in the Review Media Queue."
+                raw_input_schema: DROP_INPUT_SCHEMA
+                raw_output_schema: DROP_OUTPUT_SCHEMA
+            }
+            Method {
+                name: "open"
+                about: "Open video, image, or HTML creative files inside the Review Media Queue."
+                raw_input_schema: OPEN_INPUT_SCHEMA
+                raw_output_schema: OPEN_OUTPUT_SCHEMA
+            }
+            Method {
+                name: "compose"
+                about: "Compose a multi-pane Marketing OS layout plan via com.moiz.mktg.door."
+                args: [
+                    Field { name: "op", about: "Layout operation.", needed: true, words: ["workspace", "review_split", "brand_files", "cmo_attach"] }
+                    Field { name: "project", about: "Optional project directory override." }
+                    Field { name: "agent", about: "Optional CMO agent name for cmo_attach." }
+                    Field { name: "cmo", about: "Optional CMO target pane block ID." }
+                    theme_field()
+                ]
+            }
+        ]
+    }
+}
+
+// --- Radar destination catalog (matches mktg_radar.lua order)
+
+priv struct RadarDest {
+    id: str
+    key: str
+    label: str
+    path: str
+}
+
+priv fn radar_dests() -> Vec<RadarDest> {
+    [
+        RadarDest { id: "studio", key: "S", label: "Home", path: "/" }
+        RadarDest { id: "review", key: "V", label: "Review Stage", path: "/review" }
+        RadarDest { id: "calendar", key: "C", label: "Calendar", path: "/calendar" }
+        RadarDest { id: "results", key: "D", label: "Metrics", path: "/results" }
+        RadarDest { id: "leads", key: "E", label: "Leads", path: "/leads" }
+        RadarDest { id: "made", key: "M", label: "Made for you", path: "/made" }
+        RadarDest { id: "brand", key: "B", label: "Brand", path: "/brand" }
+        RadarDest { id: "accounts", key: "A", label: "Accounts", path: "/accounts" }
+        RadarDest { id: "cmo", key: "O", label: "Your CMO", path: "" }
+    ]
+}
+
+pub fn radar_dest_index(raw: str) -> Option<u64> {
+    let key = match std.text.lower(raw) {
+        "home" => "studio"
+        "dashboard" | "command_center" | "metrics" => "results"
+        "agent" => "cmo"
+        other => other
+    }
+    let dests = radar_dests()
+    for i in 0..dests.len() {
+        if dests[i].id == key { return .Some(i) }
+    }
+    .None
+}
+
+// --- Staged media & Block instance state
+
+@derive(std.Eq, std.Show)
+pub struct StagedMedia {
+    pub path: str
+    pub name: str
+    pub mime: str
+    pub kind: str
+    pub size: i64
+}
+
+pub enum RpcReply {
+    Ok { json: str }
+    Err { code: str, message: str }
+}
+
+/// Strictly non-sensitive navigation state persisted across restarts.
+/// NEVER stores drafts, post text, auth tokens, secrets, or open confirmation prompts.
+@derive(std.Json)
+pub struct PersistedNav {
+    pub version: u64 = 1
+    pub project: str = ""
+    pub tab: str = "results"
+    pub selected_post: i64 = 0
+    pub date: str = ""
+    pub filter: str = "all"
+    pub platform: str = ""
+    pub theme: str = "night"
+    pub cursor: u64 = 0
+    pub expanded: bool = false
+    pub range: str = "28d"
+}
+
+pub struct BlockInstance {
+    pub id: str
+    pub session: str
+    pub kind: BlockKind
+    pub project: str
+    pub home: str
+    pub cmo_pane: str = ""
+    pub studio_pane: str = ""
+    pub agent: str = "codex"
+    // Persisted navigation fields (non-sensitive only)
+    pub theme: str = "night"
+    pub cursor: u64 = 0
+    pub expanded: bool = false
+    pub filter: str = "all"
+    pub platform: str = ""
+    pub date: str = ""
+    pub tab: str = "results"
+    pub range: str = "28d"
+    pub selected_post: i64 = 0
+    // Transient session-only fields (NEVER persisted; confirm_prompt cleared on disconnect/restore)
+    pub jump_sec: f64 = 0.0
+    pub highlight_target: str = ""
+    pub highlight_note: str = ""
+    pub staged: Vec<StagedMedia> = []
+    pub note: str = ""
+    pub preview_target: str = ""
+    pub preview_state: str = ""
+    pub confirm_prompt: Option<str> = Option<str>.None
+    // Rendering & live data state
+    pub snapshot: ProjectSnapshot = ProjectSnapshot {}
+    pub hover: str = ""
+    pub hits: Vec<HitBox> = []
+    pub dirty: bool = true
+    pub state_dirty: bool = false
+    pub state_save_at: u64 = 0
+    pub want_close: bool = false
+}
+
+priv fn normalize_theme(raw: str) -> str {
+    let low = std.text.lower(raw)
+    if low == "day" || low == "light" { "day" } else { "night" }
+}
+
+priv fn valid_date(d: str) -> bool {
+    if d.len() != 10 || d.byte(4) != '-' || d.byte(7) != '-' { return false }
+    let y = std.num.parse_u64(d[0..4]) ?? 0
+    let m = std.num.parse_u64(d[5..7]) ?? 0
+    let day = std.num.parse_u64(d[8..10]) ?? 0
+    y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && day >= 1 && day <= 31
+}
+
+/// Named creation arguments for `BlockInstance.create`.
+pub struct CreateSpec {
+    pub id: str
+    pub session: str
+    pub kind: BlockKind
+    pub options: str
+    pub saved_state: str = ""
+    pub fallback_project: str
+    pub home: str
+}
+
+/// Creates a block instance from `block.create` or `block.restore`.
+/// Restored blocks immediately clear any confirmation prompt and transient preview state.
+pub fn BlockInstance.create(spec: CreateSpec) -> BlockInstance
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    let opt = std.json.Cursor.new(std.bytes.of_str(spec.options))
+    let opt_proj = opt.str_or("project", "") ?? ""
+    let proj = if !opt_proj.is_empty() { opt_proj } else { spec.fallback_project.clone() }
+    let inst = BlockInstance {
+        id: spec.id.clone()
+        session: spec.session.clone()
+        kind: spec.kind
+        project: proj
+        home: spec.home.clone()
+        cmo_pane: opt.str_or("cmo", "") ?? ""
+        studio_pane: opt.str_or("studio", "") ?? ""
+        agent: opt.str_or("agent", "codex") ?? "codex"
+        theme: normalize_theme(opt.str_or("theme", "night") ?? "night")
+        filter: opt.str_or("filter", "all") ?? "all"
+        platform: std.text.lower(opt.str_or("platform", "") ?? "")
+        date: opt.str_or("date", "") ?? ""
+        tab: opt.str_or("tab", "results") ?? "results"
+        range: opt.str_or("range", "28d") ?? "28d"
+        selected_post: opt.i64_or("post_id", 0) ?? 0
+    }
+    if inst.date.is_empty() { inst.date = core.days.today() }
+    if !spec.saved_state.is_empty() { inst.apply_saved_state(spec.saved_state) }
+    // Invariant: restored blocks NEVER open with an active confirmation prompt.
+    inst.confirm_prompt = .None
+    inst.reload()
+    if inst.kind == .Review && inst.selected_post == 0 && inst.snapshot.posts.len() > 0 {
+        inst.selected_post = inst.first_review_post_id()
+    }
+    inst
+}
+
+/// Serializes ONLY non-sensitive navigation state for `block.snapshot` and `state_dir/blocks/<id>.json`.
+pub fn BlockInstance.serialize_state(b: BlockInstance) -> str {
+    let nav = PersistedNav {
+        version: 1
+        project: b.project.clone()
+        tab: b.tab.clone()
+        selected_post: b.selected_post
+        date: b.date.clone()
+        filter: b.filter.clone()
+        platform: b.platform.clone()
+        theme: b.theme.clone()
+        cursor: b.cursor
+        expanded: b.expanded
+        range: b.range.clone()
+    }
+    std.json.encode(nav)
+}
+
+/// Restores non-sensitive navigation fields and always clears confirmation prompts.
+pub fn BlockInstance.apply_saved_state(mut b: BlockInstance, raw: str) {
+    // Always clear interactive prompts and transient states on restore.
+    b.confirm_prompt = .None
+    b.preview_target = ""
+    b.preview_state = ""
+    b.note = ""
+    let nav = std.json.decode<PersistedNav>(raw) catch { std.json.Bad { .. } => return }
+    if nav.version != 1 { return }
+    if !nav.project.is_empty() { b.project = nav.project.clone() }
+    if nav.tab is "results" | "seo" | "aeo" | "leads" { b.tab = nav.tab.clone() }
+    if nav.selected_post >= 0 { b.selected_post = nav.selected_post }
+    if valid_date(nav.date) { b.date = nav.date.clone() }
+    if nav.filter is "all" | "needs_you" | "scheduled" | "working" | "posted" { b.filter = nav.filter.clone() }
+    b.platform = std.text.lower(nav.platform)
+    b.theme = normalize_theme(nav.theme)
+    b.cursor = nav.cursor
+    b.expanded = nav.expanded
+    if nav.range is "7d" | "14d" | "28d" | "all" { b.range = nav.range.clone() }
+}
+
+/// Immediately clears any interactive confirmation prompt and hover state when the stream detaches.
+pub fn BlockInstance.on_stream_disconnect(mut b: BlockInstance) {
+    b.confirm_prompt = .None
+    b.hover = ""
+    b.dirty = true
+}
+
+pub fn BlockInstance.mark_nav_changed(mut b: BlockInstance, now: u64) {
+    b.dirty = true
+    b.state_dirty = true
+    b.state_save_at = now + 150_000_000
+}
+
+pub fn BlockInstance.reload(mut b: BlockInstance)
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    b.snapshot = load_project_snapshot(b.project, b.home)
+    b.dirty = true
+}
+
+priv fn BlockInstance.first_review_post_id(b: BlockInstance) -> i64 {
+    for p in b.snapshot.posts { if p.status == "needs_you" { return p.id } }
+    if b.snapshot.posts.len() > 0 { b.snapshot.posts[0].id } else { 0 }
+}
+
+priv fn BlockInstance.radar_state_word(b: BlockInstance) -> str {
+    if !b.snapshot.db_exists && !b.snapshot.studio_online { return "offline" }
+    if b.snapshot.pending_count > 0 { return "blocked" }
+    if b.snapshot.cmo_state == "working" { return "working" }
+    "idle"
+}
+
+priv fn BlockInstance.filtered_posts(b: BlockInstance) -> Vec<PostItem> {
+    let out: Vec<PostItem> = []
+    for p in b.snapshot.posts {
+        if !b.platform.is_empty() && b.platform != "all" && std.text.lower(p.platform) != b.platform { continue }
+        if !b.filter.is_empty() && b.filter != "all" && p.status != b.filter { continue }
+        out.push(p.clone())
+    }
+    out
+}
+
+// --- Status JSON per flavor
+
+pub fn BlockInstance.status_json(b: BlockInstance) -> str {
+    let s = b.snapshot
+    match b.kind {
+        .Radar => {
+            let dests = radar_dests()
+            let sel = dests[b.cursor % dests.len()].id
+            let preview_json = if b.preview_target.is_empty() {
+                "null"
+            } else {
+                "{\"target\":${std.json.encode(b.preview_target)},\"state\":${std.json.encode(b.preview_state)}}"
+            }
+            let next_due = if s.next_due.is_empty() { "null" } else { std.json.encode(s.next_due) }
+            let note_val = if b.note.is_empty() { "null" } else { std.json.encode(b.note) }
+            "{\"flavor\":\"com.moiz.mktg.radar\",\"project\":${std.json.encode(s.project_name)},\"online\":${s.db_exists || s.studio_online},\"pending\":${s.pending_count},\"scheduled\":${s.scheduled_count},\"working\":${s.working_count},\"state\":${std.json.encode(b.radar_state_word())},\"cmo\":${std.json.encode(s.cmo_agent)},\"cmo_state\":${std.json.encode(s.cmo_state)},\"selected\":${std.json.encode(sel)},\"filter\":${std.json.encode(b.filter)},\"next_due\":$next_due,\"theme\":${std.json.encode(b.theme)},\"expanded\":${b.expanded},\"note\":$note_val,\"preview\":$preview_json}"
+        }
+        .Calendar => {
+            let list = b.filtered_posts()
+            "{\"flavor\":\"com.moiz.mktg.calendar\",\"project\":${std.json.encode(s.project_name)},\"date\":${std.json.encode(b.date)},\"filter\":${std.json.encode(if b.platform.is_empty() { "all" } else { b.platform })},\"status_filter\":${std.json.encode(b.filter)},\"selected_post\":${b.selected_post},\"total_posts\":${s.posts.len()},\"filtered_posts\":${list.len()},\"scheduled\":${s.scheduled_count},\"pending\":${s.pending_count},\"theme\":${std.json.encode(b.theme)}}"
+        }
+        .Metrics => {
+            "{\"flavor\":\"com.moiz.mktg.metrics\",\"project\":${std.json.encode(s.project_name)},\"tab\":${std.json.encode(b.tab)},\"range\":${std.json.encode(b.range)},\"theme\":${std.json.encode(b.theme)},\"posts_out\":${s.posted_count},\"posts_waiting\":${s.pending_count},\"posts_scheduled\":${s.scheduled_count},\"total_likes\":${s.total_likes},\"total_replies\":${s.total_replies},\"total_reposts\":${s.total_reposts},\"total_views\":${s.total_views},\"leads_total\":${s.leads.total},\"seo_searches\":${s.seo.searches},\"aeo_questions\":${s.aeo.questions}}"
+        }
+        .Review => {
+            let title = ""
+            let pstat = ""
+            for p in s.posts {
+                if p.id == b.selected_post {
+                    title = p.title.clone()
+                    pstat = p.status.clone()
+                    break
+                }
+            }
+            let staged_names: Vec<str> = [std.json.encode(m.path) for m in b.staged]
+            let hl = if b.highlight_target.is_empty() { "null" } else { "{\"target\":${std.json.encode(b.highlight_target)},\"note\":${std.json.encode(b.highlight_note)}}" }
+            "{\"flavor\":\"com.moiz.mktg.review\",\"project\":${std.json.encode(s.project_name)},\"selected_post\":${b.selected_post},\"post_title\":${std.json.encode(title)},\"post_status\":${std.json.encode(pstat)},\"jump_sec\":${std.text.fmt_f64_fixed(b.jump_sec, 2)},\"highlight\":$hl,\"staged_count\":${b.staged.len()},\"staged_files\":[${std.text.join(staged_names, ",")}],\"queue_count\":${s.posts.len()},\"pending\":${s.pending_count},\"theme\":${std.json.encode(b.theme)}}"
+        }
+        .Door => {
+            "{\"flavor\":\"com.moiz.mktg.door\",\"project\":${std.json.encode(s.project_name)},\"project_root\":${std.json.encode(b.project)},\"pending\":${s.pending_count},\"brand_dir\":${s.brand_dir_exists},\"media_dir\":${s.media_dir_exists},\"cmo\":${std.json.encode(s.cmo_agent)},\"ops\":[\"workspace\",\"review_split\",\"brand_files\",\"cmo_attach\"]}"
+        }
+    }
+}
+
+// --- RPC call dispatch (strictly read/nav/stage/compose; ZERO approval/publish/spend RPCs)
+
+pub fn BlockInstance.handle_call(mut b: BlockInstance, method: str, args: str, now: u64) -> RpcReply
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    if method == "status" {
+        return .Ok { json: b.status_json() }
+    }
+    if method == "refresh" {
+        b.note = ""
+        b.reload()
+        return .Ok { json: b.status_json() }
+    }
+    let c = std.json.Cursor.new(std.bytes.of_str(args))
+    match b.kind {
+        .Radar => b.call_radar(method, c, now)
+        .Calendar => b.call_calendar(method, c, now)
+        .Metrics => b.call_metrics(method, c, now)
+        .Review => b.call_review(method, c, args, now)
+        .Door => b.call_door(method, c)
+    }
+}
+
+priv fn BlockInstance.call_radar(mut b: BlockInstance, method: str, c: std.json.Cursor, now: u64) -> RpcReply {
+    match method {
+        "focus" => {
+            let target = c.str_or("target", "") ?? ""
+            if radar_dest_index(target) is .Some(idx) {
+                b.cursor = idx
+                b.note = ""
+                b.mark_nav_changed(now)
+            }
+            .Ok { json: b.status_json() }
+        }
+        "open_preview" => {
+            let target = c.str_or("target", "studio") ?? "studio"
+            let .Some(idx) = radar_dest_index(target) else {
+                return .Ok { json: "{\"opened\":false,\"target\":${std.json.encode(target)}}" }
+            }
+            let dests = radar_dests()
+            b.cursor = idx
+            b.preview_target = dests[idx].id.clone()
+            b.preview_state = "selected"
+            b.note = ""
+            b.mark_nav_changed(now)
+            .Ok { json: "{\"opened\":true,\"target\":${std.json.encode(dests[idx].id)},\"path\":${std.json.encode(dests[idx].path)}}" }
+        }
+        "filter" => {
+            let st = std.text.lower(c.str_or("status", "") ?? "")
+            if st.is_empty() || st is "all" | "needs_you" | "scheduled" | "working" | "posted" {
+                b.filter = if st.is_empty() { "all" } else { st }
+                b.mark_nav_changed(now)
+                return .Ok { json: b.status_json() }
+            }
+            .Err { code: "invalid_input", message: "Unsupported status filter." }
+        }
+        _ => .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.radar." }
+    }
+}
+
+priv fn BlockInstance.call_calendar(mut b: BlockInstance, method: str, c: std.json.Cursor, now: u64) -> RpcReply
+    needs { std.sys.Clock } {
+    match method {
+        "goto_date" => {
+            let raw = c.str_or("date", "") ?? ""
+            let target = if raw == "today" { core.days.today() } else { raw }
+            if !valid_date(target) {
+                return .Err { code: "invalid_input", message: "Expected YYYY-MM-DD or today." }
+            }
+            b.date = target
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        "filter" => {
+            let plat = std.text.lower(c.str_or("platform", "") ?? "")
+            let st = std.text.lower(c.str_or("status", "") ?? "")
+            b.platform = if plat == "all" { "" } else { plat }
+            if !st.is_empty() {
+                if st is "all" | "needs_you" | "scheduled" | "working" | "posted" { b.filter = st }
+                else { return .Err { code: "invalid_input", message: "Unsupported status filter." } }
+            }
+            b.cursor = 0
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        "focus_post" => {
+            let id = c.i64_or("id", 0) ?? 0
+            if id <= 0 { return .Err { code: "invalid_input", message: "Expected positive integer post id." } }
+            let found = false
+            for p in b.snapshot.posts {
+                if p.id == id {
+                    found = true
+                    b.selected_post = id
+                    if !p.date_day.is_empty() { b.date = p.date_day.clone() }
+                    break
+                }
+            }
+            if !found { return .Err { code: "not_found", message: "Post #$id was not found in marketing.db." } }
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        _ => .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.calendar." }
+    }
+}
+
+priv fn BlockInstance.call_metrics(mut b: BlockInstance, method: str, c: std.json.Cursor, now: u64) -> RpcReply {
+    match method {
+        "tab" => {
+            let tab = std.text.lower(c.str_or("tab", "") ?? "")
+            if !(tab is "results" | "seo" | "aeo" | "leads") {
+                return .Err { code: "invalid_input", message: "Tab must be results, seo, aeo, or leads." }
+            }
+            b.tab = tab
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        "range" => {
+            let rng = std.text.lower(c.str_or("range", "") ?? "")
+            if !(rng is "7d" | "14d" | "28d" | "all") {
+                return .Err { code: "invalid_input", message: "Range must be 7d, 14d, 28d, or all." }
+            }
+            b.range = rng
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        _ => .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.metrics." }
+    }
+}
+
+priv fn BlockInstance.stage_media_path(mut b: BlockInstance, path: str, name: str, mime: str, size: i64) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") || !core.disk.is_file(path) { return false }
+    let kind = media_kind_for(path, mime)
+    let file_name = if name.is_empty() { std.path.file_name(path) ?? path.clone() } else { name.clone() }
+    let file_size = if size >= 0 { size } else { (core.disk.size(path) ?? 0).to_i64() }
+    for i in 0..b.staged.len() {
+        if b.staged[i].path == path {
+            b.staged[i] = StagedMedia { path: path.clone(), name: file_name, mime: mime.clone(), kind, size: file_size }
+            return true
+        }
+    }
+    b.staged.push(StagedMedia { path: path.clone(), name: file_name, mime: mime.clone(), kind, size: file_size })
+    true
+}
+
+priv fn opt_i64_field(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    if v.get_view(key) is .Some(f) { f.as_i64() ?? fallback } else { fallback }
+}
+
+priv fn BlockInstance.call_review(mut b: BlockInstance, method: str, c: std.json.Cursor, raw_args: str, now: u64) -> RpcReply needs { std.sys.Fs } {
+    match method {
+        "select_post" => {
+            let id = c.i64_or("id", 0) ?? 0
+            if id <= 0 { return .Err { code: "invalid_input", message: "Expected positive integer post id." } }
+            let found = false
+            for p in b.snapshot.posts {
+                if p.id == id {
+                    found = true
+                    b.selected_post = id
+                    b.jump_sec = 0.0
+                    break
+                }
+            }
+            if !found { return .Err { code: "not_found", message: "Post #$id was not found." } }
+            b.mark_nav_changed(now)
+            .Ok { json: b.status_json() }
+        }
+        "jump_to" => {
+            let sec = c.f64_or("sec", -1.0) ?? -1.0
+            if !sec.is_finite() || sec < 0.0 || sec > 86400.0 {
+                return .Err { code: "invalid_input", message: "sec must be between 0 and 86400." }
+            }
+            b.jump_sec = sec
+            b.dirty = true
+            .Ok { json: b.status_json() }
+        }
+        "highlight" => {
+            b.highlight_target = clean_text(c.str_or("target", "") ?? "")
+            b.highlight_note = clean_text(c.str_or("note", "") ?? "")
+            b.dirty = true
+            .Ok { json: b.status_json() }
+        }
+        "filter" => {
+            let st = std.text.lower(c.str_or("status", "") ?? "")
+            if st.is_empty() || st is "all" | "needs_you" | "scheduled" | "working" | "posted" {
+                b.filter = if st.is_empty() { "all" } else { st }
+                b.mark_nav_changed(now)
+                return .Ok { json: b.status_json() }
+            }
+            .Err { code: "invalid_input", message: "Unsupported status filter." }
+        }
+        "drop" => {
+            let parsed = ground.js.or_null(raw_args)
+            let items = core.shape.list(parsed, "items")
+            let added: u64 = 0
+            for item in items {
+                if core.shape.said(item, "kind") != "file" { continue }
+                let path = core.shape.said(item, "path")
+                let name = core.shape.said(item, "name")
+                let mime = core.shape.said(item, "mime")
+                let size = opt_i64_field(item, "size", -1)
+                if b.stage_media_path(path, name, mime, size) { added += 1 }
+            }
+            if added == 0 {
+                return .Err { code: "refused", message: "Drop one or more existing local files on this host." }
+            }
+            b.note = "Staged $added dropped file${if added == 1 { "" } else { "s" }} in Review Queue"
+            b.dirty = true
+            .Ok { json: "{}" }
+        }
+        "open" => {
+            let parsed = ground.js.or_null(raw_args)
+            let items = core.shape.list(parsed, "items")
+            if items.is_empty() { return .Ok { json: "{\"declined\":true}" } }
+            let raw_idx = opt_i64_field(parsed, "index", 0)
+            let idx = if raw_idx >= 0 { raw_idx.to_u64() } else { 0u64 }
+            let pick = if idx < items.len() { idx } else { 0 }
+            let target = items[pick]
+            if core.shape.said(target, "kind") != "file" {
+                return .Ok { json: "{\"declined\":true}" }
+            }
+            let path = core.shape.said(target, "path")
+            let name = core.shape.said(target, "name")
+            let mime = core.shape.said(target, "mime")
+            let size = opt_i64_field(target, "size", -1)
+            if !is_media_path_or_mime(path, mime) || !b.stage_media_path(path, name, mime, size) {
+                return .Ok { json: "{\"declined\":true}" }
+            }
+            b.highlight_target = if name.is_empty() { std.path.file_name(path) ?? path } else { name }
+            b.highlight_note = "Opened in Review Queue"
+            b.note = "Opened ${b.highlight_target}"
+            b.dirty = true
+            .Ok { json: "{}" }
+        }
+        _ => .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.review." }
+    }
+}
+
+priv fn BlockInstance.call_door(mut b: BlockInstance, method: str, c: std.json.Cursor) -> RpcReply
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    if method != "compose" {
+        return .Err { code: "not_supported", message: "Method ${std.json.encode(method)} is not supported on com.moiz.mktg.door." }
+    }
+    let op = c.str_or("op", "") ?? ""
+    if !(op is "workspace" | "review_split" | "brand_files" | "cmo_attach") {
+        return .Err { code: "invalid_input", message: "op must be workspace, review_split, brand_files, or cmo_attach." }
+    }
+    let proj = c.str_or("project", "") ?? ""
+    if !proj.is_empty() {
+        b.project = proj
+        b.reload()
+    }
+    let agent = c.str_or("agent", b.agent) ?? b.agent
+    let cmo = c.str_or("cmo", b.cmo_pane) ?? b.cmo_pane
+    let theme = normalize_theme(c.str_or("theme", b.theme) ?? b.theme)
+    let p_enc = std.json.encode(b.project)
+    let t_enc = std.json.encode(theme)
+    let (label, panes_json) = match op {
+        "workspace" => {
+            let right = if b.snapshot.pending_count > 0 {
+                "[{\"flavor\":\"com.moiz.mktg.radar\",\"label\":\"Marketing Radar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.review\",\"label\":\"Review Queue\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.calendar\",\"label\":\"Calendar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.metrics\",\"label\":\"Metrics\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}}]"
+            } else {
+                "[{\"flavor\":\"com.moiz.mktg.radar\",\"label\":\"Marketing Radar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.calendar\",\"label\":\"Calendar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.metrics\",\"label\":\"Metrics\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}}]"
+            }
+            ("Marketing OS", right)
+        }
+        "review_split" => {
+            ("Review Split", "[{\"flavor\":\"com.moiz.mktg.review\",\"label\":\"Review Queue\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}},{\"flavor\":\"com.moiz.mktg.radar\",\"label\":\"Marketing Radar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}}]")
+        }
+        "brand_files" => {
+            let target_dir = if b.snapshot.brand_dir_exists { "${b.project}/brand" } else { b.project.clone() }
+            ("Brand Files", "[{\"flavor\":\"com.superlogical.fs.browser\",\"label\":\"Brand Files\",\"options\":{\"path\":${std.json.encode(target_dir)}}},{\"flavor\":\"com.moiz.mktg.radar\",\"label\":\"Marketing Radar\",\"options\":{\"project\":$p_enc,\"theme\":$t_enc}}]")
+        }
+        _ => {
+            let cmo_enc = std.json.encode(cmo)
+            let ag_enc = std.json.encode(agent)
+            ("CMO Feedback", "[{\"flavor\":\"com.superlogical.terminal.shell\",\"label\":\"CMO Listener\",\"options\":{\"cwd\":$p_enc,\"shell\":\"none\",\"login\":false,\"command\":[\"mktg\",\"cmo\",\"listen\",\"--follow\",\"--as\",$ag_enc,\"--rex\",$cmo_enc]}},{\"flavor\":\"com.moiz.mktg.radar\",\"label\":\"Marketing Radar\",\"options\":{\"project\":$p_enc,\"cmo\":$cmo_enc,\"theme\":$t_enc}}]")
+        }
+    }
+    b.note = "Composed $op layout"
+    b.dirty = true
+    .Ok { json: "{\"op\":${std.json.encode(op)},\"window_label\":${std.json.encode(label)},\"project\":$p_enc,\"pending\":${b.snapshot.pending_count},\"panes\":$panes_json}" }
+}
+
+// --- Interactive keyboard and SGR mouse input handling
+
+pub fn BlockInstance.handle_key(mut b: BlockInstance, key: KeyEvent, now: u64)
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    if key.name == "ctrl_c" { b.want_close = true; return }
+    if key.name == "escape" {
+        if b.confirm_prompt is .Some(_) {
+            b.confirm_prompt = .None
+            b.dirty = true
+        }
+        return
+    }
+    let ch = std.text.lower(key.ch)
+    if ch == "q" { b.want_close = true; return }
+    if ch == "t" {
+        b.theme = if b.theme == "day" { "night" } else { "day" }
+        b.mark_nav_changed(now)
+        return
+    }
+    if ch == "r" {
+        b.note = ""
+        b.reload()
+        return
+    }
+    match b.kind {
+        .Radar => {
+            let dests = radar_dests()
+            let total = dests.len()
+            if key.name is "down" | "tab" || ch == "j" {
+                b.cursor = (b.cursor + 1) % total
+                b.mark_nav_changed(now)
+            } else if key.name is "up" | "backtab" || ch == "k" {
+                b.cursor = if b.cursor == 0 { total - 1 } else { b.cursor - 1 }
+                b.mark_nav_changed(now)
+            } else if key.name == "home" || ch == "g" {
+                b.cursor = 0
+                b.mark_nav_changed(now)
+            } else if ch == "z" {
+                b.expanded = !b.expanded
+                b.mark_nav_changed(now)
+            } else if ch == "f" {
+                b.filter = match b.filter {
+                    "all" => "needs_you"
+                    "needs_you" => "scheduled"
+                    "scheduled" => "working"
+                    _ => "all"
+                }
+                b.mark_nav_changed(now)
+            } else if key.name == "enter" {
+                let d = dests[b.cursor % total]
+                b.preview_target = d.id.clone()
+                b.preview_state = "selected"
+                b.note = "Selected ${d.label}"
+                b.mark_nav_changed(now)
+            } else {
+                for i in 0..total {
+                    if std.text.lower(dests[i].key) == ch && !ch.is_empty() {
+                        b.cursor = i
+                        b.preview_target = dests[i].id.clone()
+                        b.preview_state = "selected"
+                        b.note = "Selected ${dests[i].label}"
+                        b.mark_nav_changed(now)
+                        break
+                    }
+                }
+            }
+        }
+        .Calendar => {
+            let list = b.filtered_posts()
+            if key.name == "down" || ch == "j" {
+                if list.len() > 0 {
+                    b.cursor = (b.cursor + 1) % list.len()
+                    b.selected_post = list[b.cursor].id
+                    b.mark_nav_changed(now)
+                }
+            } else if key.name == "up" || ch == "k" {
+                if list.len() > 0 {
+                    b.cursor = if b.cursor == 0 { list.len() - 1 } else { b.cursor - 1 }
+                    b.selected_post = list[b.cursor].id
+                    b.mark_nav_changed(now)
+                }
+            } else if key.name == "left" || ch == "h" || ch == "[" {
+                b.date = core.days.add(b.date, -1)
+                b.mark_nav_changed(now)
+            } else if key.name == "right" || ch == "l" || ch == "]" {
+                b.date = core.days.add(b.date, 1)
+                b.mark_nav_changed(now)
+            } else if ch == "f" {
+                b.platform = match b.platform {
+                    "" => "x"
+                    "x" => "linkedin"
+                    "linkedin" => "instagram"
+                    "instagram" => "youtube"
+                    _ => ""
+                }
+                b.cursor = 0
+                b.mark_nav_changed(now)
+            }
+        }
+        .Metrics => {
+            let tabs: [str; 4] = ["results", "seo", "aeo", "leads"]
+            let idx: u64 = match b.tab { "seo" => 1, "aeo" => 2, "leads" => 3, _ => 0 }
+            if ch == "1" { b.tab = "results"; b.mark_nav_changed(now) }
+            else if ch == "2" { b.tab = "seo"; b.mark_nav_changed(now) }
+            else if ch == "3" { b.tab = "aeo"; b.mark_nav_changed(now) }
+            else if ch == "4" { b.tab = "leads"; b.mark_nav_changed(now) }
+            else if key.name is "right" | "tab" || ch == "l" {
+                b.tab = tabs[(idx + 1) % 4].clone()
+                b.mark_nav_changed(now)
+            } else if key.name is "left" | "backtab" || ch == "h" {
+                b.tab = tabs[if idx == 0 { 3 } else { idx - 1 }].clone()
+                b.mark_nav_changed(now)
+            } else if ch == "w" {
+                b.range = match b.range { "7d" => "14d", "14d" => "28d", "28d" => "all", _ => "7d" }
+                b.mark_nav_changed(now)
+            }
+        }
+        .Review => {
+            let list = b.filtered_posts()
+            if key.name == "down" || ch == "j" {
+                if list.len() > 0 {
+                    b.cursor = (b.cursor + 1) % list.len()
+                    b.selected_post = list[b.cursor].id
+                    b.mark_nav_changed(now)
+                }
+            } else if key.name == "up" || ch == "k" {
+                if list.len() > 0 {
+                    b.cursor = if b.cursor == 0 { list.len() - 1 } else { b.cursor - 1 }
+                    b.selected_post = list[b.cursor].id
+                    b.mark_nav_changed(now)
+                }
+            } else if ch == "f" {
+                b.filter = match b.filter { "all" => "needs_you", "needs_you" => "working", "working" => "scheduled", _ => "all" }
+                b.cursor = 0
+                b.mark_nav_changed(now)
+            } else if ch == "c" {
+                b.staged.clear()
+                b.note = "Cleared staged files"
+                b.dirty = true
+            }
+        }
+        .Door => {}
+    }
+}
+
+pub fn BlockInstance.handle_mouse(mut b: BlockInstance, m: MouseEvent, now: u64)
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    if m.kind == "wheel_down" { b.handle_key(KeyEvent { name: "down" }, now); return }
+    if m.kind == "wheel_up" { b.handle_key(KeyEvent { name: "up" }, now); return }
+    let hit_target = ""
+    for hb in b.hits {
+        if hb.contains(m.x, m.y) {
+            hit_target = hb.target.clone()
+            break
+        }
+    }
+    if m.kind == "move" {
+        if b.hover != hit_target {
+            b.hover = hit_target
+            b.dirty = true
+        }
+        return
+    }
+    if m.kind != "press" || m.button != "left" || hit_target.is_empty() { return }
+    if hit_target == "act:refresh" { b.reload(); return }
+    if hit_target == "act:theme" { b.handle_key(KeyEvent { name: "char", ch: "t" }, now); return }
+    if hit_target == "act:zoom" { b.handle_key(KeyEvent { name: "char", ch: "z" }, now); return }
+    if hit_target == "act:filter" { b.handle_key(KeyEvent { name: "char", ch: "f" }, now); return }
+    if hit_target == "act:quit" { b.want_close = true; return }
+    if ground.text.after(hit_target, "dest:") is .Some(d) {
+        if radar_dest_index(d) is .Some(idx) {
+            let dests = radar_dests()
+            b.cursor = idx
+            b.preview_target = dests[idx].id.clone()
+            b.preview_state = "selected"
+            b.note = "Selected ${dests[idx].label}"
+            b.mark_nav_changed(now)
+        }
+        return
+    }
+    if ground.text.after(hit_target, "tab:") is .Some(t) {
+        if t is "results" | "seo" | "aeo" | "leads" {
+            b.tab = t
+            b.mark_nav_changed(now)
+        }
+        return
+    }
+    if ground.text.after(hit_target, "post:") is .Some(pid_str) {
+        if (std.num.parse_u64(pid_str) ?? 0) > 0 {
+            b.selected_post = (std.num.parse_u64(pid_str) ?? 0).to_i64()
+            b.mark_nav_changed(now)
+        }
+    }
+}
+
+/// Handles `block.event` JSON events (including zero-based mouse events from `rex api call block.event`).
+pub fn BlockInstance.handle_event(mut b: BlockInstance, name: str, payload: str, now: u64)
+    needs { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    if name == "mouse" {
+        let c = std.json.Cursor.new(std.bytes.of_str(payload))
+        let x = (c.u64_or("x", 0) ?? 0) + 1
+        let y = (c.u64_or("y", 0) ?? 0) + 1
+        let action = c.str_or("action", "press") ?? "press"
+        let button = c.str_or("button", "left") ?? "left"
+        let kind = if action == "motion" { "move" } else { action }
+        b.handle_mouse(MouseEvent { kind, button, x, y }, now)
+        return
+    }
+    if name is "terminal.program_status_changed" | "terminal.program_status_removed" | "session_view_changed" {
+        let fp = project_fingerprint(b.project)
+        if fp != b.snapshot.stamp { b.reload() }
+    }
+}
+
+// --- Truecolor VT rendering for all 5 flavors
+
+pub fn BlockInstance.render(mut b: BlockInstance, cols: u64, rows: u64) -> str {
+    let cv = VtCanvas.new(cols, rows, b.theme)
+    match b.kind {
+        .Radar => render_radar(b, mut cv)
+        .Calendar => render_calendar(b, mut cv)
+        .Metrics => render_metrics(b, mut cv)
+        .Review => render_review(b, mut cv)
+        .Door => render_door(b, mut cv)
+    }
+    let rendered = cv.render()
+    b.hits = move cv.hits
+    b.dirty = false
+    rendered
+}
+
+priv fn render_radar(b: BlockInstance, mut cv: VtCanvas) {
+    let p = cv.pal
+    let s = b.snapshot
+    let w = cv.cols
+    let h = cv.rows
+    let pad = if w >= 46 { 3u64 } else if w >= 24 { 2u64 } else { 1u64 }
+    let inner_w = if w > 2 * pad { std.num.min<u64>(96, w - 2 * pad) } else { w }
+    let left = (w - inner_w) / 2 + 1
+    let right = left + inner_w - 1
+    let top = if h >= 24 { 2u64 } else { 1u64 }
+
+    let st = b.radar_state_word()
+    let accent = if st == "blocked" { p.go } else if st == "working" { p.tag } else if st == "idle" { p.good } else { p.bad }
+    let pill = if st == "blocked" { " \u{25cf} Needs you " } else if st == "working" { " \u{25cf} Working " } else if st == "idle" { " \u{25cf} All clear " } else { " \u{25cf} Ready " }
+
+    cv.put(left, top, inner_w, s.project_name, p.ink, p.sheet, true)
+    if inner_w >= 26 {
+        cv.put_right(right, top, inner_w / 2, pill, accent, p.soft, true)
+    }
+
+    let cmo_line = "CMO: ${s.cmo_agent} (${s.cmo_state})  Filter: ${b.filter}"
+    if top + 1 < h {
+        cv.put(left, top + 1, inner_w, cmo_line, p.muted, p.sheet, false)
+    }
+
+    let headline = if s.pending_count == 0 {
+        "All caught up"
+    } else if s.pending_count == 1 {
+        "1 post needs you"
+    } else {
+        "${s.pending_count} posts need you"
+    }
+
+    let wide = inner_w >= 66 && h >= 15
+    let side_w = if wide { std.num.max<u64>(28, inner_w * 42 / 100) } else { inner_w }
+    let main_w = if wide { inner_w - side_w - 3 } else { inner_w }
+    let rail_x = if wide { right - side_w + 1 } else { left }
+    let foot = h
+    let bottom = if h > 3 { foot - 2 } else { h }
+
+    let y = top + 3
+    if y + 6 <= bottom {
+        let bg = if b.hover == "dest:review" { p.active } else { p.paper }
+        cv.card(left, y, main_w, 6, bg)
+        cv.put(left + 2, y + 1, main_w - 4, "REVIEW QUEUE", p.muted, bg, true)
+        cv.put(left + 2, y + 2, main_w - 4, headline, p.ink, bg, true)
+        let total = s.pending_count + s.scheduled_count
+        cv.gauge(left + 2, y + 3, if main_w > 4 { main_w - 4 } else { 1 }, s.pending_count, total, accent, bg)
+        cv.put(left + 2, y + 4, main_w - 4, "${s.pending_count} pending  ${s.scheduled_count} scheduled  ${s.working_count} working", p.body, bg, false)
+        cv.hit(left, y, main_w, 6, "dest:review")
+        y += 7
+    } else if y <= bottom {
+        cv.put(left, y, main_w, headline, accent, p.sheet, true)
+        cv.hit(left, y, main_w, 1, "dest:review")
+        y += 2
+    }
+
+    // Queue list or top preview in main column.
+    let shown_posts = b.filtered_posts()
+    if y + 1 <= bottom {
+        let heading = if b.expanded { "QUEUE (${shown_posts.len()})" } else { "UP NEXT" }
+        cv.put(left, y, main_w, heading, p.muted, p.sheet, true)
+        y += 1
+        let max_items = if b.expanded { 6u64 } else { 2u64 }
+        if shown_posts.is_empty() {
+            cv.put(left, y, main_w, s.today_task, p.body, p.sheet, false)
+            y += 2
+        } else {
+            for i in 0..std.num.min<u64>(shown_posts.len(), max_items) {
+                if y > bottom { break }
+                let item = shown_posts[i]
+                let tag = "[${platform_short(item.platform)}]"
+                let line = "$tag ${item.title}"
+                cv.put(left, y, main_w, line, p.ink, p.sheet, item.status == "needs_you")
+                cv.hit(left, y, main_w, 1, "post:${item.id}")
+                y += 1
+                if y <= bottom && !item.due_at.is_empty() {
+                    cv.put(left, y, main_w, "  ${item.status}  ${short_due(item.due_at)}", p.muted, p.sheet, false)
+                    y += 1
+                }
+            }
+        }
+    }
+
+    // Destination rail.
+    let ry = if wide { top + 3 } else { y + 1 }
+    if ry <= bottom {
+        cv.put(rail_x, ry, side_w, "STUDIO", p.muted, p.sheet, true)
+        ry += 1
+        let dests = radar_dests()
+        for i in 0..dests.len() {
+            if ry > bottom { break }
+            let d = dests[i]
+            let target = "dest:${d.id}"
+            let chosen = (b.cursor % dests.len()) == i
+            let hovered = b.hover == target
+            let row_bg = if hovered { p.active } else if chosen { p.soft } else { p.sheet }
+            let fg = if chosen || hovered { p.ink } else { p.body }
+            cv.fill_rect(rail_x, ry, side_w, 1, row_bg)
+            cv.put(rail_x, ry, 3, " ${d.key} ", if chosen { p.on_go } else { p.muted }, if chosen { p.go } else { row_bg }, true)
+            cv.put(rail_x + 4, ry, if side_w > 5 { side_w - 5 } else { 1 }, d.label, fg, row_bg, chosen || hovered)
+            if d.id == "review" && s.pending_count > 0 {
+                cv.put_right(rail_x + side_w - 2, ry, 6, "${s.pending_count}", p.go, row_bg, true)
+            } else if d.id == "calendar" && s.scheduled_count > 0 {
+                cv.put_right(rail_x + side_w - 2, ry, 6, "${s.scheduled_count}", p.muted, row_bg, false)
+            }
+            cv.hit(rail_x, ry, side_w, 1, target)
+            ry += 1
+        }
+    }
+
+    // Footer bar.
+    let foot_msg = if !b.note.is_empty() { b.note.clone() } else { "j/k Move  Enter Open  f Filter  z Queue  r Refresh  t Theme  q Close" }
+    cv.put(left, foot, inner_w, foot_msg, if b.note.is_empty() { p.muted } else { p.tag }, p.sheet, false)
+    cv.hit(left, foot, 10, 1, "act:refresh")
+}
+
+priv fn render_calendar(b: BlockInstance, mut cv: VtCanvas) {
+    let p = cv.pal
+    let s = b.snapshot
+    let w = cv.cols
+    let h = cv.rows
+    let left = 2u64
+    let inner_w = if w > 4 { w - 4 } else { w }
+    let right = left + inner_w - 1
+
+    cv.put(left, 1, inner_w, "Calendar - ${s.project_name}", p.ink, p.sheet, true)
+    let plat_label = if b.platform.is_empty() { "All platforms" } else { platform_label(b.platform) }
+    cv.put_right(right, 1, inner_w / 2, "Date: ${b.date}  [$plat_label]", p.tag, p.soft, true)
+
+    let list = b.filtered_posts()
+    cv.put(left, 2, inner_w, "${s.scheduled_count} scheduled  ${s.pending_count} needs you  ${list.len()} shown", p.muted, p.sheet, false)
+
+    let y = 4u64
+    let bottom = if h > 2 { h - 2 } else { h }
+    if list.is_empty() {
+        cv.put(left, y, inner_w, "No posts match this filter yet.", p.muted, p.sheet, false)
+    } else {
+        let last_day = ""
+        for i in 0..list.len() {
+            if y > bottom { break }
+            let post = list[i]
+            let day = if post.date_day.is_empty() { "Unscheduled" } else { post.date_day.clone() }
+            if day != last_day {
+                let day_fg = if day == b.date { p.go } else { p.tag }
+                let mark = if day == b.date { "\u{25cf} $day (selected)" } else { day.clone() }
+                cv.put(left, y, inner_w, mark, day_fg, p.sheet, true)
+                last_day = day
+                y += 1
+                if y > bottom { break }
+            }
+            let selected = post.id == b.selected_post || (b.selected_post == 0 && i == b.cursor)
+            let row_bg = if selected { p.soft } else { p.sheet }
+            cv.fill_rect(left, y, inner_w, 1, row_bg)
+            let media_badge = if post.has_video { " [VID]" } else if post.has_image { " [IMG]" } else if post.media_count > 0 { " [MEDIA ${post.media_count}]" } else { "" }
+            let row_text = " #${post.id} [${platform_short(post.platform)}] ${post.title}$media_badge"
+            cv.put(left, y, inner_w, row_text, if selected { p.ink } else { p.body }, row_bg, selected)
+            let st_fg = if post.status == "needs_you" { p.go } else if post.status == "scheduled" { p.good } else { p.muted }
+            if inner_w >= 40 {
+                cv.put_right(right - 1, y, 12, post.status, st_fg, row_bg, selected)
+            }
+            cv.hit(left, y, inner_w, 1, "post:${post.id}")
+            y += 1
+        }
+    }
+    cv.put(left, h, inner_w, "j/k Post  h/l Day  f Platform  r Refresh  t Theme  q Close", p.muted, p.sheet, false)
+}
+
+priv fn render_metrics(b: BlockInstance, mut cv: VtCanvas) {
+    let p = cv.pal
+    let s = b.snapshot
+    let w = cv.cols
+    let h = cv.rows
+    let left = 2u64
+    let inner_w = if w > 4 { w - 4 } else { w }
+    let right = left + inner_w - 1
+
+    cv.put(left, 1, inner_w, "Metrics - ${s.project_name}", p.ink, p.sheet, true)
+    cv.put_right(right, 1, 14, "Range: ${b.range}", p.tag, p.soft, true)
+
+    // Tab bar on row 2.
+    let tabs: [(str, str); 4] = [("results", "1 Results"), ("seo", "2 SEO"), ("aeo", "3 AEO"), ("leads", "4 Leads")]
+    let tx = left
+    for (id, label) in tabs {
+        let active = b.tab == id
+        let chip = " $label "
+        let cw = std.text.str_width(chip)
+        cv.put(tx, 2, cw, chip, if active { p.on_go } else { p.muted }, if active { p.go } else { p.soft }, active)
+        cv.hit(tx, 2, cw, 1, "tab:$id")
+        tx += cw + 1
+    }
+
+    let y = 4u64
+    let bottom = if h > 2 { h - 2 } else { h }
+    match b.tab {
+        "results" => {
+            if y + 5 <= bottom {
+                cv.card(left, y, inner_w, 5, p.paper)
+                cv.put(left + 2, y + 1, inner_w - 4, "COMMAND CENTER (${b.range})", p.muted, p.paper, true)
+                cv.put(left + 2, y + 2, inner_w - 4, "Posted: ${s.posted_count}  Scheduled: ${s.scheduled_count}  Waiting: ${s.pending_count}", p.ink, p.paper, true)
+                let spark = if s.engagement_spark.is_empty() { "--" } else { sparkline(s.engagement_spark) }
+                cv.put(left + 2, y + 3, inner_w - 4, "Likes: ${s.total_likes}  Replies: ${s.total_replies}  Views: ${s.total_views}  Trend: $spark", p.good, p.paper, false)
+                y += 6
+            }
+            if y <= bottom {
+                cv.put(left, y, inner_w, "PLATFORM       OUT  SCHED  WAIT   LIKES   VIEWS", p.muted, p.sheet, true)
+                y += 1
+                for pm in s.platforms {
+                    if y > bottom { break }
+                    let name = fit_cells(platform_label(pm.platform), 13)
+                    let row = "$name  out:${pm.posted}  sched:${pm.scheduled}  wait:${pm.waiting}  likes:${pm.likes}  views:${pm.views}"
+                    cv.put(left, y, inner_w, row, p.body, p.sheet, false)
+                    y += 1
+                }
+            }
+        }
+        "seo" => {
+            let site = if s.seo.site.is_empty() { "No site configured (run mktg seo set --site ...)" } else { s.seo.site.clone() }
+            cv.put(left, y, inner_w, "Site: $site  Country: ${if s.seo.country.is_empty() { "--" } else { s.seo.country }}", p.ink, p.sheet, true)
+            y += 1
+            cv.put(left, y, inner_w, "Tracked searches: ${s.seo.searches}", p.tag, p.sheet, false)
+            y += 2
+            for (term, state) in s.seo.ranks {
+                if y > bottom { break }
+                cv.put(left, y, inner_w, "  $term  [$state]", p.body, p.sheet, false)
+                y += 1
+            }
+        }
+        "aeo" => {
+            cv.put(left, y, inner_w, "AI Visibility: ${s.aeo.questions} tracked questions  Mentioned: ${s.aeo.mentioned}", p.ink, p.sheet, true)
+            y += 1
+            if !s.aeo.last_check.is_empty() {
+                cv.put(left, y, inner_w, "Latest check: ${s.aeo.last_check}", p.muted, p.sheet, false)
+                y += 1
+            }
+            y += 1
+            for (eng, st) in s.aeo.engines {
+                if y > bottom { break }
+                cv.put(left, y, inner_w, "  Engine: $eng  [$st]", p.body, p.sheet, false)
+                y += 1
+            }
+        }
+        _ => {
+            cv.put(left, y, inner_w, "Leads Pipeline: ${s.leads.total} total  ${s.leads.waiting} ready  ${s.leads.answered} answered  ${s.leads.customers} won", p.ink, p.sheet, true)
+            y += 1
+            if !s.leads.fit.is_empty() {
+                cv.put(left, y, inner_w, "ICP: ${s.leads.fit}", p.muted, p.sheet, false)
+                y += 1
+            }
+            y += 1
+            for row in s.leads.top {
+                if y > bottom { break }
+                let sc = if row.score >= 0 { "${row.score}" } else { "--" }
+                cv.put(left, y, inner_w, "  [$sc] ${row.name}  (${row.state})  ${row.contact}", p.body, p.sheet, false)
+                y += 1
+            }
+        }
+    }
+    cv.put(left, h, inner_w, "1-4 Tab  w Range  r Refresh  t Theme  q Close", p.muted, p.sheet, false)
+}
+
+priv fn render_review(b: BlockInstance, mut cv: VtCanvas) {
+    let p = cv.pal
+    let s = b.snapshot
+    let w = cv.cols
+    let h = cv.rows
+    let left = 2u64
+    let inner_w = if w > 4 { w - 4 } else { w }
+    let right = left + inner_w - 1
+
+    cv.put(left, 1, inner_w, "Review & Media Queue - ${s.project_name}", p.ink, p.sheet, true)
+    cv.put_right(right, 1, 24, "Drop files here [file]", p.tag, p.soft, true)
+
+    let y = 3u64
+    let bottom = if h > 2 { h - 2 } else { h }
+
+    // Selected post details card.
+    let active: Option<PostItem> = .None
+    for item in s.posts {
+        if item.id == b.selected_post { active = .Some(item.clone()); break }
+    }
+    if active is .Some(post) && y + 5 <= bottom {
+        cv.card(left, y, inner_w, 6, p.paper)
+        cv.put(left + 2, y + 1, inner_w - 4, "POST #${post.id} [${platform_label(post.platform)}] (${post.status})", p.go, p.paper, true)
+        cv.put(left + 2, y + 2, inner_w - 4, post.title, p.ink, p.paper, true)
+        let body_line = if post.text.is_empty() { "(no copy yet)" } else { post.text.clone() }
+        cv.put(left + 2, y + 3, inner_w - 4, body_line, p.body, p.paper, false)
+        let tc = "Timecode: ${std.text.fmt_f64_fixed(b.jump_sec, 1)}s  Media: ${post.media_count}"
+        let hl = if b.highlight_target.is_empty() { "" } else { "  Pin: ${b.highlight_target}" }
+        cv.put(left + 2, y + 4, inner_w - 4, "$tc$hl", p.muted, p.paper, false)
+        y += 7
+    }
+
+    // Staged creative drops section.
+    if y <= bottom {
+        cv.put(left, y, inner_w, "STAGED MEDIA DROPS (${b.staged.len()})", p.tag, p.sheet, true)
+        y += 1
+        if b.staged.is_empty() {
+            if y <= bottom {
+                cv.put(left, y, inner_w, "  Drop video, image, or HTML files from Finder or File Browser to stage.", p.muted, p.sheet, false)
+                y += 1
+            }
+        } else {
+            for m in b.staged {
+                if y > bottom { break }
+                cv.put(left, y, inner_w, "  [${std.text.upper(m.kind)}] ${m.name}  (${m.path})", p.good, p.sheet, false)
+                y += 1
+            }
+        }
+        y += 1
+    }
+
+    // Queue list below.
+    let list = b.filtered_posts()
+    if y <= bottom {
+        cv.put(left, y, inner_w, "REVIEW QUEUE (${list.len()} posts, filter: ${b.filter})", p.muted, p.sheet, true)
+        y += 1
+        for item in list {
+            if y > bottom { break }
+            let sel = item.id == b.selected_post
+            let row_bg = if sel { p.soft } else { p.sheet }
+            cv.fill_rect(left, y, inner_w, 1, row_bg)
+            let media_tag = if item.has_video { " [VID]" } else if item.has_image { " [IMG]" } else { "" }
+            cv.put(left, y, inner_w, " #${item.id} [${platform_short(item.platform)}] ${item.title}$media_tag", if sel { p.ink } else { p.body }, row_bg, sel)
+            cv.hit(left, y, inner_w, 1, "post:${item.id}")
+            y += 1
+        }
+    }
+
+    let foot = if !b.note.is_empty() { b.note.clone() } else { "j/k Post  f Filter  c Clear drops  r Refresh  q Close (approvals in Studio)" }
+    cv.put(left, h, inner_w, foot, p.muted, p.sheet, false)
+}
+
+priv fn render_door(b: BlockInstance, mut cv: VtCanvas) {
+    let p = cv.pal
+    let left = 2u64
+    let inner_w = if cv.cols > 4 { cv.cols - 4 } else { cv.cols }
+    cv.put(left, 1, inner_w, "Marketing OS Workspace Composer (com.moiz.mktg.door)", p.ink, p.sheet, true)
+    cv.put(left, 2, inner_w, "Project: ${b.snapshot.project_name} (${b.project})", p.muted, p.sheet, false)
+    cv.put(left, 3, inner_w, "Ops: workspace | review_split | brand_files | cmo_attach", p.tag, p.sheet, false)
+    if !b.note.is_empty() {
+        cv.put(left, 4, inner_w, b.note, p.good, p.sheet, false)
+    }
+}

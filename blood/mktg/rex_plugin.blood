@@ -1,0 +1,195 @@
+/// Main daemon loop for `mktg rex-plugin`: serves all five native Rex 1.1
+/// custom block flavors (`radar`, `calendar`, `metrics`, `review`, `door`)
+/// inside one non-blocking `std.sys.Poller` process with direct in-process
+/// SQLite and `core` reads, file-watch auto-refresh, and debounced atomic
+/// state survival across `SIGKILL`, `server.plugin_restart`, and restarts.
+namespace mktg.rex_plugin
+
+priv const WATCH_INTERVAL_NS: u64 = 500_000_000
+
+pub fn help_text() -> str {
+    std.text.join([
+        "mktg rex-plugin - Compiled Blood Rex 1.1 external block plugin daemon (com.moiz.mktg)"
+        ""
+        "Usage:"
+        "  Launched automatically by Rex Server 1.1+ via ~/.config/rex/init.lua:"
+        "    require(\"mktg\")"
+        "  or directly:"
+        "    rex.plugin{ name = \"com.moiz.mktg\", command = { \"/abs/path/mktg\", \"rex-plugin\" } }"
+        ""
+        "Block flavors:"
+        "  com.moiz.mktg.radar     CMO Command and Approval Radar"
+        "  com.moiz.mktg.calendar  Live Publishing Schedule"
+        "  com.moiz.mktg.metrics   Results / SEO / AEO / Leads KPI Scoreboard"
+        "  com.moiz.mktg.review    Focused Review and Media Queue (file drops + MIME open)"
+        "  com.moiz.mktg.door      Detached Workspace Composer (workspace, review_split, brand_files, cmo_attach)"
+        ""
+        "Protocol:"
+        "  Communicates over REX_PLUGIN_PIPES=<read_fd>,<write_fd> (API rev 64-69)."
+        "  Human approvals and spending remain strictly interactive inside Marketing Studio."
+    ], "\n")
+}
+
+priv fn find_block(blocks: Vec<BlockInstance>, id: str) -> Option<u64> {
+    for i in 0..blocks.len() {
+        if blocks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn remove_block(mut blocks: Vec<BlockInstance>, id: str) {
+    blocks.retain { b => b.id != id }
+}
+
+priv fn flush_streams(mut plugin: Plugin, mut blocks: Vec<BlockInstance>) {
+    for at in 0..plugin.streams.len() {
+        let bid = plugin.streams[at].block.clone()
+        let .Some(i) = find_block(blocks, bid) else { continue }
+        if blocks[i].want_close {
+            plugin.done(at)
+            continue
+        }
+        if plugin.streams[at].face.waiting().len > 0 { continue }
+        if blocks[i].dirty || plugin.streams[at].face.dirty {
+            let cols = plugin.streams[at].face.columns
+            let rows = plugin.streams[at].face.rows
+            let frame = blocks[i].render(cols, rows)
+            plugin.streams[at].face.push_frame(frame)
+        }
+    }
+}
+
+priv fn flush_saved_states(mut plugin: Plugin, mut blocks: Vec<BlockInstance>, now: u64, force: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    for i in 0..blocks.len() {
+        if !blocks[i].state_dirty && !force { continue }
+        if !force && now < blocks[i].state_save_at { continue }
+        let state = blocks[i].serialize_state()
+        plugin.remember(blocks[i].id, state)
+        if plugin.save(blocks[i].id) {
+            blocks[i].state_dirty = false
+            blocks[i].state_save_at = 0
+        } else {
+            blocks[i].state_save_at = now + 2_000_000_000
+        }
+    }
+}
+
+/// Runs the compiled Blood Rex 1.1 custom blocks daemon until Rex shuts down.
+pub fn serve() -> u8 needs { mktg.Computer } {
+    let .Ok(plugin) = try Plugin.start(mktg_offer()) else {
+        std.sys.Stdio.eprintln("mktg rex-plugin must be started by Rex Server 1.1+ with REX_PLUGIN_PIPES set.")
+        return 1
+    }
+    let home = mktg.place.home()
+    let fallback_project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? mktg.here()
+    let blocks: Vec<BlockInstance> = []
+    let next_watch = std.perf.now_ns() + WATCH_INTERVAL_NS
+    let running = true
+
+    while running {
+        let now = std.perf.now_ns()
+        if now >= next_watch {
+            next_watch = now + WATCH_INTERVAL_NS
+            for i in 0..blocks.len() {
+                let fp = project_fingerprint(blocks[i].project)
+                if fp != blocks[i].snapshot.stamp { blocks[i].reload() }
+            }
+        }
+        flush_saved_states(mut plugin, mut blocks, now, false)
+        flush_streams(mut plugin, mut blocks)
+
+        let due = next_watch
+        for b in blocks {
+            if b.state_dirty && b.state_save_at > 0 && b.state_save_at < due { due = b.state_save_at }
+        }
+
+        match plugin.next(due) {
+            .Create { request, block, session, flavor, options, .. } => {
+                let .Some(kind) = kind_from_flavor(flavor) else {
+                    plugin.refuse(request, "not_found", "Unknown flavor $flavor")
+                    continue
+                }
+                remove_block(mut blocks, block)
+                let inst = BlockInstance.create(CreateSpec { id: block.clone(), session, kind, options, fallback_project: fallback_project.clone(), home: home.clone() })
+                let initial_state = inst.serialize_state()
+                plugin.remember(block, initial_state)
+                let _ = plugin.save(block)
+                blocks.push(inst)
+                plugin.accept(request)
+            }
+            .Restore { request, block, session, flavor, options, state } => {
+                let .Some(kind) = kind_from_flavor(flavor) else {
+                    plugin.refuse(request, "not_found", "Unknown flavor $flavor")
+                    continue
+                }
+                remove_block(mut blocks, block)
+                let inst = BlockInstance.create(CreateSpec { id: block.clone(), session, kind, options, saved_state: state, fallback_project: fallback_project.clone(), home: home.clone() })
+                let synced = inst.serialize_state()
+                plugin.remember(block, synced)
+                let _ = plugin.save(block)
+                blocks.push(inst)
+                plugin.accept(request)
+            }
+            .Call { request, block, method, args, .. } => {
+                let .Some(i) = find_block(blocks, block) else {
+                    plugin.refuse(request, "not_found", "Block is not active.")
+                    continue
+                }
+                let call_now = std.perf.now_ns()
+                match blocks[i].handle_call(method, args, call_now) {
+                    .Ok { json } => {
+                        plugin.remember(block, blocks[i].serialize_state())
+                        plugin.reply(request, json)
+                    }
+                    .Err { code, message } => plugin.refuse(request, code, message)
+                }
+            }
+            .Event { block, name, payload } => {
+                if find_block(blocks, block) is .Some(i) {
+                    blocks[i].handle_event(name, payload, std.perf.now_ns())
+                    plugin.remember(block, blocks[i].serialize_state())
+                }
+            }
+            .Input { at, input } => {
+                if at < plugin.streams.len() {
+                    let bid = plugin.streams[at].block.clone()
+                    if find_block(blocks, bid) is .Some(i) {
+                        let ev_now = std.perf.now_ns()
+                        match input {
+                            .Bytes { data } => {
+                                for parsed in parse_vt_input(data.view_of()) {
+                                    match parsed {
+                                        .Key(k) => blocks[i].handle_key(k, ev_now)
+                                        .Mouse(m) => blocks[i].handle_mouse(m, ev_now)
+                                    }
+                                }
+                            }
+                            .Size { .. } => {
+                                blocks[i].dirty = true
+                            }
+                        }
+                        plugin.remember(bid, blocks[i].serialize_state())
+                    }
+                }
+            }
+            .Gone { key } => {
+                // Clear any open confirmation prompt immediately on stream disconnect.
+                let active_blocks: Vec<str> = [st.block.clone() for st in plugin.streams]
+                for i in 0..blocks.len() {
+                    if !active_blocks.contains(blocks[i].id) {
+                        blocks[i].on_stream_disconnect()
+                    }
+                }
+                let _ = key
+            }
+            .Close { block } => remove_block(mut blocks, block)
+            .Stopping => flush_saved_states(mut plugin, mut blocks, std.perf.now_ns(), true)
+            .End { .. } => running = false
+            .Cancel { .. } | .Idle => {}
+        }
+    }
+
+    flush_saved_states(mut plugin, mut blocks, std.perf.now_ns(), true)
+    Plugin.close(move plugin)
+    0
+}
