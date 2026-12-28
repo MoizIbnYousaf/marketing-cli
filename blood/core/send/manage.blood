@@ -20,7 +20,7 @@ priv fn edited(home: str, id: str, dry: bool, edit: |mut Post| -> Option<str> fr
 /// `not_out` is what a person says after they looked: the `changed_at` of what they looked at. It counts for that try
 /// only. Asked twice, the second must not send again what the first may have put out.
 priv fn Post.unlooked(p: Post, not_out: Option<str>) -> Option<str> {
-    if p.state != .Unclear || not_out == .Some(p.changed_at.clone()) { return .None }
+    if (p.state != .Unclear && !p.may_be_out) || not_out == .Some(p.changed_at.clone()) { return .None }
     .Some("This post may be out on ${core.places.name(p.platform)}${if not_out is .Some(_) { ", from a try after the one you looked at" } else { "" }}. Look there first. If it is not there, add --not-out ${p.changed_at}")
 }
 
@@ -28,7 +28,14 @@ priv fn Post.unlooked(p: Post, not_out: Option<str>) -> Option<str> {
 /// looked.
 pub fn cancel(home: str, id: str, not_out: Option<str>, dry: bool) -> Post needs { ground.files.Turns } fails { core.Refusal } {
     edited(home, id, dry, { mut p => match p.state {
-        .Scheduled | .Late | .Yours | .SignIn => { p.state = .Cancelled; p.detail = .None; p.next_try_at = .None; .None }
+        .Scheduled | .Late | .Yours | .SignIn => {
+            if p.unlooked(not_out) is .Some(why) { return .Some(why) }
+            p.state = .Cancelled
+            p.may_be_out = false
+            p.detail = .None
+            p.next_try_at = .None
+            .None
+        }
         .Failed | .Unclear => {
             if p.unlooked(not_out) is .Some(why) { return .Some(why) }
             p.state = .Cancelled
@@ -64,7 +71,7 @@ priv fn put_back(home: str, id: str, not_out: Option<str>, shown: Option<Name>, 
             _ => {}
         }
         if p.unlooked(not_out) is .Some(why) { return .Some(why) }
-        if p.state == .Unclear { p.may_be_out = false }
+        if p.state == .Unclear || p.may_be_out { p.may_be_out = false }
         if to is .Some(t) { p.account = t.clone() }
         p.state = .Scheduled
         p.tries = 0
