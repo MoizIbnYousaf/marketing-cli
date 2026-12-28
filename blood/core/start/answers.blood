@@ -59,7 +59,7 @@ priv fn suggested_goal(s: State, k: Known) -> Goal {
     let g = s.goal ?? return fresh
     // Days may have passed since it was written.
     let checked: Option<Goal> = try { .Some(check_goal(ground.js.of(g.clone()), k.today)?) } catch { Fault { .. } => .None }
-    if checked is .Some(c) { Goal { why: g.why.clone(), ..c.clone() } } else { Goal { by: fresh.by.clone(), ..g } }
+    if checked is .Some(c) { Goal { why: g.why.clone(), ..c.clone() } } else { Goal { by: fresh.by.clone(), ..g.clone() } }
 }
 
 pub fn take_answer(id: StepId, p: Passed) -> Done needs { Walks } fails { core.Refusal } {

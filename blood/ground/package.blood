@@ -8,7 +8,10 @@ Package {
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
         Dep { name: "yaml", source: .Blood }
     ]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "verify", source: .Blood }
+    ]
     ffi: Ffi {
         symbols: [
             "calloc", "curl_*", "fclose", "fopen", "free", "fseeko", "ftello", "getppid", "ground_*", "kill", "memcpy", "open_memstream", "sqlite3_*", "strlen"

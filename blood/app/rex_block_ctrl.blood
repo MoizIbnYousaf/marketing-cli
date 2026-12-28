@@ -676,7 +676,7 @@ pub fn sanitize_screen_nodes(nodes: Vec<WindowPart>, on_secret_page: bool) -> Ve
         } else {
             n.value.clone()
         }
-        out.push(WindowPart { name, value, ..n })
+        out.push(WindowPart { name, value, ..n.clone() })
     }
     out
 }

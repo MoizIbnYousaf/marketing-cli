@@ -415,7 +415,7 @@ Your files stay. [Deleting your data](PRIVACY.md#deleting-your-data) lists the f
 
 ## Run it from source
 
-Building from source requires Blood `0.0.19` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
+Building from source requires Blood `0.0.25` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
 
 ```bash
 git clone https://github.com/MoizIbnYousaf/marketing-cli.git
@@ -429,7 +429,6 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 - **PATH check (Linux and local installs):** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` so an older global npm shim does not shadow a newly built native binary.
 - **Direct Linux builds and offline renderer cache:** When invoking `blood` directly on Linux outside `./blood/check.sh`, source `. ./linux-env.sh` inside `blood/` first so desktop headers do not break headerless compilation. Run `./blood/prepare-renderer.sh` once while online to cache static headless Cairo/Pango; subsequent builds then work offline with `STUDIO_OFFLINE=1 ./blood/check.sh` and link without X11, Wayland, or GPU libraries (`ldd blood/bin/studio`).
-- **Embedded asset cache:** After editing any embedded pack (`blood/mktg/inside.pack`, `blood/mktg/package.pack`, `blood/server/api.pack`) or `blood/server/in-page.js`, run `sh blood/pack-stamps.sh --write` before `./blood/check.sh` so Blood 0.0.19's C object cache rebuilds with the updated bytes.
 
 ```bash
 ./blood/bin/mktg --version --json
@@ -510,7 +509,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 ```text
 marketing-cli/
 ├── blood/
-│   ├── workspace.blood     Blood 0.0.19 workspace manifest
+│   ├── workspace.blood     Blood 0.0.25 workspace manifest
 │   ├── check.sh, lint.sh   build, test and lint entrypoints
 │   ├── ground/             OS, SQLite, HTTPS (libcurl), locks, time, desktop and FFI layer
 │   ├── core/               business rules, brand files, copy checks, outbox, accounts, yes-gate
@@ -554,7 +553,7 @@ The exit codes are in [`docs/EXIT_CODES.md`](docs/EXIT_CODES.md). Blood package 
 
 | Part | Version |
 |---|---|
-| Blood (CLI, Studio server and native window) | `0.0.19` |
+| Blood (CLI, Studio server and native window) | `0.0.25` |
 | System SQLite, libcurl, zlib, ICU and OS crypto | system libraries via `blood/ground/` |
 | Native macOS UI (AppKit / Metal) & Linux headless renderer (Cairo / Pango / litehtml) | `blood/app/` |
 | Node.js (optional, for `mktg tool` scripts and npm wrapper) | `>=20.9.0` |
@@ -738,7 +737,6 @@ node scripts/check-hidden-content.mjs    # no hidden text in what agents read
 node scripts/derive-counts.cjs --check   # names, counts and versions agree everywhere
 node scripts/verify-bundle.mjs --source-only  # manifests, skills and adapters are intact
 bun scripts/check-brand-io.ts            # skill reads/writes match skills-manifest.json
-sh blood/pack-stamps.sh                  # embedded pack stamps are up to date
 sh -n install.sh                         # universal installer parses cleanly
 sh -n blood/check.sh                     # build/check script parses cleanly
 sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly

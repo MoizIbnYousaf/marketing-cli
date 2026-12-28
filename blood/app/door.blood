@@ -88,7 +88,8 @@ const TURNS: u64 = 3
 pub fn at_the_door(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Studio, mut left: u64, mut timed: Timed) -> bool needs { Door, server.near.Near, std.sys.Stdio, std.sys.Clock, ui.WindowHost, Views, Unseen } {
     if timed.left > 0 {
         // A picture that the Mac has not taken yet is not drawn.
-        let waits = if r.find_slot(ui.app.MAIN) is .Some(at) { r.live[at].sh.has_pending_submit() } else { false }
+        let waits = false
+        let _ = r.with_window(ui.app.MAIN) { mut w => waits = w.has_pending_submit() }
         if timed.left > 1 || !waits { timed.left -= 1 }
         r.wake_now()
         if timed.left == 0 { timed.took.push(std.time.wall_ns() - timed.from); next_timed(r, mut timed) }
@@ -197,8 +198,8 @@ priv fn next_timed(r: ui.app.Runner<ui.app.Main, Msg>, mut timed: Timed) needs {
 priv fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 priv fn screen_of(r: ui.app.Runner<ui.app.Main, Msg>) -> Option<u64> {
-    let .Some(at) = r.find_slot(ui.app.MAIN) else { return .None }
-    .Some(r.live[at].sh.host_handle())
+    let h = r.window_handle(ui.app.MAIN)
+    if h == 0u64 { .None } else { .Some(h) }
 }
 
 priv fn as_the_mac(r: ui.app.Runner<ui.app.Main, Msg>, e: Vec<i64>) needs { ui.WindowHost } {

@@ -1,10 +1,12 @@
 #!/bin/sh
 # One-command Linux bootstrap for marketing-cli (Ubuntu/Debian/Fedora, x86_64 or arm64).
-# Installs verified Blood 0.0.19 and builds the native CLI and pixel Studio.
+# Installs verified Blood 0.0.25 and builds the native CLI and pixel Studio.
 set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD_VER="0.0.19"
+BLOOD_VER="0.0.25"
+BLOOD_SHA256_X86_64="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+BLOOD_SHA256_ARM64="68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
 INSTALL_DIR="${MKTG_INSTALL_DIR:-$HOME/.local/bin}"
 
 if [ "$(uname -s)" != "Linux" ]; then
@@ -14,8 +16,8 @@ fi
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-    x86_64)  BLOOD_HOST="linux-x86_64" ;;
-    aarch64) BLOOD_HOST="linux-arm64" ;;
+    x86_64)  BLOOD_HOST="linux-x86_64"; BLOOD_SHA256="$BLOOD_SHA256_X86_64" ;;
+    aarch64) BLOOD_HOST="linux-arm64";  BLOOD_SHA256="$BLOOD_SHA256_ARM64" ;;
     *) echo "Unsupported Linux architecture: $ARCH (expected x86_64 or aarch64)" >&2; exit 1 ;;
 esac
 
@@ -62,6 +64,8 @@ ensure_blood() {
         cd "$tmp"
         grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
         sha256sum -c archive.sha256
+        printf '%s  %s\n' "$BLOOD_SHA256" "$archive" > pinned.sha256
+        sha256sum -c pinned.sha256
     )
     mkdir -p "$HOME/.local" "$tmp/extract"
     tar -xzf "$tmp/$archive" -C "$tmp/extract"

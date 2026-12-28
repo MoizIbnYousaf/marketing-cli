@@ -195,6 +195,10 @@ test "spawn_with_fd inherits ONLY the designated control FD, communicates over i
         assert pid > 0
 
         // Poll until child writes its ready line on the inherited FD.
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        std.sys.Poll.register(mut poller, parent, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let evs: Vec<std.sys.PollEvent> = []
         let received = ""
         for _ in 0..100 {
             match recv_fd(parent, 1024)? {
@@ -202,7 +206,7 @@ test "spawn_with_fd inherits ONLY the designated control FD, communicates over i
                     received.push(std.text.from_utf8_lossy(bytes))
                     if received.contains("\n") { break }
                 }
-                .WouldBlock => std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                .WouldBlock => { let _ = std.sys.Poll.wait(mut poller, mut evs, .Some(20_000_000))? }
                 .Eof => break
             }
         }
@@ -217,7 +221,7 @@ test "spawn_with_fd inherits ONLY the designated control FD, communicates over i
                 reaped = true
                 break
             }
-            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            let _ = std.sys.Poll.wait(mut poller, mut evs, .Some(10_000_000))?
         }
         assert reaped
 
@@ -249,6 +253,10 @@ test "spawn_with_fd closes unrelated descriptors so parent control pipes never l
         let pid = spawn_with_fd(script, [script.clone(), "$child", "$other_a"], child)?
         std.os.close_quiet(std.os.from_raw(child))
 
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        std.sys.Poll.register(mut poller, parent, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let evs: Vec<std.sys.PollEvent> = []
         let received = ""
         for _ in 0..100 {
             match recv_fd(parent, 128)? {
@@ -256,14 +264,14 @@ test "spawn_with_fd closes unrelated descriptors so parent control pipes never l
                     received.push(std.text.from_utf8_lossy(bytes))
                     if received.contains("\n") { break }
                 }
-                .WouldBlock => std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                .WouldBlock => { let _ = std.sys.Poll.wait(mut poller, mut evs, .Some(20_000_000))? }
                 .Eof => break
             }
         }
         assert received == "ISOLATED\n"
         for _ in 0..100 {
             if waitpid_nonblock(pid)? is .Exited { .. } { break }
-            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            let _ = std.sys.Poll.wait(mut poller, mut evs, .Some(10_000_000))?
         }
     }
 }
