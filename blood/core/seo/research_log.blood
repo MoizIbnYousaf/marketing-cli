@@ -1,0 +1,148 @@
+/// 90-day auto-pruned research log in SQLite (`seo_research_log`).
+///
+/// Records every paid or expensive SEO/AEO/keyword/backlink/competitor research call,
+/// automatically prunes entries older than 90 days on every write, and answers
+/// freshness lookups so CMO agents and CLI commands never re-buy fresh research.
+namespace core.seo.research_log
+
+pub const RETENTION_DAYS: i64 = 90
+const DAY_NS: i64 = 86_400_000_000_000
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct ResearchInput {
+    pub kind: str
+    pub target: str
+    pub market: str = ""
+    pub summary_json: str = "{}"
+    pub cost_cents: i64 = 0
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Entry {
+    pub id: i64 = 0
+    pub kind: str
+    pub target: str
+    pub market: str = ""
+    pub summary_json: str = "{}"
+    pub cost_cents: i64 = 0
+    pub created_at: str = ""
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct RecordResult {
+    pub entry: Entry
+    pub pruned: i64
+}
+
+/// Records a research operation using the system clock and automatically prunes rows older than 90 days.
+pub fn record(input: ResearchInput) -> RecordResult needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    record_at(input, core.now())?
+}
+
+/// Records a research operation at an explicit RFC3339 UTC timestamp `now_iso` and automatically
+/// prunes rows strictly older than `RETENTION_DAYS` (90 days) prior to `now_iso`.
+pub fn record_at(input: ResearchInput, now_iso: str) -> RecordResult needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let clean_kind = std.text.ascii_lower_str(ground.text.trim(input.kind))
+    let clean_target = ground.text.trim(input.target)
+    let clean_market = std.text.ascii_lower_str(ground.text.trim(input.market))
+    if clean_kind == "" { fail core.invalid("research kind cannot be empty", []) }
+    if clean_target == "" { fail core.invalid("research target cannot be empty", []) }
+    if input.cost_cents < 0 { fail core.invalid("research cost_cents cannot be negative", []) }
+
+    let summary = if ground.text.trim(input.summary_json) == "" { "{}" } else { input.summary_json.clone() }
+    let _parsed = ground.js.parse(summary) catch { std.json.Bad { .. } => fail core.invalid("summary_json must be valid JSON", []) }
+
+    let .Some(now_ts) = core.days.moment(now_iso) else { fail core.invalid("created_at must be a valid RFC3339 timestamp", []) }
+    let canonical_now = ground.dates.iso(now_ts)
+    let cutoff = ground.dates.iso(std.time.Timestamp { ns: now_ts.ns - RETENTION_DAYS * DAY_NS })
+
+    core.change<RecordResult, core.Refusal>(false) { mut _told =>
+        let pruned = core.sql.run("DELETE FROM seo_research_log WHERE created_at < ?", [.Text(cutoff.clone())])?
+        let r = core.sql.rows(
+            "INSERT INTO seo_research_log (kind, target, market, summary_json, cost_cents, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id"
+            [.Text(clean_kind.clone()), .Text(clean_target.clone()), .Text(clean_market.clone()), .Text(summary.clone()), .Int(input.cost_cents), .Text(canonical_now.clone())]
+        )?
+        let id = r.int(0, "id")
+        RecordResult {
+            entry: Entry { id, kind: clean_kind.clone(), target: clean_target.clone(), market: clean_market.clone(), summary_json: summary.clone(), cost_cents: input.cost_cents, created_at: canonical_now.clone() }
+            pruned
+        }
+    }?
+}
+
+/// Returns the newest matching research entry recorded within the last `max_age_days` days, or `.None`.
+pub fn recent_research(kind: str, target: str, market: str, max_age_days: i64) -> Option<Entry> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    recent_research_at(kind, target, market, max_age_days, core.now())?
+}
+
+/// Deterministic freshness check against `now_iso`. Returns `.None` if `max_age_days <= 0` or no fresh hit exists.
+pub fn recent_research_at(kind: str, target: str, market: str, max_age_days: i64, now_iso: str) -> Option<Entry> needs { ground.db.Db } fails { core.Refusal } {
+    if max_age_days <= 0 { return .None }
+    let clean_kind = std.text.ascii_lower_str(ground.text.trim(kind))
+    let clean_target = ground.text.trim(target)
+    let clean_market = std.text.ascii_lower_str(ground.text.trim(market))
+    if clean_kind == "" || clean_target == "" { return .None }
+    let .Some(now_ts) = core.days.moment(now_iso) else { fail core.invalid("now_iso must be a valid RFC3339 timestamp", []) }
+    let cutoff = ground.dates.iso(std.time.Timestamp { ns: now_ts.ns - max_age_days * DAY_NS })
+
+    let r = core.sql.rows(
+        "SELECT id, kind, target, market, summary_json, cost_cents, created_at FROM seo_research_log WHERE LOWER(kind) = LOWER(?) AND LOWER(target) = LOWER(?) AND LOWER(market) = LOWER(?) AND created_at >= ? ORDER BY created_at DESC, id DESC LIMIT 1"
+        [.Text(clean_kind), .Text(clean_target), .Text(clean_market), .Text(cutoff)]
+    )?
+    if r.rows.is_empty() { .None } else { .Some(row_to_entry(r, 0)) }
+}
+
+/// Explicitly prunes entries older than `days` days from now.
+pub fn prune_older_than(days: i64) -> i64 needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if days < 0 { fail core.invalid("retention days cannot be negative", []) }
+    let cutoff = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns - days * DAY_NS })
+    prune_before(cutoff)?
+}
+
+/// Explicitly prunes entries strictly older than `cutoff_iso`.
+pub fn prune_before(cutoff_iso: str) -> i64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let .Some(ts) = core.days.moment(cutoff_iso) else { fail core.invalid("cutoff_iso must be a valid RFC3339 timestamp", []) }
+    let canonical = ground.dates.iso(ts)
+    core.change<i64, core.Refusal>(false) { mut _told =>
+        core.sql.run("DELETE FROM seo_research_log WHERE created_at < ?", [.Text(canonical.clone())])?
+    }?
+}
+
+/// Lists the newest research entries, optionally filtered by `kind`.
+pub fn list_recent(kind: Option<str>, limit: u64) -> Vec<Entry> needs { ground.db.Db } fails { core.Refusal } {
+    let take = if limit == 0 { 50u64 } else if limit > 1_000 { 1_000u64 } else { limit }
+    let vals: Vec<ground.db.Value> = []
+    let sql = "SELECT id, kind, target, market, summary_json, cost_cents, created_at FROM seo_research_log"
+    if kind is .Some(k) && ground.text.trim(k) != "" {
+        sql.push(" WHERE LOWER(kind) = LOWER(?)")
+        vals.push(.Text(ground.text.trim(k)))
+    }
+    sql.push(" ORDER BY created_at DESC, id DESC LIMIT ?")
+    vals.push(.Int(take.to_i64()))
+    let r = core.sql.rows(sql, vals)?
+    [row_to_entry(r, i) for i in 0..r.rows.len()]
+}
+
+/// Sums recorded research spend in cents over the last `since_days` days.
+pub fn total_cost_cents(since_days: i64) -> i64 needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    total_cost_cents_at(since_days, core.now())?
+}
+
+pub fn total_cost_cents_at(since_days: i64, now_iso: str) -> i64 needs { ground.db.Db } fails { core.Refusal } {
+    if since_days <= 0 { return 0 }
+    let .Some(now_ts) = core.days.moment(now_iso) else { fail core.invalid("now_iso must be a valid RFC3339 timestamp", []) }
+    let cutoff = ground.dates.iso(std.time.Timestamp { ns: now_ts.ns - since_days * DAY_NS })
+    core.sql.rows("SELECT COALESCE(SUM(cost_cents), 0) AS total FROM seo_research_log WHERE created_at >= ?", [.Text(cutoff)])?.int(0, "total")
+}
+
+priv fn row_to_entry(r: ground.db.Rows, i: u64) -> Entry {
+    Entry {
+        id: r.int(i, "id")
+        kind: r.text(i, "kind")
+        target: r.text(i, "target")
+        market: r.text(i, "market")
+        summary_json: r.text(i, "summary_json")
+        cost_cents: r.int(i, "cost_cents")
+        created_at: r.text(i, "created_at")
+    }
+}

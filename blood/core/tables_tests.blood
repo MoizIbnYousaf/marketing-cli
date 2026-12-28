@@ -8,7 +8,7 @@ test "the tables are made once, by whoever comes first" {
             bring_up()?
             let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('One', 'idea', 'codex', 'a', 'a')", [])?
             bring_up()?
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 14
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 15
             assert core.sql.rows("SELECT id FROM posts", [])?.int(0, "id") == 1
         }
     }
@@ -50,6 +50,35 @@ test "a file that cannot be used is left as it is and said to be the reason, and
         provide { Kept(path) } {
             let said = (try core.sql.rows("SELECT id FROM posts", [])).err()
             assert said is .Some(r) && r.message.starts_with("marketing.db is not open to you. Allow yourself to read and write it")
+        }
+    }
+}
+
+test "migration 015 upgrades an existing v14 database cleanly without disturbing prior rows" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables-upgrade-015")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(file(tmp.path())) } {
+            // Simulate a v14 database by applying steps 1..=14 and inserting a pre-existing post.
+            ground.db.Db.script("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT DEFAULT (datetime('now')))")?
+            for n in 1u64..=14u64 {
+                let at = Steps.step(n)
+                assert at != 0
+                ground.db.Db.script(ground.cmem.text_at(at))?
+            }
+            let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('Existing', 'idea', 'codex', 'a', 'a')", [])?
+            assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 14
+
+            // Now bring_up() upgrades v14 -> v15 cleanly.
+            bring_up()?
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 15
+            assert core.sql.rows("SELECT title FROM posts", [])?.text(0, "title") == "Existing"
+            // Verify all six new SEO/AEO tables exist and WAL mode is active.
+            for tbl in ["seo_audits", "seo_pages", "seo_links", "seo_ranks", "aeo_cells", "seo_research_log"] {
+                let found = core.sql.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [.Text(tbl.clone())])?
+                assert found.rows.len() == 1
+            }
+            assert core.sql.rows("PRAGMA journal_mode", [])?.text(0, "journal_mode") == "wal"
         }
     }
 }

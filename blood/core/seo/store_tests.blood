@@ -1,0 +1,284 @@
+namespace core.seo.store
+
+test "2000-page batch write, upsert, and paginated filtered queries exceed the 500-page JSON ceiling" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-store-2000")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let pages: Vec<PageRecord> = Vec.with_capacity(2_000)
+            for i in 0u64..2_000u64 {
+                let is_orphan = i >= 1_990
+                let is_broken = i >= 1_980 && i < 1_990
+                let url = "https://harbor.example/p/$i"
+                pages.push(PageRecord {
+                    url: url.clone()
+                    status: if is_broken { 404 } else { 200 }
+                    title: "Page $i"
+                    meta_desc: "Description for page $i"
+                    canonical: .Some(url)
+                    word_count: if i % 10 == 0 { 80 } else { 650 }
+                    ttfb_ms: 120 + (i % 500)
+                    depth: if is_orphan { .None } else { .Some((i % 5) + 1) }
+                    indexable: !is_broken
+                    json_ld_types: if i % 2 == 0 { ["Article", "BreadcrumbList"] } else { [] }
+                    og_complete: i % 3 == 0
+                    hreflang_count: if i % 4 == 0 { 2 } else { 0 }
+                    lcp_ms: if i < 20 { .Some(1_800 + i * 50) } else { .None }
+                    cls: if i < 20 { .Some(0.04) } else { .None }
+                    in_links: if is_orphan { 0 } else { (i % 7) + 1 }
+                    out_links: 4
+                    content_hash: "hash-$i"
+                })
+            }
+
+            let saved = save_audit(AuditInput {
+                start_url: "https://harbor.example/"
+                scope_key: "harbor.example|/"
+                stops: 10, hurts: 10, tidy: 200
+                rendered: true
+                created_at: "2026-04-01T10:00:00.000Z"
+            }, pages, [])?
+
+            assert saved.id > 0
+            assert saved.pages_count == 2_000
+            assert saved.rendered
+            assert latest_audit("harbor.example|/")? == .Some(saved.clone())
+
+            // Paginated full scan
+            let page1 = query_pages(saved.id, PageFilter { limit: 100, offset: 0 })?
+            assert page1.total == 2_000
+            assert page1.pages.len() == 100
+
+            let page20 = query_pages(saved.id, PageFilter { limit: 100, offset: 1_900 })?
+            assert page20.total == 2_000
+            assert page20.pages.len() == 100
+            assert page1.pages[0].url != page20.pages[0].url
+
+            // Filtered queries: broken 404s, orphans, thin pages, CWV round-trip
+            let broken = query_pages(saved.id, PageFilter { status_min: .Some(400), status_max: .Some(499), limit: 50 })?
+            assert broken.total == 10
+            assert broken.pages.len() == 10
+
+            let orphans = query_pages(saved.id, PageFilter { only_orphans: true, limit: 50 })?
+            assert orphans.total == 10
+            assert orphans.pages[0].depth is .None
+
+            let thin = query_pages(saved.id, PageFilter { max_word_count: .Some(100), limit: 50 })?
+            assert thin.total == 200
+
+            let cwv = query_pages(saved.id, PageFilter { url_contains: .Some("/p/0"), limit: 10 })?
+            assert cwv.pages[0].lcp_ms == .Some(1_800)
+            assert cwv.pages[0].cls == .Some(0.04)
+            assert cwv.pages[0].json_ld_types == ["Article", "BreadcrumbList"]
+
+            // Upsert updates existing URL in place and adds new URL cleanly
+            let upserted = upsert_pages(saved.id, [
+                PageRecord { url: "https://harbor.example/p/0", status: 200, title: "Updated Page 0", word_count: 900 }
+                PageRecord { url: "https://harbor.example/p/2000", status: 200, title: "Brand New Page", word_count: 500 }
+            ])?
+            assert upserted == 2
+            let refreshed = get_audit(saved.id)?
+            assert refreshed is .Some(a) && a.pages_count == 2_001
+            let p0 = query_pages(saved.id, PageFilter { url_contains: .Some("/p/0"), limit: 1 })?
+            assert p0.pages[0].title == "Updated Page 0"
+            assert p0.pages[0].word_count == 900
+
+            // Delete cascades cleanly
+            assert delete_audit(saved.id)?
+            assert get_audit(saved.id)? is .None
+            assert query_pages(saved.id, PageFilter { limit: 10 })?.total == 0
+        }
+    }
+}
+
+test "internal PageRank converges, redistributes dangling mass, ignores nofollow, and rolls up anchors and under-linked key pages" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-store-pagerank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let home = "https://harbor.example/"
+            let hub = "https://harbor.example/hub"
+            let pricing = "https://harbor.example/pricing"
+            let blog1 = "https://harbor.example/blog/1"
+            let blog2 = "https://harbor.example/blog/2"
+            let orphan = "https://harbor.example/secret-offer"
+
+            let pages: Vec<PageRecord> = [
+                PageRecord { url: home.clone(), title: "Home", depth: .Some(0) }
+                PageRecord { url: hub.clone(), title: "Hub", depth: .Some(1) }
+                PageRecord { url: pricing.clone(), title: "Pricing", depth: .Some(1) }
+                PageRecord { url: blog1.clone(), title: "Blog 1", depth: .Some(2) }
+                PageRecord { url: blog2.clone(), title: "Blog 2", depth: .Some(4) }
+                PageRecord { url: orphan.clone(), title: "Secret Offer", depth: .None }
+            ]
+
+            let links: Vec<LinkRecord> = [
+                LinkRecord { from_url: home.clone(), to_url: hub.clone(), anchor_text: "SEO Guide" }
+                LinkRecord { from_url: home.clone(), to_url: pricing.clone(), anchor_text: "Pricing" }
+                LinkRecord { from_url: home.clone(), to_url: blog1.clone(), anchor_text: "Blog" }
+                // Duplicate link on same page should not double-count in PageRank
+                LinkRecord { from_url: home.clone(), to_url: hub.clone(), anchor_text: "  seo guide  " }
+                LinkRecord { from_url: hub.clone(), to_url: home.clone(), anchor_text: "Home" }
+                LinkRecord { from_url: hub.clone(), to_url: pricing.clone(), anchor_text: "See Plans" }
+                LinkRecord { from_url: hub.clone(), to_url: blog1.clone(), anchor_text: "Read Post 1" }
+                LinkRecord { from_url: hub.clone(), to_url: blog2.clone(), anchor_text: "Read Post 2" }
+                LinkRecord { from_url: pricing.clone(), to_url: hub.clone(), anchor_text: "Learn More" }
+                LinkRecord { from_url: pricing.clone(), to_url: home.clone(), anchor_text: "Harbor" }
+                LinkRecord { from_url: blog1.clone(), to_url: hub.clone(), anchor_text: "SEO Guide" }
+                LinkRecord { from_url: blog1.clone(), to_url: pricing.clone(), anchor_text: "Buy Now", is_nofollow: true }
+                // External link should never enter internal PageRank or internal anchor rollup
+                LinkRecord { from_url: home.clone(), to_url: "https://external.example/", anchor_text: "External", is_internal: false }
+            ]
+
+            let audit = save_audit(AuditInput {
+                start_url: home.clone()
+                scope_key: "harbor.example|/"
+                created_at: "2026-04-02T10:00:00.000Z"
+            }, pages, links)?
+
+            let pr = compute_pagerank(audit.id, PageRankConfig {})?
+            assert pr.converged
+            assert pr.iterations > 0 && pr.iterations <= 100
+            assert pr.scores.len() == 6
+
+            // Probability conservation with dangling-node redistribution: sum must be 1.0
+            let total_mass: f64 = 0.0
+            for s in pr.scores { total_mass += s.score }
+            assert std.f64.abs(total_mass - 1.0) < 1.0e-6
+
+            // Hub should outrank orphan, and top page has scaled == 100.0
+            assert pr.scores[0].url == hub
+            assert std.f64.abs(pr.scores[0].scaled - 100.0) < 1.0e-6
+            assert pr.scores[pr.scores.len() - 1].url == orphan
+            assert pr.scores[0].score > pr.scores[pr.scores.len() - 1].score
+
+            // Pricing should have 2 followed in-links (home + hub; blog1's nofollow excluded)
+            let pricing_followed: Option<PageRankScore> = .None
+            for s in pr.scores { if s.url == pricing { pricing_followed = .Some(s.clone()) } }
+            assert pricing_followed is .Some(ps) && ps.in_links == 2
+
+            // Including nofollow increases pricing's in_links to 3
+            let pr_all = compute_pagerank(audit.id, PageRankConfig { ignore_nofollow: false })?
+            let pricing_all: Option<PageRankScore> = .None
+            for s in pr_all.scores { if s.url == pricing { pricing_all = .Some(s.clone()) } }
+            assert pricing_all is .Some(pa) && pa.in_links == 3
+
+            // Anchor-text distribution for hub: "seo guide" (3 occurrences, 75%) + "learn more" (1, 25%)
+            let anchors = anchor_distribution(audit.id, hub, 10)?
+            assert anchors.len() == 2
+            assert anchors[0].anchor == "seo guide"
+            assert anchors[0].count == 3
+            assert std.f64.abs(anchors[0].share - 0.75) < 1.0e-6
+            assert anchors[1].anchor == "learn more"
+            assert anchors[1].count == 1
+
+            // Anchor distribution for pricing tracks nofollow count
+            let pricing_anchors = anchor_distribution(audit.id, pricing, 10)?
+            let buy_now_nf: u64 = 0
+            for a in pricing_anchors { if a.anchor == "buy now" { buy_now_nf = a.nofollow_count } }
+            assert buy_now_nf == 1
+
+            // Under-linked key pages catches orphan and deep blog2
+            let weak = under_linked_pages(audit.id, [hub.clone(), blog2.clone(), orphan.clone()], 3, PageRankConfig {})?
+            assert weak.len() == 2
+            assert weak[0].url == orphan
+            assert weak[0].reason.contains("orphan")
+            assert weak[1].url == blog2
+            assert weak[1].reason.contains("deep page")
+        }
+    }
+}
+
+test "rank history and AEO cell upsert and history queries work cleanly" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-store-history")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let inserted = record_ranks([
+                RankRecord { checked_at: "2026-03-01T08:00:00.000Z", query: "coffee beans", domain: "harbor.example", market: "US", device: "desktop", position: .Some(12.0), url: .Some("https://harbor.example/beans"), serp_features: ["people_also_ask"] }
+                RankRecord { checked_at: "2026-03-15T08:00:00.000Z", query: "coffee beans", domain: "harbor.example", market: "US", device: "desktop", position: .Some(7.0), url: .Some("https://harbor.example/beans"), serp_features: ["ai_overview", "people_also_ask"] }
+                RankRecord { checked_at: "2026-03-15T08:00:00.000Z", query: "espresso guide", domain: "harbor.example", market: "US", device: "desktop", position: .Some(3.0), url: .Some("https://harbor.example/guide"), serp_features: [] }
+                RankRecord { checked_at: "2026-03-15T08:00:00.000Z", query: "coffee beans", domain: "harbor.example", market: "US", device: "mobile", position: .Some(9.0), url: .Some("https://harbor.example/beans") }
+            ])?
+            assert inserted == 4
+
+            let hist = rank_history("harbor.example", "coffee beans", "US", .Some("desktop"), 10)?
+            assert hist.len() == 2
+            assert hist[0].position == .Some(7.0)
+            assert hist[0].serp_features == ["ai_overview", "people_also_ask"]
+            assert hist[1].position == .Some(12.0)
+
+            let latest = latest_ranks("harbor.example", "US", .Some("desktop"), 10)?
+            assert latest.len() == 2
+            assert latest[0].query == "espresso guide"
+            assert latest[0].position == .Some(3.0)
+            assert latest[1].query == "coffee beans"
+            assert latest[1].position == .Some(7.0)
+
+            // AEO cells: upsert updates existing (run_id, question_id, engine) cleanly
+            let written = record_aeo_cells([
+                AeoCellRecord { run_id: "run-1", checked_at: "2026-03-10T09:00:00.000Z", question_id: "q1", engine: "chatgpt", branded: false, mentioned: true, cited: false, recommended: .None, first_mention: .Some(42), citations_json: "[]" }
+                AeoCellRecord { run_id: "run-1", checked_at: "2026-03-10T09:00:00.000Z", question_id: "q2", engine: "claude", branded: true, mentioned: true, cited: true, recommended: .Some(true), first_mention: .Some(0), citations_json: "[\"https://harbor.example/\"]" }
+            ])?
+            assert written == 2
+
+            // Judge fills recommended = true on run-1 / q1 / chatgpt
+            let _upd = record_aeo_cells([
+                AeoCellRecord { run_id: "run-1", checked_at: "2026-03-10T09:05:00.000Z", question_id: "q1", engine: "chatgpt", branded: false, mentioned: true, cited: true, recommended: .Some(true), first_mention: .Some(42), citations_json: "[\"https://harbor.example/beans\"]" }
+            ])?
+            let run_cells = aeo_run_cells("run-1")?
+            assert run_cells.len() == 2
+            assert run_cells[0].question_id == "q1"
+            assert run_cells[0].cited
+            assert run_cells[0].recommended == .Some(true)
+
+            // Non-branded filter excludes q2
+            let unbranded = aeo_history(.None, .None, false, 10)?
+            assert unbranded.len() == 1
+            assert unbranded[0].question_id == "q1"
+
+            let all_cells = aeo_history(.None, .None, true, 10)?
+            assert all_cells.len() == 2
+        }
+    }
+}
+
+test "streaming insert_links, recompute_link_counts, and list_audits work across multiple audits" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-store-stream")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let a1 = save_audit(AuditInput {
+                start_url: "https://harbor.example/", scope_key: "harbor.example|/", created_at: "2026-04-01T00:00:00.000Z"
+            }, [
+                PageRecord { url: "https://harbor.example/", title: "Home", depth: .Some(0) }
+                PageRecord { url: "https://harbor.example/shop", title: "Shop", depth: .Some(1) }
+            ], [])?
+            let _a2 = save_audit(AuditInput {
+                start_url: "https://harbor.example/", scope_key: "harbor.example|/", created_at: "2026-04-08T00:00:00.000Z"
+            }, [], [])?
+
+            let added_links = insert_links(a1.id, [
+                LinkRecord { from_url: "https://harbor.example/", to_url: "https://harbor.example/shop", anchor_text: "Shop" }
+                LinkRecord { from_url: "https://harbor.example/", to_url: "https://outside.example/", anchor_text: "Out", is_internal: false }
+            ])?
+            assert added_links == 2
+            recompute_link_counts(a1.id)?
+
+            let shop = query_pages(a1.id, PageFilter { url_contains: .Some("/shop"), limit: 1 })?
+            assert shop.pages[0].in_links == 1
+            assert shop.pages[0].out_links == 0
+            let home = query_pages(a1.id, PageFilter { sort_by: "out_links", descending: true, limit: 1 })?
+            assert home.pages[0].url == "https://harbor.example/"
+            assert home.pages[0].out_links == 2
+
+            let audits = list_audits(.Some("harbor.example|/"), 10, 0)?
+            assert audits.len() == 2
+            assert audits[0].created_at == "2026-04-08T00:00:00.000Z"
+        }
+    }
+}

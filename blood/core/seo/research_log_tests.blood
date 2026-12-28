@@ -1,0 +1,80 @@
+namespace core.seo.research_log
+
+test "research log auto-prunes entries older than 90 days on write and keeps 88-day entries" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-research-prune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            // Seed an entry 100 days old and an entry 88 days old relative to 2026-04-10T12:00:00.000Z.
+            let old = record_at(ResearchInput { kind: "keywords", target: "cold brew", market: "US", summary_json: "{\"count\":40}", cost_cents: 12 }, "2026-01-01T00:00:00.000Z")?
+            assert old.pruned == 0
+
+            let boundary = record_at(ResearchInput { kind: "backlinks", target: "harbor.example", market: "US", summary_json: "{\"domains\":85}", cost_cents: 25 }, "2026-01-12T00:00:00.000Z")?
+            assert boundary.pruned == 0
+
+            // Writing on 2026-04-10 prunes 2026-01-01 (>90 days) while keeping 2026-01-12 (88 days).
+            let fresh = record_at(ResearchInput { kind: "competitors", target: "harbor.example", market: "US", summary_json: "{\"found\":5}", cost_cents: 18 }, "2026-04-10T12:00:00.000Z")?
+            assert fresh.pruned == 1
+
+            let all = list_recent(.None, 20)?
+            assert all.len() == 2
+            assert all[0].kind == "competitors"
+            assert all[1].kind == "backlinks"
+
+            // Spend over the last 30 days only counts the fresh competitors call
+            assert total_cost_cents_at(30, "2026-04-10T12:00:00.000Z")? == 18
+            assert total_cost_cents_at(90, "2026-04-10T12:00:00.000Z")? == 43
+        }
+    }
+}
+
+test "recent_research returns fresh hits case-insensitively and misses stale or different-market entries" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-research-fresh")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let _first = record_at(ResearchInput { kind: "Keywords", target: "Specialty Coffee", market: "US", summary_json: "{\"vol\":2400}", cost_cents: 10 }, "2026-04-01T10:00:00.000Z")?
+            let _second = record_at(ResearchInput { kind: "keywords", target: "Specialty Coffee", market: "US", summary_json: "{\"vol\":2600}", cost_cents: 10 }, "2026-04-05T10:00:00.000Z")?
+            let _gb = record_at(ResearchInput { kind: "keywords", target: "Specialty Coffee", market: "GB", summary_json: "{\"vol\":900}", cost_cents: 10 }, "2026-04-05T10:00:00.000Z")?
+
+            // 7-day window on 2026-04-10 hits the newest US entry (5 days old)
+            let hit = recent_research_at("keywords", "specialty coffee", "us", 7, "2026-04-10T10:00:00.000Z")?
+            assert hit is .Some(e) && e.summary_json == "{\"vol\":2600}"
+
+            // 3-day window misses (entry is 5 days old)
+            let stale = recent_research_at("keywords", "specialty coffee", "us", 3, "2026-04-10T10:00:00.000Z")?
+            assert stale is .None
+
+            // Different market misses DE, hits GB
+            assert recent_research_at("keywords", "specialty coffee", "de", 30, "2026-04-10T10:00:00.000Z")? is .None
+            let gb_hit = recent_research_at("keywords", "specialty coffee", "gb", 30, "2026-04-10T10:00:00.000Z")?
+            assert gb_hit is .Some(e) && e.summary_json == "{\"vol\":900}"
+
+            // Zero or negative max_age_days always misses
+            assert recent_research_at("keywords", "specialty coffee", "us", 0, "2026-04-05T10:00:00.000Z")? is .None
+
+            // Clock-backed record() + recent_research() round-trip
+            let live = record(ResearchInput { kind: "aeo", target: "harbor.example", market: "US", summary_json: "{\"cited\":4}", cost_cents: 15 })?
+            assert live.entry.id > 0
+            let live_hit = recent_research("aeo", "harbor.example", "US", 7)?
+            assert live_hit is .Some(e) && e.id == live.entry.id
+            assert total_cost_cents(1)? >= 15
+        }
+    }
+}
+
+test "research log validates empty inputs, negative cost, and broken JSON" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-research-invalid")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            core.tables.bring_up()?
+            assert (try record_at(ResearchInput { kind: "", target: "target", market: "US", summary_json: "{}", cost_cents: 0 }, "2026-04-10T10:00:00.000Z")).is_err()
+            assert (try record_at(ResearchInput { kind: "keywords", target: "", market: "US", summary_json: "{}", cost_cents: 0 }, "2026-04-10T10:00:00.000Z")).is_err()
+            assert (try record_at(ResearchInput { kind: "keywords", target: "coffee", market: "US", summary_json: "{}", cost_cents: -5 }, "2026-04-10T10:00:00.000Z")).is_err()
+            assert (try record_at(ResearchInput { kind: "keywords", target: "coffee", market: "US", summary_json: "{not json", cost_cents: 5 }, "2026-04-10T10:00:00.000Z")).is_err()
+        }
+    }
+}

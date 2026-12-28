@@ -1,0 +1,149 @@
+namespace core.seo.cms_change
+
+test "prepare -> diff -> approved atomic apply succeeds and logs human approval in marketing/yes.json" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-cms-apply")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let orig = "<html>\n<head>\n<title>Old Title</title>\n</head>\n<body>\n<p>Welcome</p>\n</body>\n</html>\n"
+        let next = "<html>\n<head>\n<title>Harbor Coffee Roasters | Specialty Beans</title>\n<meta name=\"description\" content=\"Fresh roasted single origin coffee.\">\n</head>\n<body>\n<p>Welcome</p>\n</body>\n</html>\n"
+        std.sys.Fs.make_dir_all("$root/pages")?
+        std.sys.Fs.write("$root/pages/home.html", std.bytes.of_str(orig))?
+
+        let prepared = prepare_file_edit(root, FileEdit { rel_path: "pages/home.html", new_content: next.clone(), reason: "Add SEO meta description and tighten title" })?
+        assert prepared.existed
+        assert !prepared.summary.is_new_file
+        assert prepared.summary.lines_added == 2
+        assert prepared.summary.lines_removed == 1
+        assert prepared.diff.contains("--- a/pages/home.html")
+        assert prepared.diff.contains("+++ b/pages/home.html")
+        assert prepared.diff.contains("-<title>Old Title</title>")
+        assert prepared.diff.contains("+<title>Harbor Coffee Roasters | Specialty Beans</title>")
+        assert prepared.hash_before != prepared.hash_after
+
+        // Empty approval must be refused without touching disk
+        let no_who = (try apply_prepared_edit(root, prepared, "", "looks good")).err()
+        assert no_who is .Some(r) && r.code == "NEEDS_YES"
+        let no_said = (try apply_prepared_edit(root, prepared, "Moiz", "   ")).err()
+        assert no_said is .Some(r) && r.code == "NEEDS_YES"
+        assert std.sys.Fs.read_text("$root/pages/home.html")? == orig
+
+        // Approved apply updates file atomically and records approval in marketing/yes.json
+        let applied = apply_prepared_edit(root, prepared, "Moiz", "approved SEO title update")?
+        assert applied is .Applied { approved_by, said, hash_after, .. }
+            && approved_by == "Moiz"
+            && said == "approved SEO title update"
+            && hash_after == prepared.hash_after
+        assert std.sys.Fs.read_text("$root/pages/home.html")? == next
+
+        let yes_rows = core.yes.all(.Project { root: root.clone() })?
+        assert yes_rows.len() == 1
+        assert yes_rows[0].who == "Moiz"
+        assert yes_rows[0].said == "approved SEO title update"
+        assert yes_rows[0].outcome.contains("Applied edit to pages/home.html")
+
+        // Identical content returns .NoChange without writing a second ledger line
+        let same = prepare_file_edit(root, FileEdit { rel_path: "pages/home.html", new_content: next.clone(), reason: "No-op edit" })?
+        assert same.diff == ""
+        let noop = apply_prepared_edit(root, same, "Moiz", "apply noop")?
+        assert noop is .NoChange { .. }
+        assert core.yes.all(.Project { root: root.clone() })?.len() == 1
+    }
+}
+
+test "optimistic concurrency aborts with .Conflict when target file is modified or deleted between prepare and apply" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-cms-conflict")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let v1 = "<h1>Version 1</h1>\n"
+        let v2_concurrent = "<h1>Edited by someone else</h1>\n"
+        let v2_agent = "<h1>Agent SEO edit</h1>\n"
+        std.sys.Fs.write("$root/index.html", std.bytes.of_str(v1))?
+
+        let prepared = prepare_file_edit(root, FileEdit { rel_path: "index.html", new_content: v2_agent, reason: "Update H1" })?
+
+        // Concurrent modification happens before human approval is applied
+        std.sys.Fs.write("$root/index.html", std.bytes.of_str(v2_concurrent))?
+
+        let res = apply_prepared_edit(root, prepared, "Moiz", "yes apply it")?
+        assert res is .Conflict { expected_hash, actual_hash, message, .. }
+            && expected_hash == prepared.hash_before
+            && actual_hash != prepared.hash_before
+            && message.contains("modified")
+
+        // Concurrent edit must remain untouched on disk
+        assert std.sys.Fs.read_text("$root/index.html")? == v2_concurrent
+        // No approval ledger entry should be written on conflict
+        assert core.yes.all(.Project { root: root.clone() })?.is_empty()
+
+        // Deletion after prepare also reports .Conflict
+        std.sys.Fs.remove("$root/index.html")?
+        let del_res = apply_prepared_edit(root, prepared, "Moiz", "yes apply it")?
+        assert del_res is .Conflict { message, .. } && message.contains("deleted")
+    }
+}
+
+test "creating a new file detects conflict if created concurrently, and succeeds when still absent" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-cms-new")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let prepared = prepare_file_edit(root, FileEdit { rel_path: "public/robots.txt", new_content: "User-agent: *\nAllow: /\n", reason: "Add robots.txt" })?
+        assert !prepared.existed
+        assert prepared.summary.is_new_file
+        assert prepared.summary.lines_added == 2
+
+        // Apply succeeds and creates parent directories atomically
+        let ok = apply_prepared_edit(root, prepared, "Moiz", "ship robots.txt")?
+        assert ok is .Applied { .. }
+        assert std.sys.Fs.read_text("$root/public/robots.txt")? == "User-agent: *\nAllow: /\n"
+
+        // Re-applying the stale create-change now detects .Conflict because the file exists
+        let stale = apply_prepared_edit(root, prepared, "Moiz", "try again")?
+        assert stale is .Conflict { message, .. } && message.contains("created")
+    }
+}
+
+test "path containment rejects traversal, absolute paths, symlinks, encoded paths, and protected internal files" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-cms-escape")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let outside = std.r#test.TempDir.with_prefix("seo-cms-outside")?
+        defer std.r#test.TempDir.close_quiet(move outside)
+        let secret = "${outside.path()}/secret.txt"
+        std.sys.Fs.write(secret, std.bytes.of_str("do not touch"))?
+
+        // Create a symlink inside root pointing outside root
+        let ln_out = ground.programs.run("/bin/ln", ["-s", secret.clone(), "$root/escape.txt"], 5_000, .None)
+        assert ln_out.code == .Some(0)
+
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "../outside.txt", new_content: "x", reason: "bad" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "a/../../outside.txt", new_content: "x", reason: "bad" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "/etc/passwd", new_content: "x", reason: "bad" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "escape.txt", new_content: "x", reason: "bad" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "%2e%2e/secret.txt", new_content: "x", reason: "bad" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "marketing/yes.json", new_content: "{}", reason: "tamper" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: "marketing.db", new_content: "bad", reason: "tamper" })).is_err()
+        assert (try prepare_file_edit(root, FileEdit { rel_path: ".git/config", new_content: "bad", reason: "tamper" })).is_err()
+
+        // Remote CMS target envelope formats cleanly and returns NOT_IMPLEMENTED on local apply
+        let wp = CmsChangeTarget.WordPress { site_id: "site-1", post_id: "42", field: "meta_description" }
+        assert wp.label() == "wordpress:site-1/42#meta_description"
+        let wf = CmsChangeTarget.Webflow { site_id: "wf-1", item_id: "item-9", collection_id: .Some("blog"), field: "seo_title" }
+        assert wf.label() == "webflow:wf-1/blog/item-9#seo_title"
+        let remote_prepared = PreparedChange {
+            id: "abcd1234abcd1234", target: wp, reason: "Update WP meta", existed: true
+            hash_before: "0", hash_after: "1", new_content: "New meta", diff: "", summary: ChangeSummary { bytes_before: 1, bytes_after: 8, lines_before: 1, lines_after: 1, lines_added: 1, lines_removed: 1, is_new_file: false }
+            prepared_at: "2026-04-10T00:00:00.000Z"
+        }
+        assert leaving_of(remote_prepared).what == "cms-edit wordpress:site-1/42#meta_description"
+        let remote_err = (try apply_prepared_edit(root, remote_prepared, "Moiz", "yes")).err()
+        assert remote_err is .Some(r) && r.code == "NOT_IMPLEMENTED" && r.exit == 6
+    }
+}

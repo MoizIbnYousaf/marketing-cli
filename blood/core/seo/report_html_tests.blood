@@ -1,0 +1,226 @@
+namespace core.seo.report_html
+
+priv fn sample_report() -> Report {
+    Report {
+        title: "Harbor Coffee SEO & AEO Brief"
+        site: "harbor.example"
+        generated_at: "2026-04-10"
+        period: "Mar 10 to Apr 10, 2026"
+        verdict_headline: "Organic clicks grew 18% while 14 orphan pages block pricing discovery."
+        verdict_summary: "Fix internal links into /pricing and add FAQ schema to capture 2,400/mo searches at KD 34."
+        metrics: [
+            MetricCard { label: "Organic Clicks", value: "4,820", delta: .Some("+18%"), tone: "good" }
+            MetricCard { label: "Top-3 Local SoLV", value: "44%", delta: .Some("+6%"), tone: "good" }
+            MetricCard { label: "Stops Faults", value: "3", delta: .Some("-2"), tone: "warn" }
+        ]
+        severity: .Some(SeverityCounts { stops: 3, hurts: 11, tidy: 24, fine: 162 })
+        sparklines: [
+            SparklineSeries { title: "Avg Position", unit: "", invert_y: true, labels: ["W1", "W2", "W3", "W4"], values: [11.2, 9.8, 8.4, 7.1] }
+            SparklineSeries { title: "AI Citations", unit: "%", invert_y: false, labels: ["W1", "W2", "W3", "W4"], values: [12.0, 15.5, 19.0, 24.0] }
+        ]
+        rank_grids: [
+            LocalRankGrid {
+                keyword: "specialty coffee roaster"
+                business: "Harbor Coffee"
+                size: 3
+                points: [
+                    RankGridPoint { row: 0, col: 0, rank: .Some(2) }
+                    RankGridPoint { row: 0, col: 1, rank: .Some(4) }
+                    RankGridPoint { row: 0, col: 2, rank: .Some(6) }
+                    RankGridPoint { row: 1, col: 0, rank: .Some(9) }
+                    RankGridPoint { row: 1, col: 1, rank: .Some(1), is_center: true }
+                    RankGridPoint { row: 1, col: 2, rank: .Some(13) }
+                    RankGridPoint { row: 2, col: 0, rank: .Some(18) }
+                    RankGridPoint { row: 2, col: 1, rank: .None }
+                    RankGridPoint { row: 2, col: 2, rank: .Some(3) }
+                ]
+            }
+        ]
+        moves: [
+            Move {
+                title: "Link orphan pricing and hub pages"
+                priority: "P1"
+                impact: "Recovers 14 orphan pages and boosts /pricing from pos 7 to top 3"
+                facts: [
+                    "14 indexable pages have 0 internal inbound links."
+                    "The /pricing page sits at position 7 for specialty coffee subscription (vol 2,400, KD 34)."
+                ]
+                steps: [
+                    "Add contextual links from /blog/brewing-guide to /pricing."
+                    "Include /pricing in the main footer navigation."
+                    "Re-run crawl audit and submit updated URLs via IndexNow."
+                ]
+                why: "Internal PageRank concentrates on pages linked from high-authority guides."
+                table: .Some(Table {
+                    title: "Under-linked targets"
+                    headers: ["URL", "In-Links", "Position", "Volume"]
+                    rows: [
+                        ["/pricing", "1", "7", "2,400"]
+                        ["/subscriptions", "0", "11", "1,600"]
+                    ]
+                    numeric_cols: [1, 2, 3]
+                })
+            }
+            Move {
+                title: "Repair 3 broken internal links"
+                priority: "P2"
+                impact: "Eliminates 404 crawl waste across 3 high-traffic guides"
+                facts: ["3 guides link to /old-menu which returns 404."]
+                steps: ["Update /old-menu links to /menu.", "Add a 301 redirect from /old-menu to /menu."]
+                why: "Broken internal targets waste crawl budget and leak authority."
+            }
+        ]
+        data_tables: [
+            Table {
+                title: "Striking-distance queries"
+                headers: ["Query", "Position", "Impressions", "KD"]
+                rows: [
+                    ["specialty coffee subscription", "7", "4,100", "34"]
+                    ["single origin beans", "9", "2,900", "29"]
+                ]
+                numeric_cols: [1, 2, 3]
+            }
+        ]
+        methodology: [
+            "Site crawl covered 200 URLs using the native compiled Blood crawler."
+            "Local rank grid sampled a 3x3 spherical grid around the storefront."
+        ]
+    }
+}
+
+test "rendered HTML report is self-contained with zero external URLs, strict CSP, print counters, and editorial sections" {
+    let html = render(sample_report())
+
+    // Zero external URLs or scripts
+    assert !html.contains("http://")
+    assert !html.contains("https://")
+    assert !html.contains("<script")
+    assert !html.contains("<link ")
+    assert !html.contains("@import")
+
+    // Strict CSP and print-ready @page counters
+    assert html.contains("default-src 'none'")
+    assert html.contains("@page")
+    assert html.contains("counter(page)")
+    assert html.contains("counter(pages)")
+
+    // Editorial section order: Verdict -> Plan -> Moves -> Data -> Methodology
+    let idx_verdict = ground.text.place(html, "id=\"verdict\"") ?? 999999
+    let idx_plan = ground.text.place(html, "id=\"plan\"") ?? 999999
+    let idx_moves = ground.text.place(html, "id=\"moves\"") ?? 999999
+    let idx_data = ground.text.place(html, "id=\"data\"") ?? 999999
+    let idx_method = ground.text.place(html, "id=\"methodology\"") ?? 999999
+    assert idx_verdict < idx_plan
+    assert idx_plan < idx_moves
+    assert idx_moves < idx_data
+    assert idx_data < idx_method
+
+    // Circled-step .do checklist and collapsible <details> data tables
+    assert html.contains("class=\"do\"")
+    assert html.contains("class=\"step\"")
+    assert html.contains("<details class=\"data-fold\">")
+
+    // Zero em dashes in rendered HTML
+    assert !html.contains("\u{2014}")
+}
+
+test "7-band rank grid SVG, sparkline SVG, and severity bar SVG render valid inline SVG with all 7 color bands" {
+    let grid = sample_report().rank_grids[0]
+    let svg = render_rank_grid_svg(grid)
+    assert svg.starts_with("<svg ")
+    assert svg.ends_with("</svg>")
+    assert !svg.contains("http://")
+    assert svg.contains("SoLV Top 3:")
+    assert svg.contains(">20+<")
+
+    // All 7 color bands appear in the grid and legend
+    for hex in ["#15803d", "#22c55e", "#84cc16", "#eab308", "#f97316", "#ef4444", "#64748b"] {
+        assert svg.contains(hex)
+    }
+    // Center storefront outer halo stroke
+    assert svg.contains("r=\"18\"")
+
+    // Sparkline SVG handles normal and constant/empty series safely
+    let spark = render_sparkline_svg(sample_report().sparklines[0])
+    assert spark.contains("<polyline ")
+    assert spark.contains("<polygon ")
+    let flat = render_sparkline_svg(SparklineSeries { title: "Flat", values: [5.0, 5.0] })
+    assert flat.contains("<polyline ")
+    let empty_spark = render_sparkline_svg(SparklineSeries { title: "Empty", values: [] })
+    assert empty_spark.contains("n/a")
+
+    // Severity breakdown bar SVG
+    let bar = render_severity_bar_svg(SeverityCounts { stops: 3, hurts: 11, tidy: 24, fine: 162 })
+    assert bar.contains("Stops: 3")
+    assert bar.contains("Fine: 162")
+    assert bar.contains("#dc2626")
+}
+
+test "verify_clean_copy accepts faithful prose polish and rejects mutated numbers, dropped URLs, changed moves, and em dashes" {
+    let original = "Move 1: Link orphan pricing pages\nYour site has 14 orphan pages (12.5% of crawl) targeting /pricing and https://harbor.example/hub with KD 34, volume 2,400, position 7, and CPC $4.50.\n\nMove 2: Fix broken links\nRepair 3 links to /old-menu."
+
+    // Safe polish: tighter phrasing, same moves, same URLs, same numbers/KD/vol/pos/currency
+    let good_polish = "Move 1: Link orphan pricing pages\nWe detected 14 orphan pages (12.5% of crawled pages) pointing toward /pricing and https://harbor.example/hub (KD: 34, vol 2,400, rank 7, $4.50 CPC).\n\nMove 2: Fix broken links\nUpdate 3 broken links pointing at /old-menu."
+    let ok_res = verify_clean_copy(original, good_polish)
+    assert ok_res.ok
+    assert ok_res.violations.is_empty()
+    assert_clean_copy(original, good_polish)?
+
+    // Mutated number (14 -> 15) must fail
+    let bad_num = original.replace("14 orphan", "15 orphan")
+    let num_res = verify_clean_copy(original, bad_num)
+    assert !num_res.ok
+    assert num_res.violations.any({ v => v.kind == .TokenDropped && v.token == "14" })
+    assert num_res.violations.any({ v => v.kind == .TokenInvented && v.token == "15" })
+
+    // Mutated KD (KD 34 -> KD 28) must fail
+    let bad_kd = original.replace("KD 34", "KD 28")
+    let kd_res = verify_clean_copy(original, bad_kd)
+    assert !kd_res.ok
+    assert kd_res.violations.any({ v => v.kind == .TokenDropped && v.token == "kd:34" })
+
+    // Mutated percentage (12.5% -> 13%) must fail
+    let bad_pct = original.replace("12.5%", "13%")
+    assert !verify_clean_copy(original, bad_pct).ok
+
+    // Invented hype stat ("3x") must fail
+    let hype = "${good_polish} Expect 3x faster rankings."
+    let hype_res = verify_clean_copy(original, hype)
+    assert !hype_res.ok
+    assert hype_res.violations.any({ v => v.kind == .TokenInvented })
+
+    // Dropped URL (/pricing removed) must fail
+    let bad_url = original.replace("/pricing", "the pricing page")
+    let url_res = verify_clean_copy(original, bad_url)
+    assert !url_res.ok
+    assert url_res.violations.any({ v => v.kind == .UrlChanged && v.token == "/pricing" })
+
+    // Inserted em dash (U+2014) must fail
+    let with_mdash = good_polish.replace("Update 3 broken links", "Update 3 broken links \u{2014} quickly")
+    let mdash_res = verify_clean_copy(original, with_mdash)
+    assert !mdash_res.ok
+    assert mdash_res.violations.any({ v => v.kind == .EmDash })
+
+    // HTML &mdash; entity must also fail
+    let with_entity = good_polish.replace("Update 3 broken links", "Update 3 broken links &mdash; quickly")
+    assert verify_clean_copy(original, with_entity).violations.any({ v => v.kind == .EmDash })
+
+    // Renamed move title must fail
+    let renamed_move = original.replace("Move 2: Fix broken links", "Move 2: Clean up dead URLs")
+    let move_res = verify_clean_copy(original, renamed_move)
+    assert !move_res.ok
+    assert move_res.violations.any({ v => v.kind == .MoveTitleChanged })
+
+    // Dropped move must fail
+    let dropped_move = "Move 1: Link orphan pricing pages\nYour site has 14 orphan pages (12.5% of crawl) targeting /pricing and https://harbor.example/hub with KD 34, volume 2,400, position 7, and CPC $4.50. Repair 3 links to /old-menu."
+    let count_res = verify_clean_copy(original, dropped_move)
+    assert !count_res.ok
+    assert count_res.violations.any({ v => v.kind == .MoveCountChanged })
+
+    // HTML report round-trip: safe prose edit passes, mutated number in rendered HTML fails
+    let rendered = render(sample_report())
+    let html_polish = rendered.replace("Broken internal targets waste crawl budget and leak authority.", "Dead internal links waste crawl budget and dilute authority.")
+    assert verify_clean_copy(rendered, html_polish).ok
+    let html_mutated = rendered.replace("4,820", "5,100")
+    assert !verify_clean_copy(rendered, html_mutated).ok
+}
