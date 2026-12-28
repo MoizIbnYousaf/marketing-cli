@@ -1,0 +1,409 @@
+/// SSR HTML rendering, `mount_ops`, `resume_ops`, and flat CSR `DiffIndex` construction.
+namespace web
+
+/// Renders a `View<Msg>` to an escaped HTML string.
+pub fn View.render_html<Msg>(v: View<Msg>, mode: HtmlMode) -> str {
+    let out = std.bytes.Bytes.new()
+    let idx = diff_build_index(v)
+    render_children_idx(v, idx, ROOT_ID, "", false, mode, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits a full `BWOP` v1 mount batch (for pure SPA mode).
+pub fn View.mount_ops<Msg>(v: View<Msg>, mut ops: OpBuf) {
+    ops.clear_root()
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        emit_create_node(n, n.id, mut ops)
+    }
+    for i in 0..v.attrs.len() {
+        let a = v.attrs[i]
+        if !a.is_prop { emit_attr(a, a.node, mut ops) }
+    }
+    for i in 0..v.bindings.len() {
+        let b = v.bindings[i]
+        ops.bind_event(b.node, b.kind, i.to_u32())
+    }
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        ops.append(n.parent, n.id)
+    }
+    // Emit live DOM props after appending children so `<select>.value` sees its `<option>`s.
+    for i in 0..v.attrs.len() {
+        let a = v.attrs[i]
+        if a.is_prop { emit_attr(a, a.node, mut ops) }
+    }
+}
+
+/// Emits a `BWOP` v1 resume batch adopting SSR-rendered `[data-b]` nodes without recreating them.
+/// Descendants of `ignore_children` elements are left unadopted for external JS widgets.
+pub fn View.resume_ops<Msg>(v: View<Msg>, mut ops: OpBuf) {
+    let max_id: u64 = 0u64
+    for i in 0..v.nodes.len() {
+        let id = v.nodes[i].id.to_u64()
+        if id > max_id { max_id = id }
+    }
+    let skip_kids: Vec<bool> = Vec.with_capacity<bool>(max_id + 1u64)
+    let skipped: Vec<bool> = Vec.with_capacity<bool>(max_id + 1u64)
+    for _ in 0..(max_id + 1u64) {
+        skip_kids.push(false)
+        skipped.push(false)
+    }
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        let id = n.id.to_u64()
+        let pid = n.parent.to_u64()
+        if pid <= max_id && skip_kids[pid] {
+            skipped[id] = true
+            skip_kids[id] = true
+        } else {
+            ops.adopt(n.id)
+            if n.ignore_children { skip_kids[id] = true }
+        }
+    }
+    for i in 0..v.bindings.len() {
+        let b = v.bindings[i]
+        let nid = b.node.to_u64()
+        if nid <= max_id && skipped[nid] { continue }
+        ops.bind_event(b.node, b.kind, i.to_u32())
+    }
+}
+
+priv fn diff_empty_index() -> DiffIndex {
+    DiffIndex {
+        child_off: [0u32, 0u32],
+        children: [],
+        attr_off: [0u32, 0u32],
+        attrs: [],
+        bind_off: [0u32, 0u32],
+        binds: [],
+    }
+}
+
+/// Zero-allocation placeholder `DiffIndex` (for scratch reuse before `diff_build_index_into`).
+priv fn diff_zero_index() -> DiffIndex {
+    DiffIndex {
+        child_off: [],
+        children: [],
+        attr_off: [],
+        attrs: [],
+        bind_off: [],
+        binds: [],
+    }
+}
+
+priv fn diff_reset_zero(mut out: Vec<u32>, n: u64) {
+    out.clear()
+    for _ in 0..n { out.push(0u32) }
+}
+
+priv fn diff_zero_u32(n: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    for _ in 0..n { out.push(0u32) }
+    out
+}
+
+priv fn diff_fill_u32(n: u64, val: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    for _ in 0..n { out.push(val) }
+    out
+}
+
+priv fn diff_build_index<Msg>(v: View<Msg>) -> DiffIndex {
+    diff_build_index_parts(v.nodes.view_of(), v.attrs.view_of(), v.bindings.view_of())
+}
+
+/// Rebuilds `idx` for `v` by clearing and reusing its 6 `Vec`s and `cur` (zero per-row allocs).
+priv fn diff_build_index_into<Msg>(v: View<Msg>, mut idx: DiffIndex, mut cur: Vec<u32>) {
+    let max_id: u64 = 0u64
+    for i in 0..v.nodes.len() {
+        let id = v.nodes[i].id.to_u64()
+        if id > max_id { max_id = id }
+    }
+    let count: u64 = max_id + 1u64
+    diff_reset_zero(mut cur, count)
+
+    diff_reset_zero(mut idx.child_off, count + 1u64)
+    for i in 0..v.nodes.len() {
+        let p = v.nodes[i].parent.to_u64()
+        if p < count { idx.child_off[p + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = idx.child_off[k]
+        idx.child_off[k + 1u64] += idx.child_off[k]
+    }
+    diff_reset_zero(mut idx.children, idx.child_off[count].to_u64())
+    for i in 0..v.nodes.len() {
+        let p = v.nodes[i].parent.to_u64()
+        if p < count {
+            idx.children[cur[p].to_u64()] = i.to_u32()
+            cur[p] += 1u32
+        }
+    }
+
+    diff_reset_zero(mut idx.attr_off, count + 1u64)
+    for i in 0..v.attrs.len() {
+        let n = v.attrs[i].node.to_u64()
+        if n < count { idx.attr_off[n + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = idx.attr_off[k]
+        idx.attr_off[k + 1u64] += idx.attr_off[k]
+    }
+    diff_reset_zero(mut idx.attrs, idx.attr_off[count].to_u64())
+    for i in 0..v.attrs.len() {
+        let n = v.attrs[i].node.to_u64()
+        if n < count {
+            idx.attrs[cur[n].to_u64()] = i.to_u32()
+            cur[n] += 1u32
+        }
+    }
+
+    diff_reset_zero(mut idx.bind_off, count + 1u64)
+    for i in 0..v.bindings.len() {
+        let n = v.bindings[i].node.to_u64()
+        if n < count { idx.bind_off[n + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = idx.bind_off[k]
+        idx.bind_off[k + 1u64] += idx.bind_off[k]
+    }
+    diff_reset_zero(mut idx.binds, idx.bind_off[count].to_u64())
+    for i in 0..v.bindings.len() {
+        let n = v.bindings[i].node.to_u64()
+        if n < count {
+            idx.binds[cur[n].to_u64()] = i.to_u32()
+            cur[n] += 1u32
+        }
+    }
+}
+
+priv fn diff_build_index_parts<Msg>(nodes: [Node], vattrs: [Attr], bindings: [Binding<Msg>]) -> DiffIndex {
+    let max_id: u64 = 0u64
+    for i in 0..nodes.len() {
+        let id = nodes[i].id.to_u64()
+        if id > max_id { max_id = id }
+    }
+    let count: u64 = max_id + 1u64
+    let cur = diff_zero_u32(count)
+
+    let child_off = diff_zero_u32(count + 1u64)
+    for i in 0..nodes.len() {
+        let p = nodes[i].parent.to_u64()
+        if p < count { child_off[p + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = child_off[k]
+        child_off[k + 1u64] += child_off[k]
+    }
+    let children = diff_zero_u32(child_off[count].to_u64())
+    for i in 0..nodes.len() {
+        let p = nodes[i].parent.to_u64()
+        if p < count {
+            children[cur[p].to_u64()] = i.to_u32()
+            cur[p] += 1u32
+        }
+    }
+
+    let attr_off = diff_zero_u32(count + 1u64)
+    for i in 0..vattrs.len() {
+        let n = vattrs[i].node.to_u64()
+        if n < count { attr_off[n + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = attr_off[k]
+        attr_off[k + 1u64] += attr_off[k]
+    }
+    let attrs = diff_zero_u32(attr_off[count].to_u64())
+    for i in 0..vattrs.len() {
+        let n = vattrs[i].node.to_u64()
+        if n < count {
+            attrs[cur[n].to_u64()] = i.to_u32()
+            cur[n] += 1u32
+        }
+    }
+
+    let bind_off = diff_zero_u32(count + 1u64)
+    for i in 0..bindings.len() {
+        let n = bindings[i].node.to_u64()
+        if n < count { bind_off[n + 1u64] += 1u32 }
+    }
+    for k in 0..count {
+        cur[k] = bind_off[k]
+        bind_off[k + 1u64] += bind_off[k]
+    }
+    let binds = diff_zero_u32(bind_off[count].to_u64())
+    for i in 0..bindings.len() {
+        let n = bindings[i].node.to_u64()
+        if n < count {
+            binds[cur[n].to_u64()] = i.to_u32()
+            cur[n] += 1u32
+        }
+    }
+
+    DiffIndex { child_off, children, attr_off, attrs, bind_off, binds }
+}
+
+priv fn render_nodes_idx(
+    nodes: [Node],
+    attrs: [Attr],
+    idx: DiffIndex,
+    parent: u32,
+    parent_tag: str,
+    in_svg: bool,
+    mode: HtmlMode,
+    mut out: std.bytes.Bytes,
+) {
+    let pu = parent.to_u64()
+    let clo = idx.child_off[pu].to_u64()
+    let chi = idx.child_off[pu + 1u64].to_u64()
+    for ck in clo..chi {
+        let n = nodes[idx.children[ck].to_u64()]
+        match n.kind {
+            .RawHtml => {
+                if mode is .Resumable && !in_svg {
+                    out.push_str("<span data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("\">")
+                    out.push_str(n.value)
+                    out.push_str("</span>")
+                } else {
+                    out.push_str(n.value)
+                }
+            }
+            .Text => {
+                if mode is .Resumable && !is_raw_text_tag(parent_tag) {
+                    out.push_str("<!--b:")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("-->")
+                    push_escaped(mut out, n.value)
+                } else {
+                    push_escaped(mut out, n.value)
+                }
+            }
+            .Memo => (),
+            .Element | .Svg => {
+                out.push_byte('<')
+                out.push_str(n.value)
+                if mode is .Resumable {
+                    out.push_str(" data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_byte('"')
+                }
+                let nu = n.id.to_u64()
+                let alo = idx.attr_off[nu].to_u64()
+                let ahi = idx.attr_off[nu + 1u64].to_u64()
+                for ak in alo..ahi {
+                    let a = attrs[idx.attrs[ak].to_u64()]
+                    if a.is_bool {
+                        if !a.is_prop || a.val == "1" {
+                            out.push_byte(' ')
+                            out.push_str(a.name)
+                        }
+                    } else {
+                        out.push_byte(' ')
+                        out.push_str(a.name)
+                        out.push_str("=\"")
+                        push_escaped(mut out, a.val)
+                        out.push_byte('"')
+                    }
+                }
+                out.push_byte('>')
+                if !is_void_tag(n.value) {
+                    let child_svg = in_svg || (n.kind is .Svg)
+                    let child_mode = if n.ignore_children { HtmlMode.Static } else { mode }
+                    render_nodes_idx(nodes, attrs, idx, n.id, n.value, child_svg, child_mode, mut out)
+                    out.push_str("</")
+                    out.push_str(n.value)
+                    out.push_byte('>')
+                }
+            }
+        }
+    }
+}
+
+priv fn render_children_idx<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    parent: u32,
+    parent_tag: str,
+    in_svg: bool,
+    mode: HtmlMode,
+    mut out: std.bytes.Bytes,
+) {
+    let pu = parent.to_u64()
+    let clo = idx.child_off[pu].to_u64()
+    let chi = idx.child_off[pu + 1u64].to_u64()
+    for ck in clo..chi {
+        let n = v.nodes[idx.children[ck].to_u64()]
+        match n.kind {
+            .RawHtml => {
+                if mode is .Resumable && !in_svg {
+                    out.push_str("<span data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("\">")
+                    out.push_str(n.value)
+                    out.push_str("</span>")
+                } else {
+                    out.push_str(n.value)
+                }
+            }
+            .Text => {
+                if mode is .Resumable && !is_raw_text_tag(parent_tag) {
+                    out.push_str("<!--b:")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("-->")
+                    push_escaped(mut out, n.value)
+                } else {
+                    push_escaped(mut out, n.value)
+                }
+            }
+            .Memo => {
+                if n.memo_sub != MEMO_RETAINED {
+                    let si = n.memo_sub.to_u64()
+                    if si < v.memo_subs.len() {
+                        let s = v.memo_subs[si]
+                        let sidx = diff_build_index_parts(s.nodes.view_of(), s.attrs.view_of(), s.bindings.view_of())
+                        render_nodes_idx(s.nodes.view_of(), s.attrs.view_of(), sidx, ROOT_ID, parent_tag, in_svg, mode, mut out)
+                    }
+                }
+            }
+            .Element | .Svg => {
+                out.push_byte('<')
+                out.push_str(n.value)
+                if mode is .Resumable {
+                    out.push_str(" data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_byte('"')
+                }
+                let nu = n.id.to_u64()
+                let alo = idx.attr_off[nu].to_u64()
+                let ahi = idx.attr_off[nu + 1u64].to_u64()
+                for ak in alo..ahi {
+                    let a = v.attrs[idx.attrs[ak].to_u64()]
+                    if a.is_bool {
+                        if !a.is_prop || a.val == "1" {
+                            out.push_byte(' ')
+                            out.push_str(a.name)
+                        }
+                    } else {
+                        out.push_byte(' ')
+                        out.push_str(a.name)
+                        out.push_str("=\"")
+                        push_escaped(mut out, a.val)
+                        out.push_byte('"')
+                    }
+                }
+                out.push_byte('>')
+                if !is_void_tag(n.value) {
+                    let child_svg = in_svg || (n.kind is .Svg)
+                    let child_mode = if n.ignore_children { HtmlMode.Static } else { mode }
+                    render_children_idx(v, idx, n.id, n.value, child_svg, child_mode, mut out)
+                    out.push_str("</")
+                    out.push_str(n.value)
+                    out.push_byte('>')
+                }
+            }
+        }
+    }
+}

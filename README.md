@@ -76,17 +76,18 @@ It names the skill and the part of it to read, the command, the place in Studio,
 
 ## Studio
 
-Studio is the window on all of it. It runs natively on your computer: as a native macOS desktop window (`mktg studio`), as a unified full-pixel Retina native Rex 1.1 custom block (`com.moiz.mktg.studio`, plus the detached layout helper `com.moiz.mktg.door`), or as a standalone terminal pane (`mktg studio --rex`) on Rex 1.0.1 and Linux:
+Studio is the window on all of it. It runs from the same single-source Blood screens everywhere: as a native macOS desktop window (`mktg studio`), as a unified full-pixel Retina native Rex 1.1 custom block (`com.moiz.mktg.studio`, plus the detached layout helper `com.moiz.mktg.door`), as a standalone terminal pane (`mktg studio --rex`), and as a live local Browser Studio at `http://localhost:<port>` powered by pure Blood (`blood-web`, zero Node, zero Vite, zero custom user JS):
 
 ```bash
 mktg studio
 ```
 
+- **Browser vs terminal Studio:** `mktg studio --json` returns both entry ways (`entryWays.browser` for the live browser URL and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal Studio and `mktg studio do`). Both can be open at the same time and stay in live sync within 1 second while each browser tab keeps its own page, scroll position, and viewport. No skill requires a browser. Pick terminal or native Studio for human-only yes gates (approvals, publishing, sending, spending, deletes, account connections, and secret keys), which the browser refuses server-side (`403 TERMINAL_ONLY`) and hands off to terminal/native Studio. Pick the browser URL when you want a local web tab to review, filter, scrub video, inspect `/made` pages, or edit drafts alongside terminal Studio.
 - **Rex 1.1 native custom block:** Run `mktg setup-rex` and add `require("mktg")` to `~/.config/rex/init.lua` to open full-pixel Marketing Studio directly inside any Rex pane (`com.moiz.mktg.studio`) with file drops, live navigation RPCs, and state restore across plugin restarts. Standalone `mktg studio --rex` stays available for Rex 1.0.1 and terminals outside Rex, falling back automatically to the built-in text reader without Kitty graphics.
 - **High-speed video engine:** Review Stage and Made for you play videos smoothly inside both native and full-pixel Rex panes using runtime in-process decode (`dlopen(libav*)` when present, `ffmpeg` fallback), direct `z=0` video compositing, hover storyboard scrubbing, waveform preview, and a live telemetry HUD (`I`).
 - **Synced remote `/audio` companion:** When reviewing video inside a remote or headless Rex pane, open `http://127.0.0.1:<port>/audio` (directly or over Tailscale/port-forward on a phone or laptop) for clock-synced audio playback (`/api/time`, `/api/video/sync`, `?track=audio`).
 
-Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken). Check `GET /api/health` for readiness; native-only builds without a separate web UI bundle return HTTP `503` on `GET /` while `/audio`, `/api/*`, native windows, and full-pixel Rex panes run normally. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
+Ctrl+C stops a foreground session. Studio's local HTTP server listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken), serving live Browser Studio at `/` alongside `/api/*` and `/audio`. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
 
 <table>
 <tr>
@@ -442,7 +443,7 @@ The first line reports `0.13.0`.
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. Native-only builds return HTTP `200` on `/api/health` and `503` on `GET /` (no separate web SPA bundle); if you override `MKTG_CLI_ROOT`, point it to a package directory containing `skills-manifest.json`. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
+Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. Both `/api/health` and the live pure-Blood Browser Studio at `/` return HTTP `200` with zero Node or separate web build; if you override `MKTG_CLI_ROOT`, point it to a package directory containing `skills-manifest.json`. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
 
 ## Architecture
 

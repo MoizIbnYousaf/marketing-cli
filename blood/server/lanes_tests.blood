@@ -56,7 +56,7 @@ test "what stops a post is answered at once, and so is a yes, while everything t
         errdefer bound.close()
         let port = bound.port()
         provide {
-            http.SseHub.Memory(http.SseHubConfig {}), http.Ticker.None, http.PipeLane.None, server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port }, std.Redacted.new<str>(TOKEN.clone()))
+            http.SseHub.Memory(http.SseHubConfig {}), http.Ticker.None, http.PipeLane.None, server.live.Audience.Kept, server.near.Near.Nobody, server.browser.Host.None, server.guard.Door.With(server.guard.At { port }, std.Redacted.new<str>(TOKEN.clone()))
             ground.db.Db.Open(database.clone()), server.live.Screens, core.Place.At(project.clone(), project.clone()), Gate.Shut, SlowMktg
             core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, server.send.Outside, server.limit.Limit.Kept, server.bell.Bell.Of(handle), server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept
             server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut

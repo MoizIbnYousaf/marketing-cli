@@ -1,0 +1,538 @@
+/// `BWC2` v1 -- compact binary Canvas 2D command buffer applied by
+/// `js/blood-canvas2d.js` through the `OP_CMD`/`CMD_CANVAS2D` capability hook.
+///
+/// Frame layout (little-endian):
+///   0..4   magic   "BWC2" (0x42, 0x57, 0x43, 0x32)
+///   4..6   version u16 (1)
+///   6..8   flags   u16 (0)
+///   8..12  ops_len u32
+///   12..16 data_len u32
+///   16..   ops bytes (1-byte opcode + operands)
+///   ...    data arena (UTF-8 strings + raw RGBA pixel blobs)
+namespace web
+
+pub const C2D_VERSION: u16 = 1u16
+
+pub const C2D_OP_SIZE: u8 = 1u8
+pub const C2D_OP_CLEAR_RECT: u8 = 2u8
+pub const C2D_OP_FILL_RECT: u8 = 3u8
+pub const C2D_OP_STROKE_RECT: u8 = 4u8
+pub const C2D_OP_BEGIN_PATH: u8 = 5u8
+pub const C2D_OP_CLOSE_PATH: u8 = 6u8
+pub const C2D_OP_MOVE_TO: u8 = 7u8
+pub const C2D_OP_LINE_TO: u8 = 8u8
+pub const C2D_OP_QUAD_TO: u8 = 9u8
+pub const C2D_OP_BEZIER_TO: u8 = 10u8
+pub const C2D_OP_ARC: u8 = 11u8
+pub const C2D_OP_ELLIPSE: u8 = 12u8
+pub const C2D_OP_RECT: u8 = 13u8
+pub const C2D_OP_ROUND_RECT: u8 = 14u8
+pub const C2D_OP_FILL: u8 = 15u8
+pub const C2D_OP_STROKE: u8 = 16u8
+pub const C2D_OP_CLIP: u8 = 17u8
+pub const C2D_OP_SAVE: u8 = 18u8
+pub const C2D_OP_RESTORE: u8 = 19u8
+pub const C2D_OP_TRANSLATE: u8 = 20u8
+pub const C2D_OP_ROTATE: u8 = 21u8
+pub const C2D_OP_SCALE: u8 = 22u8
+pub const C2D_OP_SET_TRANSFORM: u8 = 23u8
+pub const C2D_OP_RESET_TRANSFORM: u8 = 24u8
+pub const C2D_OP_FILL_RGBA: u8 = 25u8
+pub const C2D_OP_STROKE_RGBA: u8 = 26u8
+pub const C2D_OP_FILL_STYLE: u8 = 27u8
+pub const C2D_OP_STROKE_STYLE: u8 = 28u8
+pub const C2D_OP_LINE_WIDTH: u8 = 29u8
+pub const C2D_OP_LINE_CAP: u8 = 30u8
+pub const C2D_OP_LINE_JOIN: u8 = 31u8
+pub const C2D_OP_LINE_DASH: u8 = 32u8
+pub const C2D_OP_ALPHA: u8 = 33u8
+pub const C2D_OP_COMPOSITE: u8 = 34u8
+pub const C2D_OP_FONT: u8 = 35u8
+pub const C2D_OP_TEXT_ALIGN: u8 = 36u8
+pub const C2D_OP_TEXT_BASELINE: u8 = 37u8
+pub const C2D_OP_FILL_TEXT: u8 = 38u8
+pub const C2D_OP_STROKE_TEXT: u8 = 39u8
+pub const C2D_OP_SHADOW: u8 = 40u8
+pub const C2D_OP_LINEAR_GRAD_FILL: u8 = 41u8
+pub const C2D_OP_RADIAL_GRAD_FILL: u8 = 42u8
+pub const C2D_OP_PUT_RGBA: u8 = 43u8
+pub const C2D_OP_OFFSCREEN_BEGIN: u8 = 44u8
+pub const C2D_OP_OFFSCREEN_END: u8 = 45u8
+pub const C2D_OP_DRAW_OFFSCREEN: u8 = 46u8
+pub const C2D_OP_FILL_RECTS_BATCH: u8 = 47u8
+pub const C2D_OP_TRANSFORM: u8 = 48u8
+pub const C2D_OP_LINEAR_GRAD_STOPS: u8 = 49u8
+pub const C2D_OP_RADIAL_GRAD_STOPS: u8 = 50u8
+
+/// Reusable encoder for `BWC2` v1 command buffers.
+pub struct Canvas2d {
+    priv ops: std.bytes.Bytes
+    priv data: std.bytes.Bytes
+    pub count: u32
+}
+
+pub fn Canvas2d.new() -> Canvas2d {
+    Canvas2d {
+        ops: std.bytes.Bytes.new(),
+        data: std.bytes.Bytes.new(),
+        count: 0u32,
+    }
+}
+
+pub fn Canvas2d.clear(mut c: Canvas2d) {
+    c.ops.clear()
+    c.data.clear()
+    c.count = 0u32
+}
+
+pub fn Canvas2d.is_empty(c: Canvas2d) -> bool { c.count == 0u32 }
+
+pub fn Canvas2d.encoded_len(c: Canvas2d) -> u64 {
+    16u64 + c.ops.len() + c.data.len()
+}
+
+priv fn c2d_var(mut c: Canvas2d, val: u32) {
+    let v: u32 = val
+    while v >= 128u32 {
+        c.ops.push_byte(((v & 127u32) | 128u32).to_u8())
+        v = v >> 7u32
+    }
+    c.ops.push_byte(v.to_u8())
+}
+
+priv fn c2d_f(mut c: Canvas2d, v: f32) {
+    c.ops.push_u32_le(std.f32.to_bits(v))
+}
+
+priv fn c2d_xy(mut c: Canvas2d, x: f32, y: f32) {
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+}
+
+priv fn c2d_rect4(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32) {
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    c2d_f(mut c, w)
+    c2d_f(mut c, h)
+}
+
+priv fn c2d_str_ref(mut c: Canvas2d, s: str) {
+    let off = c.data.len().to_u32()
+    let len = s.len().to_u32()
+    c.data.push_str(s)
+    c2d_var(mut c, off)
+    c2d_var(mut c, len)
+}
+
+pub fn Canvas2d.size(mut c: Canvas2d, css_w: f32, css_h: f32, dpr: f32) {
+    c.ops.push_byte(C2D_OP_SIZE)
+    c2d_f(mut c, css_w)
+    c2d_f(mut c, css_h)
+    c2d_f(mut c, dpr)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.clear_rect(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32) {
+    c.ops.push_byte(C2D_OP_CLEAR_RECT)
+    c2d_rect4(mut c, x, y, w, h)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill_rect(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32) {
+    c.ops.push_byte(C2D_OP_FILL_RECT)
+    c2d_rect4(mut c, x, y, w, h)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.stroke_rect(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32) {
+    c.ops.push_byte(C2D_OP_STROKE_RECT)
+    c2d_rect4(mut c, x, y, w, h)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.begin_path(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_BEGIN_PATH)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.close_path(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_CLOSE_PATH)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.move_to(mut c: Canvas2d, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_MOVE_TO)
+    c2d_xy(mut c, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.line_to(mut c: Canvas2d, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_LINE_TO)
+    c2d_xy(mut c, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.quad_to(mut c: Canvas2d, cx: f32, cy: f32, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_QUAD_TO)
+    c2d_rect4(mut c, cx, cy, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.bezier_to(mut c: Canvas2d, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_BEZIER_TO)
+    c2d_f(mut c, c1x)
+    c2d_f(mut c, c1y)
+    c2d_f(mut c, c2x)
+    c2d_f(mut c, c2y)
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.arc(mut c: Canvas2d, x: f32, y: f32, r: f32, start: f32, end: f32, ccw: bool) {
+    c.ops.push_byte(C2D_OP_ARC)
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    c2d_f(mut c, r)
+    c2d_f(mut c, start)
+    c2d_f(mut c, end)
+    c.ops.push_byte(if ccw { 1u8 } else { 0u8 })
+    c.count += 1u32
+}
+
+pub fn Canvas2d.ellipse(
+    mut c: Canvas2d, x: f32, y: f32, rx: f32, ry: f32, rot: f32, start: f32, end: f32, ccw: bool
+) {
+    c.ops.push_byte(C2D_OP_ELLIPSE)
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    c2d_f(mut c, rx)
+    c2d_f(mut c, ry)
+    c2d_f(mut c, rot)
+    c2d_f(mut c, start)
+    c2d_f(mut c, end)
+    c.ops.push_byte(if ccw { 1u8 } else { 0u8 })
+    c.count += 1u32
+}
+
+pub fn Canvas2d.rect(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32) {
+    c.ops.push_byte(C2D_OP_RECT)
+    c2d_rect4(mut c, x, y, w, h)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.round_rect(mut c: Canvas2d, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    c.ops.push_byte(C2D_OP_ROUND_RECT)
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    c2d_f(mut c, w)
+    c2d_f(mut c, h)
+    c2d_f(mut c, r)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_FILL)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.stroke(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_STROKE)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.clip(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_CLIP)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.save(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_SAVE)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.restore(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_RESTORE)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.translate(mut c: Canvas2d, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_TRANSLATE)
+    c2d_xy(mut c, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.rotate(mut c: Canvas2d, rad: f32) {
+    c.ops.push_byte(C2D_OP_ROTATE)
+    c2d_f(mut c, rad)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.scale(mut c: Canvas2d, sx: f32, sy: f32) {
+    c.ops.push_byte(C2D_OP_SCALE)
+    c2d_xy(mut c, sx, sy)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.set_transform(mut c: Canvas2d, a: f32, b: f32, dd: f32, e: f32, ff: f32, g: f32) {
+    c.ops.push_byte(C2D_OP_SET_TRANSFORM)
+    c2d_f(mut c, a)
+    c2d_f(mut c, b)
+    c2d_f(mut c, dd)
+    c2d_f(mut c, e)
+    c2d_f(mut c, ff)
+    c2d_f(mut c, g)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.transform(mut c: Canvas2d, a: f32, b: f32, dd: f32, e: f32, ff: f32, g: f32) {
+    c.ops.push_byte(C2D_OP_TRANSFORM)
+    c2d_f(mut c, a)
+    c2d_f(mut c, b)
+    c2d_f(mut c, dd)
+    c2d_f(mut c, e)
+    c2d_f(mut c, ff)
+    c2d_f(mut c, g)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.reset_transform(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_RESET_TRANSFORM)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill_rgba(mut c: Canvas2d, r: u8, g: u8, b: u8, a: f32) {
+    c.ops.push_byte(C2D_OP_FILL_RGBA)
+    c.ops.push_byte(r)
+    c.ops.push_byte(g)
+    c.ops.push_byte(b)
+    c2d_f(mut c, a)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.stroke_rgba(mut c: Canvas2d, r: u8, g: u8, b: u8, a: f32) {
+    c.ops.push_byte(C2D_OP_STROKE_RGBA)
+    c.ops.push_byte(r)
+    c.ops.push_byte(g)
+    c.ops.push_byte(b)
+    c2d_f(mut c, a)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill_style(mut c: Canvas2d, css: str) {
+    c.ops.push_byte(C2D_OP_FILL_STYLE)
+    c2d_str_ref(mut c, css)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.stroke_style(mut c: Canvas2d, css: str) {
+    c.ops.push_byte(C2D_OP_STROKE_STYLE)
+    c2d_str_ref(mut c, css)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.line_width(mut c: Canvas2d, w: f32) {
+    c.ops.push_byte(C2D_OP_LINE_WIDTH)
+    c2d_f(mut c, w)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.line_cap(mut c: Canvas2d, cap: u8) {
+    c.ops.push_byte(C2D_OP_LINE_CAP)
+    c.ops.push_byte(cap)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.line_join(mut c: Canvas2d, join: u8) {
+    c.ops.push_byte(C2D_OP_LINE_JOIN)
+    c.ops.push_byte(join)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.line_dash(mut c: Canvas2d, a: f32, b: f32) {
+    c.ops.push_byte(C2D_OP_LINE_DASH)
+    c2d_xy(mut c, a, b)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.alpha(mut c: Canvas2d, a: f32) {
+    c.ops.push_byte(C2D_OP_ALPHA)
+    c2d_f(mut c, a)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.composite(mut c: Canvas2d, op: str) {
+    c.ops.push_byte(C2D_OP_COMPOSITE)
+    c2d_str_ref(mut c, op)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.font(mut c: Canvas2d, spec: str) {
+    c.ops.push_byte(C2D_OP_FONT)
+    c2d_str_ref(mut c, spec)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.text_align(mut c: Canvas2d, a: u8) {
+    c.ops.push_byte(C2D_OP_TEXT_ALIGN)
+    c.ops.push_byte(a)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.text_baseline(mut c: Canvas2d, b: u8) {
+    c.ops.push_byte(C2D_OP_TEXT_BASELINE)
+    c.ops.push_byte(b)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill_text(mut c: Canvas2d, text: str, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_FILL_TEXT)
+    c2d_str_ref(mut c, text)
+    c2d_xy(mut c, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.stroke_text(mut c: Canvas2d, text: str, x: f32, y: f32) {
+    c.ops.push_byte(C2D_OP_STROKE_TEXT)
+    c2d_str_ref(mut c, text)
+    c2d_xy(mut c, x, y)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.shadow(mut c: Canvas2d, blur: f32, ox: f32, oy: f32, color: str) {
+    c.ops.push_byte(C2D_OP_SHADOW)
+    c2d_f(mut c, blur)
+    c2d_f(mut c, ox)
+    c2d_f(mut c, oy)
+    c2d_str_ref(mut c, color)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.linear_grad_fill(
+    mut c: Canvas2d, x0: f32, y0: f32, x1: f32, y1: f32, c0: str, c1: str
+) {
+    c.ops.push_byte(C2D_OP_LINEAR_GRAD_FILL)
+    c2d_rect4(mut c, x0, y0, x1, y1)
+    c2d_str_ref(mut c, c0)
+    c2d_str_ref(mut c, c1)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.radial_grad_fill(
+    mut c: Canvas2d, x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32, c0: str, c1: str
+) {
+    c.ops.push_byte(C2D_OP_RADIAL_GRAD_FILL)
+    c2d_f(mut c, x0)
+    c2d_f(mut c, y0)
+    c2d_f(mut c, r0)
+    c2d_f(mut c, x1)
+    c2d_f(mut c, y1)
+    c2d_f(mut c, r1)
+    c2d_str_ref(mut c, c0)
+    c2d_str_ref(mut c, c1)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.put_rgba(mut c: Canvas2d, x: u32, y: u32, w: u32, h: u32, rgba: [u8]) {
+    c.ops.push_byte(C2D_OP_PUT_RGBA)
+    c2d_var(mut c, x)
+    c2d_var(mut c, y)
+    c2d_var(mut c, w)
+    c2d_var(mut c, h)
+    let off = c.data.len().to_u32()
+    let len = rgba.len().to_u32()
+    c.data.push_bytes(rgba)
+    c2d_var(mut c, off)
+    c2d_var(mut c, len)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.offscreen_begin(mut c: Canvas2d, slot: u32, w: u32, h: u32) {
+    c.ops.push_byte(C2D_OP_OFFSCREEN_BEGIN)
+    c2d_var(mut c, slot)
+    c2d_var(mut c, w)
+    c2d_var(mut c, h)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.offscreen_end(mut c: Canvas2d) {
+    c.ops.push_byte(C2D_OP_OFFSCREEN_END)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.draw_offscreen(mut c: Canvas2d, slot: u32, dx: f32, dy: f32, dw: f32, dh: f32) {
+    c.ops.push_byte(C2D_OP_DRAW_OFFSCREEN)
+    c2d_var(mut c, slot)
+    c2d_rect4(mut c, dx, dy, dw, dh)
+    c.count += 1u32
+}
+
+pub fn Canvas2d.fill_rects_batch(mut c: Canvas2d, xywh: [f32]) {
+    c.ops.push_byte(C2D_OP_FILL_RECTS_BATCH)
+    let n = xywh.len() / 4u64
+    c2d_var(mut c, n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        let base = i * 4u64
+        c2d_f(mut c, xywh[base])
+        c2d_f(mut c, xywh[base + 1u64])
+        c2d_f(mut c, xywh[base + 2u64])
+        c2d_f(mut c, xywh[base + 3u64])
+        i += 1u64
+    }
+    c.count += 1u32
+}
+
+pub fn Canvas2d.linear_grad_stops(
+    mut c: Canvas2d, x0: f32, y0: f32, x1: f32, y1: f32, stops: [f32]
+) {
+    c.ops.push_byte(C2D_OP_LINEAR_GRAD_STOPS)
+    c2d_f(mut c, x0)
+    c2d_f(mut c, y0)
+    c2d_f(mut c, x1)
+    c2d_f(mut c, y1)
+    let n = stops.len() / 5u64
+    c2d_var(mut c, n.to_u32())
+    let i: u64 = 0u64
+    while i < n * 5u64 {
+        c2d_f(mut c, stops[i])
+        i += 1u64
+    }
+    c.count += 1u32
+}
+
+pub fn Canvas2d.radial_grad_stops(
+    mut c: Canvas2d, x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32, stops: [f32]
+) {
+    c.ops.push_byte(C2D_OP_RADIAL_GRAD_STOPS)
+    c2d_f(mut c, x0)
+    c2d_f(mut c, y0)
+    c2d_f(mut c, r0)
+    c2d_f(mut c, x1)
+    c2d_f(mut c, y1)
+    c2d_f(mut c, r1)
+    let n = stops.len() / 5u64
+    c2d_var(mut c, n.to_u32())
+    let i: u64 = 0u64
+    while i < n * 5u64 {
+        c2d_f(mut c, stops[i])
+        i += 1u64
+    }
+    c.count += 1u32
+}
+
+/// Returns an owned `Vec<u8>` containing the framed `BWC2` v1 buffer.
+pub fn Canvas2d.to_vec(c: Canvas2d) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(c.encoded_len())
+    out.push_byte(0x42u8)
+    out.push_byte(0x57u8)
+    out.push_byte(0x43u8)
+    out.push_byte(0x32u8)
+    out.push_u16_le(C2D_VERSION)
+    out.push_u16_le(0u16)
+    out.push_u32_le(c.ops.len().to_u32())
+    out.push_u32_le(c.data.len().to_u32())
+    out.push_bytes(c.ops.view_of())
+    out.push_bytes(c.data.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}

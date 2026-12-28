@@ -1,0 +1,240 @@
+/// Prefix/suffix edge pairing and O(M log M) LIS placement helpers for `Reconciler`.
+namespace web
+
+priv fn diff_can_pair_prefix(a: Node, b: Node) -> bool {
+    if a.kind is .Memo || b.kind is .Memo {
+        return (a.kind is .Memo) && (b.kind is .Memo) && a.memo_key == b.memo_key
+    }
+    a.key == b.key && same_node_shape(a, b)
+}
+
+priv fn diff_can_pair_suffix(a: Node, b: Node) -> bool {
+    if a.kind is .Memo || b.kind is .Memo {
+        return (a.kind is .Memo) && (b.kind is .Memo) && a.memo_key == b.memo_key
+    }
+    !a.key.is_empty() && a.key == b.key && same_node_shape(a, b)
+}
+
+/// Returns `in_lis` of length `matched.len()`, marking one longest strictly increasing
+/// subsequence over entries `< sentinel` (newly created entries equal `sentinel`).
+priv fn diff_compute_lis(matched: [u64], sentinel: u64) -> Vec<bool> {
+    let mlen = matched.len()
+    let in_lis: Vec<bool> = Vec.with_capacity<bool>(mlen)
+    let ordered: bool = true
+    let has_prev: bool = false
+    let prev_v: u64 = 0u64
+    for i in 0..mlen {
+        let m = matched[i]
+        if m < sentinel {
+            if has_prev && m <= prev_v { ordered = false }
+            prev_v = m
+            has_prev = true
+            in_lis.push(true)
+        } else {
+            in_lis.push(false)
+        }
+    }
+    if ordered { return in_lis }
+
+    for i in 0..mlen { in_lis[i] = false }
+    let tails: Vec<u64> = []
+    let prev_idx: Vec<u64> = Vec.with_capacity<u64>(mlen)
+    for _ in 0..mlen { prev_idx.push(mlen) }
+
+    for i in 0..mlen {
+        let m = matched[i]
+        if m >= sentinel { continue }
+        let lo: u64 = 0u64
+        let hi: u64 = tails.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2u64
+            if matched[tails[mid]] < m { lo = mid + 1u64 }
+            else { hi = mid }
+        }
+        if lo > 0u64 { prev_idx[i] = tails[lo - 1u64] }
+        if lo == tails.len() { tails.push(i) }
+        else { tails[lo] = i }
+    }
+
+    if !tails.is_empty() {
+        let cur: u64 = tails[tails.len() - 1u64]
+        while cur < mlen {
+            in_lis[cur] = true
+            cur = prev_idx[cur]
+        }
+    }
+    in_lis
+}
+
+/// Reconciles the unmatched middle slice `prev[s..pe)` against `next[s..ne)`.
+priv fn reconcile_middle<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    plo: u64,
+    plen: u64,
+    nlo: u64,
+    nlen: u64,
+    s: u64,
+    pe: u64,
+    ne: u64,
+    parent_did: u32,
+    mut ops: OpBuf,
+) {
+    let pm = pe - s
+    let nm = ne - s
+    let p_used: Vec<bool> = Vec.with_capacity<bool>(pm)
+    for _ in 0..pm { p_used.push(false) }
+
+    // For keyed middle slices > 8 children, build key -> prev index maps once (O(N) matching).
+    let key_map = Map.new<str, u64>()
+    let memo_map = Map.new<u64, u64>()
+    let use_keys: bool = false
+    let use_memos: bool = false
+    if pm > 8u64 {
+        let unique: bool = true
+        let memo_unique: bool = true
+        for i in s..pe {
+            let pi = pidx.children[plo + i].to_u64()
+            let pn = prev.nodes[pi]
+            if pn.kind is .Memo {
+                if memo_unique {
+                    if memo_map.contains(pn.memo_key) {
+                        memo_unique = false
+                    } else {
+                        memo_map.insert(pn.memo_key, i)
+                        use_memos = true
+                    }
+                }
+            } else if unique && !pn.key.is_empty() {
+                if key_map.contains(pn.key) {
+                    unique = false
+                } else {
+                    key_map.insert(pn.key.clone(), i)
+                    use_keys = true
+                }
+            }
+        }
+        if !unique { use_keys = false }
+        if !memo_unique { use_memos = false }
+    }
+
+    let matched: Vec<u64> = Vec.with_capacity<u64>(nm)
+    let matched_count: u64 = 0u64
+    let unkeyed_cursor: u64 = s
+
+    for j in s..ne {
+        let ni = nidx.children[nlo + j].to_u64()
+        let nn = next.nodes[ni]
+        let found: u64 = plen
+        if nn.kind is .Memo {
+            if use_memos {
+                match memo_map.lookup(nn.memo_key) {
+                    .Some(mi) => {
+                        if !p_used[mi - s] { found = mi }
+                    }
+                    .None => { found = plen }
+                }
+            } else {
+                for i in s..pe {
+                    if !p_used[i - s] {
+                        let pi = pidx.children[plo + i].to_u64()
+                        let pn = prev.nodes[pi]
+                        if (pn.kind is .Memo) && pn.memo_key == nn.memo_key {
+                            found = i
+                            break
+                        }
+                    }
+                }
+            }
+        } else if !nn.key.is_empty() {
+            if use_keys {
+                match key_map.lookup(nn.key) {
+                    .Some(mi) => {
+                        let pi = pidx.children[plo + mi].to_u64()
+                        if !p_used[mi - s] && same_node_shape(prev.nodes[pi], nn) {
+                            found = mi
+                        }
+                    }
+                    .None => { found = plen }
+                }
+            } else {
+                for i in s..pe {
+                    if !p_used[i - s] {
+                        let pi = pidx.children[plo + i].to_u64()
+                        let pn = prev.nodes[pi]
+                        if pn.key == nn.key && same_node_shape(pn, nn) {
+                            found = i
+                            break
+                        }
+                    }
+                }
+            }
+        } else {
+            while unkeyed_cursor < pe {
+                let pi = pidx.children[plo + unkeyed_cursor].to_u64()
+                if !p_used[unkeyed_cursor - s] && prev.nodes[pi].key.is_empty() && !(prev.nodes[pi].kind is .Memo) {
+                    break
+                }
+                unkeyed_cursor += 1u64
+            }
+            if unkeyed_cursor < pe {
+                let pi = pidx.children[plo + unkeyed_cursor].to_u64()
+                if same_node_shape(prev.nodes[pi], nn) {
+                    found = unkeyed_cursor
+                }
+                unkeyed_cursor += 1u64
+            }
+        }
+        if found < plen {
+            p_used[found - s] = true
+            matched_count += 1u64
+        }
+        matched.push(found)
+    }
+
+    // Full disjoint replacement: clear in one op, then create + append left-to-right.
+    if s == 0u64 && pe == plen && matched_count == 0u64 && plen >= 2u64 {
+        memo_free_range(prev, pidx, prev_ids, plo, plo + plen, mut st, mut mc)
+        ops.clear_children(parent_did)
+        create_batch(next, nidx, nlo, nlo + nlen, parent_did, 0u32, mut st, mut mc, mut ops)
+        return
+    }
+
+    for i in s..pe {
+        if !p_used[i - s] {
+            let pi = pidx.children[plo + i].to_u64()
+            memo_free_subtree(prev, pidx, prev_ids, pi, mut st, mut mc)
+            ops.remove(prev_ids[pi])
+        }
+    }
+
+    for off in 0..nm {
+        let ni = nidx.children[nlo + s + off].to_u64()
+        let m = matched[off]
+        if m < plen {
+            let pi = pidx.children[plo + m].to_u64()
+            patch_matched_node(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, pi, ni, parent_did, mut ops)
+        } else {
+            let _ = create_subtree(next, nidx, ni, mut st, mut mc, mut ops)
+        }
+    }
+
+    let in_lis = diff_compute_lis(matched.view_of(), plen)
+    let anchor: u32 = if ne < nlen { st.ids[nidx.children[nlo + ne].to_u64()] } else { 0u32 }
+    let k: u64 = nm
+    while k > 0u64 {
+        k -= 1u64
+        let did = st.ids[nidx.children[nlo + s + k].to_u64()]
+        if matched[k] == plen || !in_lis[k] {
+            if anchor == 0u32 { ops.append(parent_did, did) }
+            else { ops.insert_before(parent_did, did, anchor) }
+        }
+        anchor = did
+    }
+}

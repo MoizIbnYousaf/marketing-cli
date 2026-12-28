@@ -57,6 +57,8 @@ When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studi
    - `sidebar '{"visible":false}'` and `theme '{"theme":"night"}'` adjust chrome and theme (`auto`, `night`, `day`).
 3. **Human-only gate:** Approvals, publishing, sending, spending, deleting, and disconnecting are never exposed over block RPC. Use `highlight`, `video`, and `snapshot` to present and verify work; only the person clicks Yes.
 
+**Browser vs terminal Studio:** `mktg studio --json` names both entry ways (`entryWays.browser` for the live local browser Studio at `http://localhost:<port>`, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal/Rex panes and `mktg studio do`). No skill requires a browser. Pick terminal/native Studio or `mktg studio do` for scripts, approvals, publishing, spending, deletes, account sign-ins, and secret env changes (the browser refuses those server-side with a terminal handoff); pick the browser URL when the person wants to inspect, filter, or edit drafts in a browser tab synced live with terminal Studio.
+
 ## The loop
 
 The step from the area `plan` is the growth loop. `mktg grow --json` gives it: `say` is the line to open with, `do` is your work, `ask` is what only the owner knows. Save the answer with `next.command` and real values, and you get the step after it. Go on until it is the owner's turn or the step is `wait`.

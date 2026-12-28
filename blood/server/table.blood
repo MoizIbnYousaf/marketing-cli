@@ -9,6 +9,33 @@ pub shareable extern service Inside {
     fn size() -> u64 = "studio_api_size"
     fn in_page_start() -> u64 = "studio_api_in_page_start"
     fn in_page_size() -> u64 = "studio_api_in_page_size"
+    fn web_asset_start(idx: u32) -> u64 = "studio_api_web_asset_start"
+    fn web_asset_size(idx: u32) -> u64 = "studio_api_web_asset_size"
+}
+
+/// Embedded Browser Studio static assets (`blood-dom.min.js`, `studio-bridge.wasm`, and the 10 Studio TTF fonts).
+pub fn web_asset(name: str) -> Option<(Vec<u8>, str)> needs { ground.cmem.CMemory, Inside } {
+    let (idx, mime): (u32, str) = match name {
+        "blood-dom.min.js" => (0u32, "text/javascript; charset=utf-8")
+        "studio-bridge.wasm" => (1u32, "application/wasm")
+        "fonts/text.ttf" => (2u32, "font/ttf")
+        "fonts/strong.ttf" => (3u32, "font/ttf")
+        "fonts/mark.ttf" => (4u32, "font/ttf")
+        "fonts/hello.ttf" => (5u32, "font/ttf")
+        "fonts/signs.ttf" => (6u32, "font/ttf")
+        "fonts/title.ttf" => (7u32, "font/ttf")
+        "fonts/lead.ttf" => (8u32, "font/ttf")
+        "fonts/loud.ttf" => (9u32, "font/ttf")
+        "fonts/slant.ttf" => (10u32, "font/ttf")
+        "fonts/hidden.ttf" => (11u32, "font/ttf")
+        _ => return .None
+    }
+    let sz = Inside.web_asset_size(idx)
+    if sz == 0u64 { return .None }
+    let slice = ground.cmem.bytes_at(Inside.web_asset_start(idx), sz)
+    let out = std.bytes.Bytes.with_capacity(sz)
+    out.push_bytes(slice)
+    .Some((std.bytes.Bytes.into_vec(move out), mime))
 }
 
 /// The script injected into every made page so the person can point at a part of it.

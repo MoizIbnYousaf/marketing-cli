@@ -1,0 +1,391 @@
+/// Full HTML5 `Document` & SEO `<head>` builder with automatic Tier 0 / 1 / 2 script emission.
+/// Tier 0 pages emit ZERO `<script>` tags (unless the caller explicitly adds `module_script` or `theme_init`).
+namespace web
+
+pub struct MetaTag {
+    pub key: str
+    pub content: str
+    /// `true` emits `property="..."` (OpenGraph); `false` emits `name="..."`.
+    pub is_property: bool = false
+}
+
+pub struct LinkTag {
+    pub rel: str
+    pub href: str
+    pub type_attr: str = ""
+    pub sizes: str = ""
+    pub as_attr: str = ""
+    pub title: str = ""
+    pub crossorigin: bool = false
+}
+
+pub struct ImportEntry {
+    pub specifier: str
+    pub url: str
+}
+
+pub struct OgMeta {
+    pub title: str = ""
+    pub description: str = ""
+    pub kind: str = "website"
+    pub site_name: str = ""
+    pub locale: str = "en_US"
+    pub url: str = ""
+    pub image: str = ""
+    pub image_type: str = ""
+    pub image_width: str = ""
+    pub image_height: str = ""
+    pub image_alt: str = ""
+}
+
+pub struct TwitterMeta {
+    pub card: str = "summary_large_image"
+    pub site: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub image: str = ""
+    pub image_alt: str = ""
+}
+
+pub struct Head {
+    pub title: str = ""
+    pub description: str = ""
+    pub viewport: str = "width=device-width, initial-scale=1.0"
+    pub canonical: str = ""
+    pub theme_color: str = ""
+    pub color_scheme: str = ""
+    pub robots: str = ""
+    pub og: OgMeta = OgMeta {}
+    pub twitter: TwitterMeta = TwitterMeta {}
+    pub metas: Vec<MetaTag> = []
+    pub links: Vec<LinkTag> = []
+    pub stylesheets: Vec<str> = []
+    pub inline_css: Vec<str> = []
+    pub json_ld: Vec<str> = []
+    pub imports: Vec<ImportEntry> = []
+    pub module_scripts: Vec<str> = []
+    /// Enables native cross-document View Transitions (`@view-transition { navigation: auto; }`).
+    pub view_transitions: bool = true
+    /// Emits a tiny synchronous no-FOUC script restoring `data-theme` from `localStorage`.
+    pub theme_init: bool = false
+    /// When true, emits ZERO executable inline `<script>` tags (strict CSP mode).
+    pub strict_csp: bool = false
+    /// Nonce emitted on inline executable `<script>` tags when non-empty.
+    pub nonce: str = ""
+    /// Additional ES modules emitted as `<link rel="modulepreload" href="...">`.
+    pub preload_modules: Vec<str> = []
+}
+
+pub fn Head.new(title: str) -> Head {
+    Head { title: title.clone() }
+}
+
+pub fn Head.meta(mut h: Head, name: str, content: str) {
+    h.metas.push(MetaTag { key: name.clone(), content: content.clone() })
+}
+
+pub fn Head.meta_prop(mut h: Head, prop: str, content: str) {
+    h.metas.push(MetaTag { key: prop.clone(), content: content.clone(), is_property: true })
+}
+
+pub fn Head.stylesheet(mut h: Head, href: str) { h.stylesheets.push(href.clone()) }
+pub fn Head.style(mut h: Head, css: str) { h.inline_css.push(css.clone()) }
+pub fn Head.add_json_ld(mut h: Head, json: str) { h.json_ld.push(json.clone()) }
+pub fn Head.module_script(mut h: Head, src: str) { h.module_scripts.push(src.clone()) }
+pub fn Head.modulepreload(mut h: Head, href: str) { h.preload_modules.push(href.clone()) }
+
+pub fn Head.import_map(mut h: Head, specifier: str, url: str) {
+    h.imports.push(ImportEntry { specifier: specifier.clone(), url: url.clone() })
+}
+
+pub fn Head.preload_font(mut h: Head, href: str) {
+    h.links.push(LinkTag {
+        rel: "preload",
+        href: href.clone(),
+        type_attr: "font/woff2",
+        as_attr: "font",
+        crossorigin: true,
+    })
+}
+
+pub fn Head.favicon_svg(mut h: Head, href: str) {
+    h.links.push(LinkTag { rel: "icon", href: href.clone(), type_attr: "image/svg+xml", sizes: "any" })
+}
+
+pub fn Head.favicon_png(mut h: Head, href: str, sizes: str) {
+    h.links.push(LinkTag { rel: "icon", href: href.clone(), type_attr: "image/png", sizes: sizes.clone() })
+}
+
+pub fn Head.favicon_ico(mut h: Head, href: str) {
+    h.links.push(LinkTag { rel: "icon", href: href.clone(), sizes: "48x48" })
+}
+
+pub fn Head.apple_touch_icon(mut h: Head, href: str) {
+    h.links.push(LinkTag { rel: "apple-touch-icon", href: href.clone(), sizes: "180x180" })
+}
+
+pub fn Head.manifest(mut h: Head, href: str) {
+    h.links.push(LinkTag { rel: "manifest", href: href.clone() })
+}
+
+pub fn Head.llms_txt(mut h: Head, href: str) {
+    h.links.push(LinkTag { rel: "describedby", href: href.clone() })
+}
+
+pub fn Head.alternate(mut h: Head, href: str, mime: str, title: str) {
+    h.links.push(LinkTag { rel: "alternate", href: href.clone(), type_attr: mime.clone(), title: title.clone() })
+}
+
+/// Complete rendered page descriptor (body already serialized so `Site` stays non-generic).
+pub struct Document {
+    pub lang: str
+    pub html_class: str
+    pub body_class: str
+    pub body_style: str
+    pub head: Head
+    pub body_html: str
+    pub tier: Tier
+    pub has_holes: bool
+    pub islands: Vec<str>
+    /// URL of `blood-dom.js`; injected ONLY when `tier` is `.Ops` or `.Wasm`.
+    pub runtime_src: str
+    /// Include this page in `sitemap.xml` (set `false` for `404.html`).
+    pub in_sitemap: bool
+}
+
+pub fn Document.from_view<Msg>(move head: Head, v: View<Msg>) -> Document {
+    let body_html = v.render_html(.Static)
+    let tier = doc_tier(v.tier, v.has_holes, head.strict_csp)
+    let islands: Vec<str> = []
+    for i in 0..v.islands.len() { islands.push(v.islands[i].clone()) }
+    Document {
+        lang: "en",
+        html_class: "",
+        body_class: "",
+        body_style: "",
+        head: move head,
+        body_html: move body_html,
+        tier,
+        has_holes: v.has_holes,
+        islands: move islands,
+        runtime_src: "/blood-dom.js",
+        in_sitemap: true,
+    }
+}
+
+/// Streaming holes on a `strict_csp` page have no inline swapper, so they need `blood-dom.js`.
+priv fn doc_tier(tier: Tier, has_holes: bool, strict_csp: bool) -> Tier {
+    if has_holes && strict_csp { Tier.max(tier, .Ops) } else { tier }
+}
+
+/// Builds a pure SPA shell document that mounts `wasm_src` into `<div id="app">`.
+pub fn Document.spa_shell(move head: Head, name: str, wasm_src: str, initial_state: str) -> Document {
+    let v = View.new<NoMsg>()
+    v.island<NoMsg, NoMsg>(
+        IslandSpec { name: name.clone(), src: wasm_src.clone(), trigger: .Load, state: initial_state.clone(), resume: false },
+        { _v => () },
+    )
+    Document.from_view(move head, v)
+}
+
+/// Serializes the full HTML5 document.
+pub fn Document.render(d: Document) -> str {
+    let tier = doc_tier(d.tier, d.has_holes, d.head.strict_csp)
+    let out = std.bytes.Bytes.with_capacity(d.body_html.len() + 1024u64)
+    out.push_str("<!doctype html>\n<html lang=\"")
+    push_escaped(mut out, d.lang)
+    out.push_byte('"')
+    if !d.html_class.is_empty() {
+        out.push_str(" class=\"")
+        push_escaped(mut out, d.html_class)
+        out.push_byte('"')
+    }
+    if d.head.theme_init && d.head.strict_csp {
+        out.push_str(" data-bw-theme-init=\"1\"")
+    }
+    out.push_str(">\n<head>\n<meta charset=\"utf-8\">\n")
+    render_head(d.head, tier, d.has_holes, mut out)
+    out.push_str("</head>\n<body")
+    if !d.body_class.is_empty() {
+        out.push_str(" class=\"")
+        push_escaped(mut out, d.body_class)
+        out.push_byte('"')
+    }
+    if !d.body_style.is_empty() {
+        out.push_str(" style=\"")
+        push_escaped(mut out, d.body_style)
+        out.push_byte('"')
+    }
+    out.push_str(">\n")
+    out.push_str(d.body_html)
+    out.push_byte('\n')
+    // Capability shims (module_scripts) must execute BEFORE blood-dom.js boots islands.
+    for i in 0..d.head.module_scripts.len() {
+        let src = d.head.module_scripts[i]
+        if is_safe_url(src) {
+            out.push_str("<script type=\"module\" src=\"")
+            push_escaped(mut out, src)
+            out.push_str("\"></script>\n")
+        }
+    }
+    if (tier is .Ops || tier is .Wasm) && !d.runtime_src.is_empty() {
+        // Deferred modules wait for the whole stream, so the CSP swapper loads async unless shims must run first.
+        let swap_early = d.has_holes && d.head.strict_csp && d.head.module_scripts.is_empty()
+        out.push_str(if swap_early { "<script type=\"module\" async src=\"" } else { "<script type=\"module\" src=\"" })
+        push_escaped(mut out, d.runtime_src)
+        out.push_str("\"></script>\n")
+    }
+    out.push_str("</body>\n</html>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_meta(mut out: std.bytes.Bytes, is_prop: bool, key: str, val: str) {
+    if val.is_empty() { return }
+    out.push_str(if is_prop { "<meta property=\"" } else { "<meta name=\"" })
+    push_escaped(mut out, key)
+    out.push_str("\" content=\"")
+    push_escaped(mut out, val)
+    out.push_str("\">\n")
+}
+
+priv fn render_head(h: Head, tier: Tier, has_holes: bool, mut out: std.bytes.Bytes) {
+    push_meta(mut out, false, "viewport", h.viewport)
+    if !h.title.is_empty() {
+        out.push_str("<title>")
+        push_escaped(mut out, h.title)
+        out.push_str("</title>\n")
+    }
+    push_meta(mut out, false, "description", h.description)
+    push_meta(mut out, false, "theme-color", h.theme_color)
+    push_meta(mut out, false, "color-scheme", h.color_scheme)
+    push_meta(mut out, false, "robots", h.robots)
+    if !h.canonical.is_empty() && is_safe_url(h.canonical) {
+        out.push_str("<link rel=\"canonical\" href=\"")
+        push_escaped(mut out, h.canonical)
+        out.push_str("\">\n")
+    }
+    for i in 0..h.links.len() {
+        let l = h.links[i]
+        if !is_safe_url(l.href) { continue }
+        out.push_str("<link rel=\"")
+        push_escaped(mut out, l.rel)
+        out.push_str("\" href=\"")
+        push_escaped(mut out, l.href)
+        out.push_byte('"')
+        if !l.as_attr.is_empty() { out.push_str(" as=\""); push_escaped(mut out, l.as_attr); out.push_byte('"') }
+        if !l.type_attr.is_empty() { out.push_str(" type=\""); push_escaped(mut out, l.type_attr); out.push_byte('"') }
+        if !l.sizes.is_empty() { out.push_str(" sizes=\""); push_escaped(mut out, l.sizes); out.push_byte('"') }
+        if !l.title.is_empty() { out.push_str(" title=\""); push_escaped(mut out, l.title); out.push_byte('"') }
+        if l.crossorigin { out.push_str(" crossorigin") }
+        out.push_str(">\n")
+    }
+    // OpenGraph (falls back to document title/description/canonical when og fields are set partially).
+    let og = h.og
+    let has_og = !og.title.is_empty() || !og.image.is_empty() || !og.site_name.is_empty() || !og.url.is_empty()
+    if has_og {
+        push_meta(mut out, true, "og:type", og.kind)
+        push_meta(mut out, true, "og:site_name", og.site_name)
+        push_meta(mut out, true, "og:locale", og.locale)
+        push_meta(mut out, true, "og:title", if og.title.is_empty() { h.title } else { og.title })
+        push_meta(mut out, true, "og:description", if og.description.is_empty() { h.description } else { og.description })
+        push_meta(mut out, true, "og:url", if og.url.is_empty() { h.canonical } else { og.url })
+        push_meta(mut out, true, "og:image", og.image)
+        push_meta(mut out, true, "og:image:type", og.image_type)
+        push_meta(mut out, true, "og:image:width", og.image_width)
+        push_meta(mut out, true, "og:image:height", og.image_height)
+        push_meta(mut out, true, "og:image:alt", og.image_alt)
+    }
+    // Twitter card.
+    let tw = h.twitter
+    let has_tw = !tw.site.is_empty() || !tw.title.is_empty() || !tw.image.is_empty()
+    if has_tw {
+        push_meta(mut out, false, "twitter:card", tw.card)
+        push_meta(mut out, false, "twitter:site", tw.site)
+        push_meta(mut out, false, "twitter:title", if tw.title.is_empty() { h.title } else { tw.title })
+        push_meta(mut out, false, "twitter:description", if tw.description.is_empty() { h.description } else { tw.description })
+        push_meta(mut out, false, "twitter:image", if tw.image.is_empty() { og.image } else { tw.image })
+        push_meta(mut out, false, "twitter:image:alt", tw.image_alt)
+    }
+    for i in 0..h.metas.len() {
+        let m = h.metas[i]
+        push_meta(mut out, m.is_property, m.key, m.content)
+    }
+    for i in 0..h.preload_modules.len() {
+        let href = h.preload_modules[i]
+        if is_safe_url(href) {
+            out.push_str("<link rel=\"modulepreload\" href=\"")
+            push_escaped(mut out, href)
+            out.push_str("\">\n")
+        }
+    }
+    for i in 0..h.stylesheets.len() {
+        let href = h.stylesheets[i]
+        if is_safe_url(href) {
+            out.push_str("<link rel=\"stylesheet\" href=\"")
+            push_escaped(mut out, href)
+            out.push_str("\">\n")
+        }
+    }
+    if h.view_transitions || !h.inline_css.is_empty() {
+        out.push_str("<style>")
+        if h.view_transitions { out.push_str("@view-transition{navigation:auto}") }
+        for i in 0..h.inline_css.len() {
+            // Prevent closing the <style> tag from inline CSS.
+            out.push_str(h.inline_css[i].replace("</style", "<\\/style"))
+        }
+        out.push_str("</style>\n")
+    }
+    if !h.imports.is_empty() {
+        out.push_str("<script type=\"importmap\"")
+        doc_push_nonce(mut out, h.nonce)
+        out.push_str(">{\"imports\":{")
+        for i in 0..h.imports.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let e = h.imports[i]
+            out.push_byte('"')
+            out.push_str(escape_script_json(e.specifier))
+            out.push_str("\":\"")
+            out.push_str(escape_script_json(e.url))
+            out.push_byte('"')
+        }
+        out.push_str("}}</script>\n")
+    }
+    for i in 0..h.json_ld.len() {
+        out.push_str("<script type=\"application/ld+json\">")
+        out.push_str(escape_script_json(h.json_ld[i]))
+        out.push_str("</script>\n")
+    }
+    if h.theme_init && !h.strict_csp {
+        out.push_str("<script")
+        doc_push_nonce(mut out, h.nonce)
+        out.push_str(">try{var t=localStorage.getItem('bw-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>\n")
+    }
+    if has_holes && !h.strict_csp {
+        out.push_str(doc_script_with_nonce(stream_swap_script(), h.nonce))
+    }
+    if tier is .Wasm && !h.strict_csp {
+        // JSAction-style early-click queue so clicks on lazy islands before blood-dom.js loads are replayed.
+        out.push_str("<script")
+        doc_push_nonce(mut out, h.nonce)
+        out.push_str(">window.__bw_q=[];document.addEventListener('click',function(e){if(window.__bw_ready)return;var el=e.target&&e.target.closest&&e.target.closest('[data-bw-island]');if(el){if(e.target.closest('a[href]'))return;e.preventDefault();window.__bw_q.push([el,e.target])}},true)</script>\n")
+    }
+}
+
+priv fn doc_push_nonce(mut out: std.bytes.Bytes, nonce: str) {
+    if nonce.is_empty() { return }
+    out.push_str(" nonce=\"")
+    push_escaped(mut out, nonce)
+    out.push_byte('"')
+}
+
+priv fn doc_script_with_nonce(script: str, nonce: str) -> str {
+    if nonce.is_empty() { return script.clone() }
+    let prefix = "<script>"
+    if !script.starts_with(prefix) { return script.clone() }
+    let out = std.bytes.Bytes.with_capacity(script.len() + nonce.len() + 16u64)
+    out.push_str("<script")
+    doc_push_nonce(mut out, nonce)
+    out.push_byte('>')
+    out.push_str(script[prefix.len()..script.len()].clone())
+    std.text.from_utf8_lossy(out.view_of())
+}

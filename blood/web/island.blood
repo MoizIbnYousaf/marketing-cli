@@ -1,0 +1,193 @@
+/// Reusable `std.Storable` host wrapper for freestanding `wasm32` islands and SPAs.
+/// Keeps `State`, keyed `Reconciler<Msg>`, reusable `OpBuf`, and `Cmds<Msg>` in one box
+/// with retry-safe `flush` (so growing the JS output buffer never re-runs `on`).
+namespace web
+
+/// Most queued messages one `IslandHost.settle` call runs.
+priv const ISLAND_MAX_DRAIN: u32 = 64u32
+
+pub struct IslandHost<State, Msg> {
+    pub state: State
+    pub rec: Reconciler<Msg>
+    pub ops: OpBuf
+    pub cmds: Cmds<Msg>
+}
+
+pub fn IslandHost.new<State, Msg>(move state: State) -> IslandHost<State, Msg> {
+    IslandHost {
+        state: move state,
+        rec: Reconciler.new<Msg>(),
+        ops: OpBuf.new(),
+        cmds: Cmds.new<Msg>(),
+    }
+}
+
+/// Starts a `View<Msg>` with build-skipping `View.memo` enabled (see `Reconciler.begin_view`).
+pub fn IslandHost.begin_view<State, Msg>(mut h: IslandHost<State, Msg>) -> View<Msg> {
+    h.rec.begin_view()
+}
+
+pub fn IslandHost.mount<State, Msg>(mut h: IslandHost<State, Msg>, move v: View<Msg>, mut out: [u8]) -> u32 {
+    h.ops.clear()
+    h.rec.mount(move v, mut h.ops)
+    h.cmds.emit_into(mut h.ops)
+    h.clear_effects()
+    h.ops.write_into(mut out)
+}
+
+pub fn IslandHost.resume<State, Msg>(mut h: IslandHost<State, Msg>, move v: View<Msg>, mut out: [u8]) -> u32 {
+    h.ops.clear()
+    h.rec.resume(move v, mut h.ops)
+    h.cmds.emit_into(mut h.ops)
+    h.clear_effects()
+    h.ops.write_into(mut out)
+}
+
+pub fn IslandHost.commit<State, Msg>(mut h: IslandHost<State, Msg>, move next: View<Msg>, mut out: [u8]) -> u32 {
+    h.ops.clear()
+    h.rec.update(move next, mut h.ops)
+    h.cmds.emit_into(mut h.ops)
+    h.clear_effects()
+    h.ops.write_into(mut out)
+}
+
+/// Emits only the queued host commands and event-control ops without reconciling the DOM.
+pub fn IslandHost.emit_cmds_only<State, Msg>(mut h: IslandHost<State, Msg>, mut out: [u8]) -> u32 {
+    h.ops.clear()
+    h.cmds.emit_into(mut h.ops)
+    h.clear_effects()
+    h.ops.write_into(mut out)
+}
+
+/// Moves the queued follow-up messages out of the host so islands can drain them in a loop.
+pub fn IslandHost.take_queued<State, Msg: std.Storable>(mut h: IslandHost<State, Msg>) -> Vec<Msg> {
+    std.mem.replace(mut h.cmds.queued, [])
+}
+
+priv fn IslandHost.clear_effects<State, Msg>(mut h: IslandHost<State, Msg>) {
+    h.cmds.host.clear()
+    h.cmds.prevent_def = false
+    h.cmds.stop_prop = false
+}
+
+/// Copies the last encoded `BWOP` batch into a newly grown caller buffer without re-running `on`.
+pub fn IslandHost.flush<State, Msg>(h: IslandHost<State, Msg>, mut out: [u8]) -> u32 {
+    h.ops.write_into(mut out)
+}
+
+/// Resolves an event slot sent by the browser to its current `Msg` and event kind, or `None` once
+/// the handler is gone. Slots stay stable across updates (see `Reconciler`).
+pub fn IslandHost.binding_at<State, Msg: Copy + std.Storable>(h: IslandHost<State, Msg>, slot: u32) -> Option<(Msg, u8)> {
+    h.rec.binding_at(slot)
+}
+
+/// Mounts a fresh tree after running `init` to update state and queue startup commands.
+pub fn IslandHost.mount_with<State: std.Storable, Msg: std.Storable>(
+    mut h: IslandHost<State, Msg>,
+    init: fn(mut State, mut Cmds<Msg>) -> (),
+    draw: fn(State, mut View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    h.cmds.clear()
+    init(mut h.state, mut h.cmds)
+    let v = h.rec.begin_view()
+    draw(h.state, mut v)
+    h.mount(move v, mut out)
+}
+
+/// Resumes over server-rendered HTML when `init` may change the state. Adopts the tree as the server
+/// drew it (before `init`), runs `init`, then patches whatever it changed in the same batch.
+pub fn IslandHost.resume_with<State: std.Storable, Msg: std.Storable>(
+    mut h: IslandHost<State, Msg>,
+    init: fn(mut State, mut Cmds<Msg>) -> (),
+    draw: fn(State, mut View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    let ssr = View.new<Msg>()
+    draw(h.state, mut ssr)
+    h.cmds.clear()
+    init(mut h.state, mut h.cmds)
+    let next = View.new<Msg>()
+    draw(h.state, mut next)
+    h.ops.clear()
+    h.rec.resume_from(move ssr, move next, mut h.ops)
+    h.cmds.emit_into(mut h.ops)
+    h.clear_effects()
+    h.ops.write_into(mut out)
+}
+
+/// Runs the handler bound to `slot` with `payload` and returns the encoded batch length
+/// (0 when the handler is gone). See `dispatch_msg`.
+pub fn IslandHost.dispatch<State: std.Storable, Msg: Copy + std.Storable>(
+    mut h: IslandHost<State, Msg>,
+    slot: u32,
+    payload: str,
+    on: fn(mut State, move Msg, Event, mut Cmds<Msg>) -> bool,
+    draw: fn(State, mut View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    let su = slot.to_u64()
+    if su >= h.rec.slot_owner.len() { return 0u32 }
+    let owner = h.rec.slot_owner[su]
+    if owner == DIFF_NO_SLOT { return 0u32 }
+    let local = h.rec.slot_local[su].to_u64()
+    if owner == 0u32 {
+        if local >= h.rec.current.bindings.len() { return 0u32 }
+        let msg: Msg = h.rec.current.bindings[local].msg
+        let kind: u8 = h.rec.current.bindings[local].kind
+        let ev = Event.text(kind, payload)
+        return h.dispatch_msg(move msg, ev, on, draw, mut out)
+    }
+    let si = (owner - 1u32).to_u64()
+    if si >= h.rec.memos.entries.len() { return 0u32 }
+    let opt = std.mem.replace(mut h.rec.memos.entries[si], .None)
+    let .Some(entry) = opt else { return 0u32 }
+    if local >= entry.sub.bindings.len() {
+        h.rec.memos.entries[si] = .Some(move entry)
+        return 0u32
+    }
+    let msg: Msg = entry.sub.bindings[local].msg
+    let kind: u8 = entry.sub.bindings[local].kind
+    h.rec.memos.entries[si] = .Some(move entry)
+    let ev = Event.text(kind, payload)
+    h.dispatch_msg(move msg, ev, on, draw, mut out)
+}
+
+/// Runs `on` for `msg`, then settles the island (see `settle`). `on` returns whether the view may
+/// have changed; return `true` when rejecting an input edit so its controlled prop is written back.
+pub fn IslandHost.dispatch_msg<State: std.Storable, Msg: std.Storable>(
+    mut h: IslandHost<State, Msg>,
+    move msg: Msg,
+    ev: Event,
+    on: fn(mut State, move Msg, Event, mut Cmds<Msg>) -> bool,
+    draw: fn(State, mut View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    h.cmds.clear()
+    let dirty = on(mut h.state, move msg, ev, mut h.cmds)
+    h.settle(dirty, on, draw, mut out)
+}
+
+/// Drains messages queued with `Cmds.send` through `on` in FIFO order (each with `Event.empty()`),
+/// then redraws if anything was dirty, or emits only the host commands. Host commands and event
+/// control accumulate across the chain. Call it directly after a `bw_notify` reducer.
+/// At most `ISLAND_MAX_DRAIN` messages run per call; the rest are dropped so a self-sending loop ends.
+pub fn IslandHost.settle<State: std.Storable, Msg: std.Storable>(
+    mut h: IslandHost<State, Msg>,
+    dirty: bool,
+    on: fn(mut State, move Msg, Event, mut Cmds<Msg>) -> bool,
+    draw: fn(State, mut View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    let redraw: bool = dirty
+    let ev = Event.empty()
+    for _ in 0..ISLAND_MAX_DRAIN {
+        let msg = h.cmds.queued.remove(0u64) catch { NotFound { .. } => break }
+        if on(mut h.state, move msg, ev, mut h.cmds) { redraw = true }
+    }
+    h.cmds.queued.clear()
+    if !redraw { return h.emit_cmds_only(mut out) }
+    let next = h.rec.begin_view()
+    draw(h.state, mut next)
+    h.commit(move next, mut out)
+}

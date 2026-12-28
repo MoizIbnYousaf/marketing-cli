@@ -3,7 +3,7 @@
 namespace server.routes
 
 /// What the thread that answers everybody may use.
-pub bundle Here = { server.addresses.Here, server.turns.Turns, server.near.Near }
+pub bundle Here = { server.addresses.Here, server.turns.Turns, server.near.Near, server.browser.Host, server.table.Inside, ground.cmem.CMemory }
 
 pub struct App {
     pub table: server.table.Table
@@ -40,6 +40,12 @@ const VIDEO_SYNC_POST: u32 = 2_003
 const VIDEO_SYNC_GET: u32 = 2_004
 /// Self-contained HTML5 WebAudio companion (`GET /audio`).
 const AUDIO_PAGE: u32 = 2_005
+/// Browser Marketing Studio event endpoint (`POST /api/studio/event`).
+const STUDIO_EVENT: u32 = 2_006
+/// Browser Marketing Studio long-poll endpoint (`GET /api/studio/poll`).
+const STUDIO_POLL: u32 = 2_007
+/// Browser Marketing Studio SSE frame endpoint (`GET /api/studio/live`).
+const STUDIO_LIVE: u32 = 2_008
 
 /// Whatever a worker does is with [[server.lanes]] and never comes here.
 pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
@@ -71,8 +77,11 @@ pub fn add_all(app: App, mut b: http.RouterBuilder) fails { http.RouteConflict }
     b.add(.Post, "/api/video/sync", VIDEO_SYNC_POST, http.RoutePolicy { encoding: .Encoded, body_plan: .Buffer {} })?
     b.add_stream(.Get, "/api/video/sync", VIDEO_SYNC_GET)?
     b.add(.Get, "/audio", AUDIO_PAGE)?
-    b.add(.Get, "/", SCREENS)?
-    b.add(.Get, "/*page", SCREENS + 1)?
+    b.add(.Post, "/api/studio/event", STUDIO_EVENT, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
+    b.add(.Get, "/api/studio/poll", STUDIO_POLL, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Get, "/api/studio/live", STUDIO_LIVE, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Get, "/", SCREENS, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Get, "/*page", SCREENS + 1, http.RoutePolicy { body_plan: .Worker {} })?
     // They come from the disk, so a worker gives them out.
     b.add(.Get, "/shut/*page", SHUT, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
 }
@@ -97,9 +106,15 @@ pub fn stream(app: App, meta: http.RequestMeta, req: http.Request) -> http.Outco
     if meta.route_id == VIDEO_SYNC_GET { server.audio.stream_sync(meta, req) } else if name_of(app, meta) == server.addresses.JOB { server.jobs.stream(meta, server.asked.named(req, 0)) } else { server.live.open(meta, server.live.ALL) }
 }
 /// Who does it.
-pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs {
+pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs needs { server.browser.Host } {
     if meta.route_id == VIDEO_SYNC_GET { return .Stream }
-    if meta.route_id == SHUT || meta.route_id == SCREEN { return .Folders }
+    if meta.route_id == STUDIO_POLL { return .Outside }
+    if meta.route_id == SHUT || meta.route_id == SCREEN || meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_LIVE { return .Folders }
+    if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 {
+        let path = std.text.from_utf8_lossy(req.path())
+        if server.browser.Host.is_live() && !path.starts_with("/ui/") { return .Folders }
+        return .Here
+    }
     if meta.route_id == TIME || meta.route_id == VIDEO_SYNC_POST || meta.route_id == AUDIO_PAGE { return .Here }
     let name = name_of(app, meta)
     if name == "" { return .Here }
@@ -126,7 +141,7 @@ priv fn is_at(r: server.table.Row, path: str) -> bool {
 /// One call after every check that asks nobody. `action`: which one, when it came through the list.
 pub struct Turn { pub call: server.addresses.Call, action: Option<server.table.Action>, pub runs: server.addresses.Runs = .Here }
 
-priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs { server.addresses.Here } fails { core.Refusal } {
+priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs { server.addresses.Here, server.browser.Host } fails { core.Refusal } {
     let path = std.text.from_utf8_lossy(req.path())
     let name = name_of(app, meta)
     if name == "" {
@@ -137,6 +152,12 @@ priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs 
     if name == server.addresses.ACTIONS {
         let (action, asked) = server.actions.asked(req, meta.conn_id, app.table, server.asked.named(req, 0))?
         return Turn { call: server.addresses.Call { name: action.name.clone(), asked: .Some(asked) }, action: .Some(action) }
+    }
+    let dry_q = (server.asked.query_of(req) ?? []).any({ p => p.0 == "dryRun" && p.1 == "true" })
+    if server.browser.Host.enforces_browser_policy() && server.guard.is_browser_cookie(req) && !dry_q && server.browser_policy.is_terminal_only_route(name) {
+        let raw_id = server.asked.named(req, 0)
+        let post_id: Option<u64> = if ground.text.count(raw_id) is .Some(n) && n > 0 && name.contains("/posts/") { .Some(n) } else { .None }
+        fail server.browser_policy.terminal_only_refusal(name, "", post_id)
     }
     let asked = server.asked.of(req, meta.conn_id, app.table.rows[meta.route_id.to_u64() - 1], server.asked.named(req, 0))?
     Turn { call: server.addresses.Call { name, asked: .Some(asked) }, action: .None }
@@ -260,8 +281,50 @@ pub fn first(app: App, meta: http.RequestMeta, req: http.Request) -> Option<http
 }
 
 /// On a worker.
-pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { server.addresses.Others, server.near.Near } {
+pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { server.addresses.Others, server.near.Near, server.browser.Host, server.table.Inside } {
     if meta.route_id == SHUT { return server.shut.answer(req, meta.conn_id) }
+    if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 { return server.screens.browser_page(app, req) }
+    if meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_POLL || meta.route_id == STUDIO_LIVE {
+        let env = server.browser.Env {
+            project: core.Place.root(),
+            port: server.guard.Door.at().port,
+            native_open: server.near.Near.is_there(),
+            said_now: server.live.Audience.said(),
+        }
+        if meta.route_id == STUDIO_EVENT {
+            return server.browser.Host.handle_event(
+                env,
+                req.body_bytes(),
+                { c => server.near.done(app, c, true) },
+                { seq => (server.live.Audience.said(), server.live.Audience.recent_since(seq)) },
+            )
+        }
+        if meta.route_id == STUDIO_POLL {
+            let query = server.asked.query_of(req) ?? []
+            let sid = ""
+            let seq: u64 = 0u64
+            for (k, v) in query {
+                if k == "sid" { sid = v.clone() }
+                else if k == "seq" { seq = ground.text.count(v) ?? 0u64 }
+            }
+            return server.browser.Host.handle_poll(
+                env,
+                sid,
+                seq,
+                { c => server.near.done(app, c, true) },
+                { s => (server.live.Audience.said(), server.live.Audience.recent_since(s)) },
+                { s, ms => server.live.Audience.wait_change(s, ms) },
+            )
+        }
+        let query = server.asked.query_of(req) ?? []
+        let sid = ""
+        let page = "/"
+        for (k, v) in query {
+            if k == "sid" { sid = v.clone() }
+            else if k == "page" { page = v.clone() }
+        }
+        return server.browser.Host.handle_live_frame(env, sid, page, { c => server.near.done(app, c, true) })
+    }
     try {
         if meta.route_id == SCREEN { return screen_now(req)? }
         let t = turn(app, meta, req)?
@@ -298,7 +361,7 @@ pub layer Slow(app: App, database: str): http.WorkerHandler needs { Beside } {
     }
 }
 pub bundle Beside = {
-    server.near.Near, core.Leftovers, core.Place, core.Seal, core.Sender, core.Stock, core.Ways, core.tables.Steps, ground.cmem.CMemory, server.bell.Bell, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, http.SseHub, server.command.Callers, server.command.Mktg, server.guard.Door,
+    server.near.Near, server.browser.Host, server.table.Inside, core.Leftovers, core.Place, core.Seal, core.Sender, core.Stock, core.Ways, core.tables.Steps, ground.cmem.CMemory, server.bell.Bell, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, http.SseHub, server.command.Callers, server.command.Mktg, server.guard.Door,
     server.accounts.SigningIn, server.connect.Shown, server.limit.Limit, server.live.Audience, server.posts.Stopping, server.setup.Last, server.turns.Turns, server.ways.Ways, server.jobs.Jobs, server.brand_start.Blanks, server.brand_start.Wishes, server.films.Films, server.awake.Rows, server.settings.Shell, ground.web.Curl, ground.web.MemoryFile, server.made.Desk, server.made.Eye, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, server.seo.Check, server.leads.Jobs, server.aeo.Round, core.sources.Asks, ground.names.Names, std.sys.Dns, std.tasks.Tasks, std.sys.Stdio
 }
 

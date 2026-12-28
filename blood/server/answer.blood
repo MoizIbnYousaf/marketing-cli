@@ -51,6 +51,7 @@ pub fn refused(r: core.Refusal) -> http.Response {
         "AUTH_MISSING" => (401, "UNAUTHORIZED")
         "ONLY_THE_PERSON" => (403, "UNAUTHORIZED")
         "ONLY_THE_CMO" => (403, "UNAUTHORIZED")
+        "TERMINAL_ONLY" => (403, "TERMINAL_ONLY")
         "NOT_FOUND" => (404, "NOT_FOUND")
         "CONFLICT" => (409, "CONFLICT")
         "REPLACED" => (409, "REPLACED")

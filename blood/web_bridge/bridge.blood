@@ -1,0 +1,564 @@
+/// Pure-Blood `wasm32-unknown-unknown` Live Bridge Island for Browser Marketing Studio.
+///
+/// Runs inside unmodified `blood-dom.min.js` (`mountWasm`), using `OP_CMD` (`CMD_FETCH_EX`,
+/// `CMD_SUBSCRIBE`, `CMD_MATCH_MEDIA`, `CMD_MEASURE`, `CMD_TIMEOUT`) to forward DOM events
+/// in strict FIFO order to `POST /api/studio/event`, long-poll `GET /api/studio/poll` for
+/// sub-second cross-client updates, and return server-produced `BWOP` v1 frames directly to
+/// `blood-dom.min.js`'s `host.apply(frame)` with zero user JavaScript.
+namespace web_bridge
+
+priv const REQ_BOOTSTRAP: u32 = 1u32
+priv const REQ_INIT: u32 = 2u32
+priv const REQ_EVENT: u32 = 3u32
+priv const REQ_POLL: u32 = 4u32
+priv const REQ_MEASURE: u32 = 5u32
+priv const REQ_DARK: u32 = 6u32
+priv const REQ_SUB_RESIZE: u32 = 7u32
+priv const REQ_SUB_KEYDOWN: u32 = 8u32
+priv const REQ_SUB_KEYUP: u32 = 9u32
+priv const REQ_SUB_POPSTATE: u32 = 10u32
+priv const REQ_SUB_VIS: u32 = 11u32
+priv const REQ_RETRY_POLL: u32 = 12u32
+priv const REQ_RETRY_EV: u32 = 13u32
+
+priv const MAX_QUEUE: u64 = 64u64
+
+@derive(Eq)
+pub struct QueuedEvent {
+    pub kind: str
+    pub slot: u32
+    pub payload: str
+}
+
+pub struct BridgeState {
+    pub sid: str
+    pub path: str
+    pub seq: u64
+    pub booted: bool
+    pub initialized: bool
+    pub ev_busy: bool
+    pub poll_busy: bool
+    pub hidden: bool
+    pub dark: bool
+    pub width: f64
+    pub height: f64
+    pub dpr: f64
+    pub retry_ms: u32
+    pub queue: Vec<QueuedEvent>
+    pub last_frame: Vec<u8>
+}
+
+pub fn BridgeState.from_init(init_str: str) -> BridgeState {
+    let sid = ""
+    let path = "/"
+    let pipe = init_str.find("|") catch { NotFound { .. } => init_str.len() }
+    if pipe < init_str.len() {
+        sid = init_str[0u64..pipe].clone()
+        path = init_str[(pipe + 1u64)..init_str.len()].clone()
+    } else {
+        sid = init_str.clone()
+    }
+    if path.is_empty() { path = "/" }
+    BridgeState {
+        sid,
+        path,
+        seq: 0u64,
+        booted: false,
+        initialized: false,
+        ev_busy: false,
+        poll_busy: false,
+        hidden: false,
+        dark: false,
+        width: 1280.0,
+        height: 860.0,
+        dpr: 1.0,
+        retry_ms: 300u32,
+        queue: [],
+        last_frame: [],
+    }
+}
+
+/// Pushes an event into the FIFO queue, coalescing consecutive noisy events (`resize` or same-slot
+/// repeated updates when queue is non-empty) so bursts stay responsive and strictly ordered.
+pub fn BridgeState.enqueue(mut s: BridgeState, kind: str, slot: u32, payload: str) {
+    let n = s.queue.len()
+    if n > 0u64 {
+        let last = s.queue[n - 1u64]
+        let same_resize = kind == "resize" && last.kind == "resize"
+        let same_slot = kind == "slot" && last.kind == "slot" && last.slot == slot && should_coalesce_payload(payload)
+        if same_resize || same_slot {
+            s.queue[n - 1u64] = QueuedEvent { kind: kind.clone(), slot, payload: payload.clone() }
+            return
+        }
+    }
+    if n >= MAX_QUEUE {
+        let _ = s.queue.remove(0u64) catch { NotFound { .. } => QueuedEvent { kind: "", slot: 0u32, payload: "" } }
+    }
+    s.queue.push(QueuedEvent { kind: kind.clone(), slot, payload: payload.clone() })
+}
+
+/// Coalesce pointer-move payloads (8 commas) while never coalescing clicks, keys, or discrete submits.
+priv fn should_coalesce_payload(p: str) -> bool {
+    let commas: u64 = 0u64
+    for i in 0u64..p.len() {
+        if p.byte(i) == ',' { commas += 1u64 }
+    }
+    commas == 8u64
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b < 32u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit((b >> 4u8) & 15u8))
+            out.push_byte(hex_digit(b & 15u8))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+priv fn encode_event_json(sid: str, ev: QueuedEvent, s: BridgeState) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64 + ev.payload.len())
+    out.push_str("{\"sid\":")
+    push_json_str(mut out, sid)
+    out.push_str(",\"kind\":")
+    push_json_str(mut out, ev.kind)
+    out.push_str(",\"slot\":")
+    out.push_u64(ev.slot.to_u64())
+    out.push_str(",\"payload\":")
+    push_json_str(mut out, ev.payload)
+    out.push_str(",\"w\":")
+    out.push_u64(if s.width > 0.0 { s.width.to_u64() } else { 1280u64 })
+    out.push_str(",\"h\":")
+    out.push_u64(if s.height > 0.0 { s.height.to_u64() } else { 860u64 })
+    out.push_str(",\"dpr\":")
+    let dpr100 = (if s.dpr > 0.5 { s.dpr * 100.0 } else { 100.0 }).to_u64()
+    out.push_u64(dpr100)
+    out.push_str(",\"dark\":")
+    out.push_str(if s.dark { "true" } else { "false" })
+    out.push_str(",\"path\":")
+    push_json_str(mut out, s.path)
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn emit_bootstrap(mut cmds: web.Cmds<web.NoMsg>) {
+    let req = web.FetchReq.new("GET", "/api/auth/bootstrap")
+    cmds.fetch(REQ_BOOTSTRAP, req)
+}
+
+priv fn emit_event_post(mut cmds: web.Cmds<web.NoMsg>, req_id: u32, body: str) {
+    let req = web.FetchReq.new("POST", "/api/studio/event")
+    req.header("Content-Type", "application/json")
+    req.body = body.clone()
+    cmds.fetch(req_id, req)
+}
+
+priv fn emit_poll_get(mut cmds: web.Cmds<web.NoMsg>, sid: str, seq: u64) {
+    let req = web.FetchReq.new("GET", "/api/studio/poll?sid=$sid&seq=$seq")
+    cmds.fetch(REQ_POLL, req)
+}
+
+priv fn start_next_event(mut s: BridgeState, mut cmds: web.Cmds<web.NoMsg>) {
+    if !s.booted || !s.initialized || s.ev_busy || s.queue.is_empty() { return }
+    let next = s.queue.remove(0u64) catch { NotFound { .. } => return }
+    s.ev_busy = true
+    let body = encode_event_json(s.sid, next, s)
+    emit_event_post(mut cmds, REQ_EVENT, body)
+}
+
+priv fn start_poll(mut s: BridgeState, mut cmds: web.Cmds<web.NoMsg>) {
+    if !s.booted || !s.initialized || s.poll_busy || s.hidden { return }
+    s.poll_busy = true
+    emit_poll_get(mut cmds, s.sid, s.seq)
+}
+
+/// Decodes standard RFC 4648 base64 (ignoring whitespace) into raw bytes.
+pub fn base64_decode(s: str) -> Vec<u8> {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity((n * 3u64) / 4u64 + 4u64)
+    let buf: u32 = 0u32
+    let bits: u32 = 0u32
+    for i in 0u64..n {
+        let c = s.byte(i)
+        if c == '=' { break }
+        let val: i32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_i32() }
+            else if c >= 'a' && c <= 'z' { (c - 'a').to_i32() + 26i32 }
+            else if c >= '0' && c <= '9' { (c - '0').to_i32() + 52i32 }
+            else if c == '+' { 62i32 }
+            else if c == '/' { 63i32 }
+            else { -1i32 }
+        if val < 0i32 { continue }
+        buf = (buf << 6u32) | val.to_u32()
+        bits += 6u32
+        if bits >= 8u32 {
+            bits -= 8u32
+            out.push_byte(((buf >> bits) & 255u32).to_u8())
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1u64].to_u32() << 8u32)
+        | (b[at + 2u64].to_u32() << 16u32)
+        | (b[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1u64].to_u16() << 8u16)
+}
+
+priv fn push_var_u32(mut out: std.bytes.Bytes, val: u32) {
+    let v = val
+    while v >= 128u32 {
+        out.push_byte(((v & 127u32) | 128u32).to_u8())
+        v = v >> 7u32
+    }
+    out.push_byte(v.to_u8())
+}
+
+/// Appends `OP_CMD` host commands from `extra` onto a server-produced `BWOP` v1 frame.
+/// Preserves the server's DOM ops, string arena, and binary command arena byte-for-byte,
+/// shifting the appended `OP_CMD` binary payload offsets by the server's existing binary length.
+pub fn bwop_merge_cmds(server_bwop: [u8], extra: web.Cmds<web.NoMsg>) -> Vec<u8> {
+    if server_bwop.len() < 16u64
+        || server_bwop[0] != 0x42u8
+        || server_bwop[1] != 0x57u8
+        || server_bwop[2] != 0x4fu8
+        || server_bwop[3] != 0x50u8 {
+        let ops = web.OpBuf.new()
+        extra.emit_into(mut ops)
+        if ops.is_empty() { return [] }
+        return ops.to_vec()
+    }
+    let ver = read_u16_le(server_bwop, 4u64)
+    let flags = read_u16_le(server_bwop, 6u64)
+    let ops_len = read_u32_le(server_bwop, 8u64).to_u64()
+    let str_len = read_u32_le(server_bwop, 12u64).to_u64()
+    let ops_end = 16u64 + ops_len
+    let str_end = ops_end + str_len
+    if str_end > server_bwop.len() { return [] }
+    let srv_bin_len = server_bwop.len() - str_end
+
+    if extra.host.is_empty() && !extra.prevent_def && !extra.stop_prop {
+        let copy = std.bytes.Bytes.with_capacity(server_bwop.len())
+        copy.push_bytes(server_bwop)
+        return std.bytes.Bytes.into_vec(move copy)
+    }
+
+    let add_ops = std.bytes.Bytes.new()
+    let add_bins = std.bytes.Bytes.new()
+    if extra.prevent_def { add_ops.push_byte(web.OP_PREVENT_DEFAULT) }
+    if extra.stop_prop { add_ops.push_byte(web.OP_STOP_PROPAGATION) }
+    let next_flags = flags
+    for i in 0u64..extra.host.len() {
+        let hc = extra.host[i]
+        let off = (srv_bin_len + add_bins.len()).to_u32()
+        let len = hc.payload.len().to_u32()
+        if hc.is_bin { next_flags = next_flags | web.FLAG_HAS_BIN_CMD }
+        add_bins.push_bytes(hc.payload.view_of())
+        add_ops.push_byte(web.OP_CMD)
+        add_ops.push_byte(hc.kind)
+        push_var_u32(mut add_ops, hc.req_id)
+        push_var_u32(mut add_ops, off)
+        push_var_u32(mut add_ops, len)
+    }
+
+    let new_ops_len = ops_len + add_ops.len()
+    let total = 16u64 + new_ops_len + str_len + srv_bin_len + add_bins.len()
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_byte(0x42u8)
+    out.push_byte(0x57u8)
+    out.push_byte(0x4fu8)
+    out.push_byte(0x50u8)
+    out.push_u16_le(ver)
+    out.push_u16_le(next_flags)
+    out.push_u32_le(new_ops_len.to_u32())
+    out.push_u32_le(str_len.to_u32())
+    out.push_bytes(server_bwop[16u64..ops_end])
+    out.push_bytes(add_ops.view_of())
+    out.push_bytes(server_bwop[ops_end..str_end])
+    if srv_bin_len > 0u64 {
+        out.push_bytes(server_bwop[str_end..server_bwop.len()])
+    }
+    out.push_bytes(add_bins.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn write_frame_out(mut s: BridgeState, move frame: Vec<u8>, mut out: [u8]) -> u32 {
+    s.last_frame = move frame
+    let n = s.last_frame.len()
+    if n == 0u64 { return 0u32 }
+    if out.len() < n { return n.to_u32() }
+    let _ = std.slice.copy_bytes(mut out[0u64..n], s.last_frame.view_of())
+    n.to_u32()
+}
+
+priv fn parse_bwop_reply(body: str) -> Option<(u64, Vec<u8>)> {
+    if !body.starts_with("BWOP:") { return .None }
+    let rest = body[5u64..body.len()].clone()
+    let nl = rest.find("\n") catch { NotFound { .. } => return .None }
+    let seq_str = rest[0u64..nl].clone()
+    let b64 = rest[(nl + 1u64)..rest.len()].clone()
+    let seq = std.num.parse_u64(seq_str) ?? 0u64
+    .Some((seq, base64_decode(b64)))
+}
+
+priv fn build_startup_cmds(mut s: BridgeState, mut cmds: web.Cmds<web.NoMsg>) {
+    cmds.subscribe(REQ_SUB_RESIZE, "resize")
+    cmds.subscribe(REQ_SUB_KEYDOWN, "keydown")
+    cmds.subscribe(REQ_SUB_KEYUP, "keyup")
+    cmds.subscribe(REQ_SUB_POPSTATE, "popstate")
+    cmds.subscribe(REQ_SUB_VIS, "visibility")
+    cmds.match_media(REQ_DARK, "(prefers-color-scheme: dark)")
+    cmds.measure(REQ_MEASURE, "")
+    emit_bootstrap(mut cmds)
+}
+
+priv fn handle_notify(mut s: BridgeState, kind: u32, req_id: u32, payload: str) -> Vec<u8> {
+    let cmds = web.Cmds.new<web.NoMsg>()
+    let server_bwop: Vec<u8> = []
+    let ev = web.HostEvent.decode(kind, req_id, payload)
+    match ev {
+        .Measure(id, rect) if id == REQ_MEASURE => {
+            if rect.width > 0.0 && rect.height > 0.0 {
+                s.width = rect.width
+                s.height = rect.height
+                s.dpr = if rect.dpr > 0.0 { rect.dpr } else { 1.0 }
+                if s.initialized {
+                    s.enqueue("resize", 0u32, "${rect.width},${rect.height},${s.dpr}")
+                    start_next_event(mut s, mut cmds)
+                }
+            }
+        }
+        .Media(id, matches) if id == REQ_DARK => {
+            let changed = s.dark != matches
+            s.dark = matches
+            if s.initialized && changed {
+                s.enqueue("theme", 0u32, if matches { "night" } else { "day" })
+                start_next_event(mut s, mut cmds)
+            }
+        }
+        .WindowResize(rs) => {
+            if rs.width > 0.0 && rs.height > 0.0 {
+                s.width = rs.width
+                s.height = rs.height
+                s.dpr = if rs.dpr > 0.0 { rs.dpr } else { 1.0 }
+                s.enqueue("resize", 0u32, "${rs.width},${rs.height},${s.dpr}")
+                start_next_event(mut s, mut cmds)
+            }
+        }
+        .WindowKey(id, _ke) => {
+            let k = if id == REQ_SUB_KEYUP { "keyup" } else { "keydown" }
+            s.enqueue(k, 0u32, payload)
+            start_next_event(mut s, mut cmds)
+        }
+        .PopState(url) => {
+            s.path = if url.is_empty() { "/" } else { url.clone() }
+            s.enqueue("popstate", 0u32, s.path)
+            start_next_event(mut s, mut cmds)
+        }
+        .Visibility(shown) => {
+            s.hidden = !shown
+            if shown && s.booted && s.initialized {
+                start_poll(mut s, mut cmds)
+            }
+        }
+        .Timeout(id) => {
+            if id == REQ_RETRY_POLL {
+                if !s.booted {
+                    emit_bootstrap(mut cmds)
+                } else if !s.initialized {
+                    s.ev_busy = true
+                    let init_ev = QueuedEvent { kind: "resync", slot: 0u32, payload: "" }
+                    emit_event_post(mut cmds, REQ_INIT, encode_event_json(s.sid, init_ev, s))
+                } else {
+                    start_poll(mut s, mut cmds)
+                }
+            } else if id == REQ_RETRY_EV {
+                if !s.booted {
+                    emit_bootstrap(mut cmds)
+                } else if !s.initialized {
+                    s.ev_busy = true
+                    let init_ev = QueuedEvent { kind: "resync", slot: 0u32, payload: "" }
+                    emit_event_post(mut cmds, REQ_INIT, encode_event_json(s.sid, init_ev, s))
+                } else {
+                    start_next_event(mut s, mut cmds)
+                }
+            }
+        }
+        .FetchOk(id, reply) => {
+            if id == REQ_BOOTSTRAP {
+                if reply.status >= 200u32 && reply.status < 300u32 {
+                    s.booted = true
+                    s.retry_ms = 300u32
+                    if !s.initialized {
+                        s.ev_busy = true
+                        let init_ev = QueuedEvent { kind: "init", slot: 0u32, payload: "" }
+                        emit_event_post(mut cmds, REQ_INIT, encode_event_json(s.sid, init_ev, s))
+                    } else {
+                        start_next_event(mut s, mut cmds)
+                        start_poll(mut s, mut cmds)
+                    }
+                } else {
+                    cmds.timeout(REQ_RETRY_POLL, s.retry_ms)
+                    s.retry_ms = if s.retry_ms < 2000u32 { s.retry_ms * 2u32 } else { 2000u32 }
+                }
+            } else if id == REQ_INIT || id == REQ_EVENT {
+                s.ev_busy = false
+                if reply.status == 401u32 || reply.status == 403u32 {
+                    s.booted = false
+                    emit_bootstrap(mut cmds)
+                } else if reply.status == 410u32 || reply.body == "RESYNC" {
+                    s.initialized = false
+                    s.seq = 0u64
+                    s.ev_busy = true
+                    let rs = QueuedEvent { kind: "resync", slot: 0u32, payload: "" }
+                    emit_event_post(mut cmds, REQ_INIT, encode_event_json(s.sid, rs, s))
+                } else if reply.status >= 200u32 && reply.status < 300u32 {
+                    s.retry_ms = 300u32
+                    s.initialized = true
+                    if parse_bwop_reply(reply.body) is .Some((seq, bytes)) {
+                        if seq > 0u64 { s.seq = seq }
+                        server_bwop = move bytes
+                    }
+                    start_next_event(mut s, mut cmds)
+                    start_poll(mut s, mut cmds)
+                } else {
+                    cmds.timeout(REQ_RETRY_EV, s.retry_ms)
+                    s.retry_ms = if s.retry_ms < 2000u32 { s.retry_ms * 2u32 } else { 2000u32 }
+                }
+            } else if id == REQ_POLL {
+                s.poll_busy = false
+                if reply.status == 401u32 || reply.status == 403u32 {
+                    s.booted = false
+                    emit_bootstrap(mut cmds)
+                } else if reply.status == 410u32 || reply.body == "RESYNC" {
+                    s.initialized = false
+                    s.seq = 0u64
+                    if !s.ev_busy {
+                        s.ev_busy = true
+                        let rs = QueuedEvent { kind: "resync", slot: 0u32, payload: "" }
+                        emit_event_post(mut cmds, REQ_INIT, encode_event_json(s.sid, rs, s))
+                    }
+                } else if reply.status >= 200u32 && reply.status < 300u32 {
+                    s.retry_ms = 300u32
+                    if parse_bwop_reply(reply.body) is .Some((seq, bytes)) {
+                        if seq > 0u64 { s.seq = seq }
+                        server_bwop = move bytes
+                    }
+                    start_poll(mut s, mut cmds)
+                } else {
+                    cmds.timeout(REQ_RETRY_POLL, s.retry_ms)
+                    s.retry_ms = if s.retry_ms < 2000u32 { s.retry_ms * 2u32 } else { 2000u32 }
+                }
+            }
+        }
+        .FetchErr(id, _err) => {
+            if id == REQ_POLL { s.poll_busy = false }
+            if id == REQ_INIT || id == REQ_EVENT { s.ev_busy = false }
+            s.initialized = false
+            cmds.timeout(REQ_RETRY_POLL, s.retry_ms)
+            s.retry_ms = if s.retry_ms < 2000u32 { s.retry_ms * 2u32 } else { 2000u32 }
+        }
+        _ => ()
+    }
+    bwop_merge_cmds(server_bwop.view_of(), cmds)
+}
+
+// ── Zero-import WASM island exports ──────────────────────────────────────────
+
+@export("bw_open")
+pub fn bw_open(init: [u8]) -> u64 {
+    let init_str = std.text.from_utf8_lossy(init)
+    std.hot.box_new(BridgeState.from_init(init_str))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<BridgeState>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    let cmds = web.Cmds.new<web.NoMsg>()
+    build_startup_cmds(mut s, mut cmds)
+    let ops = web.OpBuf.new()
+    cmds.emit_into(mut ops)
+    let n = write_frame_out(mut s, ops.to_vec(), mut out)
+    let _ = std.hot.try_box_put<BridgeState>(handle, move s)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    bw_mount(handle, mut out)
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    let text = std.text.from_utf8_lossy(payload)
+    s.enqueue("slot", slot, text)
+    let cmds = web.Cmds.new<web.NoMsg>()
+    start_next_event(mut s, mut cmds)
+    let ops = web.OpBuf.new()
+    cmds.emit_into(mut ops)
+    let n = write_frame_out(mut s, if ops.is_empty() { [] } else { ops.to_vec() }, mut out)
+    let _ = std.hot.try_box_put<BridgeState>(handle, move s)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    let text = std.text.from_utf8_lossy(payload)
+    let frame = handle_notify(mut s, kind, req_id, text)
+    let n = write_frame_out(mut s, move frame, mut out)
+    let _ = std.hot.try_box_put<BridgeState>(handle, move s)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    let len = s.last_frame.len()
+    let written = if len == 0u64 { 0u32 } else if out.len() < len { len.to_u32() } else {
+        let _ = std.slice.copy_bytes(mut out[0u64..len], s.last_frame.view_of())
+        len.to_u32()
+    }
+    let _ = std.hot.try_box_put<BridgeState>(handle, move s)
+    written
+}
+
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 64] = [0u8; 64]
+        let h = bw_open(empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_resume(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_notify(h, 0u32, 0u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

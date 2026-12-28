@@ -1,0 +1,592 @@
+/// `BWOP` v1 -- compact binary DOM-patch stream shared by WASM (SPA/islands),
+/// Web Workers, server-driven Live mode (SSE/WS), and the headless test oracle.
+///
+/// Frame layout (little-endian):
+///   0..4   magic   "BWOP" (0x42, 0x57, 0x4f, 0x50)
+///   4..6   version u16 (1)
+///   6..8   flags   u16 (FLAG_UTF16_OFFSETS by default)
+///   8..12  ops_len u32
+///   12..16 str_len u32
+///   16..   ops bytes (1-byte opcode + unsigned LEB128 operands)
+///   ...    UTF-8 string arena (str_len bytes; offsets/lengths in UTF-16 code units)
+///   ...    OP_CMD payload arena (remaining bytes; offsets/lengths in bytes)
+namespace web
+
+pub const WIRE_VERSION: u16 = 1u16
+pub const ROOT_ID: u32 = 0u32
+
+pub const FLAG_HAS_BIN_CMD: u16 = 1u16
+pub const FLAG_NON_ASCII: u16 = 2u16
+pub const FLAG_UTF16_OFFSETS: u16 = 4u16
+
+pub const OP_CREATE_EL: u8 = 1u8
+pub const OP_CREATE_TEXT: u8 = 2u8
+pub const OP_SET_TEXT: u8 = 3u8
+pub const OP_SET_ATTR: u8 = 4u8
+pub const OP_REMOVE_ATTR: u8 = 5u8
+pub const OP_APPEND: u8 = 6u8
+pub const OP_INSERT_BEFORE: u8 = 7u8
+pub const OP_REMOVE: u8 = 8u8
+pub const OP_BIND_EVENT: u8 = 9u8
+pub const OP_UNBIND_EVENT: u8 = 10u8
+pub const OP_SET_PROP_BOOL: u8 = 11u8
+pub const OP_CLEAR_ROOT: u8 = 12u8
+pub const OP_ADOPT: u8 = 13u8
+pub const OP_CREATE_SVG: u8 = 14u8
+pub const OP_SET_PROP_STR: u8 = 15u8
+pub const OP_SET_HTML_TRUSTED: u8 = 16u8
+pub const OP_SET_BOOL_ATTR: u8 = 17u8
+pub const OP_SET_STYLE: u8 = 18u8
+pub const OP_REMOVE_STYLE: u8 = 19u8
+pub const OP_FOCUS: u8 = 20u8
+pub const OP_BLUR: u8 = 21u8
+pub const OP_SCROLL_INTO_VIEW: u8 = 22u8
+pub const OP_SET_POINTER_CAPTURE: u8 = 23u8
+pub const OP_RELEASE_POINTER_CAPTURE: u8 = 24u8
+pub const OP_PREVENT_DEFAULT: u8 = 25u8
+pub const OP_STOP_PROPAGATION: u8 = 26u8
+pub const OP_CMD: u8 = 27u8
+pub const OP_DEF_TEMPLATE: u8 = 28u8
+pub const OP_CLONE_TEMPLATE: u8 = 29u8
+pub const OP_CLEAR_CHILDREN: u8 = 30u8
+pub const OP_CLONE_SEQ: u8 = 31u8
+
+pub const EVENT_CLICK: u8 = 1u8
+pub const EVENT_INPUT: u8 = 2u8
+pub const EVENT_SUBMIT: u8 = 3u8
+pub const EVENT_CHANGE: u8 = 4u8
+pub const EVENT_KEYDOWN: u8 = 5u8
+pub const EVENT_FOCUS: u8 = 6u8
+pub const EVENT_BLUR: u8 = 7u8
+pub const EVENT_KEYUP: u8 = 8u8
+pub const EVENT_POINTER_DOWN: u8 = 9u8
+pub const EVENT_POINTER_MOVE: u8 = 10u8
+pub const EVENT_POINTER_UP: u8 = 11u8
+pub const EVENT_POINTER_CANCEL: u8 = 12u8
+pub const EVENT_POINTER_ENTER: u8 = 13u8
+pub const EVENT_POINTER_LEAVE: u8 = 14u8
+pub const EVENT_LOST_POINTER_CAPTURE: u8 = 15u8
+pub const EVENT_WHEEL: u8 = 16u8
+pub const EVENT_SCROLL: u8 = 17u8
+pub const EVENT_COPY: u8 = 18u8
+pub const EVENT_SELECT: u8 = 19u8
+
+pub const CMD_RAF: u8 = 1u8
+pub const CMD_TIMEOUT: u8 = 2u8
+pub const CMD_FETCH: u8 = 3u8
+pub const CMD_PUSH_STATE: u8 = 4u8
+pub const CMD_REPLACE_STATE: u8 = 5u8
+pub const CMD_STORAGE_SET: u8 = 6u8
+pub const CMD_STORAGE_GET: u8 = 7u8
+pub const CMD_MEASURE: u8 = 8u8
+pub const CMD_OBSERVE_RESIZE: u8 = 9u8
+pub const CMD_OBSERVE_VISIBLE: u8 = 10u8
+pub const CMD_MATCH_MEDIA: u8 = 11u8
+pub const CMD_CLIPBOARD_WRITE: u8 = 12u8
+pub const CMD_FONTS_READY: u8 = 13u8
+pub const CMD_SET_TITLE: u8 = 14u8
+pub const CMD_SCROLL_TO: u8 = 15u8
+pub const CMD_BROADCAST: u8 = 16u8
+pub const CMD_CANVAS2D: u8 = 17u8
+pub const CMD_GPU: u8 = 18u8
+pub const CMD_AUDIO: u8 = 19u8
+pub const CMD_FOCUS_SEL: u8 = 20u8
+pub const CMD_SET_STYLE_SEL: u8 = 21u8
+pub const CMD_SUBSCRIBE: u8 = 22u8
+pub const CMD_POINTER_CAPTURE_SEL: u8 = 23u8
+pub const CMD_SET_DOC_ATTR: u8 = 24u8
+pub const CMD_LOAD_STYLE: u8 = 25u8
+pub const CMD_BOOT_ISLAND: u8 = 26u8
+pub const CMD_BROADCAST_STICKY: u8 = 27u8
+pub const CMD_FETCH_EX: u8 = 28u8
+pub const CMD_FETCH_ABORT: u8 = 29u8
+pub const CMD_PORT: u8 = 30u8
+
+/// Encoder-only `HostCmd` kind (see `OpBuf.cmd_bytes`); it never reaches the wire.
+pub const CMD_BIN_PREFIX: u8 = 0u8
+
+pub const HOST_RAF: u8 = 1u8
+pub const HOST_TIMEOUT: u8 = 2u8
+pub const HOST_FETCH_OK: u8 = 3u8
+pub const HOST_FETCH_ERR: u8 = 4u8
+pub const HOST_RESIZE: u8 = 5u8
+pub const HOST_VISIBLE: u8 = 6u8
+pub const HOST_MEDIA: u8 = 7u8
+pub const HOST_VISIBILITY_CHANGE: u8 = 8u8
+pub const HOST_POPSTATE: u8 = 9u8
+pub const HOST_STORAGE: u8 = 10u8
+pub const HOST_MEASURE: u8 = 11u8
+pub const HOST_FONTS_READY: u8 = 12u8
+pub const HOST_WINDOW_RESIZE: u8 = 13u8
+pub const HOST_WINDOW_KEY: u8 = 14u8
+pub const HOST_CUSTOM: u8 = 15u8
+pub const HOST_GPU_CONTEXT_LOST: u8 = 16u8
+pub const HOST_WINDOW_SCROLL: u8 = 17u8
+pub const HOST_WINDOW_BLUR: u8 = 18u8
+pub const HOST_AUDIO_MSG: u8 = 19u8
+pub const HOST_PORT: u8 = 20u8
+
+/// Reusable batch encoder for `BWOP` v1 frames.
+pub struct OpBuf {
+    priv ops: std.bytes.Bytes
+    priv strs: std.bytes.Bytes
+    priv bins: std.bytes.Bytes
+    priv utf16_len: u32
+    priv flags: u16
+    priv prefix_len: u32
+    pub count: u32
+}
+
+pub fn OpBuf.new() -> OpBuf {
+    OpBuf {
+        ops: std.bytes.Bytes.new(),
+        strs: std.bytes.Bytes.new(),
+        bins: std.bytes.Bytes.new(),
+        utf16_len: 0u32,
+        flags: FLAG_UTF16_OFFSETS,
+        prefix_len: 0u32,
+        count: 0u32,
+    }
+}
+
+pub fn OpBuf.clear(mut b: OpBuf) {
+    b.ops.clear()
+    b.strs.clear()
+    b.bins.clear()
+    b.utf16_len = 0u32
+    b.flags = FLAG_UTF16_OFFSETS
+    b.prefix_len = 0u32
+    b.count = 0u32
+}
+
+pub fn OpBuf.is_empty(b: OpBuf) -> bool { b.count == 0u32 }
+
+pub fn OpBuf.encoded_len(b: OpBuf) -> u64 {
+    16u64 + b.ops.len() + b.strs.len() + b.bins.len()
+}
+
+priv fn OpBuf.push_var(mut b: OpBuf, val: u32) {
+    let v: u32 = val
+    while v >= 128u32 {
+        b.ops.push_byte(((v & 127u32) | 128u32).to_u8())
+        v = v >> 7u32
+    }
+    b.ops.push_byte(v.to_u8())
+}
+
+priv fn OpBuf.push_str_ref(mut b: OpBuf, s: str) {
+    let slen = s.len()
+    let u16_n: u32 = 0u32
+    for i in 0..slen {
+        let byte = s.byte(i)
+        if byte < 0x80u8 {
+            u16_n += 1u32
+        } else if (byte & 0xC0u8) != 0x80u8 {
+            u16_n += if byte >= 0xF0u8 { 2u32 } else { 1u32 }
+            b.flags = b.flags | FLAG_NON_ASCII
+        }
+    }
+    let off = b.utf16_len
+    b.utf16_len += u16_n
+    b.strs.push_str(s)
+    b.push_var(off)
+    b.push_var(u16_n)
+}
+
+pub fn OpBuf.create_el(mut b: OpBuf, id: u32, tag: str) {
+    b.ops.push_byte(OP_CREATE_EL)
+    b.push_var(id)
+    b.push_str_ref(tag)
+    b.count += 1u32
+}
+
+pub fn OpBuf.create_svg(mut b: OpBuf, id: u32, tag: str) {
+    b.ops.push_byte(OP_CREATE_SVG)
+    b.push_var(id)
+    b.push_str_ref(tag)
+    b.count += 1u32
+}
+
+pub fn OpBuf.create_text(mut b: OpBuf, id: u32, text: str) {
+    b.ops.push_byte(OP_CREATE_TEXT)
+    b.push_var(id)
+    b.push_str_ref(text)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_text(mut b: OpBuf, id: u32, text: str) {
+    b.ops.push_byte(OP_SET_TEXT)
+    b.push_var(id)
+    b.push_str_ref(text)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_html_trusted(mut b: OpBuf, id: u32, html: str) {
+    b.ops.push_byte(OP_SET_HTML_TRUSTED)
+    b.push_var(id)
+    b.push_str_ref(html)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_attr(mut b: OpBuf, id: u32, name: str, val: str) {
+    b.ops.push_byte(OP_SET_ATTR)
+    b.push_var(id)
+    b.push_str_ref(name)
+    b.push_str_ref(val)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_bool_attr(mut b: OpBuf, id: u32, name: str) {
+    b.ops.push_byte(OP_SET_BOOL_ATTR)
+    b.push_var(id)
+    b.push_str_ref(name)
+    b.count += 1u32
+}
+
+pub fn OpBuf.remove_attr(mut b: OpBuf, id: u32, name: str) {
+    b.ops.push_byte(OP_REMOVE_ATTR)
+    b.push_var(id)
+    b.push_str_ref(name)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_prop_bool(mut b: OpBuf, id: u32, name: str, val: bool) {
+    b.ops.push_byte(OP_SET_PROP_BOOL)
+    b.push_var(id)
+    b.push_str_ref(name)
+    b.ops.push_byte(if val { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_prop_str(mut b: OpBuf, id: u32, name: str, val: str) {
+    b.ops.push_byte(OP_SET_PROP_STR)
+    b.push_var(id)
+    b.push_str_ref(name)
+    b.push_str_ref(val)
+    b.count += 1u32
+}
+
+pub fn OpBuf.append(mut b: OpBuf, parent: u32, child: u32) {
+    b.ops.push_byte(OP_APPEND)
+    b.push_var(parent)
+    b.push_var(child)
+    b.count += 1u32
+}
+
+pub fn OpBuf.insert_before(mut b: OpBuf, parent: u32, child: u32, before: u32) {
+    b.ops.push_byte(OP_INSERT_BEFORE)
+    b.push_var(parent)
+    b.push_var(child)
+    b.push_var(before)
+    b.count += 1u32
+}
+
+pub fn OpBuf.remove(mut b: OpBuf, id: u32) {
+    b.ops.push_byte(OP_REMOVE)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.bind_event(mut b: OpBuf, id: u32, kind: u8, slot: u32) {
+    b.ops.push_byte(OP_BIND_EVENT)
+    b.push_var(id)
+    b.ops.push_byte(kind)
+    b.push_var(slot)
+    b.count += 1u32
+}
+
+pub fn OpBuf.unbind_event(mut b: OpBuf, id: u32, kind: u8) {
+    b.ops.push_byte(OP_UNBIND_EVENT)
+    b.push_var(id)
+    b.ops.push_byte(kind)
+    b.count += 1u32
+}
+
+pub fn OpBuf.clear_root(mut b: OpBuf) {
+    b.ops.push_byte(OP_CLEAR_ROOT)
+    b.count += 1u32
+}
+
+pub fn OpBuf.adopt(mut b: OpBuf, id: u32) {
+    b.ops.push_byte(OP_ADOPT)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_style(mut b: OpBuf, id: u32, prop: str, val: str) {
+    b.ops.push_byte(OP_SET_STYLE)
+    b.push_var(id)
+    b.push_str_ref(prop)
+    b.push_str_ref(val)
+    b.count += 1u32
+}
+
+pub fn OpBuf.remove_style(mut b: OpBuf, id: u32, prop: str) {
+    b.ops.push_byte(OP_REMOVE_STYLE)
+    b.push_var(id)
+    b.push_str_ref(prop)
+    b.count += 1u32
+}
+
+pub fn OpBuf.focus(mut b: OpBuf, id: u32) {
+    b.ops.push_byte(OP_FOCUS)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.blur(mut b: OpBuf, id: u32) {
+    b.ops.push_byte(OP_BLUR)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.scroll_into_view(mut b: OpBuf, id: u32, smooth: bool) {
+    b.ops.push_byte(OP_SCROLL_INTO_VIEW)
+    b.push_var(id)
+    b.ops.push_byte(if smooth { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+pub fn OpBuf.set_pointer_capture(mut b: OpBuf, id: u32, pointer_id: u32) {
+    b.ops.push_byte(OP_SET_POINTER_CAPTURE)
+    b.push_var(id)
+    b.push_var(pointer_id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.release_pointer_capture(mut b: OpBuf, id: u32, pointer_id: u32) {
+    b.ops.push_byte(OP_RELEASE_POINTER_CAPTURE)
+    b.push_var(id)
+    b.push_var(pointer_id)
+    b.count += 1u32
+}
+
+pub fn OpBuf.prevent_default(mut b: OpBuf) {
+    b.ops.push_byte(OP_PREVENT_DEFAULT)
+    b.count += 1u32
+}
+
+pub fn OpBuf.stop_propagation(mut b: OpBuf) {
+    b.ops.push_byte(OP_STOP_PROPAGATION)
+    b.count += 1u32
+}
+
+pub fn OpBuf.cmd_str(mut b: OpBuf, kind: u8, req_id: u32, payload: str) {
+    let off = b.bins.len().to_u32()
+    let len = payload.len().to_u32()
+    b.bins.push_str(payload)
+    b.ops.push_byte(OP_CMD)
+    b.ops.push_byte(kind)
+    b.push_var(req_id)
+    b.push_var(off)
+    b.push_var(len)
+    b.count += 1u32
+}
+
+/// Removes all child nodes of `parent_id` in one op.
+pub fn OpBuf.clear_children(mut b: OpBuf, parent_id: u32) {
+    b.ops.push_byte(OP_CLEAR_CHILDREN)
+    b.push_var(parent_id)
+    b.count += 1u32
+}
+
+/// Clones a previously defined template and assigns sequential DOM IDs starting at `base_did`
+/// in DFS pre-order.
+pub fn OpBuf.clone_seq(mut b: OpBuf, tpl_id: u32, base_did: u32) {
+    b.ops.push_byte(OP_CLONE_SEQ)
+    b.push_var(tpl_id)
+    b.push_var(base_did)
+    b.count += 1u32
+}
+
+/// Defines a reusable static HTML template (cloned later via `clone_template`).
+pub fn OpBuf.def_template(mut b: OpBuf, tpl_id: u32, html: str) {
+    b.ops.push_byte(OP_DEF_TEMPLATE)
+    b.push_var(tpl_id)
+    b.push_str_ref(html)
+    b.count += 1u32
+}
+
+/// Clones a previously defined template and registers `slots` in the host's DOM ID table.
+/// Entry 0 should be the cloned root with an empty `path` (`depth = 0`).
+pub fn OpBuf.clone_template(mut b: OpBuf, tpl_id: u32, slots: [TplSlot]) {
+    b.ops.push_byte(OP_CLONE_TEMPLATE)
+    b.push_var(tpl_id)
+    let count = slots.len()
+    b.push_var(count.to_u32())
+    for i in 0..count {
+        let slot = slots[i]
+        b.push_var(slot.did)
+        let depth = if slot.path.len() > 255u64 { 255u64 } else { slot.path.len() }
+        b.ops.push_byte(depth.to_u8())
+        for j in 0..depth {
+            b.push_var(slot.path[j])
+        }
+    }
+    b.count += 1u32
+}
+
+/// Appends a binary command. `CMD_BIN_PREFIX` writes no op: its bytes are joined to the front
+/// of the next `cmd_bytes` payload.
+pub fn OpBuf.cmd_bytes(mut b: OpBuf, kind: u8, req_id: u32, payload: [u8]) {
+    b.flags = b.flags | FLAG_HAS_BIN_CMD
+    if kind == CMD_BIN_PREFIX {
+        b.bins.push_bytes(payload)
+        b.prefix_len += payload.len().to_u32()
+        return
+    }
+    let off = b.bins.len().to_u32() - b.prefix_len
+    let len = b.prefix_len + payload.len().to_u32()
+    b.prefix_len = 0u32
+    b.bins.push_bytes(payload)
+    b.ops.push_byte(OP_CMD)
+    b.ops.push_byte(kind)
+    b.push_var(req_id)
+    b.push_var(off)
+    b.push_var(len)
+    b.count += 1u32
+}
+
+/// Writes the framed `BWOP` v1 bytes into `out`.
+/// Returns total byte length needed; if `> out.len()`, writes nothing so caller can grow and retry.
+pub fn OpBuf.write_into(b: OpBuf, mut out: [u8]) -> u32 {
+    let ops_len = b.ops.len()
+    let str_len = b.strs.len()
+    let bin_len = b.bins.len()
+    let total = 16u64 + ops_len + str_len + bin_len
+    if out.len() < total { return total.to_u32() }
+    out[0] = 0x42u8
+    out[1] = 0x57u8
+    out[2] = 0x4fu8
+    out[3] = 0x50u8
+    out[4] = (WIRE_VERSION & 255u16).to_u8()
+    out[5] = (WIRE_VERSION >> 8u16).to_u8()
+    out[6] = (b.flags & 255u16).to_u8()
+    out[7] = (b.flags >> 8u16).to_u8()
+    put_u32_le(mut out, 8u64, ops_len.to_u32())
+    put_u32_le(mut out, 12u64, str_len.to_u32())
+    let str_base = 16u64 + ops_len
+    let bin_base = str_base + str_len
+    let _ = std.slice.copy_bytes(mut out[16u64..str_base], b.ops.view_of())
+    let _ = std.slice.copy_bytes(mut out[str_base..bin_base], b.strs.view_of())
+    let _ = std.slice.copy_bytes(mut out[bin_base..total], b.bins.view_of())
+    total.to_u32()
+}
+
+/// Returns an owned `Vec<u8>` containing the framed `BWOP` v1 batch.
+pub fn OpBuf.to_vec(b: OpBuf) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(b.encoded_len())
+    out.push_byte(0x42u8)
+    out.push_byte(0x57u8)
+    out.push_byte(0x4fu8)
+    out.push_byte(0x50u8)
+    out.push_u16_le(WIRE_VERSION)
+    out.push_u16_le(b.flags)
+    out.push_u32_le(b.ops.len().to_u32())
+    out.push_u32_le(b.strs.len().to_u32())
+    out.push_bytes(b.ops.view_of())
+    out.push_bytes(b.strs.view_of())
+    out.push_bytes(b.bins.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn OpBuf.first_opcode(b: OpBuf) -> u8 {
+    if b.ops.is_empty() { return 0u8 }
+    b.ops.view_of()[0]
+}
+
+/// Counts occurrences of `want` in the encoded ops buffer (for deterministic tests).
+pub fn OpBuf.count_opcode(b: OpBuf, want: u8) -> u32 {
+    let ov = b.ops.view_of()
+    let n = ov.len()
+    let p: u64 = 0u64
+    let hits: u32 = 0u32
+    while p < n {
+        let op = ov[p]
+        p += 1u64
+        if op == want { hits += 1u32 }
+        let nvars: u64 = match op {
+            1u8 | 2u8 | 3u8 | 5u8 | 14u8 | 16u8 | 17u8 | 28u8 => 3u64,
+            4u8 | 15u8 => 5u64,
+            6u8 | 31u8 => 2u64,
+            7u8 => 3u64,
+            8u8 | 13u8 | 30u8 => 1u64,
+            9u8 => { p = skip_var(ov, p) + 1u64; 1u64 }
+            10u8 => { p = skip_var(ov, p) + 1u64; 0u64 }
+            11u8 => { p = skip_var(ov, skip_var(ov, skip_var(ov, p))) + 1u64; 0u64 }
+            18u8 => 5u64,
+            19u8 => 3u64,
+            20u8 | 21u8 => 1u64,
+            22u8 => { p = skip_var(ov, p) + 1u64; 0u64 }
+            23u8 | 24u8 => 2u64,
+            25u8 | 26u8 => 0u64,
+            27u8 => { p = p + 1u64; 3u64 }
+            29u8 => { p = skip_clone_template(ov, p); 0u64 }
+            _ => 0u64,
+        }
+        for _ in 0..nvars { p = skip_var(ov, p) }
+    }
+    hits
+}
+
+priv fn skip_var(ov: [u8], start: u64) -> u64 {
+    let p: u64 = start
+    while p < ov.len() && (ov[p] & 128u8) != 0u8 { p += 1u64 }
+    if p < ov.len() { p + 1u64 } else { p }
+}
+
+priv fn skip_clone_template(ov: [u8], start: u64) -> u64 {
+    let p = skip_var(ov, start)
+    let count: u64 = 0u64
+    let shift: u64 = 0u64
+    while p < ov.len() {
+        let byte = ov[p]
+        p += 1u64
+        count = count | ((byte & 127u8).to_u64() << shift)
+        if (byte & 128u8) == 0u8 { break }
+        shift += 7u64
+    }
+    for _ in 0..count {
+        p = skip_var(ov, p)
+        if p >= ov.len() { break }
+        let depth = ov[p].to_u64()
+        p += 1u64
+        for _ in 0..depth { p = skip_var(ov, p) }
+    }
+    p
+}
+
+priv fn put_u32_le(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255u32).to_u8()
+    out[at + 1u64] = ((v >> 8u32) & 255u32).to_u8()
+    out[at + 2u64] = ((v >> 16u32) & 255u32).to_u8()
+    out[at + 3u64] = ((v >> 24u32) & 255u32).to_u8()
+}
+
+/// Standard RFC 4648 base64 encoding (used for `BWOP` frames over SSE and inline state).
+pub fn base64_encode(data: [u8]) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let n = data.len()
+    let out = std.bytes.Bytes.with_capacity(((n + 2u64) / 3u64) * 4u64)
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = data[i].to_u32()
+        let b1 = if i + 1u64 < n { data[i + 1u64].to_u32() } else { 0u32 }
+        let b2 = if i + 2u64 < n { data[i + 2u64].to_u32() } else { 0u32 }
+        let tri = (b0 << 16u32) | (b1 << 8u32) | b2
+        out.push_byte(alpha.byte(((tri >> 18u32) & 63u32).to_u64()))
+        out.push_byte(alpha.byte(((tri >> 12u32) & 63u32).to_u64()))
+        if i + 1u64 < n {
+            out.push_byte(alpha.byte(((tri >> 6u32) & 63u32).to_u64()))
+        } else {
+            out.push_byte('=')
+        }
+        if i + 2u64 < n {
+            out.push_byte(alpha.byte((tri & 63u32).to_u64()))
+        } else {
+            out.push_byte('=')
+        }
+        i += 3u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

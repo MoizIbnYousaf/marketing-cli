@@ -1,0 +1,231 @@
+/// Ergonomic HTML5, SVG, attribute, Tier 0 native-browser, and Tier 1 `ClientOp` helpers on `View<Msg>`.
+namespace web
+
+// ── Semantic HTML5 elements ──────────────────────────────────────────────────
+
+pub fn View.div<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("div", body) }
+pub fn View.span<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("span", body) }
+pub fn View.header<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("header", body) }
+pub fn View.footer<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("footer", body) }
+pub fn View.nav<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("nav", body) }
+pub fn View.main_el<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("main", body) }
+pub fn View.section<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("section", body) }
+pub fn View.article<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("article", body) }
+pub fn View.aside<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("aside", body) }
+
+pub fn View.h1<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h1", body) }
+pub fn View.h2<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h2", body) }
+pub fn View.h3<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h3", body) }
+pub fn View.h4<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h4", body) }
+pub fn View.h5<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h5", body) }
+pub fn View.h6<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("h6", body) }
+pub fn View.p<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("p", body) }
+pub fn View.a<Msg>(mut v: View<Msg>, href: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open("a"); v.attr("href", href); body(mut v); v.close()
+}
+pub fn View.a_safe<Msg>(mut v: View<Msg>, href: SafeUrl, body: (mut View<Msg>) -> ()) {
+    let _ = v.open("a"); v.attr("href", href.as_str().to_owned()); body(mut v); v.close()
+}
+pub fn View.button<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("button", body) }
+pub fn View.strong<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("strong", body) }
+pub fn View.em<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("em", body) }
+pub fn View.mark<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("mark", body) }
+pub fn View.sup<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("sup", body) }
+pub fn View.sub<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("sub", body) }
+pub fn View.abbr<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("abbr", body) }
+pub fn View.small<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("small", body) }
+pub fn View.code<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("code", body) }
+pub fn View.pre<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("pre", body) }
+pub fn View.kbd<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("kbd", body) }
+pub fn View.blockquote<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("blockquote", body) }
+pub fn View.time_el<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("time", body) }
+
+pub fn View.ul<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("ul", body) }
+pub fn View.ol<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("ol", body) }
+pub fn View.li<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("li", body) }
+pub fn View.dl<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("dl", body) }
+pub fn View.dt<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("dt", body) }
+pub fn View.dd<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("dd", body) }
+
+pub fn View.figure<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("figure", body) }
+pub fn View.figcaption<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("figcaption", body) }
+pub fn View.picture<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("picture", body) }
+pub fn View.canvas<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("canvas", body) }
+pub fn View.video<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("video", body) }
+pub fn View.audio<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("audio", body) }
+
+pub fn View.table<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("table", body) }
+pub fn View.thead<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("thead", body) }
+pub fn View.tbody<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("tbody", body) }
+pub fn View.tr<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("tr", body) }
+pub fn View.th<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("th", body) }
+pub fn View.td<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("td", body) }
+
+pub fn View.form<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("form", body) }
+pub fn View.label<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("label", body) }
+pub fn View.textarea<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("textarea", body) }
+pub fn View.select<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("select", body) }
+pub fn View.option<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("option", body) }
+pub fn View.fieldset<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("fieldset", body) }
+pub fn View.legend<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("legend", body) }
+
+// Tier 0 native interactive elements (0 KB JS).
+pub fn View.details<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("details", body) }
+pub fn View.summary<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("summary", body) }
+pub fn View.dialog<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("dialog", body) }
+
+/// Custom Element / Web Component escape hatch for JS/WebGL/third-party widgets.
+pub fn View.custom<Msg>(mut v: View<Msg>, tag: str, body: (mut View<Msg>) -> ()) { v.el(tag, body) }
+
+// Void elements.
+pub fn View.input<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("input", body) }
+pub fn View.img<Msg>(mut v: View<Msg>, src: str, alt: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open("img"); v.attr("src", src); v.attr("alt", alt); body(mut v); v.close()
+}
+pub fn View.source<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.el("source", body) }
+pub fn View.br<Msg>(mut v: View<Msg>) { let _ = v.open("br"); v.close() }
+pub fn View.hr<Msg>(mut v: View<Msg>) { let _ = v.open("hr"); v.close() }
+pub fn View.wbr<Msg>(mut v: View<Msg>) { let _ = v.open("wbr"); v.close() }
+
+// ── SVG elements (uses `createElementNS` in SPA/WASM mode) ───────────────────
+
+pub fn View.svg<Msg>(mut v: View<Msg>, view_box: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open_svg("svg"); v.attr("viewBox", view_box); body(mut v); v.close()
+}
+pub fn View.svg_path<Msg>(mut v: View<Msg>, d: str) {
+    v.svg_el("path") { v => v.attr("d", d) }
+}
+pub fn View.svg_path_with<Msg>(mut v: View<Msg>, d: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open_svg("path"); v.attr("d", d); body(mut v); v.close()
+}
+pub fn View.svg_circle<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("circle", body) }
+pub fn View.svg_rect<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("rect", body) }
+pub fn View.svg_line<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("line", body) }
+pub fn View.svg_g<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("g", body) }
+pub fn View.svg_polyline<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("polyline", body) }
+pub fn View.svg_polygon<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("polygon", body) }
+pub fn View.svg_ellipse<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("ellipse", body) }
+pub fn View.svg_defs<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("defs", body) }
+pub fn View.svg_text<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("text", body) }
+pub fn View.svg_use<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("use", body) }
+pub fn View.svg_clip_path<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("clipPath", body) }
+pub fn View.svg_linear_gradient<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("linearGradient", body) }
+pub fn View.svg_stop<Msg>(mut v: View<Msg>, body: (mut View<Msg>) -> ()) { v.svg_el("stop", body) }
+
+// ── Common attributes ────────────────────────────────────────────────────────
+
+pub fn View.id<Msg>(mut v: View<Msg>, val: str) { v.attr("id", val) }
+pub fn View.style_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("style", val) }
+pub fn View.title_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("title", val) }
+pub fn View.width_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("width", val) }
+pub fn View.height_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("height", val) }
+pub fn View.class<Msg>(mut v: View<Msg>, val: str) { v.attr("class", val) }
+pub fn View.href<Msg>(mut v: View<Msg>, val: str) { v.attr("href", val) }
+pub fn View.src<Msg>(mut v: View<Msg>, val: str) { v.attr("src", val) }
+pub fn View.alt<Msg>(mut v: View<Msg>, val: str) { v.attr("alt", val) }
+pub fn View.role<Msg>(mut v: View<Msg>, val: str) { v.attr("role", val) }
+pub fn View.aria<Msg>(mut v: View<Msg>, suffix: str, val: str) { v.attr("aria-$suffix", val) }
+pub fn View.data<Msg>(mut v: View<Msg>, suffix: str, val: str) { v.attr("data-$suffix", val) }
+pub fn View.type_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("type", val) }
+pub fn View.name_attr<Msg>(mut v: View<Msg>, val: str) { v.attr("name", val) }
+pub fn View.placeholder<Msg>(mut v: View<Msg>, val: str) { v.attr("placeholder", val) }
+pub fn View.value_prop<Msg>(mut v: View<Msg>, val: str) { v.prop_str("value", val) }
+pub fn View.checked_prop<Msg>(mut v: View<Msg>, on: bool) { v.prop_bool("checked", on) }
+pub fn View.disabled<Msg>(mut v: View<Msg>, on: bool) { v.bool_attr("disabled", on) }
+pub fn View.hidden<Msg>(mut v: View<Msg>, on: bool) { v.bool_attr("hidden", on) }
+pub fn View.required<Msg>(mut v: View<Msg>, on: bool) { v.bool_attr("required", on) }
+pub fn View.aria_hidden<Msg>(mut v: View<Msg>) { v.attr("aria-hidden", "true") }
+pub fn View.aria_label<Msg>(mut v: View<Msg>, val: str) { v.attr("aria-label", val) }
+pub fn View.tabindex<Msg>(mut v: View<Msg>, val: str) { v.attr("tabindex", val) }
+pub fn View.rel<Msg>(mut v: View<Msg>, val: str) { v.attr("rel", val) }
+pub fn View.target_blank<Msg>(mut v: View<Msg>) {
+    v.attr("target", "_blank")
+    v.attr("rel", "noopener noreferrer")
+}
+
+// Tier 0 native browser attributes (Popover + Invoker Commands, 0 KB JS).
+pub fn View.popover<Msg>(mut v: View<Msg>) { v.bool_attr("popover", true) }
+pub fn View.popover_target<Msg>(mut v: View<Msg>, target_id: str) { v.attr("popovertarget", target_id) }
+pub fn View.command<Msg>(mut v: View<Msg>, cmd: str, target_id: str) {
+    v.attr("command", cmd)
+    v.attr("commandfor", target_id)
+}
+
+// ── Tier 1 declarative ClientOps (uses `blood-dom.js`, 0 KB WASM) ────────────
+
+/// Copies `text` to the clipboard on click and shows `copied_label` briefly (sets `data-copied="true"`).
+pub fn View.client_copy<Msg>(mut v: View<Msg>, text: str, copied_label: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-copy", text)
+    if !copied_label.is_empty() { v.attr("data-bw-copied", copied_label) }
+}
+
+/// Marks a button as an accessible tab in `group` (supports click and Left/Right arrow keys).
+pub fn View.client_tab<Msg>(mut v: View<Msg>, group: str, id: str, selected: bool) {
+    v.bump_tier(.Ops)
+    v.attr("role", "tab")
+    v.attr("aria-selected", if selected { "true" } else { "false" })
+    v.attr("tabindex", if selected { "0" } else { "-1" })
+    v.attr("data-bw-tab", "$group:$id")
+    if selected { v.attr("data-active", "true") }
+}
+
+/// Marks an element as the panel paired with `client_tab(group, id, ...)`.
+pub fn View.client_tab_panel<Msg>(mut v: View<Msg>, group: str, id: str, selected: bool) {
+    v.bump_tier(.Ops)
+    v.attr("role", "tabpanel")
+    v.attr("data-bw-panel", "$group:$id")
+    v.bool_attr("hidden", !selected)
+}
+
+/// Auto-selects the `mac`, `windows`, or `linux` tab in `group` on load from the visitor's OS.
+pub fn View.client_platform_tabs<Msg>(mut v: View<Msg>, group: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-platform", group)
+}
+
+/// Toggles CSS class `cls` on elements matching `selector` when clicked.
+pub fn View.client_toggle_class<Msg>(mut v: View<Msg>, selector: str, cls: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-toggle-class", "$selector|$cls")
+}
+
+/// Toggles the `hidden` attribute on elements matching `selector` when clicked.
+pub fn View.client_toggle_hidden<Msg>(mut v: View<Msg>, selector: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-toggle-hidden", selector)
+}
+
+/// Toggles `data-theme="dark" | "light"` on `<html>` and persists to `localStorage`.
+pub fn View.client_theme_toggle<Msg>(mut v: View<Msg>) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-theme", "toggle")
+}
+
+/// Opens a `<dialog id="...">` via `showModal()` (also sets native Invoker Command attrs).
+pub fn View.client_dialog_open<Msg>(mut v: View<Msg>, dialog_id: str) {
+    v.bump_tier(.Ops)
+    v.attr("command", "show-modal")
+    v.attr("commandfor", dialog_id)
+    v.attr("data-bw-dialog-open", dialog_id)
+}
+
+/// Closes a `<dialog id="...">` (also sets native Invoker Command attrs).
+pub fn View.client_dialog_close<Msg>(mut v: View<Msg>, dialog_id: str) {
+    v.bump_tier(.Ops)
+    v.attr("command", "close")
+    v.attr("commandfor", dialog_id)
+    v.attr("data-bw-dialog-close", dialog_id)
+}
+
+/// Shares the current page URL via `navigator.share`, falling back to copying the URL.
+pub fn View.client_share<Msg>(mut v: View<Msg>, title: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-share", title)
+}
+
+/// Smooth-scrolls to `selector` when clicked.
+pub fn View.client_scroll_to<Msg>(mut v: View<Msg>, selector: str) {
+    v.bump_tier(.Ops)
+    v.attr("data-bw-scroll", selector)
+}

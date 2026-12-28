@@ -1,0 +1,182 @@
+/// Out-of-order streaming SSR, Live SSE frames (`BWOP` + HTML), `LiveSession`,
+/// content hashing (BLAKE3), MIME types, and Cloudflare `_headers` generation.
+namespace web
+
+/// Tiny inline script that swaps out-of-order `<template data-bw-fill="id">` chunks into `[data-bw-hole="id"]`.
+pub fn stream_swap_script() -> str {
+    "<script>window.__bw_swap=function(id){var h=document.querySelector('[data-bw-hole=\"'+id+'\"]'),t=document.querySelector('template[data-bw-fill=\"'+id+'\"]');if(h&&t){h.replaceWith(t.content);t.remove()}}</script>\n"
+}
+
+/// Emits one out-of-order streaming SSR chunk filling `hole_id`, swapped in by an inline script.
+/// Under a strict CSP use `stream_chunk_csp` or `stream_chunk_nonce` instead.
+pub fn stream_chunk<Msg>(hole_id: str, v: View<Msg>) -> str {
+    let out = std.bytes.Bytes.new()
+    stream_push_fill(mut out, hole_id, v)
+    out.push_str("<script>")
+    stream_push_swap(mut out, hole_id)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits one streaming chunk with no script at all; `blood-dom.js` swaps the template in when it
+/// arrives. `Document` loads `blood-dom.js` for `strict_csp` pages that have holes.
+pub fn stream_chunk_csp<Msg>(hole_id: str, v: View<Msg>) -> str {
+    let out = std.bytes.Bytes.new()
+    stream_push_fill(mut out, hole_id, v)
+    out.push_byte('\n')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits one streaming chunk whose inline swap script carries the page's CSP `nonce`.
+/// An empty `nonce` omits the script, like `stream_chunk_csp`.
+pub fn stream_chunk_nonce<Msg>(hole_id: str, v: View<Msg>, nonce: str) -> str {
+    if nonce.is_empty() { return stream_chunk_csp(hole_id, v) }
+    let out = std.bytes.Bytes.new()
+    stream_push_fill(mut out, hole_id, v)
+    out.push_str("<script")
+    doc_push_nonce(mut out, nonce)
+    out.push_byte('>')
+    stream_push_swap(mut out, hole_id)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn stream_push_fill<Msg>(mut out: std.bytes.Bytes, hole_id: str, v: View<Msg>) {
+    out.push_str("<template data-bw-fill=\"")
+    push_escaped(mut out, hole_id)
+    out.push_str("\">")
+    out.push_str(v.render_html(.Static))
+    out.push_str("</template>")
+}
+
+priv fn stream_push_swap(mut out: std.bytes.Bytes, hole_id: str) {
+    out.push_str("window.__bw_swap&&__bw_swap(\"")
+    out.push_str(stream_escape_js_str(hole_id))
+    out.push_str("\")</script>\n")
+}
+
+/// Escapes `raw` for a double-quoted JS string inside `<script>`. `escape_script_json` leaves
+/// quotes and backslashes alone because it expects JSON that is already encoded.
+priv fn stream_escape_js_str(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b < 32u8 {
+            let one: [u8; 1] = [b]
+            out.push_str("\\u00")
+            out.push_str(hex_prefix(one, 1u64))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    escape_script_json(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Formats a `BWOP` v1 batch as a Server-Sent Events `bw-op` frame (base64 payload, monotonic `seq`).
+pub fn sse_bwop(seq: u64, ops: OpBuf) -> str {
+    let raw = ops.to_vec()
+    let b64 = base64_encode(raw)
+    "id: $seq\nevent: bw-op\ndata: $b64\n\n"
+}
+
+/// Formats a resync directive (used on reconnect gap or server queue overflow).
+pub fn sse_resync(seq: u64) -> str {
+    "id: $seq\nevent: bw-resync\ndata: $seq\n\n"
+}
+
+/// SSE keepalive comment to prevent proxy idle timeouts.
+pub fn sse_keepalive() -> str { ": keepalive\n\n" }
+
+/// Server-owned Live session: holds `State` + `Reconciler<Msg>` and emits `bw-op` SSE frames.
+/// Rule: one state, one owner (the server owns `state`; the browser runs only `blood-dom.js`).
+pub struct LiveSession<State, Msg> {
+    pub state: State
+    pub rec: Reconciler<Msg>
+    pub ops: OpBuf
+    pub seq: u64
+}
+
+pub fn LiveSession.new<State, Msg>(move initial: State) -> LiveSession<State, Msg> {
+    LiveSession {
+        state: move initial,
+        rec: Reconciler.new<Msg>(),
+        ops: OpBuf.new(),
+        seq: 0u64,
+    }
+}
+
+/// Renders the initial resumable SSR HTML from v and seeds the reconciler.
+pub fn LiveSession.init_view<State, Msg>(mut s: LiveSession<State, Msg>, move v: View<Msg>) -> str {
+    let html = v.render_html(.Resumable)
+    s.ops.clear()
+    s.rec.resume(move v, mut s.ops)
+    html
+}
+
+/// Returns the initial `bw-op` resume SSE frame (adopts SSR `[data-b]` nodes and binds events).
+pub fn LiveSession.resume_frame<State, Msg>(mut s: LiveSession<State, Msg>) -> str {
+    s.seq += 1u64
+    sse_bwop(s.seq, s.ops)
+}
+
+/// Reconciles a freshly drawn next view against the session and returns the minimal bw-op SSE frame.
+pub fn LiveSession.commit<State, Msg>(mut s: LiveSession<State, Msg>, move next: View<Msg>) -> str {
+    s.ops.clear()
+    s.rec.update(move next, mut s.ops)
+    s.seq += 1u64
+    sse_bwop(s.seq, s.ops)
+}
+
+/// Emits a full-remount bw-op SSE frame (for reconnect recovery).
+pub fn LiveSession.resync_view<State, Msg>(mut s: LiveSession<State, Msg>, move next: View<Msg>) -> str {
+    s.ops.clear()
+    s.rec.mount(move next, mut s.ops)
+    s.seq += 1u64
+    sse_bwop(s.seq, s.ops)
+}
+
+/// 12-char lowercase hex BLAKE3 digest for content-hashed static assets.
+pub fn content_hash(bytes: [u8]) -> str {
+    let d = std.hash.blake3(bytes)
+    hex_prefix(d, 6u64)
+}
+
+/// Strong quoted HTTP ETag from a 16-char BLAKE3 prefix.
+pub fn etag(bytes: [u8]) -> str {
+    let d = std.hash.blake3(bytes)
+    let h = hex_prefix(d, 8u64)
+    "\"$h\""
+}
+
+/// Returns the MIME type for a file path based on its extension.
+pub fn mime_type(path: str) -> str {
+    if path.ends_with(".html") { "text/html; charset=utf-8" }
+    else if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".js") || path.ends_with(".mjs") { "text/javascript; charset=utf-8" }
+    else if path.ends_with(".wasm") { "application/wasm" }
+    else if path.ends_with(".json") { "application/json; charset=utf-8" }
+    else if path.ends_with(".webmanifest") { "application/manifest+json; charset=utf-8" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".png") { "image/png" }
+    else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
+    else if path.ends_with(".webp") { "image/webp" }
+    else if path.ends_with(".avif") { "image/avif" }
+    else if path.ends_with(".ico") { "image/x-icon" }
+    else if path.ends_with(".woff2") { "font/woff2" }
+    else if path.ends_with(".woff") { "font/woff" }
+    else if path.ends_with(".xml") { "application/xml; charset=utf-8" }
+    else if path.ends_with(".txt") { "text/plain; charset=utf-8" }
+    else if path.ends_with(".md") { "text/markdown; charset=utf-8" }
+    else if path.ends_with(".mp4") { "video/mp4" }
+    else if path.ends_with(".webm") { "video/webm" }
+    else if path.ends_with(".mp3") { "audio/mpeg" }
+    else if path.ends_with(".wav") { "audio/wav" }
+    else if path.ends_with(".pdf") { "application/pdf" }
+    else { "application/octet-stream" }
+}
+
+/// Generates a Cloudflare Pages / Workers Static Assets `_headers` file.
+pub fn cloudflare_headers() -> str {
+    "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: DENY\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/*.wasm\n  Content-Type: application/wasm\n"
+}

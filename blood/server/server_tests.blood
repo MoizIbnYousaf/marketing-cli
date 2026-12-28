@@ -13,7 +13,7 @@ const TOKEN: str = "0123456789abcdef0123456789abcdef"
 const SESSION: str = "352af7b368767426a7a9325a5288ccc2df72265d0a2d5b654d10819ec3d3945b"
 
 /// Everything on one thread, in the order in which the lanes do it: a test has no workers.
-pub layer Inline(app: server.routes.App): http.Exchange needs { server.addresses.Others, server.turns.Turns, server.wait.Room, server.near.Near } {
+pub layer Inline(app: server.routes.App): http.Exchange needs { server.addresses.Others, server.turns.Turns, server.wait.Room, server.near.Near, server.browser.Host, server.table.Inside } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { server.routes.add_all(app, mut b)? }
     fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict { server.routes.checked(app, req) }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -31,11 +31,11 @@ pub layer Inline(app: server.routes.App): http.Exchange needs { server.addresses
 
 priv fn call(move req: http.TestReq, screens: str) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
     // As on a worker, which does not share the shell's settings with its threads.
-    provide { server.near.Near.Nobody, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
+    provide { server.near.Near.Nobody, server.browser.Host.None, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
 }
 
 priv fn call_near(move req: http.TestReq, screens: str) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room, server.near.Near } {
-    provide { std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
+    provide { server.browser.Host.None, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: screens.clone() }.with_runs()) } { http.call_exchange(req) }
 }
 
 test "only our own names, and only with the token" {
