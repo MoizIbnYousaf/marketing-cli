@@ -37,6 +37,9 @@ priv fn Read.is_wanted(r: Read) -> bool { !r.page.hidden && !r.is_elsewhere() }
 priv fn Read.faults(r: Read, strict: bool) -> Vec<Finding> {
     let out: Vec<Finding> = []
     let p = r.page
+    // SPA JS shells cannot be reliably judged from raw HTML: suppress bogus thin/h1/title/meta/content faults
+    // and report only the JS-shell diagnostic.
+    if p.empty { return [.{ id: "needs-javascript", address: r.at.clone() }] }
     if r.ms > SLOW_MS { out.push(.{ id: "slow", address: r.at.clone(), more: .Some("${std.text.fmt_f64_fixed(r.ms.to_f64() / 1000.0, 1)} seconds") }) }
     if p.hidden { out.push(.{ id: "hidden", address: r.at.clone() }) }
     if p.canonical_html is .Some(h) && p.canonical_header is .Some(l) && !core.site.address.same_page(h, l) {
@@ -45,8 +48,9 @@ priv fn Read.faults(r: Read, strict: bool) -> Vec<Finding> {
     if strict && r.is_elsewhere() && p.canonical is .Some(c) {
         out.push(.{ id: "canonicalized-page", address: r.at.clone(), more: .Some("points to ${path_of(c)}") })
     }
-    // What is missing from an empty page cannot be told from here.
-    if p.empty { out.push(.{ id: "needs-javascript", address: r.at.clone() }); return out }
+    if p.bad_schema > 0 {
+        out.push(.{ id: "invalid-json-ld", address: r.at.clone(), more: .Some("${p.bad_schema} malformed JSON-LD ${if p.bad_schema == 1 { "block" } else { "blocks" }}") })
+    }
     if p.no_alt > 0 { out.push(.{ id: "no-alt", address: r.at.clone(), more: .Some("${p.no_alt} of ${p.images}") }) }
     if !p.for_phones { out.push(.{ id: "not-for-phones", address: r.at.clone() }) }
     if !r.is_wanted() { return out }
@@ -145,6 +149,14 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
     let is_own = ground.rx.of(r"^http:\/\/(?:localhost|127\.|\[::1\])", "").test(start)
     if walk.seen.any({ s => s.address == start }) && start.starts_with("http:") && !is_own { out.push(.{ id: "not-https", address: start.clone() }) }
     if walk.listed is .None && walk.stopped is .None && read.len() > 1 { out.push(.{ id: "no-sitemap", address: start.clone() }) }
+    if walk.llms_txt is .Some(llms) {
+        if llms.malformed {
+            let detail = if llms.bytes == 0 { "empty 200 response" } else if llms.content_type != "" { "returned ${llms.content_type} instead of text/plain or markdown" } else { "returned HTML instead of text/plain or markdown" }
+            out.push(.{ id: "invalid-llms-txt", address: llms.address.clone(), more: .Some(detail) })
+        } else if !llms.valid && walk.stopped is .None {
+            out.push(.{ id: "no-llms-txt", address: start.clone() })
+        }
+    }
 
     // --- What did not load
 
@@ -182,6 +194,25 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
     let own = [r.clone() for r in wanted if !is_twin.contains(r.at)]
     for f in same_as("same-title", own, { r => r.page.title.clone() }) { out.push(f.clone()) }
     for f in same_as("same-description", own, { r => r.page.description.clone() }) { out.push(f.clone()) }
+
+    // --- Reciprocal hreflang check (only where the target URL was crawled as an HTML page)
+
+    for r in wanted {
+        if r.page.hreflang_links.is_empty() { continue }
+        let missing_returns: Vec<str> = []
+        for (_lang, target) in r.page.hreflang_links {
+            if core.site.address.same_page(r.at, target) { continue }
+            let way = w.follow(target)
+            let .Some(idx) = way.end else { continue }
+            let .Some(target_page) = w.seen[idx].page else { continue }
+            if target_page.empty { continue }
+            let points_back = target_page.hreflang_links.view_of().any({ pair => core.site.address.same_page(pair.1, r.at) })
+            if !points_back && !missing_returns.contains(target) { missing_returns.push(target.clone()) }
+        }
+        if !missing_returns.is_empty() {
+            out.push(.{ id: "hreflang-no-return", address: r.at.clone(), more: .Some("no return link from ${some(missing_returns)}") })
+        }
+    }
 
     // --- Where addresses lead
 

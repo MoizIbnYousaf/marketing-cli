@@ -28,6 +28,36 @@ pub fn questions_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, 
             }
         }
     }
+    if now.fanout.len() > 0 { fanout_part(s, mut v, now, room) }
+}
+
+/// Top internal search queries emitted by LLMs (`fan_out_queries`), with frequency counts and engine tags.
+priv fn fanout_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
+    let look = s.look
+    part(mut v, look, "fanout", "Searches AI ran", [quiet(look, "Internal web queries emitted by AI engines while answering your questions.")], .Nothing, room) { mut v =>
+        many_rows(s, mut v, "aeo-fanout", now.fanout.len(), FIRST, TWO_LINES) { mut v, i =>
+            a_fanout_row(mut v, look, now.fanout[i], i, room)
+        }
+    }
+}
+
+priv fn a_fanout_row(mut v: ui.View<Msg>, look: Look, one: AeoFanoutRow, idx: u64, room: f32) {
+    let freq = "${count(one.count)}x"
+    let freq_w = std.f32.max(36.0, v.measure_text(freq, ui.Font.sized(12.5, STRONG)) + 16.0)
+    let left_w = std.f32.max(60.0, room - freq_w - row_gap(v))
+    let tags = [engine_name(e) for e in one.engines]
+    let engines_line = if tags.is_empty() { "AI web search" } else { std.text.join(tags, " · ") }
+
+    row(mut v, look, "fanout-$idx") { mut v =>
+        v.describe(0u8, "${one.query}, ${many(one.count, "time")}, $engines_line")
+        in_column(mut v, "words", ui.Box { w: .Fixed(left_w), h: .Hug, gap: 2.0 }) { mut v =>
+            cut(mut v, "query", one.query, left_w, STRONG, 14.0, look.ink)
+            one_line(mut v, "engines") { mut v => cut(mut v, "is", engines_line, left_w, TEXT, 12.5, look.ink_3) }
+        }
+        in_row(mut v, "freq", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Fixed(freq_w), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+            words(mut v, "is", freq, STRONG, 12.5, look.ink)
+        }
+    }
 }
 
 /// What the marks mean. Where they have no room beside each other, they go on below.
@@ -250,6 +280,7 @@ pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
         }
     }
     if readers.len() == 0 { v.spacer("no-readers", .Fill, .Fixed(28.0)) }
+    if now.ownership is .Some(own) && own.total() > 0 { citation_ownership_part(mut v, look, own, room) }
     part(mut v, look, "cited", "What the answers are built on", [quiet(look, "The pages they cite, the ones behind the most questions first.")], .Nothing, room) { mut v =>
         if score.pages.len() == 0 { return }
         many_rows(s, mut v, "aeo-cited", score.pages.len(), 8, TWO_LINES) { mut v, i =>
@@ -259,6 +290,71 @@ pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
                 let aside = if whose.is_empty() { 0.0 } else { row_gap(v) + v.measure_text(whose, ui.Font.sized(13.0, TEXT)) }
                 named_away(mut v, look, LeadsTo { name: (one.title ?? "${host(one.url)}${path_of(one.url)}").clone(), to: one.url.clone() }, LeadsTo { name: "${host(one.url)}, behind ${of_many(one.answers, "answer", "answers")}" }, room - aside)
                 if !whose.is_empty() { words(mut v, "whose", whose, TEXT, 13.0, look.ink_3) }
+            }
+        }
+    }
+}
+
+/// Proportional segmented vector bar (Own / Competitor / Other) plus competitor gap count on the Pages tab.
+priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnershipView, room: f32) {
+    let total = own.total()
+    if total == 0 { return }
+    let is_day = look.light == .Day
+    let pad: f32 = 16.0
+    let inner = std.f32.max(80.0, room - 2.0 * pad)
+    let own_color = hex(if is_day { 0x15803D } else { 0x10B981 })
+    let comp_color = hex(if is_day { 0xDC2626 } else { 0xF87171 })
+    let other_color = if is_day { hex(0x9AA0AB) } else { hex(0x62666F) }
+    let tot_f = total.to_f32()
+    let w_own = if own.own > 0 { std.f32.max(4.0, inner * (own.own.to_f32() / tot_f)) } else { 0.0 }
+    let w_comp = if own.competitor > 0 { std.f32.max(4.0, inner * (own.competitor.to_f32() / tot_f)) } else { 0.0 }
+    let w_other = if own.other > 0 { std.f32.max(4.0, inner * (own.other.to_f32() / tot_f)) } else { 0.0 }
+    let sum_w = w_own + w_comp + w_other
+    if sum_w > inner && sum_w > 0.0 {
+        let scale = inner / sum_w
+        w_own = w_own * scale
+        w_comp = w_comp * scale
+        w_other = w_other * scale
+    }
+    let gap_text = "${many(own.gap_count, "competitor gap")}"
+    let gap_bg = if own.gap_count > 0 {
+        hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D })
+    } else {
+        hex(if is_day { 0xDCFCE7 } else { 0x133022 })
+    }
+    let gap_ink = if own.gap_count > 0 { look.bad } else { look.up }
+    let legend_items: [(str, str, ui.Color); 3] = [
+        ("own", "Own ${count(own.own)} (${own.pct(own.own)}%)", own_color)
+        ("comp", "Competitor ${count(own.competitor)} (${own.pct(own.competitor)}%)", comp_color)
+        ("other", "Other ${count(own.other)} (${own.pct(own.other)}%)", other_color)
+    ]
+    let wides = [16.0 + v.measure_text(one.1, ui.Font.sized(12.5, TEXT)) for one in legend_items]
+    let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
+
+    part(mut v, look, "ownership", "Citation source ownership", [quiet(look, "Who owns the ${many(total, "cited source")} behind AI answers.")], .Nothing, room) { mut v =>
+        in_column(mut v, "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(pad) }) { mut v =>
+            v.describe(0u8, "Citation ownership: Own ${own.pct(own.own)}%, Competitor ${own.pct(own.competitor)}%, Other ${own.pct(own.other)}%, $gap_text")
+            // Proportional segmented vector bar.
+            in_row(mut v, "bar", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 6.0, clip_children: true }), w: .Fixed(inner), h: .Fixed(12.0) }) { mut v =>
+                v.decorative()
+                if w_own > 0.0 { v.rect("seg-own", ui.Box { style: v.style(ui.Style { bg: .Some(own_color) }), w: .Fixed(w_own), h: .Fill }) }
+                if w_comp > 0.0 { v.rect("seg-comp", ui.Box { style: v.style(ui.Style { bg: .Some(comp_color) }), w: .Fixed(w_comp), h: .Fill }) }
+                if w_other > 0.0 { v.rect("seg-other", ui.Box { style: v.style(ui.Style { bg: .Some(other_color) }), w: .Fixed(w_other), h: .Fill }) }
+            }
+            wrapped(mut v, "legend", wides, 14.0, 6.0, inner) { mut v, i =>
+                let (key, text, color) = legend_items[i]
+                in_row(mut v, "leg-$key", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(color) }), w: .Fixed(8.0), h: .Fixed(8.0) })
+                    words(mut v, "is", text, TEXT, 12.5, look.ink_2)
+                }
+            }
+            line(mut v, "gap-rule", look)
+            in_row(mut v, "gap-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                in_row(mut v, "gap-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(gap_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    words(mut v, "is", gap_text, STRONG, 12.0, gap_ink)
+                }
+                let gap_note_w = std.f32.max(40.0, inner - v.measure_text(gap_text, ui.Font.sized(12.0, STRONG)) - 28.0)
+                cut(mut v, "gap-note", "Answers citing competitors without mentioning you", gap_note_w, TEXT, 12.5, look.ink_3)
             }
         }
     }
@@ -278,7 +374,8 @@ pub fn aeo_setup(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room:
         }
         line_to_send(s, mut v, Typing { what: RIVAL_FIELD, hint: "Such as Rival rival.com" }, "Follow", false)
     }
-    let note = "${many(agreed.questions.len(), "question")} on ${engine_names(agreed.engines)}, from ${country_name(agreed.country)}. ${agreed.by} said yes on ${s.clock.said_day(agreed.on)}."
+    let claude_note = if now.claude_auto && agreed.engines.contains("claude") { " Claude runs automatically." } else { "" }
+    let note = "${many(agreed.questions.len(), "question")} on ${engine_names(agreed.engines)}, from ${country_name(agreed.country)}. ${agreed.by} said yes on ${s.clock.said_day(agreed.on)}.$claude_note"
     part(mut v, look, "change", "The questions", [quiet(look, note)], .Nothing, room) { mut v =>
         line_to_send(s, mut v, Typing { what: CHANGE_FIELD, hint: "Such as ask Perplexity too" }, "Tell your CMO", false)
     }

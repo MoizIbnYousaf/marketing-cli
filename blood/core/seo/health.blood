@@ -5,6 +5,31 @@ namespace core.seo
 pub const USUAL_PAGES: u64 = 50
 pub const MOST_PAGES: u64 = 500
 
+/// Rolling shelf of scope-tagged audit snapshots used for scope-matched regression diffing.
+pub const SCOPED_AUDITS: Shelf = .{ folder: ".seo/audits", name: "scoped", most: 12 }
+
+/// Options for a full site audit run (`own`: user-declared local address; `strict`: OpenSEO parity checks;
+/// `rendered`: template-sampled headless Chromium DOM & CWV audit).
+@derive(std.Copy)
+pub struct AuditOptions {
+    pub own: bool = false
+    pub strict: bool = false
+    pub rendered: bool = false
+}
+
+/// Rich site audit report combining the crawled `Health` snapshot, its scope, per-URL status codes,
+/// site-level `/llms.txt` inspection, optional Chromium rendered-DOM/CWV results, and regression alerts.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HealthReport {
+    pub scope: AuditScope
+    pub health: Health
+    pub statuses: Vec<UrlStatus> = []
+    pub llms_txt: Option<core.site.walk.LlmsTxt> = .None
+    pub rendered: Option<core.site.rendered.RenderedAudit> = .None
+    pub regressions: RegressionReport
+}
+
 priv fn grouped(findings: [Finding]) -> Vec<Fault> {
     let out: Vec<Fault> = []
     for f in findings {
@@ -36,7 +61,7 @@ priv fn gone(a: Health, b: Health) -> u64 {
 /// Reads up to `most` pages and finds the faults. Nothing is saved. `own`: the address is on the person's own computer
 /// or network, and they said so. `strict` turns on the extra OpenSEO parity fault checks. `told` hears how many pages
 /// are read, and of how many.
-priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
+priv fn walk_and_check(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> (core.site.walk.Walk, Health, Vec<UrlStatus>) needs { core.site.walk.Reads } fails { core.Refusal } {
     let host: Option<str> = if own && core.site.address.read(address) is .Some(u) { .Some(core.site.address.place(u)) } else { .None }
     let v = core.site.visit.visitor(host)
     let w = core.site.walk.walk(address, most, mut v, told)
@@ -53,18 +78,43 @@ priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: 
     let harmed: std.BTreeSet<str> = std.BTreeSet.new()
     for f in findings {
         if known(f.id).level is .Tidy { continue }
-        if f.on.len() == 0 { let _ = harmed.insert(f.address.clone()) }
-        for a in f.on { let _ = harmed.insert(a.clone()) }
+        if f.on.len() == 0 { let _h = harmed.insert(f.address.clone()) }
+        for a in f.on { let _h = harmed.insert(a.clone()) }
     }
     let (read, fine): (u64, u64) = (0, 0)
     let pages: Vec<Page> = []
+    let statuses: Vec<UrlStatus> = []
     for s in w.seen {
+        statuses.push(UrlStatus { url: s.address.clone(), status: s.status })
         if s.page is .Some(p) { pages.push(Page { address: s.address.clone(), title: p.title.clone(), description: p.description.clone(), words: p.words, schema: p.schema.clone(), og_image: p.og_image.clone(), hreflang: p.hreflang.clone(), out_links: p.out_links, nofollow_links: p.nofollow_links }) }
         if !(s.page is .Some(_)) && !s.refused && s.status < 500 && s.status != 0 { continue }
         read += 1
         if !harmed.contains(s.address) { fine += 1 }
     }
-    Health { site: w.start.clone(), at: core.now(), read, fine, faults: grouped(findings), stopped: w.stopped.clone(), closed: w.closed.len(), pages, before: .None }
+    let h = Health { site: w.start.clone(), at: core.now(), read, fine, faults: grouped(findings), stopped: w.stopped.clone(), closed: w.closed.len(), pages, before: .None }
+    (w, h, statuses)
+}
+
+priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
+    let (_w, h, _statuses) = walk_and_check(address, most, own, strict, told)?
+    h
+}
+
+/// Runs a full audit report including optional template-sampled Chromium rendered-DOM/CWV checks. Nothing is saved.
+pub fn check_site_report(
+    address: str
+    most: u64
+    options: AuditOptions
+    told: |u64, u64|
+) -> HealthReport needs { core.site.walk.Reads, core.site.rendered.RenderNeeds } fails { core.Refusal } {
+    let (w, h, statuses) = walk_and_check(address, most, options.own, options.strict, told)?
+    let host: Option<str> = if options.own && core.site.address.read(address) is .Some(u) { .Some(core.site.address.place(u)) } else { .None }
+    let rendered_audit: Option<core.site.rendered.RenderedAudit> = if options.rendered {
+        .Some(core.site.rendered.audit_walk(w, core.site.template.DEFAULT_SAMPLE_MAX, host, core.site.rendered.DEFAULT_TIMEOUT_MS))
+    } else { .None }
+    let scope = AuditScope { start_url: w.start.clone(), max_pages: most, strict: options.strict, rendered: options.rendered }
+    let regressions = RegressionReport { status: "no-prior-match", current_at: h.at.clone(), regressions: [] }
+    HealthReport { scope, health: h, statuses, llms_txt: w.llms_txt.clone(), rendered: rendered_audit, regressions }
 }
 priv fn not_read(why: str) -> core.Refusal { core.Refusal { code: "SITE_NOT_READ", exit: 5, message: why.clone(), fixes: ["Open the address in a browser to see if it works"] } }
 
@@ -99,14 +149,41 @@ pub fn plan_check(root: str, typed: Option<str>, most: u64, own: bool) -> Plan n
     .{ address, most, own, is_first: is_first && !own, yours: if is_theirs { .None } else { site } }
 }
 
+/// Compares a full `HealthReport` against the prior scope-matched completed audit in `.seo/audits/` and persists both
+/// the standard `health-*.json` snapshot and the scope-tagged `scoped-*.json` record.
+pub fn keep_report(root: str, mut r: HealthReport) needs { std.sys.Fs } fails { core.Refusal } {
+    let history = SCOPED_AUDITS.all<ScopedAudit>(root)?
+    let snapshot = ScopedAudit { scope: r.scope.clone(), health: r.health.clone(), statuses: r.statuses.clone() }
+    r.regressions = compare_scoped_audits(snapshot, history)
+    keep(root, mut r.health)?
+    let updated = ScopedAudit { scope: r.scope.clone(), health: r.health.clone(), statuses: r.statuses.clone() }
+    SCOPED_AUDITS.put(root, r.health.at, ground.js.of(updated))?
+}
+
 /// Checks as planned. Of the person's own site the result is kept, and a first one becomes their site.
 pub fn Plan.check(p: Plan, root: str, told: |u64, u64|) -> Health needs { core.site.walk.Reads, ground.files.Turns, std.sys.Env } fails { core.Refusal } {
     p.check_with(root, false, told)?
 }
 pub fn Plan.check_with(p: Plan, root: str, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads, ground.files.Turns, std.sys.Env } fails { core.Refusal } {
-    let h = check_site_with(p.address, p.most, p.own, strict, told)?
+    let (_w, h, statuses) = walk_and_check(p.address, p.most, p.own, strict, told)?
     if p.yours is .Some(_) { return h }
     keep(root, mut h)?
-    if p.is_first { let _ = change(root, .{ site: .Some(h.site.clone()) }, false)? }
+    let scoped = ScopedAudit { scope: AuditScope { start_url: h.site.clone(), max_pages: p.most, strict, rendered: false }, health: h.clone(), statuses }
+    SCOPED_AUDITS.put(root, h.at, ground.js.of(scoped))?
+    if p.is_first { let _changed = change(root, .{ site: .Some(h.site.clone()) }, false)? }
     h
+}
+
+/// Full planned audit with optional strict checks, Chromium rendered-DOM/CWV sampling, and scope-matched regression alerts.
+pub fn Plan.check_full(
+    p: Plan
+    root: str
+    options: AuditOptions
+    told: |u64, u64|
+) -> HealthReport needs { core.site.walk.Reads, core.site.rendered.RenderNeeds, ground.files.Turns } fails { core.Refusal } {
+    let r = check_site_report(p.address, p.most, AuditOptions { own: p.own, strict: options.strict, rendered: options.rendered }, told)?
+    if p.yours is .Some(_) { return r }
+    keep_report(root, mut r)?
+    if p.is_first { let _changed = change(root, .{ site: .Some(r.health.site.clone()) }, false)? }
+    r
 }

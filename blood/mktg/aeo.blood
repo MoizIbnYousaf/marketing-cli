@@ -2,7 +2,7 @@
 /// step. The rules are in [[core.aeo]].
 namespace mktg.aeo
 
-const NAMES: [str; 10] = ["questions", "agree", "track", "ask", "save", "read", "look", "fixes", "compare", "answers"]
+const NAMES: [str; 11] = ["questions", "agree", "track", "ask", "save", "read", "look", "fixes", "compare", "answers", "fanout"]
 const BARE: str = "mktg aeo --json"
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
@@ -40,6 +40,7 @@ priv fn go(c: mktg.call.Call, name: Option<str>, word: Option<str>) -> mktg.outp
         "look" => if word is .Some(typed) { look_at(c, typed)? } else { look(c, now)? }
         "fixes" => fixes(now)
         "compare" => .{ json: json(Compared { comparison: now.comparison.clone() }) }
+        "fanout" => fanout(c, now)
         _ => answers(root, now, word)?
     }
 }
@@ -188,4 +189,32 @@ priv fn answers(root: str, now: core.aeo.Now, word: Option<str>) -> mktg.output.
     let .Some(id) = word else { return .{ json: json(Answers { check: last.id.clone(), questions: score.questions.clone(), pages: score.pages.clone() }), help: ["mktg aeo answers q1 --json"] } }
     let .Some(text) = last.questions.lookup(id) else { fail core.invalid("There is no question $id in this check", ["mktg aeo answers --json"]) }
     .{ json: json(Words { question: text, answers: core.aeo.said_about(root, last, id) }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct FanoutCli {
+    summary: Option<core.aeo.FanoutSummary> = .None
+    seed_keywords: Vec<str> = []
+}
+
+priv fn fanout(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { ground.text.Icu } {
+    let limit = ground.text.count(c.text("--limit") ?? "25") ?? 25
+    let .Some(run) = now.last else {
+        return .{ json: json(FanoutCli {}), display: .Some("No AEO checks recorded yet.") }
+    }
+    let summary = core.aeo.fanout_summary(run)
+    let seeds = core.aeo.fanout_seed_keywords(run, limit)
+    let lines: Vec<str> = if summary.top_queries.is_empty() {
+        ["No LLM web-search fan-out queries recorded in ${run.id}."]
+    } else {
+        let out: Vec<str> = ["Top LLM fan-out queries in ${run.id} (${summary.unique_queries} unique across ${summary.answers_with_fanout} answers):"]
+        for i in 0..std.num.min(summary.top_queries.len(), limit) {
+            let q = summary.top_queries[i]
+            let engs = std.text.join([core.aeo.id_of(e) for e in q.engines], ", ")
+            out.push("  ${q.count}x  ${q.query}  [$engs]")
+        }
+        out
+    }
+    .{ json: json(FanoutCli { summary: .Some(summary), seed_keywords: seeds }), display: .Some(std.text.join(lines, "\n")) }
 }

@@ -1,0 +1,67 @@
+namespace core.seo
+
+struct TregCompState { catalog: str = "", reply: str = "", calls: Vec<str> = [] }
+shareable service TregCompGate {
+    fn see() -> TregCompState
+    fn set(s: TregCompState)
+}
+layer TregCompGate.Live: TregCompGate {
+    let cell: std.sync.Mutex<TregCompState> = std.sync.Mutex.new<TregCompState>(TregCompState {})
+    fn see() -> TregCompState { std.sync.Mutex.with(cell, { s => s.clone() }) }
+    fn set(s: TregCompState) { std.sync.Mutex.with(cell, { mut now => { now = s.clone() } }) }
+}
+layer Line.TregCompStub: core.calls.Line needs { TregCompGate } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let st = TregCompGate.see()
+        st.calls.push(r.url.clone())
+        TregCompGate.set(st)
+        if r.url.ends_with("/tools") { return ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str("{}") } }
+        if r.url.contains("/catalog/search") { return ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(st.catalog) } }
+        ground.web.Answer { status: 200, headers: [("x-treg-cost-micro", "15000")], body: std.bytes.of_str(st.reply) }
+    }
+}
+
+layer OthersComputer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Kept, core.sources.Known.Here }
+
+test "treg catalog parity supports search/competitors and search/metrics end to end" {
+    provide { OthersComputer, TregCompGate.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("others-treg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of(["TREG_TOKEN=treg-test-token-1234"]), Line.TregCompStub } {
+            core.sources.set_limit("treg", .Some(2.0), .{ by_person: true })?
+            let _ = change(root, .{ site: .Some("harbor.example"), country: .Some("US") }, false)?
+
+            // 1. search/competitors via Treg excludes own host and own subdomains.
+            let st = TregCompGate.see()
+            st.catalog = "{\"results\":[{\"id\":\"dfs.serp_competitors\",\"provider_display\":\"DataForSEO\",\"capability\":\"search.serp.competitors\",\"method\":\"POST\",\"cost\":{\"usd\":0.012,\"type\":\"per_call\"},\"input\":{\"body\":{\"keywords\":{\"required\":true},\"location_code\":{\"required\":false},\"language_code\":{\"required\":false},\"limit\":{\"required\":false},\"item_types\":{\"required\":false},\"exclude_top_domains\":{\"required\":false}}}}]}"
+            st.reply = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.015,\"result\":[{\"items\":[{\"domain\":\"harbor.example\",\"avg_position\":2.0,\"intersections\":5},{\"domain\":\"shop.harbor.example\",\"avg_position\":3.0,\"intersections\":2},{\"domain\":\"roast.example\",\"avg_position\":4.2,\"intersections\":4,\"se_type_count\":30,\"full_domain_metrics\":{\"organic\":{\"etv\":1200}}}]}]}]}"
+            TregCompGate.set(st)
+
+            let .Got(comps) = find_competitors(root, ["coffee beans"])? else { assert false; return }
+            assert comps.len() == 1 && comps[0].site == "roast.example" && comps[0].intersections == .Some(4.0) && comps[0].visits == .Some(1200.0)
+            assert TregCompGate.see().calls.any({ u => u.contains("/call/dfs.serp_competitors") })
+
+            // 2. search/metrics via Treg populates ideas list with CPC and intent.
+            let st2 = TregCompGate.see()
+            st2.catalog = "{\"results\":[{\"id\":\"dfs.keyword_overview\",\"provider_display\":\"DataForSEO\",\"capability\":\"search.keywords.overview\",\"method\":\"POST\",\"cost\":{\"usd\":0.012,\"type\":\"per_call\"},\"input\":{\"body\":{\"keywords\":{\"required\":true},\"location_code\":{\"required\":false},\"language_code\":{\"required\":false},\"include_serp_info\":{\"required\":false}}}}]}"
+            st2.reply = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.012,\"result\":[{\"items\":[{\"keyword\":\"espresso beans\",\"keyword_info\":{\"search_volume\":4200,\"cpc\":1.95},\"keyword_properties\":{\"keyword_difficulty\":35},\"search_intent_info\":{\"main_intent\":\"transactional\"}}]}]}]}"
+            TregCompGate.set(st2)
+
+            let .Got(metrics) = check_metrics(root, ["espresso beans"])? else { assert false; return }
+            assert metrics.len() == 1 && metrics[0].words == "espresso beans" && metrics[0].volume == .Some(4200.0) && metrics[0].cpc == .Some(1.95) && metrics[0].intent == .Some("transactional")
+            assert TregCompGate.see().calls.any({ u => u.contains("/call/dfs.keyword_overview") })
+        }
+    }
+}
+
+test "optional moz helpers in core.seo degrade cleanly when MOZ_API_TOKEN is unset" {
+    provide { OthersComputer, TregCompGate.Live } {
+        provide { core.sources.Settings.Of([]), Line.TregCompStub } {
+            assert check_moz_metrics("harbor.example")? is .NotConfigured { .. }
+            assert check_moz_links("harbor.example")? is .NotConfigured { .. }
+            assert check_moz_linking_domains("harbor.example")? is .NotConfigured { .. }
+            assert TregCompGate.see().calls.is_empty()
+        }
+    }
+}

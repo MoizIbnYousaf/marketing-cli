@@ -1,0 +1,107 @@
+namespace core.seo
+
+test "all 38 fault ids are registered and known(id) resolves every one without panicking" {
+    assert FAULTS.len() == 38
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in FAULTS {
+        assert seen.insert(f.id.clone())
+        assert known(f.id).id == f.id
+        assert f.what != "" && f.why != "" && f.fix != ""
+    }
+    for added in ["invalid-json-ld", "hreflang-no-return", "no-llms-txt", "invalid-llms-txt"] {
+        assert known(added).id == added
+    }
+}
+
+test "SPA JS-shell suppression ignores non-executable JSON-LD scripts and suppresses all bogus content/h1/dup faults on real shells" {
+    provide { Computer, ground.cmem.CMemory } {
+        // A page whose only <script> is application/ld+json is NOT an SPA JS shell.
+        let jsonld_only = core.site.page.read(
+            "<html><head><title>Short Page</title><script type=\"application/ld+json\">{\"@type\":\"Organization\"}</script></head><body><div id=\"root\"></div></body></html>"
+            "https://harbor.example/static"
+            []
+        )
+        assert !jsonld_only.empty && jsonld_only.schema == ["Organization"].to_vec() && jsonld_only.bad_schema == 0
+
+        // Scalar JSON inside application/ld+json is rejected as malformed JSON-LD alongside broken JSON syntax.
+        let bad_ld = core.site.page.read(
+            "<html><head><title>Bad Schema Page Title Here</title><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"description\" content=\"Page testing both scalar JSON and broken JSON syntax inside ld+json script tags.\"><script type=\"application/ld+json\">42</script><script type=\"application/ld+json\">{broken</script></head><body><h1>Schema</h1><p>${"word ".repeat(60)}</p></body></html>"
+            "https://harbor.example/bad-ld"
+            []
+        )
+        assert bad_ld.bad_schema == 2
+
+        // Real SPA shells with identical title/desc, 0 words, 0 h1, slow TTFB, and noindex still emit ONLY `needs-javascript`.
+        let shell = core.site.page.read(
+            "<html><head><title>Same SPA Title</title><meta name=\"description\" content=\"Same SPA meta description reused across every single-page route.\"><meta name=\"robots\" content=\"noindex\"></head><body><div id=\"__next\"></div><script type=\"module\" src=\"/app.js\"></script></body></html>"
+            "https://harbor.example/app-1"
+            []
+        )
+        assert shell.empty
+        let w = core.site.walk.Walk {
+            start: "https://harbor.example/bad-ld"
+            seen: [
+                core.site.walk.Seen { address: "https://harbor.example/bad-ld", status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(bad_ld), clicks: .Some(0) }
+                core.site.walk.Seen { address: "https://harbor.example/app-1", status: 200, ms: 2_500, moved_to: .None, refused: false, say: .None, page: .Some(shell.clone()), clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/app-2", status: 200, ms: 2_500, moved_to: .None, refused: false, say: .None, page: .Some(shell), clicks: .Some(1) }
+            ]
+            robots: .None
+            listed: .Some([])
+            closed: []
+            stopped: .None
+        }
+        let all = find_faults_with(w, true)
+        let app1_ids: Vec<str> = [f.id.clone() for f in all if f.address == "https://harbor.example/app-1"]
+        let app2_ids: Vec<str> = [f.id.clone() for f in all if f.address == "https://harbor.example/app-2"]
+        assert app1_ids == ["needs-javascript"].to_vec()
+        assert app2_ids == ["needs-javascript"].to_vec()
+        assert all.any({ f => f.id == "invalid-json-ld" && f.address == "https://harbor.example/bad-ld" && f.more == .Some("2 malformed JSON-LD blocks") })
+    }
+}
+
+test "reciprocal hreflang skips uncrawled external targets, accepts canonical trailing-slash return links, and flags missing returns" {
+    provide { Computer, ground.cmem.CMemory } {
+        let en = core.site.page.read(
+            html("English Product Page Title", "English content").replace(
+                "</head>"
+                "<link rel=\"alternate\" hreflang=\"en\" href=\"https://harbor.example/en\"><link rel=\"alternate\" hreflang=\"fr\" href=\"https://harbor.example/fr\"><link rel=\"alternate\" hreflang=\"de\" href=\"https://de.other.example/de\"></head>"
+            )
+            "https://harbor.example/en"
+            []
+        )
+        // French links back with trailing slash + www (same_page matches!) -> reciprocal OK.
+        let fr = core.site.page.read(
+            html("French Product Page Title", "French content").replace(
+                "</head>"
+                "<link rel=\"alternate\" hreflang=\"en\" href=\"https://www.harbor.example/en/\"></head>"
+            )
+            "https://harbor.example/fr"
+            []
+        )
+        // Spanish points to /en, while /en does NOT link back to /es -> flagged!
+        let es = core.site.page.read(
+            html("Spanish Product Page Title", "Spanish content").replace(
+                "</head>"
+                "<link rel=\"alternate\" hreflang=\"en\" href=\"https://harbor.example/en\"></head>"
+            )
+            "https://harbor.example/es"
+            []
+        )
+        let w = core.site.walk.Walk {
+            start: "https://harbor.example/en"
+            seen: [
+                core.site.walk.Seen { address: "https://harbor.example/en", status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(en), clicks: .Some(0) }
+                core.site.walk.Seen { address: "https://harbor.example/fr", status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(fr), clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/es", status: 200, ms: 20, moved_to: .None, refused: false, say: .None, page: .Some(es), clicks: .Some(1) }
+            ]
+            robots: .None
+            listed: .Some([])
+            closed: []
+            stopped: .None
+        }
+        let findings = find_faults(w)
+        assert !findings.any({ f => f.id == "hreflang-no-return" && f.address == "https://harbor.example/en" })
+        assert !findings.any({ f => f.id == "hreflang-no-return" && f.address == "https://harbor.example/fr" })
+        assert findings.any({ f => f.id == "hreflang-no-return" && f.address == "https://harbor.example/es" })
+    }
+}

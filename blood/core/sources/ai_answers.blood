@@ -1,5 +1,5 @@
-/// What an AI engine tells a buyer. cloro asks the engines, and both treg and Firecrawl sell its calls, so answers from
-/// both ways can stand side by side.
+/// What an AI engine tells a buyer. cloro asks the engines, DataForSEO asks Claude and Perplexity directly, and treg
+/// brokers both so answers from every source stand side by side.
 ///
 /// How the answers are read is mostly from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu). See THIRD_PARTY_NOTICES.md.
 namespace core.ai_answers
@@ -13,12 +13,21 @@ pub struct Answer {
     pub sources: Vec<Page>
     /// `.None` when the engine does not say whether it looked on the web.
     pub searched: Option<bool>
+    /// Internal web-search queries emitted by the model during retrieval, when reported by the provider.
+    @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
 }
 
 // --- The calls
 
 /// The engines that cloro asks. Claude and Perplexity are not among them.
 pub const CLORO: [core.sources.Engine; 5] = [.ChatGpt, .Gemini, .Copilot, .AiMode, .AiOverview]
+
+pub const CLAUDE_PATH: str = "/v3/ai_optimization/claude/llm_responses/live"
+pub const PERPLEXITY_PATH: str = "/v3/ai_optimization/perplexity/llm_responses/live"
+pub const CHATGPT_LLM_PATH: str = "/v3/ai_optimization/chat_gpt/llm_responses/live"
+pub const CLAUDE_MOST: f64 = 0.05
+pub const PERPLEXITY_MOST: f64 = 0.015
+pub const CHATGPT_LLM_MOST: f64 = 0.03
 
 @derive(Copy, std.Json)
 struct Yes { markdown: bool = true }
@@ -31,7 +40,24 @@ struct Above { aioverview: Yes = Yes {} }
 @derive(std.Json)
 struct Results { query: str, gl: str, include: Above = Above {} }
 @derive(std.Json)
-struct Sonar { user_prompt: str, model_name: str = "sonar", web_search_country_iso_code: str }
+struct Sonar { user_prompt: str, model_name: str = "sonar", max_output_tokens: u64 = 4096, web_search_country_iso_code: str }
+@derive(std.Json)
+struct ClaudeAsk {
+    user_prompt: str
+    model_name: str = "claude-sonnet-4-5"
+    web_search: bool = true
+    force_web_search: bool = true
+    max_output_tokens: u64 = 4096
+    web_search_country_iso_code: str
+}
+@derive(std.Json)
+struct ChatGptAsk {
+    user_prompt: str
+    model_name: str = "gpt-5"
+    web_search: bool = true
+    max_output_tokens: u64 = 4096
+    web_search_country_iso_code: str
+}
 
 /// `country`: two letters, such as US.
 pub fn cloro(engine: core.sources.Engine, words: str, country: str) -> Option<core.sources.Call> {
@@ -46,40 +72,230 @@ pub fn cloro(engine: core.sources.Engine, words: str, country: str) -> Option<co
     }
     .Some(core.sources.Call { tool, input })
 }
-/// Perplexity's own model with its own search, asked through its API. Its app can answer in other words.
-pub fn perplexity(words: str, country: str) -> std.json.Value { ground.js.of(Sonar { user_prompt: words.clone(), web_search_country_iso_code: country.clone() }) }
+
+/// Perplexity's own model with its own search, asked through DataForSEO's live LLM Responses API.
+pub fn perplexity(words: str, country: str) -> std.json.Value {
+    ground.js.of(Sonar { user_prompt: words.clone(), web_search_country_iso_code: country.clone() })
+}
+pub fn perplexity_plan(words: str, country: str) -> core.sources.Plan {
+    core.sources.Plan { call: core.sources.Call { tool: PERPLEXITY_PATH.clone(), input: perplexity(words, country) }, most: .Some(PERPLEXITY_MOST) }
+}
+
+/// Claude with forced live web search via DataForSEO `/v3/ai_optimization/claude/llm_responses/live`.
+pub fn claude(words: str, country: str) -> std.json.Value {
+    ground.js.of(ClaudeAsk { user_prompt: words.clone(), web_search_country_iso_code: country.clone() })
+}
+pub fn claude_plan(words: str, country: str) -> core.sources.Plan {
+    core.sources.Plan { call: core.sources.Call { tool: CLAUDE_PATH.clone(), input: claude(words, country) }, most: .Some(CLAUDE_MOST) }
+}
+
+/// ChatGPT (GPT-5) with web search enabled via DataForSEO `/v3/ai_optimization/chat_gpt/llm_responses/live`.
+pub fn chatgpt_llm(words: str, country: str) -> std.json.Value {
+    ground.js.of(ChatGptAsk { user_prompt: words.clone(), web_search_country_iso_code: country.clone() })
+}
+
+// --- GPT-5 web-search auto-retry
+
+/// True when ChatGPT answered with `web_search: false` even though web search was requested.
+pub fn needs_web_search_retry(engine: core.sources.Engine, answer: Answer, requested_web_search: bool) -> bool {
+    engine == .ChatGpt && requested_web_search && answer.searched == .Some(false)
+}
+
+/// True when a raw ChatGPT payload parses cleanly with explicit `web_search: false`.
+pub fn should_retry_chatgpt_response(data: std.json.Value) -> bool needs { ground.text.Icu } {
+    if read(.ChatGpt, data) is .Some(a) { needs_web_search_retry(.ChatGpt, a, true) } else { false }
+}
+
+/// Runs an AI answer request and auto-retries once when ChatGPT returns `web_search: false` despite requesting web search.
+pub fn with_chatgpt_web_search_retry(
+    engine: core.sources.Engine,
+    requested_web_search: bool,
+    attempt: |u64| -> Option<Answer> from { attempt } fails E
+) -> Option<Answer> fails E {
+    let .Some(first) = attempt(0)? else { return .None }
+    if !needs_web_search_retry(engine, first, requested_web_search) { return .Some(first) }
+    if attempt(1)? is .Some(second) && second.text != "" { .Some(second) } else { .Some(first) }
+}
 
 // --- What came
 
 pub fn read(engine: core.sources.Engine, data: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
-    if engine == .Perplexity { return read_perplexity(data) }
+    if engine == .Perplexity || engine == .Claude { return read_llm_response(engine, data) }
+    // DataForSEO LLM Responses envelope can also carry ChatGPT / Gemini responses directly.
+    if !(core.searches.task_of(data) is .Null) { return read_llm_response(engine, data) }
     let whole = if data.get_view("result") is .Some(r) { r.to_owned() } else { data.clone() }
     if engine != .AiOverview { return read_one(whole) }
     // The page of results came, so an answer that is not on it was not shown.
     if read_one(core.shape.child(whole, "aioverview")) is .Some(a) { return .Some(a) }
-    if whole.get_view("organicResults") is .Some(.List { .. }) { .Some(Answer { text: "", sources: [], searched: .None }) } else { .None }
+    if whole.get_view("organicResults") is .Some(.List { .. }) { .Some(Answer { text: "", sources: [], searched: .None, fan_out_queries: [] }) } else { .None }
 }
+
 priv fn read_one(a: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
     let given = core.shape.list(a, "sources")
     given.append_move(core.shape.list(a, "citationPills"))
     let words = number_sources(text(a, "markdown"), given)
     if words == "" { words = text(a, "text") }
+    let (shopping_text, shopping_pages) = extract_shopping_cards(a)
+    if shopping_text != "" {
+        if words == "" { words = shopping_text } else { words = "$words\n\n$shopping_text" }
+    }
     if words == "" { return .None }
     // A footnote is a page the search found and the answer did not use.
     let sources = pages_of([s.clone() for s in given if !core.shape.yes(s, "footnote")])
-    .Some(Answer { text: words, searched: if sources.is_empty() { .None } else { .Some(true) }, sources })
+    sources.append_move(shopping_pages)
+    let fan_out = extract_fan_out_queries(a)
+    let searched: Option<bool> = match explicit_searched(a) {
+        .Some(flag) => .Some(flag)
+        .None => if !sources.is_empty() || !fan_out.is_empty() { .Some(true) } else { .None }
+    }
+    .Some(Answer { text: words, searched, sources, fan_out_queries: fan_out })
 }
-priv fn read_perplexity(data: std.json.Value) -> Option<Answer> {
-    let result = core.shape.list(core.searches.task_of(data), "result").get_cloned(0) ?? .Null
+
+priv fn read_llm_response(engine: core.sources.Engine, data: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
+    let task = core.searches.task_of(data)
+    let result: std.json.Value = if !(task is .Null) {
+        core.shape.list(task, "result").get_cloned(0) ?? .Null
+    } else if core.shape.list(data, "result").get_cloned(0) is .Some(r) {
+        r
+    } else if data.get_view("items") is .Some(.List { .. }) {
+        data.clone()
+    } else {
+        .Null
+    }
     let (words, notes): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    let fan_out: Vec<str> = []
+    let seen_fan_out: std.BTreeSet<str> = std.BTreeSet.new()
+    collect_fan_out_from(result, mut fan_out, mut seen_fan_out)
+    notes.append_move(core.shape.list(result, "annotations"))
     for item in core.shape.list(result, "items") {
-        for section in core.shape.list(item, "sections") {
-            let t = text(section, "text")
-            if t != "" { words.push(t) }
-            notes.append_move(core.shape.list(section, "annotations"))
+        collect_fan_out_from(item, mut fan_out, mut seen_fan_out)
+        notes.append_move(core.shape.list(item, "annotations"))
+        let sections = core.shape.list(item, "sections")
+        if sections.is_empty() {
+            let direct = text(item, "text")
+            if direct != "" { words.push(direct) }
+        } else {
+            for section in sections {
+                collect_fan_out_from(section, mut fan_out, mut seen_fan_out)
+                let t = text(section, "text")
+                if t != "" { words.push(t) }
+                notes.append_move(core.shape.list(section, "annotations"))
+            }
         }
     }
-    if words.is_empty() { .None } else { .Some(Answer { text: std.text.join(words, "\n\n"), sources: pages_of(notes), searched: .Some(true) }) }
+    let (shopping_text, shopping_pages) = extract_shopping_cards(result)
+    if shopping_text != "" { words.push(shopping_text) }
+    if words.is_empty() { return .None }
+    let sources = pages_of([n.clone() for n in notes if !core.shape.yes(n, "footnote")])
+    sources.append_move(shopping_pages)
+    let searched: Option<bool> = match explicit_searched(result) {
+        .Some(flag) => .Some(flag)
+        .None => if engine == .Perplexity || !sources.is_empty() || !fan_out.is_empty() { .Some(true) } else { .None }
+    }
+    .Some(Answer { text: std.text.join(words, "\n\n"), sources, searched, fan_out_queries: fan_out })
+}
+
+priv fn explicit_searched(v: std.json.Value) -> Option<bool> {
+    for key in ["web_search", "webSearch", "searched", "used_web_search", "usedWebSearch"] {
+        if v.get_view(key) is .Some(b) { if b.as_bool() is .Some(flag) { return .Some(flag) } }
+    }
+    .None
+}
+
+// --- LLM fan_out_queries extraction
+
+const FANOUT_KEYS: [str; 6] = ["fan_out_queries", "fanOutQueries", "search_queries", "searchQueries", "web_search_queries", "webSearchQueries"]
+
+/// Extracts deduplicated internal web-search fan-out queries from any DataForSEO or Cloro JSON value.
+pub fn extract_fan_out_queries(v: std.json.Value) -> Vec<str> needs { ground.text.Icu } {
+    let (out, seen): (Vec<str>, std.BTreeSet<str>) = ([], std.BTreeSet.new())
+    collect_fan_out_from(v, mut out, mut seen)
+    for child_key in ["metadata", "search", "aioverview"] {
+        let child = core.shape.child(v, child_key)
+        if !(child is .Null) { collect_fan_out_from(child, mut out, mut seen) }
+    }
+    for item in core.shape.list(v, "items") {
+        collect_fan_out_from(item, mut out, mut seen)
+        for section in core.shape.list(item, "sections") { collect_fan_out_from(section, mut out, mut seen) }
+    }
+    out
+}
+
+priv fn collect_fan_out_from(v: std.json.Value, mut out: Vec<str>, mut seen: std.BTreeSet<str>) needs { ground.text.Icu } {
+    let space = ground.rx.of(r"\s+", "g")
+    for key in FANOUT_KEYS {
+        for entry in core.shape.list(v, key) {
+            let raw = match entry {
+                .Str { value } => value.clone()
+                _ => {
+                    let q = text(entry, "query")
+                    if q != "" { q } else {
+                        let t = text(entry, "text")
+                        if t != "" { t } else { text(entry, "keyword") }
+                    }
+                }
+            }
+            let clean = ground.text.trim(space.replace_all(raw.replace("\0", ""), { _ => " " }))
+            if clean == "" { continue }
+            let low = ground.text.lower(clean)
+            if seen.insert(low) { out.push(clean) }
+        }
+    }
+}
+
+// --- Google AI Mode / AI Overview shopping product cards
+
+/// Extracts Google AI Mode / AI Overview shopping product cards (`ai_overview_shopping`, `shopping`, `shoppingResults`)
+/// into searchable text lines and cited product URLs so product and store mentions count in AEO scoring.
+pub fn extract_shopping_cards(v: std.json.Value) -> (str, Vec<Page>) needs { ground.text.Icu } {
+    let cards: Vec<std.json.Value> = []
+    for key in ["ai_overview_shopping", "shopping", "shoppingResults", "products"] {
+        for entry in core.shape.list(v, key) {
+            let nested = core.shape.list(entry, "items")
+            if !nested.is_empty() {
+                for sub in nested { cards.push(sub.clone()) }
+            } else {
+                cards.push(entry.clone())
+            }
+        }
+    }
+    for item in core.shape.list(v, "items") {
+        let kind = core.shape.said(item, "type")
+        if kind == "ai_overview_shopping" || kind == "shopping" {
+            let nested = core.shape.list(item, "items")
+            if !nested.is_empty() {
+                for sub in nested { cards.push(sub.clone()) }
+            } else {
+                cards.push(item.clone())
+            }
+        }
+    }
+    let (lines, pages): (Vec<str>, Vec<Page>) = ([], [])
+    let seen_lines: std.BTreeSet<str> = std.BTreeSet.new()
+    for card in cards {
+        let title = first_non_empty(card, ["title", "product_name", "name"])
+        let seller = first_non_empty(card, ["source", "seller", "merchant", "store", "brand"])
+        let line = if title != "" && seller != "" {
+            if ground.text.lower(title).contains(ground.text.lower(seller)) { title.clone() } else { "$title - $seller" }
+        } else if title != "" { title.clone() } else { seller.clone() }
+        if line != "" && seen_lines.insert(ground.text.lower(line)) { lines.push(line) }
+        let raw_url = first_non_empty(card, ["url", "link"])
+        if raw_url != "" {
+            if page_of(raw_url) is .Some(url) {
+                let label: Option<str> = if title != "" { .Some(title) } else if seller != "" { .Some(seller) } else { .None }
+                pages.push(Page { url, title: label })
+            }
+        }
+    }
+    (std.text.join(lines, "\n"), pages)
+}
+
+priv fn first_non_empty(v: std.json.Value, keys: [str]) -> str {
+    for k in keys {
+        let t = text(v, k)
+        if t != "" { return t }
+    }
+    ""
 }
 
 priv fn text(v: std.json.Value, key: str) -> str { ground.text.trim(core.shape.said(v, key).replace("\0", "")) }
@@ -121,7 +337,7 @@ pub fn is_in_sentence(text: str, at: u64) -> bool {
 }
 
 /// Engines put the titles of their sources behind a sentence. "Acme vs Zorbill" is then the page naming Acme, not the
-/// engine, so the title becomes a number: `[2](https://…)`.
+/// engine, so the title becomes a number: `[2](https://...)`.
 priv fn number_sources(markdown: str, given: Vec<std.json.Value>) -> str needs { ground.text.Icu } {
     let titles: Vec<str> = []
     for s in given { let t = folded(title_of(s)); if t != "" && !titles.contains(t) { titles.push(t) } }

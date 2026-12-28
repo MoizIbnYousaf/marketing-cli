@@ -1,0 +1,480 @@
+/// SSRF-hardened local page source powered by an ephemeral per-job `blood-browser serve` instance.
+///
+/// Security contract:
+/// 1. Never invokes bare `blood-browser html <url>` (which allows private IPs and `file:` URLs).
+/// 2. Validates every target URL up front with `core.public.url` (blocks private/loopback/link-local/`file:`).
+/// 3. Starts an ephemeral `blood-browser serve --host 127.0.0.1` with a 32-byte CSPRNG bearer token
+///    supplied via `BLOOD_BROWSER_TOKEN` (enforcing `allow_private=false` and `allow_file=false` after DNS
+///    resolution on every redirect and subresource) and without `--allow-private-networks`.
+/// 4. Calls `POST /v1/render` with `Authorization: Bearer <token>`, bounded timeout and output cap.
+/// 5. Terminates and reaps the ephemeral server process group in `defer` on every exit path.
+namespace core.blood_browser
+
+const PAGE: str = "page"
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000
+const MIN_TIMEOUT_MS: u64 = 1_000
+const MAX_TIMEOUT_MS: u64 = 60_000
+pub const MAX_OUTPUT_BYTES: u64 = 8_388_608
+pub const MAX_RESPONSE_BYTES: u64 = 10_000_000
+const STARTUP_TIMEOUT_MS: u64 = 5_000
+const STARTUP_POLL_NS: u64 = 100_000_000
+const MAX_STARTUP_LOG_BYTES: u64 = 65_536
+const PORT_RETRIES: u64 = 5
+
+/// Read-only in-page extraction script executed alongside markdown and html in a single `/v1/render` call.
+const EXTRACT_SCRIPT: str = """
+(() => {
+  const seen = new Set();
+  const links = [];
+  for (const a of document.querySelectorAll("a[href]")) {
+    const href = a.href || "";
+    if ((href.startsWith("https://") || href.startsWith("http://")) && !seen.has(href)) {
+      seen.add(href);
+      links.push(href);
+      if (links.length >= 500) break;
+    }
+  }
+  const meta = (selector) => {
+    const el = document.querySelector(selector);
+    return el ? (el.getAttribute("content") || el.getAttribute("href") || "").trim() : "";
+  };
+  const jsonLd = [];
+  for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+    const text = (s.textContent || "").trim();
+    if (text && jsonLd.length < 16) jsonLd.push(text.slice(0, 32768));
+  }
+  return {
+    links,
+    metadata: {
+      title: (document.title || "").trim(),
+      description: meta('meta[name="description"]'),
+      canonical: meta('link[rel="canonical"]'),
+      robots: meta('meta[name="robots"]'),
+      ogTitle: meta('meta[property="og:title"]'),
+      ogDescription: meta('meta[property="og:description"]'),
+      ogImage: meta('meta[property="og:image"]'),
+      lang: (document.documentElement && document.documentElement.getAttribute("lang") || "").trim(),
+      jsonLd
+    }
+  };
+})()
+"""
+
+// --- Types
+
+@derive(std.Json)
+pub struct RenderedPage {
+    pub url: str
+    pub markdown: str
+    pub html: str
+    pub title: Option<str>
+    pub links: Vec<str>
+    pub metadata: std.json.Value
+    pub status: u16
+    pub waf_blocked: bool
+}
+
+/// Typed result for callers and Wave 2 fallback orchestration (`FirecrawlOpen` / `Firecrawl`).
+pub enum Outcome {
+    Ok { page: RenderedPage }
+    /// Anti-bot WAF or challenge detected (403, 429, cf-mitigated, challenge page): fall back cleanly.
+    WafBlocked { status: u16, say: str }
+    /// `blood-browser` is missing or disabled: fall back cleanly.
+    Unavailable { say: str }
+    /// Target URL failed SSRF policy (`file:`, loopback, private, link-local, metadata): do not fall back to cloud.
+    BlockedUrl { say: str }
+    /// Page answered with an error status (such as 404) or empty content.
+    Empty { status: u16, say: str }
+    /// Ephemeral process or transport failure: fall back cleanly.
+    Failed { say: str }
+}
+
+@derive(std.Json)
+pub struct RenderRequest {
+    pub url: str
+    pub json: bool = true
+    pub outputs: Vec<str>
+    pub script: str
+    pub timeout_ms: u64
+    @std.Json(omit_empty) pub language: str = ""
+}
+
+// --- URL SSRF validation
+
+/// Validates that `raw` is a public HTTP/HTTPS URL safe to pass to `blood-browser`.
+/// Blocks `file:`, `data:`, `javascript:`, loopback, link-local, cloud metadata, RFC1918, CGNAT, and userinfo.
+pub fn check_url(raw: str) -> std.url.Url fails { core.Refusal } {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 || b == 92 {
+            fail core.invalid("URL contains unsafe control, whitespace or backslash characters", [])
+        }
+    }
+    let u = core.public.url(raw) catch {
+        core.public.Closed { why } => fail core.invalid(why, ["Use a public http:// or https:// URL"])
+    }
+    if u.userinfo != "" {
+        fail core.invalid("URLs with embedded credentials are not allowed", [])
+    }
+    u
+}
+
+// --- Request framing
+
+pub fn language_for_country(country: str) -> str {
+    match std.text.ascii_upper_str(ground.text.trim(country)) {
+        "US" => "en-US,en;q=0.9"
+        "GB" | "UK" => "en-GB,en;q=0.9"
+        "CA" => "en-CA,en;q=0.9"
+        "AU" => "en-AU,en;q=0.9"
+        "DE" => "de-DE,de;q=0.9,en;q=0.5"
+        "FR" => "fr-FR,fr;q=0.9,en;q=0.5"
+        "ES" => "es-ES,es;q=0.9,en;q=0.5"
+        "IT" => "it-IT,it;q=0.9,en;q=0.5"
+        "NL" => "nl-NL,nl;q=0.9,en;q=0.5"
+        "JP" => "ja-JP,ja;q=0.9,en;q=0.5"
+        "BR" => "pt-BR,pt;q=0.9,en;q=0.5"
+        _ => ""
+    }
+}
+
+pub fn clamp_timeout(ms: u64) -> u64 {
+    if ms == 0 { return DEFAULT_TIMEOUT_MS }
+    std.num.clamp(ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+}
+
+/// Builds the JSON payload for `POST /v1/render`.
+pub fn render_request_body(url: str, country: str, timeout_ms: u64) -> str {
+    std.json.encode(RenderRequest {
+        url: url.clone()
+        json: true
+        outputs: ["markdown", "html", "data"]
+        script: EXTRACT_SCRIPT.clone()
+        timeout_ms: clamp_timeout(timeout_ms)
+        language: language_for_country(country)
+    })
+}
+
+/// Builds the authenticated loopback HTTP request to the ephemeral `blood-browser serve` instance.
+pub fn build_http_request(port: u16, token: str, body: str, timeout_ms: u64) -> ground.web.Request {
+    ground.web.Request {
+        method: "POST"
+        url: "http://127.0.0.1:$port/v1/render"
+        headers: [
+            "Authorization: Bearer $token"
+            "Accept: application/json"
+            "Content-Type: application/json"
+        ]
+        body: .Bytes { data: std.bytes.of_str(body) }
+        timeout_ms: clamp_timeout(timeout_ms) + 5_000
+        follow: false
+        max_bytes: MAX_RESPONSE_BYTES
+    }
+}
+
+/// Arguments passed to `blood-browser serve`. Never passes `--allow-private-networks`.
+pub fn serve_args(port: u16, timeout_ms: u64, max_output_bytes: u64 = MAX_OUTPUT_BYTES) -> Vec<str> {
+    [
+        "serve"
+        "--host", "127.0.0.1"
+        "--port", "$port"
+        "--workers", "1"
+        "--max-output", "$max_output_bytes"
+        "--timeout", "${clamp_timeout(timeout_ms)}"
+    ]
+}
+
+/// Parses `{"event":"listening","port":12345,...}` emitted by `blood-browser serve` on startup.
+pub fn parse_listening_port(line: str) -> Option<u16> {
+    let v = ground.js.or_none(ground.text.trim(line))?
+    if core.shape.said(v, "event") != "listening" { return .None }
+    let port = core.shape.count(v, "port")
+    if port == 0 || port > 65_535 { return .None }
+    .Some(port.to_u16())
+}
+
+// --- Response parsing and WAF classification
+
+priv fn header_value(headers: [(str, str)], name: str) -> str {
+    let want = std.text.ascii_lower_str(name)
+    for (k, v) in headers {
+        if std.text.ascii_lower_str(k) == want { return v.clone() }
+    }
+    ""
+}
+
+priv fn has_waf_challenge(title: str, html: str, markdown: str) -> bool {
+    let head = html[0..html.floor_char_boundary(std.num.min(html.len(), 20_000))].clone()
+    let md_head = markdown[0..markdown.floor_char_boundary(std.num.min(markdown.len(), 8_000))].clone()
+    let sample = "$title\n$head\n$md_head"
+    ground.rx.of(
+        r"just a moment\.\.\.|attention required! \| cloudflare|one moment, please\.\.\.|checking your browser|vercel security checkpoint|verify you are human|cf-browser-verification|cf-chl-|\/\.well-known\/sgcaptcha\/|_Incapsula_Resource|ddos-guard"
+        "i"
+    ).test(sample)
+}
+
+priv fn extract_links(extra: std.json.Value, inner: std.json.Value, root: std.json.Value) -> Vec<str> {
+    let raw = core.shape.texts(extra, "links")
+    if raw.is_empty() { raw = core.shape.texts(inner, "links") }
+    if raw.is_empty() { raw = core.shape.texts(root, "links") }
+    let out: Vec<str> = []
+    for link in raw {
+        if (link.starts_with("https://") || link.starts_with("http://")) && !out.contains(link) {
+            out.push(link.clone())
+        }
+    }
+    out
+}
+
+priv fn build_metadata(extra: std.json.Value, inner: std.json.Value, root: std.json.Value, title: Option<str>, status: u16) -> std.json.Value {
+    let meta = core.shape.child(extra, "metadata")
+    if !core.shape.is_object(meta) { meta = core.shape.child(inner, "metadata") }
+    if !core.shape.is_object(meta) { meta = core.shape.child(root, "metadata") }
+    if !core.shape.is_object(meta) { meta = std.json.object().finish() }
+    if core.shape.said(meta, "title") == "" && title is .Some(t) && t != "" {
+        meta = core.shape.with(meta, "title", ground.js.of(t))
+    }
+    if core.shape.number(meta, "statusCode") is .None && status > 0 {
+        meta = core.shape.with(meta, "statusCode", ground.js.of(status.to_u64()))
+    }
+    meta
+}
+
+/// Parses a `POST /v1/render` HTTP response into a typed [[Outcome]] with explicit WAF/SSRF/fallback classification.
+pub fn parse_render_response(http_status: u16, headers: [(str, str)], body: str, requested_url: str) -> Outcome {
+    if http_status == 401 {
+        return .Failed { say: "Local blood-browser rejected the bearer token" }
+    }
+    let .Some(root) = ground.js.or_none(body) else {
+        if http_status is 403 | 429 || header_value(headers, "cf-mitigated") != "" || header_value(headers, "x-vercel-mitigated") != "" {
+            return .WafBlocked { status: http_status, say: "Page was blocked by an anti-bot firewall (HTTP $http_status)" }
+        }
+        return .Failed { say: "blood-browser returned a non-JSON answer (HTTP $http_status)" }
+    }
+    let err_obj = core.shape.child(root, "error")
+    if core.shape.is_object(err_obj) {
+        let code = core.shape.said(err_obj, "code")
+        let msg = core.shape.said(err_obj, "message")
+        let say = if msg == "" { "blood-browser error ($code)" } else { msg.clone() }
+        if code == "blocked" { return .BlockedUrl { say } }
+        return .Failed { say }
+    }
+
+    let inner = core.shape.child(root, "data")
+    let extra: std.json.Value = if core.shape.is_object(inner) { core.shape.child(inner, "data") } else { std.json.Value.Null }
+    let markdown = core.shape.text(inner, "markdown") ?? core.shape.text(root, "markdown") ?? ""
+    let html = core.shape.text(inner, "html") ?? core.shape.text(root, "html") ?? ""
+    let url = core.shape.text(root, "url") ?? requested_url.clone()
+    let raw_status = core.shape.count(root, "status")
+    let status: u16 = if raw_status > 0 && raw_status <= 999 { raw_status.to_u16() } else { http_status }
+
+    let raw_title = core.shape.said(root, "title")
+    if raw_title == "" { raw_title = core.shape.said(core.shape.child(extra, "metadata"), "title") }
+    if raw_title == "" { raw_title = core.shape.said(core.shape.child(root, "metadata"), "title") }
+    let trimmed_title = ground.text.trim(raw_title)
+    let title: Option<str> = if trimmed_title == "" { .None } else { .Some(trimmed_title) }
+
+    let links = extract_links(extra, inner, root)
+    let metadata = build_metadata(extra, inner, root, title, status)
+
+    let explicit_waf = core.shape.yes(root, "waf_blocked") || core.shape.yes(inner, "waf_blocked")
+    let header_waf = header_value(headers, "cf-mitigated") != "" || header_value(headers, "x-vercel-mitigated") != ""
+    let challenge = has_waf_challenge(title ?? "", html, markdown)
+    let waf_blocked = explicit_waf || header_waf || status is 403 | 429 || (status is 202 | 503 && challenge) || challenge
+
+    if waf_blocked {
+        return .WafBlocked {
+            status
+            say: "Page was blocked by an anti-bot challenge or firewall (HTTP $status)"
+        }
+    }
+    if status >= 400 {
+        return .Empty { status, say: "The page answered with HTTP $status" }
+    }
+    if ground.text.trim(markdown) == "" && ground.text.trim(html) == "" {
+        return .Empty { status, say: "The page is there and has no words" }
+    }
+
+    .Ok {
+        page: RenderedPage {
+            url, markdown, html, title, links, metadata, status, waf_blocked: false
+        }
+    }
+}
+
+/// Converts a [[RenderedPage]] into the JSON shape expected by `core.firecrawl.read_page` and SEO/AEO callers.
+pub fn to_firecrawl_shape(page: RenderedPage) -> std.json.Value { ground.js.of(page) }
+
+// --- Binary discovery and ephemeral server lifecycle
+
+/// Finds a runnable `blood-browser` binary using `core.sources.Settings`:
+/// `MKTG_BLOOD_BROWSER` -> global `MKTG_BROWSER=none` check -> managed `~/.local/share/marketing-cli/bin/blood-browser` -> `PATH`.
+pub fn find_binary() -> Option<str> needs { core.sources.Settings, std.sys.Fs } fails { core.Refusal } {
+    let explicit = core.sources.Settings.of("MKTG_BLOOD_BROWSER")?
+    if explicit != "" {
+        return if explicit != "none" && core.disk.is_program(explicit) { .Some(explicit) } else { .None }
+    }
+    if core.sources.Settings.of("MKTG_BROWSER")? == "none" { return .None }
+    let home = core.sources.Settings.of("HOME")?
+    let managed = core.blood_browser_install.managed_path(home)
+    if managed != "" && core.disk.is_program(managed) { return .Some(managed) }
+    core.disk.program_in(core.sources.Settings.of("PATH")?, "blood-browser")
+}
+
+linear struct Server { child: std.sys.IoChild, port: u16 }
+
+priv fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, port: _ } = move s
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn pick_ephemeral_port() -> u16 needs { ground.hash.CommonCrypto } {
+    let hex = ground.hash.random_hex(2)
+    let n = std.num.parse_u64_radix(hex, 16) ?? 0
+    (40_000 + (n % 20_000)).to_u16()
+}
+
+priv fn child_env_with_token(base_env: Vec<str>, token: str) -> Vec<str> {
+    let out: Vec<str> = [entry.clone() for entry in base_env if !entry.starts_with("BLOOD_BROWSER_TOKEN=")]
+    out.push("BLOOD_BROWSER_TOKEN=$token")
+    out
+}
+
+priv fn start_ephemeral(bin: str, base_env: Vec<str>, token: str, timeout_ms: u64) -> Result<Server, str>
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Process } {
+    let last_err = "blood-browser serve did not start"
+    let env = child_env_with_token(base_env, token)
+    for _attempt in 0..PORT_RETRIES {
+        let port = pick_ephemeral_port()
+        let cmd = std.sys.command(bin)
+        for a in serve_args(port, timeout_ms) { std.sys.arg(mut cmd, a) }
+        cmd.env = .Some(env.clone())
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stderr = .MergeStdout
+        options.own_group = true
+        let child = std.sys.spawn_io(cmd, options) catch {
+            std.sys.IoError { kind, .. } => return .Err("Could not start blood-browser: ${core.disk.why(kind)}")
+        }
+        match wait_listening(move child, port) {
+            .Ok(server) => return .Ok(move server)
+            .Err(why) => { last_err = why }
+        }
+    }
+    .Err(last_err)
+}
+
+priv fn wait_listening(move child: std.sys.IoChild, requested_port: u16) -> Result<Server, str>
+    needs { std.sys.Clock, std.sys.Process } {
+    let deadline = std.sys.Clock.now() + STARTUP_TIMEOUT_MS * 1_000_000
+    let pending = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            std.sys.IoChild.abort(move child)
+            return .Err("blood-browser serve did not become ready in time")
+        }
+        let read_res = try std.sys.IoChild.read_stdout_within(mut child, mut pending, STARTUP_POLL_NS)
+        match read_res {
+            .Ok(0) => {
+                std.sys.IoChild.abort(move child)
+                return .Err("blood-browser serve exited before listening on port $requested_port")
+            }
+            .Ok(_) => {
+                while scanned < pending.len() {
+                    let nl = std.bytes.find_byte(pending.view_of(), scanned, pending.len(), '\n')
+                    if nl >= pending.len() { break }
+                    let line = std.text.from_utf8_lossy(pending.view_range(scanned, nl))
+                    scanned = nl + 1
+                    if parse_listening_port(line) is .Some(bound_port) {
+                        return .Ok(Server { child: move child, port: bound_port })
+                    }
+                }
+                if pending.len() > MAX_STARTUP_LOG_BYTES {
+                    std.sys.IoChild.abort(move child)
+                    return .Err("blood-browser serve wrote too much output before listening")
+                }
+            }
+            .Err(std.sys.IoError { kind: .TimedOut, .. }) => {}
+            .Err(_) => {
+                std.sys.IoChild.abort(move child)
+                return .Err("blood-browser serve stopped while starting")
+            }
+        }
+    }
+}
+
+/// Renders a public web page via an ephemeral, bearer-authenticated `blood-browser serve` instance
+/// and returns structured content plus typed WAF/SSRF/fallback status.
+pub fn render_page(url: str, country: str = "", timeout_ms: u64 = DEFAULT_TIMEOUT_MS) -> Outcome
+    needs { core.sources.Asks } fails { core.Refusal } {
+    let checked = try check_url(url)
+    if checked is .Err(r) { return .BlockedUrl { say: r.message } }
+
+    let .Some(bin) = find_binary()? else {
+        return .Unavailable { say: "blood-browser is not installed on this computer" }
+    }
+    let bounded_ms = clamp_timeout(timeout_ms)
+    let token = ground.hash.random_hex(32)
+    core.calls.Keys.remember(token)
+    let base_env = core.sources.Settings.all()
+
+    let server = match start_ephemeral(bin, base_env, token, bounded_ms) {
+        .Ok(s) => move s
+        .Err(why) => return .Failed { say: core.calls.Keys.hide(why) }
+    }
+    let port = server.port
+    defer server.close()
+
+    let body = render_request_body(url, country, bounded_ms)
+    let req = build_http_request(port, token, body, bounded_ms)
+    let answer = core.calls.Line.ask(req) catch {
+        ground.web.Error.Refused { why } => return .Failed { say: core.calls.Keys.hide(why) }
+        ground.web.Error.NotSent { why } => return .Failed { say: "Could not reach local blood-browser: ${core.calls.Keys.hide(why)}" }
+        ground.web.Error.NoAnswer { timeout, .. } => return .Failed { say: if timeout { "blood-browser did not answer in time" } else { "Local blood-browser closed the connection" } }
+        ground.web.Error.TooLarge => return .Failed { say: "Rendered page exceeded the output size limit" }
+    }
+    let text = core.calls.Keys.hide(std.text.from_utf8_lossy(answer.body))
+    parse_render_response(answer.status, answer.headers, text, url)
+}
+
+// --- core.sources adapter interface (ready for Wave 2 wiring in sources.blood)
+
+pub fn answers() -> Vec<str> { ["web/page"] }
+
+pub fn plan(q: core.sources.Question) -> Option<core.sources.Plan> {
+    match q {
+        .Page { url, country } => .Some(core.sources.Plan {
+            call: core.sources.Call { tool: PAGE.clone(), input: ground.js.of(PageInput { url: url.clone(), country: country.clone() }) }
+            most: .Some(0.0)
+        })
+        _ => .None
+    }
+}
+@derive(std.Json)
+struct PageInput { url: str, country: str }
+
+pub fn ready() -> core.sources.Ready needs { core.sources.Asks } fails { core.Refusal } {
+    if find_binary()? is .Some(_) {
+        .Yes { left: .None }
+    } else {
+        .No { say: "blood-browser is not installed on this computer", fix: .Some("mktg browser install") }
+    }
+}
+
+pub fn send(c: core.sources.Call) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+    if c.tool != PAGE {
+        return core.sources.no("blood-browser only answers web/page requests")
+    }
+    let url = core.shape.said(c.input, "url")
+    let country = core.shape.said(c.input, "country")
+    match render_page(url, country, DEFAULT_TIMEOUT_MS)? {
+        .Ok { page } => .Done { data: to_firecrawl_shape(page), cost: .Some(0.0) }
+        .Empty { say, .. } => .Empty { say, cost: .Some(0.0) }
+        // BlockedUrl fails with Refusal so a private/file SSRF target never falls back to Firecrawl cloud.
+        .BlockedUrl { say } => fail core.invalid(say, ["Use a public http:// or https:// URL"])
+        .WafBlocked { say, .. } => .Failed { say, cost: .Some(0.0), unsure: false }
+        .Unavailable { say } => .Failed { say, cost: .Some(0.0), unsure: false }
+        .Failed { say } => .Failed { say, cost: .Some(0.0), unsure: false }
+    }
+}

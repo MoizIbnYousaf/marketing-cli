@@ -1,0 +1,116 @@
+namespace core.blood_browser_install
+
+shareable service MockArchive {
+    fn get() -> (u16, Vec<u8>)
+}
+layer MockArchive.Fixed(status: u16, body: Vec<u8>): MockArchive {
+    fn get() -> (u16, Vec<u8>) { (status, body.clone()) }
+}
+layer Line.MockDownload: core.calls.Line needs { MockArchive } {
+    fn ask(_r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let (status, body) = MockArchive.get()
+        ground.web.Answer { status, headers: [], body }
+    }
+}
+
+test "target resolution maps supported platforms and rejects unsupported ones" {
+    assert target_for(.MacOs, .Aarch64) == .Some(.MacosArm64)
+    assert target_for(.Linux, .X86_64) == .Some(.LinuxX64)
+    assert target_for(.Linux, .Aarch64) == .Some(.LinuxArm64)
+    assert target_for(.MacOs, .X86_64) is .None
+    assert target_for(.Windows, .X86_64) is .None
+    assert target_for(.Wasm, .X86_64) is .None
+    assert Target.MacosArm64.id() == "macos-arm64" && Target.MacosArm64.asset() == "blood-browser-macos-arm64.gz"
+    assert Target.LinuxX64.id() == "linux-x64" && Target.LinuxX64.asset() == "blood-browser-linux-x64.gz"
+    assert Target.LinuxArm64.id() == "linux-arm64" && Target.LinuxArm64.asset() == "blood-browser-linux-arm64.gz"
+}
+
+test "compiled-in pin matches blood-browser.pin.json on disk and validates schema" {
+    provide { std.sys.Host } {
+        let p = pinned()
+        assert p.version == "0.1.12" && p.tag == "v0.1.12"
+        assert is_sha256_hex(p.targets.macos_arm64.sha256)
+        assert is_sha256_hex(p.targets.linux_x64.sha256)
+        assert is_sha256_hex(p.targets.linux_arm64.sha256)
+        assert is_sha256_hex(p.notices_sha256)
+        assert p.download_url(.MacosArm64) == "https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.12/blood-browser-macos-arm64.gz"
+        if core.disk.exists("core/page/blood-browser.pin.json") {
+            let from_disk = read_pin("core/page/blood-browser.pin.json")?
+            assert from_disk == p
+        }
+        assert (try parse_pin("not json")).is_err()
+        let bad_sha = std.json.encode(p).replace(p.targets.linux_x64.sha256, "deadbeef")
+        assert (try parse_pin(bad_sha)).is_err()
+    }
+}
+
+test "SHA-256 mismatch is refused before inflating and leaves nothing on disk" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("bb-install-bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let payload = std.bytes.of_str("#!/bin/sh\necho 'blood-browser 0.1.12'\n")
+        let archive = std.compress.gzip.compress(payload)
+        let wrong_sha = "0000000000000000000000000000000000000000000000000000000000000000"
+        let res = try install_archive(tmp.path(), archive, wrong_sha, "0.1.12", "macos-arm64")
+        assert res is .Err(r) && r.code == "CHECKSUM_MISMATCH"
+        assert !core.disk.exists(managed_path(tmp.path()))
+        assert !core.disk.exists(managed_dir(tmp.path()))
+    }
+}
+
+test "gzip inflate and atomic install writes executable 0755 binary and passes doctor_status" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("bb-install-ok")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let before = doctor_status(home)
+        assert !before.ok && before.health == .Missing && before.installed_version is .None
+
+        let script = "#!/bin/sh\nif [ \"$$1\" = \"--version\" ]; then echo 'blood-browser 0.1.12'; exit 0; fi\nexit 0\n"
+        let archive = std.compress.gzip.compress(std.bytes.of_str(script))
+        let sha = ground.hash.sha256(archive)
+        let custom_pin = pinned()
+        custom_pin.release_base_url = "http://127.0.0.1:49999/releases/v0.1.12"
+        custom_pin.targets.macos_arm64.sha256 = sha.clone()
+
+        let installed = provide { MockArchive.Fixed(200, archive) } {
+            provide { Line.MockDownload } {
+                install(home, custom_pin, .MacosArm64)?
+            }
+        }
+        assert installed.path == managed_path(home)
+        assert installed.version == "0.1.12"
+        assert installed.sha256 == sha
+        assert installed.bytes == script.len()
+        assert core.disk.is_program(installed.path)
+        let st = std.sys.Fs.stat(installed.path)?
+        assert (st.mode & 0o777) == 0o755
+
+        // No leftover temporary files next to the binary.
+        assert core.disk.names(managed_dir(home))? == ["blood-browser"]
+
+        let ready = doctor_status(home)
+        assert ready.ok && ready.health == .Ready && ready.installed_version == .Some("0.1.12") && ready.pinned_version == "0.1.12"
+
+        // Version mismatch detection when installed binary reports an older version.
+        let old_script = "#!/bin/sh\necho 'blood-browser 0.1.0'\n"
+        let old_archive = std.compress.gzip.compress(std.bytes.of_str(old_script))
+        let _ = install_archive(home, old_archive, ground.hash.sha256(old_archive), "0.1.0", "macos-arm64")?
+        let mismatch = doctor_status(home)
+        assert !mismatch.ok && mismatch.health == .VersionMismatch && mismatch.installed_version == .Some("0.1.0")
+
+        // Non-executable file detection.
+        let fd = std.sys.Fs.open(managed_path(home), .Read)?
+        let set_res = try std.sys.set_file_mode(fd, 0o644)
+        std.sys.Fs.close_quiet(move fd)
+        set_res?
+        let non_exec = doctor_status(home)
+        assert !non_exec.ok && non_exec.health == .NotExecutable
+    }
+}
+
+test "parse_version extracts semver from blood-browser output" {
+    assert parse_version("blood-browser 0.1.12\n") == .Some("0.1.12")
+    assert parse_version("v0.2.0-rc.1") == .Some("0.2.0-rc.1")
+    assert parse_version("unknown") is .None
+}

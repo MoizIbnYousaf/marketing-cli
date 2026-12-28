@@ -37,6 +37,9 @@ pub struct Discovery {
     ai_engines: u64 = 0
     ai_proposed: bool = false
     lead_profile: Option<str> = .None
+    regressions: u64 = 0
+    opportunities: u64 = 0
+    local_solv: Option<f64> = .None
 }
 
 @derive(std.Json)
@@ -804,7 +807,7 @@ priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f
     let look = s.look
     let d = dash.discovery
     in_column(mut v, "discovery", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-        if d.website is .Some(_) || d.searches > 0 || d.tracker is .Some(_) || d.console is .Some(_) {
+        if d.website is .Some(_) || d.searches > 0 || d.tracker is .Some(_) || d.console is .Some(_) || d.regressions > 0 || d.opportunities > 0 || d.local_solv is .Some(_) {
             in_column(mut v, "website", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
                 let inner = room - 36.0
                 if d.website is .Some(w) {
@@ -814,12 +817,28 @@ priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f
                     let scope = if w.limited { " · Partial check" } else { "" }
                     in_column(mut v, "site", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0), gap: 5.0 }) { mut v =>
                         in_row(mut v, "link", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                            cut(mut v, "host", title, inner - 92.0, STRONG, 16.0, look.ink)
+                            cut(mut v, "host", title, std.f32.max(40.0, inner - 92.0), STRONG, 16.0, look.ink)
                             v.space()
                             link_of(mut v, "audit", "Site audit", STRONG, 13.0, look.ink_2, .Go { to: "/seo/site" })
                         }
                         let date = if w.day.is_empty() { "" } else { " · ${w.day}" }
                         small(mut v, "status", "$summary$minor$scope$date", look.ink_2)
+                    }
+                }
+                if d.regressions > 0 || d.opportunities > 0 || d.local_solv is .Some(_) {
+                    let signals: Vec<(str, str, ui.Color, str)> = []
+                    if d.regressions > 0 { signals.push(("reg", "${many(d.regressions, "regression")}", look.bad, "/seo/site")) }
+                    if d.local_solv is .Some(solv) { signals.push(("local", "Local SoLV ${local_solv_text(solv)}", look.ink_2, "/seo/local")) }
+                    if d.opportunities > 0 { signals.push(("opp", of_many(d.opportunities.to_f64(), "opportunity", "opportunities"), look.ink_2, "/seo")) }
+                    let wides = [20.0 + v.measure_text(one.1, ui.Font.sized(12.0, STRONG)) for one in signals]
+                    in_column(mut v, "seo-signals", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                        wrapped(mut v, "list", wides, 8.0, 6.0, inner) { mut v, i =>
+                            let (key, text, ink, to) = signals[i]
+                            in_row(mut v, "sig-$key", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), hover_bg: .Some(look.softer) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                v.on_click(.Go { to: to.clone() })
+                                words(mut v, "is", text, STRONG, 12.0, ink)
+                            }
+                        }
                     }
                 }
                 if d.console is .Some(c) && dash.snapshot.search_clicks is .None {

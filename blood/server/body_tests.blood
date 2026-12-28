@@ -105,7 +105,7 @@ test "nothing in a schema is passed over" {
         for r in t.rows { if r.body is .Some(s) { assert unknown(s) == ""; checked += 1 } }
         assert checked == 53
         for a in t.actions { let s = input(a); assert unknown(s) == ""; checked += 1 }
-        assert checked == 53 + 119
+        assert checked == 53 + 130
         // A pattern that changed would lose the words that say what it means.
         for (pattern, _) in MEANS {
             let written = "\"pattern\":${ground.js.compact(.Str { value: pattern.clone() })}"

@@ -17,6 +17,7 @@ pub fn look(root: str, host: str) -> Vec<core.doctor.Section> needs { Looking } 
     let home = mktg.place.home()
     let ours = mktg.apps.ours()?
     let sections = core.doctor.look(.{ root: root.clone(), home: home.clone(), ours: ours.clone(), studio: mktg.studio.binary() }, host)?
+    add_check(mut sections, "Tools", blood_browser_check(home))
     if path_shadow_check(std.sys.Env.var("PATH") ?? "", mktg.place.Package.program(), ours.version) is .Some(check) {
         add_check(mut sections, "Tools", move check)
     }
@@ -24,6 +25,41 @@ pub fn look(root: str, host: str) -> Vec<core.doctor.Section> needs { Looking } 
         add_check(mut sections, "Studio", move check)
     }
     sections
+}
+
+/// Optional `blood-browser` managed binary check: `optional` when missing, `pass` when matching pinned version,
+/// `warn` on version mismatch or broken binary. Keeps `mktg doctor` calm when uninstalled.
+fn blood_browser_check(home: str) -> core.doctor.Check needs { std.sys.Fs, std.sys.Process } {
+    blood_browser_check_from(core.blood_browser_install.doctor_status(home))
+}
+
+fn blood_browser_check_from(st: core.blood_browser_install.DoctorStatus) -> core.doctor.Check {
+    match st.health {
+        .Ready => core.doctor.Check {
+            name: "cli-blood-browser"
+            status: .Pass
+            detail: "blood-browser v${st.pinned_version} ready (${st.path})"
+        }
+        .Missing => core.doctor.Check {
+            name: "cli-blood-browser"
+            status: .Optional
+            severity: .Some(.Info)
+            detail: "blood-browser not installed (optional, pinned v${st.pinned_version})"
+            fix: .Some("mktg browser install")
+        }
+        .VersionMismatch => core.doctor.Check {
+            name: "cli-blood-browser"
+            status: .Warn
+            detail: "blood-browser is v${st.installed_version ?? "unknown"}, expected pinned v${st.pinned_version}"
+            fix: .Some("mktg browser update")
+        }
+        .NotExecutable | .Broken => core.doctor.Check {
+            name: "cli-blood-browser"
+            status: .Warn
+            detail: st.say.clone()
+            fix: .Some("mktg browser install --force")
+        }
+    }
 }
 
 priv fn add_check(mut sections: Vec<core.doctor.Section>, title: str, move check: core.doctor.Check) {
@@ -276,6 +312,18 @@ test "runtime_mode_check flags pre-existing runtime directory looser than 0700" 
         assert ground.programs.run("/bin/chmod", ["700", dir.clone()], 5_000, .None).code == .Some(0u8)
         assert runtime_mode_check(dir) is .None
     }
+}
+
+test "blood_browser_check stays calm optional when missing, passes on pinned version, and warns on version mismatch" {
+    let missing = blood_browser_check_from(.{ ok: false, health: .Missing, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .None, say: "missing" })
+    assert missing.status == .Optional && missing.is_for_later() && missing.fix == .Some("mktg browser install")
+    assert ending([core.doctor.Check { name: "skills", status: .Pass, detail: "" }, missing], false, .None) == "Ready. 0 issues to fix."
+
+    let ready = blood_browser_check_from(.{ ok: true, health: .Ready, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .Some("0.1.12"), say: "ready" })
+    assert ready.status == .Pass && !ready.is_for_later() && ready.detail.contains("v0.1.12")
+
+    let mismatch = blood_browser_check_from(.{ ok: false, health: .VersionMismatch, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .Some("0.1.0"), say: "mismatch" })
+    assert mismatch.status == .Warn && !mismatch.is_for_later() && mismatch.detail.contains("0.1.0") && mismatch.fix == .Some("mktg browser update")
 }
 
 /// `--configure`: which key a service needs, where it is and whether it is set. Never the key itself.

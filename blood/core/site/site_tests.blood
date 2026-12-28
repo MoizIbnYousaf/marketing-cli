@@ -50,7 +50,7 @@ test "a site is read page by page, with what only its sitemap knows, and what ro
         std.test.assert_eq("read", paths(w), "/ /a /deep/ https://www.mine.example/a /alone?a=1&b=2")
         assert w.seen[1].clicks == .Some(1) && w.seen[2].clicks == .Some(2) && w.seen[4].clicks is .None && w.stopped is .None
         assert w.closed.len() == 1 && w.listed is .Some(l) && l.len() == 2
-        std.test.assert_eq("asked", std.text.join(Site.asked(), " "), "/robots.txt / /a /deep/ https://www.mine.example/a /index.xml /one.xml /alone")
+        std.test.assert_eq("asked", std.text.join(Site.asked(), " "), "/robots.txt / /index.xml /one.xml /a /deep/ https://www.mine.example/a /alone /llms.txt")
         std.test.assert_eq("few", go(1).stopped, Option<str>.Some("It read 1 addresses, and 3 more were waiting"))
     } } }
 }
@@ -63,12 +63,12 @@ test "it is polite: a second between two requests, and it goes away when somebod
         says("/", links(["/a", "/b", "/c", "/d", "/e"]))
         for p in ["/a", "/b", "/c", "/d"] { says(p, "x") }
         let w = go(5)
-        assert w.seen.len() == 5 && (std.sys.Clock.now() - start) / 1_000_000_000 == 6
+        assert w.seen.len() == 5 && (std.sys.Clock.now() - start) / 1_000_000_000 == 7
         // Too many: it waits as long as it was told, and asks once more.
         let busy = Said { status: 429, headers: [("retry-after", "7")] }
         Site.put("/", [busy, Said { body: "x" }])
         let before = std.sys.Clock.now()
-        assert go(1).seen[0].status == 200 && (std.sys.Clock.now() - before) / 1_000_000_000 == 10
+        assert go(1).seen[0].status == 200 && (std.sys.Clock.now() - before) / 1_000_000_000 == 12
         Site.put("/", [Said { status: 429, headers: [("retry-after", "600")] }])
         assert go(1).stopped == .Some("The site asked to be left alone for a while")
         Site.put("/", [Said { status: 403, headers: [("cf-mitigated", "challenge")] }])

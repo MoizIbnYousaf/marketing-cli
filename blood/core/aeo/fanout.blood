@@ -1,0 +1,122 @@
+/// Aggregates internal web-search queries (`fan_out_queries`) emitted by LLMs during an AEO check so Studio `/aeo`
+/// can inspect how AI models search and feed top queries directly into SEO keyword research.
+namespace core.aeo
+
+/// One normalized fan-out search query emitted by one or more engines across a run.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct FanoutQuery {
+    pub query: str
+    /// Number of answered rows in which the model emitted this query.
+    pub count: u64
+    /// Distinct question IDs (sorted naturally) that triggered this query.
+    pub questions: Vec<str>
+    /// Distinct engines that emitted this query.
+    pub engines: Vec<core.sources.Engine>
+}
+
+/// Top fan-out queries grouped under one question.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct QuestionFanout {
+    pub question_id: str
+    pub question_text: str
+    pub queries: Vec<FanoutQuery>
+}
+
+/// Run-level rollup of internal LLM web-search queries.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct FanoutSummary {
+    pub run_id: str
+    pub answers_with_fanout: u64
+    pub unique_queries: u64
+    pub top_queries: Vec<FanoutQuery>
+    pub by_question: Vec<QuestionFanout>
+}
+
+priv fn sort_fanout_queries(mut list: Vec<FanoutQuery>) needs { ground.text.Icu } {
+    for q in mut list { q.questions.sort_by({ a, b => by_name(a, b) }) }
+    let places = alphabet([q.query.clone() for q in list])
+    list.sort_by({ a, b =>
+        if a.count != b.count { b.count.cmp(a.count) }
+        else if a.questions.len() != b.questions.len() { b.questions.len().cmp(a.questions.len()) }
+        else { (places.get_cloned(a.query) ?? 0).cmp(places.get_cloned(b.query) ?? 0) }
+    })
+}
+
+priv fn record_query(
+    mut list: Vec<FanoutQuery>,
+    mut index: std.BTreeMap<str, u64>,
+    key: str,
+    display: str,
+    question_id: str,
+    engine: core.sources.Engine
+) {
+    let i = index.get_cloned(key) ?? list.len()
+    if i == list.len() {
+        index.insert(key.clone(), i)
+        list.push(FanoutQuery { query: display.clone(), count: 0, questions: [], engines: [] })
+    }
+    list[i].count += 1
+    if !list[i].questions.contains(question_id) { list[i].questions.push(question_id.clone()) }
+    if !list[i].engines.contains(engine) { list[i].engines.push(engine) }
+}
+
+/// Groups all `fan_out_queries` from answered rows in `run` by overall frequency and by question.
+pub fn fanout_summary(run: Run) -> FanoutSummary needs { ground.text.Icu } {
+    let space = ground.rx.of(r"\s+", "g")
+    let (top, top_at): (Vec<FanoutQuery>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
+    let per_q_rows: std.BTreeMap<str, Vec<FanoutQuery>> = std.BTreeMap.new()
+    let per_q_idx: std.BTreeMap<str, std.BTreeMap<str, u64>> = std.BTreeMap.new()
+    let answers_with_fanout: u64 = 0
+
+    for r in run.answered() {
+        let seen_in_answer: std.BTreeSet<str> = std.BTreeSet.new()
+        let had_any = false
+        for raw in r.answer.fan_out_queries {
+            let display = ground.text.trim(space.replace_all(raw.replace("\0", ""), { _ => " " }))
+            if display == "" { continue }
+            let low = ground.text.lower(display)
+            if !seen_in_answer.insert(low.clone()) { continue }
+            had_any = true
+            record_query(mut top, mut top_at, low, display, r.key.question, r.key.engine)
+            let q_list = per_q_rows.get_cloned(r.key.question) ?? []
+            let q_idx = per_q_idx.get_cloned(r.key.question) ?? std.BTreeMap.new()
+            record_query(mut q_list, mut q_idx, low, display, r.key.question, r.key.engine)
+            per_q_rows.insert(r.key.question.clone(), q_list)
+            per_q_idx.insert(r.key.question.clone(), q_idx)
+        }
+        if had_any { answers_with_fanout += 1 }
+    }
+
+    sort_fanout_queries(mut top)
+
+    let q_ids = per_q_rows.keys_cloned()
+    q_ids.sort_by({ a, b => by_name(a, b) })
+    let by_question: Vec<QuestionFanout> = []
+    for qid in q_ids {
+        let qs = per_q_rows.get_cloned(qid) ?? []
+        sort_fanout_queries(mut qs)
+        by_question.push(QuestionFanout {
+            question_id: qid.clone()
+            question_text: run.questions.lookup(qid) ?? ""
+            queries: qs
+        })
+    }
+
+    FanoutSummary {
+        run_id: run.id.clone()
+        answers_with_fanout
+        unique_queries: top.len()
+        top_queries: top
+        by_question
+    }
+}
+
+/// Returns top distinct fan-out search queries from a run, ready to seed SEO keyword research.
+pub fn fanout_seed_keywords(run: Run, limit: u64 = 25) -> Vec<str> needs { ground.text.Icu } {
+    let summary = fanout_summary(run)
+    let take = std.num.min(limit, summary.top_queries.len())
+    [summary.top_queries[i].query.clone() for i in 0..take]
+}

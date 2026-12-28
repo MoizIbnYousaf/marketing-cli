@@ -1,0 +1,187 @@
+/// URL template clustering and representative page sampling for rendered-DOM and Core Web Vitals audits.
+///
+/// Template collapsing rules follow OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), `url-utils.ts` and `lighthouse.ts`.
+/// See THIRD_PARTY_NOTICES.md.
+namespace core.site.template
+
+pub const DEFAULT_SAMPLE_MAX: u64 = 10
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SampleCandidate {
+    pub url: str
+    /// Click depth from the entry URL, when discovered by links.
+    pub depth: Option<u64> = .None
+    /// Visible word count from raw HTML, used as a tie-breaker.
+    pub words: u64 = 0
+    /// True when raw HTML looks like an unrendered SPA JS shell.
+    pub js_shell: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SelectedPage {
+    pub url: str
+    pub template: str
+    /// Number of crawled pages sharing this URL template.
+    pub cluster_size: u64
+    pub is_homepage: bool
+}
+
+/// Collapses dynamic URL path segments into canonical template placeholders:
+/// - RFC 4122 UUIDs -> `:uuid`
+/// - ISO dates (`YYYY-MM-DD`, `YYYY-MM`) -> `:date`
+/// - Pure numeric IDs -> `:id`
+/// - 3+ word hyphenated slugs -> `:slug`
+///
+/// Accepts either a full HTTP(S) URL or a raw pathname.
+pub fn detect_url_template(pathname: str) -> str {
+    let raw_path = extract_path(pathname)
+    let trimmed = ground.text.without_end(raw_path, "/")
+    if trimmed == "" || trimmed == "/" { return "/" }
+    let parts: Vec<str> = []
+    for seg in trimmed.split("/") {
+        if seg == "" { continue }
+        parts.push(classify_segment(seg))
+    }
+    if parts.is_empty() { "/" } else { "/${std.text.join(parts, "/")}" }
+}
+
+priv fn extract_path(input: str) -> str {
+    let s = ground.text.trim(input)
+    if (s.starts_with("http://") || s.starts_with("https://")) && core.site.address.read(s) is .Some(u) {
+        return u.path.clone()
+    }
+    let end = s.len()
+    if ground.text.place(s, "#") is .Some(h) && h < end { end = h }
+    if ground.text.place(s, "?") is .Some(q) && q < end { end = q }
+    let cut: str = s[0..end].clone()
+    if cut == "" { "/" } else if cut.starts_with("/") { cut } else { "/$cut" }
+}
+
+priv fn classify_segment(seg: str) -> str {
+    let low = std.text.ascii_lower_str(seg)
+    if is_uuid(low) { return ":uuid" }
+    if is_iso_date(low) { return ":date" }
+    if is_numeric_id(low) { return ":id" }
+    if is_slug(low) { return ":slug" }
+    low
+}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !is_hex(b) { return false }
+    }
+    true
+}
+
+priv fn is_iso_date(s: str) -> bool {
+    if s.len() == 10 {
+        if s.byte(4) != '-' || s.byte(7) != '-' { return false }
+        for i in [0u64, 1, 2, 3, 5, 6, 8, 9] { if !is_digit(s.byte(i)) { return false } }
+        let month = (s.byte(5) - '0').to_u64() * 10 + (s.byte(6) - '0').to_u64()
+        let day = (s.byte(8) - '0').to_u64() * 10 + (s.byte(9) - '0').to_u64()
+        return month >= 1 && month <= 12 && day >= 1 && day <= 31
+    }
+    if s.len() == 7 {
+        if s.byte(4) != '-' { return false }
+        for i in [0u64, 1, 2, 3, 5, 6] { if !is_digit(s.byte(i)) { return false } }
+        let month = (s.byte(5) - '0').to_u64() * 10 + (s.byte(6) - '0').to_u64()
+        return month >= 1 && month <= 12
+    }
+    false
+}
+
+priv fn is_numeric_id(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !is_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// 3+ word hyphenated slug (e.g. `how-to-roast-coffee`, `best-espresso-machines-2026`).
+priv fn is_slug(s: str) -> bool {
+    let words = s.split("-")
+    if words.len() < 3 { return false }
+    let has_letter = false
+    for w in words {
+        if w.is_empty() { return false }
+        for i in 0..w.len() {
+            let b = w.byte(i)
+            if (b >= 'a' && b <= 'z') || b >= 0x80 { has_letter = true }
+            else if !(b >= '0' && b <= '9') { return false }
+        }
+    }
+    has_letter
+}
+
+priv struct Cluster {
+    template: str
+    count: u64
+    best: SampleCandidate
+    is_homepage: bool
+}
+
+priv fn depth_rank(d: Option<u64>) -> u64 { d ?? 999_999 }
+
+/// True when `a` is a better representative for a template cluster than `b`.
+priv fn better_rep(a: SampleCandidate, b: SampleCandidate) -> bool {
+    if a.js_shell != b.js_shell { return a.js_shell }
+    let (da, db) = (depth_rank(a.depth), depth_rank(b.depth))
+    if da != db { return da < db }
+    if a.url.len() != b.url.len() { return a.url.len() < b.url.len() }
+    a.url < b.url
+}
+
+/// Selects the homepage plus 1 representative URL per detected URL template (up to `max_pages`, default 10).
+/// Larger template clusters are prioritized after the homepage so high-impact templates are audited first.
+pub fn select_template_sample(pages: [SampleCandidate], max_pages: u64) -> Vec<SelectedPage> {
+    if max_pages == 0 || pages.is_empty() { return [] }
+    let groups: std.BTreeMap<str, Cluster> = std.BTreeMap.new()
+    for p in pages {
+        let tpl = detect_url_template(p.url)
+        let home = tpl == "/"
+        if groups.get_cloned(tpl) is .Some(c) {
+            let next_best = if better_rep(p, c.best) { p.clone() } else { c.best }
+            groups.insert(tpl, Cluster { template: c.template, count: c.count + 1, best: next_best, is_homepage: c.is_homepage })
+        } else {
+            groups.insert(tpl.clone(), Cluster { template: tpl, count: 1, best: p.clone(), is_homepage: home })
+        }
+    }
+    let clusters: Vec<Cluster> = []
+    for k in groups.keys_cloned() {
+        if groups.get_cloned(k) is .Some(c) { clusters.push(c) }
+    }
+    clusters.sort_by({ a, b =>
+        if a.is_homepage != b.is_homepage { return if a.is_homepage { .Less } else { .Greater } }
+        if a.count != b.count { return b.count.cmp(a.count) }
+        let (da, db) = (depth_rank(a.best.depth), depth_rank(b.best.depth))
+        if da != db { return da.cmp(db) }
+        a.template.cmp(b.template)
+    })
+    let cap = std.num.min(max_pages, clusters.len())
+    [SelectedPage { url: clusters[i].best.url.clone(), template: clusters[i].template.clone(), cluster_size: clusters[i].count, is_homepage: clusters[i].is_homepage } for i in 0..cap]
+}
+
+/// Convenience wrapper sampling directly from a slice of URLs.
+pub fn select_urls(urls: [str], max_pages: u64) -> Vec<SelectedPage> {
+    let candidates = [SampleCandidate { url: u.clone() } for u in urls]
+    select_template_sample(candidates, max_pages)
+}
+
+/// Convenience wrapper sampling indexable 200 HTML pages directly from a [[core.site.walk.Walk]].
+pub fn select_from_walk(w: core.site.walk.Walk, max_pages: u64) -> Vec<SelectedPage> {
+    let candidates: Vec<SampleCandidate> = []
+    for s in w.seen {
+        if s.status == 200 && !s.refused && s.page is .Some(p) {
+            candidates.push(SampleCandidate { url: s.address.clone(), depth: s.clicks, words: p.words, js_shell: p.empty })
+        }
+    }
+    select_template_sample(candidates, max_pages)
+}

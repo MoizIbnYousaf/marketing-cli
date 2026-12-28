@@ -31,9 +31,12 @@ pub struct Visit {
     pub moved_to: Option<str> = .None
     /// A guard of the site stood in the way, so this says nothing about the page.
     pub refused: bool = false
+    /// Classified bot-challenge or access-block reason, when `refused` is true.
+    pub challenge: Option<str> = .None
     pub say: Option<str> = .None
 }
 pub fn Visit.header(v: Visit, name: str) -> str { for (n, value) in v.headers { if n == name { return value.clone() } } ; "" }
+pub fn Visit.is_challenge(v: Visit) -> bool { challenge_kind(v) is .Some(_) }
 
 /// One request at a time, a second apart, and slower as soon as the site asks for it.
 pub struct Visitor {
@@ -55,16 +58,22 @@ priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// Why the site should not be asked for anything more.
 pub fn Visitor.stopped(v: Visitor) -> Option<str> { v.stopped.clone() }
+/// Current sticky inter-request delay in milliseconds (`1_000..=10_000`, never decreases mid-crawl).
+pub fn Visitor.gap_ms(v: Visitor) -> u64 { v.gap }
+/// Number of consecutive refused or given-up URLs.
+pub fn Visitor.consecutive_refusals(v: Visitor) -> u64 { v.refusals }
 
 pub fn Visitor.visit(mut v: Visitor, address: str) -> Visit needs { Web } { v.visit_as(address, US) }
 /// In the name of another reader, to see whether the person's own site lets it in.
 pub fn Visitor.visit_as(mut v: Visitor, address: str, reader: str) -> Visit needs { Web } {
     let got = v.ask(address, reader)
     if got.status == 429 && !has_guard(got) {
-        v.gap = std.num.min(SLOWEST_MS, v.gap * 2)
+        // Sticky adaptive backoff: double inter-request gap (1s..10s) on fresh 429 and never speed back up mid-crawl.
+        v.gap = std.num.min(SLOWEST_MS, std.num.max(BETWEEN_MS, v.gap * 2))
         let wait = wait_of(got.header("retry-after")) ?? 30_000
         if wait > std.num.min(LONGEST_WAIT_MS, v.left()) { v.stopped = .Some("The site asked to be left alone for a while"); return got }
         std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+        // Retry each single-URL 429 once after Retry-After so isolated edge 429s do not kill the crawl.
         got = v.ask(address, reader)
     }
     v.refusals = if got.refused { v.refusals + 1 } else { 0 }
@@ -105,7 +114,8 @@ priv fn Visitor.ask(mut v: Visitor, address: str, reader: str) -> Visit needs { 
     got.headers = a.headers.clone()
     if a.status >= 300 && a.status < 400 { got.moved_to = core.site.address.one_from(got.header("location"), address) }
     if got.moved_to is .None { got.body = text_of(a.body, got.header("content-type")) }
-    got.refused = has_guard(got) || a.status is 401 | 403 | 429 | 202 || is_browser_check(got.body)
+    got.challenge = challenge_kind(got)
+    got.refused = got.challenge is .Some(_)
     got
 }
 
@@ -119,11 +129,54 @@ priv fn text_of(body: [u8], kind: str) -> str needs { ground.text.Icu } {
     if text.len() <= MOST_BYTES { text } else { text[0..text.floor_char_boundary(MOST_BYTES)].clone() }
 }
 
-priv fn has_guard(v: Visit) -> bool { v.header("cf-mitigated") == "challenge" || v.header("x-vercel-mitigated") != "" }
-/// The same signs, with a normal status, of pages that only check the browser.
-priv fn is_browser_check(body: str) -> bool {
+priv fn has_guard(v: Visit) -> bool {
+    if v.header("cf-mitigated") == "challenge" || v.header("x-vercel-mitigated") != "" { return true }
+    let waf = std.text.ascii_lower_str(v.header("x-amzn-waf-action"))
+    waf == "challenge" || waf == "captcha"
+}
+
+/// Honest bot-challenge classifier distinguishing 200 interstitials, 202 AWS WAF, 401/403, 429, and 503 challenge
+/// bodies from real 4xx/5xx server errors.
+pub fn challenge_kind(v: Visit) -> Option<str> {
+    if v.header("cf-mitigated") == "challenge" { return .Some("cloudflare") }
+    if v.header("x-vercel-mitigated") != "" { return .Some("vercel") }
+    let waf = std.text.ascii_lower_str(v.header("x-amzn-waf-action"))
+    if waf == "challenge" || waf == "captcha" { return .Some("aws-waf") }
+    if v.header("sg-captcha") != "" || v.header("x-sg-captcha") != "" { return .Some("siteground") }
+    if v.status == 429 { return .Some("rate-limited") }
+    if v.status is 401 | 403 { return .Some("access-denied") }
+    if v.status == 202 {
+        if body_challenge(v.body) is .Some(kind) { return .Some(kind) }
+        let srv = std.text.ascii_lower_str(v.header("server"))
+        if srv.contains("aws") || v.header("x-amzn-requestid") != "" || v.header("x-amz-cf-id") != "" { return .Some("aws-waf") }
+        return .Some("bot-challenge")
+    }
+    if v.status is 200 | 503 { return body_challenge(v.body) }
+    .None
+}
+
+/// Inspects the top 20 KB of a 200 or 503 response body for known bot-wall / browser-check interstitials.
+priv fn body_challenge(body: str) -> Option<str> {
+    if body == "" { return .None }
     let top: str = body[0..body.floor_char_boundary(std.num.min(body.len(), 20_000))].clone()
-    ground.rx.of(r"<title>\s*(?:just a moment\.\.\.|attention required! \| cloudflare|one moment, please\.\.\.|checking your browser|vercel security checkpoint)\s*<\/title>|\/\.well-known\/sgcaptcha\/", "i").test(top)
+    if ground.rx.of(r"<title>\s*(?:just a moment\.\.\.|attention required! \| cloudflare|access denied \| [^<]*cloudflare)\s*<\/title>|\/cdn-cgi\/challenge-platform\/|window\._cf_chl_opt|id=[\x22']?cf-browser-verification", "i").test(top) {
+        return .Some("cloudflare")
+    }
+    if ground.rx.of(r"<title>\s*vercel security checkpoint\s*<\/title>", "i").test(top) { return .Some("vercel") }
+    if ground.rx.of(r"\/\.well-known\/sgcaptcha\/|sgcaptcha", "i").test(top) { return .Some("siteground") }
+    if ground.rx.of(r"(?:imunify360|webshield)[\s\S]{0,600}(?:captcha|checking your browser|one moment|bot[- ]protection|access denied)|<title>\s*one moment, please\.\.\.\s*<\/title>", "i").test(top) {
+        return .Some("imunify360")
+    }
+    if ground.rx.of(r"brilliant\s*directories[\s\S]{0,600}(?:checking your browser|please wait|bot|verify|challenge|security check)|data-bd-challenge|bd_bot_check", "i").test(top) {
+        return .Some("brilliant-directories")
+    }
+    if ground.rx.of(r"aws-waf-captcha|captcha\.awswaf\.com|awswaf\/[a-z0-9]+\/challenge\.js", "i").test(top) {
+        return .Some("aws-waf")
+    }
+    if ground.rx.of(r"<title>\s*(?:checking your browser(?:\.\.\.| before accessing[^<]*)?|ddos-guard|bot verification|human verification|security check)\s*<\/title>|_Incapsula_Resource|sucuri_cloudproxy", "i").test(top) {
+        return .Some("bot-challenge")
+    }
+    .None
 }
 /// In milliseconds: a number of seconds, or a date.
 priv fn wait_of(header: str) -> Option<u64> needs { std.sys.Clock } {
@@ -178,10 +231,16 @@ priv fn made_up(address: str, mut got: Visit) -> bool needs { core.sources.Setti
     if web is .Null || core.shape.yes(web, "offline") { got.say = .Some(UNREACHED); return true }
     let page = core.shape.child(core.shape.child(web, "pages"), address)
     got.status = match page { .Null => 404, .Str { .. } => 200, _ => (core.shape.number(page, "status") ?? 200.0).to_u64().to_u16() }
-    got.headers = [("content-type", if page is .Null { "" } else { core.shape.said(page, "type") })]
+    let hdrs: Vec<(str, str)> = [("content-type", if page is .Null { "" } else { core.shape.said(page, "type") })]
+    let extra = core.shape.child(page, "headers")
+    if core.shape.is_object(extra) {
+        for name in core.shape.names(extra) { hdrs.push((std.text.ascii_lower_str(name), core.shape.said(extra, name))) }
+    }
+    got.headers = hdrs
     let bytes: Vec<u8> = if page.as_str() is .Some(words) { std.bytes.of_str(words) } else { (try std.enc.base64_decode_vec(std.bytes.of_str(core.shape.said(page, "base64")), .Standard)).ok() ?? [] }
     got.body = text_of(bytes, got.header("content-type"))
-    got.refused = got.status is 401 | 403 | 429 | 202
+    got.challenge = challenge_kind(got)
+    got.refused = got.challenge is .Some(_)
     true
 }
 

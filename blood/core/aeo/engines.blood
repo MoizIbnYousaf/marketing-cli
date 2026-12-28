@@ -3,8 +3,8 @@ namespace core.aeo
 
 /// In the order they are shown.
 pub const ENGINES: [core.sources.Engine; 7] = [.ChatGpt, .Gemini, .AiOverview, .AiMode, .Copilot, .Claude, .Perplexity]
-/// Which sources to ask, the first one first.
-pub const ASK_FROM: [core.sources.Id; 2] = [.Treg, .Firecrawl]
+/// Which sources to ask, the first one first. DataForSEO directly answers Claude and Perplexity when connected.
+pub const ASK_FROM: [core.sources.Id; 3] = [.Treg, .Firecrawl, .DataForSeo]
 
 pub fn id_of(e: core.sources.Engine) -> str { ground.text.without_start(e.question(), "ai/") }
 pub fn engine_names() -> str { std.text.join([id_of(e) for e in ENGINES], ", ") }

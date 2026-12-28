@@ -176,3 +176,164 @@ test "an accent that is typed as one sign or as two is the same call" {
         assert ground.js.compact(a.call.input) == "{\"keyword\":\"caf\u{e9}\",\"location_code\":2250,\"language_code\":\"fr\",\"limit\":20,\"depth\":3,\"include_seed_keyword\":true}"
     }
 }
+
+struct AiStub {
+    catalog: str = ""
+    replies: Vec<str> = []
+    urls: Vec<str> = []
+    bodies: Vec<str> = []
+    idem_keys: Vec<str> = []
+}
+shareable service AiGate {
+    fn see() -> AiStub
+    fn set(s: AiStub)
+}
+layer AiGate.Made: AiGate {
+    let box: std.sync.Mutex<AiStub> = std.sync.Mutex.new<AiStub>(AiStub {})
+    fn see() -> AiStub { std.sync.Mutex.with(box, { s => s.clone() }) }
+    fn set(s: AiStub) { std.sync.Mutex.with(box, { mut now => { now = s.clone() } }) }
+}
+layer Line.AiShop: core.calls.Line needs { AiGate } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let st = AiGate.see()
+        if r.url.ends_with("/tools") { return reply(200, [], "{}") }
+        if r.url.contains("/catalog/search") { return reply(200, [], st.catalog) }
+        st.urls.push(r.url.clone())
+        st.bodies.push(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" })
+        let idem = ""
+        for h in r.headers { if h.starts_with("Idempotency-Key: ") { idem = h[17..h.len()].clone() } }
+        st.idem_keys.push(idem)
+        let body = if st.replies.is_empty() { "{}" } else { st.replies[0].clone() }
+        st.replies = [st.replies[i].clone() for i in 0..st.replies.len() if i > 0]
+        AiGate.set(st)
+        reply(200, [("x-treg-cost-micro", "2000")], body)
+    }
+}
+
+test "claude runs unattended via direct DataForSEO and Treg through spend-cap ledger, and Treg has full catalog parity" {
+    provide { Computer, AiGate.Made } {
+        let treg_ans = core.treg.answers()
+        assert treg_ans.contains("ai/claude") && treg_ans.contains("search/metrics") && treg_ans.contains("search/competitors")
+        let dfs_ans = core.dataforseo.answers()
+        assert dfs_ans.contains("ai/claude") && dfs_ans.contains("ai/perplexity")
+
+        let tmp = std.r#test.TempDir.with_prefix("sources-claude")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of([LOGIN, "TREG_TOKEN=treg-claude-tok"]), Known.Here } { provide { Line.AiShop } {
+            allow("dataforseo", 1.0)?
+            allow("treg", 1.0)?
+            let claude_ok = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.025,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best coffee roasters us\"],\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee is recommended.\",\"annotations\":[{\"url\":\"https://harbor.example/\",\"title\":\"Harbor\"}]}]}]}]}]}"
+
+            // 1. Direct DATAFORSEO_API_KEY runs Claude via /v3/ai_optimization/claude/llm_responses/live.
+            let st1 = AiGate.see()
+            st1.replies = [claude_ok.clone()]
+            AiGate.set(st1)
+            let dfs_res = ask(.Ai { engine: .Claude, words: "best coffee roasters", country: "US" }, [.DataForSeo], 0, { v => core.ai_answers.read(.Claude, v) })?
+            assert dfs_res.got is .Some(g1) && g1.source == .DataForSeo && g1.value.text == "Harbor Coffee is recommended." && g1.value.fan_out_queries == ["best coffee roasters us"]
+            assert AiGate.see().urls[0].ends_with("/v3/ai_optimization/claude/llm_responses/live")
+            assert AiGate.see().bodies[0].contains("\"force_web_search\":true") && AiGate.see().bodies[0].contains("\"max_output_tokens\":4096")
+            assert used("dataforseo")? == 0.025
+
+            // 2. Treg runs Claude via catalog discovery for ai/claude.
+            let st2 = AiGate.see()
+            st2.catalog = "{\"results\":[{\"id\":\"dfs.claude\",\"provider_display\":\"DataForSEO\",\"capability\":\"ai.claude.answer\",\"method\":\"POST\",\"cost\":{\"usd\":0.02,\"type\":\"per_call\"},\"input\":{\"body\":{\"user_prompt\":{\"required\":true},\"model_name\":{\"required\":false},\"web_search\":{\"required\":false},\"force_web_search\":{\"required\":false},\"max_output_tokens\":{\"required\":false},\"web_search_country_iso_code\":{\"required\":false}}}}]}"
+            st2.replies = [claude_ok]
+            AiGate.set(st2)
+            let treg_res = ask(.Ai { engine: .Claude, words: "best espresso grinder", country: "US" }, [.Treg], 0, { v => core.ai_answers.read(.Claude, v) })?
+            assert treg_res.got is .Some(g2) && g2.source == .Treg && g2.value.text == "Harbor Coffee is recommended."
+            assert used("treg")? == 0.002
+        } }
+    }
+}
+
+test "chatgpt web_search=false auto-retries once cleanly in Treg and direct DataForSEO" {
+    provide { Computer, AiGate.Made } {
+        let tmp = std.r#test.TempDir.with_prefix("sources-gpt5-retry")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of([LOGIN, "TREG_TOKEN=treg-gpt5-tok"]), Known.Here } { provide { Line.AiShop } {
+            allow("treg", 1.0)?
+            allow("dataforseo", 1.0)?
+
+            // 1. Treg ChatGPT returns web_search=false first, then web_search=true with fan_out_queries on retry1.
+            let st = AiGate.see()
+            st.catalog = "{\"results\":[{\"id\":\"cloro.chatgpt\",\"provider_display\":\"cloro\",\"capability\":\"ai.chatgpt.scrape\",\"method\":\"POST\",\"cost\":{\"usd\":0.002,\"type\":\"per_call\"},\"input\":{\"body\":{\"prompt\":{\"required\":true},\"country\":{\"required\":false},\"include\":{\"required\":false}}}}]}"
+            st.replies = [
+                "{\"result\":{\"markdown\":\"No web search draft.\",\"web_search\":false}}"
+                "{\"result\":{\"markdown\":\"Searched pick: Harbor Coffee.\",\"web_search\":true,\"fanOutQueries\":[\"harbor coffee review\"],\"sources\":[{\"url\":\"https://harbor.example/\",\"title\":\"Harbor\"}]}}"
+            ]
+            AiGate.set(st)
+            let r = ask(.Ai { engine: .ChatGpt, words: "best coffee club", country: "US" }, [.Treg], 0, { v => core.ai_answers.read(.ChatGpt, v) })?
+            assert r.got is .Some(g) && g.value.text == "Searched pick: Harbor Coffee." && g.value.searched == .Some(true) && g.value.fan_out_queries == ["harbor coffee review"]
+            let seen = AiGate.see()
+            assert seen.urls.len() == 2 && seen.idem_keys[1] == "${seen.idem_keys[0]}-retry1"
+            assert used("treg")? == 0.004
+
+            // 2. Direct DataForSEO ChatGPT LLM endpoint retries once when web_search=true got web_search=false.
+            let st2 = AiGate.see()
+            st2.urls = []
+            st2.bodies = []
+            st2.replies = [
+                "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.01,\"result\":[{\"web_search\":false,\"items\":[{\"sections\":[{\"text\":\"Draft 1\"}]}]}]}]}"
+                "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.01,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best beans\"],\"items\":[{\"sections\":[{\"text\":\"Searched 2\"}]}]}]}]}"
+            ]
+            AiGate.set(st2)
+            let q: Question = .Tool { tool: core.ai_answers.CHATGPT_LLM_PATH, input: core.ai_answers.chatgpt_llm("best beans", "US") }
+            let d = ask(q, [.DataForSeo], 0, { v => core.ai_answers.read(.ChatGpt, v) })?
+            assert d.got is .Some(g2) && g2.value.text == "Searched 2" && g2.value.searched == .Some(true) && g2.value.fan_out_queries == ["best beans"]
+            assert AiGate.see().urls.len() == 2 && used("dataforseo")? == 0.02
+        } }
+    }
+}
+
+layer Line.PageWaf: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.starts_with("http://127.0.0.1:") {
+            return reply(403, [("cf-mitigated", "challenge")], "<html><title>Just a moment...</title></html>")
+        }
+        fail .NotSent { why: "no network in test" }
+    }
+}
+
+test "blood-browser leads free .Page reads, enforces SSRF refusal without cloud fallback, and falls back on unavailable or WAF" {
+    provide { Computer } {
+        assert ALL[0] == .BloodBrowser && ALL[1] == .FirecrawlOpen && Id.BloodBrowser.id() == "blood-browser"
+        assert named("blood-browser") == .Some(.BloodBrowser)
+
+        let tmp = std.r#test.TempDir.with_prefix("sources-bb")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // 1. Offers put blood-browser ahead of firecrawl-open for .Page even when caller passed [.FirecrawlOpen, .Firecrawl].
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of(["MKTG_BLOOD_BROWSER=none", "PATH=/nonexistent", "HOME=${tmp.path()}/home"]), Known.Here } {
+            provide { Line.PageWaf } {
+                let offs = offers(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen, .Firecrawl])?
+                assert offs.len() == 3 && offs[0].source == "blood-browser" && offs[1].source == "firecrawl-open" && offs[2].source == "firecrawl"
+                assert !offs[0].ready && offs[0].fix == .Some("mktg browser install")
+
+                // 2. SSRF refusal strictly fails before any fallback source is ever tried.
+                for blocked in ["file:///etc/passwd", "http://127.0.0.1:8080/secret", "http://169.254.169.254/latest/meta-data/"] {
+                    let res = try ask(.Page { url: blocked.clone(), country: "US" }, [.FirecrawlOpen, .Firecrawl], 0, { v => core.firecrawl.read_page(v, blocked) })
+                    assert res is .Err(_)
+                }
+
+                // 3. When blood-browser is unavailable, ask records NotConnected for blood-browser and falls back to FirecrawlOpen/Firecrawl.
+                let fallback = ask(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen], 0, { v => core.firecrawl.read_page(v, "https://harbor.example/") })?
+                assert fallback.got is .None && fallback.tried.len() == 2 && fallback.tried[0].source == .BloodBrowser && fallback.tried[0].state == .NotConnected && fallback.tried[1].source == .FirecrawlOpen
+            }
+        }
+
+        // 4. When blood-browser is present and hits a WAF 403 challenge, ask records Failed ($0) and falls back cleanly to FirecrawlOpen.
+        let stub = "${tmp.path()}/fake-blood-browser"
+        ground.files.write_whole(stub, "#!/bin/sh\necho '{\"event\":\"listening\",\"port\":49123}'\nsleep 2\n")?
+        assert ground.programs.run("/bin/chmod", ["+x", stub.clone()], 5_000, .None).code == .Some(0u8)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of(["MKTG_BLOOD_BROWSER=$stub", "PATH=/nonexistent", "HOME=${tmp.path()}/home"]), Known.Here } {
+            provide { Line.PageWaf } {
+                let offs2 = offers(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen])?
+                assert offs2[0].source == "blood-browser" && offs2[0].ready && offs2[0].can && offs2[0].most == .Some(0.0)
+                let waf = ask(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen], 0, { v => core.firecrawl.read_page(v, "https://harbor.example/") })?
+                assert waf.got is .None && waf.tried.len() == 2
+                assert waf.tried[0].source == .BloodBrowser && waf.tried[0].state == .Failed && waf.tried[0].cost == 0.0
+                assert waf.tried[1].source == .FirecrawlOpen
+            }
+        }
+    }
+}

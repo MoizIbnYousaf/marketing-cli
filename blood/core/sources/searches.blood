@@ -33,10 +33,31 @@ pub struct Link { pub from: str, pub to: str, pub words: str, pub follow: Option
 /// `total`: all of them, where `rows` has the best.
 pub struct FoundFor { pub total: f64, pub visits: Option<f64>, pub rows: Vec<Placed> }
 
+/// One month of Google Ads search volume history.
+@derive(Copy, std.Json, Eq)
+pub struct MonthlyVolume { pub year: i64, pub month: i64, pub volume: f64 }
+
+/// City or region Google Ads Search Volume row.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalVolumeRow {
+    pub words: str
+    pub volume: Option<f64> = .None
+    @std.Json(omit_empty) pub cpc: Option<f64> = .None
+    @std.Json(omit_empty) pub competition: Option<str> = .None
+    @std.Json(omit_empty) pub competition_index: Option<f64> = .None
+    @std.Json(omit_empty) pub monthly: Vec<MonthlyVolume> = []
+}
+
 // --- What to ask
 
 /// The first three pages of the results.
 const DEEP: u64 = 30
+
+pub const SUGGESTIONS_PATH: str = "/v3/dataforseo_labs/google/keyword_suggestions/live"
+pub const CATEGORY_IDEAS_PATH: str = "/v3/dataforseo_labs/google/keyword_ideas/live"
+pub const LOCAL_VOLUME_PATH: str = "/v3/keywords_data/google_ads/search_volume/live"
+const GOOGLE_ADS_MOST: f64 = 0.075
 
 /// Country, its number and the language most people there search in.
 const COUNTRIES: str = "AE784en AL8sq AM51hy AO24pt AR32es AT40de AU36en AZ31az BA70bs BD50bn BE56nl BF854fr BG100bg BH48ar BO68es BR76pt CA124en CH756de CI384fr CL152es CM120fr CO170es CR188es CY196el CZ203cs DE276de DK208da DZ12fr EC218es EE233et EG818ar ES724es FI246fi FR250fr GB826en GH288en GR300el GT320es HK344zh-TW HR191hr HU348hu ID360id IE372en IL376he IN356en IT380it JO400ar JP392ja KE404en KH116en KR410ko KZ398ru LK144en LT440lt LV428lv MA504ar MC492fr MD498ro MK807mk MM104en MT470en MX484es MY458en NG566en NI558es NL528nl NO578nb NZ554en PA591es PE604es PH608en PK586en PL616pl PT620pt PY600es RO642ro RS688sr SA682ar SE752sv SG702en SI705sl SK703sk SN686fr SV222es TH764th TN788ar TR792tr TW158zh-TW UA804uk US840en UY858es VE862es VN704vi ZA710en"
@@ -44,14 +65,27 @@ const COUNTRIES: str = "AE784en AL8sq AM51hy AO24pt AR32es AT40de AU36en AZ31az 
 /// The countries this kind of data exists for.
 pub fn countries() -> Vec<str> { [c[0..2].clone() for c in COUNTRIES.split(" ")] }
 
+/// Country-level DataForSEO location_code (2000 + ISO numeric) and default language_code.
+priv fn country_entry(country: str) -> Option<(u64, str)> {
+    if country.len() != 2 { return .None }
+    for c in COUNTRIES.split(" ") {
+        if !c.starts_with(country) { continue }
+        let end: u64 = 2
+        while end < c.len() && c.byte(end) >= 48 && c.byte(end) <= 57 { end += 1 }
+        let code = 2_000 + (ground.text.count(c[2..end].clone()) ?? 0)
+        return .Some((code, c[end..c.len()].clone()))
+    }
+    .None
+}
+
+pub fn location_code_of(country: str) -> Option<u64> { if country_entry(country) is .Some(e) { .Some(e.0) } else { .None } }
+pub fn language_of(country: str) -> Option<str> { if country_entry(country) is .Some(e) { .Some(e.1) } else { .None } }
+
 /// Its number and its language, as DataForSEO wants them.
 priv fn where_in(mut o: std.json.ObjectBuilder, country: str) {
-    for c in COUNTRIES.split(" ") {
-        if !c.starts_with(country) || country.len() != 2 { continue }
-        let end: u64 = 2
-        while c.byte(end) >= 48 && c.byte(end) <= 57 { end += 1 }
-        o.push("location_code", ground.js.number(2_000.0 + (ground.text.number(c[2..end]) ?? 0.0)))
-        o.push("language_code", ground.js.of(c[end..c.len()].clone()))
+    if country_entry(country) is .Some((code, lang)) {
+        o.push("location_code", ground.js.number(code.to_f64()))
+        o.push("language_code", ground.js.of(lang))
     }
 }
 
@@ -66,7 +100,7 @@ pub fn found_for(site: str, country: str, limit: u64) -> core.sources.Plan {
     plan("/v3/dataforseo_labs/google/ranked_keywords/live", o.finish(), labs(limit))
 }
 
-/// What else people search for.
+/// What else people search for (related keywords fallback for sparse seeds).
 pub fn ideas(words: str, country: str, limit: u64) -> core.sources.Plan {
     let o = std.json.object()
     o.push("keyword", ground.js.of(words.clone()))
@@ -75,6 +109,54 @@ pub fn ideas(words: str, country: str, limit: u64) -> core.sources.Plan {
     o.push("depth", ground.js.of(3u64))
     o.push("include_seed_keyword", ground.js.of(true))
     plan("/v3/dataforseo_labs/google/related_keywords/live", o.finish(), labs(limit))
+}
+
+/// Phrase-match keyword suggestions from DataForSEO Labs, with optional server-side filters applied before limit truncation.
+pub fn keyword_suggestions(words: str, country: str, limit: u64, filters: Option<std.json.Value> = .None) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keyword", ground.js.of(words.clone()))
+    where_in(mut o, country)
+    o.push("limit", ground.js.of(limit))
+    o.push("include_seed_keyword", ground.js.of(true))
+    if filters is .Some(f) && !(f is .Null) { o.push("filters", f) }
+    plan(SUGGESTIONS_PATH, o.finish(), labs(limit))
+}
+
+/// Category-sibling keyword ideas from DataForSEO Labs.
+pub fn keyword_ideas(words: str, country: str, limit: u64) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keywords", core.shape.of([words.clone()]))
+    where_in(mut o, country)
+    o.push("limit", ground.js.of(limit))
+    o.push("include_seed_keyword", ground.js.of(true))
+    plan(CATEGORY_IDEAS_PATH, o.finish(), labs(limit))
+}
+
+/// City or region Google Ads Search Volume overlay for up to 1,000 keywords.
+pub fn local_search_volume(words: [str], location_code: u64, language_code: str) -> core.sources.Plan {
+    let o = std.json.object()
+    o.push("keywords", core.shape.of(words.to_vec()))
+    o.push("location_code", ground.js.of(location_code))
+    o.push("language_code", ground.js.of(language_code.clone()))
+    plan(LOCAL_VOLUME_PATH, o.finish(), GOOGLE_ADS_MOST)
+}
+
+/// Whether `tool` is a direct DataForSEO endpoint path that can run via `.Tool`.
+pub fn is_dataforseo_tool(tool: str) -> bool {
+    tool == SUGGESTIONS_PATH || tool == CATEGORY_IDEAS_PATH || tool == LOCAL_VOLUME_PATH || tool == core.ai_answers.CHATGPT_LLM_PATH
+}
+
+/// Plans a direct DataForSEO `.Tool` call with a safe upper-bound cost estimate.
+pub fn tool_plan(tool: str, input: std.json.Value) -> core.sources.Plan {
+    let most = if tool == LOCAL_VOLUME_PATH {
+        GOOGLE_ADS_MOST
+    } else if tool == core.ai_answers.CHATGPT_LLM_PATH {
+        core.ai_answers.CHATGPT_LLM_MOST
+    } else {
+        let rows = core.shape.count(input, "limit")
+        labs(if rows > 0 { rows } else { 50 })
+    }
+    plan(tool, input, most)
 }
 
 /// Batch volume, difficulty, CPC and intent for a list of keywords.
@@ -160,10 +242,49 @@ pub fn read_found_for(answer: std.json.Value) -> Option<FoundFor> {
 pub fn read_ideas(answer: std.json.Value) -> Option<Vec<Search>> {
     let out: Vec<Search> = []
     let all: Vec<std.json.Value> = [core.shape.child(result_of(answer), "seed_keyword_data")]
-    for item in items_of(answer) { all.push(core.shape.child(item, "keyword_data")) }
+    for item in items_of(answer) {
+        let nested = core.shape.child(item, "keyword_data")
+        if !(nested is .Null) { all.push(nested) } else { all.push(item.clone()) }
+    }
     for one in all {
         let s = search_of(one)
         if s.words != "" && !out.any({ o => o.words == s.words }) { out.push(s) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Reads results from DataForSEO Labs `keyword_suggestions/live` or `keyword_ideas/live`.
+pub fn read_labs_keywords(answer: std.json.Value) -> Option<Vec<Search>> { read_ideas(answer) }
+
+/// Reads city/region Google Ads Search Volume results from `/v3/keywords_data/google_ads/search_volume/live`.
+pub fn read_local_search_volume(answer: std.json.Value) -> Option<Vec<LocalVolumeRow>> {
+    let task = task_of(answer)
+    let raw = core.shape.list(task, "result")
+    let rows: Vec<std.json.Value> = if !raw.is_empty() && core.shape.said(raw[0], "keyword") != "" {
+        raw
+    } else if !raw.is_empty() {
+        core.shape.list(raw[0], "items")
+    } else {
+        core.shape.list(answer, "result")
+    }
+    let out: Vec<LocalVolumeRow> = []
+    for r in rows {
+        let words = core.shape.said(r, "keyword")
+        if words == "" { continue }
+        let cpc: Option<f64> = if number(r, "cpc", 0.0) is .Some(v) { .Some(v) } else { number(r, "low_top_of_page_bid", 0.0) }
+        let comp = core.shape.said(r, "competition")
+        let monthly: Vec<MonthlyVolume> = []
+        for m in core.shape.list(r, "monthly_searches") {
+            let .Some(yr) = number(m, "year", 2000.0) else { continue }
+            let .Some(mo) = number(m, "month", 1.0) else { continue }
+            let .Some(vol) = number(m, "search_volume", 0.0) else { continue }
+            monthly.push(MonthlyVolume { year: yr.to_i64(), month: mo.to_i64(), volume: vol })
+        }
+        out.push(LocalVolumeRow {
+            words, volume: number(r, "search_volume", 0.0), cpc
+            competition: if comp == "" { .None } else { .Some(comp) }
+            competition_index: number(r, "competition_index", 0.0), monthly
+        })
     }
     if out.is_empty() { .None } else { .Some(out) }
 }

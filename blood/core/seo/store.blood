@@ -1,0 +1,782 @@
+/// SQLite WAL store for SEO site audits, internal link graphs, PageRank,
+/// rank tracking history, and AEO visibility cells.
+///
+/// Lifts the 500-page JSON file ceiling cleanly to 10,000+ pages per audit with
+/// transactional batched upserts, indexed paginated queries, and iterative
+/// power-iteration internal PageRank.
+namespace core.seo.store
+
+const PAGE_BATCH: u64 = 50
+const LINK_BATCH: u64 = 150
+const RANK_BATCH: u64 = 100
+const AEO_BATCH: u64 = 90
+const MAX_PAGE_LIMIT: u64 = 5_000
+
+// --- Audits, Pages, and Links
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct AuditInput {
+    pub start_url: str
+    pub scope_key: str
+    pub pages_count: u64 = 0
+    pub stops: u64 = 0
+    pub hurts: u64 = 0
+    pub tidy: u64 = 0
+    pub rendered: bool = false
+    pub created_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct AuditRecord {
+    pub id: i64
+    pub start_url: str
+    pub scope_key: str
+    pub pages_count: u64
+    pub stops: u64
+    pub hurts: u64
+    pub tidy: u64
+    pub rendered: bool
+    pub created_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct PageRecord {
+    pub url: str
+    pub status: u16 = 200
+    pub title: str = ""
+    pub meta_desc: str = ""
+    pub canonical: Option<str> = .None
+    pub word_count: u64 = 0
+    pub ttfb_ms: u64 = 0
+    pub depth: Option<u64> = .None
+    pub indexable: bool = true
+    pub json_ld_types: Vec<str> = []
+    pub og_complete: bool = false
+    pub hreflang_count: u64 = 0
+    pub lcp_ms: Option<u64> = .None
+    pub cls: Option<f64> = .None
+    pub in_links: u64 = 0
+    pub out_links: u64 = 0
+    pub content_hash: str = ""
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct LinkRecord {
+    pub from_url: str
+    pub to_url: str
+    pub anchor_text: str = ""
+    pub is_internal: bool = true
+    pub is_nofollow: bool = false
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct PageFilter {
+    pub status_min: Option<u16> = .None
+    pub status_max: Option<u16> = .None
+    pub indexable: Option<bool> = .None
+    pub url_contains: Option<str> = .None
+    pub max_word_count: Option<u64> = .None
+    pub min_depth: Option<u64> = .None
+    pub max_in_links: Option<u64> = .None
+    pub only_orphans: bool = false
+    /// One of: "url", "status", "depth", "words", "ttfb", "in_links", "out_links", "lcp".
+    pub sort_by: str = "url"
+    pub descending: bool = false
+    pub limit: u64 = 50
+    pub offset: u64 = 0
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct PageSlice {
+    pub total: u64
+    pub limit: u64
+    pub offset: u64
+    pub pages: Vec<PageRecord>
+}
+
+// --- Link Graph & Internal PageRank
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct PageRankConfig {
+    pub damping: f64 = 0.85
+    pub max_iterations: u64 = 100
+    pub tolerance: f64 = 1.0e-7
+    pub ignore_nofollow: bool = true
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct PageRankScore {
+    pub url: str
+    /// Normalized PageRank probability (sums to 1.0 across all crawled pages).
+    pub score: f64
+    /// Relative score scaled 0..100 against the top-ranked page in this audit.
+    pub scaled: f64
+    pub in_links: u64
+    pub out_links: u64
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct PageRankResult {
+    pub audit_id: i64
+    pub iterations: u64
+    pub converged: bool
+    pub max_delta: f64
+    pub scores: Vec<PageRankScore>
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct AnchorStat {
+    pub anchor: str
+    pub count: u64
+    pub share: f64
+    pub nofollow_count: u64
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct UnderLinkedPage {
+    pub url: str
+    pub title: str
+    pub in_links: u64
+    pub depth: Option<u64>
+    pub pagerank: f64
+    pub pagerank_scaled: f64
+    pub reason: str
+}
+
+// --- Rank & AEO History
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct RankRecord {
+    pub id: i64 = 0
+    pub checked_at: str
+    pub query: str
+    pub domain: str
+    pub market: str
+    pub device: str = "desktop"
+    pub position: Option<f64> = .None
+    pub url: Option<str> = .None
+    pub serp_features: Vec<str> = []
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct AeoCellRecord {
+    pub id: i64 = 0
+    pub run_id: str
+    pub checked_at: str
+    pub question_id: str
+    pub engine: str
+    pub branded: bool = false
+    pub mentioned: bool = false
+    pub cited: bool = false
+    pub recommended: Option<bool> = .None
+    pub first_mention: Option<i64> = .None
+    pub citations_json: str = "[]"
+}
+
+// --- Audit & Page Persistence
+
+/// Saves a full audit with its crawled pages and link graph in one SQLite transaction.
+/// When `links` is non-empty, pages whose `in_links` / `out_links` were left at 0 are
+/// populated automatically from the internal/outgoing edges in `links`.
+pub fn save_audit(audit: AuditInput, pages: [PageRecord], links: [LinkRecord]) -> AuditRecord needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if ground.text.trim(audit.start_url) == "" { fail core.invalid("start_url cannot be empty", []) }
+    if ground.text.trim(audit.scope_key) == "" { fail core.invalid("scope_key cannot be empty", []) }
+    if ground.text.trim(audit.created_at) == "" { fail core.invalid("created_at cannot be empty", []) }
+    let prepared_pages = with_computed_link_counts(pages, links)
+    let count = if audit.pages_count > 0 { audit.pages_count } else { prepared_pages.len() }
+    core.change<AuditRecord, core.Refusal>(false) { mut _told =>
+        let r = core.sql.rows(
+            "INSERT INTO seo_audits (start_url, scope_key, pages_count, stops, hurts, tidy, rendered, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id"
+            [
+                .Text(audit.start_url.clone()), .Text(audit.scope_key.clone()), .Int(count.to_i64())
+                .Int(audit.stops.to_i64()), .Int(audit.hurts.to_i64()), .Int(audit.tidy.to_i64())
+                bool_val(audit.rendered), .Text(audit.created_at.clone())
+            ]
+        )?
+        let audit_id = r.int(0, "id")
+        upsert_pages_in_tx(audit_id, prepared_pages)?
+        insert_links_in_tx(audit_id, links)?
+        AuditRecord {
+            id: audit_id, start_url: audit.start_url.clone(), scope_key: audit.scope_key.clone()
+            pages_count: count, stops: audit.stops, hurts: audit.hurts, tidy: audit.tidy
+            rendered: audit.rendered, created_at: audit.created_at.clone()
+        }
+    }?
+}
+
+/// Upserts a batch of crawled pages into an existing audit in one transaction and updates `pages_count`.
+/// Supports incremental / streaming 10,000+ page crawls without holding everything in JSON.
+pub fn upsert_pages(audit_id: i64, pages: [PageRecord]) -> u64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if pages.is_empty() { return 0 }
+    core.change<u64, core.Refusal>(false) { mut _told =>
+        upsert_pages_in_tx(audit_id, pages)?
+        let total = core.sql.rows("SELECT COUNT(*) AS n FROM seo_pages WHERE audit_id = ?", [.Int(audit_id)])?.int(0, "n")
+        let _updated = core.sql.run("UPDATE seo_audits SET pages_count = ? WHERE id = ?", [.Int(total), .Int(audit_id)])?
+        pages.len()
+    }?
+}
+
+/// Appends a batch of discovered links into an existing audit in one transaction.
+pub fn insert_links(audit_id: i64, links: [LinkRecord]) -> u64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if links.is_empty() { return 0 }
+    core.change<u64, core.Refusal>(false) { mut _told =>
+        insert_links_in_tx(audit_id, links)?
+        links.len()
+    }?
+}
+
+/// Recomputes `in_links` (internal non-self inbound) and `out_links` (all non-self outbound) on `seo_pages` from `seo_links`.
+pub fn recompute_link_counts(audit_id: i64) needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut _told =>
+        let _in = core.sql.run(
+            "UPDATE seo_pages SET in_links = (SELECT COUNT(*) FROM seo_links l WHERE l.audit_id = seo_pages.audit_id AND l.is_internal = 1 AND l.to_url = seo_pages.url AND l.from_url <> l.to_url), out_links = (SELECT COUNT(*) FROM seo_links l WHERE l.audit_id = seo_pages.audit_id AND l.from_url = seo_pages.url AND l.from_url <> l.to_url) WHERE audit_id = ?"
+            [.Int(audit_id)]
+        )?
+    }?
+}
+
+pub fn get_audit(id: i64) -> Option<AuditRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT id, start_url, scope_key, pages_count, stops, hurts, tidy, rendered, created_at FROM seo_audits WHERE id = ?", [.Int(id)])?
+    if r.rows.is_empty() { .None } else { .Some(audit_row(r, 0)) }
+}
+
+pub fn latest_audit(scope_key: str) -> Option<AuditRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT id, start_url, scope_key, pages_count, stops, hurts, tidy, rendered, created_at FROM seo_audits WHERE scope_key = ? ORDER BY created_at DESC, id DESC LIMIT 1", [.Text(scope_key.clone())])?
+    if r.rows.is_empty() { .None } else { .Some(audit_row(r, 0)) }
+}
+
+pub fn list_audits(scope_key: Option<str>, limit: u64, offset: u64) -> Vec<AuditRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 50)
+    let values: Vec<ground.db.Value> = []
+    let sql = "SELECT id, start_url, scope_key, pages_count, stops, hurts, tidy, rendered, created_at FROM seo_audits"
+    if scope_key is .Some(sk) && sk != "" {
+        sql.push(" WHERE scope_key = ?")
+        values.push(.Text(sk.clone()))
+    }
+    sql.push(" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    values.push(.Int(take.to_i64()))
+    values.push(.Int(offset.to_i64()))
+    let r = core.sql.rows(sql, values)?
+    [audit_row(r, i) for i in 0..r.rows.len()]
+}
+
+pub fn delete_audit(id: i64) -> bool needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    core.change<bool, core.Refusal>(false) { mut _told =>
+        core.sql.run("DELETE FROM seo_audits WHERE id = ?", [.Int(id)])? > 0
+    }?
+}
+
+/// Paginated, filtered query over `seo_pages` for an audit. Safe for 10,000+ pages.
+pub fn query_pages(audit_id: i64, filter: PageFilter) -> PageSlice needs { ground.db.Db } fails { core.Refusal } {
+    let limit = clamp_limit(filter.limit, 50)
+    let rules: Vec<str> = ["audit_id = ?"]
+    let values: Vec<ground.db.Value> = [.Int(audit_id)]
+    if filter.status_min is .Some(lo) { rules.push("status >= ?"); values.push(.Int(lo.to_i64())) }
+    if filter.status_max is .Some(hi) { rules.push("status <= ?"); values.push(.Int(hi.to_i64())) }
+    if filter.indexable is .Some(idx) { rules.push("indexable = ?"); values.push(bool_val(idx)) }
+    if filter.url_contains is .Some(sub) && sub != "" {
+        rules.push("url LIKE ? ESCAPE '\\'")
+        values.push(.Text("%${escape_like(sub)}%"))
+    }
+    if filter.max_word_count is .Some(max_w) { rules.push("word_count <= ?"); values.push(.Int(max_w.to_i64())) }
+    if filter.min_depth is .Some(min_d) { rules.push("depth IS NOT NULL AND depth >= ?"); values.push(.Int(min_d.to_i64())) }
+    if filter.max_in_links is .Some(max_in) { rules.push("in_links <= ?"); values.push(.Int(max_in.to_i64())) }
+    if filter.only_orphans { rules.push("depth IS NULL AND in_links = 0") }
+
+    let where_clause = std.text.join(rules, " AND ")
+    let total = core.sql.rows("SELECT COUNT(*) AS n FROM seo_pages WHERE $where_clause", values)?.int(0, "n").to_u64()
+
+    let order_col = match filter.sort_by {
+        "status" => "status"
+        "depth" => "COALESCE(depth, 999999)"
+        "words" | "word_count" => "word_count"
+        "ttfb" | "ttfb_ms" => "ttfb_ms"
+        "in_links" => "in_links"
+        "out_links" => "out_links"
+        "lcp" | "lcp_ms" => "COALESCE(lcp_ms, 999999999)"
+        _ => "url"
+    }
+    let dir = if filter.descending { "DESC" } else { "ASC" }
+    let page_vals = values.clone()
+    page_vals.push(.Int(limit.to_i64()))
+    page_vals.push(.Int(filter.offset.to_i64()))
+    let r = core.sql.rows(
+        "SELECT url, status, title, meta_desc, canonical, word_count, ttfb_ms, depth, indexable, json_ld_types, og_complete, hreflang_count, lcp_ms, cls, in_links, out_links, content_hash FROM seo_pages WHERE $where_clause ORDER BY $order_col $dir, url ASC LIMIT ? OFFSET ?"
+        page_vals
+    )?
+    let pages: Vec<PageRecord> = [page_row(r, i) for i in 0..r.rows.len()]
+    PageSlice { total, limit, offset: filter.offset, pages }
+}
+
+// --- Iterative Power-Iteration Internal PageRank & Link-Graph Analytics
+
+/// Computes internal PageRank across all pages in `audit_id` using power iteration
+/// with dangling-node mass redistribution and unique-edge deduplication.
+pub fn compute_pagerank(audit_id: i64, cfg: PageRankConfig) -> PageRankResult needs { ground.db.Db } fails { core.Refusal } {
+    if !(cfg.damping > 0.0 && cfg.damping < 1.0) { fail core.invalid("PageRank damping must be strictly between 0 and 1", []) }
+    if cfg.max_iterations == 0 { fail core.invalid("PageRank max_iterations must be at least 1", []) }
+    if !(cfg.tolerance > 0.0) { fail core.invalid("PageRank tolerance must be positive", []) }
+
+    let pr_rows = core.sql.rows("SELECT url FROM seo_pages WHERE audit_id = ? ORDER BY url ASC", [.Int(audit_id)])?
+    let n = pr_rows.rows.len()
+    if n == 0 { return PageRankResult { audit_id, iterations: 0, converged: true, max_delta: 0.0, scores: [] } }
+
+    let urls: Vec<str> = Vec.with_capacity(n)
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    for i in 0..n {
+        let u = pr_rows.text(i, "url")
+        index.insert(u.clone(), i)
+        urls.push(u)
+    }
+
+    let link_sql = if cfg.ignore_nofollow {
+        "SELECT from_url, to_url FROM seo_links WHERE audit_id = ? AND is_internal = 1 AND is_nofollow = 0"
+    } else {
+        "SELECT from_url, to_url FROM seo_links WHERE audit_id = ? AND is_internal = 1"
+    }
+    let lr = core.sql.rows(link_sql, [.Int(audit_id)])?
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..lr.rows.len() {
+        let .Some(u) = index.get_cloned(lr.text(i, "from_url")) else { continue }
+        let .Some(v) = index.get_cloned(lr.text(i, "to_url")) else { continue }
+        if u != v { pairs.push((u, v)) }
+    }
+    pairs.sort_by({ a, b =>
+        let c = a.0.cmp(b.0)
+        if c is .Equal { a.1.cmp(b.1) } else { c }
+    })
+
+    let adj: Vec<Vec<u64>> = [Vec.new<u64>() for _ in 0..n]
+    let in_deg: Vec<u64> = Vec.filled(n, 0)
+    let prev_u: Option<u64> = .None
+    let prev_v: Option<u64> = .None
+    for (u, v) in pairs {
+        if prev_u == .Some(u) && prev_v == .Some(v) { continue }
+        prev_u = .Some(u)
+        prev_v = .Some(v)
+        adj[u].push(v)
+        in_deg[v] += 1
+    }
+
+    let inv_n = 1.0 / n.to_f64()
+    let rank: Vec<f64> = Vec.filled(n, inv_n)
+    let next: Vec<f64> = Vec.filled(n, 0.0)
+    let iterations: u64 = 0
+    let converged = false
+    let max_delta: f64 = 0.0
+    let d = cfg.damping
+
+    for iter in 1..=cfg.max_iterations {
+        let dangling: f64 = 0.0
+        for u in 0..n { if adj[u].is_empty() { dangling += rank[u] } }
+        let base = (1.0 - d) * inv_n + d * dangling * inv_n
+        for i in 0..n { next[i] = base }
+        for u in 0..n {
+            let deg = adj[u].len()
+            if deg == 0 { continue }
+            let share = d * rank[u] / deg.to_f64()
+            for v in adj[u] { next[v] += share }
+        }
+        let delta: f64 = 0.0
+        for i in 0..n {
+            delta += std.f64.abs(next[i] - rank[i])
+            rank[i] = next[i]
+        }
+        iterations = iter
+        max_delta = delta
+        if delta < cfg.tolerance {
+            converged = true
+            break
+        }
+    }
+
+    let top: f64 = 0.0
+    for r in rank { if r > top { top = r } }
+
+    let scores: Vec<PageRankScore> = Vec.with_capacity(n)
+    for i in 0..n {
+        let sc = rank[i]
+        let scaled = if top > 0.0 { sc / top * 100.0 } else { 0.0 }
+        scores.push(PageRankScore { url: urls[i].clone(), score: sc, scaled, in_links: in_deg[i], out_links: adj[i].len() })
+    }
+    scores.sort_by({ a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.url, b.url) }
+    })
+
+    PageRankResult { audit_id, iterations, converged, max_delta, scores }
+}
+
+/// Returns the internal anchor-text distribution pointing to `to_url`, sorted most frequent first.
+pub fn anchor_distribution(audit_id: i64, to_url: str, limit: u64) -> Vec<AnchorStat> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 50)
+    let r = core.sql.rows(
+        "SELECT TRIM(LOWER(anchor_text)) AS anchor, COUNT(*) AS cnt, SUM(CASE WHEN is_nofollow != 0 THEN 1 ELSE 0 END) AS nf FROM seo_links WHERE audit_id = ? AND is_internal = 1 AND to_url = ? GROUP BY TRIM(LOWER(anchor_text)) ORDER BY cnt DESC, anchor ASC"
+        [.Int(audit_id), .Text(to_url.clone())]
+    )?
+    let total: u64 = 0
+    for i in 0..r.rows.len() { total += r.int(i, "cnt").to_u64() }
+    if total == 0 { return [] }
+    let out: Vec<AnchorStat> = []
+    let cap = std.num.min(r.rows.len(), take)
+    for i in 0..cap {
+        let cnt = r.int(i, "cnt").to_u64()
+        out.push(AnchorStat {
+            anchor: r.text(i, "anchor")
+            count: cnt
+            share: cnt.to_f64() / total.to_f64()
+            nofollow_count: r.int(i, "nf").to_u64()
+        })
+    }
+    out
+}
+
+/// Identifies under-linked pages in `audit_id`. When `key_urls` is non-empty, inspects those
+/// target pages for low inbound links, excessive click depth (>=4), orphan status, or below-median
+/// internal PageRank. When `key_urls` is empty, inspects all indexable 200-status pages with fewer
+/// than `min_in_links` inbound links.
+pub fn under_linked_pages(audit_id: i64, key_urls: [str], min_in_links: u64, cfg: PageRankConfig) -> Vec<UnderLinkedPage> needs { ground.db.Db } fails { core.Refusal } {
+    let pr = compute_pagerank(audit_id, cfg)?
+    if pr.scores.is_empty() { return [] }
+
+    let median = pr.scores[pr.scores.len() / 2].score
+    let score_of: std.BTreeMap<str, PageRankScore> = std.BTreeMap.new<str, PageRankScore>()
+    for s in pr.scores { score_of.insert(s.url.clone(), s.clone()) }
+
+    let keys: std.BTreeSet<str> = std.BTreeSet.new()
+    for u in key_urls { let _ = keys.insert(u.clone()) }
+    let filter_keys = !key_urls.is_empty()
+
+    let r = core.sql.rows("SELECT url, title, status, indexable, depth, in_links FROM seo_pages WHERE audit_id = ?", [.Int(audit_id)])?
+    let out: Vec<UnderLinkedPage> = []
+    for i in 0..r.rows.len() {
+        let url = r.text(i, "url")
+        if filter_keys && !keys.contains(url) { continue }
+        let status = r.int(i, "status")
+        let indexable = r.int(i, "indexable") != 0
+        if !filter_keys && (status != 200 || !indexable) { continue }
+        let depth: Option<u64> = if r.maybe_int(i, "depth") is .Some(d) && d >= 0 { .Some(d.to_u64()) } else { .None }
+        let pr_item = score_of.get_cloned(url)
+        let db_in = r.int(i, "in_links").to_u64()
+        let in_links = if pr_item is .Some(s) { std.num.max(db_in, s.in_links) } else { db_in }
+        let pr_score = if pr_item is .Some(s) { s.score } else { 0.0 }
+        let pr_scaled = if pr_item is .Some(s) { s.scaled } else { 0.0 }
+
+        let reasons: Vec<str> = []
+        if in_links == 0 && depth is .None { reasons.push("orphan (0 internal links)") }
+        else if in_links < min_in_links { reasons.push("only $in_links internal links (min $min_in_links)") }
+        if depth is .Some(d) && d >= 4 { reasons.push("deep page (depth $d)") }
+        if filter_keys && pr_score < median { reasons.push("below median internal PageRank") }
+        if reasons.is_empty() { continue }
+
+        out.push(UnderLinkedPage {
+            url, title: r.text(i, "title"), in_links, depth, pagerank: pr_score, pagerank_scaled: pr_scaled
+            reason: std.text.join(reasons, "; ")
+        })
+    }
+    out.sort_by({ a, b =>
+        let c = a.in_links.cmp(b.in_links)
+        if !(c is .Equal) { return c }
+        if a.pagerank < b.pagerank { .Less } else if a.pagerank > b.pagerank { .Greater } else { std.text.cmp(a.url, b.url) }
+    })
+    out
+}
+
+// --- Rank & AEO History
+
+/// Appends rank tracking observations in one transaction.
+pub fn record_ranks(rows: [RankRecord]) -> u64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if rows.is_empty() { return 0 }
+    core.change<u64, core.Refusal>(false) { mut _told =>
+        let at: u64 = 0
+        while at < rows.len() {
+            let end = std.num.min(at + RANK_BATCH, rows.len())
+            let chunk = end - at
+            let placeholders: Vec<str> = Vec.with_capacity(chunk)
+            let vals: Vec<ground.db.Value> = Vec.with_capacity(chunk * 8)
+            for i in at..end {
+                let row = rows[i]
+                placeholders.push("(?, ?, ?, ?, ?, ?, ?, ?)")
+                vals.push(.Text(row.checked_at.clone()))
+                vals.push(.Text(row.query.clone()))
+                vals.push(.Text(row.domain.clone()))
+                vals.push(.Text(row.market.clone()))
+                vals.push(.Text(if row.device == "" { "desktop" } else { row.device.clone() }))
+                vals.push(maybe_real_val(row.position))
+                vals.push(core.sql.maybe(row.url))
+                vals.push(.Text(std.json.encode(row.serp_features)))
+            }
+            let _n = core.sql.run("INSERT INTO seo_ranks (checked_at, query, domain, market, device, position, url, serp_features) VALUES ${std.text.join(placeholders, ",")}", vals)?
+            at = end
+        }
+        rows.len()
+    }?
+}
+
+/// Returns rank history for one `(domain, query, market)` newest-first.
+pub fn rank_history(domain: str, query: str, market: str, device: Option<str>, limit: u64) -> Vec<RankRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 100)
+    let rules: Vec<str> = ["LOWER(domain) = LOWER(?)", "LOWER(query) = LOWER(?)", "LOWER(market) = LOWER(?)"]
+    let vals: Vec<ground.db.Value> = [.Text(domain.clone()), .Text(query.clone()), .Text(market.clone())]
+    if device is .Some(dev) && dev != "" { rules.push("LOWER(device) = LOWER(?)"); vals.push(.Text(dev.clone())) }
+    vals.push(.Int(take.to_i64()))
+    let r = core.sql.rows(
+        "SELECT id, checked_at, query, domain, market, device, position, url, serp_features FROM seo_ranks WHERE ${std.text.join(rules, " AND ")} ORDER BY checked_at DESC, id DESC LIMIT ?"
+        vals
+    )?
+    [rank_row(r, i) for i in 0..r.rows.len()]
+}
+
+/// Returns the latest rank record per tracked query for `(domain, market, device)`.
+pub fn latest_ranks(domain: str, market: str, device: Option<str>, limit: u64) -> Vec<RankRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 200)
+    let dev_clause = if device is .Some(dev) && dev != "" { " AND LOWER(r.device) = LOWER(?)" } else { "" }
+    let vals: Vec<ground.db.Value> = [.Text(domain.clone()), .Text(market.clone())]
+    if device is .Some(dev) && dev != "" { vals.push(.Text(dev.clone())) }
+    vals.push(.Int(take.to_i64()))
+    let r = core.sql.rows(
+        "SELECT r.id, r.checked_at, r.query, r.domain, r.market, r.device, r.position, r.url, r.serp_features FROM seo_ranks r WHERE LOWER(r.domain) = LOWER(?) AND LOWER(r.market) = LOWER(?)$dev_clause AND r.id = (SELECT r2.id FROM seo_ranks r2 WHERE LOWER(r2.domain) = LOWER(r.domain) AND LOWER(r2.market) = LOWER(r.market) AND LOWER(r2.device) = LOWER(r.device) AND LOWER(r2.query) = LOWER(r.query) ORDER BY r2.checked_at DESC, r2.id DESC LIMIT 1) ORDER BY COALESCE(r.position, 999999.0) ASC, r.query ASC LIMIT ?"
+        vals
+    )?
+    [rank_row(r, i) for i in 0..r.rows.len()]
+}
+
+/// Upserts AEO visibility cells on `(run_id, question_id, engine)` in one transaction.
+pub fn record_aeo_cells(cells: [AeoCellRecord]) -> u64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if cells.is_empty() { return 0 }
+    core.change<u64, core.Refusal>(false) { mut _told =>
+        let at: u64 = 0
+        while at < cells.len() {
+            let end = std.num.min(at + AEO_BATCH, cells.len())
+            let chunk = end - at
+            let placeholders: Vec<str> = Vec.with_capacity(chunk)
+            let vals: Vec<ground.db.Value> = Vec.with_capacity(chunk * 10)
+            for i in at..end {
+                let c = cells[i]
+                placeholders.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                vals.push(.Text(c.run_id.clone()))
+                vals.push(.Text(c.checked_at.clone()))
+                vals.push(.Text(c.question_id.clone()))
+                vals.push(.Text(c.engine.clone()))
+                vals.push(bool_val(c.branded))
+                vals.push(bool_val(c.mentioned))
+                vals.push(bool_val(c.cited))
+                vals.push(maybe_bool_val(c.recommended))
+                vals.push(core.sql.maybe_int(c.first_mention))
+                vals.push(.Text(if c.citations_json == "" { "[]" } else { c.citations_json.clone() }))
+            }
+            let _n = core.sql.run(
+                "INSERT INTO aeo_cells (run_id, checked_at, question_id, engine, branded, mentioned, cited, recommended, first_mention, citations_json) VALUES ${std.text.join(placeholders, ",")} ON CONFLICT(run_id, question_id, engine) DO UPDATE SET checked_at = excluded.checked_at, branded = excluded.branded, mentioned = excluded.mentioned, cited = excluded.cited, recommended = excluded.recommended, first_mention = excluded.first_mention, citations_json = excluded.citations_json"
+                vals
+            )?
+            at = end
+        }
+        cells.len()
+    }?
+}
+
+/// Returns all AEO cells belonging to a single `run_id`.
+pub fn aeo_run_cells(run_id: str) -> Vec<AeoCellRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows(
+        "SELECT id, run_id, checked_at, question_id, engine, branded, mentioned, cited, recommended, first_mention, citations_json FROM aeo_cells WHERE run_id = ? ORDER BY question_id ASC, engine ASC"
+        [.Text(run_id.clone())]
+    )?
+    [aeo_row(r, i) for i in 0..r.rows.len()]
+}
+
+/// Queries AEO cell history across runs, optionally filtered by `question_id`, `engine`, and `include_branded`.
+pub fn aeo_history(question_id: Option<str>, engine: Option<str>, include_branded: bool, limit: u64) -> Vec<AeoCellRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 200)
+    let rules: Vec<str> = []
+    let vals: Vec<ground.db.Value> = []
+    if question_id is .Some(qid) && qid != "" { rules.push("question_id = ?"); vals.push(.Text(qid.clone())) }
+    if engine is .Some(eng) && eng != "" { rules.push("LOWER(engine) = LOWER(?)"); vals.push(.Text(eng.clone())) }
+    if !include_branded { rules.push("branded = 0") }
+    let sql = "SELECT id, run_id, checked_at, question_id, engine, branded, mentioned, cited, recommended, first_mention, citations_json FROM aeo_cells"
+    if !rules.is_empty() { sql.push(" WHERE ${std.text.join(rules, " AND ")}") }
+    sql.push(" ORDER BY checked_at DESC, id DESC LIMIT ?")
+    vals.push(.Int(take.to_i64()))
+    let r = core.sql.rows(sql, vals)?
+    [aeo_row(r, i) for i in 0..r.rows.len()]
+}
+
+// --- Internal Helpers
+
+priv fn with_computed_link_counts(pages: [PageRecord], links: [LinkRecord]) -> Vec<PageRecord> {
+    if links.is_empty() { return pages.to_vec() }
+    let in_counts: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    let out_counts: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    for l in links {
+        if l.from_url == l.to_url { continue }
+        out_counts.insert(l.from_url.clone(), (out_counts.get_cloned(l.from_url) ?? 0) + 1)
+        if l.is_internal { in_counts.insert(l.to_url.clone(), (in_counts.get_cloned(l.to_url) ?? 0) + 1) }
+    }
+    let out: Vec<PageRecord> = Vec.with_capacity(pages.len())
+    for p in pages {
+        let copy = p.clone()
+        if copy.in_links == 0 { copy.in_links = in_counts.get_cloned(copy.url) ?? 0 }
+        if copy.out_links == 0 { copy.out_links = out_counts.get_cloned(copy.url) ?? 0 }
+        out.push(copy)
+    }
+    out
+}
+
+priv fn upsert_pages_in_tx(audit_id: i64, pages: [PageRecord]) needs { ground.db.Db } fails { core.Refusal } {
+    let at: u64 = 0
+    while at < pages.len() {
+        let end = std.num.min(at + PAGE_BATCH, pages.len())
+        let chunk = end - at
+        let placeholders: Vec<str> = Vec.with_capacity(chunk)
+        let vals: Vec<ground.db.Value> = Vec.with_capacity(chunk * 18)
+        for i in at..end {
+            let p = pages[i]
+            placeholders.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            vals.push(.Int(audit_id))
+            vals.push(.Text(p.url.clone()))
+            vals.push(.Int(p.status.to_i64()))
+            vals.push(.Text(p.title.clone()))
+            vals.push(.Text(p.meta_desc.clone()))
+            vals.push(core.sql.maybe(p.canonical))
+            vals.push(.Int(p.word_count.to_i64()))
+            vals.push(.Int(p.ttfb_ms.to_i64()))
+            vals.push(maybe_u64_val(p.depth))
+            vals.push(bool_val(p.indexable))
+            vals.push(.Text(std.json.encode(p.json_ld_types)))
+            vals.push(bool_val(p.og_complete))
+            vals.push(.Int(p.hreflang_count.to_i64()))
+            vals.push(maybe_u64_val(p.lcp_ms))
+            vals.push(maybe_real_val(p.cls))
+            vals.push(.Int(p.in_links.to_i64()))
+            vals.push(.Int(p.out_links.to_i64()))
+            vals.push(.Text(p.content_hash.clone()))
+        }
+        let _n = core.sql.run(
+            "INSERT INTO seo_pages (audit_id, url, status, title, meta_desc, canonical, word_count, ttfb_ms, depth, indexable, json_ld_types, og_complete, hreflang_count, lcp_ms, cls, in_links, out_links, content_hash) VALUES ${std.text.join(placeholders, ",")} ON CONFLICT(audit_id, url) DO UPDATE SET status = excluded.status, title = excluded.title, meta_desc = excluded.meta_desc, canonical = excluded.canonical, word_count = excluded.word_count, ttfb_ms = excluded.ttfb_ms, depth = excluded.depth, indexable = excluded.indexable, json_ld_types = excluded.json_ld_types, og_complete = excluded.og_complete, hreflang_count = excluded.hreflang_count, lcp_ms = excluded.lcp_ms, cls = excluded.cls, in_links = excluded.in_links, out_links = excluded.out_links, content_hash = excluded.content_hash"
+            vals
+        )?
+        at = end
+    }
+}
+
+priv fn insert_links_in_tx(audit_id: i64, links: [LinkRecord]) needs { ground.db.Db } fails { core.Refusal } {
+    let at: u64 = 0
+    while at < links.len() {
+        let end = std.num.min(at + LINK_BATCH, links.len())
+        let chunk = end - at
+        let placeholders: Vec<str> = Vec.with_capacity(chunk)
+        let vals: Vec<ground.db.Value> = Vec.with_capacity(chunk * 6)
+        for i in at..end {
+            let l = links[i]
+            placeholders.push("(?, ?, ?, ?, ?, ?)")
+            vals.push(.Int(audit_id))
+            vals.push(.Text(l.from_url.clone()))
+            vals.push(.Text(l.to_url.clone()))
+            vals.push(.Text(l.anchor_text.clone()))
+            vals.push(bool_val(l.is_internal))
+            vals.push(bool_val(l.is_nofollow))
+        }
+        let _n = core.sql.run(
+            "INSERT INTO seo_links (audit_id, from_url, to_url, anchor_text, is_internal, is_nofollow) VALUES ${std.text.join(placeholders, ",")}"
+            vals
+        )?
+        at = end
+    }
+}
+
+priv fn audit_row(r: ground.db.Rows, i: u64) -> AuditRecord {
+    AuditRecord {
+        id: r.int(i, "id")
+        start_url: r.text(i, "start_url")
+        scope_key: r.text(i, "scope_key")
+        pages_count: r.int(i, "pages_count").to_u64()
+        stops: r.int(i, "stops").to_u64()
+        hurts: r.int(i, "hurts").to_u64()
+        tidy: r.int(i, "tidy").to_u64()
+        rendered: r.int(i, "rendered") != 0
+        created_at: r.text(i, "created_at")
+    }
+}
+
+priv fn page_row(r: ground.db.Rows, i: u64) -> PageRecord {
+    PageRecord {
+        url: r.text(i, "url")
+        status: r.int(i, "status").to_u16()
+        title: r.text(i, "title")
+        meta_desc: r.text(i, "meta_desc")
+        canonical: r.maybe(i, "canonical")
+        word_count: r.int(i, "word_count").to_u64()
+        ttfb_ms: r.int(i, "ttfb_ms").to_u64()
+        depth: maybe_u64_col(r, i, "depth")
+        indexable: r.int(i, "indexable") != 0
+        json_ld_types: decode_str_list(r.text(i, "json_ld_types"))
+        og_complete: r.int(i, "og_complete") != 0
+        hreflang_count: r.int(i, "hreflang_count").to_u64()
+        lcp_ms: maybe_u64_col(r, i, "lcp_ms")
+        cls: maybe_real_col(r, i, "cls")
+        in_links: r.int(i, "in_links").to_u64()
+        out_links: r.int(i, "out_links").to_u64()
+        content_hash: r.text(i, "content_hash")
+    }
+}
+
+priv fn rank_row(r: ground.db.Rows, i: u64) -> RankRecord {
+    RankRecord {
+        id: r.int(i, "id")
+        checked_at: r.text(i, "checked_at")
+        query: r.text(i, "query")
+        domain: r.text(i, "domain")
+        market: r.text(i, "market")
+        device: r.text(i, "device")
+        position: maybe_real_col(r, i, "position")
+        url: r.maybe(i, "url")
+        serp_features: decode_str_list(r.text(i, "serp_features"))
+    }
+}
+
+priv fn aeo_row(r: ground.db.Rows, i: u64) -> AeoCellRecord {
+    AeoCellRecord {
+        id: r.int(i, "id")
+        run_id: r.text(i, "run_id")
+        checked_at: r.text(i, "checked_at")
+        question_id: r.text(i, "question_id")
+        engine: r.text(i, "engine")
+        branded: r.int(i, "branded") != 0
+        mentioned: r.int(i, "mentioned") != 0
+        cited: r.int(i, "cited") != 0
+        recommended: if r.maybe_int(i, "recommended") is .Some(v) { .Some(v != 0) } else { .None }
+        first_mention: r.maybe_int(i, "first_mention")
+        citations_json: r.text(i, "citations_json")
+    }
+}
+
+priv fn bool_val(b: bool) -> ground.db.Value { .Int(if b { 1 } else { 0 }) }
+priv fn maybe_bool_val(v: Option<bool>) -> ground.db.Value { match v { .Some(b) => bool_val(b), .None => .Null } }
+priv fn maybe_u64_val(v: Option<u64>) -> ground.db.Value { match v { .Some(n) => .Int(n.to_i64()), .None => .Null } }
+priv fn maybe_real_val(v: Option<f64>) -> ground.db.Value { match v { .Some(x) => .Real(x), .None => .Null } }
+
+priv fn maybe_u64_col(r: ground.db.Rows, row: u64, name: str) -> Option<u64> {
+    if r.maybe_int(row, name) is .Some(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+}
+
+priv fn maybe_real_col(r: ground.db.Rows, row: u64, name: str) -> Option<f64> {
+    for c in 0..r.names.len() {
+        if r.names[c] == name {
+            return match r.rows[row][c] {
+                .Real(x) => .Some(x)
+                .Int(n) => .Some(n.to_f64())
+                _ => .None
+            }
+        }
+    }
+    .None
+}
+
+priv fn decode_str_list(raw: str) -> Vec<str> {
+    // Malformed legacy JSON in a tag list degrades to an empty list rather than blocking reads.
+    ground.js.decoded<Vec<str>>(raw) ?? []
+}
+
+priv fn clamp_limit(limit: u64, default_val: u64) -> u64 {
+    if limit == 0 { default_val } else if limit > MAX_PAGE_LIMIT { MAX_PAGE_LIMIT } else { limit }
+}
+
+priv fn escape_like(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }

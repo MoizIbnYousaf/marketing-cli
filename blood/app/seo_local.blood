@@ -1,0 +1,383 @@
+/// Native 7-band Retina vector Local SEO Geo-Grid map & interactive pin inspector for Studio `/seo/local`.
+namespace studio
+
+pub const LOCAL_BANDS: [str; 7] = ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+"]
+
+/// Visual colors for one of the 7 high-contrast Local SEO rank bands in Day or Night theme.
+pub struct LocalBandLook {
+    label: str
+    fill: ui.Color
+    ink: ui.Color
+    ring: ui.Color
+}
+
+/// Classifies an optional Maps rank into one of the 7 Local SEO rank bands.
+pub fn band_for_rank(rank: Option<u64>) -> str {
+    match rank {
+        .Some(r) if r >= 1 && r <= 3 => "1-3"
+        .Some(r) if r >= 4 && r <= 5 => "4-5"
+        .Some(r) if r >= 6 && r <= 7 => "6-7"
+        .Some(r) if r >= 8 && r <= 10 => "8-10"
+        .Some(r) if r >= 11 && r <= 15 => "11-15"
+        .Some(r) if r >= 16 && r <= 20 => "16-20"
+        _ => "21+"
+    }
+}
+
+/// Returns `band` when it is one of the 7 canonical labels, otherwise derives the band from `rank`.
+pub fn normalized_band(band: str, rank: Option<u64>) -> str {
+    if LOCAL_BANDS.any({ b => b == band }) { band.clone() } else { band_for_rank(rank) }
+}
+
+/// High-contrast 7-band palette (emerald, lime, yellow, amber, orange, coral, muted) tuned for Day and Night.
+pub fn local_band_look(look: Look, band: str) -> LocalBandLook {
+    let is_day = look.light == .Day
+    match band {
+        "1-3" => LocalBandLook {
+            label: "1-3"
+            fill: hex(if is_day { 0x15803D } else { 0x10B981 })
+            ink: hex(if is_day { 0xFFFFFF } else { 0x042F1E })
+            ring: hex(if is_day { 0x14532D } else { 0x34D399 })
+        }
+        "4-5" => LocalBandLook {
+            label: "4-5"
+            fill: hex(if is_day { 0x84CC16 } else { 0xA3E635 })
+            ink: hex(0x142603)
+            ring: hex(if is_day { 0x4D7C0F } else { 0xBEF264 })
+        }
+        "6-7" => LocalBandLook {
+            label: "6-7"
+            fill: hex(if is_day { 0xFACC15 } else { 0xFDE047 })
+            ink: hex(0x1C1917)
+            ring: hex(if is_day { 0xCA8A04 } else { 0xFEF08A })
+        }
+        "8-10" => LocalBandLook {
+            label: "8-10"
+            fill: hex(if is_day { 0xF59E0B } else { 0xFBBF24 })
+            ink: hex(0x1C1917)
+            ring: hex(if is_day { 0xB45309 } else { 0xFCD34D })
+        }
+        "11-15" => LocalBandLook {
+            label: "11-15"
+            fill: hex(if is_day { 0xC2410C } else { 0xFB923C })
+            ink: hex(if is_day { 0xFFFFFF } else { 0x1C1917 })
+            ring: hex(if is_day { 0x9A3412 } else { 0xFDBA74 })
+        }
+        "16-20" => LocalBandLook {
+            label: "16-20"
+            fill: hex(if is_day { 0xDC2626 } else { 0xF87171 })
+            ink: hex(if is_day { 0xFFFFFF } else { 0x1C1917 })
+            ring: hex(if is_day { 0x991B1B } else { 0xFCA5A5 })
+        }
+        _ => LocalBandLook {
+            label: "21+"
+            fill: if is_day { look.softer } else { look.soft }
+            ink: look.ink_3
+            ring: look.line_strong
+        }
+    }
+}
+
+/// Safe grid dimension in 1..=9, falling back to the maximum coordinate present in `points`.
+pub fn effective_grid_size(grid: SeoLocalGridView) -> u64 {
+    if grid.grid_size >= 1 { return std.num.min(grid.grid_size, 9) }
+    let max_idx: u64 = 0
+    for p in grid.points {
+        if p.row > max_idx { max_idx = p.row }
+        if p.col > max_idx { max_idx = p.col }
+    }
+    if grid.points.is_empty() { 3 } else { std.num.min(max_idx + 1, 9) }
+}
+
+pub fn pin_coord_key(row: u64, col: u64) -> str { "$row,$col" }
+
+pub fn parse_pin_coord(text: str) -> Option<(u64, u64)> {
+    let parts = text.splitn(",", 2)
+    if parts.len() != 2 { return .None }
+    let .Some(r) = (try std.num.parse_u64(parts[0].trim())).ok() else { return .None }
+    let .Some(c) = (try std.num.parse_u64(parts[1].trim())).ok() else { return .None }
+    .Some((r, c))
+}
+
+pub fn pin_at(grid: SeoLocalGridView, row: u64, col: u64) -> Option<SeoLocalPointView> {
+    for p in grid.points { if p.row == row && p.col == col { return .Some(p.clone()) } }
+    .None
+}
+
+/// Currently selected grid coordinate: user click, else storefront center, else first available point.
+pub fn selected_local_coord(s: Studio, grid: SeoLocalGridView) -> (u64, u64) {
+    let n = effective_grid_size(grid)
+    if s.typed.lookup(LOCAL_PIN_KEY) is .Some(raw) {
+        if parse_pin_coord(raw) is .Some((r, c)) && r < n && c < n { return (r, c) }
+    }
+    let mid = n / 2
+    if pin_at(grid, mid, mid) is .Some(_) || grid.points.is_empty() { return (mid, mid) }
+    let first = grid.points[0]
+    (std.num.min(first.row, n - 1), std.num.min(first.col, n - 1))
+}
+
+pub fn local_solv_text(pct: f64) -> str {
+    let safe = if std.f64.is_finite(pct) { std.f64.clamp(pct, 0.0, 100.0) } else { 0.0 }
+    let rounded_tenth = std.f64.round(safe * 10.0) / 10.0
+    "${number(rounded_tenth)}%"
+}
+
+pub fn local_avg_rank_text(avg: Option<f64>) -> str {
+    let .Some(v) = avg else { return "Unranked" }
+    if !std.f64.is_finite(v) || v <= 0.0 { return "Unranked" }
+    "#${std.text.fmt_f64_fixed(std.f64.min(v, 999.9), 1)}"
+}
+
+pub fn local_pin_label(rank: Option<u64>) -> str {
+    match rank {
+        .Some(r) if r >= 1 && r <= 20 => "$r"
+        _ => "20+"
+    }
+}
+
+priv fn band_counts(grid: SeoLocalGridView) -> Vec<(str, u64)> {
+    let counts: Map<str, u64> = Map.new()
+    for p in grid.points {
+        let b = normalized_band(p.band, p.rank)
+        let _ = counts.insert(b.clone(), (counts.lookup(b) ?? 0) + 1)
+    }
+    [(b.clone(), counts.lookup(b) ?? 0) for b in LOCAL_BANDS]
+}
+
+priv fn pin_spoken(row: u64, col: u64, is_center: bool, rank: Option<u64>, band: str, comp: Option<str>) -> str {
+    let where = if is_center { "Row ${row + 1} col ${col + 1}, storefront center" } else { "Row ${row + 1} col ${col + 1}" }
+    let rank_say = match rank {
+        .Some(r) if r >= 1 && r <= 20 => "rank $r, band $band"
+        _ => "not in top 20, band 21+"
+    }
+    let rival = if comp is .Some(name) && !name.trim().is_empty() { ", top competitor ${name.trim()}" } else { "" }
+    "$where: $rank_say$rival"
+}
+
+/// Full Local SEO Geo-Grid section rendered on `/seo/local`.
+pub fn local_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let Option.Some(grid) = now.local else {
+        top_with(mut v, look, [quiet(look, now.about())], "Local map grid", [quiet(look, "Measure where your business ranks on Google Maps across a 3x3, 5x5, or 7x7 neighborhood grid around your storefront.")], .Nothing, room)
+        seo_goes_on(s, mut v, now, room)
+        standing_out(mut v, look, "local-empty") { mut v =>
+            strong(mut v, "name", "No local geo-grid scan yet", look.ink)
+            paragraph(mut v, "note", "Track Share of Local Voice (SoLV), average rank, and the top competitor at every grid coordinate around your location.", look.ink_3)
+            below(mut v) { mut v =>
+                ask_cmo(s, mut v, "Ask your CMO to run a local grid", ToAsk { text: "Configure and run a Local SEO geo-grid scan for our primary local keyword with mktg seo local.", about: "Local SEO geo-grid" }, true)
+            }
+        }
+        return
+    }
+    let n = effective_grid_size(grid)
+    let heading = if grid.keyword.trim().is_empty() { "Local map grid" } else { grid.keyword.trim().clone() }
+    let total_shown = if grid.total > 0 { grid.total } else { n * n }
+    top_with(mut v, look, [quiet(look, now.about())], heading, [quiet(look, "${n}x${n} geo-grid · ${count(grid.found)} of ${count(total_shown)} pins ranked in top 20.")], .Nothing, room)
+    seo_goes_on(s, mut v, now, room)
+    local_kpi_strip(mut v, look, grid, n, total_shown, room)
+    local_map_card(s, mut v, grid, n, room)
+}
+
+priv struct LocalKpi { key: str, label: str, val: str, sub: str, ink: ui.Color }
+
+priv fn local_kpi_strip(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, n: u64, total_shown: u64, room: f32) {
+    let solv = local_solv_text(grid.top3_percent)
+    let solv_ink = if std.f64.is_finite(grid.top3_percent) && grid.top3_percent >= 50.0 { look.up } else { look.ink }
+    let avg = local_avg_rank_text(grid.average_rank)
+    let cov = "${count(grid.found)} / ${count(total_shown)}"
+    let tiles: [LocalKpi; 3] = [
+        LocalKpi { key: "solv", label: "SoLV (Top 3)", val: solv, sub: "Top 3 map share", ink: solv_ink }
+        LocalKpi { key: "avg", label: "Average rank", val: avg, sub: "Across found pins", ink: look.ink }
+        LocalKpi { key: "found", label: "Coverage", val: cov, sub: "${n}x${n} grid pins", ink: look.ink }
+    ]
+    v.spacer("before-kpi", .Fill, .Fixed(18.0))
+    if room >= 380.0 {
+        let tile_w = (room - 20.0) / 3.0
+        in_row(mut v, "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            for tile in tiles { local_kpi_tile(mut v, look, tile, tile_w) }
+        }
+    } else {
+        in_column(mut v, "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for tile in tiles { local_kpi_tile(mut v, look, tile, room) }
+        }
+    }
+}
+
+priv fn local_kpi_tile(mut v: ui.View<Msg>, look: Look, kpi: LocalKpi, wide: f32) {
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
+    in_column(mut v, kpi.key, ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+        v.describe(0u8, "${kpi.label}: ${kpi.val}, ${kpi.sub}")
+        words(mut v, "lbl", kpi.label, TEXT, 12.0, look.ink_3)
+        cut(mut v, "val", kpi.val, std.f32.max(24.0, wide - 28.0), TITLE, 22.0, kpi.ink)
+        cut(mut v, "sub", kpi.sub, std.f32.max(24.0, wide - 28.0), TEXT, 12.0, look.ink_3)
+    }
+}
+
+priv fn local_map_card(s: Studio, mut v: ui.View<Msg>, grid: SeoLocalGridView, n: u64, room: f32) {
+    let look = s.look
+    let pad: f32 = if room < 380.0 { 14.0 } else { 20.0 }
+    let inner = std.f32.max(160.0, room - 2.0 * pad)
+    let show_ew = inner >= 260.0
+    let map_side = std.f32.max(140.0, std.f32.min(if show_ew { inner - 36.0 } else { inner }, 420.0))
+    let (sel_r, sel_c) = selected_local_coord(s, grid)
+    let center = n / 2
+    let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 16.0 })
+
+    v.spacer("before-map", .Fill, .Fixed(14.0))
+    in_column(mut v, "local-grid-card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.all(pad) }) { mut v =>
+        in_row(mut v, "map-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            words(mut v, "title", "Neighborhood rank map", STRONG, 15.0, look.ink)
+            v.space()
+            words(mut v, "hint", "Click a pin to inspect", TEXT, 12.0, look.ink_3)
+        }
+
+        // Vector map stage with N/S/E/W compass labels, concentric radar rings, and clickable 7-band pins.
+        in_column(mut v, "compass-col", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            words(mut v, "north", "N", STRONG, 10.5, look.ink_3)
+            in_row(mut v, "compass-mid", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                if show_ew { words(mut v, "west", "W", STRONG, 10.5, look.ink_3) }
+                local_map_stage(mut v, look, grid, n, map_side, sel_r, sel_c)
+                if show_ew { words(mut v, "east", "E", STRONG, 10.5, look.ink_3) }
+            }
+            words(mut v, "south", "S", STRONG, 10.5, look.ink_3)
+        }
+
+        // Selected pin inspector bar.
+        line(mut v, "insp-rule", look)
+        local_pin_inspector(mut v, look, grid, sel_r, sel_c, center, inner)
+
+        // 7-band legend strip.
+        line(mut v, "leg-rule", look)
+        local_band_legend(mut v, look, grid, inner)
+    }
+}
+
+priv fn local_map_mesh(mut v: ui.View<Msg>, look: Look, n: u64, map_side: f32, cell: f32, center: u64) {
+    let grid_ink = look.line
+    let diag_ink = look.line_strong.with_alpha(0.45)
+    v.canvas_static("mesh", ui.Size { w: map_side, h: map_side }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.0, ..ui.canvas.StrokeStyle.plain(grid_ink) }
+        for i in 0..n {
+            let pos = (i.to_f32() + 0.5) * cell
+            c.line(ui.canvas.Pt.new(pos, 0.0), ui.canvas.Pt.new(pos, map_side), st)
+            c.line(ui.canvas.Pt.new(0.0, pos), ui.canvas.Pt.new(map_side, pos), st)
+        }
+        let mid_px = (center.to_f32() + 0.5) * cell
+        let dash = ui.canvas.StrokeStyle { width: 1.0, ink: diag_ink, dash_period: 6.0, dash_duty: 0.5, caps: ui.CAP_DASH }
+        c.line(ui.canvas.Pt.new(mid_px, 0.0), ui.canvas.Pt.new(mid_px, map_side), dash)
+        c.line(ui.canvas.Pt.new(0.0, mid_px), ui.canvas.Pt.new(map_side, mid_px), dash)
+    }
+}
+
+priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, n: u64, map_side: f32, sel_r: u64, sel_c: u64) {
+    let cell = map_side / n.to_f32()
+    let pin_d = std.f32.clamp(cell * 0.62, 20.0, 44.0)
+    let ring_d = std.f32.min(cell - 2.0, pin_d + 6.0)
+    let halo_d = std.f32.min(cell, pin_d + 10.0)
+    let pin_pt: f32 = if n >= 7 || pin_d < 26.0 { 10.5 } else if n >= 5 || pin_d < 34.0 { 12.0 } else { 13.5 }
+    let center = n / 2
+    let inner_ring = map_side * 0.44
+    let outer_ring = map_side * 0.80
+    let map_shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 14.0, clip_children: true })
+
+    in_stack(mut v, "map-stage", ui.Box { style: map_shape, w: .Fixed(map_side), h: .Fixed(map_side) }) { mut v =>
+        local_map_mesh(mut v, look, n, map_side, cell, center)
+        in_row(mut v, "radar-outer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.rect("ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.line_strong.with_alpha(0.45)), border_w: 1.0 }), w: .Fixed(outer_ring), h: .Fixed(outer_ring) })
+        }
+        in_row(mut v, "radar-inner", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.rect("ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.line_strong.with_alpha(0.55)), border_w: 1.0 }), w: .Fixed(inner_ring), h: .Fixed(inner_ring) })
+        }
+        in_column(mut v, "pins", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for r in 0..n {
+                in_row(mut v, "row-$r", ui.Box { w: .Fill, h: .Fixed(cell) }) { mut v =>
+                    for c in 0..n {
+                        let pt = pin_at(grid, r, c)
+                        let rank: Option<u64> = if pt is .Some(p) { p.rank } else { .None }
+                        let band = normalized_band(if pt is .Some(p) { p.band } else { "21+" }, rank)
+                        let comp: Option<str> = if pt is .Some(p) { p.top_competitor.clone() } else { .None }
+                        let bl = local_band_look(look, band)
+                        let is_center = r == center && c == center
+                        let is_selected = r == sel_r && c == sel_c
+                        in_stack(mut v, "pin-$r-$c", ui.Box { w: .Fixed(cell), h: .Fixed(cell) }) { mut v =>
+                            v.on_click(.Choose { what: LOCAL_PIN_KEY, text: pin_coord_key(r, c) })
+                            v.describe(if is_selected { ui.SELECTED } else { 0u8 }, pin_spoken(r, c, is_center, rank, band, comp))
+                            if is_center {
+                                let store_ring = if look.light == .Day { hex(DAY) } else { hex(GO) }
+                                in_row(mut v, "storefront-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    v.decorative()
+                                    v.rect("storefront-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(store_ring), border_w: 2.0 }), w: .Fixed(halo_d), h: .Fixed(halo_d) })
+                                }
+                            }
+                            if is_selected {
+                                in_row(mut v, "selected-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    v.decorative()
+                                    v.rect("selected-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.ink), border_w: 2.0 }), w: .Fixed(ring_d), h: .Fixed(ring_d) })
+                                }
+                            }
+                            let disc = v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 })
+                            in_row(mut v, "disc-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                in_row(mut v, "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
+                                    words(mut v, "rank", local_pin_label(rank), STRONG, pin_pt, bl.ink)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn local_pin_inspector(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, row: u64, col: u64, center: u64, inner: f32) {
+    let pt = pin_at(grid, row, col)
+    let rank: Option<u64> = if pt is .Some(p) { p.rank } else { .None }
+    let band = normalized_band(if pt is .Some(p) { p.band } else { "21+" }, rank)
+    let comp: Option<str> = if pt is .Some(p) { p.top_competitor.clone() } else { .None }
+    let bl = local_band_look(look, band)
+    let is_center = row == center && col == center
+    let coord_label = if is_center { "Row ${row + 1}, Col ${col + 1} · Storefront center" } else { "Row ${row + 1}, Col ${col + 1}" }
+    let rank_pill = match rank {
+        .Some(r) if r >= 1 && r <= 20 => "Rank #$r · Band $band"
+        _ => "Unranked · Band 21+"
+    }
+    let comp_line = if comp is .Some(name) && !name.trim().is_empty() { "Top competitor: ${name.trim()}" } else { "No competitor recorded for this pin." }
+
+    in_column(mut v, "pin-inspector", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 }), w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+        if inner >= 340.0 {
+            in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                words(mut v, "coord", coord_label, STRONG, 13.5, look.ink)
+                v.space()
+                in_row(mut v, "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    words(mut v, "is", rank_pill, STRONG, 11.5, bl.ink)
+                }
+            }
+        } else {
+            words(mut v, "coord", coord_label, STRONG, 13.5, look.ink)
+            in_row(mut v, "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                words(mut v, "is", rank_pill, STRONG, 11.5, bl.ink)
+            }
+        }
+        paragraph(mut v, "competitor", comp_line, look.ink_2)
+    }
+}
+
+priv fn local_band_legend(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView, inner: f32) {
+    let counts = band_counts(grid)
+    let wides: Vec<f32> = []
+    for (b, n) in counts {
+        let label = if n > 0 { "$b ($n)" } else { b.clone() }
+        wides.push(16.0 + v.measure_text(label, ui.Font.sized(12.0, TEXT)))
+    }
+    wrapped(mut v, "band-legend", wides, 12.0, 6.0, inner) { mut v, i =>
+        let (b, n) = counts[i]
+        let bl = local_band_look(look, b)
+        let label = if n > 0 { "$b ($n)" } else { b.clone() }
+        in_row(mut v, "band-$b", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
+            v.rect("swatch", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 }), w: .Fixed(10.0), h: .Fixed(10.0) })
+            words(mut v, "lbl", label, TEXT, 12.0, look.ink_3)
+        }
+    }
+}

@@ -28,7 +28,8 @@ priv fn written(u: std.url.Url, keep_tracking: bool) -> str {
         if part == "" { continue }
         let at = ground.text.place(part, "=") ?? part.len()
         let name = plain(part[0..at].clone())
-        if !keep_tracking && (name.starts_with("utm_") || TRACKING.any({ t => t == name })) { continue }
+        let low = std.text.ascii_lower_str(name)
+        if !keep_tracking && (low.starts_with("utm_") || TRACKING.any({ t => t == low })) { continue }
         params.push((name, plain(part[std.num.min(at + 1, part.len())..part.len()].clone())))
     }
     let order = [i for i in 0..params.len()]
@@ -72,10 +73,19 @@ pub fn key(address: str) -> str {
 }
 pub fn same_page(a: str, b: str) -> bool { key(a) == key(b) }
 
+/// Cloudflare and Shopify hosting/utility routes that are never real content pages.
+pub fn is_utility_route(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    low == "/cdn-cgi" || low.starts_with("/cdn-cgi/")
+        || low == "/customer_authentication" || low.starts_with("/customer_authentication/")
+        || low == "/discount" || low.starts_with("/discount/")
+        || low == "/password" || low.starts_with("/password/")
+}
+
 /// Pictures, files and the traps of the hosting are not pages to read.
 pub fn is_page(address: str) -> bool {
     let .Some(u) = read(address) else { return false }
-    if u.path.starts_with("/cdn-cgi/") { return false }
+    if is_utility_route(u.path) { return false }
     let last = u.path.split("/")
     let name = last[last.len() - 1].split(".")
     name.len() < 2 || !NOT_A_PAGE.contains(" ${std.text.ascii_lower_str(name[name.len() - 1])} ")

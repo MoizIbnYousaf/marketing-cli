@@ -1,0 +1,134 @@
+namespace core.seo
+
+fn make_daily_series(start: str, values: [f64]) -> Vec<DailyOrganicPoint> {
+    let out: Vec<DailyOrganicPoint> = []
+    for i in 0..values.len() {
+        out.push(DailyOrganicPoint { date: core.days.add(start, i.to_i64()), clicks_or_sessions: values[i], impressions: .None, users: .None })
+    }
+    out
+}
+
+test "hysteresis never treats omitted GSC dates as zero" {
+    // 21 days of 20 clicks/day (140/week), then drop 2 days completely from the input (omitted dates!)
+    let full = make_daily_series("2026-01-01", [
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+    ])
+    // Remove 2026-01-18 and 2026-01-19 (if treated as 0, week would plunge from 140 to 100, >25% and >25 clicks!)
+    let gapped = [p.clone() for p in full if p.date != "2026-01-18" && p.date != "2026-01-19"]
+    let ev = evaluate_search_alerts(initial_search_alert_state(), gapped)
+    assert ev.state.state == .Watching && ev.emitted.is_empty() && ev.skipped_incomplete_days > 0
+}
+
+test "hysteresis transitions Watching -> Pending -> Active -> Recovering -> Watching and suppresses 1-day blips" {
+    // Build a series where:
+    // Days 0..13 (2026-01-01..14): 20/day -> week=140
+    // Day 14 (2026-01-15): drops sharply (total cur_week = 100 vs prev 140 -> -40 >= max(25, 35)) -> Pending
+    // Day 15 (2026-01-16): rebounds immediately (cur_week = 140) -> back to Watching, ZERO alerts!
+    let blip = make_daily_series("2026-01-01", [
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        // Next 7 days: drop only on day 14? Wait: rolling 7d sums 7 days, so put low values for 4 days then jump back!
+        // To test single-day rolling decline: days 7..13 = [20,20,20,20,20,20,20] (140).
+        // Day 14: 0 (cur_week 8..14 = 120, -20 no). Day 15: 0 (cur_week 9..15 = 100, -40 >= 35 -> Pending!).
+        // Day 16: 60 (cur_week 10..16 = 140 -> back to Watching!).
+        0.0, 0.0, 60.0
+    ])
+    let (s1, e1, ok1) = step_search_alert(initial_search_alert_state(), blip, "2026-01-16")
+    assert ok1 && s1.state == .Pending && e1.is_empty()
+    let (s2, e2, ok2) = step_search_alert(s1, blip, "2026-01-17")
+    assert ok2 && s2.state == .Watching && e2.is_empty()
+
+    // Full 4-state lifecycle with mid-recovery dip back to Active (no duplicate Decline alert):
+    // Days 0..13 (Jan 1..14): 20/day (140/wk)
+    // Days 14..17 (Jan 15..18): 0/day -> Jan 16 cur_week=100 (Pending), Jan 17 cur_week=80 (Active + Decline!), Jan 18 cur_week=60 (still Active, no dup)
+    // Day 18 (Jan 19): 80 -> cur_week (Jan 13..19) = 20+20+0+0+0+0+80 = 120 vs baseline 140 (-20 < 35 -> Recovering!)
+    // Day 19 (Jan 20): 0 -> cur_week (Jan 14..20) = 20+0+0+0+0+80+0 = 100 vs baseline 140 (-40 >= 35 -> back to Active, NO duplicate Decline!)
+    // Day 20 (Jan 21): 40 -> cur_week (Jan 15..21) = 0+0+0+0+80+0+40 = 120 (-20 < 35 -> Recovering!)
+    // Day 21 (Jan 22): 20 -> cur_week (Jan 16..22) = 0+0+0+80+0+40+20 = 140 (0 < 35 -> Watching + Recovered!)
+    let lifecycle = make_daily_series("2026-01-01", [
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0
+        0.0, 0.0, 0.0, 0.0
+        80.0, 0.0, 40.0, 20.0
+    ])
+    let ev = evaluate_search_alerts(initial_search_alert_state(), lifecycle)
+    assert ev.state.state == .Watching
+    assert ev.emitted.len() == 2 && ev.emitted[0].kind == .Decline && ev.emitted[0].date == "2026-01-17"
+    assert ev.emitted[1].kind == .Recovered && ev.emitted[1].date == "2026-01-22"
+}
+
+test "hysteresis enforces min 50 baseline and max(25, 25%) drop thresholds" {
+    // Baseline 42 (< 50) dropping to 0 (100% drop) -> MUST NOT fire Decline
+    let low_base = make_daily_series("2026-01-01", [
+        6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0
+        6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ])
+    let ev_low = evaluate_search_alerts(initial_search_alert_state(), low_base)
+    assert ev_low.state.state == .Watching && ev_low.emitted.is_empty()
+
+    // Baseline 70 (>= 50), drop to 50 (-20 clicks = 28.6%, >= 25% but < 25 clicks!) -> MUST NOT fire
+    let small_abs = make_daily_series("2026-01-01", [
+        10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0
+        10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0
+        7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 8.0
+    ])
+    let ev_abs = evaluate_search_alerts(initial_search_alert_state(), small_abs)
+    assert ev_abs.state.state == .Watching && ev_abs.emitted.is_empty()
+
+    // Baseline 210 (>= 50), drop to 168 (-42 clicks = 20%, >= 25 clicks but < 25%!) -> MUST NOT fire
+    let small_pct = make_daily_series("2026-01-01", [
+        30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0
+        30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0
+        24.0, 24.0, 24.0, 24.0, 24.0, 24.0, 24.0
+    ])
+    let ev_pct = evaluate_search_alerts(initial_search_alert_state(), small_pct)
+    assert ev_pct.state.state == .Watching && ev_pct.emitted.is_empty()
+}
+
+test "win alerts require beating all 3 prior weeks and enforce 28-day cooldown plus disk persistence" {
+    // 3 prior weeks: 10/day (70), 10/day (70), 10/day (70).
+    // Week 4 (Jan 22..28): jumps to 20/day (140 > all 3 prior weeks, +70 >= max(25, 17.5)) -> Win on Jan 26!
+    // Week 5..7: keeps climbing to 40/day -> MUST NOT fire second Win during 28-day cooldown.
+    // Day >= 28 after first Win: surges to 80/day -> emits second Win!
+    let vals: Vec<f64> = []
+    for _ in 0..21u64 { vals.push(10.0) }
+    for _ in 0..7u64 { vals.push(20.0) }
+    for _ in 0..21u64 { vals.push(30.0) }
+    for _ in 0..14u64 { vals.push(60.0) }
+    let series = make_daily_series("2026-01-01", vals)
+
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-alerts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Dry run writes nothing
+        let dry = update_search_alerts(root, series, true)?
+        assert !core.disk.exists("$root/.seo/search-alerts.json")
+        assert dry.emitted.len() == 2 && dry.emitted[0].kind == .Win && dry.emitted[1].kind == .Win
+        assert core.days.between(dry.emitted[0].date, dry.emitted[1].date) >= 28
+
+        // Real run persists .seo/search-alerts.json, and re-running with same series emits 0 duplicates
+        let saved = update_search_alerts(root, series, false)?
+        assert core.disk.exists("$root/.seo/search-alerts.json") && saved.emitted.len() == 2
+        let loaded = load_search_alert_state(root)?
+        assert loaded.last_win_at == saved.state.last_win_at && loaded.history.len() == 2
+        let rerun = update_search_alerts(root, series, false)?
+        assert rerun.emitted.is_empty() && rerun.evaluated_days == 0
+    }
+}
+
+test "rebounding from a dip without beating week -2 does not emit a false Win alert" {
+    // Week -3: 140, Week -2: 210 (high!), Week -1: 140, Current: 189 (+35% vs Week -1, but < Week -2!)
+    let vals: Vec<f64> = []
+    for _ in 0..7u64 { vals.push(20.0) }
+    for _ in 0..7u64 { vals.push(30.0) }
+    for _ in 0..7u64 { vals.push(20.0) }
+    for _ in 0..7u64 { vals.push(27.0) }
+    let series = make_daily_series("2026-01-01", vals)
+    let (next, emitted, ok) = step_search_alert(initial_search_alert_state(), series, "2026-01-28")
+    assert ok && next.state == .Watching && emitted.is_empty()
+}

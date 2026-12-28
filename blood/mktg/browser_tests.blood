@@ -1,0 +1,165 @@
+/// Deterministic offline tests for `mktg browser` (`check-update`, `doctor` online/offline, and `update --latest`).
+namespace mktg.browser
+
+struct StubHit {
+    url_part: str
+    status: u16
+    body: Vec<u8>
+}
+
+shareable service StubGitHub {
+    fn respond(url: str) -> Option<(u16, Vec<u8>)>
+}
+
+layer StubGitHub.Routes(routes: Vec<StubHit>): StubGitHub {
+    fn respond(url: str) -> Option<(u16, Vec<u8>)> {
+        for r in routes {
+            if url.contains(r.url_part) { return .Some((r.status, r.body.clone())) }
+        }
+        .None
+    }
+}
+
+layer Line.StubGitHub: core.calls.Line needs { StubGitHub } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let .Some((status, body)) = StubGitHub.respond(r.url) else {
+            fail .NotSent { why: "offline stub" }
+        }
+        ground.web.Answer { status, headers: [], body }
+    }
+}
+
+priv fn make_call(cwd: str, words: Vec<str>, flags: Vec<str> = [], dry: bool = false) -> mktg.call.Call {
+    let f: Map<str, Vec<str>> = Map.new()
+    for name in flags { f.insert(name.clone(), ["true"]) }
+    mktg.call.Call {
+        shared: mktg.call.Shared { json: true, color: false, dry, cwd: cwd.clone(), argv: [] }
+        words: words.clone(), flags: f
+    }
+}
+
+priv fn release_json(tag: str, asset_name: str, digest_opt: Option<str>, sums_url: Option<str>) -> Vec<u8> {
+    let dig = if digest_opt is .Some(d) { ",\"digest\":\"sha256:$d\"" } else { "" }
+    let sums = if sums_url is .Some(u) { ",{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"$u\"}" } else { "" }
+    std.bytes.of_str("{\"tag_name\":\"$tag\",\"assets\":[{\"name\":\"$asset_name\",\"browser_download_url\":\"https://github.com/context-dot-dev/blood-browser/releases/download/$tag/$asset_name\"$dig}$sums]}")
+}
+
+test "parse_sha256_sums and parse_latest_release extract tag, asset URL, digest, and checksums URL" {
+    let hex = "2d508b1d5e221196461ce174948debb32d02461e9aff038a359c37355ff5b34b"
+    assert parse_sha256_sums("$hex  blood-browser-macos-arm64.gz\n", "blood-browser-macos-arm64.gz") == .Some(hex.clone())
+    assert parse_sha256_sums("$hex *dist/blood-browser-linux-x64.gz\n", "blood-browser-linux-x64.gz") == .Some(hex.clone())
+    assert parse_sha256_sums("not-a-hash  blood-browser-macos-arm64.gz\n", "blood-browser-macos-arm64.gz") is .None
+
+    let body = std.text.from_utf8_lossy(release_json("v0.2.0", "blood-browser-macos-arm64.gz", .Some(hex.clone()), .Some("https://github.com/context-dot-dev/blood-browser/releases/download/v0.2.0/SHA256SUMS.txt")))
+    let .Some(rel) = parse_latest_release(body, .Some(.MacosArm64)) else { assert false; return }
+    assert rel.tag == "v0.2.0" && rel.version == "0.2.0" && rel.asset_sha256 == .Some(hex) && rel.checksums_url is .Some(_)
+}
+
+test "mktg browser check-update and doctor report upstream updates online and skip gracefully offline" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, std.sys.FsSys, mktg.inside.Files, core.Stock.None, core.calls.Kept } {
+        let target = core.blood_browser_install.host_target() ?? .MacosArm64
+        assert target.id() != ""
+        let tmp = std.r#test.TempDir.with_prefix("bb-check-update")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let rel_body = release_json("v0.2.0", target.asset(), .None, .None)
+
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin")])?), mktg.place.At(.None, "$home/mktg", "", "") } {
+            // Offline (Line.Cut): doctor omits online fields and check-update exits cleanly with checked_online: false.
+            provide { core.calls.Line.Cut } {
+                let doc_off = run(make_call(home, ["doctor"]))?
+                let dv_off = ground.js.parse(doc_off.json)?
+                assert core.shape.said(dv_off, "health") == "missing" && dv_off.get_view("update_available") is .None && dv_off.get_view("latest_tag") is .None
+                let cu_off = run(make_call(home, ["check-update"]))?
+                let cv_off = ground.js.parse(cu_off.json)?
+                assert !core.shape.yes(cv_off, "checked_online") && core.shape.text(cv_off, "latest_tag") is .None
+            }
+
+            // Online (StubGitHub returning v0.2.0): both check-update and doctor surface update_available + latest_tag + upgrade_command.
+            provide { StubGitHub.Routes([StubHit { url_part: "/releases/latest", status: 200, body: rel_body }]) } {
+                provide { Line.StubGitHub } {
+                    let cu_on = run(make_call(home, ["check-update"]))?
+                    let cv_on = ground.js.parse(cu_on.json)?
+                    assert core.shape.yes(cv_on, "checked_online") && core.shape.yes(cv_on, "update_available")
+                    assert core.shape.said(cv_on, "latest_tag") == "v0.2.0"
+                    assert core.shape.said(cv_on, "upgrade_command") == "mktg browser update --latest"
+
+                    let doc_on = run(make_call(home, ["doctor"]))?
+                    let dv_on = ground.js.parse(doc_on.json)?
+                    assert core.shape.yes(dv_on, "update_available") && core.shape.said(dv_on, "latest_tag") == "v0.2.0"
+                    assert core.shape.said(dv_on, "upgrade_command") == "mktg browser update --latest"
+                }
+            }
+        }
+    }
+}
+
+test "mktg browser update --latest verifies SHA-256 when published, warns + checks --version when absent, and refuses broken binaries" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, std.sys.FsSys, mktg.inside.Files, core.Stock.None, core.calls.Kept } {
+        let target = core.blood_browser_install.host_target() ?? .MacosArm64
+        assert target.id() != ""
+        let tmp = std.r#test.TempDir.with_prefix("bb-update-latest")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+
+        let script_020 = "#!/bin/sh\nif [ \"$$1\" = \"--version\" ]; then echo 'blood-browser 0.2.0'; exit 0; fi\nexit 0\n"
+        let gz_020 = std.compress.gzip.compress(std.bytes.of_str(script_020))
+        let sha_020 = ground.hash.sha256(gz_020)
+
+        let script_021 = "#!/bin/sh\nif [ \"$$1\" = \"--version\" ]; then echo 'blood-browser 0.2.1'; exit 0; fi\nexit 0\n"
+        let gz_021 = std.compress.gzip.compress(std.bytes.of_str(script_021))
+
+        let script_bad = "#!/bin/sh\nexit 1\n"
+        let gz_bad = std.compress.gzip.compress(std.bytes.of_str(script_bad))
+
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin")])?), mktg.place.At(.None, "$home/mktg", "", "") } {
+            // 1. With SHA256SUMS.txt published: verifies SHA-256 and installs atomically with verifiedSha256: true.
+            let sums_url = "https://github.com/context-dot-dev/blood-browser/releases/download/v0.2.0/SHA256SUMS.txt"
+            let routes_verified: Vec<StubHit> = [
+                StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.0", target.asset(), .None, .Some(sums_url)) }
+                StubHit { url_part: "SHA256SUMS.txt", status: 200, body: std.bytes.of_str("$sha_020  ${target.asset()}\n") }
+                StubHit { url_part: target.asset(), status: 200, body: gz_020 }
+            ]
+            provide { StubGitHub.Routes(routes_verified) } {
+                provide { Line.StubGitHub } {
+                    let dry = run(make_call(home, ["update"], ["--latest"], true))?
+                    let dv = ground.js.parse(dry.json)?
+                    assert core.shape.yes(dv, "dryRun") && core.shape.yes(dv, "verifiedSha256") && core.shape.said(dv, "sha256") == sha_020
+
+                    let done = run(make_call(home, ["update"], ["--latest"], false))?
+                    let v = ground.js.parse(done.json)?
+                    assert core.shape.said(v, "version") == "0.2.0" && core.shape.yes(v, "verifiedSha256") && core.shape.text(v, "warning") is .None
+                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.0")
+                }
+            }
+
+            // 2. Without checksum asset: warns explicitly, checks --version, and installs atomically with verifiedSha256: false.
+            let routes_unverified: Vec<StubHit> = [
+                StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.1", target.asset(), .None, .None) }
+                StubHit { url_part: target.asset(), status: 200, body: gz_021 }
+            ]
+            provide { StubGitHub.Routes(routes_unverified) } {
+                provide { Line.StubGitHub } {
+                    let done = run(make_call(home, ["update"], ["--latest"], false))?
+                    let v = ground.js.parse(done.json)?
+                    assert core.shape.said(v, "version") == "0.2.1" && !core.shape.yes(v, "verifiedSha256")
+                    assert core.shape.said(v, "warning").contains("did not publish a SHA-256 checksum")
+                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.1")
+                }
+            }
+
+            // 3. Broken binary failing --version is refused BEFORE renaming and leaves v0.2.1 untouched.
+            let routes_broken: Vec<StubHit> = [
+                StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.2", target.asset(), .None, .None) }
+                StubHit { url_part: target.asset(), status: 200, body: gz_bad }
+            ]
+            provide { StubGitHub.Routes(routes_broken) } {
+                provide { Line.StubGitHub } {
+                    let failed = try run(make_call(home, ["update"], ["--latest"], false))
+                    assert failed is .Err(r) && r.code == "CORRUPT_ARCHIVE"
+                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.1")
+                }
+            }
+        }
+    }
+}

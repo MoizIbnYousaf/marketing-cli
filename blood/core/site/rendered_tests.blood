@@ -1,0 +1,190 @@
+namespace core.site.rendered
+
+layer Names: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        match host {
+            "public.example" => ["93.184.216.34"]
+            "private-dns.example" => ["10.0.0.8"]
+            "meta-dns.example" => ["169.254.169.254"]
+            "empty.example" => []
+            _ => fail .NotFound { host: host.clone() }
+        }
+    }
+}
+
+priv fn fake_browser_with(dir: str, name: str, shebang: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/$name"
+    ground.files.write_whole(path, "#!$shebang\n$body\n")?
+    // Make fake browser executable for spawn_io; exit code is validated by launch behavior.
+    let _chmod = ground.programs.run("/bin/chmod", ["755", path.clone()], 5_000, .None)
+    path
+}
+priv fn fake_browser(dir: str, name: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    fake_browser_with(dir, name, "/bin/sh", body)?
+}
+
+test "rendered SSRF guard blocks private, loopback, metadata, and non-http schemes while permitting explicit own local host" {
+    provide { Names } {
+        assert check_render_target("https://public.example/", .None) is .Ok(_)
+        for bad in [
+            "http://127.0.0.1:8080/", "http://localhost:3000/", "http://169.254.169.254/latest/meta-data/"
+            "http://metadata.google.internal/", "https://private-dns.example/", "https://meta-dns.example/"
+            "https://empty.example/", "https://missing.example/", "file:///etc/passwd", "chrome://version"
+        ] {
+            assert check_render_target(bad, .None) is .Err(_)
+        }
+        // Explicit `own` permits that exact local host:port, never another port or cloud metadata.
+        assert check_render_target("http://127.0.0.1:4321/app", .Some("127.0.0.1:4321")) is .Ok(_)
+        assert check_render_target("http://127.0.0.1:4322/app", .Some("127.0.0.1:4321")) is .Err(_)
+        assert check_render_target("http://169.254.169.254/", .Some("169.254.169.254")) is .Err(_)
+        assert check_render_target("https://meta-dns.example/", .Some("meta-dns.example")) is .Err(_)
+
+        let cache: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        assert is_allowed_subrequest("data:image/png;base64,AA==", .None, mut cache)
+        assert is_allowed_subrequest("blob:https://public.example/1", .None, mut cache)
+        assert is_allowed_subrequest("https://public.example/app.js", .None, mut cache)
+        assert !is_allowed_subrequest("http://169.254.169.254/latest", .None, mut cache)
+        assert !is_allowed_subrequest("file:///etc/hosts", .None, mut cache)
+    }
+}
+
+test "compare_raw_and_rendered proves JS-only title, h1, canonical, meta description, JSON-LD, and word gaps" {
+    provide { std.os.Libc, ground.text.Icu, ground.cmem.CMemory, ground.hash.CommonCrypto } {
+        let raw_spa = core.site.page.read("<div id=\"root\"></div><script src=\"/app.js\"></script>", "https://public.example/", [])
+        assert raw_spa.empty
+        let dom = RenderedDom {
+            url: "https://public.example/"
+            template: "/"
+            title: "Harbor Coffee Roasters"
+            h1: "Freshly Roasted Coffee"
+            canonical: .Some("https://public.example/")
+            meta_description: "Small-batch specialty coffee shipped weekly."
+            json_ld_types: ["Organization", "Product"]
+            word_count: 185
+            cwv: CwvMetrics { lcp_ms: .Some(920.0), cls: .Some(0.02), ttfb_ms: .Some(110.0), transfer_bytes: 42_000 }
+        }
+        let gaps = compare_raw_and_rendered(raw_spa, dom)
+        let kinds: Vec<str> = [g.kind.clone() for g in gaps]
+        for expected in ["title", "h1", "meta_description", "canonical", "json_ld", "words"] {
+            assert kinds.contains(expected)
+        }
+        assert is_js_dependent(.Some(raw_spa), dom, gaps)
+
+        // Identical SSR page produces zero gaps.
+        let raw_ssr = core.site.page.read(
+            "<head><title>Harbor Coffee Roasters</title><meta name=\"description\" content=\"Small-batch specialty coffee shipped weekly.\"><link rel=\"canonical\" href=\"https://public.example/\"><script type=\"application/ld+json\">{\"@type\":\"Organization\"}</script></head><body><h1>Freshly Roasted Coffee</h1><p>${"coffee ".repeat(180)}</p></body>"
+            "https://public.example/"
+            []
+        )
+        let ssr_dom = RenderedDom {
+            url: "https://public.example/"
+            template: "/"
+            title: "Harbor Coffee Roasters"
+            h1: "Freshly Roasted Coffee"
+            canonical: .Some("https://public.example/")
+            meta_description: "Small-batch specialty coffee shipped weekly."
+            json_ld_types: ["Organization"]
+            word_count: 183
+        }
+        let ssr_gaps = compare_raw_and_rendered(raw_ssr, ssr_dom)
+        assert ssr_gaps.is_empty() && !is_js_dependent(.Some(raw_ssr), ssr_dom, ssr_gaps)
+    }
+}
+
+test "rendered auditor degrades gracefully when Chromium is absent, dies, times out, or speaks nonsense" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.hash.CommonCrypto } {
+        provide { Names } {
+            let tmp = std.r#test.TempDir.with_prefix("rendered-fail")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            std.sys.Fs.create_dir("${tmp.path()}/own")?
+            let sample = [core.site.template.SelectedPage { url: "https://public.example/", template: "/", cluster_size: 1, is_homepage: true }]
+            let empty_raw: std.BTreeMap<str, core.site.page.Page> = std.BTreeMap.new()
+
+            // Absent browser (`MKTG_BROWSER=none`) returns status unavailable, never crashes.
+            let none_env = std.sys.EnvMap.from([("MKTG_BROWSER", "none"), ("TMPDIR", "${tmp.path()}/own")])?
+            provide { std.sys.Env.Fixed(none_env) } {
+                let res = audit_sample(sample, empty_raw, .None, 1_000)
+                assert res.status == "unavailable" && res.pages.is_empty()
+                assert audit_one("https://public.example/", .None, .None, 1_000) is .None
+            }
+
+            // Crashing, timing-out, or corrupt-JSON browser leaves zero temp dirs and returns unavailable.
+            for (name, script) in [
+                ("dies", "exit 1")
+                ("silent", "sleep 60")
+                ("nonsense", "printf 'not-json\\0' >&4; sleep 60")
+            ] {
+                let bin = fake_browser(tmp.path(), name, script)?
+                let env = std.sys.EnvMap.from([("MKTG_BROWSER", bin), ("TMPDIR", "${tmp.path()}/own")])?
+                provide { std.sys.Env.Fixed(env) } {
+                    let res = audit_sample(sample, empty_raw, .None, 400)
+                    assert res.status == "unavailable" && res.pages.is_empty()
+                    assert core.disk.names_or_none("${tmp.path()}/own").is_empty()
+                }
+            }
+        }
+    }
+}
+
+test "rendered auditor drives CDP pipe, enforces SSRF on Fetch.requestPaused, captures CWV/console/transfer, and detects JS gaps" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.hash.CommonCrypto, ground.text.Icu, ground.cmem.CMemory } {
+        provide { Names } {
+            let tmp = std.r#test.TempDir.with_prefix("rendered-cdp")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let log_file = "${tmp.path()}/fetch.log"
+            let cdp_script = """
+            LOG="$log_file"
+            while IFS= read -r -d '' line <&3; do
+              id=$$(printf '%s' "$$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+              case "$$line" in
+                *"Target.createBrowserContext"*) printf '{"id":%s,"result":{"browserContextId":"ctx-1"}}\\0' "$$id" >&4 ;;
+                *"Target.createTarget"*) printf '{"id":%s,"result":{"targetId":"tab-1"}}\\0' "$$id" >&4 ;;
+                *"Target.attachToTarget"*) printf '{"id":%s,"result":{"sessionId":"sess-1"}}\\0' "$$id" >&4 ;;
+                *"Page.navigate"*)
+                  printf '{"method":"Fetch.requestPaused","params":{"requestId":"r-meta","request":{"url":"http://169.254.169.254/latest/meta-data/"}}}\\0' >&4
+                  printf '{"method":"Fetch.requestPaused","params":{"requestId":"r-ok","request":{"url":"https://public.example/app.js"}}}\\0' >&4
+                  printf '{"method":"Runtime.consoleAPICalled","sessionId":"sess-1","params":{"type":"error","args":[{"value":"Hydration mismatch"}]}}\\0' >&4
+                  printf '{"method":"Network.loadingFinished","sessionId":"sess-1","params":{"encodedDataLength":14500}}\\0' >&4
+                  printf '{"id":%s,"result":{"frameId":"frame-1"}}\\0' "$$id" >&4
+                  printf '{"method":"Page.loadEventFired","sessionId":"sess-1","params":{}}\\0' >&4
+                  ;;
+                *"Fetch.failRequest"*) printf 'FAIL %s\\n' "$$line" >> "$$LOG" ;;
+                *"Fetch.continueRequest"*) printf 'CONT %s\\n' "$$line" >> "$$LOG" ;;
+                *"Page.createIsolatedWorld"*) printf '{"id":%s,"result":{"executionContextId":42}}\\0' "$$id" >&4 ;;
+                *"Runtime.evaluate"*)
+                  printf '{"id":%s,"result":{"result":{"value":{"title":"Harbor App","h1":"Welcome to Harbor","canonical":"https://public.example/","metaDescription":"Fresh coffee roasted daily","jsonLdTypes":["Organization","Store"],"wordCount":210,"lcpMs":780.5,"cls":0.012,"ttfbMs":95.2,"transferBytes":9200}}}}\\0' "$$id" >&4
+                  ;;
+                *) printf '{"id":%s,"result":{}}\\0' "$$id" >&4 ;;
+              esac
+            done
+            """
+            let bin = fake_browser_with(tmp.path(), "mock-cdp", "/bin/bash", cdp_script)?
+            let env = std.sys.EnvMap.from([("MKTG_BROWSER", bin), ("TMPDIR", tmp.path())])?
+            provide { std.sys.Env.Fixed(env) } {
+                let raw_spa = core.site.page.read("<div id=\"root\"></div><script src=\"/app.js\"></script>", "https://public.example/", [])
+                let raw_map: std.BTreeMap<str, core.site.page.Page> = std.BTreeMap.new()
+                raw_map.insert("https://public.example/", raw_spa)
+                let sample = [core.site.template.SelectedPage { url: "https://public.example/", template: "/", cluster_size: 1, is_homepage: true }]
+                let res = audit_sample(sample, raw_map, .None, 5_000)
+                assert res.status == "ok" && res.pages.len() == 1
+                let p = res.pages[0]
+                assert p.rendered.title == "Harbor App"
+                assert p.rendered.h1 == "Welcome to Harbor"
+                assert p.rendered.canonical == .Some("https://public.example/")
+                assert p.rendered.meta_description == "Fresh coffee roasted daily"
+                assert p.rendered.json_ld_types == ["Organization", "Store"].to_vec()
+                assert p.rendered.word_count == 210
+                assert p.rendered.cwv.lcp_ms == .Some(780.5)
+                assert p.rendered.cwv.cls == .Some(0.012)
+                assert p.rendered.cwv.ttfb_ms == .Some(95.2)
+                assert p.rendered.cwv.transfer_bytes == 14_500
+                assert p.rendered.console_errors == ["Hydration mismatch"].to_vec()
+                assert p.js_dependent && p.gaps.len() == 6
+
+                let log = std.sys.Fs.read_text(log_file)?
+                assert log.contains("FAIL") && log.contains("r-meta")
+                assert log.contains("CONT") && log.contains("r-ok")
+            }
+        }
+    }
+}

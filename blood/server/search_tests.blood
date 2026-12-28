@@ -90,3 +90,58 @@ test "one check of the site at a time, and only the person sends it to their own
         }
     }
 }
+
+test "Wave 2 SEO, AEO, and browser endpoints wire yes-gates, pagination, editorial HTML reports, local grids, and research log" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search-v013")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            assert said("seo.set", "{\"site\":\"harbor.example\",\"country\":\"US\"}", true, project).starts_with("200 ")
+
+            // seo.health accepts render + strict on dryRun (no crawl started) and live start.
+            let health_dry = said("seo.health", "{\"pages\":10,\"strict\":true,\"render\":true}", false, project, "?dryRun=true")
+            assert health_dry.starts_with("200 ") && health_dry.contains("\"dryRun\":true") && server.seo.Check.far() is .None
+            let health_live = said("seo.health", "{\"pages\":10,\"strict\":true,\"render\":true}", false, project)
+            assert health_live.starts_with("200 ") && health_live.contains("\"render\":true") && health_live.contains("\"strict\":true") && server.seo.Check.far() is .Some(_)
+            server.seo.Check.over(.None)
+
+            // seo.indexnow: setup works, and submit is strictly gated behind human yes for agents.
+            assert said("seo.indexnow", "{\"action\":\"setup\"}", false, project).starts_with("200 ")
+            let blocked_submit = said("seo.indexnow", "{\"action\":\"submit\",\"urls\":[\"https://harbor.example/\"]}", false, project)
+            assert blocked_submit.starts_with("403 ") && blocked_submit.contains("\"code\":\"NEEDS_YES\"")
+
+            // seo.local: save, grid, status, and dryRun scan preview work end-to-end.
+            let local_body = "{\"action\":\"save\",\"id\":\"downtown\",\"keyword\":\"coffee shop\",\"businessName\":\"Harbor Coffee\",\"centerLat\":43.65,\"centerLng\":-79.38,\"gridSize\":3,\"radiusKm\":2.0}"
+            assert said("seo.local", local_body, false, project).starts_with("200 ")
+            assert said("seo.local", "{\"action\":\"status\"}", false, project).contains("downtown")
+            assert said("seo.local", "{\"action\":\"grid\",\"id\":\"downtown\"}", false, project).contains("\"points\":")
+            assert said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project, "?dryRun=true").contains("\"totalPoints\":9")
+
+            // seo.report writes a self-contained HTML report into made/ and registers it in core.made.
+            let rep = said("seo.report", "{}", false, project)
+            assert rep.starts_with("200 ") && rep.contains("made/seo-report-") && core.made.list(project, []).made.any({ m => m.path.starts_with("made/seo-report-") })
+
+            // seo.research_log surfaces recorded SQLite entries and GET /api/seo includes research_count.
+            let _rec = core.seo.research_log.record(.{ kind: "audit", target: "https://harbor.example/", summary_json: "{\"ok\":true}", cost_cents: 0 })?
+            assert said("seo.research_log", "{\"kind\":\"audit\"}", false, project).contains("harbor.example")
+            let seo_get = call(http.TestReq.get("/api/seo?pages_offset=0&pages_limit=5").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
+            assert seo_get.contains("\"research_count\":1") && seo_get.contains("\"indexnow\":")
+
+            // GET /api/aeo includes claude_auto and aeo.fanout returns clean JSON.
+            let aeo_get = call(http.TestReq.get("/api/aeo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? ""
+            assert aeo_get.contains("\"claude_auto\":true")
+            assert said("aeo.fanout", "{\"limit\":10}", false, project).starts_with("200 ")
+
+            // browser.doctor answers calmly with pinnedVersion.
+            let doc = said("browser.doctor", "{}", false, project)
+            assert doc.starts_with("200 ") && doc.contains("\"pinnedVersion\":")
+        }
+    }
+}

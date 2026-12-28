@@ -264,7 +264,7 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             }
             // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
             ground.files.make_folder("$at/home/.config/rex", 0o777)?
-            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.12.1\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.13.0\"}]}}")?
             ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
@@ -273,5 +273,55 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
                 }
             }
         }
+    }
+}
+
+test "mktg browser, Wave 2 seo/aeo subcommands, and calm optional blood-browser doctor check" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("v013-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        ground.files.make_folder("$at/home", 0o777)?
+
+        // mktg browser doctor, install --dry-run, read --dry-run, and strict SSRF rejection.
+        let doc = said_with(at, package, ["browser", "doctor", "--json"])?
+        assert doc.exit == 0 && core.shape.said(doc.v, "health") == "missing" && core.shape.said(doc.v, "pinnedVersion") != ""
+
+        let inst = said_with(at, package, ["browser", "install", "--dry-run", "--json"])?
+        assert inst.exit == 0 && core.shape.yes(inst.v, "dryRun") && core.shape.said(inst.v, "sha256").len() == 64
+
+        let rd_dry = said_with(at, package, ["browser", "read", "https://example.com", "--dry-run", "--json"])?
+        assert rd_dry.exit == 0 && core.shape.yes(rd_dry.v, "dryRun") && core.shape.said(rd_dry.v, "url") == "https://example.com"
+
+        // Private/loopback/file URLs are strictly blocked even on --dry-run.
+        for bad_url in ["http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data", "file:///etc/passwd"] {
+            let blocked = said_with(at, package, ["browser", "read", bad_url.clone(), "--dry-run", "--json"])?
+            assert blocked.exit == 2 && blocked.code() == "INVALID_ARGS"
+        }
+
+        // Reading without blood-browser installed gives a clean MISSING_DEPENDENCY refusal with install hint.
+        let rd_miss = said_with(at, package, ["browser", "read", "https://example.com", "--json"])?
+        assert rd_miss.exit == 3 && rd_miss.code() == "MISSING_DEPENDENCY"
+
+        // Wave 2 SEO & AEO CLI subcommands answer cleanly in a fresh project.
+        assert said_with(at, package, ["seo", "set", "--input", "{\"site\":\"harbor.example\",\"country\":\"US\"}", "--json"])?.exit == 0
+        let rep = said_with(at, package, ["seo", "report", "--dry-run", "--json"])?
+        assert rep.exit == 0 && core.shape.yes(rep.v, "dryRun") && core.shape.said(rep.v, "path").starts_with("made/seo-report-")
+        assert said_with(at, package, ["seo", "alerts", "--json"])?.exit == 0
+        assert said_with(at, package, ["seo", "local", "status", "--json"])?.exit == 0
+        assert said_with(at, package, ["seo", "research-log", "--json"])?.exit == 0
+        assert said_with(at, package, ["aeo", "fanout", "--json"])?.exit == 0
+
+        // mktg browser check-update degrades gracefully when offline (Line.Cut).
+        let cu = said_with(at, package, ["browser", "check-update", "--json"])?
+        assert cu.exit == 0 && !core.shape.yes(cu.v, "checked_online") && core.shape.said(cu.v, "pinned_version") != ""
+
+        // mktg doctor stays calm: cli-blood-browser is reported as optional when missing.
+        let dr = said_with(at, package, ["doctor", "--json"])?
+        assert dr.exit == 0
+        let checks = core.shape.list(dr.v, "checks")
+        assert checks.any({ ch => core.shape.said(ch, "name") == "cli-blood-browser" && core.shape.said(ch, "status") == "optional" })
     }
 }

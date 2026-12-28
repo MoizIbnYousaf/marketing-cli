@@ -23,6 +23,36 @@ pub struct Aeo {
     busy: Option<str> = .None
     stopped: Vec<Stop> = []
     trouble: Option<str> = .None
+    /// Open-SEO AEO additive fields (all default cleanly when omitted).
+    trend: Option<AeoTrendView> = .None
+    fanout: Vec<AeoFanoutRow> = []
+    ownership: Option<AeoOwnershipView> = .None
+    claude_auto: bool = false
+}
+
+@derive(std.Json)
+pub struct AeoTrendView {
+    status: str = ""
+    coverage: f64 = 0.0
+    matched_cells: u64 = 0
+    named_delta: Option<f64> = .None
+    cited_delta: Option<f64> = .None
+    recommended_delta: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct AeoFanoutRow {
+    query: str = ""
+    count: u64 = 0
+    engines: Vec<str> = []
+}
+
+@derive(Copy, std.Json)
+pub struct AeoOwnershipView {
+    own: u64 = 0
+    competitor: u64 = 0
+    other: u64 = 0
+    gap_count: u64 = 0
 }
 
 @derive(std.Json)
@@ -124,6 +154,7 @@ pub struct Reply {
     names: Vec<Name>
     /// Nothing when the words are on another computer.
     text: Option<str>
+    fan_out_queries: Vec<str> = []
 }
 @derive(std.Json)
 pub struct Judged { recommended: Vec<Name>, wrong: Vec<Wrong> }
@@ -298,4 +329,59 @@ pub fn CitedPage.whose(p: CitedPage, seen: Option<Seen>, brand: str) -> str {
     let .Some(look) = seen else { return "" }
     let .Some(at) = look.pages.find_index({ one => one.url == p.url }) else { return "" }
     if !look.pages[at].read { "" } else if look.pages[at].names.contains(brand) { "Names you" } else { "Not you" }
+}
+
+/// True only when matched-cell coverage passed the 90% gate and scope stayed unchanged.
+pub fn AeoTrendView.is_comparable(t: AeoTrendView) -> bool { t.status == "comparable" }
+
+/// Matched-cell coverage as an integer percentage 0..=100.
+pub fn AeoTrendView.coverage_pct(t: AeoTrendView) -> u64 {
+    let c = if std.f64.is_finite(t.coverage) { std.f64.clamp(t.coverage, 0.0, 1.0) } else { 0.0 }
+    std.f64.round(c * 100.0).to_u64()
+}
+
+/// Formats a fraction delta (-1.0..=1.0) as signed percentage points, such as "+12%" or "-4.5%".
+pub fn format_trend_delta(delta: f64) -> str {
+    let pct = if std.f64.is_finite(delta) { std.f64.clamp(delta * 100.0, -100.0, 100.0) } else { 0.0 }
+    let rounded_tenth = std.f64.round(pct * 10.0) / 10.0
+    if rounded_tenth > 0.0 { "+${number(rounded_tenth)}%" }
+    else if rounded_tenth < 0.0 { "${number(rounded_tenth)}%" }
+    else { "0%" }
+}
+
+/// Primary headline delta (recommended first, then named, then cited), ONLY when comparable.
+pub fn AeoTrendView.headline_delta(t: AeoTrendView) -> Option<f64> {
+    if !t.is_comparable() { return .None }
+    if t.recommended_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
+    if t.named_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
+    if t.cited_delta is .Some(d) && std.f64.is_finite(d) { return .Some(d) }
+    .None
+}
+
+/// Honest status pill text for matched-cell AEO trend. Never exposes a delta when not comparable.
+pub fn AeoTrendView.pill_text(t: AeoTrendView) -> str {
+    if t.is_comparable() {
+        if t.headline_delta() is .Some(d) { return format_trend_delta(d) }
+        return "0%"
+    }
+    match t.status {
+        "incomplete" => "Incomplete (<90% coverage)"
+        "scope_changed" => "Scope changed"
+        "no_previous" => "First baseline"
+        _ => ""
+    }
+}
+
+/// Total categorized citations across Own, Competitor, and Other sources.
+pub fn AeoOwnershipView.total(o: AeoOwnershipView) -> u64 { o.own + o.competitor + o.other }
+
+/// Integer share 0..=100 for one ownership bucket.
+pub fn AeoOwnershipView.pct(o: AeoOwnershipView, n: u64) -> u64 {
+    let tot = o.total()
+    if tot == 0 { 0 } else { std.f64.round(n.to_f64() * 100.0 / tot.to_f64()).to_u64() }
+}
+
+/// True when the engine runs as an automated peer in Studio's 7-engine roster.
+pub fn engine_is_auto(id: str, claude_auto: bool) -> bool {
+    if id == "claude" { claude_auto } else { ENGINES.any({ e => e.0 == id }) }
 }

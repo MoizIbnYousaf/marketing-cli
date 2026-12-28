@@ -25,6 +25,8 @@ pub struct Page {
     pub for_phones: bool = false
     /// Names of the facts it states for machines, such as Product.
     pub schema: Vec<str> = []
+    /// Number of `<script type="application/ld+json">` blocks that did not parse as a JSON object or array.
+    pub bad_schema: u64 = 0
     /// Other pages of this site.
     pub links: Vec<str> = []
     /// All outgoing `<a href>` links (internal and external, excluding mailto/tel/javascript/#).
@@ -34,6 +36,8 @@ pub struct Page {
     pub og_description: Option<str> = .None
     pub og_image: Option<str> = .None
     pub hreflang: Vec<str> = []
+    /// Resolved `(hreflang, target_url)` pairs for reciprocal hreflang checks.
+    pub hreflang_links: Vec<(str, str)> = []
     /// Hardly a word without JavaScript.
     pub empty: bool = false
 }
@@ -52,6 +56,7 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     for (name, value) in headers { if name == "x-robots-tag" { robots.push(value.clone()) } }
     let text = ""
     let links: Vec<str> = []
+    let raw_hreflangs: Vec<(str, str)> = []
     let links_seen: std.BTreeSet<str> = std.BTreeSet.new()
     let nofollow_hrefs: std.BTreeSet<str> = std.BTreeSet.new()
     // What we are inside of that nobody sees, and the last tag that opened.
@@ -64,7 +69,14 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
                 if unseen.len() == 0 { text.push(words) } else if last == "title" {
                     // A later title belongs to a drawing.
                     if !titled { page.title = core.site.html.one_line(core.site.html.decode(words)); titled = true }
-                } else if is_facts && ground.js.or_none(words) is .Some(facts) { types_in(facts, 0, mut page.schema) }
+                } else if is_facts {
+                    let trimmed = ground.text.trim(words)
+                    if trimmed != "" {
+                        if ground.js.or_none(trimmed) is .Some(facts) {
+                            if core.shape.is_object(facts) || facts is .List { .. } { types_in(facts, 0, mut page.schema) } else { page.bad_schema += 1 }
+                        } else { page.bad_schema += 1 }
+                    }
+                }
             }
             .Close { name } => {
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
@@ -75,18 +87,29 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
             .Open { name, given, closed } => {
                 if OWN_LINE.contains(" $name ") { text.push(" ") }
                 last = name.clone()
-                is_facts = name == "script" && std.text.ascii_lower_str(core.site.html.said(given, "type")) == "application/ld+json"
+                let script_type = if name == "script" { std.text.ascii_lower_str(core.site.html.said(given, "type")) } else { "" }
+                is_facts = name == "script" && script_type == "application/ld+json"
                 if UNSEEN.contains(" $name ") && !(name == "svg" && closed) && unseen.len() < DEEPEST { unseen.push(name.clone()) }
-                if name == "app-root" || ["root", "app", "__next", "__nuxt"].any({ i => i == core.site.html.said(given, "id") }) { for_app = true }
+                if name == "app-root" || ["root", "app", "__next", "__nuxt", "svelte"].any({ i => i == core.site.html.said(given, "id") }) { for_app = true }
                 match name {
-                    "script" => scripts = true
+                    "script" => {
+                        if script_type == "" || ["text/javascript", "application/javascript", "module", "application/ecmascript", "text/ecmascript"].any({ t => t == script_type }) {
+                            scripts = true
+                        }
+                    }
                     "base" => { if core.site.html.has(given, "href") { base = core.site.address.one_from(core.site.html.said(given, "href"), address) ?? base } }
                     "link" => {
                         let rel = std.text.ascii_lower_str(core.site.html.said(given, "rel"))
                         if canonical is .None && core.site.html.has(given, "href") && rel == "canonical" { canonical = .Some(core.site.html.said(given, "href")) }
                         else if rel == "alternate" && core.site.html.has(given, "hreflang") {
                             let lang = core.site.html.said(given, "hreflang")
-                            if lang != "" && !page.hreflang.contains(lang) { page.hreflang.push(lang) }
+                            if lang != "" {
+                                if !page.hreflang.contains(lang) { page.hreflang.push(lang.clone()) }
+                                if core.site.html.has(given, "href") {
+                                    let href = core.site.html.said(given, "href")
+                                    if href != "" { raw_hreflangs.push((lang, href)) }
+                                }
+                            }
                         }
                     }
                     "meta" => {
@@ -150,7 +173,13 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
         if core.site.address.one_from(href, base) is .Some(to) && core.site.address.same_site(to, address) && core.site.address.is_page(to) && inside.insert(to.clone()) { page.links.push(to) }
     }
     page.out_links = outside.len()
-    page.empty = page.words < 20 && page.headings.is_empty() && scripts && (for_app || !linked)
+    for (lang, href) in raw_hreflangs {
+        if core.site.address.one_from(href, base) is .Some(target) {
+            let pair = (lang.clone(), target)
+            if !page.hreflang_links.contains(pair) { page.hreflang_links.push(pair) }
+        }
+    }
+    page.empty = page.words < 20 && page.headings.is_empty() && page.images == 0 && scripts && (for_app || !linked)
     page
 }
 priv fn in_headers(headers: Vec<(str, str)>) -> Option<str> {

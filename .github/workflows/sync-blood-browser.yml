@@ -1,0 +1,417 @@
+name: Sync Blood Browser
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional upstream blood-browser release tag (e.g. v0.1.11). Leave empty to track latest."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-blood-browser
+  cancel-in-progress: false
+
+jobs:
+  sync-blood-browser:
+    name: Check, sync, and smoke-test upstream blood-browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - name: Check upstream blood-browser release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          CURRENT_TAG="$(jq -r '.tag // empty' blood/core/page/blood-browser.pin.json)"
+          CURRENT_VERSION="$(jq -r '.version // empty' blood/core/page/blood-browser.pin.json)"
+          CURRENT_NOTICES_SHA="$(jq -r '.notices_sha256 // empty' blood/core/page/blood-browser.pin.json)"
+
+          echo "current_tag=${CURRENT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "current_version=${CURRENT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "current_notices_sha256=${CURRENT_NOTICES_SHA}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$INPUT_TAG" ]; then
+            case "$INPUT_TAG" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *)
+                echo "::error::Invalid tag input '${INPUT_TAG}'. Expected vX.Y.Z."
+                exit 2
+                ;;
+            esac
+            case "$INPUT_TAG" in
+              *[!A-Za-z0-9._+-]*|*..*|*/*)
+                echo "::error::Unsafe characters in tag input '${INPUT_TAG}'."
+                exit 2
+                ;;
+            esac
+
+            if [ "$INPUT_TAG" = "$CURRENT_TAG" ]; then
+              echo "blood-browser pin is already at ${CURRENT_TAG}; nothing to do."
+              echo "should_sync=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            REL_JSON="$(mktemp)"
+            trap 'rm -f "$REL_JSON"' EXIT
+            gh api "repos/context-dot-dev/blood-browser/releases/tags/${INPUT_TAG}" > "$REL_JSON"
+            TARGET_TAG="$(jq -r '.tag_name' "$REL_JSON")"
+            RELEASE_URL="$(jq -r '.html_url' "$REL_JSON")"
+            PUBLISHED_AT="$(jq -r '.published_at // ""' "$REL_JSON")"
+            TARGET_VERSION="${TARGET_TAG#v}"
+
+            echo "Manual sync requested: ${CURRENT_TAG} -> ${TARGET_TAG}"
+            echo "should_sync=true" >> "$GITHUB_OUTPUT"
+            echo "target_tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+            echo "target_version=${TARGET_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "release_url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+            echo "published_at=${PUBLISHED_AT}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHECK_JSON="$(mktemp)"
+          trap 'rm -f "$CHECK_JSON"' EXIT
+          set +e
+          sh scripts/sync-blood-browser.sh --check --json > "$CHECK_JSON"
+          STATUS=$?
+          set -e
+
+          cat "$CHECK_JSON"
+
+          if [ "$STATUS" -eq 0 ]; then
+            echo "blood-browser pin (${CURRENT_TAG}) is already up to date with upstream."
+            echo "should_sync=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$STATUS" -ne 10 ]; then
+            echo "::error::scripts/sync-blood-browser.sh --check failed with exit code ${STATUS}"
+            exit "$STATUS"
+          fi
+
+          TARGET_TAG="$(jq -r '.latest_tag' "$CHECK_JSON")"
+          TARGET_VERSION="$(jq -r '.latest_version' "$CHECK_JSON")"
+          RELEASE_URL="$(jq -r '.release_url' "$CHECK_JSON")"
+          PUBLISHED_AT="$(jq -r '.published_at // ""' "$CHECK_JSON")"
+
+          echo "Upstream update available: ${CURRENT_TAG} -> ${TARGET_TAG}"
+          echo "should_sync=true" >> "$GITHUB_OUTPUT"
+          echo "target_tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+          echo "target_version=${TARGET_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "published_at=${PUBLISHED_AT}" >> "$GITHUB_OUTPUT"
+
+      - name: Sync pinned blood-browser manifest and SHA-256 digests
+        id: sync
+        if: steps.check.outputs.should_sync == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.check.outputs.target_tag }}
+          PREV_NOTICES_SHA: ${{ steps.check.outputs.current_notices_sha256 }}
+        run: |
+          set -euo pipefail
+
+          sh -n scripts/sync-blood-browser.sh
+          bash -n scripts/sync-blood-browser.sh
+          sh scripts/sync-blood-browser.sh "$TARGET_TAG"
+
+          NEW_COMMIT="$(jq -r '.commit' blood/core/page/blood-browser.pin.json)"
+          NEW_NOTICES_SHA="$(jq -r '.notices_sha256' blood/core/page/blood-browser.pin.json)"
+
+          echo "commit=${NEW_COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "notices_sha256=${NEW_NOTICES_SHA}" >> "$GITHUB_OUTPUT"
+          if [ "$NEW_NOTICES_SHA" != "$PREV_NOTICES_SHA" ]; then
+            echo "notices_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notices_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "$(git status --porcelain -- blood/core/page/blood-browser.pin.json blood/core/page/blood_browser_install.blood)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff -- blood/core/page/blood-browser.pin.json blood/core/page/blood_browser_install.blood > /tmp/blood-browser-diff.txt
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Smoke-test Linux x64 blood-browser asset
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          TARGET_TAG: ${{ steps.check.outputs.target_tag }}
+          TARGET_VERSION: ${{ steps.check.outputs.target_version }}
+        run: |
+          set -euo pipefail
+
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+
+          BASE_URL="$(jq -r '.release_base_url' blood/core/page/blood-browser.pin.json)"
+          ASSET="$(jq -r '.targets["linux-x64"].asset' blood/core/page/blood-browser.pin.json)"
+          EXPECTED_SHA="$(jq -r '.targets["linux-x64"].sha256' blood/core/page/blood-browser.pin.json)"
+
+          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 \
+            "${BASE_URL}/${ASSET}" -o "${SMOKE_DIR}/${ASSET}"
+
+          (
+            cd "$SMOKE_DIR"
+            printf '%s  %s\n' "$EXPECTED_SHA" "$ASSET" > linux-x64.sha256
+            sha256sum -c linux-x64.sha256
+          )
+
+          BIN_PATH="${SMOKE_DIR}/blood-browser"
+          gzip -dc "${SMOKE_DIR}/${ASSET}" > "$BIN_PATH"
+          chmod 0755 "$BIN_PATH"
+
+          VERSION_OUT="$("$BIN_PATH" --version)"
+          echo "version output: ${VERSION_OUT}"
+          case "$VERSION_OUT" in
+            *"${TARGET_VERSION}"*) ;;
+            *)
+              echo "::error::Expected blood-browser ${TARGET_VERSION}, got: ${VERSION_OUT}"
+              exit 1
+              ;;
+          esac
+
+          BIN_PATH="$BIN_PATH" EXPECTED_SHA="$EXPECTED_SHA" VERSION_OUT="$VERSION_OUT" python3 - <<'PY'
+          import json
+          import os
+          import secrets
+          import socket
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+
+          bin_path = os.environ["BIN_PATH"]
+          expected_sha = os.environ["EXPECTED_SHA"]
+          version_out = os.environ["VERSION_OUT"].strip()
+
+          # Pick an unused ephemeral loopback port.
+          with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+              s.bind(("127.0.0.1", 0))
+              port = s.getsockname()[1]
+
+          token = secrets.token_hex(32)
+          env = os.environ.copy()
+          env["BLOOD_BROWSER_TOKEN"] = token
+
+          # Match marketing-cli's serve contract: loopback only, bearer auth via env,
+          # bounded output/timeout, and NEVER pass --allow-private-networks.
+          proc = subprocess.Popen(
+              [
+                  bin_path,
+                  "serve",
+                  "--host", "127.0.0.1",
+                  "--port", str(port),
+                  "--workers", "1",
+                  "--max-output", "8388608",
+                  "--timeout", "15000",
+              ],
+              env=env,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+          )
+
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+          def post_render(payload, auth=True):
+              headers = {
+                  "Content-Type": "application/json",
+                  "Accept": "application/json",
+              }
+              if auth:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(
+                  f"http://127.0.0.1:{port}/v1/render",
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers=headers,
+                  method="POST",
+              )
+              try:
+                  with opener.open(req, timeout=25) as resp:
+                      return resp.status, resp.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as err:
+                  return err.code, err.read().decode("utf-8", "replace")
+
+          try:
+              listening = None
+              deadline = time.time() + 10.0
+              while time.time() < deadline:
+                  line = proc.stdout.readline()
+                  if not line:
+                      break
+                  try:
+                      obj = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+                  if obj.get("event") == "listening":
+                      listening = obj
+                      break
+              if not listening or listening.get("port") != port:
+                  raise RuntimeError(f"blood-browser serve did not emit listening event on port {port}: {listening}")
+
+              # 1. Missing bearer token must be rejected with HTTP 401.
+              unauth_code, unauth_body = post_render({"url": "https://example.com", "json": True}, auth=False)
+              if unauth_code != 401:
+                  raise RuntimeError(f"Expected HTTP 401 without bearer token, got {unauth_code}: {unauth_body}")
+
+              # 2. Private/loopback target must be blocked (allow_private=false).
+              priv_code, priv_body = post_render({"url": f"http://127.0.0.1:{port}/", "json": True}, auth=True)
+              priv_json = json.loads(priv_body)
+              if priv_code != 403 or priv_json.get("error", {}).get("code") != "blocked":
+                  raise RuntimeError(f"Expected 403 blocked for loopback target, got {priv_code}: {priv_body}")
+
+              # 3. file:// target must be blocked (allow_file=false).
+              file_code, file_body = post_render({"url": "file:///etc/passwd", "json": True}, auth=True)
+              file_json = json.loads(file_body)
+              if file_code != 403 or file_json.get("error", {}).get("code") != "blocked":
+                  raise RuntimeError(f"Expected 403 blocked for file:// target, got {file_code}: {file_body}")
+
+              # 4. Authenticated public render must return markdown, html, and script data.
+              render_payload = {
+                  "url": "https://example.com",
+                  "json": True,
+                  "outputs": ["markdown", "html", "data"],
+                  "script": "(() => ({ title: document.title }))()",
+                  "timeout_ms": 15000,
+              }
+              last_err = None
+              rendered = None
+              for attempt in range(2):
+                  code, body = post_render(render_payload, auth=True)
+                  if code == 200:
+                      parsed = json.loads(body)
+                      inner = parsed.get("data") or {}
+                      md = (inner.get("markdown") or "").strip()
+                      html = (inner.get("html") or "").strip()
+                      extra = inner.get("data") or {}
+                      if parsed.get("status") == 200 and md and html and extra.get("title"):
+                          rendered = (parsed, len(md), len(html), extra.get("title"))
+                          break
+                  last_err = f"attempt {attempt + 1}: HTTP {code} {body[:300]}"
+                  time.sleep(1)
+              if not rendered:
+                  raise RuntimeError(f"Public /v1/render contract check failed: {last_err}")
+
+              parsed, md_len, html_len, script_title = rendered
+              summary = [
+                  f"asset: blood-browser-linux-x64.gz (sha256 verified: {expected_sha})",
+                  f"version: {version_out}",
+                  f"serve listening event: ok (127.0.0.1, workers=1, bearer token via BLOOD_BROWSER_TOKEN)",
+                  f"unauthenticated POST /v1/render: HTTP {unauth_code} (rejected as expected)",
+                  f"private target block (allow_private=false): HTTP {priv_code}, error.code={priv_json['error']['code']}",
+                  f"file target block (allow_file=false): HTTP {file_code}, error.code={file_json['error']['code']}",
+                  f"public POST /v1/render (https://example.com): HTTP 200, page status={parsed['status']}, title={script_title!r}, markdown={md_len} chars, html={html_len} chars",
+              ]
+              report = "\n".join(summary) + "\n"
+              with open("/tmp/blood-browser-smoke.txt", "w", encoding="utf-8") as fh:
+                  fh.write(report)
+              print(report, end="")
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
+          PY
+
+      - name: Open or update sync pull request
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_TAG: ${{ steps.check.outputs.current_tag }}
+          TARGET_TAG: ${{ steps.check.outputs.target_tag }}
+          TARGET_COMMIT: ${{ steps.sync.outputs.commit }}
+          RELEASE_URL: ${{ steps.check.outputs.release_url }}
+          PUBLISHED_AT: ${{ steps.check.outputs.published_at }}
+          NOTICES_CHANGED: ${{ steps.sync.outputs.notices_changed }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          BRANCH="chore/sync-blood-browser"
+          BASE="${BASE_BRANCH:-main}"
+          PR_TITLE="chore(browser): sync blood-browser to ${TARGET_TAG}"
+
+          EXISTING_PR="$(gh pr list --state open --head "$BRANCH" --base "$BASE" --json number,title --jq '.[0].number // empty')"
+          EXISTING_TITLE="$(gh pr list --state open --head "$BRANCH" --base "$BASE" --json number,title --jq '.[0].title // empty')"
+
+          if [ -n "$EXISTING_PR" ] && [ "$EXISTING_TITLE" = "$PR_TITLE" ]; then
+            if git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+              if git diff --quiet "origin/${BRANCH}" -- blood/core/page/blood-browser.pin.json blood/core/page/blood_browser_install.blood; then
+                echo "Open PR #${EXISTING_PR} already matches ${TARGET_TAG}; skipping push."
+                exit 0
+              fi
+            fi
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add blood/core/page/blood-browser.pin.json blood/core/page/blood_browser_install.blood
+          git commit -m "$PR_TITLE"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          if [ "$NOTICES_CHANGED" = "true" ]; then
+            NOTICES_NOTE="Changed in ${TARGET_TAG}. Review upstream [NOTICES.txt](https://github.com/context-dot-dev/blood-browser/releases/download/${TARGET_TAG}/NOTICES.txt) and update \`THIRD_PARTY_NOTICES.md\` before merging."
+          else
+            NOTICES_NOTE="Unchanged from ${CURRENT_TAG}."
+          fi
+
+          {
+            echo "## Summary"
+            echo ""
+            echo "Automated upstream sync for pinned \`context-dot-dev/blood-browser\` binary digests."
+            echo ""
+            echo "- Previous tag: \`${CURRENT_TAG}\`"
+            echo "- New tag: \`${TARGET_TAG}\` (commit \`${TARGET_COMMIT}\`)"
+            if [ -n "$PUBLISHED_AT" ]; then
+              echo "- Published: \`${PUBLISHED_AT}\`"
+            fi
+            echo "- Release notes: ${RELEASE_URL}"
+            echo "- Upstream NOTICES.txt: ${NOTICES_NOTE}"
+            echo ""
+            echo "## Linux x64 Smoke Test"
+            echo ""
+            echo '```text'
+            cat /tmp/blood-browser-smoke.txt
+            echo '```'
+            echo ""
+            echo "## Pin and SHA-256 Diff"
+            echo ""
+            echo '```diff'
+            cat /tmp/blood-browser-diff.txt
+            echo '```'
+            echo ""
+            echo "## Reviewer Checklist"
+            echo ""
+            echo "- [ ] Verify upstream release notes and \`NOTICES.txt\` against \`THIRD_PARTY_NOTICES.md\`"
+            echo "- [ ] Update \`blood/core/page/blood_browser_install_tests.blood\` if version literals are asserted"
+            echo "- [ ] Confirm PR checks pass before merging"
+          } > /tmp/blood-browser-pr-body.md
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file /tmp/blood-browser-pr-body.md
+            echo "Updated existing PR #${EXISTING_PR}: ${PR_TITLE}"
+          else
+            gh pr create --base "$BASE" --head "$BRANCH" --title "$PR_TITLE" --body-file /tmp/blood-browser-pr-body.md
+          fi

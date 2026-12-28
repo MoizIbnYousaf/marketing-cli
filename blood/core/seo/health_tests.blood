@@ -1,0 +1,39 @@
+namespace core.seo
+
+test "Plan.check_full persists scope-matched snapshots, degrades gracefully when Chromium is absent, and emits persisted regressions" {
+    provide { Computer, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("health-full")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let web = "${tmp.path()}/web.json"
+        let env = std.sys.EnvMap.from([("MKTG_BROWSER", "none")])?
+        provide { std.sys.Env.Fixed(env), core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
+            let root = core.Place.root()
+            let links = std.text.join(["<a href=\"/p$i\">P$i</a>" for i in 1..=6u64], " ")
+            let pages1: Vec<(str, str)> = [("/", html("Harbor Coffee Roasters Home", links))]
+            for i in 1..=6u64 {
+                pages1.push(("/p$i", html("Harbor Coffee Product $i", "Fresh batch $i").replace("the oven", "roaster $i")))
+            }
+            ground.files.write_whole(web, site(pages1))?
+            let plan = plan_check(root, .Some("harbor.example"), 20, false)?
+            // First full audit with rendered: true gracefully reports Chromium unavailable without failing the crawl.
+            let first = plan.check_full(root, .{ strict: true, rendered: true }, { _a, _b => () })?
+            assert first.health.read == 7
+            assert first.rendered is .Some(ra) && ra.status == "unavailable"
+            assert first.regressions.status == "no-prior-match"
+            assert SCOPED_AUDITS.all<ScopedAudit>(root)?.len() == 1
+
+            // Second full audit with same scope flips 5 of 7 pages to noindex and drops /p6 -> 404.
+            let pages2: Vec<(str, str)> = [("/", html("Harbor Coffee Roasters Home", links))]
+            for i in 1..=5u64 {
+                pages2.push(("/p$i", html("Harbor Coffee Product $i", "Fresh batch $i").replace("</head>", "<meta name=\"robots\" content=\"noindex\"></head>").replace("the oven", "roaster $i")))
+            }
+            ground.files.write_whole(web, site(pages2))?
+            std.sys.Clock.sleep(std.time.millis(5))
+            let second = plan.check_full(root, .{ strict: true, rendered: true }, { _a, _b => () })?
+            assert second.regressions.status == "compared"
+            assert second.regressions.regressions.any({ r => r.kind == "mass-accidental-noindex" && r.count == 5 })
+            assert second.regressions.regressions.any({ r => r.kind == "newly-broken-internal-link" && r.urls.contains("https://harbor.example/p6") })
+            assert SCOPED_AUDITS.all<ScopedAudit>(root)?.len() == 2
+        }
+    }
+}

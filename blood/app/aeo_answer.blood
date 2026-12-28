@@ -45,6 +45,18 @@ priv fn an_answer(s: Studio, mut v: ui.View<Msg>, a: Reply, brands: Vec<BrandNam
             if a.text is .Some(text) { the_words(s, mut v, a, text, brands, room) }
                 else { paragraph(mut v, "away", "Its words are on the computer that asked.", look.ink_3) }
         }
+        if a.fan_out_queries.len() > 0 {
+            let shown = std.num.min(a.fan_out_queries.len(), 8)
+            let wides = [std.f32.min(room, 20.0 + v.measure_text(a.fan_out_queries[i], ui.Font.sized(12.0, TEXT))) for i in 0..shown]
+            in_column(mut v, "fanout-queries", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                words(mut v, "lbl", "Searches run by engine", TEXT, 12.0, look.ink_3)
+                wrapped(mut v, "pills", wides, 6.0, 6.0, room) { mut v, i =>
+                    in_row(mut v, "q-$i", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                        words(mut v, "is", fitted(mut v, a.fan_out_queries[i], std.f32.max(40.0, room - 20.0), TEXT, 12.0), TEXT, 12.0, look.ink_2)
+                    }
+                }
+            }
+        }
         if a.sources.len() > 0 {
             many_rows(s, mut v, "cited-${a.key}", a.sources.len(), 3, LINE + 15.0) { mut v, i =>
                 let one = a.sources[i]

@@ -1,4 +1,4 @@
-/// How sure a share is, and whether two of them differ.
+/// How sure a share is, whether two of them differ, who owns cited sources, and where competitors win uncontested.
 namespace core.aeo
 
 /// `n` of `of` answers. `low` and `high` hold the true share 19 times out of 20. `.None` when there are too few to say.
@@ -36,4 +36,182 @@ pub fn change_of(was_n: u64, was_of: u64, now_n: u64, now_of: u64) -> Direction 
     let ((low_was, high_was), (low_now, high_now)) = (interval(was_n, was_of), interval(now_n, now_of))
     if now - was - std.f64.hypot(now - low_now, high_was - was) > 0.0 { return .Up }
     if now - was + std.f64.hypot(high_now - now, was - low_was) < 0.0 { .Down } else { .Noise }
+}
+
+// --- Citation source ownership & competitor-gap filter
+
+/// Ownership classification of a cited source URL or domain relative to the brand and its tracked competitors.
+@derive(std.Json, Copy, Eq, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum CitationOwner { Own, Competitor, Other }
+
+/// URL-level citation ownership rollup.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct UrlCitation {
+    pub url: str
+    pub domain: str
+    pub title: Option<str>
+    pub owner: CitationOwner
+    pub brand: Option<str>
+    pub citations: u64
+    pub questions: Vec<str>
+}
+
+/// Domain-level citation ownership rollup.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct DomainCitation {
+    pub domain: str
+    pub owner: CitationOwner
+    pub brand: Option<str>
+    pub citations: u64
+    pub urls: u64
+    pub questions: Vec<str>
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct OwnershipCounts {
+    pub own: u64
+    pub competitor: u64
+    pub other: u64
+    pub total: u64
+}
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct CitationOwnership {
+    pub counts: OwnershipCounts
+    pub by_domain: Vec<DomainCitation>
+    pub by_url: Vec<UrlCitation>
+}
+
+/// Classifies a URL as `Own`, `Competitor`, or `Other` using subdomain-aware domain matching (and path-aware matching
+/// for shared hosts such as `github.com/org`).
+pub fn citation_owner(url: str, s: Setup) -> (CitationOwner, Option<str>) needs { ground.text.Icu } {
+    if s.brand.domain != "" && is_on(url, s.brand.domain) {
+        return (.Own, .Some(s.brand.name.clone()))
+    }
+    for c in s.competitors {
+        if c.domain != "" && is_on(url, c.domain) {
+            return (.Competitor, .Some(c.name.clone()))
+        }
+    }
+    (.Other, .None)
+}
+
+/// Computes domain-level and URL-level citation ownership rollups for a run. Excludes questions naming the brand unless
+/// `include_branded` is true.
+pub fn citation_ownership(run: Run, s: Setup, include_branded: bool = false) -> CitationOwnership needs { ground.text.Icu } {
+    let aside = asides(s)
+    let (urls, url_at): (Vec<UrlCitation>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
+    let (domains, dom_at): (Vec<DomainCitation>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
+    let dom_urls: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    let counts = OwnershipCounts { own: 0, competitor: 0, other: 0, total: 0 }
+
+    for r in run.answered() {
+        let q_text = run.questions.lookup(r.key.question) ?? ""
+        if !include_branded && aside.of(q_text) == .Some(.You) { continue }
+        for src in r.answer.sources {
+            let (owner, brand) = citation_owner(src.url, s)
+            let domain = site_of(src.url)
+            if domain == "" { continue }
+            match owner {
+                .Own => counts.own += 1
+                .Competitor => counts.competitor += 1
+                .Other => counts.other += 1
+            }
+            counts.total += 1
+
+            let ui = url_at.get_cloned(src.url) ?? urls.len()
+            if ui == urls.len() {
+                url_at.insert(src.url.clone(), ui)
+                urls.push(UrlCitation { url: src.url.clone(), domain: domain.clone(), title: src.title.clone(), owner, brand: brand.clone(), citations: 0, questions: [] })
+            } else if urls[ui].title is .None && src.title is .Some(_) {
+                urls[ui].title = src.title.clone()
+            }
+            urls[ui].citations += 1
+            if !urls[ui].questions.contains(r.key.question) { urls[ui].questions.push(r.key.question.clone()) }
+
+            let di = dom_at.get_cloned(domain) ?? domains.len()
+            if di == domains.len() {
+                dom_at.insert(domain.clone(), di)
+                domains.push(DomainCitation { domain: domain.clone(), owner, brand, citations: 0, urls: 0, questions: [] })
+                dom_urls.insert(domain.clone(), std.BTreeSet.new())
+            }
+            domains[di].citations += 1
+            if !domains[di].questions.contains(r.key.question) { domains[di].questions.push(r.key.question.clone()) }
+            let url_set = dom_urls.get_cloned(domain) ?? std.BTreeSet.new()
+            let _ = url_set.insert(src.url.clone())
+            domains[di].urls = url_set.len()
+            dom_urls.insert(domain, url_set)
+        }
+    }
+
+    for u in mut urls { u.questions.sort_by({ a, b => by_name(a, b) }) }
+    for d in mut domains { d.questions.sort_by({ a, b => by_name(a, b) }) }
+
+    let url_places = alphabet([u.url.clone() for u in urls])
+    urls.sort_by({ a, b =>
+        if a.questions.len() != b.questions.len() { b.questions.len().cmp(a.questions.len()) }
+        else { more_first(a.citations, b.citations, url_places, a.url, b.url) }
+    })
+
+    let dom_places = alphabet([d.domain.clone() for d in domains])
+    domains.sort_by({ a, b =>
+        if a.questions.len() != b.questions.len() { b.questions.len().cmp(a.questions.len()) }
+        else { more_first(a.citations, b.citations, dom_places, a.domain, b.domain) }
+    })
+
+    CitationOwnership { counts, by_domain: domains, by_url: urls }
+}
+
+/// A non-branded answer where one or more competitors are named or cited while the own brand is neither named nor cited.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct CompetitorGap {
+    pub key: str
+    pub question_id: str
+    pub question_text: str
+    pub engine: core.sources.Engine
+    pub competitors_named: Vec<str>
+    pub competitors_cited: Vec<str>
+}
+
+/// True when an answer names or cites at least one tracked competitor while neither naming nor citing the own brand.
+pub fn is_competitor_gap(answer: Answer, s: Setup) -> bool needs { ground.text.Icu } {
+    if answer.state != .Answered { return false }
+    if answer.names_brand(s.brand.name) { return false }
+    if s.brand.domain != "" && answer.cites(s.brand.domain) { return false }
+    for c in s.competitors {
+        if answer.names_brand(c.name) { return true }
+        if c.domain != "" && answer.cites(c.domain) { return true }
+    }
+    false
+}
+
+/// Returns all non-branded answered cells where a competitor is named or cited while the own brand is neither.
+pub fn competitor_gaps(run: Run, s: Setup) -> Vec<CompetitorGap> needs { ground.text.Icu } {
+    let aside = asides(s)
+    let out: Vec<CompetitorGap> = []
+    for r in run.answered() {
+        let q_text = run.questions.lookup(r.key.question) ?? ""
+        if aside.of(q_text) is .Some(_) { continue }
+        if !is_competitor_gap(r.answer, s) { continue }
+        let (named, cited): (Vec<str>, Vec<str>) = ([], [])
+        for c in s.competitors {
+            if r.answer.names_brand(c.name) { named.push(c.name.clone()) }
+            if c.domain != "" && r.answer.cites(c.domain) { cited.push(c.name.clone()) }
+        }
+        out.push(CompetitorGap {
+            key: r.key.text()
+            question_id: r.key.question.clone()
+            question_text: q_text
+            engine: r.key.engine
+            competitors_named: named
+            competitors_cited: cited
+        })
+    }
+    out
 }

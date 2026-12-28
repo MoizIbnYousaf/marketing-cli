@@ -50,9 +50,251 @@ pub fn check_found(root: str) -> Bought<Found> needs { Buying } fails { core.Ref
 priv fn FoundRow.people(r: FoundRow) -> f64 { r.shown ?? r.volume ?? 0.0 }
 
 /// Search Console calls the first two pages 1 to 20. From 4 on, one good change can move a page to where people click.
-/// What most people search for comes first.
+/// Collapses multi-page entries for the same query to the best-ranking page first so secondary URLs never trigger
+/// false striking-distance work when another page already ranks #1-3.
 pub fn Found.almost_there(f: Found) -> Vec<FoundRow> {
-    let out = [r.clone() for r in f.rows if r.place >= 4.0 && r.place <= 20.0 && r.people() > 0.0]
+    let best: ground.by_name.ByName<FoundRow> = ground.by_name.ByName.new()
+    for r in f.rows {
+        let k = normalize_query_key(r.words)
+        if k == "" || !std.f64.is_finite(r.place) || r.place < 1.0 { continue }
+        let replace = match best.lookup(k) {
+            .None => true
+            .Some(prev) => {
+                if r.place != prev.place { r.place < prev.place }
+                else if (r.clicks ?? 0.0) != (prev.clicks ?? 0.0) { (r.clicks ?? 0.0) > (prev.clicks ?? 0.0) }
+                else { r.people() > prev.people() }
+            }
+        }
+        if replace { best.insert(k, r.clone()) }
+    }
+    let out: Vec<FoundRow> = []
+    for (_, r) in best.entries() {
+        if r.place >= 4.0 && r.place <= 20.0 && r.people() > 0.0 { out.push(r.clone()) }
+    }
     out.sort_by({ a, b => by_most(a.people(), b.people()) })
     out
+}
+
+// --- Statistically honest GSC shaping (ported from OpenSEO `searchPerformanceReport.ts`, MIT)
+
+/// One Search Console row with dimensions `["query", "page"]`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GscQueryPageRow {
+    pub query: str
+    pub page: str
+    pub clicks: f64
+    pub impressions: f64
+    pub ctr: f64 = 0.0
+    pub position: f64
+}
+
+/// One Search Console row with dimension `["page"]`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GscPageRow {
+    pub page: str
+    pub clicks: f64
+    pub impressions: f64
+    pub ctr: f64 = 0.0
+    pub position: f64
+}
+
+/// One Search Console row with dimension `["query"]`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GscQueryRow {
+    pub query: str
+    pub clicks: f64
+    pub impressions: f64
+    pub ctr: f64 = 0.0
+    pub position: f64
+}
+
+/// Generic key + clicks row for truncated-aware period-over-period diffing.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ClickRow {
+    pub key: str
+    pub clicks: f64
+    pub impressions: f64 = 0.0
+    pub position: Option<f64> = .None
+}
+
+/// One verified period-over-period click change.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ClickChange {
+    pub key: str
+    pub previous_clicks: f64
+    pub current_clicks: f64
+    pub delta_clicks: f64
+    pub delta_percent: Option<f64> = .None
+    pub previous_impressions: f64 = 0.0
+    pub current_impressions: f64 = 0.0
+    pub previous_position: Option<f64> = .None
+    pub current_position: Option<f64> = .None
+}
+
+/// Truncated-export-aware click gainers and losers.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ClickChanges {
+    pub gainers: Vec<ClickChange>
+    pub losers: Vec<ClickChange>
+    pub previous_truncated: bool
+    pub current_truncated: bool
+    pub omitted_ambiguous: u64
+    pub warnings: Vec<str> = []
+}
+
+priv fn normalize_query_key(q: str) -> str {
+    std.text.ascii_lower_str(ground.text.trim(q))
+}
+
+priv fn is_better_query_page(candidate: GscQueryPageRow, existing: GscQueryPageRow) -> bool {
+    if candidate.position != existing.position { return candidate.position < existing.position }
+    if candidate.clicks != existing.clicks { return candidate.clicks > existing.clicks }
+    if candidate.impressions != existing.impressions { return candidate.impressions > existing.impressions }
+    std.text.cmp(candidate.page, existing.page) is .Less
+}
+
+/// Collapses `["query", "page"]` GSC rows to each query's best-ranking page BEFORE striking-distance detection,
+/// preventing secondary URLs from triggering false striking-distance recommendations when another page already ranks
+/// in positions 1-3.
+pub fn best_page_per_query(rows: [GscQueryPageRow]) -> Vec<GscQueryPageRow> {
+    let best: ground.by_name.ByName<GscQueryPageRow> = ground.by_name.ByName.new()
+    for r in rows {
+        let key = normalize_query_key(r.query)
+        if key == "" || !std.f64.is_finite(r.position) || r.position < 1.0 { continue }
+        let replace = match best.lookup(key) {
+            .None => true
+            .Some(prev) => is_better_query_page(r, prev)
+        }
+        if replace { best.insert(key, r.clone()) }
+    }
+    let out: Vec<GscQueryPageRow> = [row.clone() for (_, row) in best.entries()]
+    out.sort_by({ a, b =>
+        if a.impressions != b.impressions { by_most(a.impressions, b.impressions) }
+        else if a.clicks != b.clicks { by_most(a.clicks, b.clicks) }
+        else if a.position != b.position { if a.position < b.position { .Less } else { .Greater } }
+        else { std.text.cmp(a.query, b.query) }
+    })
+    out
+}
+
+/// Returns striking-distance (position 4.0..=20.0) queries after collapsing to each query's best-ranking page.
+pub fn striking_distance_queries(rows: [GscQueryPageRow], min_impressions: f64) -> Vec<GscQueryPageRow> {
+    let floor = std.f64.max(0.0, min_impressions)
+    let collapsed = best_page_per_query(rows)
+    [r.clone() for r in collapsed if r.position >= 4.0 && r.position <= 20.0 && r.impressions > 0.0 && r.impressions >= floor]
+}
+
+struct ClickAgg {
+    priv display_key: str
+    priv clicks: f64
+    priv impressions: f64
+    priv pos_weighted: f64
+    priv pos_weight: f64
+}
+
+priv fn aggregate_click_rows(rows: [ClickRow]) -> ground.by_name.ByName<ClickAgg> {
+    let acc: ground.by_name.ByName<ClickAgg> = ground.by_name.ByName.new()
+    for r in rows {
+        let trimmed = ground.text.trim(r.key)
+        if trimmed == "" { continue }
+        let clicks = if std.f64.is_finite(r.clicks) && r.clicks > 0.0 { r.clicks } else { 0.0 }
+        let impressions = if std.f64.is_finite(r.impressions) && r.impressions > 0.0 { r.impressions } else { 0.0 }
+        let w = if impressions > 0.0 { impressions } else { 1.0 }
+        let (pw, wt): (f64, f64) = if r.position is .Some(p) && std.f64.is_finite(p) && p >= 1.0 { (p * w, w) } else { (0.0, 0.0) }
+        match acc.lookup(trimmed) {
+            .None => acc.insert(trimmed.clone(), ClickAgg { display_key: trimmed, clicks, impressions, pos_weighted: pw, pos_weight: wt })
+            .Some(prev) => acc.insert(trimmed, ClickAgg {
+                display_key: prev.display_key, clicks: prev.clicks + clicks, impressions: prev.impressions + impressions
+                pos_weighted: prev.pos_weighted + pw, pos_weight: prev.pos_weight + wt
+            })
+        }
+    }
+    acc
+}
+
+priv fn ClickAgg.avg_position(a: ClickAgg) -> Option<f64> {
+    if a.pos_weight > 0.0 { .Some(to_a_tenth(a.pos_weighted / a.pos_weight)) } else { .None }
+}
+
+/// Computes period-over-period click gainers and losers while accounting for GSC top-N row truncation.
+/// When a period reaches `row_limit` (`row_limit > 0 && len >= row_limit`), keys absent from that period are
+/// ambiguous (they may lie just below the top-N cutoff rather than having 0 clicks) and are omitted instead of
+/// fabricating bogus 0-to-N or N-to-0 deltas.
+pub fn build_click_changes(prev: [ClickRow], cur: [ClickRow], row_limit: u64) -> ClickChanges {
+    let previous_truncated = row_limit > 0 && prev.len() >= row_limit
+    let current_truncated = row_limit > 0 && cur.len() >= row_limit
+    let prev_map = aggregate_click_rows(prev)
+    let cur_map = aggregate_click_rows(cur)
+    let keys: std.BTreeSet<str> = std.BTreeSet.new()
+    for k in prev_map.keys_view() {
+        // BTreeSet.insert returns whether the key was new; duplicates are expected when merging key sets.
+        let _new = keys.insert(k.clone())
+    }
+    for k in cur_map.keys_view() {
+        // BTreeSet.insert returns whether the key was new; duplicates are expected when merging key sets.
+        let _new = keys.insert(k.clone())
+    }
+    let gainers: Vec<ClickChange> = []
+    let losers: Vec<ClickChange> = []
+    let omitted_ambiguous: u64 = 0
+    for k in keys.to_vec_cloned() {
+        let p_opt = prev_map.lookup(k)
+        let c_opt = cur_map.lookup(k)
+        let (p_clicks, p_imp, p_pos): (f64, f64, Option<f64>) = match p_opt {
+            .Some(p) => (p.clicks, p.impressions, p.avg_position())
+            .None => {
+                if previous_truncated { omitted_ambiguous += 1; continue }
+                (0.0, 0.0, .None)
+            }
+        }
+        let (c_clicks, c_imp, c_pos): (f64, f64, Option<f64>) = match c_opt {
+            .Some(c) => (c.clicks, c.impressions, c.avg_position())
+            .None => {
+                if current_truncated { omitted_ambiguous += 1; continue }
+                (0.0, 0.0, .None)
+            }
+        }
+        let delta = c_clicks - p_clicks
+        if delta == 0.0 { continue }
+        let delta_percent: Option<f64> = if p_clicks > 0.0 { .Some(to_a_tenth((delta / p_clicks) * 100.0)) } else { .None }
+        let change = ClickChange {
+            key: k.clone(), previous_clicks: p_clicks, current_clicks: c_clicks, delta_clicks: delta, delta_percent
+            previous_impressions: p_imp, current_impressions: c_imp, previous_position: p_pos, current_position: c_pos
+        }
+        if delta > 0.0 { gainers.push(change) } else { losers.push(change) }
+    }
+    gainers.sort_by({ a, b =>
+        if a.delta_clicks != b.delta_clicks { by_most(a.delta_clicks, b.delta_clicks) }
+        else if a.current_clicks != b.current_clicks { by_most(a.current_clicks, b.current_clicks) }
+        else { std.text.cmp(a.key, b.key) }
+    })
+    losers.sort_by({ a, b =>
+        if a.delta_clicks != b.delta_clicks { if a.delta_clicks < b.delta_clicks { .Less } else { .Greater } }
+        else if a.previous_clicks != b.previous_clicks { by_most(a.previous_clicks, b.previous_clicks) }
+        else { std.text.cmp(a.key, b.key) }
+    })
+    let warnings: Vec<str> = []
+    if previous_truncated { warnings.push("Previous period reached the GSC row limit ($row_limit); keys missing from the previous period were omitted rather than treated as 0 clicks") }
+    if current_truncated { warnings.push("Current period reached the GSC row limit ($row_limit); keys missing from the current period were omitted rather than treated as 0 clicks") }
+    ClickChanges { gainers, losers, previous_truncated, current_truncated, omitted_ambiguous, warnings }
+}
+
+/// Convenience wrapper for truncated-aware query click diffing.
+pub fn build_query_click_changes(prev: [GscQueryRow], cur: [GscQueryRow], row_limit: u64) -> ClickChanges {
+    let p = [ClickRow { key: r.query.clone(), clicks: r.clicks, impressions: r.impressions, position: .Some(r.position) } for r in prev]
+    let c = [ClickRow { key: r.query.clone(), clicks: r.clicks, impressions: r.impressions, position: .Some(r.position) } for r in cur]
+    build_click_changes(p, c, row_limit)
+}
+
+/// Convenience wrapper for truncated-aware page click diffing.
+pub fn build_page_click_changes(prev: [GscPageRow], cur: [GscPageRow], row_limit: u64) -> ClickChanges {
+    let p = [ClickRow { key: r.page.clone(), clicks: r.clicks, impressions: r.impressions, position: .Some(r.position) } for r in prev]
+    let c = [ClickRow { key: r.page.clone(), clicks: r.clicks, impressions: r.impressions, position: .Some(r.position) } for r in cur]
+    build_click_changes(p, c, row_limit)
 }

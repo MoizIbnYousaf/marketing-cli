@@ -1,5 +1,5 @@
-/// Walks through a site from one address the way a search engine does: robots.txt, the links from page to page, and then
-/// what only the sitemap knows.
+/// Walks through a site from one address the way a search engine does: robots.txt, the links from page to page, and
+/// sitemap URLs protected by a budget-aware frontier so tag or pagination traps never starve the sitemap.
 namespace core.site.walk
 
 const MOST_SITEMAPS: u64 = 20
@@ -18,6 +18,21 @@ pub struct Seen {
     /// Clicks from where it started. `.None` when no link led here.
     pub clicks: Option<u64>
 }
+
+/// Site-level `/llms.txt` presence and health check (`200 text/plain` or markdown).
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LlmsTxt {
+    pub address: str
+    pub status: u16 = 0
+    pub content_type: str = ""
+    pub bytes: u64 = 0
+    /// True when HTTP 200 with non-empty text/plain or markdown content (not an HTML fallback).
+    pub valid: bool = false
+    /// True when HTTP 200 returned HTML, empty text, or an unsupported content-type.
+    pub malformed: bool = false
+}
+
 pub struct Walk {
     /// Where it began, after the site sent it on.
     pub start: str
@@ -30,12 +45,32 @@ pub struct Walk {
     pub closed: Vec<str>
     /// Why it ended before every page was read.
     pub stopped: Option<str>
+    /// Site-level `/llms.txt` check result when inspected.
+    pub llms_txt: Option<LlmsTxt> = .None
 }
 
 pub bundle Reads = { core.site.visit.Web, ground.cmem.CMemory, ground.hash.CommonCrypto }
 
-/// What is known while it walks. Each address is in `clicks` from the moment it was heard of.
-priv struct Way { start: str, most: u64, robots: Option<core.site.rules.Robots>, seen: Vec<Seen>, clicks: std.BTreeMap<str, Option<u64>>, waiting: Vec<str>, at: u64, closed: std.BTreeSet<str>, home: str }
+/// Budget-aware crawl frontier. Link-discovered URLs are crawled first (to measure exact click depth), automatically
+/// switching to sitemap-only once `remaining_budget <= pending_sitemap_count` so link traps never starve sitemap URLs.
+priv struct Way {
+    start: str
+    most: u64
+    robots: Option<core.site.rules.Robots>
+    seen: Vec<Seen>
+    clicks: std.BTreeMap<str, Option<u64>>
+    crawled: std.BTreeSet<str>
+    seen_keys: std.BTreeSet<str>
+    link_keys: std.BTreeSet<str>
+    sitemap_keys: std.BTreeSet<str>
+    pending_sitemap: u64
+    link_queue: Vec<str>
+    link_at: u64
+    sitemap_queue: Vec<str>
+    sitemap_at: u64
+    closed: std.BTreeSet<str>
+    home: str
+}
 
 /// Reads up to `most` pages of the site that `start` is on. `told` hears after each one how many are read, and of how many
 /// known ones.
@@ -43,25 +78,32 @@ pub fn walk(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |
 /// `reads` sees each answer as it came, for whoever wants more of a page than a [[core.site.page.Page]] keeps.
 pub fn walk_reading(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) -> Walk needs { Reads } {
     let robots = robots_of(start, mut visitor)
-    let w = Way { start: start.clone(), most, robots: robots.clone(), seen: [], clicks: std.BTreeMap.new(), waiting: [], at: 0, closed: std.BTreeSet.new(), home: start.clone() }
+    let w = Way {
+        start: start.clone(), most, robots: robots.clone(), seen: [], clicks: std.BTreeMap.new()
+        crawled: std.BTreeSet.new(), seen_keys: std.BTreeSet.new(), link_keys: std.BTreeSet.new()
+        sitemap_keys: std.BTreeSet.new(), pending_sitemap: 0, link_queue: [], link_at: 0
+        sitemap_queue: [], sitemap_at: 0, closed: std.BTreeSet.new(), home: start.clone()
+    }
     if !w.lets(start) { return Walk { start: start.clone(), seen: [], robots, listed: .None, closed: [start.clone()], stopped: .None } }
-    w.add(start, .Some(0))
-    w.read_all(mut visitor, told, reads)
+    w.add_link(start, .Some(0))
+    // Read the entry page (following any same-site start redirect) before fetching sitemaps or fanning out.
+    w.read_home(mut visitor, told, reads)
     let is_there = w.seen.view_of().any({ s => s.address == w.home && s.status == 200 && !s.refused })
     // Without the first page there is no site to speak of, and the sitemap would only hide that.
     if !is_there { return Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed: .None, closed: [], stopped: visitor.stopped() } }
 
+    // Discover sitemaps before exhausting budget on link traps so remaining_budget <= pending_sitemap can trigger.
     let named: Vec<str> = if robots is .Some(r) { [s.clone() for s in r.sitemaps if core.site.address.same_site(s, w.home)] } else { [] }
     let listed = sitemaps(named, w.home, mut visitor)
     if listed is .None && core.site.address.read(w.home) is .Some(u) { listed = sitemaps(["${core.site.address.origin(u)}/sitemap.xml"], w.home, mut visitor) }
-    let known: std.BTreeSet<str> = std.BTreeSet.new()
-    for a in w.clicks.keys_cloned() { let _ = known.insert(core.site.address.key(a)) }
-    if listed is .Some(all) { for a in all { if !known.contains(core.site.address.key(a)) { w.add(a, .None) } } }
-    w.read_all(mut visitor, told, reads)
-    let left = w.waiting.len() - w.at
+    if listed is .Some(all) { for a in all { w.add_sitemap(a) } }
+
+    w.read_frontier(mut visitor, told, reads)
+    let llms: Option<LlmsTxt> = if visitor.stopped() is .None { .Some(llms_txt_of(w.home, mut visitor)) } else { .None }
+    let left = w.remaining_pending()
     let stopped = visitor.stopped()
     if stopped is .None && left > 0 { stopped = .Some("It read ${w.seen.len()} addresses, and $left more were waiting") }
-    Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed, closed: w.closed.to_vec_cloned(), stopped }
+    Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed, closed: w.closed.to_vec_cloned(), stopped, llms_txt: llms }
 }
 
 /// Whether its robots.txt lets Google open this address.
@@ -75,6 +117,28 @@ pub fn robots_of(address: str, mut visitor: core.site.visit.Visitor) -> Option<c
     if file.status != 200 || ground.text.trim(file.body).starts_with("<") { .None } else { .Some(core.site.rules.robots(file.body, address)) }
 }
 
+/// Inspects `/llms.txt` at the origin of `address`: healthy iff HTTP 200 with non-empty `text/plain` or markdown body.
+pub fn llms_txt_of(address: str, mut visitor: core.site.visit.Visitor) -> LlmsTxt needs { core.site.visit.Web } {
+    let .Some(u) = core.site.address.read(address) else { return LlmsTxt { address: address.clone() } }
+    let target = "${core.site.address.origin(u)}/llms.txt"
+    let got = visitor.visit(target)
+    if got.moved_to is .Some(to) && core.site.address.same_site(to, address) { got = visitor.visit(to) }
+    let raw_ct = got.header("content-type")
+    let ct = std.text.ascii_lower_str(raw_ct)
+    let trimmed = ground.text.trim(got.body)
+    let out = LlmsTxt { address: got.address.clone(), status: got.status, content_type: raw_ct, bytes: got.body.len() }
+    if got.status != 200 || got.refused { return out }
+    let looks_html = ct.contains("text/html") || ct.contains("application/xhtml")
+        || { let low = std.text.ascii_lower_str(trimmed[0..trimmed.floor_char_boundary(std.num.min(trimmed.len(), 256))].clone()); low.starts_with("<!doctype") || low.starts_with("<html") || low.starts_with("<head") || low.starts_with("<body") }
+    let ok_type = ct == "" || ct.contains("text/plain") || ct.contains("markdown")
+    if trimmed == "" || looks_html || !ok_type {
+        out.malformed = true
+    } else {
+        out.valid = true
+    }
+    out
+}
+
 /// One page of a site that nobody walks through, also when the site sends us on within itself. `.None` when it cannot be
 /// read, or when robots.txt closes it.
 pub fn one_page(address: str, mut visitor: core.site.visit.Visitor) -> Option<core.site.visit.Visit> needs { core.site.visit.Web } {
@@ -86,33 +150,122 @@ pub fn one_page(address: str, mut visitor: core.site.visit.Visitor) -> Option<co
 }
 
 priv fn Way.lets(w: Way, address: str) -> bool { if w.robots is .Some(r) { r.lets(core.site.visit.WHO, address) } else { true } }
-priv fn Way.add(mut w: Way, address: str, far: Option<u64>) {
+
+priv fn Way.add_link(mut w: Way, address: str, far: Option<u64>) {
+    let k = core.site.address.key(address)
+    // Duplicate key insertions are no-ops; `link_keys` is a set of canonical keys seen from links.
+    let _added = w.link_keys.insert(k)
     if w.clicks.get_cloned(address) is .Some(known) {
-        if known is .None && far is .Some(_) { w.clicks.insert(address.clone(), far) }
+        if known is .None && far is .Some(_) {
+            w.clicks.insert(address.clone(), far)
+            if !w.crawled.contains(address) { w.link_queue.push(address.clone()) }
+        }
         return
     }
-    if !w.lets(address) { let _ = w.closed.insert(address.clone()); return }
+    if !w.lets(address) { let _c = w.closed.insert(address.clone()); return }
     w.clicks.insert(address.clone(), far)
-    w.waiting.push(address.clone())
+    w.link_queue.push(address.clone())
 }
-priv fn Way.read_all(mut w: Way, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) needs { Reads } {
-    while w.at < w.waiting.len() && w.seen.len() < w.most && visitor.stopped() is .None {
-        let address = w.waiting[w.at].clone()
-        w.at += 1
-        let got = visitor.visit(address)
-        reads(got)
-        let far = w.clicks.get_cloned(address) ?? .None
-        let kind = std.text.ascii_lower_str(got.header("content-type"))
-        let page: Option<core.site.page.Page> = if got.status == 200 && !got.refused && (kind == "" || kind.contains("html")) { .Some(core.site.page.read(got.body, address, got.headers)) } else { .None }
-        w.seen.push(Seen { address: address.clone(), status: got.status, ms: got.ms, moved_to: got.moved_to.clone(), refused: got.refused, say: got.say.clone(), page: page.clone(), clicks: far })
-        if got.moved_to is .Some(to) && core.site.address.same_site(to, w.start) {
-            if address == w.home { w.home = to.clone() }
-            w.add(to, far)
-        }
-        let next: Option<u64> = if far is .Some(n) { .Some(n + 1) } else { .None }
-        if page is .Some(p) { for link in p.links { w.add(link, next) } }
-        told(w.seen.len(), std.num.min(w.most, w.seen.len() + w.waiting.len() - w.at))
+
+priv fn Way.add_sitemap(mut w: Way, address: str) {
+    let k = core.site.address.key(address)
+    if !w.lets(address) { let _c = w.closed.insert(address.clone()); return }
+    if w.sitemap_keys.insert(k.clone()) && !w.seen_keys.contains(k) { w.pending_sitemap += 1 }
+    if w.seen_keys.contains(k) || w.link_keys.contains(k) { return }
+    if w.clicks.get_cloned(address) is .Some(_) { return }
+    w.clicks.insert(address.clone(), .None)
+    w.sitemap_queue.push(address.clone())
+}
+
+priv fn Way.visit_one(mut w: Way, address: str, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) needs { Reads } {
+    let _c = w.crawled.insert(address.clone())
+    let k = core.site.address.key(address)
+    if w.seen_keys.insert(k.clone()) && w.sitemap_keys.contains(k) && w.pending_sitemap > 0 { w.pending_sitemap -= 1 }
+    let got = visitor.visit(address)
+    reads(got)
+    let far = w.clicks.get_cloned(address) ?? .None
+    let kind = std.text.ascii_lower_str(got.header("content-type"))
+    let page: Option<core.site.page.Page> = if got.status == 200 && !got.refused && (kind == "" || kind.contains("html")) { .Some(core.site.page.read(got.body, address, got.headers)) } else { .None }
+    w.seen.push(Seen { address: address.clone(), status: got.status, ms: got.ms, moved_to: got.moved_to.clone(), refused: got.refused, say: got.say.clone(), page: page.clone(), clicks: far })
+    if got.moved_to is .Some(to) && core.site.address.same_site(to, w.start) {
+        if address == w.home { w.home = to.clone() }
+        w.add_link(to, far)
     }
+    let next: Option<u64> = if far is .Some(n) { .Some(n + 1) } else { .None }
+    if page is .Some(p) { for link in p.links { w.add_link(link, next) } }
+    told(w.seen.len(), std.num.min(w.most, w.seen.len() + w.remaining_pending()))
+}
+
+priv fn Way.read_home(mut w: Way, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) needs { Reads } {
+    while w.seen.len() < w.most && visitor.stopped() is .None {
+        let .Some(address) = w.pop_link() else { return }
+        w.visit_one(address, mut visitor, told, reads)
+        if w.seen.view_of().any({ s => s.address == w.home }) { return }
+    }
+}
+
+priv fn Way.pop_link(mut w: Way) -> Option<str> {
+    while w.link_at < w.link_queue.len() {
+        let a = w.link_queue[w.link_at].clone()
+        w.link_at += 1
+        if !w.crawled.contains(a) { return .Some(a) }
+    }
+    .None
+}
+
+priv fn Way.pop_sitemap_from_links(mut w: Way) -> Option<str> {
+    for i in w.link_at..w.link_queue.len() {
+        let a = w.link_queue[i]
+        if w.crawled.contains(a) { continue }
+        let k = core.site.address.key(a)
+        if w.sitemap_keys.contains(k) && !w.seen_keys.contains(k) { return .Some(a.clone()) }
+    }
+    .None
+}
+
+priv fn Way.pop_sitemap(mut w: Way) -> Option<str> {
+    while w.sitemap_at < w.sitemap_queue.len() {
+        let a = w.sitemap_queue[w.sitemap_at].clone()
+        w.sitemap_at += 1
+        if w.crawled.contains(a) || w.seen_keys.contains(core.site.address.key(a)) { continue }
+        return .Some(a)
+    }
+    .None
+}
+
+priv fn Way.next_address(mut w: Way) -> Option<str> {
+    let remaining = if w.most > w.seen.len() { w.most - w.seen.len() } else { 0 }
+    if w.pending_sitemap > 0 && remaining <= w.pending_sitemap {
+        if w.pop_sitemap_from_links() is .Some(a) { return .Some(a) }
+        if w.pop_sitemap() is .Some(a) { return .Some(a) }
+    }
+    if w.pop_link() is .Some(a) { return .Some(a) }
+    w.pop_sitemap()
+}
+
+priv fn Way.read_frontier(mut w: Way, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) needs { Reads } {
+    while w.seen.len() < w.most && visitor.stopped() is .None {
+        let .Some(address) = w.next_address() else { return }
+        w.visit_one(address, mut visitor, told, reads)
+    }
+}
+
+priv fn Way.remaining_pending(w: Way) -> u64 {
+    let link_pending_keys: std.BTreeSet<str> = std.BTreeSet.new()
+    let count: u64 = 0
+    for i in w.link_at..w.link_queue.len() {
+        let a = w.link_queue[i]
+        if !w.crawled.contains(a) {
+            count += 1
+            let _k = link_pending_keys.insert(core.site.address.key(a))
+        }
+    }
+    for i in w.sitemap_at..w.sitemap_queue.len() {
+        let a = w.sitemap_queue[i]
+        let k = core.site.address.key(a)
+        if !w.crawled.contains(a) && !w.seen_keys.contains(k) && !link_pending_keys.contains(k) { count += 1 }
+    }
+    count
 }
 
 /// Every page the sitemaps in `first` list, and the ones those name. `.None` when none of them is a sitemap.

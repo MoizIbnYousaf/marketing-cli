@@ -33,6 +33,15 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 
 **They see there what you made.** `mktg show <file> --as <you> --json` for each page, picture and video, and again after every change. When faults come back, they have not seen it: put those right first. What a page needs stands in its file or beside it: scripts from other sites do not run there, pictures and fonts from an https address do.
 
+**Built-in `blood-browser` (4 superpowers), search intelligence, and inspiration.**
+Use the pinned, SHA-256-verified local `blood-browser` companion across every marketing workflow before reaching for paid scrapers or heavy Chrome:
+1. **Install and keep healthy:** `mktg browser install`, `mktg browser check-update --json`, `mktg browser update` (or `--latest` for the newest upstream release), and `mktg browser doctor --json` install and verify the managed binary (never needed to start, and `mktg doctor` keeps it optional).
+2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
+3. **Zero-Chrome 20 ms social graphic and `/made` preview rendering:** render HTML social cards, carousel slides, and `/made` page previews cleanly at 20 ms without launching a full Chrome window, then verify them with `mktg show <file> --as <you> --json`.
+4. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
+
+Use `mktg seo opportunities`, `mktg seo cannibal`, `mktg seo local`, and `mktg seo report` (which writes a strict-CSP HTML report into `made/` for Studio) directly when SEO work comes up; scope-matched regressions and 2-day hysteresis search alerts surface in `mktg cmo brief`. For curated marketing examples and format inspiration, fetch `https://www.marketing-cli.com/inspo.json` when brainstorming campaigns or pages.
+
 ## Live Studio block in Rex
 
 When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studio`), you can read, direct, play, spotlight, and visually verify what is on screen directly:

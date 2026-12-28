@@ -1,0 +1,309 @@
+/// Deterministic `badseo` local fixture regression suite (mirroring OpenSEO's `tests/badseo`) exercising every major
+/// technical SEO fault class, anti-trap hygiene, budget-aware sitemap preservation, sticky adaptive 429 pacing,
+/// honest bot-challenge classification, SPA JS-shell suppression, malformed JSON-LD, reciprocal hreflang, `/llms.txt`,
+/// and scope-matched mass accidental `noindex` regression detection.
+namespace core.site.badseo
+
+struct MockResp {
+    status: u16 = 200
+    headers: Vec<(str, str)> = []
+    body: str = ""
+    ms: u64 = 12
+    lost: bool = false
+}
+
+struct FixtureState {
+    routes: Map<str, Vec<MockResp>>
+    asked: Vec<str>
+}
+
+shareable service BadSite {
+    fn put(path: str, replies: Vec<MockResp>)
+    fn clear()
+    fn asked() -> Vec<str>
+    fn reply(path: str) -> MockResp
+}
+
+layer BadSite.Mem: BadSite {
+    let st: std.sync.Mutex<FixtureState> = std.sync.Mutex.new<FixtureState>(FixtureState { routes: Map.new(), asked: [] })
+    fn put(path: str, replies: Vec<MockResp>) {
+        std.sync.Mutex.with(st, { mut s => s.routes.insert(path.clone(), replies.clone()) })
+    }
+    fn clear() {
+        std.sync.Mutex.with(st, { mut s => s.routes = Map.new(); s.asked = [] })
+    }
+    fn asked() -> Vec<str> { std.sync.Mutex.with(st, { s => s.asked.clone() }) }
+    fn reply(path: str) -> MockResp {
+        std.sync.Mutex.with(st, { mut s =>
+            s.asked.push(path.clone())
+            let list = s.routes.lookup(path) ?? [MockResp { status: 404, body: "not found" }].to_vec()
+            if list.len() > 1 { s.routes.insert(path.clone(), [list[i].clone() for i in 1..list.len()]) }
+            list[0].clone()
+        })
+    }
+}
+
+layer Line.BadSeo: core.calls.Line needs { BadSite } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let u = std.url.parse(r.url) catch { std.Malformed { .. } => fail .NotSent { why: "bad url" } }
+        let key = "${u.path}${if u.query is .Some(q) && q != "" { "?$q" } else { "" }}"
+        let rep = BadSite.reply(key)
+        if rep.lost { fail .NoAnswer { why: "timeout", timeout: true } }
+        let hdrs = rep.headers.clone()
+        if !hdrs.any({ h => h.0 == "content-type" }) {
+            let ct = if u.path.ends_with(".xml") { "application/xml" } else if u.path.ends_with(".txt") { "text/plain" } else { "text/html; charset=utf-8" }
+            hdrs.push(("content-type", ct))
+        }
+        ground.web.Answer { status: rep.status, headers: hdrs, body: std.bytes.of_str(rep.body), first_ms: rep.ms }
+    }
+}
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, ground.cmem.CMemory }
+
+priv fn set_html(path: str, body: str) needs { BadSite } { BadSite.put(path, [MockResp { body: body.clone() }]) }
+priv fn set_resp(path: str, r: MockResp) needs { BadSite } { BadSite.put(path, [r.clone()]) }
+
+priv fn words(prefix: str, count: u64) -> str {
+    let out = ""
+    for i in 0..count { out.push("${prefix}word$i ") }
+    out
+}
+
+priv fn good_page(title: str, desc: str, h1: str, body_extra: str, head_extra: str) -> str {
+    "<!doctype html><html><head><title>$title</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"description\" content=\"$desc\">$head_extra</head><body><h1>$h1</h1><p>$body_extra</p><a href=\"/\">Home</a></body></html>"
+}
+
+priv fn has_fault(findings: [core.seo.Finding], id: str, path_suffix: str) -> bool {
+    findings.any({ f => f.id == id && f.address.ends_with(path_suffix) })
+}
+
+priv fn faults_for_path(findings: [core.seo.Finding], path_suffix: str) -> Vec<str> {
+    [f.id.clone() for f in findings if f.address.ends_with(path_suffix)]
+}
+
+test "badseo fixture suite verifies all major technical SEO fault classes, SPA suppression, JSON-LD, hreflang, llms.txt, and anti-trap hygiene" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, BadSite.Mem, core.sources.Settings.Of([]) } { provide { Line.BadSeo } {
+        std.sys.DnsTable.set("badseo.example", ["93.184.216.34"])
+        set_resp("/robots.txt", MockResp { body: "User-agent: *\nAllow: /\nSitemap: https://badseo.example/sitemap.xml\n" })
+        set_resp("/sitemap.xml", MockResp {
+            headers: [("content-type", "application/xml")]
+            body: "<urlset><url><loc>https://badseo.example/</loc></url><url><loc>https://badseo.example/orphan</loc></url><url><loc>https://badseo.example/sitemap-dead</loc></url></urlset>"
+        })
+        // Healthy /llms.txt returns 200 text/markdown -> no llms.txt fault.
+        set_resp("/llms.txt", MockResp { headers: [("content-type", "text/markdown; charset=utf-8")], body: "# BadSEO Fixture\n\n> Site documentation for agents.\n" })
+
+        let home_links = [
+            "/missing-title", "/dup-title-a", "/dup-title-b", "/dup-meta-a", "/dup-meta-b", "/dup-content-a", "/dup-content-b"
+            "/redirect-1", "/loop-a", "/canonical-conflict", "/broken-404", "/server-500", "/real-503"
+            "/cf-200", "/cf-503", "/spa-shell-1", "/spa-shell-2", "/bad-jsonld", "/good-jsonld"
+            "/missing-alt", "/depth-1", "/en-oneway", "/fr-oneway", "/en-ok", "/fr-ok"
+            "/?utm_source=ads&fbclid=xyz&_pos=1&srsltid=9", "/cdn-cgi/l/email-protection"
+            "/customer_authentication/login", "/discount/SPRING10", "/password"
+        ]
+        let anchor_html = std.text.join(["<a href=\"$l\">$l</a>" for l in home_links], " ")
+        set_html("/", good_page("BadSEO Fixture Home Page", "Comprehensive deterministic SEO fixture suite covering every technical check in compiled Blood.", "BadSEO Fixture", "${words("home", 60)} $anchor_html", ""))
+
+        // 1. Missing title
+        set_html("/missing-title", "<html><head><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"description\" content=\"A page with plenty of copy and a description, missing only its document title element.\"></head><body><h1>No Title Here</h1><p>${words("notitle", 60)}</p><a href=\"/\">Home</a></body></html>")
+
+        // 2. Duplicate title (unique body and unique description)
+        set_html("/dup-title-a", good_page("Shared Duplicate Product Title", "First distinct meta description written specifically for duplicate title test page A.", "Product A", words("dupta", 60), ""))
+        set_html("/dup-title-b", good_page("Shared Duplicate Product Title", "Second distinct meta description written specifically for duplicate title test page B.", "Product B", words("duptb", 60), ""))
+
+        // 3. Duplicate meta description (unique title and unique body)
+        let shared_desc = "Exact same meta description reused across two distinct pages to trigger duplicate meta detection."
+        set_html("/dup-meta-a", good_page("Unique Title Alpha Page", shared_desc, "Alpha", words("dupma", 60), ""))
+        set_html("/dup-meta-b", good_page("Unique Title Beta Page", shared_desc, "Beta", words("dupmb", 60), ""))
+
+        // 4. Duplicate content (identical visible body text)
+        let shared_body = words("twinbody", 60)
+        set_html("/dup-content-a", good_page("Twin Content Page One", "Distinct description for twin content page one with enough length for validation.", "Twin Content Heading", shared_body, ""))
+        set_html("/dup-content-b", good_page("Twin Content Page Two", "Distinct description for twin content page two with enough length for validation.", "Twin Content Heading", shared_body, ""))
+
+        // 5. Redirect chain (/redirect-1 -> /redirect-2 -> /redirect-final)
+        set_resp("/redirect-1", MockResp { status: 301, headers: [("location", "/redirect-2")] })
+        set_resp("/redirect-2", MockResp { status: 301, headers: [("location", "/redirect-final")] })
+        set_html("/redirect-final", good_page("Redirect Chain Final Target", "Final destination page reached after two permanent redirect hops in the chain.", "Final", words("redir", 60), ""))
+
+        // 6. Redirect loop (/loop-a -> /loop-b -> /loop-a)
+        set_resp("/loop-a", MockResp { status: 302, headers: [("location", "/loop-b")] })
+        set_resp("/loop-b", MockResp { status: 302, headers: [("location", "/loop-a")] })
+
+        // 7. Canonical conflict (HTML canonical != HTTP Link header canonical)
+        set_resp("/canonical-conflict", MockResp {
+            headers: [("link", "<https://badseo.example/hdr-canonical>; rel=\"canonical\"")]
+            body: good_page("Canonical Conflict Test Page", "This page declares conflicting canonical targets in HTML and HTTP Link headers.", "Conflict", words("canon", 60), "<link rel=\"canonical\" href=\"https://badseo.example/html-canonical\">")
+        })
+
+        // 8. 4xx / 5xx vs honest bot-challenge interstitials (200 CF, 503 CF vs real 503)
+        set_resp("/broken-404", MockResp { status: 404, body: "Not found" })
+        set_resp("/server-500", MockResp { status: 500, body: "Internal server error" })
+        set_resp("/real-503", MockResp { status: 503, body: "<h1>503 Service Temporarily Unavailable</h1><p>Database pool exhausted</p>" })
+        set_resp("/cf-200", MockResp { status: 200, body: "<html><head><title>Just a moment...</title></head><body><script src=\"/cdn-cgi/challenge-platform/h/b\"></script></body></html>" })
+        set_resp("/cf-503", MockResp { status: 503, body: "<html><head><title>Checking your browser before accessing badseo.example</title></head><body><div id=\"cf-browser-verification\"></div></body></html>" })
+
+        // 9. SPA JS shells: same title/desc, 0 words, 0 h1 -> ONLY `needs-javascript`, ZERO bogus thin/h1/dup faults!
+        let spa_html = "<html><head><title>Shared SPA App Shell</title><meta name=\"description\" content=\"Shared SPA shell description reused on every route of the single page app.\"></head><body><div id=\"root\"></div><script src=\"/bundle.js\"></script></body></html>"
+        set_html("/spa-shell-1", spa_html)
+        set_html("/spa-shell-2", spa_html)
+
+        // 10. Malformed JSON-LD vs valid JSON-LD
+        set_html("/bad-jsonld", good_page("Malformed JSON-LD Page", "Page containing broken JSON syntax inside an application/ld+json script tag.", "Broken Schema", words("badld", 60), "<script type=\"application/ld+json\">{\"@type\": \"Product\", broken}</script>"))
+        set_html("/good-jsonld", good_page("Valid JSON-LD Schema Page", "Page containing valid Article JSON-LD structured data for rich results.", "Good Schema", words("goodld", 60), "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\"}</script>"))
+
+        // 11. Missing image alt
+        set_html("/missing-alt", good_page("Missing Image Alt Text Page", "Page with an informational image missing its required alt text attribute.", "Images", "${words("img", 60)} <img src=\"/hero.png\">", ""))
+
+        // 12. Deep page (depth 5: / -> depth-1 -> depth-2 -> depth-3 -> depth-4 -> depth-5)
+        set_html("/depth-1", good_page("Depth Level One Page", "Depth chain step one linking to step two to test crawl click depth measurement.", "Depth 1", "${words("d1", 60)} <a href=\"/depth-2\">Next</a>", ""))
+        set_html("/depth-2", good_page("Depth Level Two Page", "Depth chain step two linking to step three to test crawl click depth measurement.", "Depth 2", "${words("d2", 60)} <a href=\"/depth-3\">Next</a>", ""))
+        set_html("/depth-3", good_page("Depth Level Three Page", "Depth chain step three linking to step four to test crawl click depth measurement.", "Depth 3", "${words("d3", 60)} <a href=\"/depth-4\">Next</a>", ""))
+        set_html("/depth-4", good_page("Depth Level Four Page", "Depth chain step four linking to step five to test crawl click depth measurement.", "Depth 4", "${words("d4", 60)} <a href=\"/depth-5\">Next</a>", ""))
+        set_html("/depth-5", good_page("Depth Level Five Page", "Depth chain step five reached five clicks away from the site homepage.", "Depth 5", words("d5", 60), ""))
+
+        // 13. Reciprocal hreflang (one-way fails; mutual succeeds)
+        set_html("/en-oneway", good_page("English One-Way Hreflang", "English page pointing hreflang to French without a reciprocal return link.", "EN One Way", words("enow", 60), "<link rel=\"alternate\" hreflang=\"fr\" href=\"https://badseo.example/fr-oneway\">"))
+        set_html("/fr-oneway", good_page("French Missing Return Link", "French page missing the reciprocal hreflang link back to the English version.", "FR One Way", words("frow", 60), ""))
+        set_html("/en-ok", good_page("English Mutual Hreflang Page", "English page with properly configured reciprocal hreflang back-and-forth links.", "EN OK", words("enok", 60), "<link rel=\"alternate\" hreflang=\"fr\" href=\"https://badseo.example/fr-ok\">"))
+        set_html("/fr-ok", good_page("French Mutual Hreflang Page", "French page with properly configured reciprocal hreflang pointing back to English.", "FR OK", words("frok", 60), "<link rel=\"alternate\" hreflang=\"en\" href=\"https://badseo.example/en-ok\">"))
+
+        // 14. Orphan page (listed only in sitemap.xml, no internal link points to it)
+        set_html("/orphan", good_page("Orphan Sitemap Only Page", "Page listed in sitemap.xml with zero internal links pointing to it anywhere.", "Orphan", words("orph", 60), ""))
+        set_resp("/sitemap-dead", MockResp { status: 404, body: "gone" })
+
+        let v = core.site.visit.visitor(.None)
+        let w = core.site.walk.walk("https://badseo.example/", 100, mut v, { _a, _b => () })
+        assert w.stopped is .None
+        assert w.llms_txt is .Some(llms) && llms.valid && !llms.malformed
+
+        // Anti-trap hygiene: Cloudflare /cdn-cgi/ and Shopify utility routes were NEVER requested.
+        let asked = BadSite.asked()
+        for skipped in ["/cdn-cgi/l/email-protection", "/customer_authentication/login", "/discount/SPRING10", "/password"] {
+            assert !asked.contains(skipped)
+        }
+
+        let strict_findings = core.seo.find_faults_with(w, true)
+        assert has_fault(strict_findings, "no-title", "/missing-title")
+        assert has_fault(strict_findings, "same-title", "/dup-title-a") && has_fault(strict_findings, "same-title", "/dup-title-b")
+        assert has_fault(strict_findings, "same-description", "/dup-meta-a") && has_fault(strict_findings, "same-description", "/dup-meta-b")
+        assert has_fault(strict_findings, "same-text", "/dup-content-a") && has_fault(strict_findings, "same-text", "/dup-content-b")
+        assert has_fault(strict_findings, "long-way-round", "/redirect-1")
+        assert has_fault(strict_findings, "redirect-loop", "/loop-a")
+        assert has_fault(strict_findings, "canonical-conflict", "/canonical-conflict")
+        assert has_fault(strict_findings, "broken-page", "/broken-404")
+        assert strict_findings.any({ f => f.id == "dead-link" && f.leads_to == .Some("https://badseo.example/broken-404") })
+        assert has_fault(strict_findings, "down", "/server-500")
+        // Real 503 is `down`, whereas 200 CF interstitial and 503 CF challenge are `refused` (NOT `down`!).
+        assert has_fault(strict_findings, "down", "/real-503") && !has_fault(strict_findings, "refused", "/real-503")
+        assert has_fault(strict_findings, "refused", "/cf-200") && !has_fault(strict_findings, "no-title", "/cf-200")
+        assert has_fault(strict_findings, "refused", "/cf-503") && !has_fault(strict_findings, "down", "/cf-503")
+
+        // SPA JS shells report ONLY `needs-javascript`: thin, missing-h1, duplicate-title/meta/content all suppressed!
+        assert faults_for_path(strict_findings, "/spa-shell-1") == ["needs-javascript"].to_vec()
+        assert faults_for_path(strict_findings, "/spa-shell-2") == ["needs-javascript"].to_vec()
+
+        // Malformed JSON-LD flagged; valid JSON-LD clean.
+        assert has_fault(strict_findings, "invalid-json-ld", "/bad-jsonld")
+        assert !has_fault(strict_findings, "invalid-json-ld", "/good-jsonld")
+
+        // Missing alt, deep page (depth 5), orphan page, broken sitemap URL.
+        assert has_fault(strict_findings, "no-alt", "/missing-alt")
+        assert has_fault(strict_findings, "deep", "/depth-5") && !has_fault(strict_findings, "deep", "/depth-4")
+        assert has_fault(strict_findings, "no-way-in", "/orphan")
+        assert has_fault(strict_findings, "wrong-in-sitemap", "/sitemap-dead")
+
+        // Reciprocal hreflang: one-way flagged, mutual clean.
+        assert has_fault(strict_findings, "hreflang-no-return", "/en-oneway")
+        assert !has_fault(strict_findings, "hreflang-no-return", "/en-ok")
+        assert !has_fault(strict_findings, "hreflang-no-return", "/fr-ok")
+
+        // Healthy /llms.txt emits neither no-llms-txt nor invalid-llms-txt.
+        assert !strict_findings.any({ f => f.id == "no-llms-txt" || f.id == "invalid-llms-txt" })
+
+        // Verify malformed (HTML) and missing (404) /llms.txt detection.
+        BadSite.clear()
+        set_resp("/robots.txt", MockResp { body: "" })
+        set_html("/", good_page("Minimal Clean Home Page", "Clean homepage with valid length description for testing llms.txt detection.", "Home", words("clean", 60), ""))
+        set_resp("/llms.txt", MockResp { headers: [("content-type", "text/html")], body: "<!doctype html><html><body>SPA 404</body></html>" })
+        let v2 = core.site.visit.visitor(.None)
+        let w2 = core.site.walk.walk("https://badseo.example/", 5, mut v2, { _a, _b => () })
+        assert w2.llms_txt is .Some(l2) && !l2.valid && l2.malformed
+        assert core.seo.find_faults(w2).any({ f => f.id == "invalid-llms-txt" })
+
+        set_resp("/llms.txt", MockResp { status: 404, body: "missing" })
+        let v3 = core.site.visit.visitor(.None)
+        let w3 = core.site.walk.walk("https://badseo.example/", 5, mut v3, { _a, _b => () })
+        assert w3.llms_txt is .Some(l3) && !l3.valid && !l3.malformed
+        assert core.seo.find_faults(w3).any({ f => f.id == "no-llms-txt" })
+    } } }
+}
+
+test "budget-aware frontier switches to sitemap-only so pagination/tag traps never starve sitemap URLs" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, BadSite.Mem, core.sources.Settings.Of([]) } { provide { Line.BadSeo } {
+        std.sys.DnsTable.set("badseo.example", ["93.184.216.34"])
+        set_resp("/robots.txt", MockResp { body: "Sitemap: https://badseo.example/sitemap.xml\n" })
+        // 15 pagination/tag traps linked BEFORE /money-linked on the homepage, plus 2 sitemap-only money pages.
+        let trap_links: Vec<str> = ["/tag/page-$i" for i in 1..=15u64]
+        trap_links.push("/money-linked")
+        let home_body = std.text.join(["<a href=\"$l\">$l</a>" for l in trap_links], " ")
+        set_html("/", good_page("Shop With Pagination Traps", "Homepage linking to fifteen tag traps before important sitemap URLs.", "Shop", "${words("shop", 50)} $home_body", ""))
+        for i in 1..=15u64 {
+            set_html("/tag/page-$i", good_page("Tag Page $i", "Pagination trap tag page number $i that could starve budget.", "Tag $i", words("tag$i", 50), ""))
+        }
+        set_html("/money-linked", good_page("Linked Sitemap Pricing Page", "Important pricing page linked from home behind many trap URLs.", "Pricing", words("price", 50), ""))
+        set_html("/money-a", good_page("Sitemap Product Alpha", "Important sitemap product alpha that must not be starved by tag traps.", "Alpha", words("alpha", 50), ""))
+        set_html("/money-b", good_page("Sitemap Product Beta", "Important sitemap product beta that must not be starved by tag traps.", "Beta", words("beta", 50), ""))
+        set_resp("/sitemap.xml", MockResp {
+            headers: [("content-type", "application/xml")]
+            body: "<urlset><url><loc>https://badseo.example/money-linked</loc></url><url><loc>https://badseo.example/money-a</loc></url><url><loc>https://badseo.example/money-b</loc></url></urlset>"
+        })
+
+        // Total budget = 6 pages: home (1) + 2 traps (2) -> remaining(3) <= pending_sitemap(3) -> switches to sitemap-only!
+        let v = core.site.visit.visitor(.None)
+        let w = core.site.walk.walk("https://badseo.example/", 6, mut v, { _a, _b => () })
+        assert w.seen.len() == 6
+        let crawled: Vec<str> = [ground.text.without_start(s.address, "https://badseo.example") for s in w.seen]
+        // Every single sitemap URL was crawled despite 15 tag traps!
+        assert crawled.contains("/money-linked") && crawled.contains("/money-a") && crawled.contains("/money-b")
+        // And /money-linked preserved its exact link-discovered click depth of 1!
+        let linked_seen = [s.clone() for s in w.seen if s.address.ends_with("/money-linked")]
+        assert linked_seen.len() == 1 && linked_seen[0].clicks == .Some(1)
+        // Sitemap-only pages keep clicks == None.
+        let alpha_seen = [s.clone() for s in w.seen if s.address.ends_with("/money-a")]
+        assert alpha_seen.len() == 1 && alpha_seen[0].clicks is .None
+    } } }
+}
+
+test "end-to-end badseo crawl to scope-matched mass noindex regression detection" {
+    provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, BadSite.Mem, core.sources.Settings.Of([]) } { provide { Line.BadSeo } {
+        std.sys.DnsTable.set("badseo.example", ["93.184.216.34"])
+        set_resp("/robots.txt", MockResp { body: "" })
+        set_resp("/llms.txt", MockResp { headers: [("content-type", "text/plain")], body: "# BadSEO\n" })
+        let links = std.text.join(["<a href=\"/p$i\">P$i</a>" for i in 1..=9u64], " ")
+        set_html("/", good_page("Main Indexable Site Home", "Healthy indexable homepage linking to nine clean landing pages.", "Home", "${words("home", 50)} $links", ""))
+        for i in 1..=9u64 {
+            set_html("/p$i", good_page("Landing Page Number $i", "Healthy indexable landing page $i before accidental staging deploy.", "Page $i", words("p$i", 50), ""))
+        }
+
+        // Audit 1: all 10 pages healthy and indexable.
+        let r1 = core.seo.check_site_report("https://badseo.example/", 50, .{ strict: true }, { _a, _b => () })?
+        assert r1.health.read == 10 && r1.health.stopped is .None
+        let snap1 = core.seo.ScopedAudit { scope: r1.scope, health: r1.health, statuses: r1.statuses }
+
+        // Deploy breaks: 5 pages accidentally flip to `noindex`, /p8 becomes 404, /p9 becomes 500.
+        for i in 1..=5u64 {
+            set_html("/p$i", good_page("Landing Page Number $i", "Healthy indexable landing page $i now accidentally marked noindex.", "Page $i", words("p$i", 50), "<meta name=\"robots\" content=\"noindex\">"))
+        }
+        set_resp("/p8", MockResp { status: 404, body: "gone" })
+        set_resp("/p9", MockResp { status: 500, body: "crash" })
+        std.sys.Clock.sleep(std.time.millis(5))
+
+        let r2 = core.seo.check_site_report("https://badseo.example/", 50, .{ strict: true }, { _a, _b => () })?
+        let snap2 = core.seo.ScopedAudit { scope: r2.scope, health: r2.health, statuses: r2.statuses }
+        let reg = core.seo.compare_scoped_audits(snap2, [snap1])
+        assert reg.status == "compared"
+        assert reg.regressions.any({ a => a.kind == "mass-accidental-noindex" && a.count == 5 })
+        assert reg.regressions.any({ a => a.kind == "newly-broken-internal-link" && a.urls.contains("https://badseo.example/p8") })
+        assert reg.regressions.any({ a => a.kind == "new-server-error" && a.urls.contains("https://badseo.example/p9") })
+    } } }
+}

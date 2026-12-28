@@ -202,3 +202,22 @@ pub fn look(a: server.asked.Asked) -> http.Response needs { Round, core.aeo.Read
     }
     a.shown(std.json.encode(Site { site: s.brand.domain.clone() }))?
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct FanoutOut {
+    summary: Option<core.aeo.FanoutSummary> = .None
+    seed_keywords: Vec<str> = []
+}
+
+/// Returns top internal LLM web-search queries (`fan_out_queries`) from the latest AEO check.
+pub fn fanout(a: server.asked.Asked) -> http.Response needs { core.aeo.Reads, core.Place } fails { core.Refusal } {
+    let n = here()?
+    let limit = (a.number("limit") ?? 25).to_u64()
+    if n.last is .Some(run) {
+        let summary = core.aeo.fanout_summary(run)
+        let seeds = core.aeo.fanout_seed_keywords(run, limit)
+        return a.shown(std.json.encode(FanoutOut { summary: .Some(summary), seed_keywords: seeds }))?
+    }
+    a.shown(std.json.encode(FanoutOut {}))?
+}

@@ -1,0 +1,126 @@
+/// Full-pixel UI tests for native 7-band Retina vector Local SEO Geo-Grid map & pin inspector (`/seo/local`).
+namespace studio
+
+priv fn make_local_grid(n: u64) -> SeoLocalGridView {
+    let points: Vec<SeoLocalPointView> = []
+    let ranks: [Option<u64>; 7] = [.Some(1), .Some(4), .Some(6), .Some(9), .Some(13), .Some(18), .None]
+    let comps: [Option<str>; 4] = [.Some("Bigroaster Coffee"), .Some("Mill & Moon"), .Some("Dockside Roasters"), .None]
+    let found: u64 = 0
+    let top3: u64 = 0
+    let sum_rank: f64 = 0.0
+    for r in 0..n {
+        for c in 0..n {
+            let idx = (r * n + c) % 7
+            let rank: Option<u64> = if r == n / 2 && c == n / 2 { .Some(1u64) } else { ranks[idx] }
+            let band = band_for_rank(rank)
+            if rank is .Some(v) && v <= 20 {
+                found += 1
+                sum_rank += v.to_f64()
+                if v <= 3 { top3 += 1 }
+            }
+            points.push(SeoLocalPointView {
+                row: r
+                col: c
+                rank
+                band
+                top_competitor: comps[(r + c) % 4].clone()
+            })
+        }
+    }
+    let total = n * n
+    SeoLocalGridView {
+        keyword: "specialty coffee roaster"
+        grid_size: n
+        top3_percent: if total > 0 { top3.to_f64() * 100.0 / total.to_f64() } else { 0.0 }
+        average_rank: if found > 0 { .Some(sum_rank / found.to_f64()) } else { .None }
+        found
+        total
+        points
+    }
+}
+
+priv fn local_studio(grid: Option<SeoLocalGridView>, light: Light) -> Studio {
+    let s = search("/seo/local")
+    s.look = look(light)
+    if s.seo is .Some(now) {
+        let all = now.clone()
+        all.local = grid.clone()
+        s.seo = .Some(all)
+    }
+    s
+}
+
+test "local seo 7-band classifier, palette, and formatters cover all 7 bands in Day and Night" {
+    assert band_for_rank(.Some(1)) == "1-3" && band_for_rank(.Some(3)) == "1-3"
+    assert band_for_rank(.Some(4)) == "4-5" && band_for_rank(.Some(5)) == "4-5"
+    assert band_for_rank(.Some(6)) == "6-7" && band_for_rank(.Some(7)) == "6-7"
+    assert band_for_rank(.Some(8)) == "8-10" && band_for_rank(.Some(10)) == "8-10"
+    assert band_for_rank(.Some(11)) == "11-15" && band_for_rank(.Some(15)) == "11-15"
+    assert band_for_rank(.Some(16)) == "16-20" && band_for_rank(.Some(20)) == "16-20"
+    assert band_for_rank(.Some(21)) == "21+" && band_for_rank(.None) == "21+"
+    assert normalized_band("bogus", .Some(4)) == "4-5" && normalized_band("11-15", .Some(1)) == "11-15"
+    assert local_pin_label(.Some(2)) == "2" && local_pin_label(.Some(20)) == "20" && local_pin_label(.Some(21)) == "20+" && local_pin_label(.None) == "20+"
+    assert local_solv_text(68.4) == "68.4%" && local_solv_text(1.0 / 0.0) == "0%" && local_solv_text(-5.0) == "0%"
+    assert local_avg_rank_text(.Some(3.46)) == "#3.5" && local_avg_rank_text(.None) == "Unranked" && local_avg_rank_text(.Some(0.0 / 0.0)) == "Unranked"
+    assert parse_pin_coord("2,4") == .Some((2, 4)) && parse_pin_coord("bad") is .None
+    for theme in [Light.Day, Light.Night] {
+        let lk = look(theme)
+        let b1 = local_band_look(lk, "1-3")
+        let b2 = local_band_look(lk, "4-5")
+        let b3 = local_band_look(lk, "6-7")
+        let b4 = local_band_look(lk, "8-10")
+        let b5 = local_band_look(lk, "11-15")
+        let b6 = local_band_look(lk, "16-20")
+        let b7 = local_band_look(lk, "21+")
+        assert b1.fill != b2.fill && b2.fill != b3.fill && b3.fill != b4.fill && b4.fill != b5.fill && b5.fill != b6.fill && b6.fill != b7.fill
+    }
+}
+
+test "local geo-grid renders 3x3, 5x5, and 7x7 vector maps in Day and Night across desktop and narrow splits" {
+    for n in [3u64, 5, 7] {
+        let grid = make_local_grid(n)
+        for theme in [Light.Day, Light.Night] {
+            let s = local_studio(.Some(grid.clone()), theme)
+            for side_open in [true, false] {
+                s.set_sidebar(side_open)
+                for w in [320.0f32, 480.0, 899.0, 1280.0] {
+                    assert drawn(s, w) == 1
+                }
+            }
+            let said = all_said(s, 1280.0)
+            assert said.contains("specialty coffee roaster")
+            assert said.contains("SoLV (Top 3)")
+            assert said.contains("Average rank")
+            assert said.contains("Storefront center")
+            assert said.contains("Neighborhood rank map")
+        }
+    }
+}
+
+test "clicking a local geo-grid pin selects that coordinate and updates the pin inspector" {
+    let grid = make_local_grid(5)
+    let s = local_studio(.Some(grid), .Day)
+    // Default selection is the storefront center (2, 2).
+    let .Some(now) = s.seo else { assert false; return }
+    let .Some(cur_grid) = now.local else { assert false; return }
+    assert selected_local_coord(s, cur_grid) == (2, 2)
+    let t = opened(s, 1280.0, 1_400.0)
+    let center_said = all_said(s, 1280.0)
+    assert center_said.contains("Row 3, Col 3") && center_said.contains("Storefront center") && center_said.contains("Rank #1")
+
+    // Click pin at row 0, col 1 (rank 4, band 4-5, top competitor Mill & Moon).
+    let pin_id = under(seo_column("local"), ["local-grid-card", "compass-col", "compass-mid", "map-stage", "pins", "row-0", "pin-0-1"])
+    press_on(mut t, mut s, pin_id)?
+    assert s.typed.lookup(LOCAL_PIN_KEY) == .Some("0,1")
+    let updated = all_said(s, 1280.0)
+    assert updated.contains("Row 1, Col 2") && updated.contains("Rank #4") && updated.contains("Band 4-5") && updated.contains("Top competitor: Mill & Moon")
+}
+
+test "local seo empty state stays honest without fabricated pins" {
+    for theme in [Light.Day, Light.Night] {
+        let s = local_studio(.None, theme)
+        for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
+        let said = all_said(s, 1280.0)
+        assert said.contains("No local geo-grid scan yet") && said.contains("Ask your CMO to run a local grid")
+    }
+}

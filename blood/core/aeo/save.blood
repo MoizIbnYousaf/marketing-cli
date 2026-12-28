@@ -18,10 +18,13 @@ priv fn save_answers(root: str, p: Program, s: Setup, runs: [Run], input: std.js
         if text == "" && none is .None { f.wrong("text", "is missing: the whole answer, or \"none\" with why there was none") }
         if ground.text.units(text) > LONGEST { f.wrong("text", "is longer than $LONGEST letters") }
         let sources: Vec<core.ai_answers.Page> = [.{ url: core.shape.said(one, "url"), title: core.shape.text(one, "title") } for one in core.shape.items(f.take("sources"))]
+        let fan_out: Vec<str> = []
+        for raw_q in core.shape.items(f.take("fan_out_queries")) { if raw_q.as_str() is .Some(q) { fan_out.push(q) } }
+        for raw_q in core.shape.items(f.take("fanOutQueries")) { if raw_q.as_str() is .Some(q) { fan_out.push(q) } }
         let (engine, question) = (f.text("engine", engine_names()), f.text("question", "the id of the question"))
         let way = HAND_WAYS[f.choice("way", HAND_WAYS)].clone()
         if engine != "" && engine_called(engine) is .None { f.wrong("engine", "must be one of: ${engine_names()}") }
-        answers.push((engine, question, .{ at: at.clone(), way, state: if text == "" { .None } else { .Answered }, say: if text == "" { none } else { .None }, searched: f.take("searched").as_bool(), sources, text }))
+        answers.push((engine, question, .{ at: at.clone(), way, state: if text == "" { .None } else { .Answered }, say: if text == "" { none } else { .None }, searched: f.take("searched").as_bool(), sources, text, fan_out_queries: fan_out }))
         f.leave()
     }
     let run = open_run(runs, p.version, today) ?? new_run(s, p.version, runs, today)
