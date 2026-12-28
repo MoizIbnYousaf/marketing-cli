@@ -79,7 +79,7 @@ test "a list that somebody else wrote opens nothing outside its folder and hides
         ] {
             ground.files.write_whole(file, list)?
             let got = match (try read(root, "launch", .None)) { .Ok(e) => e.html, .Err(r) => r.code }
-            if got != want { let _ = std.dbg("$list: $got", 0); assert false }
+            if got != want { let _ = dbg("$list: $got"); assert false }
             assert core.disk.text(file)? == .Some(list.clone())
         }
         // The next number follows on the highest, also where the list forgot to say it.

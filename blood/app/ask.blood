@@ -18,7 +18,7 @@ pub fn ask_cmo(s: Studio, mut v: ui.View<Msg>, name: str, what: ToAsk, is_go: bo
 
 /// Something that is not here yet: a button that asks the CMO for it, and the same words for any other agent.
 pub fn ask_or_say(s: Studio, mut v: ui.View<Msg>, name: str, text: str, wide: f32) {
-    in_column(mut v, "ask", ui.Box { w: .Fixed(wide), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "ask", ui.Box { w: .Fixed(wide), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         ask_cmo(s, mut v, name, ToAsk { text: text.clone() }, true)
         ask_with(s, mut v, "Or say this to any agent.", s.look.ink_3, text, wide)
     }

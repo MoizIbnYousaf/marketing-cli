@@ -1,0 +1,361 @@
+/// Automatic subtree template cloning (`OP_DEF_TEMPLATE` + `OP_CLONE_SEQ`) for `Reconciler`.
+namespace web
+
+priv const TPL_MAX_ENTRIES: u64 = 64u64
+priv const TPL_FIRST_ID: u32 = 1_000_000u32
+priv const TPL_MIN_NODES: u32 = 3u32
+priv const TPL_MAX_NODES: u32 = 64u32
+priv const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
+priv const FNV_PRIME: u64 = 0x0000_0100_0000_01b3u64
+
+priv struct TplAttr {
+    priv name: str
+    priv val: str
+    priv is_bool: bool
+}
+
+priv struct TplNode {
+    priv is_text: bool
+    priv tag: str
+    priv attr_count: u32
+    priv child_count: u32
+}
+
+priv struct TplEntry {
+    priv id: u32
+    priv hash: u64
+    priv node_count: u32
+    priv nodes: Vec<TplNode>
+    priv attrs: Vec<TplAttr>
+}
+
+priv struct TplCache {
+    priv enabled: bool
+    priv next_tpl_id: u32
+    priv last_hit: u64
+    priv entries: Vec<TplEntry>
+}
+
+priv struct TplScan {
+    priv hash: u64
+    priv count: u32
+}
+
+priv struct TplCursor {
+    priv node_i: u64
+    priv attr_i: u64
+}
+
+@derive(Copy)
+priv struct TplHit {
+    priv id: u32
+    priv node_count: u32
+}
+
+priv fn tpl_cache_new(enabled: bool) -> TplCache {
+    TplCache {
+        enabled,
+        next_tpl_id: TPL_FIRST_ID,
+        last_hit: 0u64,
+        entries: [],
+    }
+}
+
+@overflow(wrap)
+priv fn tpl_fnv_byte(h: u64, b: u8) -> u64 {
+    (h ^ b.to_u64()) * FNV_PRIME
+}
+
+@overflow(wrap)
+priv fn tpl_fnv_u32(h: u64, v: u32) -> u64 {
+    let x = tpl_fnv_byte(h, (v & 255u32).to_u8())
+    let x = tpl_fnv_byte(x, ((v >> 8u32) & 255u32).to_u8())
+    let x = tpl_fnv_byte(x, ((v >> 16u32) & 255u32).to_u8())
+    tpl_fnv_byte(x, ((v >> 24u32) & 255u32).to_u8())
+}
+
+@overflow(wrap)
+priv fn tpl_fnv_str(h: u64, s: str) -> u64 {
+    let n = s.len()
+    let x = tpl_fnv_u32(h, n.to_u32())
+    for i in 0..n {
+        x = tpl_fnv_byte(x, s.byte(i))
+    }
+    x
+}
+
+priv fn tpl_is_void_tag(tag: str) -> bool {
+    is_void_tag(tag) || tag == "param"
+}
+
+priv fn tpl_is_tricky_tag(tag: str) -> bool {
+    tag == "table" || tag == "select" || tag == "textarea" || tag == "title"
+        || tag == "script" || tag == "style" || tag == "template" || tag == "iframe"
+        || tag == "noscript" || tag == "pre" || tag == "p" || tag == "html"
+        || tag == "head" || tag == "body" || tag == "colgroup" || tag == "listing"
+        || tag == "xmp" || tag == "option" || tag == "optgroup"
+}
+
+priv fn tpl_scan_node<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    in_a: bool,
+    in_btn: bool,
+    mut scan: TplScan,
+) -> bool {
+    if scan.count >= TPL_MAX_NODES { return false }
+    scan.count += 1u32
+    let n = v.nodes[ni]
+    match n.kind {
+        .Text => {
+            scan.hash = tpl_fnv_byte(scan.hash, 2u8)
+            true
+        }
+        .Element => {
+            if n.ignore_children { return false }
+            let tag = n.value
+            if tpl_is_tricky_tag(tag) { return false }
+            let is_a = tag == "a"
+            let is_btn = tag == "button"
+            if (is_a && in_a) || (is_btn && in_btn) { return false }
+
+            let nid = n.id.to_u64()
+            let clo = idx.child_off[nid].to_u64()
+            let chi = idx.child_off[nid + 1u64].to_u64()
+            let cc = chi - clo
+            if tpl_is_void_tag(tag) && cc > 0u64 { return false }
+
+            let alo = idx.attr_off[nid].to_u64()
+            let ahi = idx.attr_off[nid + 1u64].to_u64()
+            let ac = ahi - alo
+
+            let h = tpl_fnv_byte(scan.hash, 1u8)
+            h = tpl_fnv_str(h, tag)
+            h = tpl_fnv_u32(h, cc.to_u32())
+            h = tpl_fnv_u32(h, ac.to_u32())
+            for k in alo..ahi {
+                let a = v.attrs[idx.attrs[k].to_u64()]
+                if a.is_prop { return false }
+                if a.name == "data-bw-hook" || a.name == "data-bw-island" { return false }
+                h = tpl_fnv_byte(h, if a.is_bool { 1u8 } else { 0u8 })
+                h = tpl_fnv_str(h, a.name)
+                if !a.is_bool { h = tpl_fnv_str(h, a.val) }
+            }
+            scan.hash = h
+
+            let next_a = in_a || is_a
+            let next_btn = in_btn || is_btn
+            let prev_text: bool = false
+            for k in clo..chi {
+                let ci = idx.children[k].to_u64()
+                let is_t = v.nodes[ci].kind is .Text
+                if is_t && prev_text { return false }
+                prev_text = is_t
+                if !tpl_scan_node(v, idx, ci, next_a, next_btn, mut scan) { return false }
+            }
+            true
+        }
+        .Svg | .RawHtml | .Memo => false,
+    }
+}
+
+priv fn tpl_match_node<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    entry: TplEntry,
+    mut cur: TplCursor,
+) -> bool {
+    if cur.node_i >= entry.nodes.len() { return false }
+    let tn = entry.nodes[cur.node_i]
+    cur.node_i += 1u64
+    let n = v.nodes[ni]
+    if n.kind is .Text { return tn.is_text }
+    if tn.is_text || !(n.kind is .Element) { return false }
+    if tn.tag != n.value { return false }
+
+    let nid = n.id.to_u64()
+    let alo = idx.attr_off[nid].to_u64()
+    let ahi = idx.attr_off[nid + 1u64].to_u64()
+    let ac = ahi - alo
+    if tn.attr_count.to_u64() != ac { return false }
+    if cur.attr_i + ac > entry.attrs.len() { return false }
+
+    let clo = idx.child_off[nid].to_u64()
+    let chi = idx.child_off[nid + 1u64].to_u64()
+    if tn.child_count.to_u64() != chi - clo { return false }
+
+    for k in alo..ahi {
+        let a = v.attrs[idx.attrs[k].to_u64()]
+        let ta = entry.attrs[cur.attr_i]
+        cur.attr_i += 1u64
+        if ta.is_bool != a.is_bool || ta.name != a.name { return false }
+        if !a.is_bool && ta.val != a.val { return false }
+    }
+    for k in clo..chi {
+        let ci = idx.children[k].to_u64()
+        if !tpl_match_node(v, idx, ci, entry, mut cur) { return false }
+    }
+    true
+}
+
+priv fn tpl_entry_matches<Msg>(v: View<Msg>, idx: DiffIndex, ni: u64, entry: TplEntry, scan: TplScan) -> bool {
+    if entry.hash != scan.hash || entry.node_count != scan.count { return false }
+    let cur = TplCursor { node_i: 0u64, attr_i: 0u64 }
+    tpl_match_node(v, idx, ni, entry, mut cur)
+        && cur.node_i == entry.nodes.len()
+        && cur.attr_i == entry.attrs.len()
+}
+
+priv fn tpl_build_node<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    mut nodes: Vec<TplNode>,
+    mut attrs: Vec<TplAttr>,
+    mut html: std.bytes.Bytes,
+) {
+    let n = v.nodes[ni]
+    if n.kind is .Text {
+        nodes.push(TplNode { is_text: true, tag: "", attr_count: 0u32, child_count: 0u32 })
+        html.push_byte(' ')
+        return
+    }
+    let nid = n.id.to_u64()
+    let alo = idx.attr_off[nid].to_u64()
+    let ahi = idx.attr_off[nid + 1u64].to_u64()
+    let clo = idx.child_off[nid].to_u64()
+    let chi = idx.child_off[nid + 1u64].to_u64()
+    nodes.push(TplNode {
+        is_text: false,
+        tag: n.value.clone(),
+        attr_count: (ahi - alo).to_u32(),
+        child_count: (chi - clo).to_u32(),
+    })
+    html.push_byte('<')
+    html.push_str(n.value)
+    for k in alo..ahi {
+        let a = v.attrs[idx.attrs[k].to_u64()]
+        if a.is_bool {
+            attrs.push(TplAttr { name: a.name.clone(), val: "", is_bool: true })
+            html.push_byte(' ')
+            html.push_str(a.name)
+        } else {
+            attrs.push(TplAttr { name: a.name.clone(), val: a.val.clone(), is_bool: false })
+            html.push_byte(' ')
+            html.push_str(a.name)
+            html.push_str("=\"")
+            push_escaped(mut html, a.val)
+            html.push_byte('"')
+        }
+    }
+    html.push_byte('>')
+    if !tpl_is_void_tag(n.value) {
+        for k in clo..chi {
+            tpl_build_node(v, idx, idx.children[k].to_u64(), mut nodes, mut attrs, mut html)
+        }
+        html.push_str("</")
+        html.push_str(n.value)
+        html.push_byte('>')
+    }
+}
+
+priv fn tpl_lookup_or_define<Msg>(
+    mut cache: TplCache,
+    v: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    mut ops: OpBuf,
+) -> Option<TplHit> {
+    if !(v.nodes[ni].kind is .Element) { return .None }
+    let scan = TplScan { hash: FNV_OFFSET, count: 0u32 }
+    if !tpl_scan_node(v, idx, ni, false, false, mut scan) { return .None }
+    if scan.count < TPL_MIN_NODES { return .None }
+
+    let elen = cache.entries.len()
+    if cache.last_hit < elen {
+        let lh = cache.last_hit
+        if tpl_entry_matches(v, idx, ni, cache.entries[lh], scan) {
+            return .Some(TplHit { id: cache.entries[lh].id, node_count: cache.entries[lh].node_count })
+        }
+    }
+    for i in 0..elen {
+        if i == cache.last_hit { continue }
+        if tpl_entry_matches(v, idx, ni, cache.entries[i], scan) {
+            cache.last_hit = i
+            return .Some(TplHit { id: cache.entries[i].id, node_count: cache.entries[i].node_count })
+        }
+    }
+
+    if elen >= TPL_MAX_ENTRIES { return .None }
+    let nodes: Vec<TplNode> = Vec.with_capacity<TplNode>(scan.count.to_u64())
+    let attrs: Vec<TplAttr> = []
+    let html = std.bytes.Bytes.new()
+    tpl_build_node(v, idx, ni, mut nodes, mut attrs, mut html)
+    let id = cache.next_tpl_id
+    cache.next_tpl_id += 1u32
+    ops.def_template(id, std.text.from_utf8_lossy(html.view_of()))
+    cache.entries.push(TplEntry {
+        id,
+        hash: scan.hash,
+        node_count: scan.count,
+        nodes: move nodes,
+        attrs: move attrs,
+    })
+    cache.last_hit = elen
+    .Some(TplHit { id, node_count: scan.count })
+}
+
+priv fn tpl_bind_dfs<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    mut cur_did: u32,
+    mut st: DiffState,
+    mut ops: OpBuf,
+) {
+    let did = cur_did
+    cur_did += 1u32
+    st.ids[ni] = did
+    let n = v.nodes[ni]
+    if n.kind is .Text {
+        if n.value != " " { ops.set_text(did, n.value) }
+        return
+    }
+    let nid = n.id.to_u64()
+    let blo = idx.bind_off[nid].to_u64()
+    let bhi = idx.bind_off[nid + 1u64].to_u64()
+    for k in blo..bhi {
+        let bi = idx.binds[k].to_u64()
+        let slot = diff_alloc_slot(mut st)
+        st.slots[bi] = slot
+        ops.bind_event(did, v.bindings[bi].kind, slot)
+    }
+    let clo = idx.child_off[nid].to_u64()
+    let chi = idx.child_off[nid + 1u64].to_u64()
+    for k in clo..chi {
+        tpl_bind_dfs(v, idx, idx.children[k].to_u64(), mut cur_did, mut st, mut ops)
+    }
+}
+
+priv fn tpl_create_or_fallback<Msg>(
+    next: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) -> u32 {
+    match tpl_lookup_or_define(mut st.tpls, next, idx, ni, mut ops) {
+        .Some(hit) => {
+            let base_did = st.next_id
+            st.next_id += hit.node_count
+            ops.clone_seq(hit.id, base_did)
+            let cur_did: u32 = base_did
+            tpl_bind_dfs(next, idx, ni, mut cur_did, mut st, mut ops)
+            base_did
+        }
+        .None => create_subtree(next, idx, ni, mut st, mut mc, mut ops),
+    }
+}

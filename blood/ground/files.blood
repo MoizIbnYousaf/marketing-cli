@@ -435,7 +435,7 @@ pub fn lay_out(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.Io
 /// The name a system gives a kind of trouble, as Node says it: `ENOENT`.
 pub fn code(kind: std.sys.IoKind) -> str {
     match kind {
-        .NotFound => "ENOENT", .Denied => "EACCES", .Exists => "EEXIST", .NotDir => "ENOTDIR", .IsDir => "EISDIR", .Invalid => "EINVAL"
+        .NotFound => "ENOENT", .Denied => "EACCES", .NotPermitted => "EPERM", .Exists => "EEXIST", .NotDir => "ENOTDIR", .IsDir => "EISDIR", .Invalid => "EINVAL"
         .NotEmpty => "ENOTEMPTY", .TimedOut => "ETIMEDOUT", .BrokenPipe => "EPIPE", .WouldBlock => "EAGAIN", .UnexpectedEof => "EOF"
         .Other { code } => match code {
             28 => "ENOSPC", 30 => "EROFS", 24 => "EMFILE", 1 => "EPERM"

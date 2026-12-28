@@ -1,0 +1,112 @@
+/// Airtight "My yes stays mine" server-side enforcement tests:
+/// verifies that cookie-authenticated browser HTTP requests CANNOT bypass Browser Studio and mutate
+/// human-only, delete, spend, publish, schedule, connect, outbox, or env-secret routes, while
+/// in-process `server.near.Near` (native/Rex Studio) keeps full person authority.
+namespace server
+
+test "browser policy covers all forbidden RPC verbs, all 23 person actions, deletes, spend, external send, and env secrets" {
+    let must_refuse: Vec<str> = [
+        // 8 forbidden RPC verbs
+        "approve", "publish", "send", "spend", "delete", "disconnect", "post", "schedule",
+        // 23 human-only actions
+        "rule.auto", "account.connect", "made.seen", "changes.seen", "doubt.answer",
+        "post.approve", "post.retry", "post.found", "cmo.give", "rule.sender", "account.remove",
+        "setup.answer", "setup.change", "brand.change", "brand.agree", "talk.say", "aeo.agree",
+        "leads.agree", "leads.sender", "leads.sent", "leads.delete", "plan.answer", "notebook.answer",
+        // 5 deletes
+        "post.delete", "brand.reset", "leads.remove-column", "leads.forget", "activity.delete",
+        // 11 real-money spend / cap raise
+        "aeo.ask", "source.limit", "leads.find", "leads.fill",
+        "seo.check-found", "seo.check-places", "seo.find-ideas", "seo.check-links",
+        "seo.check-others", "seo.metrics", "seo.others_find",
+        // external publish / schedule / connect / outbox / env
+        "timer.set", "seo.weekly", "aeo.weekly", "seo.indexnow",
+        "place.connect", "place.answer", "outbox.open", "outbox.browser",
+        "publish.check", "queue.channel", "settings/env",
+    ]
+    for name in must_refuse {
+        assert server.browser_policy.is_terminal_only_action(name)
+    }
+    // Safe read/draft/comment/navigation actions stay allowed.
+    for safe in ["post.words", "post.reply", "post.skip", "post.undo", "request.create", "brand.line", "seo.set", "leads.add"] {
+        assert !server.browser_policy.is_terminal_only_action(safe)
+    }
+    // Handoff command formats cleanly for post and page targets.
+    assert server.browser_policy.handoff_command("/review", .Some(42u64), false) == "mktg studio --page /posts/42"
+    assert server.browser_policy.handoff_command("/review", .None, true) == "mktg studio --rex --page /review"
+    assert server.browser_policy.handoff_command("/", .None, false) == "mktg studio"
+}
+
+test "browser cookie POST to /api/actions and legacy routes returns 403 TERMINAL_ONLY with zero DB writes" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("bpol")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let post = core.posts.create(core.posts.New { agent: "codex", title: "Launch post", versions: [core.posts.Draft { platform: "x", text: "Hello" }] }, false)?
+            let before = written()?
+
+            // Cookie-authenticated browser attempts to bypass Browser Studio UI and call /api/actions/* directly.
+            let bypasses: Vec<(http.Method, str, str)> = [
+                (.Post, "/api/actions/post.approve", "{\"id\":${post.id},\"rev\":${post.rev}}"),
+                (.Post, "/api/actions/post.delete?confirm=true", "{\"id\":${post.id}}"),
+                (.Post, "/api/actions/cmo.give", "{\"to\":\"codex\"}"),
+                (.Post, "/api/actions/rule.auto", "{\"platform\":\"x\",\"perDay\":2}"),
+                (.Post, "/api/actions/timer.set", "{\"on\":true}"),
+                (.Post, "/api/actions/aeo.ask?confirm=true", "{}"),
+                (.Post, "/api/actions/brand.reset?confirm=true", "{}"),
+                (.Post, "/api/posts/${post.id}/approve", "{\"rev\":${post.rev}}"),
+                (.Delete, "/api/posts/${post.id}?confirm=true", ""),
+                (.Post, "/api/settings/env", "{\"OPENAI_API_KEY\":\"sk-fake\"}"),
+            ]
+            for (method, path, body) in bypasses {
+                let req = (match method { .Delete => http.TestReq.delete(path), _ => http.TestReq.post(path) })
+                    .host("127.0.0.1:4900")
+                    .header("cookie", "mktg_studio_session=$SESSION")
+                    .header("origin", "http://127.0.0.1:4900")
+                if body != "" { req = req.body_json(body) }
+                let res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(req) }
+                assert res.status == 403
+                let text = res.body_text()?
+                assert text.contains("TERMINAL_ONLY")
+                assert text.contains("mktg studio")
+            }
+            assert written()? == before
+
+            // Browser cookie cannot reschedule a scheduled post via post.move or POST /api/posts/:id/move.
+            core.sql.run("UPDATE posts SET status = 'scheduled', due_at = '2027-01-10T09:00:00Z' WHERE id = ?", [.Int(post.id)])?
+            let before_sched = written()?
+            for (path, body) in [
+                ("/api/actions/post.move", "{\"id\":${post.id},\"dueAt\":\"2027-01-12T10:00:00Z\"}"),
+                ("/api/posts/${post.id}/move", "{\"dueAt\":\"2027-01-12T10:00:00Z\"}"),
+            ] {
+                let req = http.TestReq.post(path)
+                    .host("127.0.0.1:4900")
+                    .header("cookie", "mktg_studio_session=$SESSION")
+                    .header("origin", "http://127.0.0.1:4900")
+                    .body_json(body)
+                let res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(req) }
+                assert res.status == 403
+                let text = res.body_text()?
+                assert text.contains("TERMINAL_ONLY")
+            }
+            assert written()? == before_sched
+
+            // Embedded static web assets are served cleanly via /ui/* with exact MIME types.
+            let dom_js = call(http.TestReq.get("/ui/blood-dom.min.js").host("127.0.0.1:4900"), project)
+            assert dom_js.status == 200
+            let bridge_wasm = call(http.TestReq.get("/ui/studio-bridge.wasm").host("127.0.0.1:4900"), project)
+            assert bridge_wasm.status == 200
+            let font_res = call(http.TestReq.get("/ui/fonts/text.ttf").host("127.0.0.1:4900"), project)
+            assert font_res.status == 200
+            let trav = call(http.TestReq.get("/ui/fonts/../text.ttf").host("127.0.0.1:4900"), project)
+            assert trav.status == 404
+        }
+    }
+}

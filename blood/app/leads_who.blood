@@ -56,11 +56,11 @@ pub fn who_fits(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
         }
     }
     block(mut v, look, "from", "Who writes", "It stands under every message, with how to say no.") { mut v =>
-        in_column(mut v, "fields", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.col( "fields", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             let is = if now.sender is .Some(w) { [w.name.clone(), w.business.clone(), w.address.clone(), w.reason.clone()] } else { ["", "", "", ""] }
             for i in 0..FROM.len {
                 let (what, name, such) = FROM[i]
-                in_column(mut v, "of-$what", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.col( "of-$what", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     small_lines(mut v, "label", name, room, look.ink_3)
                     entry_field(s, mut v, Typing { what: what.clone(), hint: such.clone(), name: name.clone(), now: is[i].clone(), side: 5.5 }, .Leads { what: .SaveFrom })
                 }

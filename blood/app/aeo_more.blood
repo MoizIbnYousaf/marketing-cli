@@ -18,7 +18,7 @@ pub fn questions_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, 
     for (stage, name) in STAGES {
         let some = [i for i in 0..agreed.questions.len() if agreed.questions[i].stage == stage]
         if some.len() == 0 { continue }
-        in_column(mut v, stage, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col( stage, ui.Box { w: .Fill, h: .Hug }) { mut v =>
             level(mut v, look, "level", "$name${if stage == "check" { ", never counted" } else { "" }}", 13.0, false)
             let is_many = some.len() > MANY
             many_rows(s, mut v, "aeo-$stage", some.len(), some.len(), TWO_LINES) { mut v, i =>
@@ -50,11 +50,11 @@ priv fn a_fanout_row(mut v: ui.View<Msg>, look: Look, one: AeoFanoutRow, idx: u6
 
     row(mut v, look, "fanout-$idx") { mut v =>
         v.describe(0u8, "${one.query}, ${many(one.count, "time")}, $engines_line")
-        in_column(mut v, "words", ui.Box { w: .Fixed(left_w), h: .Hug, gap: 2.0 }) { mut v =>
+        v.col( "words", ui.Box { w: .Fixed(left_w), h: .Hug, gap: 2.0 }) { mut v =>
             cut(mut v, "query", one.query, left_w, STRONG, 14.0, look.ink)
             one_line(mut v, "engines") { mut v => cut(mut v, "is", engines_line, left_w, TEXT, 12.5, look.ink_3) }
         }
-        in_row(mut v, "freq", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Fixed(freq_w), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+        v.row( "freq", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Fixed(freq_w), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
             words(mut v, "is", freq, STRONG, 12.5, look.ink)
         }
     }
@@ -65,7 +65,7 @@ priv fn legend(mut v: ui.View<Msg>, look: Look, room: f32) {
     let wides = [MARK_SIZE + 6.0 + v.measure_text(one.1, ui.Font.sized(13.0, TEXT)) for one in LEGEND]
     wrapped(mut v, "marks", wides, 16.0, 4.0, room) { mut v, i =>
         let (what, name) = LEGEND[i]
-        in_row(mut v, name, ui.Box { w: .Hug, h: .Fixed(LINE), gap: 6.0, align: .Center }) { mut v =>
+        v.row( name, ui.Box { w: .Hug, h: .Fixed(LINE), gap: 6.0, align: .Center }) { mut v =>
             mark(mut v, look, "mark", what)
             words(mut v, "is", name, TEXT, 13.0, look.ink_3)
         }
@@ -151,7 +151,7 @@ priv fn say_yes(s: Studio, mut v: ui.View<Msg>, proposed: Proposed) {
     let left = proposed.questions.len() - std.num.min(out.len(), proposed.questions.len())
     if left < FEWEST { paragraph(mut v, "few", "$FEWEST is the fewest. Put one back, or ask your CMO for more.", s.look.ink); return }
     let agree: AeoDo = .Agree { without: out.clone() }
-    in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, s.look, Act { key: "agree", name: while_busy(s.is_aeo(agree), "Agree to ${many(left, "question")}"), msg: .Aeo { what: agree.clone() }, is_go: true }) }
+    v.row( "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, s.look, Act { key: "agree", name: while_busy(s.is_aeo(agree), "Agree to ${many(left, "question")}"), msg: .Aeo { what: agree.clone() }, is_go: true }) }
 }
 
 /// While its place is below what can be seen, the yes stands over the page.
@@ -198,7 +198,7 @@ pub fn fixes_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
         for is_wrong in [true, false] {
             let here = [i for i in 0..now.fixes.len() if now.fixes[i].is_wrong() == is_wrong]
             if here.is_empty() { continue }
-            in_column(mut v, if is_wrong { "wrong" } else { "could" }, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.col( if is_wrong { "wrong" } else { "could" }, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 level(mut v, look, "level", if is_wrong { "Wrong today" } else { "Could win you answers" }, 16.0, is_wrong)
                 up_to_many(s, mut v, if is_wrong { "fixes-wrong" } else { "fixes-could" }, here.len()) { mut v, i => a_fix(s, mut v, now.fixes[here[i]], room) }
             }
@@ -332,10 +332,10 @@ priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnersh
     let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
 
     part(mut v, look, "ownership", "Citation source ownership", [quiet(look, "Who owns the ${many(total, "cited source")} behind AI answers.")], .Nothing, room) { mut v =>
-        in_column(mut v, "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(pad) }) { mut v =>
+        v.col( "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(pad) }) { mut v =>
             v.describe(0u8, "Citation ownership: Own ${own.pct(own.own)}%, Competitor ${own.pct(own.competitor)}%, Other ${own.pct(own.other)}%, $gap_text")
             // Proportional segmented vector bar.
-            in_row(mut v, "bar", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 6.0, clip_children: true }), w: .Fixed(inner), h: .Fixed(12.0) }) { mut v =>
+            v.row( "bar", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 6.0, clip_children: true }), w: .Fixed(inner), h: .Fixed(12.0) }) { mut v =>
                 v.decorative()
                 if w_own > 0.0 { v.rect("seg-own", ui.Box { style: v.style(ui.Style { bg: .Some(own_color) }), w: .Fixed(w_own), h: .Fill }) }
                 if w_comp > 0.0 { v.rect("seg-comp", ui.Box { style: v.style(ui.Style { bg: .Some(comp_color) }), w: .Fixed(w_comp), h: .Fill }) }
@@ -343,14 +343,14 @@ priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnersh
             }
             wrapped(mut v, "legend", wides, 14.0, 6.0, inner) { mut v, i =>
                 let (key, text, color) = legend_items[i]
-                in_row(mut v, "leg-$key", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+                v.row( "leg-$key", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
                     v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(color) }), w: .Fixed(8.0), h: .Fixed(8.0) })
                     words(mut v, "is", text, TEXT, 12.5, look.ink_2)
                 }
             }
             line(mut v, "gap-rule", look)
-            in_row(mut v, "gap-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                in_row(mut v, "gap-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(gap_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.row( "gap-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.row( "gap-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(gap_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                     words(mut v, "is", gap_text, STRONG, 12.0, gap_ink)
                 }
                 let gap_note_w = std.f32.max(40.0, inner - v.measure_text(gap_text, ui.Font.sized(12.0, STRONG)) - 28.0)

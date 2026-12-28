@@ -21,16 +21,21 @@ priv fn find(t: server.table.Table, name: str) -> server.table.Action fails { co
 }
 
 /// Which action this is, and its input, after everything the list says about who may do it and what it takes.
-pub fn asked(req: http.Request, conn: http.ConnId, t: server.table.Table, name: str) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here } fails { core.Refusal } {
+pub fn asked(req: http.Request, conn: http.ConnId, t: server.table.Table, name: str) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here, server.browser.Host } fails { core.Refusal } {
     let x = find(t, name)?
+    let dry = (server.asked.query_of(req) ?? []).any({ p => p.0 == "dryRun" && p.1 == "true" })
+    let enforce = server.browser.Host.enforces_browser_policy()
+    if enforce && server.guard.is_browser_cookie(req) && !dry && server.browser_policy.is_terminal_only_action(x.name) {
+        fail server.browser_policy.terminal_only_refusal(x.name, "", .None)
+    }
     let a = server.asked.of(req, conn, row(x), name)?.by_its_body()
-    (x, allowed(x, a)?)
+    (x, allowed(x, a, enforce)?)
 }
 /// The same from the window in this program. It has asked the person already whether they are sure.
 pub fn near(t: server.table.Table, name: str, input: str, dry: bool) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here } fails { core.Refusal } {
     let x = find(t, name)?
     let a = server.asked.near(row(x), name, if dry { "dryRun=true" } else { "confirm=true" }, .Some(input.clone()))?.by_its_body()
-    (x, allowed(x, a)?)
+    (x, allowed(x, a, false)?)
 }
 
 /// An action as an address: what it takes, and how much of it.
@@ -40,7 +45,19 @@ priv fn row(x: server.table.Action) -> server.table.Row {
 }
 
 /// The input without the yes that came along, when this may be asked for at all.
-priv fn allowed(x: server.table.Action, a: server.asked.Asked) -> server.asked.Asked needs { server.addresses.Here } fails { core.Refusal } {
+priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: bool) -> server.asked.Asked needs { server.addresses.Here } fails { core.Refusal } {
+    if enforce_browser && a.from_browser && !a.dry {
+        let post_id: Option<u64> = if a.number("id") is .Some(n) && n > 0 { .Some(n.to_u64()) } else { .None }
+        if server.browser_policy.is_terminal_only_action(x.name) {
+            fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
+        }
+        if x.name == "post.move" && post_id is .Some(pid) {
+            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
+            if rows.rows.len() > 0 && rows.text(0, "status") == "scheduled" {
+                fail server.browser_policy.terminal_only_refusal("post.move (scheduled)", "/posts/$pid", .Some(pid))
+            }
+        }
+    }
     let line = ground.js.ours(x.line)
     let how = ground.js.ours(x.how)
     let agent = a.maybe("agent")

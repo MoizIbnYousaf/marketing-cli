@@ -1,6 +1,6 @@
 Package {
     name: "studio"
-    version: "0.13.0"
+    version: "0.14.0"
     entry: "studio.main"
     deps: [
         Dep { name: "time", source: .Blood, caps: [.Fs] }
@@ -11,6 +11,7 @@ Package {
         Dep { name: "ground", source: .Path { path: "../ground" }, caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
         Dep { name: "mktg", source: .Path { path: "../mktg" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "server", source: .Path { path: "../server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "web", source: .Path { path: "../web" } }
     ]
     ffi: Ffi {
         symbols: ["studio_*"]

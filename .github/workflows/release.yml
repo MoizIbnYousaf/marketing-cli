@@ -64,7 +64,6 @@ jobs:
           node scripts/derive-counts.cjs --check
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
-          sh blood/pack-stamps.sh
           sh -n install.sh
           sh -n blood/check.sh
           sh -n scripts/install-linux.sh
@@ -83,19 +82,19 @@ jobs:
             platform: darwin
             cpu: arm64
             blood_host: macos-arm64
-            blood_sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+            blood_sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
           - target: linux-x64
             os: ubuntu-24.04
             platform: linux
             cpu: x64
             blood_host: linux-x86_64
-            blood_sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+            blood_sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
           - target: linux-arm64
             os: ubuntu-24.04-arm
             platform: linux
             cpu: arm64
             blood_host: linux-arm64
-            blood_sha256: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+            blood_sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
     timeout-minutes: 45
 
     steps:
@@ -117,9 +116,15 @@ jobs:
             libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev \
             libwebp-dev libjpeg-dev fonts-dejavu-core
 
-      - name: Install Blood 0.0.19 toolchain
+      - name: Install macOS WASM linker (lld)
+        if: matrix.platform == 'darwin'
+        run: |
+          brew install lld
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood 0.0.25 toolchain
         env:
-          BLOOD_VER: "0.0.19"
+          BLOOD_VER: "0.0.25"
           BLOOD_HOST: ${{ matrix.blood_host }}
           BLOOD_SHA256: ${{ matrix.blood_sha256 }}
         run: |

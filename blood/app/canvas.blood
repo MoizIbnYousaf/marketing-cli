@@ -86,7 +86,7 @@ priv fn wall(s: Studio, mut v: ui.View<Msg>, name: str, now: core.teardown.Canva
             for i in 0..now.columns.len() {
                 let c = now.columns[i].clone()
                 let wide = v.vp().w * 0.72
-                in_column(mut v, "column-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.col( "column-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     sided(mut v, "head", on, 0.0) { mut v => column_head(mut v, s.look, c.title, c.note ?? "", on.inside(), 0.0, 12.0) }
                     slider(s, mut v, "pieces-$i", on, c.shown.len().to_f32() * (wide + 16.0) - 16.0, 16.0) { mut v => for k in 0..c.shown.len() { a_piece(s, mut v, name, c.shown[k], from + k, wide) } }
                 }
@@ -97,13 +97,13 @@ priv fn wall(s: Studio, mut v: ui.View<Msg>, name: str, now: core.teardown.Canva
     }
     let wide = std.f32.max((on.inside() - COLUMN_GAP * (n - 1).to_f32()) / n.to_f32(), PIECE_LEAST)
     slider(s, mut v, "wall", on, n.to_f32() * (wide + COLUMN_GAP) - COLUMN_GAP, COLUMN_GAP) { mut v =>
-        if now.you is .Some(you) { in_column(mut v, "you", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => yours(s, mut v, name, you, wide, 2.0 * SMALL_LINE) } }
+        if now.you is .Some(you) { v.col( "you", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => yours(s, mut v, name, you, wide, 2.0 * SMALL_LINE) } }
         let from: u64 = 0
         for i in 0..now.columns.len() {
             let c = now.columns[i].clone()
-            in_column(mut v, "column-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+            v.col( "column-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
                 column_head(mut v, s.look, c.title, c.note ?? "", wide, 2.0 * SMALL_LINE, 16.0)
-                in_column(mut v, "pieces", ui.Box { w: .Fill, h: .Hug, gap: 26.0 }) { mut v => for k in 0..c.shown.len() { a_piece(s, mut v, name, c.shown[k], from + k, wide) } }
+                v.col( "pieces", ui.Box { w: .Fill, h: .Hug, gap: 26.0 }) { mut v => for k in 0..c.shown.len() { a_piece(s, mut v, name, c.shown[k], from + k, wide) } }
             }
             from += c.shown.len()
         }
@@ -116,8 +116,8 @@ priv fn slider(s: Studio, mut v: ui.View<Msg>, key: str, on: Wall, across: f32, 
     let x = std.f32.clamp(s.moves.slid.lookup(key) ?? 0.0, 0.0, most)
     let clip = v.style(ui.Style { clip_children: true })
     // A piece with the keyboard has a ring around it, which is not to be cut.
-    in_row(mut v, key, ui.Box { style: clip, w: .Fixed(on.room), h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 11.0 } }) { mut v =>
-        in_row(mut v, "in", ui.Box { w: .Fixed(on.room + x), h: .Hug, gap, pad: ui.Insets { left: on.side, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+    v.row( key, ui.Box { style: clip, w: .Fixed(on.room), h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 11.0 } }) { mut v =>
+        v.row( "in", ui.Box { w: .Fixed(on.room + x), h: .Hug, gap, pad: ui.Insets { left: on.side, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
     }
     if most == 0.0 { return }
     let what = key.clone()
@@ -168,10 +168,10 @@ pub fn clamped(mut v: ui.View<Msg>, key: str, text: str, most: u64, how: Letters
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(most.to_f32() * how.line) }) { mut v =>
         let unseen = v.style(ui.Style { font, color: .Some(ui.Color.clear()), clip_children: true })
         v.text_box("whole", text, .Fill, .Fill, unseen)
-        in_column(mut v, "lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col( "lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             for i in 0..most {
                 let part = if i + 1 == most { last.clone() } else { lines[i].clone() }
-                in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(how.line), align: .Center }) { mut v => words(mut v, "is", part, how.face, how.pt, ink) }
+                v.row( "line-$i", ui.Box { w: .Fill, h: .Fixed(how.line), align: .Center }) { mut v => words(mut v, "is", part, how.face, how.pt, ink) }
             }
         }
         v.decorative()
@@ -223,22 +223,22 @@ priv fn plays(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.ShownPlay>,
             v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 20.0 }) { mut v =>
                 for i in these {
                     let p = all[i].clone()
-                    in_column(mut v, "play-$i", ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 18.0, pad: ui.Insets.all(pad) }) { mut v =>
-                        in_column(mut v, "head", ui.Box { w: .Fill, h: .Hug, min_h: head, gap: 8.0 }) { mut v =>
+                    v.col( "play-$i", ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 18.0, pad: ui.Insets.all(pad) }) { mut v =>
+                        v.col( "head", ui.Box { w: .Fill, h: .Hug, min_h: head, gap: 8.0 }) { mut v =>
                             flow(mut v, "name", [Bit { text: p.title.clone(), ink: look.ink, face: STRONG }], inside, 16.0, 22.0)
                             flow(mut v, "what", [Bit { text: p.what.clone(), ink: look.ink }], inside, 14.0, LINE)
                         }
-                        in_column(mut v, "do", ui.Box { w: .Fill, h: .Hug, min_h: copy, gap: 8.0 }) { mut v =>
+                        v.col( "do", ui.Box { w: .Fill, h: .Hug, min_h: copy, gap: 8.0 }) { mut v =>
                             for (does, says) in play_parts(p) {
-                                in_row(mut v, does, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-                                    in_row(mut v, "name", ui.Box { w: .Fixed(56.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", does, TEXT, 14.0, look.ink_3) }
-                                    in_column(mut v, "says", ui.Box { w: .Fixed(inside - 68.0), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: says.clone(), ink: look.ink }], inside - 68.0, 14.0, LINE) }
+                                v.row( does, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                                    v.row( "name", ui.Box { w: .Fixed(56.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", does, TEXT, 14.0, look.ink_3) }
+                                    v.col( "says", ui.Box { w: .Fixed(inside - 68.0), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: says.clone(), ink: look.ink }], inside - 68.0, 14.0, LINE) }
                                 }
                             }
                         }
-                        in_column(mut v, "proof", ui.Box { w: .Fill, h: .Hug, min_h: proof, gap: 10.0 }) { mut v =>
+                        v.col( "proof", ui.Box { w: .Fill, h: .Hug, min_h: proof, gap: 10.0 }) { mut v =>
                             if p.proof.len() == 0 { return }
-                            in_column(mut v, "over", ui.Box { w: .Fill, h: .Hug, min_h: 7.0 }) { mut v => line(mut v, "is", look) }
+                            v.col( "over", ui.Box { w: .Fill, h: .Hug, min_h: 7.0 }) { mut v => line(mut v, "is", look) }
                             for k in 0..p.proof.len() { said_line(mut v, look, "said-$k", p.proof[k], inside, SMALL_BODY) }
                         }
                     }
@@ -286,7 +286,7 @@ priv fn gaps(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.Unseen>, roo
             v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 44.0 }) { mut v =>
                 for i in from + row * across..std.num.min(from + (row + 1) * across, to) {
                     let one = all[i].clone()
-                    in_column(mut v, "gap-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                    v.col( "gap-$i", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
                         flow(mut v, "what", [Bit { text: one.what.clone(), ink: look.ink }], wide, 14.0, LINE)
                         let why: Vec<Bit> = [Bit { text: if one.link is .Some(_) { "${one.why}. " } else { one.why.clone() }, ink: look.ink_3 }]
                         if one.link is .Some(url) { why.push(Bit { text: "Look yourself", ink: look.ink_2, msg: .Some(.Browse { url: url.clone() }) }) }
@@ -317,9 +317,9 @@ priv fn all_found(s: Studio, mut v: ui.View<Msg>, all: Vec<core.teardown.SaidOf>
             v.col_ix(c, ui.Box { w: .Fixed(wide), h: .Hug, gap: 32.0 }) { mut v =>
                 for i in (if c == 0 { 0 } else { ends[c - 1] })..ends[c] {
                     let f = all[i].clone()
-                    in_column(mut v, "about-$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.col( "about-$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
                         flow(mut v, "name", [Bit { text: f.title.clone(), ink: look.ink, face: STRONG }], wide, 16.0, 22.0)
-                        in_column(mut v, "over", ui.Box { w: .Fill, h: .Hug, min_h: 3.0 }) { mut v => line(mut v, "is", look) }
+                        v.col( "over", ui.Box { w: .Fill, h: .Hug, min_h: 3.0 }) { mut v => line(mut v, "is", look) }
                         up_to_many(s, mut v, "found-${f.title}", f.said.len()) { mut v, k => said_line(mut v, look, "said-$k", f.said[k], wide, BODY) }
                     }
                 }

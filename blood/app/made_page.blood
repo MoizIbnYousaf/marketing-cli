@@ -22,11 +22,11 @@ priv fn made_list(s: Studio, mut v: ui.View<Msg>, room: f32) {
         if all.made.len() == 0 { v.spacer("a", .Fill, .Fixed(28.0)); paragraph(mut v, "none", NOTHING_MADE, look.ink_3); return }
         let across: u64 = if v.vp().w <= SMALL { 1 } else { TILES }
         let wide = (column - TILE_GAP * (across - 1).to_f32()) / across.to_f32()
-        in_column(mut v, "tiles", ui.Box { w: .Fill, h: .Hug, gap: TILE_ROOM, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col( "tiles", ui.Box { w: .Fill, h: .Hug, gap: TILE_ROOM, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let from: u64 = 0
             while from < all.made.len() {
                 let to = std.num.min(from + across, all.made.len())
-                in_row(mut v, "row-$from", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v => for i in from..to { tile(s, mut v, all.made[i], wide) } }
+                v.row( "row-$from", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v => for i in from..to { tile(s, mut v, all.made[i], wide) } }
                 from = to
             }
         }
@@ -107,7 +107,7 @@ priv fn made_one(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
             let left = if has_side || s.title_bar == 0.0 { 11.0f32 } else { 78.0f32 }
             let taken = if is_small { left + 11.0 + 88.0 + 64.0 + 24.0 }
                 else { left + 24.0 + 128.0 + 44.0 + (if is_page { 332.0f32 } else { 0.0f32 }) }
-            in_row(mut v, "name", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+            v.row( "name", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
                 if now is .Some(m) { cut(mut v, "is", m.name, std.f32.max(room - taken, 0.0), STRONG, 14.0, look.ink) }
             }
             if is_page && !is_small {
@@ -240,23 +240,23 @@ priv fn said_panel(s: Studio, mut v: ui.View<Msg>, said: Vec<Remark>, room: f32)
     let column = std.f32.min(COLUMN, room - 42.0)
     let list = "said-of-${s.made_id()}"
     panel_of(mut v, look, "What you said about it") { mut v =>
-        in_column(mut v, "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
+        v.col( "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
             for i in 0..s.shown_of(list, said.len(), 3) {
                 let one = said[i].clone()
                 if i > 0 { line(mut v, "line-$i", look) }
-                in_column(mut v, "said-${one.id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                v.col( "said-${one.id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
                     if s.video.is_active() && parse_at_sec_tag(one.part) is .Some(sec) {
                         v.on_click(.Video { what: .JumpPause { sec } })
                     }
-                    in_row(mut v, "words", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                    v.row( "words", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
                         v.text_box("is", if one.text.is_empty() { many(one.pictures, "picture") } else { one.text }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(look.ink) }))
                         words(mut v, "stands", one.stands, TEXT, 13.0, look.ink_3)
                     }
                     small(mut v, "part", one.part, look.ink_3)
                     if one.answer is .Some(answer) {
-                        in_row(mut v, "answer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.row( "answer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                             v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(2.0), h: .Fill })
-                            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", answer, look.ink_2) }
+                            v.col( "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", answer, look.ink_2) }
                         }
                     }
                 }
@@ -275,7 +275,7 @@ priv fn changed_panel(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, room: f32) {
             v.spacer("a", .Fill, .Fixed(0.0))
             flow(mut v, "was", [Bit { text: "This is how it was on ${m.when_before(s.clock)}. ", ink: look.ink }, Bit { text: "Ask your CMO to go back to this one", ink: look.ink, msg: .Some(.Made { what: .AskBack }) }], column, 14.0, LINE)
         } else {
-            in_column(mut v, "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
+            v.col( "lines", ui.Box { w: .Fixed(column), h: .Hug }) { mut v =>
                 for i in 0..m.changes.len() {
                     let one = m.changes[i]
                     let n = i + 1
@@ -284,25 +284,25 @@ priv fn changed_panel(s: Studio, mut v: ui.View<Msg>, m: MadeOpen, room: f32) {
                     let shown = "Show ${one.name} in the page"
                     let taken: f32 = (if has_numbers { 30.0f32 } else { 0.0f32 }) + (if is_found { 60.0f32 } else { 0.0f32 })
                     if i > 0 { line(mut v, "line-$i", look) }
-                    in_row(mut v, "change-$n", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                    v.row( "change-$n", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
                         // The number it has in the page.
                         if has_numbers { badge(mut v, "number", "$n", 18.0, if is_found { ui.Style { bg: .Some(look.ink), radius: 9.0 } } else { ui.Style {} }, STRONG, 11.0, if is_found { look.paper } else { look.ink_3 }) }
-                        in_column(mut v, "what", ui.Box { w: .Fixed(column - taken), h: .Hug }) { mut v =>
+                        v.col( "what", ui.Box { w: .Fixed(column - taken), h: .Hug }) { mut v =>
                             if one.before is .None && one.after is .None { paragraph(mut v, "is", ONLY_LOOK, look.ink) } else { changed(mut v, look, news_lines([one.clone()]), column - taken) }
                         }
                         if is_found {
-                            in_stack(mut v, "show", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            v.stack( "show", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                                 v.on_click(.Made { what: .Show { n } })
                                 v.describe(0u8, shown)
                                 words(mut v, "name", "Show it", TEXT, 14.0, look.ink_2)
-                                in_column(mut v, "under", ui.Box { w: .Fill, h: .Fixed(17.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink_2) }), w: .Fill, h: .Fixed(1.0) }) }
+                                v.col( "under", ui.Box { w: .Fill, h: .Fixed(17.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink_2) }), w: .Fill, h: .Fixed(1.0) }) }
                             }
                         }
                     }
                 }
             }
         }
-        in_row(mut v, "foot", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.row( "foot", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
             either(mut v, look, "Which one you see", [("Now", !earlier, .Made { what: .Earlier { is_on: false } }), ("Before", earlier, .Made { what: .Earlier { is_on: true } })], false)
             if !earlier { button(mut v, look, Act { key: "got", name: "Got it", msg: .Made { what: .GotIt } }) }
         }
@@ -423,7 +423,7 @@ pub fn over_made(s: Studio, mut v: ui.View<Msg>) {
             let label = if a.spot is .None && a.at is .None { a.label.clone() } else { in_quotes(a.label) }
             let is_lost = s.made_now.is_lost
             about_field(s, mut v, AboutField { at: s.made_field(), label, by, hint: "What should change here?", leave: .Made { what: .Close } }, wide, high, if is_lost { 38.0 } else { 0.0 }) { mut v, room =>
-                if is_lost { in_row(mut v, "lost", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => cut(mut v, "is", PART_GONE, room, TEXT, 13.0, look.ink_3) } }
+                if is_lost { v.row( "lost", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => cut(mut v, "is", PART_GONE, room, TEXT, 13.0, look.ink_3) } }
             }
         }
         return

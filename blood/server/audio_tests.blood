@@ -13,7 +13,7 @@ layer TestNoMktg: server.command.Mktg {
 }
 
 priv fn call(move req: http.TestReq) -> http.TestRes needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
-    provide { server.near.Near.Nobody, std.sys.Env.Fixed(server.settings.around()), server.Inline(server.routes.App { table: server.table.read(), screens: "" }.with_runs()) } { http.call_exchange(req) }
+    provide { server.near.Near.Nobody, server.browser.Host.None, std.sys.Env.Fixed(server.settings.around()), server.Inline(server.routes.App { table: server.table.read(), screens: "" }.with_runs()) } { http.call_exchange(req) }
 }
 
 priv fn pull_text(conn: http.ConnId) -> (str, bool) needs { server.live.Audience, http.SseHub } {

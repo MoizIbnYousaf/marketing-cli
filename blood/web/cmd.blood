@@ -1,0 +1,733 @@
+/// Typed `Cmds` host-command builders and `Event` payload parsers for the browser runtime.
+/// Payload formats here MUST match the Shared Contract and `js/blood-dom.js`.
+namespace web
+
+pub const MOD_SHIFT: u32 = 1u32
+pub const MOD_CTRL: u32 = 2u32
+pub const MOD_ALT: u32 = 4u32
+pub const MOD_META: u32 = 8u32
+
+// ---------------------------------------------------------------------------
+// Cmds builders
+// ---------------------------------------------------------------------------
+
+pub fn Cmds.prevent_default<Msg>(mut c: Cmds<Msg>) { c.prevent_def = true }
+
+pub fn Cmds.stop_propagation<Msg>(mut c: Cmds<Msg>) { c.stop_prop = true }
+
+pub fn Cmds.push_host_str<Msg>(mut c: Cmds<Msg>, kind: u8, req_id: u32, s: str) {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    out.push_str(s)
+    c.host.push(HostCmd {
+        kind,
+        req_id,
+        payload: std.bytes.Bytes.into_vec(move out),
+        is_bin: false,
+    })
+}
+
+pub fn Cmds.push_host_bin<Msg>(mut c: Cmds<Msg>, kind: u8, req_id: u32, move bytes: Vec<u8>) {
+    c.host.push(HostCmd {
+        kind,
+        req_id,
+        payload: move bytes,
+        is_bin: true,
+    })
+}
+
+pub fn Cmds.raf<Msg>(mut c: Cmds<Msg>, req_id: u32) {
+    c.push_host_str(CMD_RAF, req_id, "")
+}
+
+pub fn Cmds.timeout<Msg>(mut c: Cmds<Msg>, req_id: u32, ms: u32) {
+    let payload = "$ms"
+    c.push_host_str(CMD_TIMEOUT, req_id, payload)
+}
+
+pub fn Cmds.fetch_get<Msg>(mut c: Cmds<Msg>, req_id: u32, url: str) {
+    c.fetch_req(req_id, "GET", url, "")
+}
+
+pub fn Cmds.fetch_req<Msg>(mut c: Cmds<Msg>, req_id: u32, method: str, url: str, body: str) {
+    let payload = "$method\n$url\n$body"
+    c.push_host_str(CMD_FETCH, req_id, payload)
+}
+
+/// HTTP request for `Cmds.fetch`. Replies arrive as `HostEvent.FetchOk` / `FetchErr`.
+pub struct FetchReq {
+    pub method: str
+    pub url: str
+    pub headers: Vec<Header>
+    pub body: str
+}
+
+pub fn FetchReq.new(method: str, url: str) -> FetchReq {
+    FetchReq { method: method.clone(), url: url.clone(), headers: [], body: "" }
+}
+
+pub fn FetchReq.header(mut r: FetchReq, name: str, value: str) {
+    r.headers.push(Header.new(name, value))
+}
+
+/// Drops CR/LF so a header value or URL cannot inject extra lines into the framing.
+priv fn cmd_push_line(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '\n' && c != '\r' { out.push_byte(c) }
+    }
+}
+
+/// `CMD_FETCH_EX` payload (UTF-8): `method\nurl\n`, one `name: value\n` per header,
+/// an empty line (`\n`), then the raw body.
+pub fn FetchReq.encode(r: FetchReq) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(r.method.len() + r.url.len() + r.body.len() + 3u64)
+    cmd_push_line(mut out, r.method)
+    out.push_byte('\n')
+    cmd_push_line(mut out, r.url)
+    out.push_byte('\n')
+    for i in 0..r.headers.len() {
+        cmd_push_line(mut out, r.headers[i].name)
+        out.push_str(": ")
+        cmd_push_line(mut out, r.headers[i].value)
+        out.push_byte('\n')
+    }
+    out.push_byte('\n')
+    out.push_str(r.body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Sends a request with headers. `fetch_abort(req_id)` cancels it while it is in flight.
+pub fn Cmds.fetch<Msg>(mut c: Cmds<Msg>, req_id: u32, req: FetchReq) {
+    c.host.push(HostCmd { kind: CMD_FETCH_EX, req_id, payload: req.encode(), is_bin: false })
+}
+
+/// Aborts the in-flight `fetch` with this `req_id`; an aborted request sends no reply.
+pub fn Cmds.fetch_abort<Msg>(mut c: Cmds<Msg>, req_id: u32) {
+    c.push_host_str(CMD_FETCH_ABORT, req_id, "")
+}
+
+pub fn Cmds.push_state<Msg>(mut c: Cmds<Msg>, url: str) {
+    c.push_host_str(CMD_PUSH_STATE, 0u32, url)
+}
+
+/// Prevents the browser's default link navigation and pushes `path` onto history.
+pub fn Cmds.navigate<Msg>(mut c: Cmds<Msg>, path: str) {
+    c.prevent_default()
+    c.push_state(path)
+}
+
+pub fn Cmds.replace_state<Msg>(mut c: Cmds<Msg>, url: str) {
+    c.push_host_str(CMD_REPLACE_STATE, 0u32, url)
+}
+
+pub fn Cmds.storage_set<Msg>(mut c: Cmds<Msg>, key: str, val: str) {
+    let payload = "$key\n$val"
+    c.push_host_str(CMD_STORAGE_SET, 0u32, payload)
+}
+
+pub fn Cmds.storage_get<Msg>(mut c: Cmds<Msg>, req_id: u32, key: str) {
+    c.push_host_str(CMD_STORAGE_GET, req_id, key)
+}
+
+pub fn Cmds.measure<Msg>(mut c: Cmds<Msg>, req_id: u32, selector: str) {
+    c.push_host_str(CMD_MEASURE, req_id, selector)
+}
+
+pub fn Cmds.observe_resize<Msg>(mut c: Cmds<Msg>, req_id: u32, selector: str) {
+    c.push_host_str(CMD_OBSERVE_RESIZE, req_id, selector)
+}
+
+pub fn Cmds.observe_visible<Msg>(mut c: Cmds<Msg>, req_id: u32, selector: str) {
+    c.push_host_str(CMD_OBSERVE_VISIBLE, req_id, selector)
+}
+
+pub fn Cmds.match_media<Msg>(mut c: Cmds<Msg>, req_id: u32, query: str) {
+    c.push_host_str(CMD_MATCH_MEDIA, req_id, query)
+}
+
+pub fn Cmds.clipboard_write<Msg>(mut c: Cmds<Msg>, text: str) {
+    c.push_host_str(CMD_CLIPBOARD_WRITE, 0u32, text)
+}
+
+pub fn Cmds.fonts_ready<Msg>(mut c: Cmds<Msg>, req_id: u32) {
+    c.push_host_str(CMD_FONTS_READY, req_id, "")
+}
+
+pub fn Cmds.set_title<Msg>(mut c: Cmds<Msg>, title: str) {
+    c.push_host_str(CMD_SET_TITLE, 0u32, title)
+}
+
+pub fn Cmds.scroll_to_sel<Msg>(mut c: Cmds<Msg>, selector: str, smooth: bool) {
+    let flag = if smooth { "1" } else { "0" }
+    let payload = "$selector\n$flag"
+    c.push_host_str(CMD_SCROLL_TO, 0u32, payload)
+}
+
+pub fn Cmds.scroll_to_y<Msg>(mut c: Cmds<Msg>, px: i32) {
+    let payload = "y:$px"
+    c.push_host_str(CMD_SCROLL_TO, 0u32, payload)
+}
+
+pub fn Cmds.broadcast<Msg>(mut c: Cmds<Msg>, topic: str, data: str) {
+    let payload = "$topic\n$data"
+    c.push_host_str(CMD_BROADCAST, 0u32, payload)
+}
+
+/// Broadcasts `topic`/`data` to all live islands and retains the latest value
+/// per topic (per document) so late-hydrating islands (e.g. `.Visible` or
+/// `.Manual`) receive it immediately after mounting/resuming.
+pub fn Cmds.broadcast_sticky<Msg>(mut c: Cmds<Msg>, topic: str, data: str) {
+    let payload = "$topic\n$data"
+    c.push_host_str(CMD_BROADCAST_STICKY, 0u32, payload)
+}
+
+pub fn Cmds.focus_sel<Msg>(mut c: Cmds<Msg>, selector: str) {
+    c.push_host_str(CMD_FOCUS_SEL, 0u32, selector)
+}
+
+pub fn Cmds.set_style_sel<Msg>(mut c: Cmds<Msg>, selector: str, prop: str, val: str) {
+    let payload = "$selector\n$prop\n$val"
+    c.push_host_str(CMD_SET_STYLE_SEL, 0u32, payload)
+}
+
+pub fn Cmds.subscribe<Msg>(mut c: Cmds<Msg>, req_id: u32, channel: str) {
+    c.push_host_str(CMD_SUBSCRIBE, req_id, channel)
+}
+
+pub fn Cmds.pointer_capture_sel<Msg>(mut c: Cmds<Msg>, selector: str, pointer_id: u32, capture: bool) {
+    let flag = if capture { "1" } else { "0" }
+    let payload = "$selector\n$pointer_id\n$flag"
+    c.push_host_str(CMD_POINTER_CAPTURE_SEL, 0u32, payload)
+}
+
+pub fn Cmds.set_doc_attr<Msg>(mut c: Cmds<Msg>, name: str, value: str) {
+    let payload = "$name\n$value"
+    c.push_host_str(CMD_SET_DOC_ATTR, 0u32, payload)
+}
+
+pub fn Cmds.remove_doc_attr<Msg>(mut c: Cmds<Msg>, name: str) {
+    c.push_host_str(CMD_SET_DOC_ATTR, 0u32, name)
+}
+
+pub fn Cmds.load_style<Msg>(mut c: Cmds<Msg>, id: str, href: str) {
+    let payload = "$id\n$href"
+    c.push_host_str(CMD_LOAD_STYLE, 0u32, payload)
+}
+
+pub fn Cmds.unload_style<Msg>(mut c: Cmds<Msg>, id: str) {
+    c.push_host_str(CMD_LOAD_STYLE, 0u32, id)
+}
+
+pub fn Cmds.boot_island<Msg>(mut c: Cmds<Msg>, name: str, msg: str) {
+    let payload = "$name\n$msg"
+    c.push_host_str(CMD_BOOT_ISLAND, 0u32, payload)
+}
+
+/// Sends `data` to the port identified by `target_id`.
+pub fn Cmds.port<Msg>(mut c: Cmds<Msg>, target_id: str, data: str) {
+    let payload = "$target_id\n$data"
+    c.push_host_str(CMD_PORT, 0u32, payload)
+}
+
+priv fn cmd_sel_prefix(selector: str, spare: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(2u64 + selector.len() + spare)
+    out.push_u16_le(selector.len().to_u16())
+    out.push_str(selector)
+    out
+}
+
+/// Queues the selector prefix and the moved data as two `HostCmd`s that `OpBuf.cmd_bytes`
+/// joins into one `OP_CMD`, so a large batch is never copied just to put a selector before it.
+priv fn Cmds.push_sel_owned<Msg>(mut c: Cmds<Msg>, kind: u8, selector: str, move data: Vec<u8>) {
+    let prefix = cmd_sel_prefix(selector, 0u64)
+    c.push_host_bin(CMD_BIN_PREFIX, 0u32, std.bytes.Bytes.into_vec(move prefix))
+    c.push_host_bin(kind, 0u32, move data)
+}
+
+pub fn Cmds.canvas2d_bytes<Msg>(mut c: Cmds<Msg>, selector: str, bwc2: [u8]) {
+    let out = cmd_sel_prefix(selector, bwc2.len())
+    out.push_bytes(bwc2)
+    c.push_host_bin(CMD_CANVAS2D, 0u32, std.bytes.Bytes.into_vec(move out))
+}
+
+/// Like `canvas2d_bytes`, but takes ownership of the batch instead of copying it.
+pub fn Cmds.canvas2d_owned<Msg>(mut c: Cmds<Msg>, selector: str, move bwc2: Vec<u8>) {
+    c.push_sel_owned(CMD_CANVAS2D, selector, move bwc2)
+}
+
+pub fn Cmds.gpu_bytes<Msg>(mut c: Cmds<Msg>, selector: str, bwgl: [u8]) {
+    let out = cmd_sel_prefix(selector, bwgl.len())
+    out.push_bytes(bwgl)
+    c.push_host_bin(CMD_GPU, 0u32, std.bytes.Bytes.into_vec(move out))
+}
+
+/// Like `gpu_bytes`, but takes ownership of the batch instead of copying it.
+pub fn Cmds.gpu_owned<Msg>(mut c: Cmds<Msg>, selector: str, move bwgl: Vec<u8>) {
+    c.push_sel_owned(CMD_GPU, selector, move bwgl)
+}
+
+pub fn Cmds.audio_bytes<Msg>(mut c: Cmds<Msg>, bwau: [u8]) {
+    c.audio_bytes_req(0u32, bwau)
+}
+
+pub fn Cmds.audio_bytes_req<Msg>(mut c: Cmds<Msg>, req_id: u32, bwau: [u8]) {
+    let out = std.bytes.Bytes.with_capacity(bwau.len())
+    out.push_bytes(bwau)
+    c.push_host_bin(CMD_AUDIO, req_id, std.bytes.Bytes.into_vec(move out))
+}
+
+/// Like `audio_bytes`, but takes ownership of the batch instead of copying it.
+pub fn Cmds.audio_owned<Msg>(mut c: Cmds<Msg>, move bwau: Vec<u8>) {
+    c.push_host_bin(CMD_AUDIO, 0u32, move bwau)
+}
+
+/// Observes everything a `Viewport` tracks under one `req_id`: the size of `size_sel`, the
+/// visibility of `visible_sel` (`""` is the island root), reduced motion, and tab visibility.
+pub fn Cmds.observe_viewport<Msg>(mut c: Cmds<Msg>, req_id: u32, size_sel: str, visible_sel: str) {
+    c.observe_resize(req_id, size_sel)
+    c.observe_visible(req_id, visible_sel)
+    c.match_media(req_id, "(prefers-reduced-motion: reduce)")
+    c.subscribe(req_id, "visibility")
+}
+
+// ---------------------------------------------------------------------------
+// Payload parsers
+// ---------------------------------------------------------------------------
+
+priv fn cmd_f64(s: str) -> f64 {
+    std.num.parse_f64(s) ?? 0.0
+}
+
+priv fn cmd_u32(s: str) -> u32 {
+    (std.num.parse_u64(s) ?? 0u64).to_u32()
+}
+
+priv fn cmd_first_nl(s: str) -> (str, str) {
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            return (s[0u64..i].clone(), s[(i + 1u64)..s.len()].clone())
+        }
+    }
+    (s.clone(), "")
+}
+
+/// Pointer payload: `x,y,clientX,clientY,rectW,rectH,pointerId,buttons,mods`
+@derive(Copy, Eq, Show)
+pub struct PointerEvent {
+    pub x: f64
+    pub y: f64
+    pub client_x: f64
+    pub client_y: f64
+    pub width: f64
+    pub height: f64
+    pub pointer_id: u32
+    pub buttons: u32
+    pub mods: u32
+}
+
+pub fn PointerEvent.parse(s: str) -> PointerEvent {
+    let p = s.split(",")
+    let n = p.len()
+    PointerEvent {
+        x: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        y: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        client_x: if n > 2u64 { cmd_f64(p[2]) } else { 0.0 },
+        client_y: if n > 3u64 { cmd_f64(p[3]) } else { 0.0 },
+        width: if n > 4u64 { cmd_f64(p[4]) } else { 0.0 },
+        height: if n > 5u64 { cmd_f64(p[5]) } else { 0.0 },
+        pointer_id: if n > 6u64 { cmd_u32(p[6]) } else { 0u32 },
+        buttons: if n > 7u64 { cmd_u32(p[7]) } else { 0u32 },
+        mods: if n > 8u64 { cmd_u32(p[8]) } else { 0u32 },
+    }
+}
+
+/// Key payload: `key\tcode\tmods\trepeat\tcomposing`
+@derive(Eq, Show)
+pub struct KeyEvent {
+    pub key: str
+    pub code: str
+    pub mods: u32
+    pub repeat: bool
+    pub composing: bool
+}
+
+pub fn KeyEvent.parse(s: str) -> KeyEvent {
+    let p = s.split("\t")
+    let n = p.len()
+    KeyEvent {
+        key: if n > 0u64 { p[0].clone() } else { "" },
+        code: if n > 1u64 { p[1].clone() } else { "" },
+        mods: if n > 2u64 { cmd_u32(p[2]) } else { 0u32 },
+        repeat: if n > 3u64 { p[3] == "1" } else { false },
+        composing: if n > 4u64 { p[4] == "1" } else { false },
+    }
+}
+
+/// Click payload: `mods,button` (an empty payload is a plain left click)
+@derive(Copy, Eq, Show)
+pub struct ClickEvent {
+    pub mods: u32
+    pub button: u32
+}
+
+pub fn ClickEvent.parse(s: str) -> ClickEvent {
+    let p = s.split(",")
+    let n = p.len()
+    ClickEvent {
+        mods: if n > 0u64 { cmd_u32(p[0]) } else { 0u32 },
+        button: if n > 1u64 { cmd_u32(p[1]) } else { 0u32 },
+    }
+}
+
+/// True when a link click should navigate in-app instead of opening a tab, window, or download.
+pub fn ClickEvent.is_plain_left(e: ClickEvent) -> bool {
+    e.button == 0u32 && e.mods == 0u32
+}
+
+/// Wheel payload: `deltaX,deltaY,deltaMode,mods`
+@derive(Copy, Eq, Show)
+pub struct WheelEvent {
+    pub dx: f64
+    pub dy: f64
+    pub mode: u32
+    pub mods: u32
+}
+
+pub fn WheelEvent.parse(s: str) -> WheelEvent {
+    let p = s.split(",")
+    let n = p.len()
+    WheelEvent {
+        dx: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        dy: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        mode: if n > 2u64 { cmd_u32(p[2]) } else { 0u32 },
+        mods: if n > 3u64 { cmd_u32(p[3]) } else { 0u32 },
+    }
+}
+
+/// Scroll payload: `scrollTop,scrollLeft,scrollHeight,clientHeight`
+@derive(Copy, Eq, Show)
+pub struct ScrollEvent {
+    pub top: f64
+    pub left: f64
+    pub scroll_h: f64
+    pub client_h: f64
+}
+
+pub fn ScrollEvent.parse(s: str) -> ScrollEvent {
+    let p = s.split(",")
+    let n = p.len()
+    ScrollEvent {
+        top: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        left: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        scroll_h: if n > 2u64 { cmd_f64(p[2]) } else { 0.0 },
+        client_h: if n > 3u64 { cmd_f64(p[3]) } else { 0.0 },
+    }
+}
+
+/// Frame payload: `nowMs,dtMs,dpr,vw,vh,scrollY`
+@derive(Copy, Eq, Show)
+pub struct FrameEvent {
+    pub now_ms: f64
+    pub dt_ms: f64
+    pub dpr: f64
+    pub vw: f64
+    pub vh: f64
+    pub scroll_y: f64
+}
+
+pub fn FrameEvent.parse(s: str) -> FrameEvent {
+    let p = s.split(",")
+    let n = p.len()
+    FrameEvent {
+        now_ms: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        dt_ms: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        dpr: if n > 2u64 { cmd_f64(p[2]) } else { 0.0 },
+        vw: if n > 3u64 { cmd_f64(p[3]) } else { 0.0 },
+        vh: if n > 4u64 { cmd_f64(p[4]) } else { 0.0 },
+        scroll_y: if n > 5u64 { cmd_f64(p[5]) } else { 0.0 },
+    }
+}
+
+/// Measured rect payload: `left,top,width,height,dpr`
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64
+    pub dpr: f64
+}
+
+pub fn Rect.parse(s: str) -> Rect {
+    let p = s.split(",")
+    let n = p.len()
+    Rect {
+        left: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        top: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        width: if n > 2u64 { cmd_f64(p[2]) } else { 0.0 },
+        height: if n > 3u64 { cmd_f64(p[3]) } else { 0.0 },
+        dpr: if n > 4u64 { cmd_f64(p[4]) } else { 0.0 },
+    }
+}
+
+/// Resize payload: `width,height,dpr`
+@derive(Copy, Eq, Show)
+pub struct ResizeEvent {
+    pub width: f64
+    pub height: f64
+    pub dpr: f64
+}
+
+pub fn ResizeEvent.parse(s: str) -> ResizeEvent {
+    let p = s.split(",")
+    let n = p.len()
+    ResizeEvent {
+        width: if n > 0u64 { cmd_f64(p[0]) } else { 0.0 },
+        height: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+        dpr: if n > 2u64 { cmd_f64(p[2]) } else { 0.0 },
+    }
+}
+
+/// Visibility payload: `0|1,ratio`
+@derive(Copy, Eq, Show)
+pub struct VisibleEvent {
+    pub visible: bool
+    pub ratio: f64
+}
+
+pub fn VisibleEvent.parse(s: str) -> VisibleEvent {
+    let p = s.split(",")
+    let n = p.len()
+    VisibleEvent {
+        visible: if n > 0u64 { cmd_u32(p[0]) != 0u32 } else { false },
+        ratio: if n > 1u64 { cmd_f64(p[1]) } else { 0.0 },
+    }
+}
+
+/// Fetch reply payload: `status\ntext` (split on the first newline)
+@derive(Eq, Show)
+pub struct FetchReply {
+    pub status: u32
+    pub body: str
+}
+
+pub fn FetchReply.parse(s: str) -> FetchReply {
+    let (head, tail) = cmd_first_nl(s)
+    FetchReply { status: cmd_u32(head), body: tail }
+}
+
+/// Broadcast payload: `topic\ndata` (split on the first newline)
+@derive(Eq, Show)
+pub struct BroadcastMsg {
+    pub topic: str
+    pub data: str
+}
+
+pub fn BroadcastMsg.parse(s: str) -> BroadcastMsg {
+    let (head, tail) = cmd_first_nl(s)
+    BroadcastMsg { topic: head, data: tail }
+}
+
+/// Port payload: `id\nevent\ndata` (split on the first two newlines; `data` may contain newlines)
+@derive(Eq, Show)
+pub struct PortEvent {
+    pub id: str
+    pub event: str
+    pub data: str
+}
+
+pub fn PortEvent.parse(s: str) -> PortEvent {
+    let (id, rest) = cmd_first_nl(s)
+    let (event, data) = cmd_first_nl(rest)
+    PortEvent { id, event, data }
+}
+
+// ---------------------------------------------------------------------------
+// Typed host events and effect ids
+// ---------------------------------------------------------------------------
+
+/// A decoded `bw_notify` call. The leading `u32` is the `req_id` passed to the `Cmds` builder.
+@derive(Eq, Show)
+pub enum HostEvent {
+    Frame(u32, FrameEvent)
+    Timeout(u32)
+    FetchOk(u32, FetchReply)
+    FetchErr(u32, str)
+    Resize(u32, ResizeEvent)
+    Visible(u32, VisibleEvent)
+    /// Whether the media query matches.
+    Media(u32, bool)
+    /// `true` while the tab is visible.
+    Visibility(bool)
+    PopState(str)
+    Storage(u32, str)
+    Measure(u32, Rect)
+    FontsReady(u32)
+    WindowResize(ResizeEvent)
+    /// `req_id` tells a `keydown` subscription from a `keyup` one.
+    WindowKey(u32, KeyEvent)
+    WindowBlur
+    WindowScroll(ScrollEvent)
+    Broadcast(BroadcastMsg)
+    /// `true` when the context was lost, `false` when it was restored.
+    GpuContextLost(u32, bool)
+    Audio(u32, str)
+    Port(PortEvent)
+    /// `kind`, `req_id`, and raw payload of a notification this build does not know.
+    Unknown(u32, u32, str)
+}
+
+pub fn HostEvent.decode(kind: u32, req_id: u32, payload: str) -> HostEvent {
+    if kind > 255u32 { return HostEvent.Unknown(kind, req_id, payload.clone()) }
+    match kind.to_u8() {
+        HOST_RAF => HostEvent.Frame(req_id, FrameEvent.parse(payload)),
+        HOST_TIMEOUT => HostEvent.Timeout(req_id),
+        HOST_FETCH_OK => HostEvent.FetchOk(req_id, FetchReply.parse(payload)),
+        HOST_FETCH_ERR => HostEvent.FetchErr(req_id, payload.clone()),
+        HOST_RESIZE => HostEvent.Resize(req_id, ResizeEvent.parse(payload)),
+        HOST_VISIBLE => HostEvent.Visible(req_id, VisibleEvent.parse(payload)),
+        HOST_MEDIA => HostEvent.Media(req_id, payload == "1"),
+        HOST_VISIBILITY_CHANGE => HostEvent.Visibility(payload != "0"),
+        HOST_POPSTATE => HostEvent.PopState(payload.clone()),
+        HOST_STORAGE => HostEvent.Storage(req_id, payload.clone()),
+        HOST_MEASURE => HostEvent.Measure(req_id, Rect.parse(payload)),
+        HOST_FONTS_READY => HostEvent.FontsReady(req_id),
+        HOST_WINDOW_RESIZE => HostEvent.WindowResize(ResizeEvent.parse(payload)),
+        HOST_WINDOW_KEY => HostEvent.WindowKey(req_id, KeyEvent.parse(payload)),
+        HOST_CUSTOM => HostEvent.Broadcast(BroadcastMsg.parse(payload)),
+        HOST_GPU_CONTEXT_LOST => HostEvent.GpuContextLost(req_id, payload != "0"),
+        HOST_WINDOW_SCROLL => HostEvent.WindowScroll(ScrollEvent.parse(payload)),
+        HOST_WINDOW_BLUR => HostEvent.WindowBlur,
+        HOST_AUDIO_MSG => HostEvent.Audio(req_id, payload.clone()),
+        HOST_PORT => HostEvent.Port(PortEvent.parse(payload)),
+        _ => HostEvent.Unknown(kind, req_id, payload.clone()),
+    }
+}
+
+/// One live `req_id` in an `EffectTable`.
+pub struct EffectEntry<Tag> {
+    pub req_id: u32
+    pub tag: Tag
+    pub persistent: bool
+}
+
+/// Allocates `req_id`s and maps each reply back to an app-defined `Tag`, so reducers match on
+/// `Req.CopyReset` instead of a magic number. Plain data: it can live in island state.
+/// Ids start at 1; `0` is what the host sends for events no request asked for.
+pub struct EffectTable<Tag> {
+    priv entries: Vec<EffectEntry<Tag>>
+    priv next: u32
+}
+
+pub fn EffectTable.new<Tag>() -> EffectTable<Tag> {
+    EffectTable { entries: [], next: 1u32 }
+}
+
+pub fn EffectTable.len<Tag>(t: EffectTable<Tag>) -> u64 { t.entries.len() }
+
+pub fn EffectTable.is_live<Tag>(t: EffectTable<Tag>, req_id: u32) -> bool {
+    for i in 0..t.entries.len() {
+        if t.entries[i].req_id == req_id { return true }
+    }
+    false
+}
+
+priv fn effect_id_after(id: u32) -> u32 {
+    if id == std.u32.MAX { 1u32 } else { id + 1u32 }
+}
+
+priv fn EffectTable.add<Tag>(mut t: EffectTable<Tag>, move tag: Tag, persistent: bool) -> u32 {
+    let id = t.next
+    // After `u32` wraps, skip ids still held by long-lived subscriptions.
+    while t.is_live(id) { id = effect_id_after(id) }
+    t.next = effect_id_after(id)
+    t.entries.push(EffectEntry { req_id: id, tag: move tag, persistent })
+    id
+}
+
+/// Id for an effect with one reply (`raf`, `timeout`, `fetch`, `measure`); `take` frees it.
+pub fn EffectTable.once<Tag>(mut t: EffectTable<Tag>, move tag: Tag) -> u32 {
+    t.add(move tag, false)
+}
+
+/// Id for a subscription (`observe_*`, `match_media`, `subscribe`), live until `cancel`.
+pub fn EffectTable.sub<Tag>(mut t: EffectTable<Tag>, move tag: Tag) -> u32 {
+    t.add(move tag, true)
+}
+
+/// Tag for `req_id`, leaving the entry in place.
+pub fn EffectTable.get<Tag: Copy>(t: EffectTable<Tag>, req_id: u32) -> Option<Tag> {
+    for i in 0..t.entries.len() {
+        if t.entries[i].req_id == req_id { return .Some(t.entries[i].tag) }
+    }
+    .None
+}
+
+/// Tag for an arriving reply: frees a `once` id and keeps a `sub` id.
+/// `.None` means the effect was cancelled or already answered, so the reply is stale.
+pub fn EffectTable.take<Tag: Copy>(mut t: EffectTable<Tag>, req_id: u32) -> Option<Tag> {
+    for i in 0..t.entries.len() {
+        if t.entries[i].req_id == req_id {
+            let tag: Tag = t.entries[i].tag
+            if !t.entries[i].persistent { let _ = t.entries.swap_remove(i) ?? break }
+            return .Some(tag)
+        }
+    }
+    .None
+}
+
+/// Forgets `req_id` so later replies are ignored. Returns whether it was live.
+/// The browser-side effect still runs; use `Cmds.fetch_abort` to stop a fetch.
+pub fn EffectTable.cancel<Tag>(mut t: EffectTable<Tag>, req_id: u32) -> bool {
+    for i in 0..t.entries.len() {
+        if t.entries[i].req_id == req_id {
+            let _ = t.entries.swap_remove(i) ?? break
+            return true
+        }
+    }
+    false
+}
+
+/// Size, visibility, and motion preference of an animated island, fed by `Cmds.observe_viewport`.
+@derive(Copy, Eq, Show)
+pub struct Viewport {
+    pub size: ResizeEvent
+    pub visible: bool
+    pub hidden: bool
+    pub reduced: bool
+}
+
+pub fn Viewport.new() -> Viewport {
+    Viewport {
+        size: ResizeEvent { width: 0.0, height: 0.0, dpr: 1.0 },
+        visible: false,
+        hidden: false,
+        reduced: false,
+    }
+}
+
+/// Folds `ev` into the viewport. Returns `false`, unchanged, for events observed under another id.
+pub fn Viewport.apply(mut v: Viewport, req_id: u32, ev: HostEvent) -> bool {
+    match ev {
+        .Resize(id, size) if id == req_id => {
+            v.size = size
+            true
+        }
+        .Visible(id, seen) if id == req_id => {
+            v.visible = seen.visible
+            true
+        }
+        .Media(id, matches) if id == req_id => {
+            v.reduced = matches
+            true
+        }
+        .Visibility(shown) => {
+            v.hidden = !shown
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether drawing is worthwhile: on screen in a visible tab.
+pub fn Viewport.is_active(v: Viewport) -> bool { v.visible && !v.hidden }

@@ -137,7 +137,7 @@ priv fn say(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mkt
     if c.shared.dry {
         let needs = costs.clone()
         for r in replaces { needs.push(r.clone()) }
-        let lines: Vec<str> = ["It would use about $uses of the ${core.say.commas(left)} characters left, and write ${std.text.join(about.files.clone(), " and ")}."]
+        let lines: Vec<str> = ["It would use about $uses of the ${core.say.commas(left)} characters left, and write ${std.text.join(about.files, " and ")}."]
         for all in [needs.clone(), warned] { for l in all { lines.push(l.clone()) } }
         about.uses = .Some(p.uses)
         about.needs_confirm = .Some(needs)
@@ -162,7 +162,7 @@ priv fn say(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mkt
     about.used = .Some(if made.used is .Some(n) { ground.js.number(n) } else { .Null })
     about.seconds = .Some(made.seconds)
     about.left = std.f64.max(0.0, left - (made.used ?? p.uses))
-    let lines: Vec<str> = ["${std.text.join(about.files.clone(), " and ")}: ${ground.js.float_text(made.seconds)} seconds with ${brand.name}. About ${core.say.commas(about.left)} characters are left."]
+    let lines: Vec<str> = ["${std.text.join(about.files, " and ")}: ${ground.js.float_text(made.seconds)} seconds with ${brand.name}. About ${core.say.commas(about.left)} characters are left."]
     for w in warned { lines.push(w.clone()) }
     done(about, std.text.join(lines, "\n"), [])
 }

@@ -6,7 +6,7 @@ namespace server.start
 const MOST_BODY: u64 = 134_217_728
 
 pub bundle Computer = {
-    core.page_check.Scripts, core.stock.File, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.Names, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, server.near.Near, server.table.Inside,
+    core.page_check.Scripts, core.stock.File, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.Names, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, server.browser.Host, server.near.Near, server.table.Inside,
     std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
 }
 
@@ -159,7 +159,7 @@ priv layer V6Hub: http.SseHub needs { http.SseHub } {
     fn push_to(conn: http.ConnId, frame: http.SseFrame) -> bool { http.SseHub.push_to(conn, frame) }
     fn drain_pending() -> Vec<http.SseDelivery> { http.SseHub.drain_pending() }
     fn subscriber_count(topic: str) -> u64 { http.SseHub.subscriber_count(topic) }
-    fn claim_reactor(_reactor_id: u64) -> bool { true }
+    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool { wake.release(); true }
     fn release_reactor(_reactor_id: u64) {}
 }
 

@@ -1,0 +1,998 @@
+/// Live multi-tab Browser Marketing Studio session manager (`BrowserSession` + `BrowserStudioHost`).
+///
+/// Each browser tab gets its own `Studio` + `ui.Scene<Msg>` + `WebShell` + `web.LiveSession`
+/// so tabs keep independent pages, scroll offsets, and viewport sizes while sharing the live
+/// project database and `server.live.Audience` (<1s cross-client sync with native/Rex Studio
+/// and CLI/agents). Enforces "My yes stays mine" before any mutation runs.
+namespace studio
+
+priv const MAX_BROWSER_SESSIONS: u64 = 16u64
+priv const SESSION_IDLE_NS: u64 = 1_800_000_000_000u64 // 30 minutes
+priv const POLL_TIMEOUT_MS: u64 = 15_000u64
+
+@derive(std.Json)
+priv struct BrowserEventIn {
+    sid: str = ""
+    kind: str = ""
+    slot: u32 = 0u32
+    payload: str = ""
+    w: u64 = 1280u64
+    h: u64 = 860u64
+    dpr: u64 = 100u64
+    dark: bool = false
+    path: str = "/"
+}
+
+struct BrowserSession {
+    sid: str
+    project: str
+    port: u16
+    studio: Studio
+    scene: ui.Scene<Msg>
+    shell: WebShell
+    live: web.LiveSession<u64, WebMsg>
+    cmds: web.Cmds<WebMsg>
+    metrics: WebText
+    img_urls: Map<u32, str>
+    img_by_name: Map<str, u32>
+    img_next: u32
+    last_said: u64
+    last_path: str
+    last_title: str
+    handoff: Option<TerminalHandoff>
+    date_draft: str
+    color_draft: str
+    focused_field: Option<u64>
+    last_active_ns: u64
+    vp_w: f32
+    vp_h: f32
+    pointer_x: f32
+    pointer_y: f32
+    ssr_dark: bool
+    theme_locked: bool
+}
+
+@derive(Copy, Eq)
+pub enum ThemeChoice {
+    AutoDay
+    AutoNight
+    LockedDay
+    LockedNight
+}
+
+fn BrowserSession.open(
+    sid: str,
+    env: server.browser.Env,
+    path: str,
+    w: f32,
+    h: f32,
+    theme: ThemeChoice,
+    now_ns: u64,
+) -> BrowserSession needs { std.sys.Clock, std.sys.Fs } {
+    let dark = theme is .AutoNight | .LockedNight
+    let theme_locked = theme is .LockedDay | .LockedNight
+    let o = Opening {
+        project: .Some(env.project.clone()),
+        open_path: .Some(normalize_studio_page(path)),
+        light: .Some(if dark { .Night } else { .Day }),
+        wide: w,
+        high: h,
+    }
+    let s = Studio.from_opening(o)
+    s.reduce_motion = true
+    s.opens()
+    s.arrive()
+    let scene = ui.Scene.open<Msg>(2_000, w, h)
+    scene.prefer(.Instant)
+    let shell = WebShell.new(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+    BrowserSession {
+        sid: sid.clone(),
+        project: env.project.clone(),
+        port: env.port,
+        studio: move s,
+        scene: move scene,
+        shell: move shell,
+        live: web.LiveSession.new<u64, WebMsg>(0u64),
+        cmds: web.Cmds.new<WebMsg>(),
+        metrics: web_font_metrics(),
+        img_urls: Map.new<u32, str>(),
+        img_by_name: Map.new<str, u32>(),
+        img_next: 1u32,
+        last_said: env.said_now,
+        last_path: normalize_studio_page(path),
+        last_title: "",
+        handoff: .None,
+        date_draft: "",
+        color_draft: "#4673cc",
+        focused_field: .None,
+        last_active_ns: now_ns,
+        vp_w: w,
+        vp_h: h,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        ssr_dark: dark,
+        theme_locked,
+    }
+}
+
+/// Runs all pending `Studio.asks` synchronously in-process through `server.near.done`.
+priv fn BrowserSession.sync_asks(mut sess: BrowserSession, ask_fn: |server.near.Call| -> Option<http.Response>) {
+    for _pass in 0..6 {
+        if sess.studio.asks.is_empty() { break }
+        let batch = std.mem.replace(mut sess.studio.asks, [])
+        let seen_paths: Vec<str> = []
+        for a in batch {
+            let p = a.path()
+            if seen_paths.contains(p) { continue }
+            seen_paths.push(p.clone())
+            let since = if a is .LeadRows { since: sv } && !sv.is_empty() { "?since=${in_address(sv)}" } else { "" }
+            let addr = "$p$since"
+            let call = server.near.Call { number: 1u64, wish: .See { address: addr } }
+            match ask_fn(call) {
+                .Some(res) => {
+                    let body = std.text.from_utf8_lossy(res.body.as_bytes())
+                    sess.studio.take_in(Said { ask: a.clone(), status: res.status.to_u64(), body })
+                }
+                .None => {
+                    sess.studio.take_in(Said { ask: a.clone(), status: 0u64, body: "" })
+                }
+            }
+        }
+    }
+}
+
+/// Maps visible project images directly to same-origin HTTP URLs (zero pixel decode, never data: URIs).
+priv fn BrowserSession.sync_pictures(mut sess: BrowserSession) needs { Sizes } {
+    let .Some(folder) = sess.studio.home.project.root else { return }
+    for one in sess.studio.wanted(false) {
+        if !one.is_whole && !is_inside(one.file) { continue }
+        let full = one.path_in(folder)
+        let stamp = Sizes.stamp(std.bytes.of_str(full).view_of())
+        let prev = sess.studio.pictures.lookup(one.name)
+        if prev is .Some(p) && p.stamp == stamp && p.is == .Held && !p.id.is_none() { continue }
+        if stamp == 0u64 {
+            sess.studio.measured(one.name, 0u64, 0.0, 0.0)
+            continue
+        }
+        let dims: [f32; 2] = [0.0, 0.0]
+        let ok = Sizes.size(std.bytes.of_str(full).view_of(), mut dims)
+        let dur = if one.is_film { Sizes.duration(std.bytes.of_str(full).view_of()) } else { 0.0 }
+        let (pw, ph): (f32, f32) = if ok && dims[0] > 0.0 && dims[1] > 0.0 { (dims[0], dims[1]) }
+            else if one.is_film { (1280.0, 720.0) }
+            else { (one.wide.to_f32(), one.high.to_f32()) }
+        sess.studio.measured(one.name, stamp, pw, ph, dur)
+        let url = media_url_for(one, stamp)
+        if url.is_empty() { continue }
+        let raw_id = match sess.img_by_name.lookup(one.name) {
+            .Some(existing) => existing
+            .None => {
+                let id = sess.img_next
+                sess.img_next += 1u32
+                let _ = sess.img_by_name.insert(one.name.clone(), id)
+                id
+            }
+        }
+        let _ = sess.img_urls.insert(raw_id, url)
+        sess.studio.put_picture(one.name, ui.ImageId { raw: raw_id }, pw, ph)
+    }
+}
+
+priv fn media_url_for(w: Wanted, stamp: u64) -> str {
+    if !w.is_whole {
+        return "/api/cmo/content/media?path=${in_address(w.file)}&v=$stamp"
+    }
+    if w.name.starts_with("talk ") {
+        let leaf = std.path.file_name(w.file) ?? ""
+        if !leaf.is_empty() { return "/api/talk/pictures/${in_address(leaf)}" }
+    }
+    ""
+}
+
+/// First layer of "My yes stays mine" enforcement: refuses terminal-only `Decision`s BEFORE calling `server.near.done`,
+/// opening the Terminal Handoff modal with the exact copyable command while executing safe edits live.
+fn BrowserSession.sync_hand_over(
+    mut sess: BrowserSession,
+    env: server.browser.Env,
+    ask_fn: |server.near.Call| -> Option<http.Response>,
+) {
+    if sess.studio.decided.is_empty() { return }
+    let items = std.mem.replace(mut sess.studio.decided, [])
+    for one in items {
+        let deed = one.what.deed()
+        let moving_scheduled = one.what is .Move { post, .. } && sess.studio.post(post) is .Some(p) && p.status == .Scheduled
+        let refused = !deed.is_dry && (server.browser_policy.is_terminal_only_action(deed.name) || moving_scheduled)
+        if refused {
+            let pid = one.what.post()
+            let page = sess.studio.path.clone()
+            let native_cmd = server.browser_policy.handoff_command(page, pid, false)
+            let rex_cmd = server.browser_policy.handoff_command(page, pid, true)
+            if env.native_open {
+                let open_input = if pid is .Some(id) {
+                    "{\"post\":$id,\"agent\":\"browser-handoff\"}"
+                } else {
+                    let pname = screen_page_name(page)
+                    "{\"page\":\"$pname\",\"agent\":\"browser-handoff\"}"
+                }
+                let _ = ask_fn(server.near.Call { number: 1u64, wish: .Do { action: "screen.open", input: open_input, dry: false } })
+            }
+            sess.handoff = .Some(TerminalHandoff {
+                action: deed.name.clone(),
+                page,
+                post_id: pid,
+                native_open: env.native_open,
+                native_cmd,
+                rex_cmd,
+                why: "My yes stays mine: ${deed.name} can only run in terminal or native Marketing Studio, never from the browser.",
+            })
+            sess.studio.did(one.what, .No { why: "Finish this in terminal or native Studio." }, one.before)
+            continue
+        }
+        let wish: server.near.Wish = if deed.is_address {
+            .Send { address: deed.name.clone(), input: ground.js.compact(deed.input) }
+        } else {
+            .Do { action: deed.name.clone(), input: ground.js.compact(deed.input), dry: deed.is_dry }
+        }
+        let call = server.near.Call { number: 1u64, wish }
+        let word: Word = match ask_fn(call) {
+            .Some(res) => one.what.word(res.status, std.text.from_utf8_lossy(res.body.as_bytes()))
+            .None => Word.No { why: "Studio could not finish that request." }
+        }
+        sess.studio.did(one.what, word, one.before)
+    }
+}
+
+/// Replays missed `server.live.Audience` events into this tab's `Studio` while preserving its own page and scroll.
+priv fn BrowserSession.sync_external(
+    mut sess: BrowserSession,
+    news_since: |u64| -> (u64, Vec<(u64, str)>),
+    ask_fn: |server.near.Call| -> Option<http.Response>,
+) -> bool needs { Sizes } {
+    let prev = sess.last_said
+    let (now_said, lines) = news_since(prev)
+    if now_said == prev && lines.is_empty() { return false }
+    sess.last_said = now_said
+    let replayed = false
+    for (_seq, line) in lines {
+        // Keep each browser tab's own route; ignore cross-tab navigate commands.
+        if line.contains("\"type\":\"navigate\"") { continue }
+        sess.studio.take_in(Said { ask: .Hear, status: 200u64, body: line.clone() })
+        replayed = true
+    }
+    if !replayed {
+        // Ring wrapped or non-broadcast state change: refresh core data for this tab.
+        for a in [Ask.Front, Ask.Posts, Ask.Lines, Ask.Requests, Ask.Rules] {
+            if !sess.studio.asks.contains(a) { sess.studio.asks.push(a.clone()) }
+        }
+        for a in sess.studio.wanted {
+            if !sess.studio.asks.contains(a) { sess.studio.asks.push(a.clone()) }
+        }
+    }
+    sess.sync_asks(ask_fn)
+    sess.sync_pictures()
+    true
+}
+
+priv fn BrowserSession.build_portals(mut sess: BrowserSession, seats: Seats) -> WebPortals {
+    let video_url: Option<str> = .None
+    if seats.video is .Some(vp) && vp.visible {
+        if sess.studio.video.path != "" && is_inside(sess.studio.video.path) {
+            video_url = .Some("/api/cmo/content/media?path=${in_address(sess.studio.video.path)}")
+        } else if sess.studio.playing_video is .Some(pid) && sess.studio.post(pid) is .Some(post) && sess.studio.media_of(post) is .Some(m) && m.kind == "video" {
+            video_url = .Some("/api/cmo/content/media?path=${in_address(m.path)}")
+        }
+    }
+
+    let made_url: Option<str> = .None
+    if seats.made is .Some(mp) && mp.visible {
+        if sess.studio.made() is .Some(m) && m.kind == "page" && m.frame.starts_with("/shut/") {
+            made_url = .Some(m.frame.clone())
+        }
+    }
+
+    let editor_text: Option<str> = .None
+    let editor_label = ""
+    let editor_pt: f32 = 14.0
+    if sess.studio.desk.draft is .Some(draft) {
+        editor_text = .Some(draft.text.clone())
+        editor_label = "Edit post words"
+        sess.studio.writes = .Post { id: draft.post }
+    } else if sess.studio.here() == .Brand && sess.studio.open_line() is .Some(edit) {
+        editor_text = .Some(edit.text.clone())
+        editor_label = edit.line.name.clone()
+        sess.studio.writes = .Line { edit: edit.id }
+    } else if sess.studio.here() is .Aeo { .. } && sess.studio.pasting is .Some(q) {
+        editor_text = .Some(sess.studio.typed.lookup(paste_field(q)) ?? "")
+        editor_label = "Paste answer"
+        sess.studio.writes = .Answer { question: q.clone() }
+    } else {
+        sess.studio.writes = .Nothing
+    }
+
+    let date_value: Option<str> = .None
+    if sess.studio.picks_day is .Some(pid) {
+        if sess.date_draft.is_empty() {
+            let due: Option<std.time.Timestamp> = if sess.studio.post(pid) is .Some(p) { p.due() } else { .None }
+            let ts = due ?? sess.studio.clock.at(std.time.add_days(sess.studio.clock.today(), 1), 9, 0)
+            let iso = std.time.format_rfc3339(ts)
+            sess.date_draft = if iso.len() >= 16u64 { iso[0u64..16u64].clone() } else { "2026-12-28T09:00" }
+        }
+        date_value = .Some(sess.date_draft.clone())
+    } else {
+        sess.date_draft = ""
+    }
+
+    let color_value: Option<str> = .None
+    if sess.studio.brand.picks is .Some(_) {
+        color_value = .Some(sess.color_draft.clone())
+    }
+
+    let editor_ink = if sess.studio.look.light == .Night { "#f3f4f6" } else { "#0c0e12" }
+    WebPortals {
+        seats: seats.clone(),
+        video_url,
+        made_url,
+        editor_text,
+        editor_label,
+        editor_pt,
+        editor_ink,
+        date_value,
+        color_value,
+        handoff: sess.handoff.clone(),
+    }
+}
+
+/// Runs `arrive()`, `sync_hand_over`, and `sync_asks` until all page-specific asks settle.
+priv fn BrowserSession.settle_page_data(
+    mut sess: BrowserSession,
+    env: server.browser.Env,
+    ask_fn: |server.near.Call| -> Option<http.Response>,
+) needs { Sizes } {
+    for _pass in 0..4 {
+        sess.studio.arrive()
+        sess.sync_hand_over(env, ask_fn)
+        sess.sync_asks(ask_fn)
+        sess.studio.arrive()
+        if sess.studio.asks.is_empty() && sess.studio.decided.is_empty() { break }
+    }
+    sess.sync_pictures()
+}
+
+/// Steps `Studio` + `ui.Scene` -> `WebShell` -> `blood-web` `View<WebMsg>`.
+priv fn BrowserSession.render_view(
+    mut sess: BrowserSession,
+    env: server.browser.Env,
+    ask_fn: |server.near.Call| -> Option<http.Response>,
+    mut v: web.View<WebMsg>,
+) needs { Sizes, std.sys.Clock } {
+    sess.studio.tick(std.time.Timestamp { ns: std.time.wall_ns() })
+    sess.settle_page_data(env, ask_fn)
+
+    sess.shell.theme = if sess.studio.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    sess.scene.invalidate()
+    let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+    let seats = sess.studio.look_around_scene(mut sess.scene)
+    sess.studio.arrive()
+
+    // Re-run once if look_around or arrive opened secondary page asks (e.g. /posts/:id Story, /made/:id, /leads rows).
+    if !sess.studio.asks.is_empty() || !sess.studio.decided.is_empty() {
+        sess.settle_page_data(env, ask_fn)
+        sess.scene.invalidate()
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        seats = sess.studio.look_around_scene(mut sess.scene)
+    }
+
+    if sess.studio.to_copy is .Some(text) {
+        sess.cmds.clipboard_write(text)
+        sess.studio.to_copy = .None
+    }
+    if sess.studio.path != sess.last_path {
+        sess.last_path = sess.studio.path.clone()
+        sess.cmds.push_state(sess.last_path)
+    }
+    let proj = sess.studio.home.project.name
+    let title = if proj.is_empty() { "Marketing Studio" } else { "$proj - Marketing Studio" }
+    if title != sess.last_title {
+        sess.last_title = title.clone()
+        sess.cmds.set_title(title)
+    }
+
+    let portals = sess.build_portals(seats)
+    paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, portals, mut v)
+}
+
+/// Applies one browser event (`init`, `resync`, `resize`, `theme`, `popstate`, `keydown`, `slot`) to `sess`.
+priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_ns: u64) {
+    sess.last_active_ns = now_ns
+    if ev.kind == "resize" || ev.kind == "init" || ev.kind == "resync" {
+        let w = if ev.w >= 320u64 && ev.w <= 8192u64 { ev.w.to_f32() } else { sess.vp_w }
+        let h = if ev.h >= 240u64 && ev.h <= 8192u64 { ev.h.to_f32() } else { sess.vp_h }
+        if ev.kind == "init" || ev.kind == "resync" {
+            if !sess.theme_locked {
+                let want_light: Light = if ev.dark { .Night } else { .Day }
+                if sess.studio.look.light != want_light {
+                    sess.studio.look = look(want_light)
+                    sess.studio.news += 1
+                }
+            }
+            if !ev.path.is_empty() {
+                let norm = normalize_studio_page(ev.path)
+                if sess.studio.path != norm {
+                    let c = ui.Cmds.new<Msg>()
+                    on(mut sess.studio, .Go { to: norm.clone() }, mut c)
+                    let _ = c.len()
+                    sess.studio.arrive()
+                    sess.last_path = norm
+                }
+            }
+        }
+        if std.f32.abs(w - sess.vp_w) > 0.5 || std.f32.abs(h - sess.vp_h) > 0.5 {
+            sess.vp_w = w
+            sess.vp_h = h
+            sess.studio.do_by_hand(mut sess.scene, .Resize { width: w, height: h })
+        }
+        return
+    }
+    if ev.kind == "theme" {
+        if sess.theme_locked { return }
+        let want: Light = if ev.payload == "night" { .Night } else { .Day }
+        if sess.studio.look.light != want {
+            sess.studio.look = look(want)
+            sess.studio.news += 1
+        }
+        return
+    }
+    if ev.kind == "popstate" {
+        let norm = normalize_studio_page(ev.payload)
+        if sess.studio.path != norm {
+            let c = ui.Cmds.new<Msg>()
+            on(mut sess.studio, .Go { to: norm.clone() }, mut c)
+            let _ = c.len()
+            sess.studio.arrive()
+            sess.last_path = norm
+        }
+        return
+    }
+    if ev.kind == "keydown" {
+        let ke = web.KeyEvent.parse(ev.payload)
+        if sess.handoff is .Some(_) {
+            if ke.key == "Escape" { sess.handoff = .None }
+            return
+        }
+        if sess.focused_field is .Some(_) || sess.studio.writes != .Nothing {
+            // Native <input>/<textarea> owns character typing, selection, copy/paste.
+            if ke.key == "Escape" {
+                sess.focused_field = .None
+                sess.studio.do_by_hand(mut sess.scene, .Key { key: .Escape, mods: ui.Mods {} })
+            }
+            return
+        }
+        if map_browser_key(ke) is .Some((key, mods)) {
+            sess.studio.do_by_hand(mut sess.scene, .Key { key, mods })
+            sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
+        }
+        return
+    }
+    if ev.kind != "slot" { return }
+    let .Some((msg, _ev_kind)) = sess.live.rec.binding_at(ev.slot) else { return }
+    match msg {
+        .HandoffClose => { sess.handoff = .None }
+        .CtrlClick { id, cx, cy } => {
+            sess.handoff = .None
+            let x = cx.to_f32()
+            let y = cy.to_f32()
+            sess.pointer_x = x
+            sess.pointer_y = y
+            let _ = id
+            sess.studio.do_by_hand(mut sess.scene, .Move { x, y })
+            sess.studio.do_by_hand(mut sess.scene, .Down { x, y })
+            sess.studio.do_by_hand(mut sess.scene, .Up { x, y })
+            sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
+        }
+        .CtrlFocus { id } => {
+            let is_fld = is_single_field_id(sess.scene, id)
+            sess.focused_field = if is_fld { .Some(id) } else { .None }
+            sess.studio.do_by_hand(mut sess.scene, .Focus { id: ui.Id { bits: id } })
+        }
+        .CtrlBlur { id } => {
+            if sess.focused_field == .Some(id) { sess.focused_field = .None }
+        }
+        .FieldInput { id } => {
+            sess.focused_field = .Some(id)
+            apply_single_field_value(mut sess, id, ev.payload, now_ns)
+        }
+        .FieldKeyDown { id } => {
+            let ke = web.KeyEvent.parse(ev.payload)
+            if ke.key == "Enter" || ke.key == "Escape" {
+                let k: ui.KeyIn = if ke.key == "Enter" { .Enter } else { .Escape }
+                let mods = map_browser_mods(ke.mods)
+                let target = ui.Id { bits: id }
+                if sess.scene.eph.focus != target {
+                    sess.studio.do_by_hand(mut sess.scene, .Focus { id: target })
+                    let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+                }
+                sess.studio.do_by_hand(mut sess.scene, .Key { key: k, mods })
+                sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
+            }
+        }
+        .EditorInput => {
+            apply_editor_text(mut sess, ev.payload)
+        }
+        .EditorKeyDown => {
+            let ke = web.KeyEvent.parse(ev.payload)
+            let has_cmd = (ke.mods & (web.MOD_META | web.MOD_CTRL)) != 0u32
+            if ke.key == "Escape" {
+                apply_editor_action(mut sess, "drop")
+            } else if ke.key == "Enter" && has_cmd {
+                apply_editor_action(mut sess, "save")
+            }
+        }
+        .EditorBlur => {
+            apply_editor_action(mut sess, "left")
+        }
+        .EditorSave => {
+            apply_editor_action(mut sess, "save")
+        }
+        .EditorCancel => {
+            apply_editor_action(mut sess, "drop")
+        }
+        .DateChange => {
+            sess.date_draft = ev.payload.clone()
+        }
+        .DateApply => {
+            if parse_datetime_local_sec(sess.date_draft) is .Some(sec) {
+                let _ = sess.studio.picked_day("day $sec")
+            } else {
+                let _ = sess.studio.picked_day("day")
+            }
+            sess.date_draft = ""
+        }
+        .DateCancel => {
+            let _ = sess.studio.picked_day("day")
+            sess.date_draft = ""
+        }
+        .ColorChange => {
+            sess.color_draft = ev.payload.clone()
+        }
+        .ColorApply => {
+            let clean = sess.color_draft.replace("#", "").trim()
+            if clean.len() == 6u64 {
+                let _ = sess.studio.picked_colour("colour $clean")
+            } else {
+                let _ = sess.studio.picked_colour("colour")
+            }
+        }
+        .ColorCancel => {
+            let _ = sess.studio.picked_colour("colour")
+        }
+        .StageDown => {
+            if sess.handoff is .Some(_) { return }
+            let pe = web.PointerEvent.parse(ev.payload)
+            let (x, y) = (pe.x.to_f32(), pe.y.to_f32())
+            sess.pointer_x = x
+            sess.pointer_y = y
+            sess.studio.do_by_hand(mut sess.scene, .Move { x, y })
+            sess.studio.do_by_hand(mut sess.scene, .Down { x, y })
+        }
+        .StageMove => {
+            let pe = web.PointerEvent.parse(ev.payload)
+            let (x, y) = (pe.x.to_f32(), pe.y.to_f32())
+            sess.pointer_x = x
+            sess.pointer_y = y
+            sess.studio.do_by_hand(mut sess.scene, .Move { x, y })
+        }
+        .StageUp => {
+            if sess.handoff is .Some(_) { return }
+            let pe = web.PointerEvent.parse(ev.payload)
+            let (x, y) = (pe.x.to_f32(), pe.y.to_f32())
+            sess.pointer_x = x
+            sess.pointer_y = y
+            sess.studio.do_by_hand(mut sess.scene, .Up { x, y })
+            sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
+        }
+        .StageWheel => {
+            if sess.handoff is .Some(_) { return }
+            let we = web.WheelEvent.parse(ev.payload)
+            let mult: f32 = if we.mode == 1u32 { 24.0 } else if we.mode == 2u32 { 240.0 } else { 1.0 }
+            let dx = we.dx.to_f32() * mult
+            let dy = we.dy.to_f32() * mult
+            let wx = if sess.pointer_x <= 0.5 && sess.pointer_y <= 0.5 { sess.vp_w * 0.65 } else { sess.pointer_x }
+            let wy = if sess.pointer_x <= 0.5 && sess.pointer_y <= 0.5 { sess.vp_h * 0.5 } else { sess.pointer_y }
+            sess.studio.do_by_hand(mut sess.scene, .Wheel { x: wx, y: wy, dx, dy })
+        }
+    }
+}
+
+priv fn is_single_field_id(scene: ui.Scene<Msg>, id: u64) -> bool {
+    let target = ui.Id { bits: id }
+    for f in scene.slab.v.fields {
+        if f.id == target && !f.read_only && f.kind is .SingleLine { return true }
+    }
+    false
+}
+
+priv fn apply_single_field_value(mut sess: BrowserSession, id: u64, val: str, now_ns: u64) {
+    let target = ui.Id { bits: id }
+    if sess.scene.eph.focus != target {
+        sess.studio.do_by_hand(mut sess.scene, .Focus { id: target })
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+    }
+    let old_len: u64 = 0u64
+    for f in sess.scene.slab.v.fields {
+        if f.id == target && !f.read_only && f.kind is .SingleLine {
+            old_len = f.value_len.to_u64()
+            break
+        }
+    }
+    let _ = sess.scene.edit_field_with(
+        mut sess.studio,
+        target,
+        ui.FieldChange {
+            operation: .Commit,
+            selection: ui.FieldSelection { anchor: 0u64, caret: old_len },
+            text: val.clone(),
+            time_ns: now_ns,
+            basis: .None,
+        },
+        { s, mut v => draw(s, mut v) },
+        { mut s, move msg, move sink => { on(mut s, move msg, mut sink); move sink } },
+    )
+    sess.studio.news += 1
+}
+
+priv fn apply_editor_text(mut sess: BrowserSession, val: str) {
+    sess.studio.news += 1
+    match sess.studio.writes.clone() {
+        .Post { .. } => {
+            if sess.studio.desk.draft.clone() is .Some(draft) {
+                sess.studio.desk.draft = .Some(Draft { text: val.clone(), ..draft })
+            }
+        }
+        .Line { .. } => sess.studio.typed_line(val)
+        .Answer { question } => { let _ = sess.studio.typed.insert(paste_field(question), val.clone()) }
+        .Nothing => ()
+    }
+}
+
+priv fn apply_editor_action(mut sess: BrowserSession, kind: str) {
+    sess.studio.news += 1
+    match sess.studio.writes.clone() {
+        .Post { .. } => {
+            if sess.studio.desk.draft.clone() is .Some(draft) {
+                if kind == "save" { sess.studio.save() }
+                else if kind == "drop" { sess.studio.to_post(draft.post); sess.studio.desk.draft = .None }
+                else if sess.studio.post(draft.post) is .Some(post) && !draft.is_changed(post) { sess.studio.desk.draft = .None }
+            }
+        }
+        .Line { .. } => {
+            if kind == "drop" { sess.studio.drop_line() }
+            else if kind == "save" { if sess.studio.open_line() is .Some(edit) { sess.studio.save_line(edit) } }
+            else { sess.studio.leave_line() }
+        }
+        .Answer { question } => {
+            if kind == "save" { sess.studio.keep_answer(question) }
+            else { sess.studio.pasting = .None }
+        }
+        .Nothing => ()
+    }
+}
+
+priv fn parse_datetime_local_sec(raw: str) -> Option<i64> {
+    let s = raw.trim()
+    if s.len() < 16u64 { return .None }
+    let full = if s.len() == 16u64 { "${s}:00Z" } else if s.ends_with("Z") { s.clone() } else { "${s}Z" }
+    let ts = (try std.time.parse_rfc3339(full)).ok()?
+    .Some(ts.ns / 1_000_000_000)
+}
+
+priv fn map_browser_mods(bits: u32) -> ui.Mods {
+    ui.Mods {
+        shift: (bits & web.MOD_SHIFT) != 0u32,
+        ctrl: (bits & web.MOD_CTRL) != 0u32,
+        opt: (bits & web.MOD_ALT) != 0u32,
+        cmd: (bits & web.MOD_META) != 0u32,
+    }
+}
+
+priv fn map_browser_key(ke: web.KeyEvent) -> Option<(ui.KeyIn, ui.Mods)> {
+    let mods = map_browser_mods(ke.mods)
+    let k: ui.KeyIn = match ke.key {
+        "Backspace" => .Backspace
+        "Tab" => .Tab
+        "Enter" => .Enter
+        "Escape" => .Escape
+        " " => .Space
+        "Delete" => .Delete
+        "ArrowLeft" => .Left
+        "ArrowRight" => .Right
+        "ArrowUp" => .Up
+        "ArrowDown" => .Down
+        "PageUp" => .PageUp
+        "PageDown" => .PageDown
+        "Home" => .Home
+        "End" => .End
+        _ => {
+            if ke.key.len() == 1u64 {
+                let b = ke.key.byte(0u64)
+                if b >= 32u8 && b < 127u8 { .Char { ch: b.to_u32() } } else { return .None }
+            } else {
+                return .None
+            }
+        }
+    }
+    .Some((k, mods))
+}
+
+priv fn commit_bwop_response(mut sess: BrowserSession, move next: web.View<WebMsg>, full_resync: bool) -> http.Response {
+    sess.live.ops.clear()
+    if full_resync {
+        sess.live.rec.mount(move next, mut sess.live.ops)
+    } else {
+        sess.live.rec.update(move next, mut sess.live.ops)
+    }
+    sess.cmds.emit_into(mut sess.live.ops)
+    sess.cmds.clear()
+    sess.live.seq += 1u64
+    let b64 = web.base64_encode(sess.live.ops.to_vec().view_of())
+    http.Response.text(200, "BWOP:${sess.live.seq}:${sess.last_path}\n$b64")
+        .with_content_type("text/plain; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn render_ssr_document(sid: str, path: str, body_html: str, dark: bool) -> str {
+    let head = web.Head.new("Marketing Studio")
+    head.strict_csp = true
+    head.view_transitions = false
+    head.style(studio_web_css())
+    let doc = web.Document {
+        lang: "en",
+        html_class: "",
+        body_class: "",
+        body_style: if dark { "background:#0b0c0e;" } else { "background:#f4f5f7;" },
+        head: move head,
+        body_html: "<div id=\"studio-root\" data-bw-island=\"studio\" data-bw-src=\"/ui/studio-bridge.wasm\" data-bw-on=\"load\" data-bw-state=\"$sid|$path\">$body_html</div>",
+        tier: .Wasm,
+        has_holes: false,
+        islands: ["/ui/studio-bridge.wasm"],
+        runtime_src: "/ui/blood-dom.min.js",
+        in_sitemap: false,
+    }
+    doc.render()
+}
+
+priv fn screen_page_name(path: str) -> str {
+    let trimmed = path.trim()
+    if trimmed.is_empty() || trimmed == "/" { return "for-you" }
+    let no_slash = if trimmed.starts_with("/") { trimmed[1u64..trimmed.len()].clone() } else { trimmed }
+    let first = no_slash.split("/")[0u64]
+    if first.is_empty() { "for-you" } else { first.clone() }
+}
+
+priv struct SessionPool {
+    list: Vec<BrowserSession> = []
+    in_flight: Vec<str> = []
+}
+
+/// Live `server.browser.Host` layer provided by `studio.main()` for every running `mktg studio` server.
+pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, std.sys.Fs } {
+    let pool: std.sync.Mutex<SessionPool> = std.sync.Mutex.new<SessionPool>(SessionPool {})
+    let next_sid: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1u64)
+
+    fn is_live() -> bool { true }
+    fn enforces_browser_policy() -> bool { true }
+
+    fn render_page(
+        env: server.browser.Env,
+        path: str,
+        query: str,
+        _host: str,
+        ask: |server.near.Call| -> Option<http.Response>,
+    ) -> http.Response {
+        let now_ns = std.sys.Clock.now()
+        let id_num = next_sid.fetch_add(1u64, .AcqRel)
+        let sid = "s$id_num"
+        let explicit_night = query.contains("theme=night") || query.contains("night=1")
+        let explicit_day = query.contains("theme=day") || query.contains("day=1")
+        let dark = explicit_night
+        let theme = if explicit_night { ThemeChoice.LockedNight } else if explicit_day { ThemeChoice.LockedDay } else { ThemeChoice.AutoDay }
+        let sess = BrowserSession.open(sid, env, path, 1280.0, 860.0, theme, now_ns)
+        let v = sess.live.rec.begin_view()
+        sess.render_view(env, ask, mut v)
+        let body_html = sess.live.init_view(move v)
+        let html = render_ssr_document(sid, sess.last_path, body_html, dark)
+        std.sync.Mutex.with(pool, { mut p =>
+            prune_sessions(mut p.list, now_ns)
+            p.list.push(move sess)
+        })
+        http.Response.text(200, html).with_content_type("text/html; charset=utf-8")
+    }
+
+    fn handle_event(
+        env: server.browser.Env,
+        body: [u8],
+        ask: |server.near.Call| -> Option<http.Response>,
+        news_since: |u64| -> (u64, Vec<(u64, str)>),
+    ) -> http.Response {
+        let now_ns = std.sys.Clock.now()
+        let text = std.text.from_utf8_lossy(body)
+        let ev = (try std.json.decode<BrowserEventIn>(text)).ok() ?? BrowserEventIn {}
+        if ev.sid.is_empty() {
+            return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
+        }
+
+        // Take the session out of the pool while stepping so concurrent tabs never block each other.
+        let taken = checkout_session(pool, ev.sid, now_ns)
+
+        let is_new = taken is .None
+        let sess = match move taken {
+            .Some(existing) => move existing
+            .None => {
+                if ev.kind != "resync" && ev.kind != "init" {
+                    return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
+                }
+                let w = if ev.w >= 320u64 && ev.w <= 8192u64 { ev.w.to_f32() } else { 1280.0 }
+                let h = if ev.h >= 240u64 && ev.h <= 8192u64 { ev.h.to_f32() } else { 860.0 }
+                let theme = if ev.dark { ThemeChoice.AutoNight } else { ThemeChoice.AutoDay }
+                BrowserSession.open(ev.sid, env, ev.path, w, h, theme, now_ns)
+            }
+        }
+
+        let _ = sess.sync_external(news_since, ask)
+
+        let same_theme = sess.theme_locked || ev.dark == sess.ssr_dark
+        let res = if ev.kind == "init" && !is_new && same_theme && ev.w == 1280u64 && ev.h == 860u64 {
+            // Exact match with SSR frame: send adopt + event-bind resume frame with zero DOM rebuild.
+            sess.last_active_ns = now_ns
+            sess.cmds.emit_into(mut sess.live.ops)
+            sess.cmds.clear()
+            sess.live.seq += 1u64
+            let b64 = web.base64_encode(sess.live.ops.to_vec().view_of())
+            http.Response.text(200, "BWOP:${sess.live.seq}:${sess.last_path}\n$b64")
+                .with_content_type("text/plain; charset=utf-8")
+                .with_header("Cache-Control", "no-store")
+        } else {
+            let full_resync = is_new || ev.kind == "resync" || ev.kind == "init"
+            sess.apply_event(ev, now_ns)
+            let next = sess.live.rec.begin_view()
+            sess.render_view(env, ask, mut next)
+            commit_bwop_response(mut sess, move next, full_resync)
+        }
+
+        checkin_session(pool, move sess)
+        res
+    }
+
+    fn handle_poll(
+        env: server.browser.Env,
+        sid: str,
+        _since_seq: u64,
+        ask: |server.near.Call| -> Option<http.Response>,
+        news_since: |u64| -> (u64, Vec<(u64, str)>),
+        wait_change: |u64, u64| -> u64,
+    ) -> http.Response {
+        let now_ns = std.sys.Clock.now()
+        let last_said_opt: Option<u64> = peek_last_said(pool, sid)
+        let .Some(known_said) = last_said_opt else {
+            return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
+        }
+
+        // Block cleanly on Audience WaitFlag until external edit arrives or 15s heartbeat expires.
+        let after_said = wait_change(known_said, POLL_TIMEOUT_MS)
+        if after_said == known_said {
+            return http.Response.text(200, "NOOP").with_header("Cache-Control", "no-store")
+        }
+
+        let taken = checkout_session(pool, sid, now_ns)
+        let .Some(sess) = move taken else {
+            return http.Response.text(410, "RESYNC").with_header("Cache-Control", "no-store")
+        }
+        sess.last_active_ns = now_ns
+        let changed = sess.sync_external(news_since, ask)
+        let res = if changed {
+            let next = sess.live.rec.begin_view()
+            sess.render_view(env, ask, mut next)
+            commit_bwop_response(mut sess, move next, false)
+        } else {
+            http.Response.text(200, "NOOP").with_header("Cache-Control", "no-store")
+        }
+        checkin_session(pool, move sess)
+        res
+    }
+
+    fn handle_live_frame(
+        env: server.browser.Env,
+        sid: str,
+        path: str,
+        ask: |server.near.Call| -> Option<http.Response>,
+    ) -> http.Response {
+        let now_ns = std.sys.Clock.now()
+        let taken = checkout_session(pool, sid, now_ns)
+        let frame = match move taken {
+            .Some(sess) => {
+                let f = sess.live.resume_frame()
+                checkin_session(pool, move sess)
+                f
+            }
+            .None => {
+                let s = BrowserSession.open(if sid.is_empty() { "sse" } else { sid }, env, path, 1280.0, 860.0, .AutoDay, now_ns)
+                let v = s.live.rec.begin_view()
+                s.render_view(env, ask, mut v)
+                let _ = s.live.init_view(move v)
+                s.live.resume_frame()
+            }
+        }
+        http.Response.text(200, frame)
+            .with_content_type("text/event-stream; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+    }
+}
+
+priv fn peek_last_said(pool: std.sync.Mutex<SessionPool>, sid: str) -> Option<u64> needs { std.sys.Clock } {
+    for _ in 0u64..80u64 {
+        let (found, busy): (Option<u64>, bool) = std.sync.Mutex.with(pool, { p =>
+            for s in p.list { if s.sid == sid { return (Option.Some(s.last_said), false) } }
+            (Option.None, p.in_flight.contains(sid))
+        })
+        if found is .Some(v) { return .Some(v) }
+        if !busy { return .None }
+        std.time.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+priv fn checkout_session(pool: std.sync.Mutex<SessionPool>, sid: str, now_ns: u64) -> Option<BrowserSession> needs { std.sys.Clock } {
+    for _ in 0u64..80u64 {
+        let (taken, busy): (Option<BrowserSession>, bool) = std.sync.Mutex.with(pool, { mut p =>
+            prune_sessions(mut p.list, now_ns)
+            match take_session(mut p.list, sid) {
+                .Some(s) => { p.in_flight.push(sid.clone()); (Option.Some(move s), false) }
+                .None => (Option.None, p.in_flight.contains(sid))
+            }
+        })
+        if taken is .Some(s) { return .Some(move s) }
+        if !busy { return .None }
+        std.time.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+priv fn checkin_session(pool: std.sync.Mutex<SessionPool>, move sess: BrowserSession) {
+    let sid = sess.sid.clone()
+    std.sync.Mutex.with(pool, { mut p =>
+        let i: u64 = 0u64
+        while i < p.in_flight.len() {
+            if p.in_flight[i] == sid {
+                let _ = (try p.in_flight.remove(i)).ok()
+                break
+            }
+            i += 1u64
+        }
+        p.list.push(move sess)
+    })
+}
+
+priv fn take_session(mut list: Vec<BrowserSession>, sid: str) -> Option<BrowserSession> {
+    for i in 0u64..list.len() {
+        if list[i].sid == sid {
+            return (try list.remove(i)).ok()
+        }
+    }
+    .None
+}
+
+priv fn prune_sessions(mut list: Vec<BrowserSession>, now_ns: u64) {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if now_ns > list[i].last_active_ns && now_ns - list[i].last_active_ns > SESSION_IDLE_NS {
+            let _ = (try list.remove(i)).ok()
+        } else {
+            i += 1u64
+        }
+    }
+    while list.len() >= MAX_BROWSER_SESSIONS {
+        let oldest: u64 = 0u64
+        for j in 1u64..list.len() {
+            if list[j].last_active_ns < list[oldest].last_active_ns { oldest = j }
+        }
+        let _ = (try list.remove(oldest)).ok()
+    }
+}

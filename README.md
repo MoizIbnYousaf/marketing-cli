@@ -76,17 +76,18 @@ It names the skill and the part of it to read, the command, the place in Studio,
 
 ## Studio
 
-Studio is the window on all of it. It runs natively on your computer: as a native macOS desktop window (`mktg studio`), as a unified full-pixel Retina native Rex 1.1 custom block (`com.moiz.mktg.studio`, plus the detached layout helper `com.moiz.mktg.door`), or as a standalone terminal pane (`mktg studio --rex`) on Rex 1.0.1 and Linux:
+Studio is the window on all of it. It runs from the same single-source Blood screens everywhere: as a native macOS desktop window (`mktg studio`), as a unified full-pixel Retina native Rex 1.1 custom block (`com.moiz.mktg.studio`, plus the detached layout helper `com.moiz.mktg.door`), as a standalone terminal pane (`mktg studio --rex`), and as a live local Browser Studio at `http://localhost:<port>` powered by pure Blood (`blood-web`, zero Node, zero Vite, zero custom user JS):
 
 ```bash
 mktg studio
 ```
 
+- **Browser vs terminal Studio:** `mktg studio --json` returns both entry ways (`entryWays.browser` for the live browser URL and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli` for terminal Studio and `mktg studio do`). Both can be open at the same time and stay in live sync within 1 second while each browser tab keeps its own page, scroll position, and viewport. No skill requires a browser. Pick terminal or native Studio for human-only yes gates (approvals, publishing, sending, spending, deletes, account connections, and secret keys), which the browser refuses server-side (`403 TERMINAL_ONLY`) and hands off to terminal/native Studio. Pick the browser URL when you want a local web tab to review, filter, scrub video, inspect `/made` pages, or edit drafts alongside terminal Studio.
 - **Rex 1.1 native custom block:** Run `mktg setup-rex` and add `require("mktg")` to `~/.config/rex/init.lua` to open full-pixel Marketing Studio directly inside any Rex pane (`com.moiz.mktg.studio`) with file drops, live navigation RPCs, and state restore across plugin restarts. Standalone `mktg studio --rex` stays available for Rex 1.0.1 and terminals outside Rex, falling back automatically to the built-in text reader without Kitty graphics.
 - **High-speed video engine:** Review Stage and Made for you play videos smoothly inside both native and full-pixel Rex panes using runtime in-process decode (`dlopen(libav*)` when present, `ffmpeg` fallback), direct `z=0` video compositing, hover storyboard scrubbing, waveform preview, and a live telemetry HUD (`I`).
 - **Synced remote `/audio` companion:** When reviewing video inside a remote or headless Rex pane, open `http://127.0.0.1:<port>/audio` (directly or over Tailscale/port-forward on a phone or laptop) for clock-synced audio playback (`/api/time`, `/api/video/sync`, `?track=audio`).
 
-Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken). Check `GET /api/health` for readiness; native-only builds without a separate web UI bundle return HTTP `503` on `GET /` while `/audio`, `/api/*`, native windows, and full-pixel Rex panes run normally. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
+Ctrl+C stops a foreground session. Studio's local HTTP server listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken), serving live Browser Studio at `/` alongside `/api/*` and `/audio`. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
 
 <table>
 <tr>
@@ -367,7 +368,7 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.13.0` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.14.0` to pin a version).
 
 **Or via npm:**
 
@@ -415,7 +416,7 @@ Your files stay. [Deleting your data](PRIVACY.md#deleting-your-data) lists the f
 
 ## Run it from source
 
-Building from source requires Blood `0.0.19` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
+Building from source requires Blood `0.0.25` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
 
 ```bash
 git clone https://github.com/MoizIbnYousaf/marketing-cli.git
@@ -429,21 +430,20 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 - **PATH check (Linux and local installs):** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` so an older global npm shim does not shadow a newly built native binary.
 - **Direct Linux builds and offline renderer cache:** When invoking `blood` directly on Linux outside `./blood/check.sh`, source `. ./linux-env.sh` inside `blood/` first so desktop headers do not break headerless compilation. Run `./blood/prepare-renderer.sh` once while online to cache static headless Cairo/Pango; subsequent builds then work offline with `STUDIO_OFFLINE=1 ./blood/check.sh` and link without X11, Wayland, or GPU libraries (`ldd blood/bin/studio`).
-- **Embedded asset cache:** After editing any embedded pack (`blood/mktg/inside.pack`, `blood/mktg/package.pack`, `blood/server/api.pack`) or `blood/server/in-page.js`, run `sh blood/pack-stamps.sh --write` before `./blood/check.sh` so Blood 0.0.19's C object cache rebuilds with the updated bytes.
 
 ```bash
 ./blood/bin/mktg --version --json
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.13.0`.
+The first line reports `0.14.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. Native-only builds return HTTP `200` on `/api/health` and `503` on `GET /` (no separate web SPA bundle); if you override `MKTG_CLI_ROOT`, point it to a package directory containing `skills-manifest.json`. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
+Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. Both `/api/health` and the live pure-Blood Browser Studio at `/` return HTTP `200` with zero Node or separate web build; if you override `MKTG_CLI_ROOT`, point it to a package directory containing `skills-manifest.json`. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
 
 ## Architecture
 
@@ -510,7 +510,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 ```text
 marketing-cli/
 ├── blood/
-│   ├── workspace.blood     Blood 0.0.19 workspace manifest
+│   ├── workspace.blood     Blood 0.0.25 workspace manifest
 │   ├── check.sh, lint.sh   build, test and lint entrypoints
 │   ├── ground/             OS, SQLite, HTTPS (libcurl), locks, time, desktop and FFI layer
 │   ├── core/               business rules, brand files, copy checks, outbox, accounts, yes-gate
@@ -554,7 +554,7 @@ The exit codes are in [`docs/EXIT_CODES.md`](docs/EXIT_CODES.md). Blood package 
 
 | Part | Version |
 |---|---|
-| Blood (CLI, Studio server and native window) | `0.0.19` |
+| Blood (CLI, Studio server and native window) | `0.0.25` |
 | System SQLite, libcurl, zlib, ICU and OS crypto | system libraries via `blood/ground/` |
 | Native macOS UI (AppKit / Metal) & Linux headless renderer (Cairo / Pango / litehtml) | `blood/app/` |
 | Node.js (optional, for `mktg tool` scripts and npm wrapper) | `>=20.9.0` |
@@ -738,7 +738,6 @@ node scripts/check-hidden-content.mjs    # no hidden text in what agents read
 node scripts/derive-counts.cjs --check   # names, counts and versions agree everywhere
 node scripts/verify-bundle.mjs --source-only  # manifests, skills and adapters are intact
 bun scripts/check-brand-io.ts            # skill reads/writes match skills-manifest.json
-sh blood/pack-stamps.sh                  # embedded pack stamps are up to date
 sh -n install.sh                         # universal installer parses cleanly
 sh -n blood/check.sh                     # build/check script parses cleanly
 sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly

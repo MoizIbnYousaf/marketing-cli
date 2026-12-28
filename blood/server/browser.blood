@@ -1,0 +1,90 @@
+/// Service boundary between `server` and the live `blood-web` Browser Marketing Studio in `studio` (`blood/app/`).
+/// Keeps `server` independent of `studio`: `routes.work` passes worker-scoped callbacks for in-process
+/// `server.near.done` execution and `server.live.Audience` event sync into `Host`, while `studio.main`
+/// provides the live `BrowserStudioHost` layer.
+namespace server.browser
+
+/// Worker-scoped runtime facts passed into `Host` on each browser request.
+pub struct Env {
+    pub project: str
+    pub port: u16
+    pub native_open: bool
+    pub said_now: u64
+}
+
+pub shareable service Host {
+    /// True when the live Pure-Blood Browser Marketing Studio host is attached.
+    fn is_live() -> bool
+    /// True in every shipped runtime binary (`studio.main` and `mktg.main`), enforcing
+    /// server-side `403 TERMINAL_ONLY` on cookie-authenticated browser mutations.
+    fn enforces_browser_policy() -> bool
+    /// Renders the initial SSR HTML document for a Browser Studio route.
+    fn render_page(
+        env: Env,
+        path: str,
+        query: str,
+        host: str,
+        ask: |server.near.Call| -> Option<http.Response>,
+    ) -> http.Response
+    /// Processes one JSON input event (`POST /api/studio/event`) and returns a `BWOP` batch.
+    fn handle_event(
+        env: Env,
+        body: [u8],
+        ask: |server.near.Call| -> Option<http.Response>,
+        news_since: |u64| -> (u64, Vec<(u64, str)>),
+    ) -> http.Response
+    /// Long-polls for live cross-client updates (`GET /api/studio/poll`) and returns a `BWOP` batch or `NOOP`.
+    fn handle_poll(
+        env: Env,
+        sid: str,
+        since_seq: u64,
+        ask: |server.near.Call| -> Option<http.Response>,
+        news_since: |u64| -> (u64, Vec<(u64, str)>),
+        wait_change: |u64, u64| -> u64,
+    ) -> http.Response
+    /// Returns a `LiveSession` SSE `event: bw-op` frame (`GET /api/studio/live`) for direct SSE clients/tests.
+    fn handle_live_frame(
+        env: Env,
+        sid: str,
+        path: str,
+        ask: |server.near.Call| -> Option<http.Response>,
+    ) -> http.Response
+}
+
+/// Non-UI CLI runtime host (`mktg.main` and browser-policy tests): serves status fallback while strictly enforcing
+/// server-side `403 TERMINAL_ONLY` on cookie-authenticated browser mutations.
+pub layer Host.TerminalOnly: Host {
+    fn is_live() -> bool { false }
+    fn enforces_browser_policy() -> bool { true }
+    fn render_page(_env: Env, _path: str, _query: str, _host: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
+        http.Response.text(503, "Browser Studio host not attached")
+    }
+    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>)) -> http.Response {
+        server.answer.problem(503, "STUDIO_NOT_OPEN", "Browser Studio host is not attached", "Run mktg studio")
+    }
+    fn handle_poll(_env: Env, _sid: str, _since_seq: u64, _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _wait_change: |u64, u64| -> u64) -> http.Response {
+        http.Response.text(200, "NOOP")
+    }
+    fn handle_live_frame(_env: Env, _sid: str, _path: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
+        http.Response.text(503, "Browser Studio host not attached")
+    }
+}
+
+/// Unit-test-only no-op host for legacy `server/*_tests.blood` suites that simulate the person via session cookie.
+/// Never provided by any shipped runtime binary.
+pub layer Host.None: Host {
+    fn is_live() -> bool { false }
+    fn enforces_browser_policy() -> bool { false }
+    fn render_page(_env: Env, _path: str, _query: str, _host: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
+        http.Response.text(503, "Browser Studio host not attached")
+    }
+    fn handle_event(_env: Env, _body: [u8], _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>)) -> http.Response {
+        server.answer.problem(503, "STUDIO_NOT_OPEN", "Browser Studio host is not attached", "Run mktg studio")
+    }
+    fn handle_poll(_env: Env, _sid: str, _since_seq: u64, _ask: |server.near.Call| -> Option<http.Response>, _news_since: |u64| -> (u64, Vec<(u64, str)>), _wait_change: |u64, u64| -> u64) -> http.Response {
+        http.Response.text(200, "NOOP")
+    }
+    fn handle_live_frame(_env: Env, _sid: str, _path: str, _ask: |server.near.Call| -> Option<http.Response>) -> http.Response {
+        http.Response.text(503, "Browser Studio host not attached")
+    }
+}

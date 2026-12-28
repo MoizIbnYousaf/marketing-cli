@@ -7,6 +7,12 @@ pub const ALL: str = "all"
 pub shareable service Audience {
     /// One more thing is said. `is_stored`: the store changed, so a post may have to go now.
     fn tell(kind: str, is_stored: bool)
+    /// Records one serialized SSE JSON event line for Browser Studio live-sync replay.
+    fn record_line(line: str)
+    /// Returns all recorded `(said_seq, json_line)` events after `since_seq`.
+    fn recent_since(since_seq: u64) -> Vec<(u64, str)>
+    /// Waits up to `timeout_ms` until `said()` advances past `since_seq`, returning the current `said()`.
+    fn wait_change(since_seq: u64, timeout_ms: u64) -> u64
     /// How many that were. A page remembers it, and asks again when it missed some.
     fn said() -> u64
     /// How many of them were changes of the store.
@@ -52,15 +58,43 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     let bell: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(-1)
     let since: str = core.now()
     let pages: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new<Vec<Line>>([])
+    let recent: std.sync.Mutex<Vec<(u64, str)>> = std.sync.Mutex.new<Vec<(u64, str)>>([])
     let video: std.sync.Mutex<Option<server.audio.KeptSync>> = std.sync.Mutex.new<Option<server.audio.KeptSync>>(.None)
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     fn tell(kind: str, is_stored: bool) {
-        let _ = n.fetch_add(1, .Relaxed)
+        let _ = n.fetch_add(1, .Release)
         if server.awake.MOVES.any({ m => m == kind }) { let _ = of_rows.fetch_add(1, .Relaxed) }
         if is_stored {
             let _ = of_store.fetch_add(1, .Relaxed)
             if !std.sync.Mutex.with(lines, { l => l.is_empty() }) { server.line.ring(bell.load(.Acquire)) }
         }
+    }
+    fn record_line(line: str) {
+        let seq = n.load(.Acquire) + 1u64
+        std.sync.Mutex.with(recent, { mut r =>
+            if r.len() >= 128u64 { let _ = (try r.remove(0u64)).ok() }
+            r.push((seq, line.clone()))
+        })
+    }
+    fn recent_since(since_seq: u64) -> Vec<(u64, str)> {
+        std.sync.Mutex.with(recent, { r =>
+            let out: Vec<(u64, str)> = []
+            for (seq, line) in r {
+                if seq > since_seq { out.push((seq, line.clone())) }
+            }
+            out
+        })
+    }
+    fn wait_change(since_seq: u64, timeout_ms: u64) -> u64 {
+        let cur = n.load(.Acquire)
+        if cur != since_seq || is_over.load(.Acquire) { return cur }
+        let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+        while std.sys.Clock.now() < deadline {
+            std.time.sleep(std.time.millis(15))
+            let now_seq = n.load(.Acquire)
+            if now_seq != since_seq || is_over.load(.Acquire) { return now_seq }
+        }
+        n.load(.Acquire)
     }
     fn said() -> u64 { n.load(.Relaxed) }
     fn stored() -> u64 { of_store.load(.Relaxed) }
@@ -131,8 +165,10 @@ pub fn also<T: std.Json>(channel: str, kind: str, payload: T) needs { http.SseHu
     server.bell.Bell.ring()
 }
 priv fn out(kind: str, payload: str, is_stored: bool) needs { Shows } {
+    let f = frame(kind, payload)
+    if kind != "video-sync" { Audience.record_line(f.data) }
     Audience.tell(kind, is_stored)
-    let _ = http.SseHub.publish(ALL, frame(kind, payload))
+    let _ = http.SseHub.publish(ALL, f)
     server.bell.Bell.ring()
 }
 

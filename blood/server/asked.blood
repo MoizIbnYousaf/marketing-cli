@@ -9,6 +9,8 @@ pub struct Asked {
     /// Checked against the schema of the address. Null when it takes none.
     pub body: std.json.Value
     pub is_person: bool
+    /// True when the request arrived from a browser HTTP session rather than in-process `server.near.Near`.
+    pub from_browser: bool = false
     /// Its connection. A command that works for the caller stops when they hang up.
     pub conn: http.ConnId
     /// Do all of it, and take it back.
@@ -48,7 +50,7 @@ pub fn named(req: http.Request, i: u64) -> str {
 pub fn of(req: http.Request, conn: http.ConnId, row: server.table.Row, name: str) -> Asked needs { server.guard.Door } fails { core.Refusal } {
     let query = query_of(req) ?? fail core.invalid("The part of the address after ? cannot be read", ["Check it against GET /api/schema"])
     let a = Asked {
-        conn, name: name.clone(), below: named(req, 1), body: .Null, is_person: server.guard.is_person(req), dry: false
+        conn, name: name.clone(), below: named(req, 1), body: .Null, is_person: server.guard.is_person(req), from_browser: server.guard.is_browser_cookie(req), dry: false
         by_line: row.is_list && (req.header("accept") ?? "").contains("application/x-ndjson"), query, range: if req.header("range") is .Some(r) { .Some(r.clone()) } else { .None }
     }
     a.dry = a.text("dryRun") == .Some("true")

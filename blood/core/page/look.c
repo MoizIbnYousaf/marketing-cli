@@ -1,4 +1,3 @@
-// Embedded inputs core/page/listen.js 4056891288-397 core/page/look.js 1607167770-28491 core/page/measure.js 1593590937-4204 core/page/mac.js 3265878265-2652
 #include <stdint.h>
 
 // What the check of a page runs in the browser, measures a picture, and draws one without a browser.

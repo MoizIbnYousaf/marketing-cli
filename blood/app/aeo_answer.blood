@@ -48,10 +48,10 @@ priv fn an_answer(s: Studio, mut v: ui.View<Msg>, a: Reply, brands: Vec<BrandNam
         if a.fan_out_queries.len() > 0 {
             let shown = std.num.min(a.fan_out_queries.len(), 8)
             let wides = [std.f32.min(room, 20.0 + v.measure_text(a.fan_out_queries[i], ui.Font.sized(12.0, TEXT))) for i in 0..shown]
-            in_column(mut v, "fanout-queries", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+            v.col( "fanout-queries", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 2.0 } }) { mut v =>
                 words(mut v, "lbl", "Searches run by engine", TEXT, 12.0, look.ink_3)
                 wrapped(mut v, "pills", wides, 6.0, 6.0, room) { mut v, i =>
-                    in_row(mut v, "q-$i", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    v.row( "q-$i", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                         words(mut v, "is", fitted(mut v, a.fan_out_queries[i], std.f32.max(40.0, room - 20.0), TEXT, 12.0), TEXT, 12.0, look.ink_2)
                     }
                 }
@@ -61,8 +61,8 @@ priv fn an_answer(s: Studio, mut v: ui.View<Msg>, a: Reply, brands: Vec<BrandNam
             many_rows(s, mut v, "cited-${a.key}", a.sources.len(), 3, LINE + 15.0) { mut v, i =>
                 let one = a.sources[i]
                 let site = fitted(mut v, host(one.url), room * 0.5, TEXT, 13.0)
-                in_column(mut v, "source-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
+                v.col( "source-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.row( "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
                         away(mut v, "name", one.title ?? host(one.url), one.url, room - 16.0 - v.measure_text(site, ui.Font.sized(13.0, TEXT)), TEXT, 14.0, look.ink)
                         v.space()
                         words(mut v, "site", site, TEXT, 13.0, look.ink_3)
@@ -84,7 +84,7 @@ priv fn Look.hides(look: Look, piece: u64) -> f32 {
 
 /// Let the layout engine wrap the correction as one readable sentence, even on a phone.
 priv fn Wrong.correction(w: Wrong, mut v: ui.View<Msg>, key: str, look: Look, room: f32) {
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+    v.col( key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
         strong(mut v, "heading", "Wrong.", look.bad)
         paragraph(mut v, "correction", "It says \"${w.says}\". ${ended(w.truth)}", look.ink)
         if w.from is .Some(from) {
@@ -233,17 +233,19 @@ priv fn paste(s: Studio, mut v: ui.View<Msg>, agreed: Agreed, question: str, is_
         select(mut v, look, "Engine", engine_name(engine), "engine/$question", widest)
         let is_open = s.pasting == .Some(question.clone())
         let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(if is_open { look.ink_2 } else { look.line_field }), border_w: 1.0, radius: 14.0 })
-        in_column(mut v, "The whole answer", ui.Box { style: shape, w: .Fill, h: .Hug, min_h: 5.0 * LINE + 26.0, pad: ui.Insets.xy(15.0, 13.0) }) { mut v =>
+        let lines = if !is_open && !text.is_empty() {
+            said_lines(text, [], room - 30.0, .Some(MANY)) { t, _ => v.measure_text(t, ui.Font.sized(14.0, TEXT)) }
+        } else { [] }
+        v.col("The whole answer", ui.Box { style: shape, w: .Fill, h: .Hug, min_h: 5.0 * LINE + 26.0, pad: ui.Insets.xy(15.0, 13.0) }) { mut v =>
             if is_open { v.surface("words", WORDS, .Fill, .Fixed(std.f32.max(s.words_high, 5.0 * LINE))); return }
             v.on_click(.Paste { question: question.clone() })
             v.describe(0u8, if text.is_empty() { "The whole answer" } else { "The whole answer. $text" })
             if text.is_empty() { paragraph(mut v, "hint", "Paste the answer here", hex(0x757575)) } else {
-                let lines = said_lines(text, [], room - 30.0, .Some(MANY)) { t, _ => v.measure_text(t, ui.Font.sized(14.0, TEXT)) }
-                for i in 0..std.num.min(lines.len(), MANY) { in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => if lines[i].len() > 0 { words(mut v, "is", lines[i][0].text, TEXT, 14.0, look.ink) } } }
+                for i in 0..std.num.min(lines.len(), MANY) { v.row("line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => if lines[i].len() > 0 { words(mut v, "is", lines[i][0].text, TEXT, 14.0, look.ink) } } }
             }
         }
         let is_busy = s.is_doing({ d => if d is .Aeo { what } { if what is .Save { question: of, .. } { of == question } else { false } } else { false } })
-        in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, look, Act { key: "save", name: while_busy(is_busy, "Save the answer"), msg: .KeepAnswer { question: question.clone() } }) }
+        v.row( "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, look, Act { key: "save", name: while_busy(is_busy, "Save the answer"), msg: .KeepAnswer { question: question.clone() } }) }
     }
 }
 

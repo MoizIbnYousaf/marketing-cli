@@ -1,0 +1,59 @@
+namespace web_bridge
+
+test "base64_decode round-trips web.base64_encode" {
+    let src: [u8; 11] = [0x42u8, 0x57u8, 0x4fu8, 0x50u8, 1u8, 0u8, 4u8, 0u8, 0u8, 255u8, 128u8]
+    let b64 = web.base64_encode(src)
+    let dec = base64_decode(b64)
+    assert dec.len() == 11u64
+    for i in 0u64..11u64 { assert dec[i] == src[i] }
+}
+
+test "bwop_merge_cmds preserves server BWOP and shifts appended OP_CMD offsets" {
+    let ops = web.OpBuf.new()
+    ops.create_el(1u32, "div")
+    ops.cmd_str(web.CMD_SET_TITLE, 0u32, "Studio")
+    let srv = ops.to_vec()
+
+    let extra = web.Cmds.new<web.NoMsg>()
+    extra.timeout(12u32, 300u32)
+
+    let merged = bwop_merge_cmds(srv.view_of(), extra)
+    assert merged.len() > srv.len()
+    assert merged[0] == 0x42u8 && merged[1] == 0x57u8 && merged[2] == 0x4fu8 && merged[3] == 0x50u8
+    // Existing server binary payload ("Studio") and appended payload ("300") both reside in the tail.
+    let tail = std.text.from_utf8_lossy(merged.view_of())
+    assert tail.contains("Studio")
+    assert tail.contains("300")
+}
+
+test "BridgeState FIFO queue coalesces resize and pointermove but preserves clicks" {
+    let s = BridgeState.from_init("abc|/posts")
+    assert s.sid == "abc" && s.path == "/posts"
+    s.enqueue("resize", 0u32, "800,600,1")
+    s.enqueue("resize", 0u32, "1024,768,2")
+    assert s.queue.len() == 1u64
+    assert s.queue[0].payload == "1024,768,2"
+
+    // Clicks (1 comma) are never coalesced.
+    s.enqueue("slot", 4u32, "0,0")
+    s.enqueue("slot", 4u32, "0,0")
+    assert s.queue.len() == 3u64
+
+    // Pointer move (8 commas) on same slot coalesces.
+    s.enqueue("slot", 9u32, "1,2,3,4,5,6,7,8,0")
+    s.enqueue("slot", 9u32, "9,8,7,6,5,4,3,2,0")
+    assert s.queue.len() == 4u64
+    assert s.queue[3].payload == "9,8,7,6,5,4,3,2,0"
+}
+
+test "parse_bwop_reply parses sequence, optional route path, and base64 payload" {
+    let ops = web.OpBuf.new()
+    ops.create_el(1u32, "div")
+    let b64 = web.base64_encode(ops.to_vec().view_of())
+
+    let with_path = parse_bwop_reply("BWOP:7:/calendar\n$b64")
+    assert with_path is .Some((7u64, .Some("/calendar"), _))
+
+    let legacy = parse_bwop_reply("BWOP:3\n$b64")
+    assert legacy is .Some((3u64, .None, _))
+}

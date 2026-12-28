@@ -1,0 +1,183 @@
+/// Sealed HTML/URL/Secret wrappers and context-aware escaping helpers.
+namespace web
+
+/// Markup already escaped or explicitly trusted by the caller.
+@derive(Eq, Show)
+pub struct SafeHtml {
+    priv text: str
+}
+
+pub fn SafeHtml.raw_trusted(move s: str) -> SafeHtml { SafeHtml { text: s } }
+
+pub fn SafeHtml.escaped(s: str) -> SafeHtml {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped(mut out, s)
+    let text = std.text.from_utf8_lossy(out.view_of())
+    SafeHtml { text }
+}
+
+pub fn SafeHtml.as_str(h: SafeHtml) -> view str { h.text }
+pub fn SafeHtml.into_str(move h: SafeHtml) -> str {
+    let SafeHtml { text } = h
+    text
+}
+
+/// Validated URL refusing `javascript:`, `vbscript:`, and `data:` schemes.
+@derive(Eq, Show)
+pub struct SafeUrl {
+    priv text: str
+}
+
+pub fn SafeUrl.parse(raw: str) -> Option<SafeUrl> {
+    if is_safe_url(raw) { .Some(SafeUrl { text: raw.trim() }) } else { .None }
+}
+
+pub fn SafeUrl.raw_trusted(move s: str) -> SafeUrl { SafeUrl { text: s } }
+pub fn SafeUrl.as_str(u: SafeUrl) -> view str { u.text }
+
+/// Wrapper for sensitive server-side values (tokens, password hashes).
+/// Intentionally omits `Show` and `std.Json` so it cannot leak into a view or wire DTO by accident.
+pub struct Secret<T> {
+    priv inner: T
+}
+
+pub fn Secret.new<T>(move value: T) -> Secret<T> { Secret { inner: value } }
+pub fn Secret.expose<T>(s: Secret<T>) -> view T { s.inner }
+pub fn Secret.into_inner<T>(move s: Secret<T>) -> T {
+    let Secret { inner } = s
+    inner
+}
+
+pub fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+pub fn starts_with_ci(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if to_lower_ascii(s.byte(i)) != to_lower_ascii(prefix.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    starts_with_ci(a, b)
+}
+
+/// Returns true for `https:`, `http:`, `mailto:`, `tel:`, and relative/fragment/query URLs.
+/// Strips ASCII control characters while scanning the scheme so `java\tscript:` cannot bypass it.
+pub fn is_safe_url(raw: str) -> bool {
+    let s = raw.trim()
+    if s.is_empty() { return true }
+    let b0 = s.byte(0u64)
+    if b0 == '/' || b0 == '#' || b0 == '?' || b0 == '.' {
+        // Reject protocol-relative `//`? No, allow normal paths; keep `//` safe only on http(s).
+        return true
+    }
+    // Scan for `:` before any `/`, `?`, or `#`.
+    let scheme = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32u8 || b == 127u8 { continue }
+        if b == '/' || b == '?' || b == '#' { return true }
+        if b == ':' {
+            let sc = std.text.from_utf8_lossy(scheme.view_of())
+            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel"
+        }
+        scheme.push_byte(to_lower_ascii(b))
+    }
+    true
+}
+
+/// Validates an HTML/SVG attribute name. Refuses `on*` handlers and markup-breaking characters;
+/// permits `:` inside `data-*`, `xml:*`, and `xlink:*` names.
+pub fn is_safe_attr_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 { return false }
+    if n >= 2u64 && to_lower_ascii(name.byte(0u64)) == 'o' && to_lower_ascii(name.byte(1u64)) == 'n' {
+        return false
+    }
+    if eq_ci(name, "srcdoc") { return false }
+    let allow_colon = starts_with_ci(name, "data-") || starts_with_ci(name, "xml:") || starts_with_ci(name, "xlink:")
+    for i in 0..n {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.'
+            || (b == ':' && allow_colon)
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_url_attr(name: str) -> bool {
+    eq_ci(name, "href") || eq_ci(name, "src") || eq_ci(name, "action")
+        || eq_ci(name, "formaction") || eq_ci(name, "poster") || eq_ci(name, "cite")
+        || eq_ci(name, "xlink:href")
+}
+
+pub fn is_safe_attr(name: str, val: str) -> bool {
+    if !is_safe_attr_name(name) { return false }
+    if is_url_attr(name) && !is_safe_url(val) { return false }
+    true
+}
+
+pub fn is_void_tag(tag: str) -> bool {
+    tag == "area" || tag == "base" || tag == "br" || tag == "col" || tag == "embed"
+        || tag == "hr" || tag == "img" || tag == "input" || tag == "link" || tag == "meta"
+        || tag == "source" || tag == "track" || tag == "wbr"
+}
+
+pub fn is_raw_text_tag(tag: str) -> bool {
+    tag == "textarea" || tag == "title" || tag == "option" || tag == "style" || tag == "script"
+}
+
+/// Escapes `& < > " '` for HTML text and double-quoted attribute values.
+pub fn push_escaped(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '&' { out.push_str("&amp;") }
+        else if b == '<' { out.push_str("&lt;") }
+        else if b == '>' { out.push_str("&gt;") }
+        else if b == '"' { out.push_str("&quot;") }
+        else if b == '\'' { out.push_str("&#39;") }
+        else { out.push_byte(b) }
+    }
+}
+
+/// Escapes a JSON string for safe embedding inside `<script type="application/json">`
+/// or `<script type="application/ld+json">`, preventing `</script>` and `<!--` breakout.
+pub fn escape_script_json(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        if b == '<' { out.push_str("\\u003c"); i += 1u64 }
+        else if b == '>' { out.push_str("\\u003e"); i += 1u64 }
+        else if b == '&' { out.push_str("\\u0026"); i += 1u64 }
+        else if b == 0xe2u8 && i + 2u64 < n && raw.byte(i + 1u64) == 0x80u8 && raw.byte(i + 2u64) == 0xa8u8 {
+            out.push_str("\\u2028"); i += 3u64
+        } else if b == 0xe2u8 && i + 2u64 < n && raw.byte(i + 1u64) == 0x80u8 && raw.byte(i + 2u64) == 0xa9u8 {
+            out.push_str("\\u2029"); i += 3u64
+        } else {
+            out.push_byte(b); i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Encodes the first `max_bytes` of `data` as lowercase hexadecimal.
+pub fn hex_prefix(data: [u8], max_bytes: u64) -> str {
+    let digits = "0123456789abcdef"
+    let n = if data.len() < max_bytes { data.len() } else { max_bytes }
+    let out = std.bytes.Bytes.with_capacity(n * 2u64)
+    for i in 0..n {
+        let b = data[i]
+        out.push_byte(digits.byte(((b >> 4u8) & 15u8).to_u64()))
+        out.push_byte(digits.byte((b & 15u8).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

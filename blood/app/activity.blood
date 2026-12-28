@@ -49,7 +49,7 @@ pub fn done_today(all: Vec<Did>, clock: Clock) -> str {
 
 priv fn days(s: Studio, mut v: ui.View<Msg>, all: Vec<Did>, room: f32) {
     if all.len() == 0 {
-        in_column(mut v, "none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col( "none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             paragraph(mut v, "says", "Every post it writes, every file it changes and everything it looks up gets a line here.", s.look.ink_3)
         }
         return
@@ -63,7 +63,7 @@ priv fn days(s: Studio, mut v: ui.View<Msg>, all: Vec<Did>, room: f32) {
         while to < shown && day_label(all[to].at(), s.clock) == day { to += 1 }
         let (first, end) = (from, to)
         block(mut v, s.look, "day-$first", day, "") { mut v =>
-            in_column(mut v, "lines", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in first..end { did_line(s, mut v, all[i], room) } }
+            v.col( "lines", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in first..end { did_line(s, mut v, all[i], room) } }
         }
         from = to
     }
@@ -83,8 +83,8 @@ priv fn did_line(s: Studio, mut v: ui.View<Msg>, did: Did, room: f32) {
         }
         return
     }
-    in_column(mut v, "did-${did.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 43.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+    v.col( "did-${did.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row( "in", ui.Box { w: .Fill, h: .Hug, min_h: 43.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
             if post is .Some(to) { v.on_click(.Go { to: to.clone() }); v.describe(0u8, "${did.summary}, $time") }
             strong(mut v, "summary", did.summary, look.ink)
             words(mut v, "time", time, TEXT, 13.0, look.ink_3)

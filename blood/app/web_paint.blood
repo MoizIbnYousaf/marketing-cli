@@ -1,0 +1,1204 @@
+/// Single-source-of-truth `present_frame` -> `blood-web` `View` painter.
+///
+/// Consumes the exact `ui.engine.FrameBuffers` (`QuadInst`, `TriInst`, `ImageInst`, `StrokeInst`,
+/// `IconRun`, `TextRun`, `ClipRect`), semantic controls (`scene.project_controls` + `A11yNode` +
+/// `FieldBinding`), and native portal placements (`Seats`) emitted by `blood/app`'s `Studio` + `draw`.
+/// Zero duplicated Studio screens and zero user JavaScript.
+namespace studio
+
+/// Interactive browser event messages routed from `blood-web` `View<WebMsg>` bindings into `BrowserSession`.
+@derive(Copy, Eq)
+pub enum WebMsg {
+    StageDown
+    StageMove
+    StageUp
+    StageWheel
+    CtrlClick { id: u64, cx: i32, cy: i32 }
+    CtrlFocus { id: u64 }
+    CtrlBlur { id: u64 }
+    FieldInput { id: u64 }
+    FieldKeyDown { id: u64 }
+    EditorInput
+    EditorKeyDown
+    EditorBlur
+    EditorSave
+    EditorCancel
+    DateChange
+    DateApply
+    DateCancel
+    ColorChange
+    ColorApply
+    ColorCancel
+    HandoffClose
+}
+
+/// Terminal/native handoff dialog data shown when a browser user or agent attempts a terminal-only action.
+pub struct TerminalHandoff {
+    pub action: str
+    pub page: str
+    pub post_id: Option<u64> = .None
+    pub native_open: bool = false
+    pub native_cmd: str = ""
+    pub rex_cmd: str = ""
+    pub why: str = ""
+}
+
+/// Active browser-native portal overlays corresponding to `Seats` (`video`, `made`, `words`, `day`, color picker).
+pub struct WebPortals {
+    pub seats: Seats = Seats {}
+    pub video_url: Option<str> = .None
+    pub made_url: Option<str> = .None
+    pub editor_text: Option<str> = .None
+    pub editor_label: str = ""
+    pub editor_pt: f32 = 14.0
+    pub editor_ink: str = "#0c0e12"
+    pub date_value: Option<str> = .None
+    pub color_value: Option<str> = .None
+    pub handoff: Option<TerminalHandoff> = .None
+}
+
+/// Pure-Blood `ui.engine.Backend` encoding `ui.Scene.step_with` into `FrameBuffers` for `blood-web`.
+pub struct WebShell {
+    pub theme: ui.tokens.Theme = ui.tokens.Theme.Light
+    pub fb: ui.engine.FrameBuffers
+    pub text: Vec<u8> = []
+    pub lines: Vec<ui.engine.TextRun> = []
+    pub filtered_runs: Vec<ui.engine.TextRun> = []
+    pub dirty: bool = false
+    pub presented: u64 = 0u64
+}
+
+pub fn WebShell.new(theme: ui.tokens.Theme) -> WebShell {
+    WebShell { theme, fb: ui.engine.FrameBuffers.new() }
+}
+
+impl ui.engine.Backend for WebShell {
+    fn present(mut sh: WebShell, decl: ui.engine.Decl, shown: ui.engine.Shown, _out: ui.engine.Projected, _kind: ui.engine.FrameKind) {
+        sh.fb.ensure_for(decl, shown)
+        ui.engine.encode_gpu(decl, shown, sh.theme, mut sh.fb)
+        sh.text.clear()
+        if sh.fb.text.is_empty() {
+            sh.text.push_bytes(decl.bytes.view_of())
+        } else {
+            sh.text.push_bytes(sh.fb.text.view_of())
+        }
+        sh.dirty = true
+        sh.presented += 1u64
+    }
+    fn projects_paint() -> bool { false }
+    fn fullscreen(mut _sh: WebShell) {}
+    fn access(mut _sh: WebShell, _a: ui.engine.Access) {}
+}
+
+/// Complete stylesheet for Browser Marketing Studio: exact `@font-face` declarations for all 10 Studio TTFs
+/// plus lightweight positioning classes so `BWOP` DOM patches stay compact.
+pub fn studio_web_css() -> str {
+    """
+@font-face{font-family:"InterStudio-text";src:url("/ui/fonts/text.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-strong";src:url("/ui/fonts/strong.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-mark";src:url("/ui/fonts/mark.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-hello";src:url("/ui/fonts/hello.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-signs";src:url("/ui/fonts/signs.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-title";src:url("/ui/fonts/title.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-lead";src:url("/ui/fonts/lead.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-loud";src:url("/ui/fonts/loud.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-slant";src:url("/ui/fonts/slant.ttf") format("truetype");font-display:swap}
+@font-face{font-family:"InterStudio-hidden";src:url("/ui/fonts/hidden.ttf") format("truetype");font-display:swap}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-family:"InterStudio-text",-apple-system,BlinkMacSystemFont,sans-serif}
+#studio-root{width:100vw;height:100vh;overflow:hidden}
+.bw-stage{position:relative;overflow:hidden;user-select:none;touch-action:none}
+.bw-q{position:absolute;pointer-events:none}
+.bw-t{position:absolute;pointer-events:none;white-space:pre;overflow:visible;margin:0;padding:0}
+.bw-ic{position:absolute;pointer-events:none;display:flex;align-items:center;justify-content:center;line-height:1}
+.bw-i{position:absolute;pointer-events:none;display:block}
+.bw-s{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+.bw-c{position:absolute;margin:0;padding:0;border:0;background:transparent;cursor:pointer;appearance:none;-webkit-appearance:none;color:transparent;font-size:0;line-height:0}
+.bw-c:focus-visible{outline:2px solid #4673CC;outline-offset:-2px;border-radius:6px}
+.bw-c[disabled]{cursor:default}
+.bw-in{position:absolute;margin:0;padding:0 10px;border:0;background:transparent;outline:none;font-family:"InterStudio-text",sans-serif;user-select:text}
+.bw-ed{position:absolute;margin:0;padding:4px 6px;border:0;background:transparent;outline:none;resize:none;font-family:"InterStudio-text",sans-serif;line-height:1.45;user-select:text}
+.bw-vid,.bw-made{position:absolute;border:0;background:#000}
+.bw-pop{position:absolute;z-index:900;background:#ffffff;color:#0c0e12;border:1px solid #d9dce2;border-radius:12px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.18);display:flex;align-items:center;gap:8px;font-size:13px}
+.bw-stage[data-theme="night"] .bw-pop{background:#1c1d21;color:#f3f4f6;border-color:#33363c}
+.bw-pop button{padding:5px 10px;border-radius:8px;border:1px solid #d9dce2;background:#f4f5f7;color:inherit;cursor:pointer;font-family:"InterStudio-strong",sans-serif;font-size:12px}
+.bw-pop button.bw-go{background:#e2ff2e;color:#0c0e12;border-color:#e2ff2e}
+.bw-handoff-bg{position:fixed;inset:0;z-index:1000;background:rgba(12,14,18,0.48);display:flex;align-items:center;justify-content:center;padding:20px}
+.bw-handoff{max-width:480px;width:100%;background:#ffffff;color:#0c0e12;border:1px solid #d9dce2;border-radius:16px;padding:22px 24px;box-shadow:0 20px 56px rgba(0,0,0,0.28);user-select:text}
+.bw-stage[data-theme="night"] .bw-handoff{background:#18191c;color:#f3f4f6;border-color:#33363c}
+.bw-handoff h2{margin:0 0 8px;font-family:"InterStudio-title",sans-serif;font-size:18px;font-weight:600}
+.bw-handoff p{margin:0 0 12px;font-size:13.5px;line-height:1.5;opacity:0.88}
+.bw-handoff code{display:block;padding:10px 12px;border-radius:10px;background:#f4f5f7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;margin:8px 0 12px;word-break:break-all}
+.bw-stage[data-theme="night"] .bw-handoff code{background:#212226}
+.bw-handoff-acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+.bw-handoff-acts button{padding:7px 14px;border-radius:10px;border:1px solid #d9dce2;background:#f4f5f7;color:inherit;cursor:pointer;font-family:"InterStudio-strong",sans-serif;font-size:13px}
+.bw-stage[data-theme="night"] .bw-handoff-acts button{background:#27292e;border-color:#3d4047}
+.bw-handoff-acts button.bw-go{background:#e2ff2e;color:#0c0e12;border-color:#e2ff2e}
+"""
+}
+
+// ── Color, formatting, band, and clip helpers (matching headless_ui.c) ───────
+
+priv fn f32_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if !(v >= lo) { lo } else if v > hi { hi } else { v }
+}
+
+priv fn lin_to_srgb(c: f64) -> f64 {
+    if !(c > 0.0) { return 0.0 }
+    if c >= 1.0 { return 1.0 }
+    if c <= 0.0031308 { return c * 12.92 }
+    1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055
+}
+
+@derive(Copy)
+priv struct Rgba { r: u8, g: u8, b: u8, a: f32 }
+
+priv fn unpack_premul(c: simd<f16, 4>) -> Rgba {
+    let arr = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(c))
+    let fa = arr[3].to_f64()
+    if !(fa > 0.00001) { return Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0.0 } }
+    let a = if fa > 1.0 { 1.0 } else { fa }
+    let inv = 1.0 / a
+    let r = std.f64.round(lin_to_srgb(arr[0].to_f64() * inv) * 255.0)
+    let g = std.f64.round(lin_to_srgb(arr[1].to_f64() * inv) * 255.0)
+    let b = std.f64.round(lin_to_srgb(arr[2].to_f64() * inv) * 255.0)
+    Rgba {
+        r: f32_clamp(r.to_f32(), 0.0, 255.0).to_u8(),
+        g: f32_clamp(g.to_f32(), 0.0, 255.0).to_u8(),
+        b: f32_clamp(b.to_f32(), 0.0, 255.0).to_u8(),
+        a: a.to_f32(),
+    }
+}
+
+priv fn push_px(mut out: std.bytes.Bytes, v: f32) {
+    let n = std.f32.round(v * 100.0).to_i64()
+    if n < 0i64 {
+        out.push_byte('-')
+        n = -n
+    }
+    let whole = (n / 100i64).to_u64()
+    let frac = (n % 100i64).to_u64()
+    out.push_u64(whole)
+    if frac != 0u64 {
+        out.push_byte('.')
+        if frac < 10u64 { out.push_byte('0'); out.push_u64(frac) }
+        else if frac % 10u64 == 0u64 { out.push_u64(frac / 10u64) }
+        else { out.push_u64(frac) }
+    }
+}
+
+priv fn push_alpha(mut out: std.bytes.Bytes, a: f32) {
+    let n = std.f32.round(f32_clamp(a, 0.0, 1.0) * 1000.0).to_u64()
+    if n >= 1000u64 { out.push_byte('1'); return }
+    if n == 0u64 { out.push_byte('0'); return }
+    out.push_str("0.")
+    if n < 10u64 { out.push_str("00"); out.push_u64(n) }
+    else if n < 100u64 { out.push_byte('0'); out.push_u64(n) }
+    else { out.push_u64(n) }
+}
+
+priv fn push_rgba(mut out: std.bytes.Bytes, c: Rgba) {
+    if c.a >= 0.999 {
+        out.push_str("rgb(")
+        out.push_u64(c.r.to_u64()); out.push_byte(',')
+        out.push_u64(c.g.to_u64()); out.push_byte(',')
+        out.push_u64(c.b.to_u64()); out.push_byte(')')
+    } else {
+        out.push_str("rgba(")
+        out.push_u64(c.r.to_u64()); out.push_byte(',')
+        out.push_u64(c.g.to_u64()); out.push_byte(',')
+        out.push_u64(c.b.to_u64()); out.push_byte(',')
+        push_alpha(mut out, c.a); out.push_byte(')')
+    }
+}
+
+priv fn face_css_stack(face: u8) -> str {
+    match face {
+        4u8 | 6u8 => "\"SFMono-Regular\",ui-monospace,Menlo,monospace"
+        17u8 => "\"InterStudio-strong\",sans-serif"
+        18u8 => "\"InterStudio-mark\",sans-serif"
+        19u8 => "\"InterStudio-hello\",sans-serif"
+        20u8 => "\"InterStudio-signs\",sans-serif"
+        21u8 => "\"InterStudio-title\",sans-serif"
+        22u8 => "\"InterStudio-lead\",sans-serif"
+        23u8 => "\"InterStudio-loud\",sans-serif"
+        24u8 => "\"InterStudio-slant\",sans-serif"
+        25u8 => "\"InterStudio-hidden\",sans-serif"
+        _ => "\"InterStudio-text\",sans-serif"
+    }
+}
+
+// Band extraction matching headless_ui.c lines 908-920.
+priv const FLAG_OVERLAY: u32 = 4u32
+priv const FLAG_CLIP_INDEX: u32 = 32u32
+priv const RUN_BANDED: u8 = 8u8
+priv const RUN_CLIP_INDEX: u8 = 64u8
+priv const RUN_OVERLAY: u8 = 128u8
+priv const ICON_CLIP_INDEX: u8 = 64u8
+priv const ICON_OVERLAY: u8 = 128u8
+priv const STROKE_OVERLAY: u32 = 4u32
+priv const CAP_ROUND: u32 = 1u32
+priv const CAP_DASH: u32 = 16u32
+priv const NO_CLIP: u32 = 0xFFFF_FFFFu32
+priv const CTRL_OVERLAY_FLAG: u8 = 128u8
+
+priv fn quad_band(q: ui.engine.QuadInst) -> u32 { (q.flags >> 8u32) & 0xFFu32 }
+priv fn img_band(im: ui.engine.ImageInst) -> u32 { (im.flags >> 8u32) & 0xFFu32 }
+priv fn tri_band(t: ui.engine.TriInst) -> u32 { (std.simd.u32x4.lane(t.meta, 1u64) >> 8u32) & 0xFFu32 }
+priv fn stroke_band(s: ui.engine.StrokeInst) -> u32 { (std.simd.u32x4.lane(s.meta, 2u64) >> 8u32) & 0xFFu32 }
+priv fn icon_band(ic: ui.engine.IconRun) -> u32 {
+    (ic.weight.to_u32() & 0xF0u32) | ((ic.kind.to_u32() & 0x3Cu32) >> 2u32)
+}
+priv fn run_band(tr: ui.engine.TextRun) -> u32 {
+    if (tr.align & (RUN_BANDED | RUN_CLIP_INDEX)) != (RUN_BANDED | RUN_CLIP_INDEX) { return 0u32 }
+    std.f32.to_bits(std.simd.f32x4.lane(tr.clip, 1u64)) & 0xFFu32
+}
+
+@derive(Copy)
+priv struct ResolvedClip {
+    active: bool = false
+    hidden: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    tl: f32 = 0.0
+    tr: f32 = 0.0
+    br: f32 = 0.0
+    bl: f32 = 0.0
+}
+
+priv fn clip_from_rect(cl: ui.engine.ClipRect) -> ResolvedClip {
+    let r = std.simd.f32x4.to_array(cl.rect)
+    if r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0 && r[3] == 0.0 { return ResolvedClip {} }
+    if !(r[2] > 0.0 && r[3] > 0.0) { return ResolvedClip { active: true, hidden: true } }
+    let rad = std.simd.f32x4.to_array(cl.radii)
+    ResolvedClip { active: true, x: r[0], y: r[1], w: r[2], h: r[3], tl: rad[0], tr: rad[1], br: rad[2], bl: rad[3] }
+}
+
+priv fn clip_from_aabb(clip: simd<f32, 4>) -> ResolvedClip {
+    let r = std.simd.f32x4.to_array(clip)
+    if r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0 && r[3] == 0.0 { return ResolvedClip {} }
+    if !(r[2] > 0.0 && r[3] > 0.0) { return ResolvedClip { active: true, hidden: true } }
+    ResolvedClip { active: true, x: r[0], y: r[1], w: r[2], h: r[3] }
+}
+
+priv fn resolve_inst_clip(flags: u32, inline_clip: simd<f32, 4>, clips: [ui.engine.ClipRect]) -> ResolvedClip {
+    if (flags & FLAG_CLIP_INDEX) != 0u32 {
+        let slot = (flags >> 16u32).to_u64()
+        if slot >= clips.len() { return ResolvedClip { active: true, hidden: true } }
+        return clip_from_rect(clips[slot])
+    }
+    clip_from_aabb(inline_clip)
+}
+
+priv fn resolve_run_clip(align: u8, clip: simd<f32, 4>, clips: [ui.engine.ClipRect]) -> ResolvedClip {
+    if (align & RUN_CLIP_INDEX) != 0u8 {
+        let cix = std.f32.to_bits(std.simd.f32x4.lane(clip, 0u64))
+        if cix == NO_CLIP { return ResolvedClip {} }
+        if cix.to_u64() >= clips.len() { return ResolvedClip { active: true, hidden: true } }
+        return clip_from_rect(clips[cix.to_u64()])
+    }
+    clip_from_aabb(clip)
+}
+
+priv fn resolve_meta_clip(cix: u32, clips: [ui.engine.ClipRect]) -> ResolvedClip {
+    if cix == NO_CLIP { return ResolvedClip {} }
+    if cix.to_u64() >= clips.len() { return ResolvedClip { active: true, hidden: true } }
+    clip_from_rect(clips[cix.to_u64()])
+}
+
+/// Returns false if `cl` completely hides `(x, y, w, h)`. Otherwise appends CSS `clip-path:inset(...)` when needed.
+priv fn push_clip_style(mut out: std.bytes.Bytes, x: f32, y: f32, w: f32, h: f32, cl: ResolvedClip) -> bool {
+    if !cl.active { return true }
+    if cl.hidden { return false }
+    // Completely outside clip rect?
+    if x + w <= cl.x || y + h <= cl.y || x >= cl.x + cl.w || y >= cl.y + cl.h { return false }
+    let top = cl.y - y
+    let left = cl.x - x
+    let right = (x + w) - (cl.x + cl.w)
+    let bottom = (y + h) - (cl.y + cl.h)
+    let has_rad = cl.tl > 0.05 || cl.tr > 0.05 || cl.br > 0.05 || cl.bl > 0.05
+    if top <= 0.01 && left <= 0.01 && right <= 0.01 && bottom <= 0.01 && !has_rad { return true }
+    out.push_str("clip-path:inset(")
+    push_px(mut out, top); out.push_str("px ")
+    push_px(mut out, right); out.push_str("px ")
+    push_px(mut out, bottom); out.push_str("px ")
+    push_px(mut out, left); out.push_str("px")
+    if has_rad {
+        out.push_str(" round ")
+        push_px(mut out, cl.tl); out.push_str("px ")
+        push_px(mut out, cl.tr); out.push_str("px ")
+        push_px(mut out, cl.br); out.push_str("px ")
+        push_px(mut out, cl.bl); out.push_str("px")
+    }
+    out.push_str(");")
+    true
+}
+
+priv fn push_pos(mut out: std.bytes.Bytes, x: f32, y: f32, w: f32, h: f32) {
+    out.push_str("left:"); push_px(mut out, x); out.push_str("px;top:"); push_px(mut out, y)
+    out.push_str("px;width:"); push_px(mut out, w); out.push_str("px;height:"); push_px(mut out, h); out.push_str("px;")
+}
+
+// ── Single-line editable text run filtering (matching ui/web/surface.blood) ──
+
+priv fn filter_non_editable_runs(
+    src: [ui.engine.TextRun],
+    fields: [ui.engine.FieldBinding],
+    text_at: [u32],
+    text_len: [u32],
+    mut dst: Vec<ui.engine.TextRun>,
+) {
+    dst.clear()
+    if fields.is_empty() {
+        for r in src { dst.push(r) }
+        return
+    }
+    for run in src {
+        let off = run.byte_off.to_u64()
+        let rlen = run.byte_len.to_u64()
+        let skip = false
+        if rlen > 0u64 {
+            for f in fields {
+                if f.read_only || !(f.kind is .SingleLine) || f.value_len == 0u32 { continue }
+                let node = f.node.to_u64()
+                if node >= text_at.len() || node >= text_len.len() { continue }
+                let start = text_at[node].to_u64()
+                let flen = text_len[node].to_u64()
+                if flen > 0u64 && off >= start && off + rlen <= start + flen {
+                    skip = true
+                    break
+                }
+            }
+        }
+        if !skip { dst.push(run) }
+    }
+}
+
+// ── Layer emitter (exact hl_draw_layer order) ────────────────────────────────
+
+priv fn emit_quad(mut v: web.View<WebMsg>, q: ui.engine.QuadInst, clips: [ui.engine.ClipRect], key: str) {
+    let rect = std.simd.f32x4.to_array(q.rect)
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3])
+    if !(w > 0.0 && h > 0.0) { return }
+    let cl = resolve_inst_clip(q.flags, q.clip, clips)
+    let style = std.bytes.Bytes.with_capacity(192u64)
+    push_pos(mut style, x, y, w, h)
+    if !push_clip_style(mut style, x, y, w, h, cl) { return }
+
+    let rad = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(q.radii))
+    let max_r = std.f32.min(w, h) * 0.5
+    let (rtl, rtr, rbr, rbl) = (
+        f32_clamp(rad[0], 0.0, max_r), f32_clamp(rad[1], 0.0, max_r),
+        f32_clamp(rad[2], 0.0, max_r), f32_clamp(rad[3], 0.0, max_r),
+    )
+    if rtl > 0.05 || rtr > 0.05 || rbr > 0.05 || rbl > 0.05 {
+        style.push_str("border-radius:")
+        push_px(mut style, rtl); style.push_str("px ")
+        push_px(mut style, rtr); style.push_str("px ")
+        push_px(mut style, rbr); style.push_str("px ")
+        push_px(mut style, rbl); style.push_str("px;")
+    }
+
+    let bdr = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(q.border))
+    let shd = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(q.shadow))
+    let has_paint = false
+
+    if q.kind == ui.engine.QUAD_GLOW {
+        let f = unpack_premul(q.fill)
+        if f.a <= 0.001 { return }
+        let fmid = Rgba { r: f.r, g: f.g, b: f.b, a: f.a * 0.35 }
+        let fzero = Rgba { r: f.r, g: f.g, b: f.b, a: 0.0 }
+        style.push_str("background:radial-gradient(ellipse at center,")
+        push_rgba(mut style, f); style.push_str(" 0%,")
+        push_rgba(mut style, fmid); style.push_str(" 55%,")
+        push_rgba(mut style, fzero); style.push_str(" 100%);")
+        has_paint = true
+    } else if q.kind == ui.engine.QUAD_GRADIENT {
+        let c0 = unpack_premul(q.fill)
+        let c1 = unpack_premul(q.second_ink)
+        // Preserve visible RGB when fading to alpha=0 (matches headless_ui.c:476).
+        if c0.a <= 0.001 { c0 = Rgba { r: c1.r, g: c1.g, b: c1.b, a: 0.0 } }
+        if c1.a <= 0.001 { c1 = Rgba { r: c0.r, g: c0.g, b: c0.b, a: 0.0 } }
+        let dir = if shd[0] > 0.5 { "180deg" } else { "90deg" }
+        style.push_str("background:linear-gradient($dir,")
+        push_rgba(mut style, c0); style.push_str(" 0%,")
+        push_rgba(mut style, c1); style.push_str(" 100%);")
+        has_paint = true
+        let bw = bdr[0]
+        if bw > 0.05 && shd[1] > 0.01 {
+            style.push_str("border:"); push_px(mut style, bw); style.push_str("px solid ")
+            push_rgba(mut style, Rgba { r: 255u8, g: 255u8, b: 255u8, a: shd[1] * 0.25 })
+            style.push_byte(';')
+        }
+    } else {
+        let f = unpack_premul(q.fill)
+        let is_glass = q.kind == ui.engine.QUAD_GLASS || q.kind == ui.engine.QUAD_GLASS_PILL || q.kind == ui.engine.QUAD_VIBRANCY
+        if is_glass {
+            let fa = if f.a < 0.08 { 0.14 } else { f.a }
+            style.push_str("background:"); push_rgba(mut style, Rgba { a: fa, ..f }); style.push_byte(';')
+            style.push_str("backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);")
+            has_paint = true
+        } else if f.a > 0.001 {
+            style.push_str("background:"); push_rgba(mut style, f); style.push_byte(';')
+            has_paint = true
+        }
+        let bw = bdr[0]
+        if bw > 0.05 {
+            let bc = unpack_premul(q.second_ink)
+            if bc.a > 0.001 {
+                style.push_str("border:"); push_px(mut style, bw); style.push_str("px solid ")
+                push_rgba(mut style, bc); style.push_byte(';')
+                has_paint = true
+            }
+        }
+        if q.kind == ui.engine.QUAD_RECT {
+            let (blur, dy, spread, sa) = (shd[0], shd[1], shd[2], shd[3])
+            if sa > 0.002 && (blur > 0.05 || std.f32.abs(dy) > 0.05 || spread > 0.05) {
+                style.push_str("box-shadow:0 ")
+                push_px(mut style, dy); style.push_str("px ")
+                push_px(mut style, blur * 0.95); style.push_str("px ")
+                push_px(mut style, spread); style.push_str("px ")
+                push_rgba(mut style, Rgba { r: 0u8, g: 0u8, b: 0u8, a: sa * 0.52 })
+                style.push_byte(';')
+                has_paint = true
+            }
+        }
+    }
+
+    if !has_paint { return }
+    v.div { v =>
+        v.key(key)
+        v.class("bw-q")
+        v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+    }
+}
+
+priv fn emit_vector_svg(
+    mut v: web.View<WebMsg>,
+    vp_w: f32,
+    vp_h: f32,
+    tris: [ui.engine.TriInst],
+    strokes: [ui.engine.StrokeInst],
+    clips: [ui.engine.ClipRect],
+    overlay: bool,
+    band: u32,
+    key: str,
+) {
+    let any_tri = for t in tris {
+        if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) == overlay && tri_band(t) == band { break true }
+    } else { false }
+    let any = any_tri || for s in strokes {
+        if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) == overlay && stroke_band(s) == band { break true }
+    } else { false }
+    if !any { return }
+    let vb = std.bytes.Bytes.with_capacity(32u64)
+    vb.push_str("0 0 "); push_px(mut vb, vp_w); vb.push_byte(' '); push_px(mut vb, vp_h)
+    let vb_str = std.text.from_utf8_lossy(vb.view_of())
+    let sz = std.bytes.Bytes.with_capacity(48u64)
+    sz.push_str("width:"); push_px(mut sz, vp_w); sz.push_str("px;height:"); push_px(mut sz, vp_h); sz.push_str("px;")
+    let sz_str = std.text.from_utf8_lossy(sz.view_of())
+
+    // Collect distinct active clip indices referenced by tris/strokes in this band.
+    let used_clips: Vec<u32> = []
+    for t in tris {
+        if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) != overlay || tri_band(t) != band { continue }
+        let ci = std.simd.u32x4.lane(t.meta, 0u64)
+        if ci != NO_CLIP && ci.to_u64() < clips.len() && !used_clips.contains(ci) {
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.active && !cl.hidden { used_clips.push(ci) }
+        }
+    }
+    for s in strokes {
+        if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) != overlay || stroke_band(s) != band { continue }
+        let ci = std.simd.u32x4.lane(s.meta, 0u64)
+        if ci != NO_CLIP && ci.to_u64() < clips.len() && !used_clips.contains(ci) {
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.active && !cl.hidden { used_clips.push(ci) }
+        }
+    }
+
+    v.svg(vb_str) { v =>
+        v.key(key)
+        v.class("bw-s")
+        v.style_attr(sz_str)
+        v.aria_hidden()
+        if !used_clips.is_empty() {
+            v.svg_defs { v =>
+                for ci in used_clips {
+                    let cl = resolve_meta_clip(ci, clips)
+                    let rx = std.f32.max(std.f32.max(cl.tl, cl.tr), std.f32.max(cl.br, cl.bl))
+                    let xs = std.bytes.Bytes.with_capacity(16u64); push_px(mut xs, cl.x)
+                    let ys = std.bytes.Bytes.with_capacity(16u64); push_px(mut ys, cl.y)
+                    let ws = std.bytes.Bytes.with_capacity(16u64); push_px(mut ws, cl.w)
+                    let hs = std.bytes.Bytes.with_capacity(16u64); push_px(mut hs, cl.h)
+                    let rxs = std.bytes.Bytes.with_capacity(16u64); push_px(mut rxs, rx)
+                    v.svg_clip_path { v =>
+                        v.id("cp-$key-$ci")
+                        v.svg_rect { v =>
+                            v.attr("x", std.text.from_utf8_lossy(xs.view_of()))
+                            v.attr("y", std.text.from_utf8_lossy(ys.view_of()))
+                            v.attr("width", std.text.from_utf8_lossy(ws.view_of()))
+                            v.attr("height", std.text.from_utf8_lossy(hs.view_of()))
+                            if rx > 0.05 {
+                                v.attr("rx", std.text.from_utf8_lossy(rxs.view_of()))
+                                v.attr("ry", std.text.from_utf8_lossy(rxs.view_of()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for t in tris {
+            if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) != overlay || tri_band(t) != band { continue }
+            let ci = std.simd.u32x4.lane(t.meta, 0u64)
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.hidden { continue }
+            let c0 = unpack_premul(t.ink_a)
+            let c1 = unpack_premul(t.ink_b)
+            let c2 = unpack_premul(t.ink_c)
+            let avg_a = (c0.a + c1.a + c2.a) / 3.0
+            if avg_a <= 0.001 { continue }
+            let col = Rgba {
+                r: ((c0.r.to_u32() + c1.r.to_u32() + c2.r.to_u32()) / 3u32).to_u8(),
+                g: ((c0.g.to_u32() + c1.g.to_u32() + c2.g.to_u32()) / 3u32).to_u8(),
+                b: ((c0.b.to_u32() + c1.b.to_u32() + c2.b.to_u32()) / 3u32).to_u8(),
+                a: avg_a,
+            }
+            let a = std.simd.f32x2.to_array(t.a)
+            let b = std.simd.f32x2.to_array(t.b)
+            let c = std.simd.f32x2.to_array(t.c)
+            let pts = std.bytes.Bytes.with_capacity(64u64)
+            push_px(mut pts, a[0]); pts.push_byte(','); push_px(mut pts, a[1]); pts.push_byte(' ')
+            push_px(mut pts, b[0]); pts.push_byte(','); push_px(mut pts, b[1]); pts.push_byte(' ')
+            push_px(mut pts, c[0]); pts.push_byte(','); push_px(mut pts, c[1])
+            let fill_s = std.bytes.Bytes.with_capacity(32u64)
+            push_rgba(mut fill_s, col)
+            v.svg_polygon { v =>
+                v.attr("points", std.text.from_utf8_lossy(pts.view_of()))
+                v.attr("fill", std.text.from_utf8_lossy(fill_s.view_of()))
+                if cl.active && used_clips.contains(ci) { v.attr("clip-path", "url(#cp-$key-$ci)") }
+            }
+        }
+        for s in strokes {
+            if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) != overlay || stroke_band(s) != band { continue }
+            let ci = std.simd.u32x4.lane(s.meta, 0u64)
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.hidden { continue }
+            let end_w = std.simd.f32x4.to_array(s.end_w)
+            let hw = end_w[2]
+            if !(hw > 0.01) { continue }
+            let col = unpack_premul(s.ink)
+            if col.a <= 0.001 { continue }
+            let ctrl = std.simd.f32x4.to_array(s.ctrl)
+            let (x0, y0, cx, cy) = (ctrl[0], ctrl[1], ctrl[2], ctrl[3])
+            let (x2, y2) = (end_w[0], end_w[1])
+            let kind = std.simd.u32x4.lane(s.meta, 3u64)
+            let cap_bits = std.simd.u32x4.lane(s.meta, 2u64)
+            let d = std.bytes.Bytes.with_capacity(96u64)
+            d.push_str("M"); push_px(mut d, x0); d.push_byte(' '); push_px(mut d, y0)
+            if kind == 1u32 {
+                d.push_str(" Q"); push_px(mut d, cx); d.push_byte(' '); push_px(mut d, cy)
+                d.push_byte(' '); push_px(mut d, x2); d.push_byte(' '); push_px(mut d, y2)
+            } else if kind == 2u32 {
+                // 3-point circle arc through (x0,y0), (cx,cy), (x2,y2).
+                let det = 2.0 * (x0.to_f64() * (cy - y2).to_f64() + cx.to_f64() * (y2 - y0).to_f64() + x2.to_f64() * (y0 - cy).to_f64())
+                if std.f64.abs(det) > 0.0001 {
+                    let s0 = x0.to_f64() * x0.to_f64() + y0.to_f64() * y0.to_f64()
+                    let sm = cx.to_f64() * cx.to_f64() + cy.to_f64() * cy.to_f64()
+                    let s2 = x2.to_f64() * x2.to_f64() + y2.to_f64() * y2.to_f64()
+                    let ux = (s0 * (cy - y2).to_f64() + sm * (y2 - y0).to_f64() + s2 * (y0 - cy).to_f64()) / det
+                    let uy = (s0 * (x2 - cx).to_f64() + sm * (x0 - x2).to_f64() + s2 * (cx - x0).to_f64()) / det
+                    let rad = std.f64.sqrt((x0.to_f64() - ux) * (x0.to_f64() - ux) + (y0.to_f64() - uy) * (y0.to_f64() - uy)).to_f32()
+                    let sweep = if det > 0.0 { "1" } else { "0" }
+                    d.push_str(" A"); push_px(mut d, rad); d.push_byte(' '); push_px(mut d, rad)
+                    d.push_str(" 0 0 $sweep "); push_px(mut d, x2); d.push_byte(' '); push_px(mut d, y2)
+                } else {
+                    d.push_str(" L"); push_px(mut d, x2); d.push_byte(' '); push_px(mut d, y2)
+                }
+            } else {
+                d.push_str(" L"); push_px(mut d, x2); d.push_byte(' '); push_px(mut d, y2)
+            }
+            let stroke_col = std.bytes.Bytes.with_capacity(32u64)
+            push_rgba(mut stroke_col, col)
+            let sw = std.bytes.Bytes.with_capacity(16u64)
+            push_px(mut sw, hw * 2.0)
+            v.svg_path_with(std.text.from_utf8_lossy(d.view_of())) { v =>
+                v.attr("fill", "none")
+                v.attr("stroke", std.text.from_utf8_lossy(stroke_col.view_of()))
+                v.attr("stroke-width", std.text.from_utf8_lossy(sw.view_of()))
+                v.attr("stroke-linecap", if (cap_bits & CAP_ROUND) != 0u32 { "round" } else { "butt" })
+                v.attr("stroke-linejoin", if (cap_bits & CAP_ROUND) != 0u32 { "round" } else { "miter" })
+                if cl.active && used_clips.contains(ci) { v.attr("clip-path", "url(#cp-$key-$ci)") }
+                if (cap_bits & CAP_DASH) != 0u32 {
+                    let arc = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(s.arc))
+                    let period = arc[3]
+                    if period > 0.5 {
+                        let duty_raw = (std.simd.u32x4.lane(s.meta, 1u64) & 0xFFu32).to_f32() / 255.0
+                        let duty = if duty_raw <= 0.05 || duty_raw >= 0.95 { 0.5 } else { duty_raw }
+                        let da = std.bytes.Bytes.with_capacity(24u64)
+                        push_px(mut da, period * duty); da.push_byte(' '); push_px(mut da, period * (1.0 - duty))
+                        v.attr("stroke-dasharray", std.text.from_utf8_lossy(da.view_of()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn emit_image(
+    mut v: web.View<WebMsg>,
+    im: ui.engine.ImageInst,
+    clips: [ui.engine.ClipRect],
+    img_urls: Map<u32, str>,
+    key: str,
+) {
+    let rect = std.simd.f32x4.to_array(im.rect)
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3])
+    if !(w > 0.0 && h > 0.0) { return }
+    let .Some(url) = img_urls.lookup(im.image) else { return }
+    if url.is_empty() { return }
+    let cl = resolve_inst_clip(im.flags, im.clip, clips)
+    let style = std.bytes.Bytes.with_capacity(160u64)
+    push_pos(mut style, x, y, w, h)
+    if !push_clip_style(mut style, x, y, w, h, cl) { return }
+    let tint = unpack_premul(im.tint)
+    if tint.a > 0.001 && tint.a < 0.999 {
+        style.push_str("opacity:"); push_alpha(mut style, tint.a); style.push_byte(';')
+    }
+    style.push_str("object-fit:cover;")
+    v.img(url, "") { v =>
+        v.key(key)
+        v.class("bw-i")
+        v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+        v.attr("draggable", "false")
+    }
+}
+
+priv fn emit_icon(
+    mut v: web.View<WebMsg>,
+    ic: ui.engine.IconRun,
+    text_bytes: [u8],
+    clips: [ui.engine.ClipRect],
+    key: str,
+) {
+    if (ic.kind & 3u8) == 3u8 { return } // ICON_PREWARM
+    let off = ic.byte_off.to_u64()
+    let len = ic.byte_len.to_u64()
+    if len == 0u64 || off + len > text_bytes.len() { return }
+    let rect = std.simd.f32x4.to_array(ic.rect)
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3])
+    if !(w > 0.0 && h > 0.0) { return }
+    let a = ic.rgba[3].to_f32() / 255.0
+    if a <= 0.001 { return }
+    let cl = resolve_run_clip(if (ic.kind & ICON_CLIP_INDEX) != 0u8 { RUN_CLIP_INDEX } else { 0u8 }, ic.clip, clips)
+    let style = std.bytes.Bytes.with_capacity(160u64)
+    push_pos(mut style, x, y, w, h)
+    if !push_clip_style(mut style, x, y, w, h, cl) { return }
+    let pt = ic.size_milli.to_f32() / 16.0
+    style.push_str("font-family:\"InterStudio-signs\",\"InterStudio-text\",sans-serif;font-size:")
+    push_px(mut style, if pt > 0.5 { pt } else { std.f32.min(w, h) })
+    style.push_str("px;color:")
+    push_rgba(mut style, Rgba { r: ic.rgba[0], g: ic.rgba[1], b: ic.rgba[2], a })
+    style.push_byte(';')
+    let glyph = std.text.from_utf8_lossy(text_bytes[off..off + len])
+    v.span { v =>
+        v.key(key)
+        v.class("bw-ic")
+        v.aria_hidden()
+        v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+        v.text(glyph)
+    }
+}
+
+priv fn emit_text_run(
+    mut v: web.View<WebMsg>,
+    tr: ui.engine.TextRun,
+    text_bytes: [u8],
+    clips: [ui.engine.ClipRect],
+    key: str,
+) {
+    let off = tr.byte_off.to_u64()
+    let len = tr.byte_len.to_u64()
+    if len == 0u64 || off + len > text_bytes.len() { return }
+    let pt = tr.size_milli.to_f32() / 16.0
+    if !(pt > 0.5) { return }
+    let a = tr.rgba[3].to_f32() / 255.0
+    if a <= 0.001 { return }
+    let rect = std.simd.f32x4.to_array(tr.rect)
+    let sh = std.simd.f32x2.to_array(tr.shift)
+    let (x, y, w, h) = (rect[0] + sh[0], rect[1] + sh[1], rect[2], rect[3])
+    let cl = resolve_run_clip(tr.align, tr.clip, clips)
+    let style = std.bytes.Bytes.with_capacity(192u64)
+    push_pos(mut style, x, y, w, h)
+    if !push_clip_style(mut style, x, y, w, h, cl) { return }
+    style.push_str("font-family:"); style.push_str(face_css_stack(tr.face)); style.push_str(";font-size:")
+    push_px(mut style, pt); style.push_str("px;line-height:")
+    push_px(mut style, h); style.push_str("px;color:")
+    push_rgba(mut style, Rgba { r: tr.rgba[0], g: tr.rgba[1], b: tr.rgba[2], a })
+    style.push_byte(';')
+    let h_align = tr.align & 3u8
+    if h_align == 1u8 { style.push_str("text-align:center;") }
+    else if h_align == 2u8 { style.push_str("text-align:right;") }
+    let txt = std.text.from_utf8_lossy(text_bytes[off..off + len])
+    v.span { v =>
+        v.key(key)
+        v.class("bw-t")
+        v.aria_hidden()
+        v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+        v.text(txt)
+    }
+}
+
+priv fn emit_layer(
+    mut v: web.View<WebMsg>,
+    vp_w: f32,
+    vp_h: f32,
+    fb: ui.engine.FrameBuffers,
+    runs: [ui.engine.TextRun],
+    text_bytes: [u8],
+    img_urls: Map<u32, str>,
+    overlay: bool,
+) {
+    let prefix = if overlay { "o" } else { "b" }
+    let bmask: [u32; 8] = [0u32; 8]
+    for q in fb.quads {
+        if ((q.flags & FLAG_OVERLAY) != 0u32) == overlay {
+            let b = quad_band(q); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+    for t in fb.tris {
+        if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) == overlay {
+            let b = tri_band(t); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+    for im in fb.images {
+        if ((im.flags & FLAG_OVERLAY) != 0u32) == overlay {
+            let b = img_band(im); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+    for s in fb.strokes {
+        if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) == overlay {
+            let b = stroke_band(s); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+    for ic in fb.icons {
+        if ((ic.kind & ICON_OVERLAY) != 0u8) == overlay {
+            let b = icon_band(ic); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+    for r in runs {
+        if ((r.align & RUN_OVERLAY) != 0u8) == overlay {
+            let b = run_band(r); bmask[(b >> 5u32).to_u64()] = bmask[(b >> 5u32).to_u64()] | (1u32 << (b & 31u32))
+        }
+    }
+
+    let clips = fb.clips.view_of()
+    for band in 0u32..256u32 {
+        if (bmask[(band >> 5u32).to_u64()] & (1u32 << (band & 31u32))) == 0u32 { continue }
+        for qi in 0u64..fb.quads.len() {
+            let q = fb.quads[qi]
+            if ((q.flags & FLAG_OVERLAY) != 0u32) == overlay && quad_band(q) == band {
+                emit_quad(mut v, q, clips, "${prefix}q-$band-$qi")
+            }
+        }
+        emit_vector_svg(mut v, vp_w, vp_h, fb.tris.view_of(), fb.strokes.view_of(), clips, overlay, band, "${prefix}s-$band")
+        for ii in 0u64..fb.images.len() {
+            let im = fb.images[ii]
+            if ((im.flags & FLAG_OVERLAY) != 0u32) == overlay && img_band(im) == band {
+                emit_image(mut v, im, clips, img_urls, "${prefix}i-$band-$ii")
+            }
+        }
+        for ici in 0u64..fb.icons.len() {
+            let ic = fb.icons[ici]
+            if ((ic.kind & ICON_OVERLAY) != 0u8) == overlay && icon_band(ic) == band {
+                emit_icon(mut v, ic, text_bytes, clips, "${prefix}c-$band-$ici")
+            }
+        }
+        for ri in 0u64..runs.len() {
+            let tr = runs[ri]
+            if ((tr.align & RUN_OVERLAY) != 0u8) == overlay && run_band(tr) == band {
+                emit_text_run(mut v, tr, text_bytes, clips, "${prefix}t-$band-$ri")
+            }
+        }
+    }
+}
+
+// ── Semantic Accessible Controls Layer ───────────────────────────────────────
+
+priv fn emit_controls(
+    mut v: web.View<WebMsg>,
+    mut scene: ui.Scene<Msg>,
+    look: Look,
+    overlay_pass: bool,
+) {
+    let hit_cap = std.num.max<u64>(std.num.max<u64>(scene.slab.v.decl.len(), scene.slab.shown.ghost_cap), 64u64)
+    let mirror = ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(hit_cap), runs: [], quads: [] }
+    scene.project_controls(mut mirror)
+    let a11y_nodes: Vec<ui.engine.A11yNode> = []
+    let a11y_gone: Vec<u64> = []
+    let a11y_bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut a11y_nodes, mut a11y_gone, mut a11y_bytes)
+    let a11y_map: Map<u64, u64> = Map.new<u64, u64>()
+    for ai in 0u64..a11y_nodes.len() {
+        let _ = a11y_map.insert(a11y_nodes[ai].id, ai)
+    }
+    let name_bytes = a11y_bytes.view_of()
+    let fields = scene.slab.v.fields.view_of()
+    let decl_bytes = scene.slab.v.decl.bytes.view_of()
+    let decl_at = scene.slab.v.decl.text_at.view_of()
+    let decl_len = scene.slab.v.decl.text_len.view_of()
+    let z_idx = if overlay_pass { "z-index:400;" } else { "z-index:200;" }
+    let ink_css = if look.light == .Night { "#f3f4f6" } else { "#0c0e12" }
+    let emitted_ids = Set.new<u64>()
+    for hit in mirror.hits {
+        if hit.kind is .Button && hit.at.w > 0.0 && hit.at.h > 0.0 {
+            let _ = emitted_ids.insert(hit.id.bits)
+        }
+    }
+
+    for hi in 0u64..mirror.hits.len() {
+        let hit = mirror.hits[hi]
+        if hit.overlay != overlay_pass { continue }
+        if !(hit.kind is .Button) { continue }
+        let at = hit.at
+        if !(at.w > 0.0 && at.h > 0.0) { continue }
+        let .Some(ai) = a11y_map.lookup(hit.id.bits) else { continue }
+        let node = a11y_nodes[ai]
+        let label = slice_utf8(name_bytes, node.label_at, node.label_len)
+        let val = slice_utf8(name_bytes, node.value_at, node.value_len)
+        let role_name = if node.role.to_u64() < ROLES.len() { ROLES[node.role.to_u64()] } else { "button" }
+        let is_on = (node.flags & CHECKED) != 0u8
+        let is_open = (node.flags & EXPANDED) != 0u8
+        let is_chosen = (node.flags & SELECTED) != 0u8
+        let is_off = (node.flags & DISABLED) != 0u8
+
+        let cl = if hit.clip.w > 0.0 && hit.clip.h > 0.0 {
+            ResolvedClip { active: true, x: hit.clip.x, y: hit.clip.y, w: hit.clip.w, h: hit.clip.h, tl: hit.clip_radii.tl, tr: hit.clip_radii.tr, br: hit.clip_radii.br, bl: hit.clip_radii.bl }
+        } else { ResolvedClip {} }
+        let style = std.bytes.Bytes.with_capacity(144u64)
+        push_pos(mut style, at.x, at.y, at.w, at.h)
+        if !push_clip_style(mut style, at.x, at.y, at.w, at.h, cl) { continue }
+        style.push_str(z_idx)
+
+        // Check if this control corresponds to an editable single-line field.
+        let matched_field: Option<ui.engine.FieldBinding> = .None
+        for f in fields {
+            if f.id == hit.id && !f.read_only && f.kind is .SingleLine {
+                matched_field = .Some(f)
+                break
+            }
+        }
+        if matched_field is .Some(f) {
+            let cur_val = field_text(f, decl_at, decl_len, decl_bytes, val)
+            let is_secret = label.lower().contains("key") || label.lower().contains("secret") || label.lower().contains("token") || label.lower().contains("password")
+            style.push_str("color:$ink_css;font-size:13.5px;line-height:")
+            push_px(mut style, at.h); style.push_str("px;")
+            v.input { v =>
+                v.key("fld-${hit.id.bits}")
+                v.class("bw-in")
+                v.type_attr(if is_secret { "password" } else { "text" })
+                v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+                if !label.is_empty() { v.aria_label(label) }
+                v.value_prop(cur_val)
+                v.disabled(is_off)
+                v.on_input(.FieldInput { id: hit.id.bits })
+                v.on_keydown(.FieldKeyDown { id: hit.id.bits })
+                v.on_focus(.CtrlFocus { id: hit.id.bits })
+                v.on_blur(.CtrlBlur { id: hit.id.bits })
+            }
+            continue
+        }
+
+        let cx = std.f32.round(at.x + at.w * 0.5).to_i32()
+        let cy = std.f32.round(at.y + at.h * 0.5).to_i32()
+        v.button { v =>
+            v.key("ctl-${hit.id.bits}-$hi")
+            v.type_attr("button")
+            v.class("bw-c")
+            v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+            if role_name == "switch" {
+                v.role("switch")
+                v.aria("checked", if is_on { "true" } else { "false" })
+            } else if is_chosen {
+                v.aria("selected", "true")
+            } else if is_on {
+                v.aria("pressed", "true")
+            }
+            if is_open { v.aria("expanded", "true") }
+            if !label.is_empty() { v.aria_label(label) }
+            else if !val.is_empty() { v.aria_label(val) }
+            v.disabled(is_off)
+            v.on_click(.CtrlClick { id: hit.id.bits, cx, cy })
+            v.on_focus(.CtrlFocus { id: hit.id.bits })
+            v.on_blur(.CtrlBlur { id: hit.id.bits })
+            if !label.is_empty() { v.text(label) }
+        }
+    }
+
+    // Also emit disabled a11y controls omitted from `mirror.hits` (e.g. `Send to CMO` while draft is empty).
+    if !overlay_pass {
+        let vp = scene.vp()
+        let vp_w = if vp.w > 0.0 { vp.w } else { 1280.0 }
+        let vp_h = if vp.h > 0.0 { vp.h } else { 860.0 }
+        for ai in 0u64..a11y_nodes.len() {
+            let node = a11y_nodes[ai]
+            if (node.flags & DISABLED) == 0u8 || emitted_ids.contains(node.id) { continue }
+            if !(node.w > 0.0 && node.h > 0.0) { continue }
+            let role_name = if node.role.to_u64() < ROLES.len() { ROLES[node.role.to_u64()] } else { "group" }
+            if role_name != "button" && role_name != "switch" && role_name != "group" { continue }
+            let label = slice_utf8(name_bytes, node.label_at, node.label_len)
+            let val = slice_utf8(name_bytes, node.value_at, node.value_len)
+            let accessible = if !label.is_empty() { label.clone() } else { val.clone() }
+            if accessible.is_empty() { continue }
+            let (gx, gy) = a11y_global_xy(a11y_nodes.view_of(), a11y_map, ai)
+            if gx + node.w <= 0.0 || gy + node.h <= 0.0 || gx >= vp_w || gy >= vp_h { continue }
+            let style = std.bytes.Bytes.with_capacity(96u64)
+            push_pos(mut style, gx, gy, node.w, node.h)
+            style.push_str(z_idx)
+            v.button { v =>
+                v.key("dis-${node.id}")
+                v.type_attr("button")
+                v.class("bw-c")
+                v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+                if role_name == "switch" {
+                    v.role("switch")
+                    v.aria("checked", if (node.flags & CHECKED) != 0u8 { "true" } else { "false" })
+                }
+                v.aria_label(accessible)
+                v.disabled(true)
+                v.text(accessible)
+            }
+        }
+    }
+}
+
+priv fn a11y_global_xy(nodes: [ui.engine.A11yNode], by_id: Map<u64, u64>, start_idx: u64) -> (f32, f32) {
+    let gx: f32 = 0.0
+    let gy: f32 = 0.0
+    let cur = start_idx
+    for _depth in 0u64..48u64 {
+        let n = nodes[cur]
+        gx += n.x
+        gy += n.y
+        if n.parent == 0u64 { break }
+        let .Some(pi) = by_id.lookup(n.parent) else { break }
+        if pi == cur { break }
+        cur = pi
+    }
+    (gx, gy)
+}
+
+priv fn slice_utf8(bytes: [u8], at: u32, len: u32) -> str {
+    let a = at.to_u64()
+    let l = len.to_u64()
+    if l == 0u64 || a + l > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[a..a + l])
+}
+
+priv fn field_text(f: ui.engine.FieldBinding, text_at: [u32], text_len: [u32], bytes: [u8], fallback: str) -> str {
+    let n = f.node.to_u64()
+    if n < text_at.len() && n < text_len.len() {
+        let len = f.value_len.to_u64()
+        let at = text_at[n].to_u64()
+        if len > 0u64 && at + len <= bytes.len() {
+            return std.text.from_utf8_lossy(bytes[at..at + len])
+        }
+        if len == 0u64 { return "" }
+    }
+    fallback.clone()
+}
+
+// ── Browser-Native Portals (Video, Made iframe, Multiline Editor, Date, Color, Handoff) ──
+
+priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
+    // 1. Native HTML5 <video controls> portal at Seats.video
+    if p.video_url is .Some(src) && p.seats.video is .Some(place) && place.visible {
+        let style = std.bytes.Bytes.with_capacity(144u64)
+        push_pos(mut style, place.rect.x, place.rect.y, place.rect.w, place.rect.h)
+        style.push_str("z-index:250;border-radius:")
+        push_px(mut style, place.radii.tl); style.push_str("px;")
+        v.video { v =>
+            v.key("portal-video")
+            v.class("bw-vid")
+            v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+            v.src(src)
+            v.bool_attr("controls", true)
+            v.bool_attr("playsinline", true)
+            v.ignore_children()
+        }
+    }
+    // 2. Sandboxed <iframe> for CMO /made HTML pages at Seats.made
+    if p.made_url is .Some(src) && p.seats.made is .Some(place) && place.visible {
+        let style = std.bytes.Bytes.with_capacity(144u64)
+        push_pos(mut style, place.rect.x, place.rect.y, place.rect.w, place.rect.h)
+        style.push_str("z-index:250;border-radius:")
+        push_px(mut style, place.radii.tl); style.push_str("px;")
+        v.el("iframe") { v =>
+            v.key("portal-made")
+            v.class("bw-made")
+            v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+            v.src(src)
+            v.attr("sandbox", "allow-scripts")
+            v.title_attr("CMO made page preview")
+            v.ignore_children()
+        }
+    }
+    // 3. Real multiline <textarea> editor at Seats.words (WORDS = 2)
+    if p.editor_text is .Some(text) && p.seats.words is .Some(place) && place.visible {
+        let style = std.bytes.Bytes.with_capacity(160u64)
+        let h = std.f32.max(place.rect.h, 88.0)
+        push_pos(mut style, place.rect.x, place.rect.y, place.rect.w, h)
+        style.push_str("z-index:350;color:${p.editor_ink};font-size:")
+        push_px(mut style, p.editor_pt); style.push_str("px;")
+        v.textarea { v =>
+            v.key("portal-editor")
+            v.class("bw-ed")
+            v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+            if !p.editor_label.is_empty() { v.aria_label(p.editor_label) }
+            v.value_prop(text)
+            v.on_input(.EditorInput)
+            v.on_keydown(.EditorKeyDown)
+            v.on_blur(.EditorBlur)
+        }
+    }
+    // 4. Native <input type="datetime-local"> popover at Seats.day (PICKED = 3)
+    if p.date_value is .Some(val) {
+        let (dx, dy): (f32, f32) = if p.seats.day is .Some(place) { (place.rect.x, place.rect.y + place.rect.h + 6.0) } else { (320.0, 120.0) }
+        let style = std.bytes.Bytes.with_capacity(64u64)
+        style.push_str("left:"); push_px(mut style, dx); style.push_str("px;top:"); push_px(mut style, dy); style.push_str("px;")
+        v.div { v =>
+            v.key("portal-date")
+            v.class("bw-pop")
+            v.role("dialog")
+            v.aria_label("Pick post date and time")
+            v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+            v.input { v =>
+                v.type_attr("datetime-local")
+                v.aria_label("Schedule date and time")
+                v.value_prop(val)
+                v.on_change(.DateChange)
+                v.on_input(.DateChange)
+            }
+            v.button { v => v.type_attr("button"); v.class("bw-go"); v.on_click(.DateApply); v.text("Apply") }
+            v.button { v => v.type_attr("button"); v.on_click(.DateCancel); v.text("Cancel") }
+        }
+    }
+    // 5. Native <input type="color"> popover for Brand/Setup color picking
+    if p.color_value is .Some(hex_val) {
+        v.div { v =>
+            v.key("portal-color")
+            v.class("bw-pop")
+            v.role("dialog")
+            v.aria_label("Pick brand color")
+            v.style_attr("left:320px;top:120px;")
+            v.input { v =>
+                v.type_attr("color")
+                v.aria_label("Brand color")
+                v.value_prop(hex_val)
+                v.on_input(.ColorChange)
+                v.on_change(.ColorChange)
+            }
+            v.button { v => v.type_attr("button"); v.class("bw-go"); v.on_click(.ColorApply); v.text("Apply") }
+            v.button { v => v.type_attr("button"); v.on_click(.ColorCancel); v.text("Cancel") }
+        }
+    }
+    // 6. Terminal Handoff dialog ("My yes stays mine")
+    if p.handoff is .Some(h) {
+        v.div { v =>
+            v.key("portal-handoff")
+            v.class("bw-handoff-bg")
+            v.role("dialog")
+            v.aria("modal", "true")
+            v.aria_label("Finish in Terminal or Native Studio")
+            v.div { v =>
+                v.class("bw-handoff")
+                v.h2 { v => v.text("Finish this in terminal or native Studio") }
+                v.p { v => v.text(h.why) }
+                if h.native_open {
+                    v.p { v => v.text("Marketing Studio is already running on this computer. Switch to its window or pane to confirm.") }
+                } else {
+                    v.p { v => v.text("Run this command in your terminal to open the exact item and confirm:") }
+                }
+                v.code { v => v.text(h.native_cmd) }
+                if h.rex_cmd != h.native_cmd {
+                    v.p { v => v.text("Or open directly in a Rex terminal pane:") }
+                    v.code { v => v.text(h.rex_cmd) }
+                }
+                v.div { v =>
+                    v.class("bw-handoff-acts")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("bw-go")
+                        v.client_copy(h.native_cmd, "Copied")
+                        v.text("Copy command")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.on_click(.HandoffClose)
+                        v.text("Close")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Projects one committed `WebShell` + `ui.Scene` frame into a `blood-web` `View<WebMsg>`.
+pub fn paint_frame_to_view(
+    mut sh: WebShell,
+    mut scene: ui.Scene<Msg>,
+    metrics: WebText,
+    look: Look,
+    img_urls: Map<u32, str>,
+    portals: WebPortals,
+    mut v: web.View<WebMsg>,
+) {
+    let vp = scene.vp()
+    let vp_w = if vp.w > 0.0 { vp.w } else { 1280.0 }
+    let vp_h = if vp.h > 0.0 { vp.h } else { 860.0 }
+
+    // 1. Split multi-line runs using the exact same CairoText line breaker as headless Cairo,
+    //    then filter out single-line editable field runs so real <input> owns editable text.
+    sh.lines.clear()
+    for run in sh.fb.runs {
+        metrics.split(run, sh.text.view_of(), mut sh.lines)
+    }
+    filter_non_editable_runs(
+        sh.lines.view_of(),
+        scene.slab.v.fields.view_of(),
+        scene.slab.v.decl.text_at.view_of(),
+        scene.slab.v.decl.text_len.view_of(),
+        mut sh.filtered_runs,
+    )
+
+    let stage_style = std.bytes.Bytes.with_capacity(96u64)
+    stage_style.push_str("width:"); push_px(mut stage_style, vp_w)
+    stage_style.push_str("px;height:"); push_px(mut stage_style, vp_h)
+    stage_style.push_str("px;background:")
+    stage_style.push_str(if look.light == .Night { "#0b0c0e" } else { "#f4f5f7" })
+    stage_style.push_byte(';')
+
+    v.div { v =>
+        v.key("studio-stage")
+        v.class("bw-stage")
+        v.attr("data-theme", if look.light == .Night { "night" } else { "day" })
+        v.style_attr(std.text.from_utf8_lossy(stage_style.view_of()))
+        v.on_pointer_down(.StageDown)
+        v.on_pointer_move(.StageMove)
+        v.on_pointer_up(.StageUp)
+        v.on_wheel(.StageWheel)
+
+        // Base display-list layer (bands 0..255)
+        emit_layer(mut v, vp_w, vp_h, sh.fb, sh.filtered_runs.view_of(), sh.text.view_of(), img_urls, false)
+        // Base accessible interactive controls
+        emit_controls(mut v, mut scene, look, false)
+        // Browser-native portals (<video>, <iframe>, <textarea>, date/color pickers)
+        emit_portals(mut v, portals)
+        // Overlay display-list layer (bands 0..255: modals, drawers, dropdown menus, highlights)
+        emit_layer(mut v, vp_w, vp_h, sh.fb, sh.filtered_runs.view_of(), sh.text.view_of(), img_urls, true)
+        // Overlay accessible interactive controls
+        emit_controls(mut v, mut scene, look, true)
+    }
+}

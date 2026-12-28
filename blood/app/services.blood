@@ -42,5 +42,5 @@ pub struct KeyEntry { pub name: str, pub env: str, pub hint: str, pub from: str 
 /// The field for a key, and the page where one gets it.
 pub fn key_entry(s: Studio, mut v: ui.View<Msg>, entry: KeyEntry) {
     line_to_send(s, mut v, Typing { what: key_field(entry.env), name: "Key for ${entry.name}", hint: entry.hint.clone() }, "Connect", false)
-    in_row(mut v, "from", ui.Box { w: .Fill, h: .Fixed(LINE + 1.0), align: .Center }) { mut v => link_of(mut v, "get", "Get it at ${host_of(entry.from)}", TEXT, 13.0, s.look.ink_2, .Browse { url: entry.from.clone() }) }
+    v.row( "from", ui.Box { w: .Fill, h: .Fixed(LINE + 1.0), align: .Center }) { mut v => link_of(mut v, "get", "Get it at ${host_of(entry.from)}", TEXT, 13.0, s.look.ink_2, .Browse { url: entry.from.clone() }) }
 }

@@ -91,7 +91,7 @@ pub fn set(root: str, campaign: str, asked: Asked, dry: bool) -> Set needs { gro
         let at = now()
         let pack = Head {
             schema_version: 1, campaign: campaign.clone(), status: status.clone(), direction: direction.clone(), backend: backend.clone(), placements: placements.clone(), refs, locked_assets: locked.clone()
-            concepts: core.shape.list(was, "concepts"), disclosures: core.shape.list(was, "disclosures"), legal_approval: "not-claimed", created_at: core.shape.text(was, "createdAt") ?? at, updated_at: at
+            concepts: core.shape.list(was, "concepts"), disclosures: core.shape.list(was, "disclosures"), legal_approval: "not-claimed", created_at: core.shape.text(was, "createdAt") ?? at.clone(), updated_at: at
         }
         let page = "# Creative Direction: $campaign\n\n${if direction == "" { "[TO FILL OUT]" } else { direction }}\n\n- **Status:** $status\n- **Backend:** $backend\n- **Placements:** ${std.text.join(placements, ", ")}\n"
         core.project.write_all(root, [("${folder(campaign)}/direction.md", page), (file(campaign), text(ground.js.of(pack)))])?

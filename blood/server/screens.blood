@@ -4,7 +4,30 @@ namespace server.screens
 
 pub bundle Knows = { core.World, server.awake.Reads, server.company.Reads, server.live.Audience, server.made.Desk, server.setup.Last }
 
-pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { Knows } {
+/// Serves the live `blood-web` Browser Marketing Studio HTML page on a worker thread (with DB + `Others`).
+pub fn browser_page(app: server.routes.App, req: http.Request) -> http.Response needs { server.addresses.Others, server.near.Near, server.browser.Host, server.table.Inside } {
+    match req.method() { .Get => (), .Head => (), _ => return with_headers(http.Response.status(405)) }
+    let path = std.text.from_utf8_lossy(req.path())
+    let query_raw = std.text.from_utf8_lossy(req.query())
+    let query = server.asked.query_of(req) ?? []
+    let host = req.header("host") ?? ""
+    if host.starts_with("[::1]") {
+        return with_headers(http.Response.status(302)).with_header("Location", "http://localhost${host[5..host.len()]}$path${if query_raw == "" { "" } else { "?$query_raw" }}")
+    }
+    if moved_to(path, query) is .Some(there) { return with_headers(http.Response.status(302)).with_header("Location", there) }
+    if path.starts_with("/ui/") || !server.browser.Host.is_live() { return page(app, req) }
+    let env = server.browser.Env {
+        project: core.Place.root(),
+        port: server.guard.Door.at().port,
+        native_open: server.near.Near.is_there(),
+        said_now: server.live.Audience.said(),
+    }
+    let res = server.browser.Host.render_page(env, path, query_raw, host, { c => server.near.done(app, c, true) })
+    let policy = "$BROWSER_POLICY; frame-src http://$host/shut/"
+    with_policy(move res, policy).with_header("Cache-Control", "no-store")
+}
+
+pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { Knows, server.table.Inside, ground.cmem.CMemory } {
     match req.method() { .Get => (), .Head => (), _ => return with_headers(http.Response.status(405)) }
     let path = std.text.from_utf8_lossy(req.path())
     let query = server.asked.query_of(req) ?? []
@@ -18,9 +41,16 @@ pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { 
 
     let is_file = path.starts_with("/ui/")
     let name = if is_file { path[4..path.len()].clone() } else { "index.html" }
-    // One name in one folder: no way down, up or through a link leads out of it.
+    // Allow `/ui/<file>` and `/ui/fonts/<name>.ttf`; reject traversal or arbitrary nested paths.
     let kind = kind_of(name)
-    if name.contains("/") || kind == "" { return with_headers(http.Response.text(404, "Not found")) }
+    let safe_path = !name.contains("..") && (!name.contains("/") || (name.starts_with("fonts/") && !name[6..name.len()].contains("/")))
+    if !safe_path || kind == "" { return with_headers(http.Response.text(404, "Not found")) }
+    if is_file {
+        if server.table.web_asset(name) is .Some((embedded, mime)) {
+            let cache = if name.ends_with(".ttf") { "public, max-age=31536000, immutable" } else { "no-cache" }
+            return with_headers(http.Response.bytes(200, move embedded)).with_content_type(mime).with_header("Cache-Control", cache)
+        }
+    }
     let bytes: Option<Vec<u8>> = if name.starts_with("slop-sans-") { .Some(core.Stock.font()) } else if app.screens == "" { .None } else { core.disk.bytes_or_none(std.path.join(app.screens, name)) }
     let .Some(bytes) = bytes else {
         if is_file { return with_headers(http.Response.text(404, "Not found")) }
@@ -114,10 +144,14 @@ priv fn kind_of(name: str) -> str {
     else if name.ends_with(".js") { "text/javascript; charset=utf-8" }
     else if name.ends_with(".css") { "text/css; charset=utf-8" }
     else if name.ends_with(".woff2") { "font/woff2" }
+    else if name.ends_with(".ttf") { "font/ttf" }
+    else if name.ends_with(".wasm") { "application/wasm" }
+    else if name.ends_with(".svg") { "image/svg+xml" }
     else { "" }
 }
 
 const POLICY: str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+const BROWSER_POLICY: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 priv fn with_headers(move r: http.Response) -> http.Response { with_policy(move r, POLICY) }
 priv fn with_policy(move r: http.Response, policy: str) -> http.Response {
     r.with_header("Content-Security-Policy", policy)

@@ -1,4 +1,3 @@
-// Embedded inputs core/tables/001_initial.sql 1848484978-2209 core/tables/002_activity.sql 641618976-676 core/tables/003_rate_limits.sql 729753692-830 core/tables/004_posts.sql 3601168120-3338 core/tables/005_delivery_ref.sql 1991184309-192 core/tables/006_direct.sql 2960700791-760 core/tables/007_cmo.sql 1804542145-896 core/tables/008_leaves_as.sql 1742655286-269 core/tables/009_talk.sql 760363181-1432 core/tables/010_talk_pictures.sql 2179050398-240 core/tables/011_handed_in.sql 1876649663-786 core/tables/012_asked_at_rev.sql 3835754408-324 core/tables/013_per_day.sql 1530851824-540 core/tables/014_stream.sql 2719288679-2579 core/tables/015_seo_aeo.sql 2477372754-4286
 #include <stdint.h>
 #include <stdlib.h>
 

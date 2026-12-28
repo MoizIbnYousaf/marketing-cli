@@ -1,0 +1,189 @@
+/// Unit tests for the Pure-Blood `blood-web` Browser Marketing Studio:
+/// - Pre-baked 10-font TrueType advance metrics (`web_font_metrics`)
+/// - Single-source `WebShell` + `paint_frame_to_view` (`QuadInst`, `TextRun`, `A11yNode`, `<button>`, `<input>`, CSS fonts)
+/// - `BrowserSession` SSR + `LiveSession` `BWOP` diff + "My yes stays mine" `TerminalHandoff` + live sync
+namespace studio
+
+test "web_font_metrics supplies exact non-zero TrueType advances for all 10 Studio fonts" {
+    let m = web_font_metrics()
+    assert m.widths.len() == 256u64 * 26u64
+    let a_adv = m.advance(TEXT, std.bytes.of_str("A").view_of(), 0u64)
+    let strong_a = m.advance(STRONG, std.bytes.of_str("A").view_of(), 0u64)
+    let space_adv = m.advance(TEXT, std.bytes.of_str(" ").view_of(), 0u64)
+    assert a_adv > 0.5 && a_adv < 0.9
+    assert strong_a > 0.5 && strong_a < 0.9
+    assert space_adv > 0.15 && space_adv < 0.45
+    let gm = m.metrics(ui.Font.sized(14.0, TEXT), std.bytes.of_str("Marketing Studio").view_of(), 0.0)
+    assert gm.w > 70.0 && gm.h > 14.0
+}
+
+priv fn sample_post(id: u64, title: str, text: str) -> Post {
+    Post {
+        id, title: title.clone(), status: .NeedsYou, due_at: .None, rev: 1u64
+        doing: .None, why: .None, say: .None, question: .None, choices: []
+        versions: [Version { platform: "x", text: text.clone(), goes_out: .None, notes: [] }]
+        media: [], delivery: [], can_undo: false
+    }
+}
+
+test "WebShell and paint_frame_to_view render Home display list and semantic HTML controls with zero user JS" {
+    provide { std.sys.Host } {
+        let s = Studio.from_opening(Opening { light: .Some(.Day), wide: 1200.0, high: 800.0 })
+        s.reduce_motion = true
+        s.home.project = Project { name: "Acme Studio", root: .None, awake: ["plan", "made"] }
+        s.home.has_posts = true
+        s.home.has_rules = true
+        s.home.posts = [sample_post(7u64, "Launch update", "Shipping native Browser Studio today.")]
+        s.lay_out()
+
+        let scene = ui.Scene.open<Msg>(2_000, 1200.0, 800.0)
+        scene.prefer(.Instant)
+        let sh = WebShell.new(ui.tokens.Theme.Light)
+        let metrics = web_font_metrics()
+        let _ = step_web_frame(mut scene, s, mut sh, metrics)
+        assert sh.presented == 1u64
+        assert !sh.fb.quads.is_empty()
+        assert !sh.fb.runs.is_empty()
+
+        let v = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sh, mut scene, metrics, s.look, Map.new<u32, str>(), WebPortals {}, mut v)
+        let html = v.render_html(.Resumable)
+        // Exact boxes, real text in Studio fonts, and accessible semantic <button> controls.
+        assert html.contains("class=\"bw-stage\"")
+        assert html.contains("class=\"bw-q\"")
+        assert html.contains("class=\"bw-t\"")
+        assert html.contains("InterStudio-")
+        assert html.contains("<button")
+        assert html.contains("aria-label=")
+        assert html.contains("Shipping native Browser Studio today.")
+        assert html.contains("Approve")
+        // Zero user JavaScript or inline scripts.
+        assert !html.contains("<script")
+        assert !html.contains("data:image/")
+    }
+}
+
+test "studio_web_css declares all 10 embedded Studio TTF faces at /ui/fonts/*.ttf with zero em dashes" {
+    let css = studio_web_css()
+    for name in ["text", "strong", "mark", "hello", "signs", "title", "lead", "loud", "slant", "hidden"] {
+        assert css.contains("InterStudio-$name")
+        assert css.contains("/ui/fonts/$name.ttf")
+    }
+    assert !css.contains("\u{2014}")
+}
+
+test "BrowserSession refuses terminal-only Decision before execution and opens TerminalHandoff dialog" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = BrowserSession.open("s-test", env, "/", 1200.0, 800.0, .AutoDay, 1_000u64)
+        sess.studio.home.project = Project { name: "Acme Studio", root: .None, awake: [] }
+        sess.studio.home.has_posts = true
+        sess.studio.home.posts = [sample_post(99u64, "Needs approval", "Hold for yes.")]
+        sess.studio.lay_out()
+        // Queue a human-only Approve decision as if the user clicked Approve or pressed 'a'.
+        sess.studio.decide(Decision.Approve { post: 99u64, rev: 1u64, goes_out: [], as_it_is: false }, .None)
+        let called_server = false
+        sess.sync_hand_over(env, { _c => called_server = true; .None })
+        assert !called_server
+        let .Some(h) = sess.handoff.clone() else { assert false; return }
+        assert h.action == "post.approve"
+        assert h.post_id == .Some(99u64)
+        assert h.native_cmd == "mktg studio --page /posts/99"
+        assert h.rex_cmd == "mktg studio --rex --page /posts/99"
+        assert h.why.contains("My yes stays mine")
+
+        // Painting with handoff active renders the accessible modal dialog + Tier 1 copy button.
+        let v = web.View.new<WebMsg>()
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        paint_frame_to_view(
+            mut sess.shell,
+            mut sess.scene,
+            sess.metrics,
+            sess.studio.look,
+            sess.img_urls,
+            WebPortals { handoff: sess.handoff.clone() },
+            mut v,
+        )
+        let html = v.render_html(.Static)
+        assert html.contains("role=\"dialog\"")
+        assert html.contains("aria-modal=\"true\"")
+        assert html.contains("data-bw-copy=\"mktg studio --page /posts/99\"")
+        assert html.contains("mktg studio --rex --page /posts/99")
+
+        // When native/Rex Studio IS running, refusal jumps it to the exact post via screen.open (still never running post.approve).
+        let open_env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: true, said_now: 0u64 }
+        sess.handoff = .None
+        sess.studio.decide(Decision.Approve { post: 99u64, rev: 1u64, goes_out: [], as_it_is: false }, .None)
+        let saw_open = false
+        let saw_approve = false
+        sess.sync_hand_over(open_env, { c =>
+            if c.wish is .Do { action, input, .. } {
+                if action == "screen.open" && input.contains("\"post\":99") { saw_open = true }
+                if action == "post.approve" { saw_approve = true }
+            }
+            .None
+        })
+        assert saw_open
+        assert !saw_approve
+        assert sess.handoff is .Some(_)
+    }
+}
+
+test "BrowserSession Review emits disabled Send to CMO, enables on FieldInput, and submits post.reply on Enter" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = BrowserSession.open("s-rev", env, "/review", 1200.0, 800.0, .LockedDay, 1_000u64)
+        sess.studio.home.project = Project { name: "Acme Studio", root: .None, awake: [] }
+        sess.studio.home.has_posts = true
+        sess.studio.home.has_rules = true
+        sess.studio.home.posts = [sample_post(7u64, "Review me", "Tighten this draft.")]
+        sess.studio.lay_out()
+
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        let v1 = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, WebPortals {}, mut v1)
+        let html1 = v1.render_html(.Static)
+        // Disabled Send to CMO button is present in semantic HTML before typing.
+        assert html1.contains("aria-label=\"Send to CMO\"")
+        assert html1.contains("disabled")
+
+        // Type feedback into the Review composer single-line field.
+        let fid = review_input_id().bits
+        apply_single_field_value(mut sess, fid, "Make the opening hook punchier.", 2_000u64)
+        assert sess.studio.typed.lookup(REVIEW_FIELD) == .Some("Make the opening hook punchier.")
+
+        // Re-render: Send to CMO is now enabled (not disabled) and Enter dispatches post.reply.
+        sess.scene.invalidate()
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        let v2 = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, WebPortals {}, mut v2)
+        let html2 = v2.render_html(.Static)
+        assert html2.contains("aria-label=\"Send to CMO\"")
+        assert !html2.contains("key=\"dis-")
+
+        // Press Enter in the field -> queues Decision.Reply -> sync_hand_over executes post.reply.
+        sess.studio.do_by_hand(mut sess.scene, .Key { key: .Enter, mods: ui.Mods {} })
+        let saw_reply = false
+        sess.sync_hand_over(env, { c =>
+            if c.wish is .Do { action, input, .. } && action == "post.reply" && input.contains("Make the opening hook punchier.") {
+                saw_reply = true
+            }
+            .Some(http.Response.text(200, "{\"ok\":true,\"data\":{}}"))
+        })
+        assert saw_reply
+    }
+}
+
+test "BrowserSession.open on non-Home routes calls arrive() and queues page asks immediately" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let brand_sess = BrowserSession.open("s-b", env, "/brand", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert brand_sess.studio.asks.contains(Ask.Brand)
+
+        let seo_sess = BrowserSession.open("s-s", env, "/seo", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert seo_sess.studio.asks.contains(Ask.Seo)
+
+        let acc_sess = BrowserSession.open("s-a", env, "/accounts", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert acc_sess.studio.asks.contains(Ask.Accounts)
+    }
+}

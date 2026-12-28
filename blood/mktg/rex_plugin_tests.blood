@@ -93,7 +93,7 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "        sock.sendall((json.dumps(obj, separators=(',', ':')) + '\\n').encode('utf-8'))"
         "    except OSError:"
         "        sys.exit(0)"
-        "send({'type': 'ready', 'version': '0.13.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
+        "send({'type': 'ready', 'version': '0.14.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
         "buf = b''"
         "stream_sock = None"
         "detached = 0"
@@ -487,6 +487,10 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
         }
         defer std.os.close_quiet(std.os.from_raw(srv_fd))
         std.os.fcntl_nonblocking(srv_fd, true) ?? ()
+        let poller = std.sys.Poll.open() catch { _ => { plugin.close(); assert false; return } }
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let _ = try std.sys.Poll.register(mut poller, srv_fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+        let evs: Vec<std.sys.PollEvent> = []
         let received = std.bytes.Bytes.new()
         let rbuf: [u8; 256] = [0; 256]
         for _ in 0..100 {
@@ -495,7 +499,7 @@ test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zer
                 received.push_bytes(rbuf[..][0..n.to_u64()])
                 if received.len() >= 39 { break }
             } else {
-                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(20_000_000))
             }
         }
         // First 17 bytes: [0x01] + 16 zero bytes from TEST_SECRET_B64.

@@ -1,4 +1,3 @@
-// Embedded inputs server/api.pack 2599166410-180331 server/in-page.js 365108768-17452
 #include <stdint.h>
 
 // Embedded Studio HTTP API docs and in-page script from api.pack and in-page.js.

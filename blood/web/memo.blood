@@ -1,0 +1,484 @@
+/// Retained `View.memo` subtree slab and O(changed) slot-table helpers for `Reconciler`.
+namespace web
+
+/// One retained single-root subtree created by `View.memo`.
+/// `dom_ids` is left empty whenever node IDs are strictly `root_did + i` (always true for
+/// `OP_CLONE_SEQ` and fresh `create_subtree`), avoiding a per-row `Vec` allocation.
+priv struct MemoEntry<Msg> {
+    priv key: u64
+    priv rev: u64
+    priv sub: MemoSub<Msg>
+    priv dom_ids: Vec<u32>
+    priv bind_slots: Vec<u32>
+    priv root_did: u32
+}
+
+/// Slab of live memoized subtrees plus revision map and sequential traversal hint.
+priv struct MemoStore<Msg> {
+    priv entries: Vec<Option<MemoEntry<Msg>>>
+    priv free_entries: Vec<u32>
+    priv by_key: Map<u64, u32>
+    priv revs: Map<u64, u64>
+    priv seq_keys: Vec<u64>
+    priv seq_revs: Vec<u64>
+}
+
+/// Per-patch mutable memo context, split from `next: View<Msg>` so `next` stays borrowed.
+/// Holds reusable scratch buffers so `create 10k` allocates zero `DiffIndex` / `dom_ids` `Vec`s per row.
+priv struct MemoCtx<Msg> {
+    priv store: MemoStore<Msg>
+    priv subs: Vec<MemoSub<Msg>>
+    priv scratch_idx: DiffIndex
+    priv scratch_cur: Vec<u32>
+    priv scratch_ids: Vec<u32>
+}
+
+priv fn memo_sub_empty<Msg>() -> MemoSub<Msg> {
+    MemoSub { nodes: [], attrs: [], bindings: [] }
+}
+
+priv fn memo_sub_into_view<Msg>(move s: MemoSub<Msg>) -> View<Msg> {
+    let MemoSub { nodes, attrs, bindings } = s
+    let v = View.new<Msg>()
+    v.nodes = move nodes
+    v.attrs = move attrs
+    v.bindings = move bindings
+    v
+}
+
+priv fn memo_view_into_sub<Msg>(move v: View<Msg>) -> MemoSub<Msg> {
+    let View { nodes, attrs, bindings, .. } = v
+    MemoSub { nodes: move nodes, attrs: move attrs, bindings: move bindings }
+}
+
+priv fn memo_store_new<Msg>() -> MemoStore<Msg> {
+    MemoStore {
+        entries: [],
+        free_entries: [],
+        by_key: Map.new<u64, u32>(),
+        revs: Map.new<u64, u64>(),
+        seq_keys: [],
+        seq_revs: [],
+    }
+}
+
+priv fn memo_ctx_new<Msg>(move store: MemoStore<Msg>, move subs: Vec<MemoSub<Msg>>) -> MemoCtx<Msg> {
+    MemoCtx {
+        store: move store,
+        subs: move subs,
+        scratch_idx: diff_zero_index(),
+        scratch_cur: [],
+        scratch_ids: [],
+    }
+}
+
+priv fn memo_ctx_empty<Msg>() -> MemoCtx<Msg> {
+    memo_ctx_new(memo_store_new<Msg>(), [])
+}
+
+@inline
+priv fn memo_replace<T>(mut place: T, move value: T) -> T {
+    let old: T = move place
+    place = move value
+    old
+}
+
+priv fn memo_store_clear<Msg>(mut ms: MemoStore<Msg>) {
+    ms.entries.clear()
+    ms.free_entries.clear()
+    ms.by_key.clear()
+    ms.revs.clear()
+    ms.seq_keys.clear()
+    ms.seq_revs.clear()
+}
+
+/// Rebuilds `revs` from `entries` only when a prior `begin_view()` was abandoned without patching.
+priv fn memo_ensure_revs<Msg>(mut ms: MemoStore<Msg>) {
+    if ms.revs.len() == ms.by_key.len() { return }
+    ms.revs.clear()
+    for i in 0..ms.entries.len() {
+        match ms.entries[i] {
+            .Some(e) => { ms.revs.insert(e.key, e.rev) }
+            .None => (),
+        }
+    }
+}
+
+priv fn memo_compact_if_empty<Msg>(mut ms: MemoStore<Msg>) {
+    if ms.by_key.is_empty() {
+        if !ms.entries.is_empty() { ms.entries.clear() }
+        if !ms.free_entries.is_empty() { ms.free_entries.clear() }
+        if !ms.revs.is_empty() { ms.revs.clear() }
+        if !ms.seq_keys.is_empty() { ms.seq_keys.clear() }
+        if !ms.seq_revs.is_empty() { ms.seq_revs.clear() }
+    }
+}
+
+priv fn memo_alloc_entry<Msg>(mut ms: MemoStore<Msg>) -> u32 {
+    let fresh = ms.entries.len().to_u32()
+    let idx = ms.free_entries.pop() catch { NotFound { .. } => fresh }
+    if idx == fresh { ms.entries.push(.None) }
+    idx
+}
+
+priv fn memo_ids_sequential(ids: [u32], root_did: u32) -> bool {
+    for i in 0..ids.len() {
+        if ids[i] != root_did + i.to_u32() { return false }
+    }
+    true
+}
+
+priv fn memo_pack_ids<Msg>(mut mc: MemoCtx<Msg>, move ids: Vec<u32>, root_did: u32) -> Vec<u32> {
+    if memo_ids_sequential(ids.view_of(), root_did) {
+        mc.scratch_ids = move ids
+        []
+    } else {
+        ids
+    }
+}
+
+priv fn memo_unpack_ids(move ids: Vec<u32>, root_did: u32, count: u64) -> Vec<u32> {
+    if !ids.is_empty() || count == 0u64 { return ids }
+    let out: Vec<u32> = Vec.with_capacity<u32>(count)
+    for i in 0..count { out.push(root_did + i.to_u32()) }
+    out
+}
+
+priv fn diff_set_slot(mut st: DiffState, slot: u32, owner: u32, local: u32) {
+    let su = slot.to_u64()
+    while st.slot_owner.len() <= su {
+        st.slot_owner.push(DIFF_NO_SLOT)
+        st.slot_local.push(DIFF_NO_SLOT)
+    }
+    st.slot_owner[su] = owner
+    st.slot_local[su] = local
+}
+
+/// Updates `slot_owner`/`slot_local` for one owner (`0` = main view, `slab_idx + 1` = memo entry)
+/// in O(old + new) and queues dropped slots into `pending_free` so this batch never reuses them.
+priv fn memo_update_slots(mut st: DiffState, owner: u32, old_slots: [u32], new_slots: [u32]) {
+    for i in 0..old_slots.len() {
+        let s = old_slots[i]
+        if s != DIFF_NO_SLOT && s.to_u64() < st.slot_owner.len() {
+            st.slot_owner[s.to_u64()] = DIFF_NO_SLOT
+        }
+    }
+    for i in 0..new_slots.len() {
+        let s = new_slots[i]
+        if s != DIFF_NO_SLOT {
+            diff_set_slot(mut st, s, owner, i.to_u32())
+        }
+    }
+    let k: u64 = old_slots.len()
+    while k > 0u64 {
+        k -= 1u64
+        let s = old_slots[k]
+        if s != DIFF_NO_SLOT && s.to_u64() < st.slot_owner.len() && st.slot_owner[s.to_u64()] == DIFF_NO_SLOT {
+            st.pending_free.push(s)
+        }
+    }
+}
+
+priv fn memo_release_slots(mut st: DiffState, slots: [u32]) {
+    for i in 0..slots.len() {
+        let s = slots[i]
+        if s != DIFF_NO_SLOT {
+            if s.to_u64() < st.slot_owner.len() {
+                st.slot_owner[s.to_u64()] = DIFF_NO_SLOT
+            }
+            st.pending_free.push(s)
+        }
+    }
+}
+
+priv fn memo_create_dom<Msg>(
+    view: View<Msg>,
+    use_tpl: bool,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) -> (u32, Vec<u32>, Vec<u32>) {
+    let sidx = std.mem.replace(mut mc.scratch_idx, diff_zero_index())
+    diff_build_index_into(view, mut sidx, mut mc.scratch_cur)
+    let sub_ids = std.mem.replace(mut mc.scratch_ids, [])
+    diff_reset_zero(mut sub_ids, view.nodes.len())
+    let sub_slots = diff_fill_u32(view.bindings.len(), DIFF_NO_SLOT)
+    let saved_ids = std.mem.replace(mut st.ids, move sub_ids)
+    let saved_slots = std.mem.replace(mut st.slots, move sub_slots)
+    let root_did = if use_tpl {
+        tpl_create_or_fallback(view, sidx, 0u64, mut st, mut mc, mut ops)
+    } else {
+        create_subtree(view, sidx, 0u64, mut st, mut mc, mut ops)
+    }
+    let out_ids = std.mem.replace(mut st.ids, move saved_ids)
+    let out_slots = std.mem.replace(mut st.slots, move saved_slots)
+    mc.scratch_idx = move sidx
+    let stored_ids = memo_pack_ids(mut mc, move out_ids, root_did)
+    (root_did, move stored_ids, move out_slots)
+}
+
+/// Creates a DOM subtree and registers (or re-creates, if moved across parents) a `.Memo` node.
+priv fn memo_create_node<Msg>(
+    nn: Node,
+    use_tpl: bool,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) -> u32 {
+    if nn.memo_sub == MEMO_RETAINED {
+        // Edge case: same `memo_key` moved to a different parent (or re-mounted) on a cache hit.
+        let .Some(slab_idx) = mc.store.by_key.lookup(nn.memo_key) else {
+            let did = st.next_id
+            st.next_id += 1u32
+            ops.create_el(did, "span")
+            return did
+        }
+        let su = slab_idx.to_u64()
+        let .Some(entry) = memo_replace(mut mc.store.entries[su], .None) else {
+            let did = st.next_id
+            st.next_id += 1u32
+            ops.create_el(did, "span")
+            return did
+        }
+        let MemoEntry { key, rev, sub, bind_slots: old_slots, .. } = entry
+        let view = memo_sub_into_view(move sub)
+        let (root_did, stored_ids, out_slots) = memo_create_dom(view, use_tpl, mut st, mut mc, mut ops)
+        memo_update_slots(mut st, slab_idx + 1u32, old_slots.view_of(), out_slots.view_of())
+        mc.store.entries[su] = .Some(MemoEntry {
+            key,
+            rev,
+            sub: memo_view_into_sub(move view),
+            dom_ids: move stored_ids,
+            bind_slots: move out_slots,
+            root_did,
+        })
+        return root_did
+    }
+
+    let si = nn.memo_sub.to_u64()
+    if si >= mc.subs.len() {
+        let did = st.next_id
+        st.next_id += 1u32
+        ops.create_el(did, "span")
+        return did
+    }
+    let view = memo_sub_into_view(memo_replace(mut mc.subs[si], memo_sub_empty<Msg>()))
+    if view.nodes.is_empty() {
+        let did = st.next_id
+        st.next_id += 1u32
+        ops.create_el(did, "span")
+        return did
+    }
+    let (root_did, stored_ids, out_slots) = memo_create_dom(view, use_tpl, mut st, mut mc, mut ops)
+
+    let slab_idx: u32 = match mc.store.by_key.lookup(nn.memo_key) {
+        .Some(existing) => {
+            let prev_opt = memo_replace(mut mc.store.entries[existing.to_u64()], .None)
+            match prev_opt {
+                .Some(old_e) => memo_release_slots(mut st, old_e.bind_slots.view_of()),
+                .None => (),
+            }
+            existing
+        }
+        .None => memo_alloc_entry(mut mc.store),
+    }
+    let owner = slab_idx + 1u32
+    for bi in 0..out_slots.len() {
+        let s = out_slots[bi]
+        if s != DIFF_NO_SLOT { diff_set_slot(mut st, s, owner, bi.to_u32()) }
+    }
+    mc.store.entries[slab_idx.to_u64()] = .Some(MemoEntry {
+        key: nn.memo_key,
+        rev: nn.rev,
+        sub: memo_view_into_sub(move view),
+        dom_ids: move stored_ids,
+        bind_slots: move out_slots,
+        root_did,
+    })
+    mc.store.by_key.insert(nn.memo_key, slab_idx)
+    mc.store.revs.insert(nn.memo_key, nn.rev)
+    root_did
+}
+
+/// Patches a matched `.Memo` node in place (O(1) no-op on `MEMO_RETAINED`).
+priv fn memo_patch_node<Msg>(
+    nn: Node,
+    prev_did: u32,
+    parent_did: u32,
+    ni: u64,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) {
+    if nn.memo_sub == MEMO_RETAINED {
+        st.ids[ni] = prev_did
+        return
+    }
+    let .Some(slab_idx) = mc.store.by_key.lookup(nn.memo_key) else {
+        let did = memo_create_node(nn, false, mut st, mut mc, mut ops)
+        ops.insert_before(parent_did, did, prev_did)
+        ops.remove(prev_did)
+        st.ids[ni] = did
+        return
+    }
+    let su = slab_idx.to_u64()
+    let .Some(entry) = memo_replace(mut mc.store.entries[su], .None) else {
+        let did = memo_create_node(nn, false, mut st, mut mc, mut ops)
+        ops.insert_before(parent_did, did, prev_did)
+        ops.remove(prev_did)
+        st.ids[ni] = did
+        return
+    }
+    let si = nn.memo_sub.to_u64()
+    let new_view = memo_sub_into_view(memo_replace(mut mc.subs[si], memo_sub_empty<Msg>()))
+    let sidx = std.mem.replace(mut mc.scratch_idx, diff_zero_index())
+    diff_build_index_into(new_view, mut sidx, mut mc.scratch_cur)
+
+    let MemoEntry { sub: old_sub, dom_ids: packed_old_ids, bind_slots: old_slots, root_did: old_root, .. } = entry
+    let old_view = memo_sub_into_view(move old_sub)
+    let old_idx = diff_build_index(old_view)
+    let old_ids = memo_unpack_ids(move packed_old_ids, old_root, old_view.nodes.len())
+
+    let sub_ids = std.mem.replace(mut mc.scratch_ids, [])
+    diff_reset_zero(mut sub_ids, new_view.nodes.len())
+    let sub_slots = diff_fill_u32(new_view.bindings.len(), DIFF_NO_SLOT)
+    let saved_ids = std.mem.replace(mut st.ids, move sub_ids)
+    let saved_slots = std.mem.replace(mut st.slots, move sub_slots)
+
+    let new_root: u32 = if !old_view.nodes.is_empty() && !new_view.nodes.is_empty()
+        && same_node_shape(old_view.nodes[0], new_view.nodes[0])
+    {
+        patch_matched_node(old_view, old_idx, old_ids, old_slots, new_view, sidx, mut st, mut mc, 0u64, 0u64, parent_did, mut ops)
+        old_root
+    } else {
+        let did = create_subtree(new_view, sidx, 0u64, mut st, mut mc, mut ops)
+        ops.insert_before(parent_did, did, old_root)
+        ops.remove(old_root)
+        did
+    }
+
+    let out_ids = std.mem.replace(mut st.ids, move saved_ids)
+    let out_slots = std.mem.replace(mut st.slots, move saved_slots)
+    mc.scratch_idx = move sidx
+    let stored_ids = memo_pack_ids(mut mc, move out_ids, new_root)
+    memo_update_slots(mut st, slab_idx + 1u32, old_slots.view_of(), out_slots.view_of())
+    mc.store.entries[su] = .Some(MemoEntry {
+        key: nn.memo_key,
+        rev: nn.rev,
+        sub: memo_view_into_sub(move new_view),
+        dom_ids: move stored_ids,
+        bind_slots: move out_slots,
+        root_did: new_root,
+    })
+    mc.store.revs.insert(nn.memo_key, nn.rev)
+    st.ids[ni] = new_root
+}
+
+priv fn memo_free_node<Msg>(
+    key: u64,
+    prev_did: u32,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+) {
+    let .Some(slab_idx) = mc.store.by_key.lookup(key) else { return }
+    let su = slab_idx.to_u64()
+    let matches_did: bool = match mc.store.entries[su] {
+        .Some(e) => e.root_did == prev_did,
+        .None => false,
+    }
+    if !matches_did { return }
+    let _ = mc.store.by_key.remove(key)
+    let _ = mc.store.revs.remove(key)
+    let removed = memo_replace(mut mc.store.entries[su], .None)
+    match removed {
+        .Some(e) => memo_release_slots(mut st, e.bind_slots.view_of()),
+        .None => (),
+    }
+    mc.store.free_entries.push(slab_idx)
+}
+
+/// Frees every retained `.Memo` entry inside a removed `prev` subtree (O(1) when no memos exist).
+priv fn memo_free_subtree<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    pi: u64,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+) {
+    if mc.store.by_key.is_empty() { return }
+    let n = prev.nodes[pi]
+    if n.kind is .Memo {
+        memo_free_node(n.memo_key, prev_ids[pi], mut st, mut mc)
+        return
+    }
+    if n.kind is .Element || n.kind is .Svg {
+        let nid = n.id.to_u64()
+        let clo = pidx.child_off[nid].to_u64()
+        let chi = pidx.child_off[nid + 1u64].to_u64()
+        for k in clo..chi {
+            memo_free_subtree(prev, pidx, prev_ids, pidx.children[k].to_u64(), mut st, mut mc)
+        }
+    }
+}
+
+/// Returns true when `prev`'s children in `lo..hi` are all `.Memo` nodes matching every live entry
+/// in `store` (with matching `root_did`). Uses a zero-hash sequential check when `entries` aligns.
+priv fn memo_range_is_all_live<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    lo: u64,
+    hi: u64,
+    store: MemoStore<Msg>,
+) -> bool {
+    let count = hi - lo
+    let elen = store.entries.len()
+    for off in 0..count {
+        let pi = pidx.children[lo + off].to_u64()
+        let n = prev.nodes[pi]
+        if !(n.kind is .Memo) { return false }
+        let pdid = prev_ids[pi]
+        if off < elen {
+            let direct = match store.entries[off] {
+                .Some(e) => e.key == n.memo_key && e.root_did == pdid,
+                .None => false,
+            }
+            if direct { continue }
+        }
+        let .Some(si) = store.by_key.lookup(n.memo_key) else { return false }
+        let ok = match store.entries[si.to_u64()] {
+            .Some(e) => e.root_did == pdid,
+            .None => false,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn memo_free_range<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    lo: u64,
+    hi: u64,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+) {
+    let live = mc.store.by_key.len()
+    if live == 0u64 { return }
+    let count = hi - lo
+    if count == live && count >= 4u64 && memo_range_is_all_live(prev, pidx, prev_ids, lo, hi, mc.store) {
+        for i in 0..mc.store.entries.len() {
+            match mc.store.entries[i] {
+                .Some(e) => memo_release_slots(mut st, e.bind_slots.view_of()),
+                .None => (),
+            }
+        }
+        memo_store_clear(mut mc.store)
+        return
+    }
+    for k in lo..hi {
+        memo_free_subtree(prev, pidx, prev_ids, pidx.children[k].to_u64(), mut st, mut mc)
+    }
+}

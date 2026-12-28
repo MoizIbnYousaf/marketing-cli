@@ -5,10 +5,14 @@ set -eu
 cd "$(dirname "$0")"
 command -v blood >/dev/null || { echo 'blood is not here. export PATH="$HOME/.blood/bin:$PATH"' >&2; exit 2; }
 
-# Fetch pinned Blood packages on a fresh clone before isolating HOME.
+# Preserve cache & pinned toolchain dir before isolating HOME for tests.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
-if [ ! -d .blood/pkgs ] || [ -z "$(ls -A .blood/pkgs 2>/dev/null)" ]; then
-    echo 'Fetching Blood packages into blood/.blood/pkgs ...' >&2
+BLOOD_PIN=$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1)
+if [ -n "${BLOOD_PIN-}" ] && [ -x "$HOME/.blood/toolchains/v$BLOOD_PIN/blood" ]; then
+    export PATH="$HOME/.blood/toolchains/v$BLOOD_PIN:$PATH"
+fi
+if ! blood pkg fetch --frozen >/dev/null 2>&1; then
+    echo 'Fetching Blood packages ...' >&2
     blood pkg fetch || {
         echo 'blood pkg fetch failed. Check network access or run `cd blood && blood pkg fetch` manually.' >&2
         exit 2
@@ -30,6 +34,17 @@ blood check
 blood test --timeout=120
 [ "${1-}" = quick ] && exit
 mkdir -p bin
+# Rebuild pure-Blood wasm32 live bridge embedded into server before building binaries.
+if ! command -v wasm-ld >/dev/null 2>&1; then
+    for lld_dir in /opt/homebrew/opt/lld/bin /usr/local/opt/lld/bin; do
+        if [ -x "$lld_dir/wasm-ld" ]; then
+            export PATH="$lld_dir:$PATH"
+            break
+        fi
+    done
+fi
+blood build web_bridge.root -o server/studio-bridge.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+chmod 644 server/studio-bridge.wasm
 # Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.
 stage=$(mktemp -d bin/.install.XXXXXX)
 trap '/bin/rm -rf "$HOME" "$stage"' EXIT

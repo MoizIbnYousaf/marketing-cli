@@ -8,9 +8,9 @@ This document defines the multi-architecture release matrix, archive layout, ver
 
 | Target ID | OS / Arch | Runtime Requirements | Build Environment |
 | --- | --- | --- | --- |
-| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.19 |
-| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.19 |
-| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.19 |
+| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.25 |
+| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.25 |
+| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.25 |
 
 All targets include the high-speed video engine (runtime `dlopen(libav*)` for zero-link in-process decoding when system FFmpeg libraries are present, with `ffmpeg` subprocess fallback, plus direct `z=0` Rex video compositing) and the built-in `/audio` remote companion page.
 

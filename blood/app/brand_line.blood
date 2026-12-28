@@ -287,10 +287,10 @@ priv fn whence_line(s: Studio, mut v: ui.View<Msg>, line: BrandLine, room: f32, 
     let wides = [w for (_, w) in items]
     wrapped(mut v, "in", wides, 16.0, 4.0, room) { mut v, i =>
         let (kind, w) = items[i]
-        if kind == 0 { in_column(mut v, "whence", ui.Box { w: .Fixed(w + 0.5), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: whence.clone(), ink: look.ink_3 }], room, 13.0, LINE) }; return }
+        if kind == 0 { v.col( "whence", ui.Box { w: .Fixed(w + 0.5), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: whence.clone(), ink: look.ink_3 }], room, 13.0, LINE) }; return }
         if kind == 1 { do_link(s, mut v, "right", "That is right", right); return }
         // What takes a line out shows when somebody is at that line.
-        in_row(mut v, "out", ui.Box { w: .Hug, h: .Hug }) { mut v => sure_link(s, mut v, out_key, "Take it out", "Yes, take it out", is_near, out) }
+        v.row( "out", ui.Box { w: .Hug, h: .Hug }) { mut v => sure_link(s, mut v, out_key, "Take it out", "Yes, take it out", is_near, out) }
     }
 }
 
@@ -326,16 +326,16 @@ pub fn colours(s: Studio, mut v: ui.View<Msg>, all: Vec<BrandLine>, room: f32) {
             v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
                 for i in row * n..std.num.min<u64>((row + 1) * n, all.len()) {
                     let line = all[i].clone()
-                    in_column(mut v, line.name, ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                    v.col( line.name, ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
                         let is = colour_in(line.text.clone() ?? "")
                         let ground = if is is .Some(rgb) { hex(rgb) } else if look.light == .Night { hex(0x2D2D2F) } else { hex(0xEBEBEB) }
                         // The line around it lies outside, and so does the rim of the words.
-                        in_row(mut v, "ground", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                            in_column(mut v, "Pick ${std.text.lower(line.name)}", ui.Box { style: v.style(ui.Style { bg: .Some(ground), radius: 9.0, border: .Some(look.line), border_w: 1.0 }), w: .Fixed(wide + 2.0), h: .Fixed(74.0) }) { mut v => v.on_click(.Brand { what: .Pick { line: line.clone() } }); v.describe(0u8, "Pick ${std.text.lower(line.name)}") }
+                        v.row( "ground", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                            v.col( "Pick ${std.text.lower(line.name)}", ui.Box { style: v.style(ui.Style { bg: .Some(ground), radius: 9.0, border: .Some(look.line), border_w: 1.0 }), w: .Fixed(wide + 2.0), h: .Fixed(74.0) }) { mut v => v.on_click(.Brand { what: .Pick { line: line.clone() } }); v.describe(0u8, "Pick ${std.text.lower(line.name)}") }
                         }
                         v.spacer("a", .Fill, .Fixed(5.0))
                         strong(mut v, "name", line.name, look.ink)
-                        in_row(mut v, "out", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => said_here(s, mut v, "said", line, wide, false) }
+                        v.row( "out", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => said_here(s, mut v, "said", line, wide, false) }
                     }
                 }
             }

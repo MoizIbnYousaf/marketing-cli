@@ -166,6 +166,14 @@ test "a list of thousands of rows opens to a part of them, and the rest is a pre
     assert t.rect_of(rows.child("results-59")) is .None && t.rect_of(rows.child("results-60")) is .Some(_)
 }
 
+priv fn all_spoken(mut t: ui.Scene<Msg>) -> Vec<str> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let text: Vec<u8> = []
+    let _ = t.a11y.pack_full(mut nodes, mut gone, mut text)
+    [t.a11y.speak(ui.Id { bits: n.id }) for n in nodes]
+}
+
 test "whatever can be pressed has a name, and says what is a name of its own instead of a sign" {
     let s = studio()
     s.home.posts = [post(1, .NeedsYou, [version("linkedin", "Beans"), version("x", "Beans")])]
@@ -173,12 +181,12 @@ test "whatever can be pressed has a name, and says what is a name of its own ins
     s.path = "/posts/needs-you"
     s.arrive()
     let t = opened(s, 1280.0, 860.0)
-    let said = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+    let said = all_spoken(mut t)
     assert said.any { is => is.starts_with("button, LinkedIn, X Not opened yet Roast day") }
     for page in ["/", "/posts/needs-you", "/calendar", "/calendar/2026-12", "/results", "/rules"] {
         s.path = page.clone()
         shows(mut t, s)
-        for n in t.a11y.curr.nodes { let is = t.a11y.speak(n.id); assert is != "button" && is != "button, selected" }
+        for is in all_spoken(mut t) { assert is != "button" && is != "button, selected" }
     }
 }
 
@@ -210,12 +218,12 @@ test "Accounts distinguishes a manual handoff from a connected YouTube upload at
         s.reveal = .None
         s.meet_accounts()
         let t = opened(s, width, 860.0)
-        let hand = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+        let hand = all_spoken(mut t)
         assert hand.any { line => line.contains("add a picture or video") }
         assert hand.any { line => line.contains("Direct upload needs a connected channel and one MP4 or MOV video.") }
         s.accounts = .Some(Accounts { accounts: [channel.clone()], ..empty.clone() })
         shows(mut t, s)
-        let direct = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+        let direct = all_spoken(mut t)
         assert direct.any { line => line.contains("Direct upload after your yes. One MP4 or MOV video.") }
         assert !direct.any { line => line.contains("Direct upload needs a connected channel") }
     }

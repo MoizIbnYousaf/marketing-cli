@@ -131,11 +131,11 @@ priv fn a_number(s: Studio, mut v: ui.View<Msg>, m: Moved, room: f32) {
     }
     let aside = std.f32.max(64.0, std.f32.max(v.measure_text(value, ui.Font.sized(14.0, STRONG)), v.measure_text(note, ui.Font.sized(13.0, TEXT))))
     row(mut v, look, "${m.area}-${m.id}") { mut v =>
-        in_column(mut v, "name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col( "name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.on_click(.Go { to: to.clone() })
             named(mut v, look, m.name, "$area, ${s.clock.said_day(m.at)}", room - row_gap(v) - aside)
         }
-        in_column(mut v, "number", ui.Box { w: .Fixed(aside), h: .Hug }) { mut v =>
+        v.col( "number", ui.Box { w: .Fixed(aside), h: .Hug }) { mut v =>
             for (key, text, face, pt, color) in [("is", value.clone(), STRONG, 14.0f32, look.ink), ("was", note.clone(), TEXT, 13.0f32, ink)] {
                 one_line(mut v, key) { mut v => v.space(); words(mut v, "is", text, face, pt, color) }
             }
@@ -170,7 +170,7 @@ priv fn best(look: Look, mut v: ui.View<Msg>, of: Best, room: f32) {
     let most: f64 = 1.0
     for one in of.rows { if one.value > most { most = one.value } }
     block(mut v, look, "best", "What people answered to", "Your posts by ${metric.replace("_", " ")}, the most first.") { mut v =>
-        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.col( "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
             for i in 0..std.num.min(of.rows.len(), 10) {
                 let one = of.rows[i].clone()
                 share(mut v, look, "post-${one.post_id}", one.title, (one.value / most).to_f32(), number(one.value), i == 0, room, .Go { to: "/posts/${one.post_id}" })

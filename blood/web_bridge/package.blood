@@ -1,0 +1,12 @@
+/// Pure-Blood freestanding `wasm32` live bridge island for Browser Marketing Studio.
+/// Compiles with zero host imports and zero user JavaScript; booted by unmodified `blood-dom.min.js`.
+Package {
+    name: "web_bridge"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "web", source: .Path { path: "../web" } }
+    ]
+    ffi: Ffi { symbols: ["bw_*"] }
+}

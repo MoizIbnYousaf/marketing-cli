@@ -5,7 +5,7 @@
 ## Setup
 
 Prerequisites:
-- **Blood `0.0.19`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
+- **Blood `0.0.25`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
 - **Clang 16+** (with `zlib`, `libcurl`, `sqlite3`, and `icu` system libraries; on Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks what is required)
 - **Node.js `>= 20.9.0`** (for the 6 repository hygiene scripts and standalone `tools/clis/` scripts)
 - **Bun `>= 1.1.0`** (optional, for `scripts/check-brand-io.ts` and `scripts/verify-installs.ts`)
@@ -48,10 +48,9 @@ Verify everything works:
 
 ```text
 blood/
-  workspace.blood          Blood 0.0.19 workspace manifest
+  workspace.blood          Blood 0.0.25 workspace manifest
   check.sh                 Isolated-HOME check, lint, test, and build entrypoint
   lint.sh                  Blood source lint rules
-  pack-stamps.sh           Embedded asset checksum stamps for inside.c, package.c, api.c
   ground/                  OS, SQLite, HTTPS (libcurl), locks, time, regex, hashes, desktop, FFI
   core/                    Business rules, SQLite store, brand files, copy lint, outbox, accounts, yes-gate, SEO, AEO, film, page check
   mktg/                    CLI entrypoint, 41 command handlers, embedded packs (inside.pack, package.pack)
@@ -144,7 +143,6 @@ clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/tes
 | Mutating ops | Support `--dry-run`. |
 | Destructive ops | Require `--confirm`. |
 | Leaves the computer or costs money | Must go through `blood/core/send/gate.blood` and `blood/core/send/yes.blood`. |
-| Embedded assets | After changing `blood/mktg/{inside,package}.pack`, `blood/server/api.pack`, or `blood/server/in-page.js`, run `sh blood/pack-stamps.sh --write`. |
 
 ## What CI checks
 
@@ -158,8 +156,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/derive-counts.cjs --check`
    - `node scripts/verify-bundle.mjs --source-only`
    - `bun scripts/check-brand-io.ts`
-2. **Blood asset stamps and script syntax:**
-   - `sh blood/pack-stamps.sh`
+2. **Script syntax:**
    - `sh -n scripts/install-linux.sh`
    - `node --check rex/mktg-radar-open`
 3. **Rex SHM C tests (ASan/UBSan):**
@@ -179,7 +176,7 @@ Before opening a pull request, verify:
 
 - [ ] `(cd blood && blood pkg fetch)` (on fresh clone) and `./blood/check.sh` pass (`blood check`, `./blood/lint.sh`, `blood test`, and binary builds)
 - [ ] All 6 Node hygiene guards pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs --source-only`)
-- [ ] `bun scripts/check-brand-io.ts` and `sh blood/pack-stamps.sh` pass
+- [ ] `bun scripts/check-brand-io.ts` passes
 - [ ] `sh -n scripts/install-linux.sh`, `node --check rex/mktg-radar-open`, and the Rex SHM C sanitizer test pass
 - [ ] `./blood/bin/mktg doctor --json` shows no regressions
 - [ ] No hardcoded skill counts anywhere

@@ -208,7 +208,7 @@ mktg aeo --json                             # does AI recommend you, who instead
 mktg aeo ask --dry-run --json               # what asking the engines costs. --confirm asks
 mktg aeo look example.com --json            # can the readers of AI open a site. Free, needs no questions
 mktg compete list --json                    # offline; use `compete scan` to fetch
-mktg studio --json --intent cmo --session <id>   # opens it, or finds the open one, and answers with its address. --close closes it
+mktg studio --json --intent cmo --session <id>   # opens Studio, returns both browser URL (`urls.dashboard` / `entryWays.browser`) and terminal/Rex & CLI entry ways. --close closes it
 mktg cmo take --as <you> --json              # become the CMO in the open Studio; answers with the same brief (also: who, leave)
 mktg cmo listen --as <you> --json            # wait for what the person writes in Studio; --to <id> --reply "..." answers first. Loop on `next`
 mktg show <file> --as <you> --json           # check a page you made and open it in front of the person, in Studio. Pictures and videos too. Do this in place of `open file.html`
@@ -216,6 +216,8 @@ mktg studio do --list --json                 # everything you can do there, and 
 mktg studio do <name> --as <you> --json '{...}'   # do it; --input - reads stdin, --dry-run only checks
 mktg tool --list --json                     # list 12 standalone MIT CLIs in tools/clis/ (run: mktg tool <name> [args])
 ```
+
+**Browser vs terminal Studio:** `mktg studio --json` returns both entry ways (`entryWays.browser` at `http://localhost:<port>` served live in pure Blood with zero Node/Vite, and `entryWays.terminal` / `entryWays.rexBlock` / `entryWays.cli`). No skill requires a browser. Pick terminal/native Studio (`mktg studio`, `mktg studio --rex`, or Rex block `com.moiz.mktg.studio`) and `mktg studio do` for approvals, publishing, spending, deletes, account sign-ins, and secret env keys (enforced server-side as `403 TERMINAL_ONLY` in the browser). Pick the live browser URL when the person prefers viewing, reviewing, or commenting in a browser alongside terminal Studio; edits sync both ways within 1 second.
 
 ### Research Backend Matrix
 | Job | Preferred | Fallback |

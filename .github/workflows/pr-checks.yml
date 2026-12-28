@@ -35,9 +35,8 @@ jobs:
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
 
-      - name: Blood asset stamps & script syntax checks
+      - name: Script syntax checks
         run: |
-          sh blood/pack-stamps.sh
           sh -n scripts/install-linux.sh
           node --check rex/mktg-radar-open
 
@@ -47,11 +46,10 @@ jobs:
           /tmp/test-rex-shm
           rm -f /tmp/test-rex-shm
 
-      # Blood v0.0.19 public release archives are pending publication on anomalyco/blood.
-      # Never attempt an unverified 404 download on public runners; run automatically when
-      # blood is already available on PATH (or provisioned via BLOOD_ARCHIVE_URL).
+      # Run Blood typecheck and lint automatically when Blood 0.0.25 is provisioned on PATH
+      # (or via BLOOD_ARCHIVE_URL).
       - name: Blood typecheck and lint (optional)
-        if: env.BLOOD_ARCHIVE_URL != '' || hashFiles('blood/.blood/pkgs/**') != ''
+        if: env.BLOOD_ARCHIVE_URL != '' || hashFiles('blood/package.lock') != ''
         run: |
           if command -v blood >/dev/null 2>&1; then
             (cd blood && blood check && ./lint.sh)

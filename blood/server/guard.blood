@@ -71,7 +71,7 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
     }
     if !is_api { return .None }
     // Which page asks, as the browser says it and no script can change. A program says nothing, or what it likes.
-    if path == LOGIN && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" {
+    if (path == LOGIN || path == "/api/studio/event" || path == "/api/studio/poll" || path == "/api/studio/live") && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" {
         return .Some(server.answer.problem(403, "UNAUTHORIZED", "Only Studio's own page gets a session here", "Open the address that `mktg studio` says"))
     }
     if !at.is_open && !["/api/health", "/api/schema", "/api/help", LOGIN].any({ p => p == path }) {
@@ -94,7 +94,7 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
     if has_body && std.text.ascii_lower_str(kind) != "application/json" {
         return .Some(server.answer.problem(415, "BAD_INPUT", "Request bodies must be JSON", "Send Content-Type: application/json"))
     }
-    if stops || is_dry(req) || path == "/api/video/sync" { return .None }
+    if stops || is_dry(req) || path == "/api/video/sync" || path == "/api/studio/event" { return .None }
     let caller = ground.text.trim((req.header("x-forwarded-for") ?? req.header("x-real-ip") ?? "local").split(",").get_cloned(0) ?? "")
     let who = if is_person(req) { "person" } else { "agent" }
     match server.limit.Limit.take("$who:$caller:${req.method()}", std.sys.Clock.wall().ns.to_u64() / 1_000_000) {
@@ -115,6 +115,16 @@ const BY_AGENT: str = "x-studio-agent"
 
 /// Our own page without a token of its own is the person. Everything else is an agent, whatever it says.
 pub fn is_person(req: http.Request) -> bool needs { Door } { said_by(Door.at(), req.header("origin") ?? "", req.header("authorization").is_some() || req.header(BY_AGENT).is_some()) }
+
+/// True when an HTTP request arrived from a browser session (cookie or same-origin browser page without a bearer token).
+/// In-process native/Rex Studio calls use `server.near.Near` directly and never pass through HTTP cookies.
+pub fn is_browser_cookie(req: http.Request) -> bool needs { Door } {
+    if req.header("authorization").is_some() { return false }
+    let has_cookie = cookie_in(req.header("cookie") ?? "") != ""
+    let has_own_origin = is_own_page(Door.at(), req.header("origin") ?? "")
+    let sec_site = req.header("sec-fetch-site") ?? ""
+    has_cookie || has_own_origin || sec_site == "same-origin"
+}
 priv fn said_by(at: At, origin: str, has_token: bool) -> bool { !has_token && is_own_page(at, origin) }
 
 priv fn is_ours(at: At, host: str) -> bool {

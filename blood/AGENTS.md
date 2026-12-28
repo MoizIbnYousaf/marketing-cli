@@ -59,7 +59,7 @@ mktg and Marketing Studio in Blood.
 
 ## Checks
 
-    export PATH="$HOME/.blood/bin:$PATH"      # 0.0.19, pinned in workspace.blood
+    export PATH="$HOME/.blood/bin:$PATH"      # 0.0.25, pinned in workspace.blood
     ./check.sh                                # all of the next three, with an empty home folder, and both programs built. `quick` builds nothing
     blood check                               # types, borrows, effects
     ./lint.sh                                 # nothing may come out
@@ -67,5 +67,3 @@ mktg and Marketing Studio in Blood.
     blood build studio.main -o bin/studio && ln -f bin/studio bin/mktg && ln -sf mktg bin/mktg-studio   # one unified binary (argv[0] dispatches CLI vs Studio)
 
 On Linux, running `blood` directly outside `./check.sh` requires sourcing `. ./linux-env.sh` inside `blood/` (selects the headerless paths when desktop headers are installed). Run `./prepare-renderer.sh` once online to cache static headless Cairo/Pango so subsequent builds work offline with `STUDIO_OFFLINE=1 ./check.sh` and link with zero X11, Wayland, or GPU dependencies (`ldd bin/studio`).
-
-After editing any embedded asset (`mktg/inside.pack`, `mktg/package.pack`, `server/api.pack`, `server/in-page.js`, `core/words/slop-sans.woff2`, `core/tables/*.sql`, or `core/page/*.js`), run `sh blood/pack-stamps.sh --write` before `./check.sh` so Blood 0.0.19's C object cache rebuilds with the updated inputs.

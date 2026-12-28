@@ -103,15 +103,15 @@ For long-arc multi-session skills (e.g., `seo-machine`), persist state in a sing
 
 ## Adding a CLI Command
 
-Implement the command handler in `blood/mktg/<command>.blood` returning `mktg.output.Done` (`blood/mktg/output.blood`) and failing with `core.Refusal` (`blood/core/refusal.blood`). Every command must support `--json` (auto when piped), `--dry-run` for mutations, `--fields`, `--confirm` for destructive ops, structured `fixes` guidance on errors, and `--ndjson` where streaming applies. Register the command in `blood/mktg/shell.blood` (`HERE` list and `command` match) and in `blood/mktg/inside.pack` (refresh embedded stamps with `sh blood/pack-stamps.sh --write`).
+Implement the command handler in `blood/mktg/<command>.blood` returning `mktg.output.Done` (`blood/mktg/output.blood`) and failing with `core.Refusal` (`blood/core/refusal.blood`). Every command must support `--json` (auto when piped), `--dry-run` for mutations, `--fields`, `--confirm` for destructive ops, structured `fixes` guidance on errors, and `--ndjson` where streaming applies. Register the command in `blood/mktg/shell.blood` (`HERE` list and `command` match) and in `blood/mktg/inside.pack`.
 
 ## Local Development
 
-- Toolchain: **Blood `0.0.19`** (`export PATH="$HOME/.blood/bin:$PATH"`, pinned in `blood/workspace.blood`) and Clang 16+.
+- Toolchain: **Blood `0.0.25`** (`export PATH="$HOME/.blood/bin:$PATH"`, pinned in `blood/workspace.blood`) and Clang 16+.
 - First-time package fetch on a fresh clone: `(cd blood && blood pkg fetch)`.
 - Build, typecheck, lint, and tests: `./blood/check.sh` (or `./blood/check.sh quick` to run `blood check`, `./blood/lint.sh`, and `blood test` in an isolated temp `HOME` without linking binaries).
 - Package-scoped Blood tests: `(cd blood && blood test core)` (accepts package, file, or test name).
-- Repository CI guards (6 Node guards + Brand I/O + Blood asset stamps):
+- Repository CI guards (6 Node guards + Brand I/O):
   - `node scripts/check-versions.mjs`
   - `node scripts/check-em-dash.mjs`
   - `node scripts/check-json-duplicates.mjs`
@@ -119,7 +119,6 @@ Implement the command handler in `blood/mktg/<command>.blood` returning `mktg.ou
   - `node scripts/derive-counts.cjs --check`
   - `node scripts/verify-bundle.mjs --source-only`
   - `bun scripts/check-brand-io.ts`
-  - `sh blood/pack-stamps.sh`
 - Script syntax and Rex SHM C tests:
   - `sh -n scripts/install-linux.sh`
   - `node --check rex/mktg-radar-open`

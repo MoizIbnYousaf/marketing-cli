@@ -1,0 +1,92 @@
+/// Airtight server-side "My yes stays mine" policy for Browser Marketing Studio.
+///
+/// Enforced in BOTH:
+/// 1. `BrowserSession` (`blood/app/web_session.blood`) before any browser UI click or shortcut executes a `Decision`.
+/// 2. `server.actions` and `server.routes` for HTTP cookie-authenticated browser requests, preventing direct DevTools
+///    or browser-agent bypasses against `/api/actions/...`, `/api/settings/env`, or legacy mutation routes while
+///    leaving in-process `server.near.Near` (native macOS and Rex terminal Studio) untouched.
+namespace server.browser_policy
+
+/// Every action name forbidden from executing in Browser Marketing Studio.
+/// Covers:
+/// - All 8 `is_forbidden_rpc` verbs (`approve`, `publish`, `send`, `spend`, `delete`, `disconnect`, `post`, `schedule`).
+/// - All 23 `who == "person"` human-only actions from `mktg studio do --list`.
+/// - All destructive deletes (`confirm: true`).
+/// - All real-money spend and cap-raise actions.
+/// - All external publish, schedule, connect, outbox, and secret env mutations.
+pub fn is_terminal_only_action(name: str) -> bool {
+    match name {
+        // Forbidden RPC verbs
+        "approve" | "publish" | "send" | "spend" | "delete" | "disconnect" | "post" | "schedule" => true
+        // All 23 human-only (who == "person") actions
+        "rule.auto" | "account.connect" | "made.seen" | "changes.seen" | "doubt.answer"
+        | "post.approve" | "post.retry" | "post.found" | "cmo.give" | "rule.sender" | "account.remove"
+        | "setup.answer" | "setup.change" | "brand.change" | "brand.agree" | "talk.say" | "aeo.agree"
+        | "leads.agree" | "leads.sender" | "leads.sent" | "leads.delete" | "plan.answer" | "notebook.answer" => true
+        // Destructive deletes (confirm: true)
+        "post.delete" | "brand.reset" | "leads.remove-column" | "leads.forget" | "activity.delete" => true
+        // Real-money spend & cap raise
+        "aeo.ask" | "source.limit" | "leads.find" | "leads.fill"
+        | "seo.check-found" | "seo.check-places" | "seo.find-ideas" | "seo.check-links"
+        | "seo.check-others" | "seo.metrics" | "seo.others_find" => true
+        // External publish, schedule, connect, outbox, queue
+        "timer.set" | "seo.weekly" | "aeo.weekly" | "seo.indexnow"
+        | "place.connect" | "place.answer" | "outbox.open" | "outbox.browser"
+        | "publish.check" | "queue.channel" => true
+        // Direct secret env write
+        "settings/env" => true
+        _ => false
+    }
+}
+
+/// Every direct legacy HTTP route forbidden for cookie-authenticated browser mutations.
+pub fn is_terminal_only_route(route_name: str) -> bool {
+    match route_name {
+        "POST /api/posts/:id/approve"
+        | "POST /api/posts/:id/retry"
+        | "POST /api/posts/:id/found"
+        | "DELETE /api/posts/:id"
+        | "PUT /api/post-rules"
+        | "POST /api/cmo/give"
+        | "POST /api/accounts/connect"
+        | "POST /api/accounts/connect/:id/answer"
+        | "POST /api/accounts/:platform"
+        | "DELETE /api/accounts/:id"
+        | "PUT /api/outbox/timer"
+        | "POST /api/outbox/:id/open"
+        | "POST /api/brand/reset"
+        | "DELETE /api/activity/:id"
+        | "POST /api/publish"
+        | "POST /api/publish/native/providers"
+        | "POST /api/start/answer/:id"
+        | "POST /api/start/change"
+        | "POST /api/marketing-plan/moves/:id"
+        | "POST /api/settings/env" => true
+        _ => false
+    }
+}
+
+/// Exact copyable command to open the relevant page in terminal/native Studio to finish a refused action.
+pub fn handoff_command(page: str, post_id: Option<u64>, rex: bool) -> str {
+    let target = if post_id is .Some(id) && id > 0 { "/posts/$id" } else if page.is_empty() { "/" } else { page.clone() }
+    if rex {
+        if target == "/" { "mktg studio --rex" } else { "mktg studio --rex --page $target" }
+    } else {
+        if target == "/" { "mktg studio" } else { "mktg studio --page $target" }
+    }
+}
+
+/// Structured 403 refusal for browser-originated mutations that belong strictly in terminal or native Studio.
+pub fn terminal_only_refusal(what: str, page: str, post_id: Option<u64>) -> core.Refusal {
+    let native_cmd = handoff_command(page, post_id, false)
+    let rex_cmd = handoff_command(page, post_id, true)
+    core.Refusal {
+        code: "TERMINAL_ONLY"
+        exit: 2
+        message: "My yes stays mine: $what can only run in terminal or native Marketing Studio, not in the browser."
+        fixes: [
+            "Open native Studio: $native_cmd"
+            "Or open terminal Studio: $rex_cmd"
+        ]
+    }
+}

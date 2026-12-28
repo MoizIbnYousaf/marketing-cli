@@ -220,7 +220,7 @@ priv fn markup_tool_pill(mut v: ui.View<Msg>, look: Look, tool: ReviewTool, is_o
     let hint_ink = if is_on { look.paper.with_alpha(0.65) } else { look.ink_3 }
     let phone = v.vp().w <= PHONE_WIDE_MAX
     let tap = std.f32.clamp((v.vp().w - 54.0) / 6.0, 44.0, 60.0)
-    in_row(mut v, "tool-${tool.label()}", ui.Box { style: shape, w: if phone { .Fixed(tap) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 26.0 }), gap: 5.0, align: .Center, justify: .Center, pad: ui.Insets.xy(if phone { 1.0 } else { 10.0 }, 0.0) }) { mut v =>
+    v.row( "tool-${tool.label()}", ui.Box { style: shape, w: if phone { .Fixed(tap) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 26.0 }), gap: 5.0, align: .Center, justify: .Center, pad: ui.Insets.xy(if phone { 1.0 } else { 10.0 }, 0.0) }) { mut v =>
         v.on_click(.Review { what: .Tool { which: tool } })
         v.describe(if is_on { ui.SELECTED } else { 0u8 }, "${tool.label()} tool (${tool.shortcut()})")
         words(mut v, "name", tool.label(), STRONG, 12.0, ink)
@@ -336,7 +336,7 @@ pub fn draw_markup_overlay(s: Studio, mut v: ui.View<Msg>, post_id: u64, platfor
 }
 
 priv fn in_col_at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
         body(mut v)
         v.decorative()
     }
@@ -352,7 +352,7 @@ priv fn draw_callout_box(mut v: ui.View<Msg>, key: str, num: u64, x0: f32, y0: f
     let badge_bg = if is_coral { MARK_CORAL_EDGE } else { MARK_YELLOW_EDGE }
     let badge_ink = if is_coral { hex(0xFFFFFF) } else { hex(0x1E1600) }
     in_col_at(mut v, key, lx, ty) { mut v =>
-        in_stack(mut v, "frame", ui.Box { w: .Fixed(bw), h: .Fixed(bh) }) { mut v =>
+        v.stack( "frame", ui.Box { w: .Fixed(bw), h: .Fixed(bh) }) { mut v =>
             v.rect("box", ui.Box { style: v.style(ui.Style { bg: .Some(fill), border: .Some(edge), border_w: 2.2, radius: 10.0 }), w: .Fill, h: .Fill })
             let bx = -7.0f32
             let by = -7.0f32

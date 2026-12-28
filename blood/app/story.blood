@@ -64,7 +64,7 @@ priv fn state_chip(mut v: ui.View<Msg>, look: Look, signal: Signal, says: str) {
 /// Whether it waits for a yes, which can be changed here.
 priv fn rule_chip(mut v: ui.View<Msg>, look: Look, says: str) {
     chip(mut v, look, "rule", .Some(.Open { menu: .Rule })) { mut v =>
-        in_row(mut v, "who", ui.Box { w: .Fixed(11.0), h: .Hug, pad: ui.Insets { left: 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => sign(mut v, "is", studio.signs.PERSON, 13.0, look.ink_2) }
+        v.row( "who", ui.Box { w: .Fixed(11.0), h: .Hug, pad: ui.Insets { left: 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => sign(mut v, "is", studio.signs.PERSON, 13.0, look.ink_2) }
         words(mut v, "is", says, STRONG, 13.0, look.ink)
         sign(mut v, "opens", studio.signs.DOWN, 12.0, look.ink_2)
     }

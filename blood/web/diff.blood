@@ -1,0 +1,713 @@
+/// Keyed `Reconciler<Msg>` with revision-stamp (`rev`) and build-skipping (`View.memo`)
+/// subtree memoization. SSR HTML rendering and `DiffIndex` builders live in `diff_render.blood`.
+namespace web
+
+/// Sentinel for a missing binding index in `DiffIndex`.
+priv const DIFF_NONE: u64 = std.u64.MAX
+
+/// Marks a binding with no live slot, or a slot with no live binding.
+priv const DIFF_NO_SLOT: u32 = 0xffff_ffffu32
+
+/// Pre-indexed flat CSR adjacency over one `View<Msg>` so every diff/render pass is O(N)
+/// with zero per-parent `Vec` allocations.
+priv struct DiffIndex {
+    priv child_off: Vec<u32>
+    priv children: Vec<u32>
+    priv attr_off: Vec<u32>
+    priv attrs: Vec<u32>
+    priv bind_off: Vec<u32>
+    priv binds: Vec<u32>
+}
+
+/// Stateful, `std.Storable` keyed reconciler preserving live DOM node IDs across updates.
+///
+/// Event slots are stable too: a handler keeps the slot the browser already holds however much
+/// `current.bindings` shifts, so resolve incoming slots with `binding_at` (or `binding_index` for
+/// non-memo main-view bindings), never by indexing `current.bindings` directly.
+pub struct Reconciler<Msg> {
+    pub current: View<Msg>
+    pub dom_ids: Vec<u32>
+    priv next_dom_id: u32
+    /// Index in `current.bindings` -> slot.
+    priv bind_slots: Vec<u32>
+    /// Slot -> owner (`0` = main `current.bindings`, `slab_idx + 1` = memo entry, `DIFF_NO_SLOT` = free).
+    priv slot_owner: Vec<u32>
+    /// Slot -> index into that owner's `bindings` vec.
+    priv slot_local: Vec<u32>
+    priv free_slots: Vec<u32>
+    priv prev_idx: DiffIndex
+    priv tpls: TplCache
+    priv memos: MemoStore<Msg>
+}
+
+/// Mutable output of one reconcile pass, indexed like the next view's `nodes` and `bindings`.
+priv struct DiffState {
+    priv ids: Vec<u32>
+    priv next_id: u32
+    priv slots: Vec<u32>
+    priv next_slot: u32
+    priv free_slots: Vec<u32>
+    priv pending_free: Vec<u32>
+    priv slot_owner: Vec<u32>
+    priv slot_local: Vec<u32>
+    priv sync_controlled: bool
+    priv tpls: TplCache
+}
+
+pub fn Reconciler.new<Msg>() -> Reconciler<Msg> {
+    Reconciler {
+        current: View.new<Msg>(),
+        dom_ids: [],
+        next_dom_id: 1u32,
+        bind_slots: [],
+        slot_owner: [],
+        slot_local: [],
+        free_slots: [],
+        prev_idx: diff_empty_index(),
+        tpls: tpl_cache_new(true),
+        memos: memo_store_new<Msg>(),
+    }
+}
+
+/// Starts a `View<Msg>` with build-skipping `View.memo` enabled, moving the mounted revision map
+/// and sequential traversal hint into it in O(1). Pass the finished view to `update` or `mount`.
+pub fn Reconciler.begin_view<Msg>(mut r: Reconciler<Msg>) -> View<Msg> {
+    memo_ensure_revs(mut r.memos)
+    let revs = std.mem.replace(mut r.memos.revs, Map.new<u64, u64>())
+    let seq_keys = std.mem.replace(mut r.memos.seq_keys, [])
+    let seq_revs = std.mem.replace(mut r.memos.seq_revs, [])
+    let v = View.new<Msg>()
+    v.memo_enabled = true
+    v.memo_revs = move revs
+    v.memo_seq_keys = move seq_keys
+    v.memo_seq_revs = move seq_revs
+    v
+}
+
+priv fn Reconciler.reset_empty<Msg>(mut r: Reconciler<Msg>, clear_memos: bool) {
+    r.current = View.new<Msg>()
+    r.dom_ids.clear()
+    r.next_dom_id = 1u32
+    r.bind_slots.clear()
+    r.slot_owner.clear()
+    r.slot_local.clear()
+    r.free_slots.clear()
+    r.prev_idx = diff_empty_index()
+    if clear_memos {
+        memo_store_clear(mut r.memos)
+    } else {
+        for elem in mut r.memos.entries {
+            let opt = memo_replace(mut elem, .None)
+            match move opt {
+                .Some(e) => {
+                    e.bind_slots.clear()
+                    elem = .Some(move e)
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+pub fn Reconciler.mount<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    if !next.memo_subs.is_empty() || !next.memo_next_keys.is_empty() {
+        let has_retained = next.memo_next_keys.len() > next.memo_subs.len()
+        ops.clear_root()
+        r.reset_empty(!has_retained)
+        r.patch(move next, false, mut ops)
+        return
+    }
+    next.mount_ops(mut ops)
+    r.track_fresh(move next)
+}
+
+pub fn Reconciler.resume<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    next.resume_ops(mut ops)
+    r.track_fresh(move next)
+}
+
+/// Adopts the server-rendered `ssr` tree, then patches it to `next` in the same batch. Controlled
+/// props are sent only where the two views differ, so text typed before the island booted survives.
+pub fn Reconciler.resume_from<Msg>(mut r: Reconciler<Msg>, move ssr: View<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    r.resume(move ssr, mut ops)
+    r.patch(move next, false, mut ops)
+}
+
+pub fn Reconciler.update<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    r.patch(move next, true, mut ops)
+}
+
+/// Resolves an event slot sent by the browser to its index in `current.bindings`.
+/// Returns `None` once the handler is gone or when the slot belongs to a `View.memo` subtree.
+pub fn Reconciler.binding_index<Msg>(r: Reconciler<Msg>, slot_id: u32) -> Option<u64> {
+    let slot = slot_id.to_u64()
+    if slot >= r.slot_owner.len() { return .None }
+    if r.slot_owner[slot] != 0u32 { return .None }
+    let idx = r.slot_local[slot]
+    if idx == DIFF_NO_SLOT { .None } else { .Some(idx.to_u64()) }
+}
+
+/// Resolves an event slot sent by the browser to its current `Msg` and event kind across both
+/// the main view and retained `View.memo` subtrees. Returns `None` once the handler is gone.
+pub fn Reconciler.binding_at<Msg: Copy>(r: Reconciler<Msg>, slot_id: u32) -> Option<(Msg, u8)> {
+    let slot = slot_id.to_u64()
+    if slot >= r.slot_owner.len() { return .None }
+    let owner = r.slot_owner[slot]
+    if owner == DIFF_NO_SLOT { return .None }
+    let local = r.slot_local[slot].to_u64()
+    if owner == 0u32 {
+        if local >= r.current.bindings.len() { return .None }
+        let b = r.current.bindings[local]
+        return .Some((b.msg, b.kind))
+    }
+    let si = (owner - 1u32).to_u64()
+    if si >= r.memos.entries.len() { return .None }
+    match r.memos.entries[si] {
+        .Some(entry) => {
+            if local >= entry.sub.bindings.len() { return .None }
+            let b = entry.sub.bindings[local]
+            .Some((b.msg, b.kind))
+        }
+        .None => .None,
+    }
+}
+
+/// Records a view the browser has just mounted or adopted as is (slot == binding index).
+priv fn Reconciler.track_fresh<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>) {
+    memo_store_clear(mut r.memos)
+    r.dom_ids.clear()
+    let max_id: u32 = 0u32
+    for i in 0..next.nodes.len() {
+        let id = next.nodes[i].id
+        r.dom_ids.push(id)
+        if id > max_id { max_id = id }
+    }
+    r.next_dom_id = max_id + 1u32
+    let nb = next.bindings.len()
+    r.bind_slots.clear()
+    r.slot_owner.clear()
+    r.slot_local.clear()
+    r.free_slots.clear()
+    for i in 0..nb {
+        let iu = i.to_u32()
+        r.bind_slots.push(iu)
+        r.slot_owner.push(0u32)
+        r.slot_local.push(iu)
+    }
+    r.prev_idx = diff_build_index(next)
+    r.current = move next
+}
+
+priv fn Reconciler.patch<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, sync_controlled: bool, mut ops: OpBuf) {
+    let was_memo = next.memo_enabled
+    if was_memo {
+        let recovered = std.mem.replace(mut next.memo_revs, Map.new<u64, u64>())
+        r.memos.revs = move recovered
+        next.memo_seq_keys.clear()
+        next.memo_seq_revs.clear()
+    }
+    memo_ensure_revs(mut r.memos)
+    let next_seq_keys = std.mem.replace(mut next.memo_next_keys, [])
+    let next_seq_revs = std.mem.replace(mut next.memo_next_revs, [])
+    let subs = memo_replace(mut next.memo_subs, [])
+    let store = memo_replace(mut r.memos, memo_store_new<Msg>())
+    let mc = memo_ctx_new(move store, move subs)
+
+    let free_slots = std.mem.replace(mut r.free_slots, [])
+    let slot_owner = std.mem.replace(mut r.slot_owner, [])
+    let slot_local = std.mem.replace(mut r.slot_local, [])
+    let next_slot = slot_owner.len().to_u32()
+    let tpls = std.mem.replace(mut r.tpls, tpl_cache_new(false))
+    let st = diff_new_state(next, r.next_dom_id, next_slot, move free_slots, move slot_owner, move slot_local, sync_controlled, move tpls)
+    let nidx = diff_build_index(next)
+    reconcile_children(r.current, r.prev_idx, r.dom_ids, r.bind_slots, next, nidx, mut st, mut mc, ROOT_ID, ROOT_ID, ROOT_ID, mut ops)
+
+    let new_main_slots = std.mem.replace(mut st.slots, [])
+    memo_update_slots(mut st, 0u32, r.bind_slots.view_of(), new_main_slots.view_of())
+    let DiffState {
+        ids,
+        next_id,
+        free_slots: out_free,
+        pending_free,
+        slot_owner: out_owner,
+        slot_local: out_local,
+        tpls: out_tpls,
+        ..
+    } = st
+    for i in 0..pending_free.len() {
+        let s = pending_free[i]
+        if s.to_u64() < out_owner.len() { out_owner[s.to_u64()] = DIFF_NO_SLOT }
+        out_free.push(s)
+    }
+
+    let MemoCtx { store: out_store, .. } = mc
+    if was_memo && !out_store.by_key.is_empty() {
+        out_store.seq_keys = move next_seq_keys
+        out_store.seq_revs = move next_seq_revs
+    } else {
+        out_store.seq_keys.clear()
+        out_store.seq_revs.clear()
+    }
+    memo_compact_if_empty(mut out_store)
+
+    r.next_dom_id = next_id
+    r.dom_ids = move ids
+    r.bind_slots = move new_main_slots
+    r.slot_owner = move out_owner
+    r.slot_local = move out_local
+    r.free_slots = move out_free
+    r.tpls = move out_tpls
+    r.memos = move out_store
+    r.prev_idx = move nidx
+    r.current = move next
+}
+
+priv fn diff_new_state<Msg>(
+    next: View<Msg>,
+    next_id: u32,
+    next_slot: u32,
+    move free_slots: Vec<u32>,
+    move slot_owner: Vec<u32>,
+    move slot_local: Vec<u32>,
+    sync_controlled: bool,
+    move tpls: TplCache,
+) -> DiffState {
+    let ids = diff_zero_u32(next.nodes.len())
+    let slots = diff_fill_u32(next.bindings.len(), DIFF_NO_SLOT)
+    DiffState {
+        ids: move ids,
+        next_id,
+        slots: move slots,
+        next_slot,
+        free_slots: move free_slots,
+        pending_free: [],
+        slot_owner: move slot_owner,
+        slot_local: move slot_local,
+        sync_controlled,
+        tpls: move tpls,
+    }
+}
+
+priv fn diff_alloc_slot(mut st: DiffState) -> u32 {
+    let fresh = st.next_slot
+    let slot = st.free_slots.pop() catch { NotFound { .. } => fresh }
+    if slot == fresh { st.next_slot += 1u32 }
+    slot
+}
+
+/// Stateless convenience diff between two `View<Msg>` snapshots (assumes `prev` node IDs are live DOM IDs
+/// and `prev` slots are binding indices). Kept handlers keep their `prev` slot and new ones are numbered
+/// after them, so use `Reconciler` when events must be resolved afterwards.
+pub fn diff<Msg>(prev: View<Msg>, next: View<Msg>, mut ops: OpBuf) {
+    let prev_ids: Vec<u32> = Vec.with_capacity<u32>(prev.nodes.len())
+    let max_id: u32 = 0u32
+    for i in 0..prev.nodes.len() {
+        let id = prev.nodes[i].id
+        prev_ids.push(id)
+        if id > max_id { max_id = id }
+    }
+    let prev_slots: Vec<u32> = Vec.with_capacity<u32>(prev.bindings.len())
+    for i in 0..prev.bindings.len() { prev_slots.push(i.to_u32()) }
+    let pidx = diff_build_index(prev)
+    let nidx = diff_build_index(next)
+    let st = diff_new_state(next, max_id + 1u32, prev.bindings.len().to_u32(), [], [], [], true, tpl_cache_new(false))
+    let mc = memo_ctx_empty<Msg>()
+    reconcile_children(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, ROOT_ID, ROOT_ID, ROOT_ID, mut ops)
+}
+
+priv fn emit_create_node(n: Node, did: u32, mut ops: OpBuf) {
+    match n.kind {
+        .Element => ops.create_el(did, n.value),
+        .Svg => ops.create_svg(did, n.value),
+        .Text => ops.create_text(did, n.value),
+        .RawHtml => {
+            ops.create_el(did, "span")
+            ops.set_html_trusted(did, n.value)
+        }
+        .Memo => (),
+    }
+}
+
+priv fn emit_attr(a: Attr, did: u32, mut ops: OpBuf) {
+    if a.is_prop {
+        if a.is_bool { ops.set_prop_bool(did, a.name, a.val == "1") }
+        else { ops.set_prop_str(did, a.name, a.val) }
+    } else if a.is_bool {
+        ops.set_bool_attr(did, a.name)
+    } else {
+        ops.set_attr(did, a.name, a.val)
+    }
+}
+
+priv fn same_node_shape(a: Node, b: Node) -> bool {
+    if a.kind != b.kind { return false }
+    match a.kind {
+        .Element | .Svg => a.value == b.value,
+        .Text | .RawHtml => true,
+        .Memo => a.memo_key == b.memo_key,
+    }
+}
+
+priv fn create_batch<Msg>(
+    next: View<Msg>,
+    idx: DiffIndex,
+    lo: u64,
+    hi: u64,
+    parent_did: u32,
+    anchor: u32,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) {
+    let use_tpl = st.tpls.enabled && (hi - lo) >= 4u64
+    for k in lo..hi {
+        let ni = idx.children[k].to_u64()
+        let did = if next.nodes[ni].kind is .Memo {
+            let mdid = memo_create_node(next.nodes[ni], use_tpl, mut st, mut mc, mut ops)
+            st.ids[ni] = mdid
+            mdid
+        } else if use_tpl {
+            tpl_create_or_fallback(next, idx, ni, mut st, mut mc, mut ops)
+        } else {
+            create_subtree(next, idx, ni, mut st, mut mc, mut ops)
+        }
+        if anchor == 0u32 { ops.append(parent_did, did) }
+        else { ops.insert_before(parent_did, did, anchor) }
+    }
+}
+
+priv fn create_subtree<Msg>(
+    next: View<Msg>,
+    idx: DiffIndex,
+    ni: u64,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    mut ops: OpBuf,
+) -> u32 {
+    let n = next.nodes[ni]
+    if n.kind is .Memo {
+        let mdid = memo_create_node(n, false, mut st, mut mc, mut ops)
+        st.ids[ni] = mdid
+        return mdid
+    }
+    let nid = n.id.to_u64()
+    let did = st.next_id
+    st.next_id += 1u32
+    st.ids[ni] = did
+    emit_create_node(n, did, mut ops)
+    let alo = idx.attr_off[nid].to_u64()
+    let ahi = idx.attr_off[nid + 1u64].to_u64()
+    for k in alo..ahi {
+        let ai = idx.attrs[k].to_u64()
+        if !next.attrs[ai].is_prop { emit_attr(next.attrs[ai], did, mut ops) }
+    }
+    let blo = idx.bind_off[nid].to_u64()
+    let bhi = idx.bind_off[nid + 1u64].to_u64()
+    for k in blo..bhi {
+        let bi = idx.binds[k].to_u64()
+        let slot = diff_alloc_slot(mut st)
+        st.slots[bi] = slot
+        ops.bind_event(did, next.bindings[bi].kind, slot)
+    }
+    if n.kind is .Element || n.kind is .Svg {
+        let clo = idx.child_off[nid].to_u64()
+        let chi = idx.child_off[nid + 1u64].to_u64()
+        let use_memo_tpl = st.tpls.enabled && (chi - clo) >= 4u64
+        for k in clo..chi {
+            let ci = idx.children[k].to_u64()
+            let cdid = if use_memo_tpl && (next.nodes[ci].kind is .Memo) {
+                let mdid = memo_create_node(next.nodes[ci], true, mut st, mut mc, mut ops)
+                st.ids[ci] = mdid
+                mdid
+            } else {
+                create_subtree(next, idx, ci, mut st, mut mc, mut ops)
+            }
+            ops.append(did, cdid)
+        }
+    }
+    for k in alo..ahi {
+        let ai = idx.attrs[k].to_u64()
+        if next.attrs[ai].is_prop { emit_attr(next.attrs[ai], did, mut ops) }
+    }
+    did
+}
+
+/// Live DOM properties the user can change behind the view's back. They are re-sent on every update
+/// so the DOM snaps back when a reducer rejects an edit; `blood-dom.js` skips the write when in sync.
+priv fn diff_is_controlled(a: Attr) -> bool {
+    a.is_prop && (a.name == "value" || a.name == "checked" || a.name == "selected")
+}
+
+priv fn diff_node_attrs<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    pid: u32,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    nid: u32,
+    did: u32,
+    sync_controlled: bool,
+    mut ops: OpBuf,
+) {
+    let pu = pid.to_u64()
+    let plo = pidx.attr_off[pu].to_u64()
+    let phi = pidx.attr_off[pu + 1u64].to_u64()
+    for k in plo..phi {
+        let pa = prev.attrs[pidx.attrs[k].to_u64()]
+        if !diff_attr_exists(next, nidx, nid, pa.name, pa.is_prop) {
+            if pa.is_prop && pa.is_bool {
+                ops.set_prop_bool(did, pa.name, false)
+            } else if !pa.is_prop {
+                ops.remove_attr(did, pa.name)
+            }
+        }
+    }
+    let nu = nid.to_u64()
+    let nlo = nidx.attr_off[nu].to_u64()
+    let nhi = nidx.attr_off[nu + 1u64].to_u64()
+    for k in nlo..nhi {
+        let na = next.attrs[nidx.attrs[k].to_u64()]
+        if (sync_controlled && diff_is_controlled(na)) || !diff_attr_same(prev, pidx, pid, na) {
+            emit_attr(na, did, mut ops)
+        }
+    }
+}
+
+priv fn diff_attr_exists<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, name: str, is_prop: bool) -> bool {
+    let nu = nid.to_u64()
+    let lo = idx.attr_off[nu].to_u64()
+    let hi = idx.attr_off[nu + 1u64].to_u64()
+    for k in lo..hi {
+        let a = v.attrs[idx.attrs[k].to_u64()]
+        if a.is_prop == is_prop && a.name == name { return true }
+    }
+    false
+}
+
+priv fn diff_attr_same<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, want: Attr) -> bool {
+    let nu = nid.to_u64()
+    let lo = idx.attr_off[nu].to_u64()
+    let hi = idx.attr_off[nu + 1u64].to_u64()
+    for k in lo..hi {
+        let a = v.attrs[idx.attrs[k].to_u64()]
+        if a.is_prop == want.is_prop && a.is_bool == want.is_bool && a.name == want.name {
+            return a.val == want.val
+        }
+    }
+    false
+}
+
+priv fn diff_node_bindings<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_slots: Vec<u32>,
+    pid: u32,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    nid: u32,
+    did: u32,
+    mut st: DiffState,
+    mut ops: OpBuf,
+) {
+    let pu = pid.to_u64()
+    let plo = pidx.bind_off[pu].to_u64()
+    let phi = pidx.bind_off[pu + 1u64].to_u64()
+    for k in plo..phi {
+        let kind = prev.bindings[pidx.binds[k].to_u64()].kind
+        if diff_live_binding(next, nidx, nid, kind) == DIFF_NONE { ops.unbind_event(did, kind) }
+    }
+    let nu = nid.to_u64()
+    let nlo = nidx.bind_off[nu].to_u64()
+    let nhi = nidx.bind_off[nu + 1u64].to_u64()
+    for k in nlo..nhi {
+        let bj = nidx.binds[k].to_u64()
+        let kind = next.bindings[bj].kind
+        if diff_live_binding(next, nidx, nid, kind) == bj {
+            let pb = diff_live_binding(prev, pidx, pid, kind)
+            if pb == DIFF_NONE {
+                let slot = diff_alloc_slot(mut st)
+                st.slots[bj] = slot
+                ops.bind_event(did, kind, slot)
+            } else {
+                st.slots[bj] = prev_slots[pb]
+            }
+        }
+    }
+}
+
+/// Index of the binding that handles `kind` on node `nid`, or `DIFF_NONE`.
+/// The browser keeps one slot per kind, so the last binding wins.
+priv fn diff_live_binding<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, kind: u8) -> u64 {
+    let live: u64 = DIFF_NONE
+    let nu = nid.to_u64()
+    let lo = idx.bind_off[nu].to_u64()
+    let hi = idx.bind_off[nu + 1u64].to_u64()
+    for k in lo..hi {
+        let bi = idx.binds[k].to_u64()
+        if v.bindings[bi].kind == kind { live = bi }
+    }
+    live
+}
+
+/// Copies live DOM IDs and handler slots across a revision-memoized subtree without diffing text/attrs.
+priv fn carry_memo_subtree<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    pi: u64,
+    ni: u64,
+    mut ops: OpBuf,
+) -> bool {
+    let pn = prev.nodes[pi]
+    let nn = next.nodes[ni]
+    let did = prev_ids[pi]
+    st.ids[ni] = did
+    diff_node_bindings(prev, pidx, prev_slots, pn.id, next, nidx, nn.id, did, mut st, mut ops)
+    let pu = pn.id.to_u64()
+    let nu = nn.id.to_u64()
+    let plo = pidx.child_off[pu].to_u64()
+    let phi = pidx.child_off[pu + 1u64].to_u64()
+    let nlo = nidx.child_off[nu].to_u64()
+    let nhi = nidx.child_off[nu + 1u64].to_u64()
+    let plen = phi - plo
+    if plen != nhi - nlo { return false }
+    for i in 0..plen {
+        let cpi = pidx.children[plo + i].to_u64()
+        let cni = nidx.children[nlo + i].to_u64()
+        if !carry_memo_subtree(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, cpi, cni, mut ops) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn patch_matched_node<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    pi: u64,
+    ni: u64,
+    parent_did: u32,
+    mut ops: OpBuf,
+) {
+    let pn = prev.nodes[pi]
+    let nn = next.nodes[ni]
+    let did = prev_ids[pi]
+    if nn.kind is .Memo {
+        memo_patch_node(nn, did, parent_did, ni, mut st, mut mc, mut ops)
+        return
+    }
+    st.ids[ni] = did
+    if pn.rev != 0u64 && pn.rev == nn.rev {
+        if carry_memo_subtree(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, pi, ni, mut ops) {
+            return
+        }
+    }
+    match nn.kind {
+        .Text => { if pn.value != nn.value { ops.set_text(did, nn.value) } }
+        .RawHtml => { if pn.value != nn.value { ops.set_html_trusted(did, nn.value) } }
+        .Element | .Svg => {
+            diff_node_attrs(prev, pidx, pn.id, next, nidx, nn.id, did, st.sync_controlled, mut ops)
+            diff_node_bindings(prev, pidx, prev_slots, pn.id, next, nidx, nn.id, did, mut st, mut ops)
+            if !nn.ignore_children {
+                reconcile_children(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, pn.id, nn.id, did, mut ops)
+            }
+        }
+        .Memo => (),
+    }
+}
+
+priv fn reconcile_children<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    mut mc: MemoCtx<Msg>,
+    prev_parent: u32,
+    next_parent: u32,
+    parent_did: u32,
+    mut ops: OpBuf,
+) {
+    let pu = prev_parent.to_u64()
+    let nu = next_parent.to_u64()
+    let plo = pidx.child_off[pu].to_u64()
+    let phi = pidx.child_off[pu + 1u64].to_u64()
+    let nlo = nidx.child_off[nu].to_u64()
+    let nhi = nidx.child_off[nu + 1u64].to_u64()
+    let plen = phi - plo
+    let nlen = nhi - nlo
+
+    if plen == 0u64 && nlen == 0u64 { return }
+    if nlen == 0u64 {
+        memo_free_range(prev, pidx, prev_ids, plo, phi, mut st, mut mc)
+        if plen >= 2u64 { ops.clear_children(parent_did) }
+        else { ops.remove(prev_ids[pidx.children[plo].to_u64()]) }
+        return
+    }
+    if plen == 0u64 {
+        create_batch(next, nidx, nlo, nhi, parent_did, 0u32, mut st, mut mc, mut ops)
+        return
+    }
+
+    let s: u64 = 0u64
+    while s < plen && s < nlen {
+        let pi = pidx.children[plo + s].to_u64()
+        let ni = nidx.children[nlo + s].to_u64()
+        if !diff_can_pair_prefix(prev.nodes[pi], next.nodes[ni]) { break }
+        s += 1u64
+    }
+
+    let pe: u64 = plen
+    let ne: u64 = nlen
+    while pe > s && ne > s {
+        let pi = pidx.children[plo + pe - 1u64].to_u64()
+        let ni = nidx.children[nlo + ne - 1u64].to_u64()
+        if !diff_can_pair_suffix(prev.nodes[pi], next.nodes[ni]) { break }
+        pe -= 1u64
+        ne -= 1u64
+    }
+
+    for i in 0..s {
+        let pi = pidx.children[plo + i].to_u64()
+        let ni = nidx.children[nlo + i].to_u64()
+        patch_matched_node(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, pi, ni, parent_did, mut ops)
+    }
+    let suf = plen - pe
+    for i in 0..suf {
+        let pi = pidx.children[plo + pe + i].to_u64()
+        let ni = nidx.children[nlo + ne + i].to_u64()
+        patch_matched_node(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, pi, ni, parent_did, mut ops)
+    }
+
+    if s == pe && s == ne { return }
+    if s == pe {
+        let anchor = if ne < nlen { st.ids[nidx.children[nlo + ne].to_u64()] } else { 0u32 }
+        create_batch(next, nidx, nlo + s, nlo + ne, parent_did, anchor, mut st, mut mc, mut ops)
+        return
+    }
+    if s == ne {
+        memo_free_range(prev, pidx, prev_ids, plo + s, plo + pe, mut st, mut mc)
+        if s == 0u64 && pe == plen && plen >= 2u64 {
+            ops.clear_children(parent_did)
+        } else {
+            for i in s..pe {
+                ops.remove(prev_ids[pidx.children[plo + i].to_u64()])
+            }
+        }
+        return
+    }
+
+    reconcile_middle(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, mut mc, plo, plen, nlo, nlen, s, pe, ne, parent_did, mut ops)
+}

@@ -18,12 +18,6 @@ pub fn page(mut v: ui.View<Msg>, name: str, wide: f32, under_line: bool, body: |
     }
 }
 
-/// Side by side, or under each other. In the braces of a part of this file `v.row` and `v.col` are
-/// refused by the compiler of 0.0.19 as soon as what stands in them uses something from outside.
-pub fn in_row(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.row(key, box) { mut v => body(mut v) } }
-pub fn in_column(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.col(key, box) { mut v => body(mut v) } }
-pub fn in_stack(mut v: ui.View<Msg>, key: str, box: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.stack(key, box) { mut v => body(mut v) } }
-
 /// The head of a page: what it is about, what is so, and a line under it.
 pub fn top(mut v: ui.View<Msg>, look: Look, about: str, name: str, note: Vec<Bit>, room: f32) {
     v.col("top", ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
@@ -76,16 +70,16 @@ pub fn block(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, ov
 /// A part of a page with something to press beside its heading, or under it in a small window.
 pub fn block_beside(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, above: Option<f32>, beside: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
     let is_small = v.vp().w <= SMALL
-    in_column(mut v, key, ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( key, ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.describe(0u8, name)
-        in_column(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.col( "head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
             let heading = v.style(ui.Style { font: ui.Font.sized(16.0, STRONG), color: .Some(look.ink) })
-            in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.row( "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
                 one_line(mut v, "name") { mut v => v.text_box("is", name, .Fill, .Hug, heading) }
                 if !is_small { beside(mut v) }
             }
             if !note.is_empty() { paragraph(mut v, "note", note, look.ink_3) }
-            if is_small && above is .Some(top) { in_row(mut v, "beside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v => beside(mut v) } }
+            if is_small && above is .Some(top) { v.row( "beside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v => beside(mut v) } }
         }
         body(mut v)
     }

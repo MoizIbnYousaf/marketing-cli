@@ -33,7 +33,7 @@ pub fn find_leads(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
     let wish = s.leads.wish.clone()
     let at = WAYS.find_index({ w => w.0 == wish.way }) ?? 0
     v.spacer("over-ways", .Fill, .Fixed(24.0))
-    in_column(mut v, "how", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col( "how", ui.Box { w: .Fill, h: .Hug }) { mut v =>
       v.describe(0u8, WAYS_TO_BEGIN)
       wrapped(mut v, "ways", [34.0 + v.measure_text(w.1, ui.Font.sized(14.0, STRONG)) for w in WAYS], 8.0, 8.0, room) { mut v, i =>
         pill(mut v, look, WAYS[i].0, i == at, .Leads { what: .Way { way: WAYS[i].0.clone() } }) { mut v => words(mut v, "name", WAYS[i].1, STRONG, 14.0, look.ink) }
@@ -104,7 +104,7 @@ priv fn buy_line(mut v: ui.View<Msg>, look: Look, price: Vec<Price>, wide: f32, 
     let wides: Vec<f32> = [wide]
     for p in price { wides.push(std.f32.min(v.measure_text(p.line(), ui.Font.sized(13.0, TEXT)) + 1.0, room)) }
     wrapped(mut v, "buy", wides, 12.0, 4.0, room) { mut v, i =>
-        if i == 0 { press(mut v) } else { in_column(mut v, "price-$i", ui.Box { w: .Fixed(wides[i]), h: .Hug }) { mut v => flow(mut v, "is", price[i - 1].sentence(look), wides[i] + 1.0, 13.0, LINE) } }
+        if i == 0 { press(mut v) } else { v.col( "price-$i", ui.Box { w: .Fixed(wides[i]), h: .Hug }) { mut v => flow(mut v, "is", price[i - 1].sentence(look), wides[i] + 1.0, 13.0, LINE) } }
     }
 }
 
@@ -167,7 +167,7 @@ priv fn what_was_found(s: Studio, mut v: ui.View<Msg>, search: Search, room: f32
         if is_news { ask_cmo(s, mut v, "Ask your CMO to add them", ToAsk { text: "Add the companies that this news in Leads is about", about: search.ask.clone() }, true) }
             else { do_button(s, mut v, "keep", "Put ${count(n - std.num.min(s.leads.left_out.len(), n))} into the table", true, keep) }
     }) { mut v =>
-        for i in 0..search.trouble.len() { in_column(mut v, "trouble-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(2.0, 4.0) }) { mut v => paragraph(mut v, "is", ended(search.trouble[i]), look.ink_3) } }
+        for i in 0..search.trouble.len() { v.col( "trouble-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(2.0, 4.0) }) { mut v => paragraph(mut v, "is", ended(search.trouble[i]), look.ink_3) } }
         rows(mut v, look, "rows") { mut v => for i in 0..std.num.min(n, SHOWN) { one_found(mut v, look, i, search.found[i], !s.leads.left_out.contains(i), !is_news, room) } }
         if n > SHOWN { small_lines(mut v, "more", "And ${count(n - SHOWN)} more like these.", room, look.ink_3) }
     }
@@ -188,12 +188,12 @@ priv fn one_found(mut v: ui.View<Msg>, look: Look, nth: u64, f: LeadFound, is_ti
     let link = fitted(mut v, name, if is_under { room - 30.0 } else { room * 0.4 }, TEXT, 14.0)
     let aside = if is_under { 0.0 } else { gap + v.measure_text(link, ui.Font.sized(14.0, TEXT)) }
     let wide = room - aside - (if can_choose { 30.0 } else { 0.0 })
-    in_column(mut v, "found-$nth", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        in_row(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, gap, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: if is_under { 4.0 } else { 10.0 } } }) { mut v =>
-            in_row(mut v, "pick", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+    v.col( "found-$nth", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row( "in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, gap, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: if is_under { 4.0 } else { 10.0 } } }) { mut v =>
+            v.row( "pick", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
                 if can_choose { v.on_click(.Leads { what: .Tick { nth } }); v.describe(if is_ticked { ui.CHECKED } else { 0u8 }, ""); tick(mut v, look, is_ticked) }
-                in_column(mut v, "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    in_column(mut v, "said", ui.Box { style: v.style(ui.Style { opacity: if is_ticked { 1.0 } else { 0.55 } }), w: .Fill, h: .Hug }) { mut v =>
+                v.col( "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.col( "said", ui.Box { style: v.style(ui.Style { opacity: if is_ticked { 1.0 } else { 0.55 } }), w: .Fill, h: .Hug }) { mut v =>
                         cut(mut v, "name", f.name, wide, STRONG, 14.0, look.ink)
                         if f.what is .Some(what) { cut(mut v, "what", what, wide, TEXT, 14.0, look.ink) }
                         if is_small { small_lines(mut v, "about", std.text.join(about, ". "), wide, look.ink_3) } else { one_line(mut v, "about") { mut v => cut(mut v, "is", std.text.join(about, ". "), wide, TEXT, 13.0, look.ink_3) } }
@@ -202,7 +202,7 @@ priv fn one_found(mut v: ui.View<Msg>, look: Look, nth: u64, f: LeadFound, is_ti
             }
             if !is_under { its_link(mut v, look, link, to) }
         }
-        if is_under { in_row(mut v, "there", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 30.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => its_link(mut v, look, link, to) } }
+        if is_under { v.row( "there", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 30.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => its_link(mut v, look, link, to) } }
         line(mut v, "under", look)
     }
 }

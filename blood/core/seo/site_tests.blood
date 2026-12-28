@@ -24,7 +24,7 @@ test "a site is checked, the worst comes first, and the next check says what was
         let tmp = std.r#test.TempDir.with_prefix("site")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let web = "${tmp.path()}/web.json"
-        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
+        provide { std.sys.Clock.Test, core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
             let root = core.Place.root()
             ground.files.write_whole(web, site([
                 ("/", html("Harbor Coffee, roasted slowly", "<a href=\"/club\">Club</a> <a href=\"/gift\">Gift</a> <a href=\"/old\">Old</a>"))
@@ -42,7 +42,7 @@ test "a site is checked, the worst comes first, and the next check says what was
                 ("/club", html("The Harbor Coffee club", "").replace("the oven", "the roaster"))
                 ("/gift", html("Coffee as a gift", "").replace("the oven", "the shop"))
             ]))?
-            std.sys.Clock.sleep(std.time.millis(2))
+            std.sys.Clock.TestControl.advance(std.time.millis(2))
             let second = checked("harbor.example")?
             assert told(second, "dead-link") == "" && second.fine == 3
             assert second.before is .Some(b) && b.fixed >= 2 && b.fresh == 0 && b.fine < 3

@@ -1,0 +1,664 @@
+/// Core `pkg/web` primitives: `Tier`, `Cell`, `Event`, `Cmds`, `IslandSpec`, and `View<Msg>`.
+/// All types are pure data (no stored closures, no bare `fn` pointers) so `View<Msg>` is
+/// always `std.Storable` for `std.hot`, WASM handles, HMR, and server-side Live sessions.
+namespace web
+
+/// Automatically inferred client-runtime tier for a rendered view/page.
+@derive(Copy, Eq, Show)
+pub enum Tier {
+    /// 0 KB JS, 0 KB WASM -- pure HTML/CSS and native browser primitives.
+    Static
+    /// Tiny `blood-dom.js` only (declarative ClientOps, streaming swaps, or Live SSE). 0 KB WASM.
+    Ops
+    /// `blood-dom.js` + one or more lazy/eager WASM islands (or full SPA).
+    Wasm
+}
+
+pub fn Tier.rank(t: Tier) -> u8 {
+    match t { .Static => 0u8, .Ops => 1u8, .Wasm => 2u8 }
+}
+
+pub fn Tier.max(a: Tier, b: Tier) -> Tier {
+    if a.rank() >= b.rank() { a } else { b }
+}
+
+pub fn Tier.label(t: Tier) -> str {
+    match t { .Static => "0 (static)", .Ops => "1 (ops)", .Wasm => "2 (wasm)" }
+}
+
+/// Scope governing when a `Cell` resolves and who owns its updates.
+@derive(Copy, Eq, Show)
+pub enum CellScope {
+    Build
+    Load
+    Live
+}
+
+/// The single unit of async data, streaming holes, and live updates.
+@derive(Eq, Show)
+pub enum Cell<T, E> {
+    Pending
+    Ready(T)
+    Failed(E)
+}
+
+pub fn Cell.is_pending<T, E>(c: Cell<T, E>) -> bool { c is .Pending }
+pub fn Cell.is_ready<T, E>(c: Cell<T, E>) -> bool { c is .Ready(_) }
+pub fn Cell.is_failed<T, E>(c: Cell<T, E>) -> bool { c is .Failed(_) }
+
+/// Event payload delivered alongside a `Msg` (e.g. input `.value`, key name, or form body).
+@derive(Eq, Show)
+pub struct Event {
+    pub kind: u8
+    pub value: str
+}
+
+pub fn Event.empty() -> Event { Event { kind: EVENT_CLICK, value: "" } }
+pub fn Event.text(kind: u8, value: str) -> Event { Event { kind, value: value.clone() } }
+
+/// Host effect queued by an island reducer (delivered via `OP_CMD`).
+pub struct HostCmd {
+    pub kind: u8
+    pub req_id: u32
+    pub payload: Vec<u8>
+    pub is_bin: bool = false
+}
+
+/// Outbound commands returned from `on(mut state, move msg, ev, mut cmds)`.
+pub struct Cmds<Msg> {
+    pub queued: Vec<Msg>
+    pub host: Vec<HostCmd>
+    pub prevent_def: bool
+    pub stop_prop: bool
+}
+
+pub fn Cmds.new<Msg>() -> Cmds<Msg> {
+    Cmds { queued: [], host: [], prevent_def: false, stop_prop: false }
+}
+pub fn Cmds.send<Msg>(mut c: Cmds<Msg>, move msg: Msg) { c.queued.push(move msg) }
+pub fn Cmds.clear<Msg>(mut c: Cmds<Msg>) {
+    c.queued.clear()
+    c.host.clear()
+    c.prevent_def = false
+    c.stop_prop = false
+}
+pub fn Cmds.is_empty<Msg>(c: Cmds<Msg>) -> bool {
+    c.queued.is_empty() && c.host.is_empty() && !c.prevent_def && !c.stop_prop
+}
+
+/// Maps a child component's `Cmds<Child>` into a parent `Cmds<Msg>`.
+pub fn Cmds.scope<Msg, Child>(mut c: Cmds<Msg>, wrap: (move Child) -> Msg, body: (mut Cmds<Child>) -> ()) {
+    let sub = Cmds.new<Child>()
+    body(mut sub)
+    let Cmds { queued, host, prevent_def, stop_prop } = sub
+    let n = queued.len()
+    // Drain in FIFO order via reverse-pop into a small stack.
+    let rev: Vec<Child> = Vec.with_capacity<Child>(n)
+    while !queued.is_empty() {
+        let item = queued.pop() catch { NotFound { .. } => break }
+        rev.push(move item)
+    }
+    while !rev.is_empty() {
+        let item = rev.pop() catch { NotFound { .. } => break }
+        c.queued.push(wrap(move item))
+    }
+    std.Vec.append_move(mut c.host, move host)
+    if prevent_def { c.prevent_def = true }
+    if stop_prop { c.stop_prop = true }
+}
+
+/// Appends the queued host effects and event-control ops into `ops`.
+pub fn Cmds.emit_into<Msg>(c: Cmds<Msg>, mut ops: OpBuf) {
+    if c.prevent_def { ops.prevent_default() }
+    if c.stop_prop { ops.stop_propagation() }
+    let n = c.host.len()
+    for i in 0..n {
+        let kind = c.host[i].kind
+        let req_id = c.host[i].req_id
+        let is_bin = c.host[i].is_bin
+        if is_bin {
+            ops.cmd_bytes(kind, req_id, c.host[i].payload.view_of())
+        } else {
+            ops.cmd_str(kind, req_id, std.text.from_utf8_lossy(c.host[i].payload.view_of()))
+        }
+    }
+}
+
+/// When a Tier 2 WASM island loads and resumes in the browser.
+@derive(Copy, Eq, Show)
+pub enum IslandTrigger {
+    Load
+    Idle
+    Visible
+    Interact
+    Manual
+}
+
+pub fn IslandTrigger.as_str(tr: IslandTrigger) -> str {
+    match tr {
+        .Load => "load",
+        .Idle => "idle",
+        .Visible => "visible",
+        .Interact => "interact",
+        .Manual => "manual",
+    }
+}
+
+/// Descriptor for a lazy or eager WASM island embedded inside an SSR/SSG page.
+pub struct IslandSpec {
+    pub name: str
+    pub src: str
+    pub trigger: IslandTrigger = .Visible
+    /// Optional initial integer or JSON state string passed to the island on boot.
+    pub state: str = ""
+    /// Optional CSS class on the island host container.
+    pub class_name: str = ""
+    /// If true, resume existing SSR `[data-b]` nodes; if false, mount fresh into the host.
+    pub resume: bool = true
+    /// Optional entry symbol passed to `bw_open_entry(entry, state)`.
+    pub entry: str = ""
+}
+
+/// Sentinel in `Node.memo_sub` marking a `.Memo` node whose previous subtree was retained (cache hit).
+priv const MEMO_RETAINED: u32 = 0xffff_ffffu32
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+    Element
+    Svg
+    Text
+    RawHtml
+    Memo
+}
+
+pub struct Attr {
+    pub node: u32
+    pub name: str
+    pub val: str
+    pub is_bool: bool = false
+    pub is_prop: bool = false
+}
+
+pub struct Binding<Msg> {
+    pub node: u32
+    pub kind: u8
+    pub msg: Msg
+}
+
+pub struct Node {
+    pub id: u32
+    pub parent: u32
+    pub kind: NodeKind
+    /// Tag name for `Element`/`Svg`, raw UTF-8 text for `Text`, trusted HTML for `RawHtml`.
+    pub value: str
+    /// Optional reconciliation key for list items and memoized regions.
+    pub key: str = ""
+    /// Optional revision stamp (non-zero skips diffing the subtree when unchanged).
+    pub rev: u64 = 0u64
+    /// When true, `Reconciler` diffs this element's own attrs/props/bindings but skips its children.
+    pub ignore_children: bool = false
+    /// Island-unique key for `NodeKind.Memo` nodes.
+    pub memo_key: u64 = 0u64
+    /// Index into `View.memo_subs` for a rebuilt `NodeKind.Memo`, or `MEMO_RETAINED` on a hit.
+    pub memo_sub: u32 = 0xffff_ffffu32
+}
+
+/// HTML rendering policy: `Static` omits all hydration markers (0 KB pages);
+/// `Resumable` emits `data-b` node anchors for `resume_ops` adoption.
+@derive(Copy, Eq, Show)
+pub enum HtmlMode {
+    Static
+    Resumable
+}
+
+/// Placeholder message type for pure static / Tier 0 / Tier 1 pages with no WASM reducer.
+@derive(Copy, Eq, Show)
+pub enum NoMsg { Unused }
+
+/// Flat, non-recursive snapshot of one `View.memo` subtree (avoids recursive `View<Msg>` in
+/// `View.memo_subs` and keeps per-row staging compact).
+priv struct MemoSub<Msg> {
+    priv nodes: Vec<Node>
+    priv attrs: Vec<Attr>
+    priv bindings: Vec<Binding<Msg>>
+}
+
+/// Flat-arena semantic HTML/SVG tree built with scoped trailing-closure helpers.
+pub struct View<Msg> {
+    pub nodes: Vec<Node>
+    pub attrs: Vec<Attr>
+    pub bindings: Vec<Binding<Msg>>
+    pub tier: Tier
+    pub has_holes: bool
+    pub islands: Vec<str>
+    priv stack: Vec<u32>
+    priv next_id: u32
+    priv memo_enabled: bool
+    priv memo_revs: Map<u64, u64>
+    priv memo_seq_keys: Vec<u64>
+    priv memo_seq_revs: Vec<u64>
+    priv memo_cursor: u64
+    priv memo_next_keys: Vec<u64>
+    priv memo_next_revs: Vec<u64>
+    priv memo_subs: Vec<MemoSub<Msg>>
+}
+
+pub fn View.new<Msg>() -> View<Msg> {
+    View {
+        nodes: [],
+        attrs: [],
+        bindings: [],
+        tier: .Static,
+        has_holes: false,
+        islands: [],
+        stack: [],
+        next_id: 1u32,
+        memo_enabled: false,
+        memo_revs: Map.new<u64, u64>(),
+        memo_seq_keys: [],
+        memo_seq_revs: [],
+        memo_cursor: 0u64,
+        memo_next_keys: [],
+        memo_next_revs: [],
+        memo_subs: [],
+    }
+}
+
+pub fn View.clear<Msg>(mut v: View<Msg>) {
+    v.nodes.clear()
+    v.attrs.clear()
+    v.bindings.clear()
+    v.tier = .Static
+    v.has_holes = false
+    v.islands.clear()
+    v.stack.clear()
+    v.next_id = 1u32
+    v.memo_enabled = false
+    v.memo_revs.clear()
+    v.memo_seq_keys.clear()
+    v.memo_seq_revs.clear()
+    v.memo_cursor = 0u64
+    v.memo_next_keys.clear()
+    v.memo_next_revs.clear()
+    v.memo_subs.clear()
+}
+
+pub fn View.current_parent<Msg>(v: View<Msg>) -> u32 {
+    let n = v.stack.len()
+    if n == 0u64 { ROOT_ID } else { v.stack[n - 1u64] }
+}
+
+pub fn View.bump_tier<Msg>(mut v: View<Msg>, t: Tier) {
+    v.tier = Tier.max(v.tier, t)
+}
+
+pub fn View.open_kind<Msg>(mut v: View<Msg>, kind: NodeKind, tag: str) -> u32 {
+    let id = v.next_id
+    v.next_id += 1u32
+    let parent = v.current_parent()
+    v.nodes.push(Node { id, parent, kind, value: tag.clone() })
+    v.stack.push(id)
+    id
+}
+
+pub fn View.open<Msg>(mut v: View<Msg>, tag: str) -> u32 {
+    v.open_kind(.Element, tag)
+}
+
+pub fn View.open_svg<Msg>(mut v: View<Msg>, tag: str) -> u32 {
+    v.open_kind(.Svg, tag)
+}
+
+pub fn View.close<Msg>(mut v: View<Msg>) {
+    let _ = v.stack.pop() catch { NotFound { .. } => 0u32 }
+}
+
+pub fn View.el<Msg>(mut v: View<Msg>, tag: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open(tag)
+    body(mut v)
+    v.close()
+}
+
+pub fn View.svg_el<Msg>(mut v: View<Msg>, tag: str, body: (mut View<Msg>) -> ()) {
+    let _ = v.open_svg(tag)
+    body(mut v)
+    v.close()
+}
+
+/// Sets a reconciliation key on the currently open element (for keyed lists).
+pub fn View.key<Msg>(mut v: View<Msg>, k: str) {
+    let id = v.current_parent()
+    if id == ROOT_ID { return }
+    let idx = (id - 1u32).to_u64()
+    if idx < v.nodes.len() && v.nodes[idx].id == id {
+        v.nodes[idx].key = k.clone()
+    }
+}
+
+/// Sets a revision stamp on the currently open element. When `r != 0` equals the matched node's
+/// previous stamp, `Reconciler` skips attribute, text and child diffing for the whole subtree.
+/// The subtree is still drawn into the `View`, and its DOM IDs, handler slots and `Msg`s are still
+/// carried over. Change `r` whenever the content changes. Controlled props inside a skipped subtree
+/// are not re-sent, so leave `rev` off rows whose reducer can reject an edit.
+pub fn View.rev<Msg>(mut v: View<Msg>, r: u64) {
+    let id = v.current_parent()
+    if id == ROOT_ID { return }
+    let idx = (id - 1u32).to_u64()
+    if idx < v.nodes.len() && v.nodes[idx].id == id {
+        v.nodes[idx].rev = r
+    }
+}
+
+/// Renders a memoized single-root subtree keyed by an island-unique `key` and revision `rev`.
+/// When `rev != 0` matches the currently mounted entry for `key` (via `Reconciler.begin_view`
+/// or `IslandHost.dispatch*`), `body` is NOT called at all and the previous DOM subtree and
+/// event bindings are retained in O(1). `body` must emit exactly one root element.
+pub fn View.memo<Msg: std.Storable>(
+    mut v: View<Msg>,
+    key: u64,
+    rev: u64,
+    body: (mut View<Msg>) -> (),
+) {
+    if !v.memo_enabled {
+        body(mut v)
+        return
+    }
+    let hit: bool = false
+    let cur = v.memo_cursor
+    if cur < v.memo_seq_keys.len() && v.memo_seq_keys[cur] == key {
+        v.memo_cursor = cur + 1u64
+        hit = rev != 0u64 && v.memo_seq_revs[cur] == rev
+    } else if rev != 0u64 {
+        match v.memo_revs.lookup(key) {
+            .Some(prev_rev) => { hit = prev_rev == rev }
+            .None => { hit = false }
+        }
+    }
+    if hit {
+        let id = v.next_id
+        v.next_id += 1u32
+        let parent = v.current_parent()
+        v.nodes.push(Node { id, parent, kind: .Memo, value: "", rev, memo_key: key, memo_sub: MEMO_RETAINED })
+        v.memo_next_keys.push(key)
+        v.memo_next_revs.push(rev)
+        return
+    }
+    let sub = View.new<Msg>()
+    body(mut sub)
+    if sub.nodes.is_empty() { return }
+    v.bump_tier(sub.tier)
+    let View { nodes, attrs, bindings, .. } = sub
+    let si = v.memo_subs.len().to_u32()
+    v.memo_subs.push(MemoSub { nodes: move nodes, attrs: move attrs, bindings: move bindings })
+    let id = v.next_id
+    v.next_id += 1u32
+    let parent = v.current_parent()
+    v.nodes.push(Node { id, parent, kind: .Memo, value: "", rev, memo_key: key, memo_sub: si })
+    v.memo_next_keys.push(key)
+    v.memo_next_revs.push(rev)
+}
+
+/// Marks the currently open element as an opaque JS-widget host (`data-b-ignore=""`).
+/// Its own attributes, properties, and event bindings continue to be diffed, while its
+/// children are left untouched during reconciliation and unadopted during `resume_ops`.
+pub fn View.ignore_children<Msg>(mut v: View<Msg>) {
+    let id = v.current_parent()
+    if id == ROOT_ID { return }
+    let idx = (id - 1u32).to_u64()
+    if idx < v.nodes.len() && v.nodes[idx].id == id {
+        v.nodes[idx].ignore_children = true
+    }
+    v.attr("data-b-ignore", "")
+}
+
+/// Attaches a named client-side JS lifecycle hook (`data-bw-hook`) to the currently open element.
+pub fn View.hook<Msg>(mut v: View<Msg>, name: str) {
+    v.attr("data-bw-hook", name)
+}
+
+/// Attaches a named client-side JS lifecycle hook (`data-bw-hook`) and its ES module URL
+/// (`data-bw-hook-src`), sanitized through `SafeUrl.parse`. Unsafe URLs are omitted.
+pub fn View.hook_src<Msg>(mut v: View<Msg>, name: str, src: str) {
+    v.attr("data-bw-hook", name)
+    match SafeUrl.parse(src) {
+        .Some(u) => v.attr("data-bw-hook-src", u.as_str().to_owned()),
+        .None => (),
+    }
+}
+
+/// Shared by `attr` and `prop_str`: refuses `on*`, `srcdoc`, raw-HTML sinks and unsafe URLs.
+/// Trusted markup goes through `View.raw_html` with a `SafeHtml`.
+priv fn view_is_safe_field(name: str, val: str) -> bool {
+    if eq_ci(name, "innerHTML") || eq_ci(name, "outerHTML") { return false }
+    if (eq_ci(name, "data") || eq_ci(name, "background")) && !is_safe_url(val) { return false }
+    is_safe_attr(name, val)
+}
+
+/// Sets an attribute on the currently open element (see `view_is_safe_field` for what is refused).
+pub fn View.attr<Msg>(mut v: View<Msg>, name: str, val: str) {
+    let node = v.current_parent()
+    if node == ROOT_ID || !view_is_safe_field(name, val) { return }
+    v.attrs.push(Attr { node, name: name.clone(), val: val.clone() })
+}
+
+/// Sets a boolean HTML attribute (e.g. `hidden`, `disabled`, `open`, `required`) when `on` is true.
+pub fn View.bool_attr<Msg>(mut v: View<Msg>, name: str, on: bool) {
+    if !on { return }
+    let node = v.current_parent()
+    if node == ROOT_ID || !is_safe_attr_name(name) { return }
+    v.attrs.push(Attr { node, name: name.clone(), val: "", is_bool: true })
+}
+
+/// Sets a live DOM string property (e.g. `value` on `<input>`) while also emitting it in SSR HTML.
+/// Applies the same name and URL checks as `attr`.
+/// `value` is controlled: every update writes it back over what the user typed, so pair it with
+/// `on_input`, or use `attr("value", ...)` for an initial value only.
+pub fn View.prop_str<Msg>(mut v: View<Msg>, name: str, val: str) {
+    let node = v.current_parent()
+    if node == ROOT_ID || !view_is_safe_field(name, val) { return }
+    v.attrs.push(Attr { node, name: name.clone(), val: val.clone(), is_prop: true })
+}
+
+/// Sets a live DOM boolean property (e.g. `checked` on `<input type="checkbox">`).
+pub fn View.prop_bool<Msg>(mut v: View<Msg>, name: str, on: bool) {
+    let node = v.current_parent()
+    if node == ROOT_ID || !is_safe_attr_name(name) { return }
+    v.attrs.push(Attr { node, name: name.clone(), val: if on { "1" } else { "0" }, is_bool: true, is_prop: true })
+}
+
+pub fn View.text<Msg>(mut v: View<Msg>, content: str) {
+    let id = v.next_id
+    v.next_id += 1u32
+    let parent = v.current_parent()
+    v.nodes.push(Node { id, parent, kind: .Text, value: content.clone() })
+}
+
+/// Inserts sealed, pre-trusted HTML (e.g. pre-rendered island SSR or sanitized markdown).
+pub fn View.raw_html<Msg>(mut v: View<Msg>, html: SafeHtml) {
+    let id = v.next_id
+    v.next_id += 1u32
+    let parent = v.current_parent()
+    v.nodes.push(Node { id, parent, kind: .RawHtml, value: html.as_str().to_owned() })
+}
+
+pub fn View.on<Msg>(mut v: View<Msg>, kind: u8, move msg: Msg) {
+    let node = v.current_parent()
+    if node == ROOT_ID { return }
+    v.bindings.push(Binding { node, kind, msg: move msg })
+}
+
+pub fn View.on_click<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_CLICK, move msg) }
+pub fn View.on_input<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_INPUT, move msg) }
+pub fn View.on_submit<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_SUBMIT, move msg) }
+pub fn View.on_change<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_CHANGE, move msg) }
+pub fn View.on_keydown<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_KEYDOWN, move msg) }
+pub fn View.on_keyup<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_KEYUP, move msg) }
+pub fn View.on_focus<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_FOCUS, move msg) }
+pub fn View.on_blur<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_BLUR, move msg) }
+pub fn View.on_pointer_down<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_DOWN, move msg) }
+pub fn View.on_pointer_move<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_MOVE, move msg) }
+pub fn View.on_pointer_up<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_UP, move msg) }
+pub fn View.on_pointer_cancel<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_CANCEL, move msg) }
+pub fn View.on_pointer_enter<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_ENTER, move msg) }
+pub fn View.on_pointer_leave<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_POINTER_LEAVE, move msg) }
+pub fn View.on_lost_pointer_capture<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_LOST_POINTER_CAPTURE, move msg) }
+pub fn View.on_wheel<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_WHEEL, move msg) }
+pub fn View.on_scroll<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_SCROLL, move msg) }
+pub fn View.on_copy<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_COPY, move msg) }
+pub fn View.on_select<Msg>(mut v: View<Msg>, move msg: Msg) { v.on(EVENT_SELECT, move msg) }
+
+pub fn View.has_events<Msg>(v: View<Msg>) -> bool { !v.bindings.is_empty() }
+
+/// Composes a child component with its own `Child` message type into `v` with zero wrapper DOM node.
+pub fn View.scope<Msg, Child>(
+    mut v: View<Msg>,
+    wrap: (move Child) -> Msg,
+    body: (mut View<Child>) -> (),
+) {
+    let sub = View.new<Child>()
+    body(mut sub)
+    let base = v.next_id - 1u32
+    let host_parent = v.current_parent()
+    v.bump_tier(sub.tier)
+    if sub.has_holes { v.has_holes = true }
+    for i in 0..sub.islands.len() { v.islands.push(sub.islands[i].clone()) }
+    for i in 0..sub.nodes.len() {
+        let n = sub.nodes[i]
+        let mapped_parent = if n.parent == ROOT_ID { host_parent } else { n.parent + base }
+        v.nodes.push(Node {
+            id: n.id + base,
+            parent: mapped_parent,
+            kind: n.kind,
+            value: n.value.clone(),
+            key: n.key.clone(),
+            rev: n.rev,
+            ignore_children: n.ignore_children,
+        })
+    }
+    for i in 0..sub.attrs.len() {
+        let a = sub.attrs[i]
+        v.attrs.push(Attr {
+            node: a.node + base,
+            name: a.name.clone(),
+            val: a.val.clone(),
+            is_bool: a.is_bool,
+            is_prop: a.is_prop,
+        })
+    }
+    v.next_id = base + sub.next_id
+    let View { bindings, .. } = sub
+    let rev: Vec<Binding<Child>> = Vec.with_capacity<Binding<Child>>(bindings.len())
+    while !bindings.is_empty() {
+        let b = bindings.pop() catch { NotFound { .. } => break }
+        rev.push(move b)
+    }
+    while !rev.is_empty() {
+        let b = rev.pop() catch { NotFound { .. } => break }
+        let Binding { node, kind, msg } = b
+        v.bindings.push(Binding { node: node + base, kind, msg: wrap(move msg) })
+    }
+}
+
+/// Embeds a Tier 2 WASM island whose SSR subtree is rendered with independent `data-b` anchors
+/// (starting at 1) so `bw_resume` adopts it cleanly while the surrounding page stays marker-free.
+/// Prefer `island_of` / `island_client_only` for drift-proof ergonomic bindings.
+pub fn View.island<Msg, IslandMsg>(
+    mut v: View<Msg>,
+    spec: IslandSpec,
+    ssr_body: (mut View<IslandMsg>) -> (),
+) {
+    let resume = spec.resume
+    let sub = View.new<IslandMsg>()
+    ssr_body(mut sub)
+    let inner = sub.render_html(if resume { .Resumable } else { .Static })
+    view_emit_island(mut v, spec, resume, move inner)
+}
+
+/// Embeds a resumable SSR island rendered directly by its own `init_state` and
+/// `draw` functions, preventing empty-shell flicker and SSR/client DOM drift.
+pub fn View.island_of<Msg, S, IslandMsg>(
+    mut v: View<Msg>,
+    spec: IslandSpec,
+    init_state: fn(str) -> S,
+    draw: fn(S, mut View<IslandMsg>) -> (),
+) {
+    let sub = View.new<IslandMsg>()
+    let s = init_state(spec.state)
+    draw(s, mut sub)
+    let inner = sub.render_html(.Resumable)
+    view_emit_island(mut v, spec, true, move inner)
+}
+
+/// Embeds a client-only island (no SSR resume). Renders `fallback` as static
+/// HTML until the island mounts and replaces it.
+pub fn View.island_client_only<Msg>(
+    mut v: View<Msg>,
+    spec: IslandSpec,
+    fallback: (mut View<NoMsg>) -> (),
+) {
+    let sub = View.new<NoMsg>()
+    fallback(mut sub)
+    let inner = sub.render_html(.Static)
+    view_emit_island(mut v, spec, false, move inner)
+}
+
+priv fn view_emit_island<Msg>(
+    mut v: View<Msg>,
+    spec: IslandSpec,
+    resume: bool,
+    move inner: str,
+) {
+    v.bump_tier(.Wasm)
+    v.islands.push(spec.src.clone())
+    let _ = v.open("div")
+    if !spec.class_name.is_empty() { v.attr("class", spec.class_name) }
+    v.attr("data-bw-island", spec.name)
+    v.attr("data-bw-src", spec.src)
+    v.attr("data-bw-on", spec.trigger.as_str())
+    if !spec.state.is_empty() { v.attr("data-bw-state", spec.state) }
+    if !spec.entry.is_empty() { v.attr("data-bw-entry", spec.entry) }
+    if !resume { v.attr("data-bw-mode", "mount") }
+    v.raw_html(SafeHtml.raw_trusted(move inner))
+    v.close()
+}
+
+/// Emits a streaming SSR placeholder hole that `web.stream_chunk(id, view)` fills out of order.
+pub fn View.hole<Msg>(mut v: View<Msg>, id: str, fallback: (mut View<Msg>) -> ()) {
+    v.has_holes = true
+    let _ = v.open("div")
+    v.attr("data-bw-hole", id)
+    fallback(mut v)
+    v.close()
+}
+
+/// Renders a `Cell<T, E>`: emits a streaming hole while `.Pending`, or renders `.Ready` / `.Failed`.
+pub fn View.cell<Msg: std.Storable, T, E>(
+    mut v: View<Msg>,
+    hole_id: str,
+    c: Cell<T, E>,
+    on_pending: (mut View<Msg>) -> (),
+    on_ready: (T, mut View<Msg>) -> (),
+    on_failed: (E, mut View<Msg>) -> (),
+) {
+    match c {
+        .Pending => v.hole(hole_id, on_pending),
+        .Ready(val) => on_ready(val, mut v),
+        .Failed(err) => on_failed(err, mut v),
+    }
+}
+
+/// Renders a `Cell<T, E>` inline without setting `has_holes` or emitting a `data-bw-hole` wrapper
+/// (for SPAs and client-side islands that do not use out-of-order streaming SSR).
+pub fn View.cell_inline<Msg: std.Storable, T, E>(
+    mut v: View<Msg>,
+    c: Cell<T, E>,
+    on_pending: (mut View<Msg>) -> (),
+    on_ready: (T, mut View<Msg>) -> (),
+    on_failed: (E, mut View<Msg>) -> (),
+) {
+    match c {
+        .Pending => on_pending(mut v),
+        .Ready(val) => on_ready(val, mut v),
+        .Failed(err) => on_failed(err, mut v),
+    }
+}

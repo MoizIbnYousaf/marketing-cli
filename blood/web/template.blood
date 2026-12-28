@@ -1,0 +1,83 @@
+/// Static HTML template cloning helpers (`OP_DEF_TEMPLATE` / `OP_CLONE_TEMPLATE`).
+/// Pure data (no closures or bare `fn` pointers) so `Template` and `TplSlot` stay `std.Storable`.
+namespace web
+
+/// One node inside a cloned template subtree to register under `did`.
+/// `path` holds `childNodes` indices from the cloned root (empty for the root itself).
+pub struct TplSlot {
+    pub did: u32
+    pub path: Vec<u32>
+}
+
+pub fn TplSlot.root(did: u32) -> TplSlot {
+    TplSlot { did, path: [] }
+}
+
+pub fn TplSlot.at(did: u32, path: [u32]) -> TplSlot {
+    let p: Vec<u32> = Vec.with_capacity<u32>(path.len())
+    for i in 0..path.len() { p.push(path[i]) }
+    TplSlot { did, path: move p }
+}
+
+/// Reusable static HTML template that emits `OP_DEF_TEMPLATE` once and `OP_CLONE_TEMPLATE`
+/// per instance so the browser can `cloneNode(true)` and patch only dynamic slots.
+pub struct Template {
+    pub id: u32
+    pub html: str
+    /// `childNodes` paths for dynamic descendant slots (excluding the root, which is always entry 0).
+    pub slot_paths: Vec<Vec<u32>> = []
+    /// Tracks whether `OP_DEF_TEMPLATE` has already been emitted to the current host.
+    pub defined: bool = false
+}
+
+pub fn Template.new(id: u32, html: str) -> Template {
+    Template { id, html: html.clone() }
+}
+
+/// Builds a `Template` from a static `View<NoMsg>` using `render_html(.Static)`.
+pub fn Template.from_view(id: u32, v: View<NoMsg>) -> Template {
+    Template { id, html: v.render_html(.Static) }
+}
+
+/// Registers a dynamic descendant slot path (`childNodes` indices from the cloned root)
+/// and returns its 0-based index in `slot_paths`.
+pub fn Template.add_slot(mut t: Template, path: [u32]) -> u64 {
+    let idx = t.slot_paths.len()
+    let p: Vec<u32> = Vec.with_capacity<u32>(path.len())
+    for i in 0..path.len() { p.push(path[i]) }
+    t.slot_paths.push(move p)
+    idx
+}
+
+/// Emits `OP_DEF_TEMPLATE` if this template has not been defined yet.
+pub fn Template.ensure_defined(mut t: Template, mut ops: OpBuf) {
+    if t.defined { return }
+    ops.def_template(t.id, t.html)
+    t.defined = true
+}
+
+/// Marks the template as undefined so the next `ensure_defined` or `clone_into` re-emits it
+/// (e.g. after reconnecting to a fresh host).
+pub fn Template.reset(mut t: Template) {
+    t.defined = false
+}
+
+/// Ensures the template is defined, then emits `OP_CLONE_TEMPLATE` registering `slots`.
+/// Entry 0 of `slots` should be the cloned root (`TplSlot.root(root_did)`).
+pub fn Template.clone_slots(mut t: Template, slots: [TplSlot], mut ops: OpBuf) {
+    t.ensure_defined(mut ops)
+    ops.clone_template(t.id, slots)
+}
+
+/// Ensures the template is defined, then clones it using `root_did` for the root and
+/// `slot_dids` (aligned with `t.slot_paths`) for each registered dynamic descendant slot.
+pub fn Template.clone_into(mut t: Template, root_did: u32, slot_dids: [u32], mut ops: OpBuf) {
+    t.ensure_defined(mut ops)
+    let n = if slot_dids.len() < t.slot_paths.len() { slot_dids.len() } else { t.slot_paths.len() }
+    let slots: Vec<TplSlot> = Vec.with_capacity<TplSlot>(n + 1u64)
+    slots.push(TplSlot.root(root_did))
+    for i in 0..n {
+        slots.push(TplSlot.at(slot_dids[i], t.slot_paths[i].view_of()))
+    }
+    ops.clone_template(t.id, slots.view_of())
+}

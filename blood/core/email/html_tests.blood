@@ -75,7 +75,7 @@ test "what is made safe still looks like the email" {
         ("<p title='a \"b\"'>1 < 2</p>", "<p title=\"a &quot;b&quot;\">1 &lt; 2</p>")
     ] {
         let s = safe(html, false).html
-        if s != kept { let _ = std.dbg("$html: $s", 0); assert false }
+        if s != kept { let _ = dbg("$html: $s"); assert false }
     }
     let blind = safe("<img src='https://x/y' srcset='z' alt=\"Cup\">", true)
     assert blind.html == "<img src=\"\" alt=\"Cup\" data-images-off=\"true\">"

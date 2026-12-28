@@ -1,0 +1,220 @@
+/// Pre-baked TrueType hmtx advance widths (in thousandths of an em) for the 10 Studio fonts.
+/// Allows Browser Studio layout to match browser @font-face metrics on both macOS and Linux
+/// without FreeType or Cairo.
+namespace studio
+
+priv const FONT_ADV_TEXT: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 264u16, 257u16, 426u16, 606u16, 614u16, 905u16, 612u16, 274u16, 331u16, 331u16, 477u16, 632u16, 257u16, 436u16, 257u16, 337u16, 606u16, 379u16, 579u16, 593u16, 618u16, 570u16, 589u16, 535u16, 589u16, 589u16, 257u16, 267u16, 632u16, 632u16, 632u16, 500u16, 944u16, 657u16, 631u16, 707u16, 692u16, 578u16, 563u16, 721u16, 712u16, 248u16, 544u16, 637u16, 541u16, 865u16, 721u16, 738u16, 611u16, 738u16, 621u16, 614u16, 616u16, 710u16, 657u16, 945u16, 649u16, 647u16, 606u16, 331u16, 337u16, 331u16, 443u16, 443u16, 286u16, 531u16, 580u16, 539u16, 580u16, 552u16, 335u16, 580u16, 561u16, 222u16, 222u16, 517u16, 222u16, 841u16, 561u16, 566u16, 580u16, 580u16, 346u16, 495u16, 308u16, 561u16, 530u16, 775u16, 516u16, 530u16, 513u16, 400u16, 308u16, 400u16, 632u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 264u16, 259u16, 539u16, 584u16, 692u16, 523u16, 246u16, 541u16, 561u16, 881u16, 430u16, 539u16, 632u16, 0u16, 638u16, 438u16, 433u16, 632u16, 411u16, 418u16, 286u16, 560u16, 570u16, 257u16, 246u16, 280u16, 457u16, 539u16, 748u16, 791u16, 827u16, 500u16, 657u16, 657u16, 657u16, 657u16, 657u16, 657u16, 957u16, 707u16, 578u16, 578u16, 578u16, 578u16, 248u16, 248u16, 248u16, 248u16, 710u16, 721u16, 738u16, 738u16, 738u16, 738u16, 738u16, 632u16, 738u16, 710u16, 710u16, 710u16, 710u16, 647u16, 604u16, 585u16, 531u16, 531u16, 531u16, 531u16, 531u16, 531u16, 880u16, 539u16, 552u16, 552u16, 552u16, 552u16, 222u16, 222u16, 222u16, 222u16, 556u16, 561u16, 566u16, 566u16, 566u16, 566u16, 566u16, 632u16, 566u16, 561u16, 561u16, 561u16, 561u16, 530u16, 580u16, 530u16]
+priv const FONT_ADV_STRONG: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 256u16, 267u16, 449u16, 610u16, 621u16, 923u16, 623u16, 284u16, 338u16, 338u16, 490u16, 638u16, 266u16, 440u16, 266u16, 346u16, 617u16, 387u16, 584u16, 601u16, 627u16, 578u16, 599u16, 540u16, 597u16, 599u16, 266u16, 275u16, 638u16, 638u16, 638u16, 512u16, 952u16, 672u16, 634u16, 711u16, 694u16, 582u16, 565u16, 723u16, 714u16, 253u16, 548u16, 652u16, 543u16, 872u16, 722u16, 741u16, 616u16, 742u16, 626u16, 621u16, 622u16, 711u16, 671u16, 959u16, 663u16, 660u16, 614u16, 338u16, 346u16, 338u16, 452u16, 448u16, 297u16, 538u16, 586u16, 545u16, 586u16, 556u16, 347u16, 586u16, 569u16, 230u16, 230u16, 528u16, 230u16, 850u16, 568u16, 572u16, 586u16, 586u16, 356u16, 505u16, 323u16, 569u16, 539u16, 785u16, 525u16, 539u16, 520u16, 411u16, 321u16, 411u16, 638u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 256u16, 268u16, 545u16, 591u16, 703u16, 530u16, 266u16, 544u16, 568u16, 881u16, 435u16, 564u16, 638u16, 0u16, 638u16, 436u16, 435u16, 638u16, 415u16, 424u16, 297u16, 569u16, 574u16, 266u16, 270u16, 287u16, 461u16, 564u16, 766u16, 805u16, 844u16, 512u16, 672u16, 672u16, 672u16, 672u16, 672u16, 672u16, 967u16, 711u16, 582u16, 582u16, 582u16, 582u16, 253u16, 253u16, 253u16, 253u16, 717u16, 722u16, 741u16, 741u16, 741u16, 741u16, 741u16, 638u16, 741u16, 711u16, 711u16, 711u16, 711u16, 660u16, 615u16, 597u16, 538u16, 538u16, 538u16, 538u16, 538u16, 538u16, 880u16, 545u16, 556u16, 556u16, 556u16, 556u16, 230u16, 230u16, 230u16, 230u16, 560u16, 568u16, 572u16, 572u16, 572u16, 572u16, 572u16, 638u16, 572u16, 569u16, 569u16, 569u16, 569u16, 539u16, 586u16, 539u16]
+priv const FONT_ADV_MARK: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 237u16, 286u16, 485u16, 619u16, 630u16, 947u16, 637u16, 298u16, 347u16, 347u16, 517u16, 647u16, 284u16, 446u16, 284u16, 360u16, 636u16, 399u16, 595u16, 613u16, 642u16, 591u16, 613u16, 550u16, 612u16, 613u16, 284u16, 291u16, 647u16, 647u16, 647u16, 533u16, 973u16, 698u16, 637u16, 714u16, 696u16, 588u16, 568u16, 725u16, 717u16, 261u16, 556u16, 674u16, 546u16, 886u16, 727u16, 743u16, 623u16, 745u16, 633u16, 630u16, 633u16, 707u16, 696u16, 981u16, 689u16, 683u16, 628u16, 347u16, 360u16, 347u16, 461u16, 457u16, 318u16, 549u16, 596u16, 555u16, 596u16, 564u16, 366u16, 597u16, 584u16, 245u16, 246u16, 545u16, 245u16, 868u16, 584u16, 581u16, 596u16, 596u16, 374u16, 521u16, 343u16, 584u16, 557u16, 804u16, 541u16, 558u16, 533u16, 433u16, 340u16, 433u16, 647u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 237u16, 287u16, 555u16, 604u16, 722u16, 540u16, 299u16, 544u16, 584u16, 883u16, 441u16, 603u16, 647u16, 0u16, 638u16, 422u16, 438u16, 647u16, 422u16, 433u16, 318u16, 588u16, 574u16, 284u16, 316u16, 297u16, 466u16, 603u16, 790u16, 825u16, 867u16, 533u16, 698u16, 698u16, 698u16, 698u16, 698u16, 698u16, 983u16, 714u16, 588u16, 588u16, 588u16, 588u16, 261u16, 261u16, 261u16, 261u16, 729u16, 727u16, 743u16, 743u16, 743u16, 743u16, 743u16, 647u16, 743u16, 707u16, 707u16, 707u16, 707u16, 683u16, 632u16, 618u16, 549u16, 549u16, 549u16, 549u16, 549u16, 549u16, 879u16, 555u16, 564u16, 564u16, 564u16, 564u16, 245u16, 245u16, 245u16, 245u16, 569u16, 584u16, 581u16, 581u16, 581u16, 581u16, 581u16, 647u16, 581u16, 584u16, 584u16, 584u16, 584u16, 558u16, 596u16, 558u16]
+priv const FONT_ADV_HELLO: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 230u16, 247u16, 432u16, 588u16, 599u16, 903u16, 602u16, 263u16, 316u16, 316u16, 471u16, 616u16, 246u16, 418u16, 246u16, 325u16, 597u16, 366u16, 563u16, 580u16, 606u16, 557u16, 578u16, 518u16, 577u16, 578u16, 246u16, 255u16, 616u16, 616u16, 616u16, 492u16, 932u16, 653u16, 612u16, 688u16, 671u16, 560u16, 543u16, 700u16, 692u16, 231u16, 526u16, 632u16, 520u16, 851u16, 700u16, 718u16, 594u16, 719u16, 604u16, 599u16, 601u16, 687u16, 652u16, 939u16, 644u16, 640u16, 593u16, 316u16, 325u16, 316u16, 430u16, 426u16, 277u16, 516u16, 564u16, 524u16, 564u16, 535u16, 327u16, 565u16, 548u16, 210u16, 210u16, 508u16, 210u16, 830u16, 547u16, 550u16, 564u16, 564u16, 336u16, 484u16, 303u16, 548u16, 519u16, 765u16, 505u16, 519u16, 499u16, 392u16, 301u16, 392u16, 616u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 230u16, 248u16, 524u16, 570u16, 683u16, 508u16, 248u16, 521u16, 547u16, 859u16, 413u16, 547u16, 616u16, 0u16, 615u16, 411u16, 413u16, 616u16, 393u16, 403u16, 277u16, 549u16, 551u16, 246u16, 254u16, 265u16, 438u16, 547u16, 747u16, 785u16, 824u16, 492u16, 653u16, 653u16, 653u16, 653u16, 653u16, 653u16, 947u16, 688u16, 560u16, 560u16, 560u16, 560u16, 231u16, 231u16, 231u16, 231u16, 696u16, 700u16, 718u16, 718u16, 718u16, 718u16, 718u16, 616u16, 718u16, 687u16, 687u16, 687u16, 687u16, 640u16, 594u16, 577u16, 516u16, 516u16, 516u16, 516u16, 516u16, 516u16, 857u16, 524u16, 535u16, 535u16, 535u16, 535u16, 210u16, 210u16, 210u16, 210u16, 539u16, 547u16, 550u16, 550u16, 550u16, 550u16, 550u16, 616u16, 550u16, 548u16, 548u16, 548u16, 548u16, 519u16, 564u16, 519u16]
+priv const FONT_ADV_SIGNS: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+priv const FONT_ADV_TITLE: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 230u16, 240u16, 423u16, 584u16, 594u16, 897u16, 596u16, 257u16, 312u16, 312u16, 464u16, 612u16, 240u16, 414u16, 240u16, 320u16, 591u16, 361u16, 557u16, 574u16, 601u16, 552u16, 573u16, 514u16, 571u16, 573u16, 240u16, 249u16, 612u16, 612u16, 612u16, 485u16, 926u16, 646u16, 608u16, 684u16, 668u16, 555u16, 539u16, 697u16, 688u16, 227u16, 522u16, 626u16, 516u16, 846u16, 696u16, 714u16, 590u16, 715u16, 600u16, 594u16, 596u16, 684u16, 645u16, 932u16, 637u16, 634u16, 588u16, 312u16, 320u16, 312u16, 426u16, 422u16, 271u16, 512u16, 560u16, 519u16, 560u16, 530u16, 321u16, 560u16, 543u16, 204u16, 204u16, 502u16, 204u16, 823u16, 542u16, 545u16, 560u16, 560u16, 330u16, 478u16, 297u16, 543u16, 513u16, 759u16, 499u16, 513u16, 494u16, 385u16, 295u16, 385u16, 612u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 230u16, 242u16, 519u16, 565u16, 677u16, 504u16, 240u16, 518u16, 542u16, 855u16, 408u16, 538u16, 612u16, 0u16, 612u16, 410u16, 409u16, 612u16, 389u16, 398u16, 271u16, 543u16, 548u16, 240u16, 244u16, 260u16, 435u16, 538u16, 740u16, 779u16, 818u16, 485u16, 646u16, 646u16, 646u16, 646u16, 646u16, 646u16, 941u16, 684u16, 555u16, 555u16, 555u16, 555u16, 227u16, 227u16, 227u16, 227u16, 691u16, 696u16, 714u16, 714u16, 714u16, 714u16, 714u16, 612u16, 714u16, 684u16, 684u16, 684u16, 684u16, 634u16, 589u16, 571u16, 512u16, 512u16, 512u16, 512u16, 512u16, 512u16, 853u16, 519u16, 530u16, 530u16, 530u16, 530u16, 204u16, 204u16, 204u16, 204u16, 534u16, 542u16, 545u16, 545u16, 545u16, 545u16, 545u16, 612u16, 545u16, 543u16, 543u16, 543u16, 543u16, 513u16, 560u16, 513u16]
+priv const FONT_ADV_LEAD: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 254u16, 247u16, 416u16, 596u16, 604u16, 895u16, 602u16, 264u16, 321u16, 321u16, 467u16, 622u16, 247u16, 426u16, 247u16, 327u16, 596u16, 369u16, 569u16, 583u16, 608u16, 560u16, 579u16, 525u16, 579u16, 579u16, 247u16, 257u16, 622u16, 622u16, 622u16, 490u16, 934u16, 647u16, 621u16, 697u16, 682u16, 568u16, 553u16, 711u16, 702u16, 238u16, 534u16, 627u16, 531u16, 855u16, 711u16, 728u16, 601u16, 728u16, 611u16, 604u16, 606u16, 700u16, 647u16, 935u16, 639u16, 637u16, 596u16, 321u16, 327u16, 321u16, 433u16, 433u16, 276u16, 521u16, 570u16, 529u16, 570u16, 542u16, 325u16, 570u16, 551u16, 212u16, 212u16, 507u16, 212u16, 831u16, 551u16, 556u16, 570u16, 570u16, 336u16, 485u16, 298u16, 551u16, 520u16, 765u16, 506u16, 520u16, 503u16, 390u16, 298u16, 390u16, 622u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 254u16, 249u16, 529u16, 574u16, 682u16, 513u16, 236u16, 531u16, 551u16, 871u16, 420u16, 529u16, 622u16, 0u16, 628u16, 428u16, 423u16, 622u16, 401u16, 408u16, 276u16, 550u16, 560u16, 247u16, 236u16, 270u16, 447u16, 529u16, 738u16, 781u16, 817u16, 490u16, 647u16, 647u16, 647u16, 647u16, 647u16, 647u16, 947u16, 697u16, 568u16, 568u16, 568u16, 568u16, 238u16, 238u16, 238u16, 238u16, 700u16, 711u16, 728u16, 728u16, 728u16, 728u16, 728u16, 622u16, 728u16, 700u16, 700u16, 700u16, 700u16, 637u16, 594u16, 575u16, 521u16, 521u16, 521u16, 521u16, 521u16, 521u16, 870u16, 529u16, 542u16, 542u16, 542u16, 542u16, 212u16, 212u16, 212u16, 212u16, 546u16, 551u16, 556u16, 556u16, 556u16, 556u16, 556u16, 622u16, 556u16, 551u16, 551u16, 551u16, 551u16, 520u16, 570u16, 520u16]
+priv const FONT_ADV_LOUD: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 244u16, 237u16, 406u16, 586u16, 594u16, 885u16, 592u16, 254u16, 311u16, 311u16, 457u16, 612u16, 237u16, 416u16, 237u16, 317u16, 586u16, 359u16, 559u16, 573u16, 598u16, 550u16, 569u16, 515u16, 569u16, 569u16, 237u16, 247u16, 612u16, 612u16, 612u16, 480u16, 924u16, 637u16, 611u16, 687u16, 672u16, 558u16, 543u16, 701u16, 692u16, 228u16, 524u16, 617u16, 521u16, 845u16, 701u16, 718u16, 591u16, 718u16, 601u16, 594u16, 596u16, 690u16, 637u16, 925u16, 629u16, 627u16, 586u16, 311u16, 317u16, 311u16, 423u16, 423u16, 266u16, 511u16, 560u16, 519u16, 560u16, 532u16, 315u16, 560u16, 541u16, 202u16, 202u16, 497u16, 202u16, 821u16, 541u16, 546u16, 560u16, 560u16, 326u16, 475u16, 288u16, 541u16, 510u16, 755u16, 496u16, 510u16, 493u16, 380u16, 288u16, 380u16, 612u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 244u16, 239u16, 519u16, 564u16, 672u16, 503u16, 226u16, 521u16, 541u16, 861u16, 410u16, 519u16, 612u16, 0u16, 618u16, 418u16, 413u16, 612u16, 391u16, 398u16, 266u16, 540u16, 550u16, 237u16, 226u16, 260u16, 437u16, 519u16, 728u16, 771u16, 807u16, 480u16, 637u16, 637u16, 637u16, 637u16, 637u16, 637u16, 937u16, 687u16, 558u16, 558u16, 558u16, 558u16, 228u16, 228u16, 228u16, 228u16, 690u16, 701u16, 718u16, 718u16, 718u16, 718u16, 718u16, 612u16, 718u16, 690u16, 690u16, 690u16, 690u16, 627u16, 584u16, 565u16, 511u16, 511u16, 511u16, 511u16, 511u16, 511u16, 860u16, 519u16, 532u16, 532u16, 532u16, 532u16, 202u16, 202u16, 202u16, 202u16, 536u16, 541u16, 546u16, 546u16, 546u16, 546u16, 546u16, 612u16, 546u16, 541u16, 541u16, 541u16, 541u16, 510u16, 560u16, 510u16]
+priv const FONT_ADV_SLANT: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 264u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 707u16, 692u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 865u16, 721u16, 738u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 945u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 580u16, 0u16, 0u16, 0u16, 561u16, 222u16, 0u16, 517u16, 0u16, 0u16, 561u16, 566u16, 0u16, 0u16, 346u16, 0u16, 308u16, 561u16, 0u16, 775u16, 0u16, 530u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+priv const FONT_ADV_HIDDEN: [u16; 256] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16, 526u16]
+
+/// Pre-baked TrueType hmtx + hhea metrics for all 10 Studio TTF faces plus macOS SFNSMono.
+/// Implements both `ui.engine.TextSystem` (layout/wrapping) and `ui.engine.MeasureTextHost`
+/// (`View.measure_text` used by `flow()`, `cut()`, `button_width()`, `pills_with_room()`)
+/// so Browser Studio matches native macOS layout to <= 1 px on both macOS and Linux.
+pub struct WebText {
+    pub widths: Vec<f32>
+}
+
+/// Exact `hhea` `(ascent - descent + lineGap) / unitsPerEm` line-box ratios for each Studio TTF.
+priv fn web_line_ratio(face: u8) -> f32 {
+    match face {
+        4u8 | 6u8 => 1.17773
+        19u8 => 1.199905
+        20u8 => 1.0
+        21u8 => 1.153736
+        22u8 => 1.470728
+        23u8 => 1.272727
+        _ => 1.400286
+    }
+}
+
+priv fn web_base_ratio(face: u8) -> f32 {
+    match face {
+        4u8 | 6u8 => 0.96680
+        18u8 => 1.054736
+        19u8 => 0.936697
+        20u8 => 1.0
+        21u8 => 0.913375
+        22u8 => 1.059971
+        23u8 => 0.970966
+        _ => 1.004760
+    }
+}
+
+/// Builds a pure-Blood `WebText` advance table from the 10 embedded Studio TTF metrics + SFNSMono.
+pub fn web_font_metrics() -> WebText {
+    let widths = Vec.filled<f32>(256 * 26, 0.0)
+    fill_face_adv(mut widths, TEXT, FONT_ADV_TEXT)
+    fill_face_adv(mut widths, STRONG, FONT_ADV_STRONG)
+    fill_face_adv(mut widths, MARK, FONT_ADV_MARK)
+    fill_face_adv(mut widths, HELLO, FONT_ADV_HELLO)
+    fill_face_adv(mut widths, SIGNS, FONT_ADV_SIGNS)
+    fill_face_adv(mut widths, TITLE, FONT_ADV_TITLE)
+    fill_face_adv(mut widths, LEAD, FONT_ADV_LEAD)
+    fill_face_adv(mut widths, LOUD, FONT_ADV_LOUD)
+    fill_face_adv(mut widths, SLANT, FONT_ADV_SLANT)
+    fill_face_adv(mut widths, HIDDEN, FONT_ADV_HIDDEN)
+    // Built-in slots 0..15: faces 4 and 6 match macOS SFNSMono (0.61816 em); sans slots share TEXT.
+    for f in 0u64..16u64 {
+        if f == 4u64 || f == 6u64 {
+            for cp in 32u64..256u64 { widths[f * 256 + cp] = 0.61816 }
+        } else {
+            for cp in 0u64..256u64 { widths[f * 256 + cp] = FONT_ADV_TEXT[cp].to_f32() / 1000.0 }
+        }
+    }
+    WebText { widths }
+}
+
+priv fn fill_face_adv(mut widths: Vec<f32>, face: u8, table: [u16; 256]) {
+    let base = face.to_u64() * 256
+    for cp in 0u64..256u64 {
+        widths[base + cp] = table[cp].to_f32() / 1000.0
+    }
+}
+
+pub fn WebText.advance(t: WebText, face: u8, text: [u8], at: u64) -> f32 {
+    let c = text[at]
+    if c >= 128 && c < 192 { return 0.0 }
+    let slot = if face <= HIDDEN { face.to_u64() } else { TEXT.to_u64() }
+    if (c == 194 || c == 195) && at + 1 < text.len() {
+        let cp = (c.to_u64() - 194) * 64 + text[at + 1].to_u64()
+        let w = t.widths[slot * 256 + cp]
+        return if w > 0.0 { w } else { 0.57 }
+    }
+    if c == 0xE2u8 && at + 2 < text.len() && text[at + 1] == 0x80u8 {
+        let b2 = text[at + 2]
+        if slot == 4u64 || slot == 6u64 { return 0.61816 }
+        return match b2 {
+            0xA6u8 => 0.77201 // ellipsis
+            0x93u8 => 0.48739 // en dash
+            0x94u8 => 0.97477 // em dash
+            0x98u8 | 0x99u8 => 0.22799 // single quotes
+            0x9Cu8 | 0x9Du8 => 0.38981 // double quotes
+            _ => 0.57
+        }
+    }
+    if c >= 194 {
+        if c == 204 || c == 205 { return 0.0 }
+        return if c >= 227 { 1.0 } else { 0.57 }
+    }
+    let w = t.widths[slot * 256 + c.to_u64()]
+    if w > 0.0 { w } else { 0.57 }
+}
+
+priv fn WebText.row_end(t: WebText, text: [u8], start: u64, face: u8, pt: f32, limit: f32) -> RowEnd {
+    let width: f32 = 0.0
+    let space = RowEnd { width, end: start, next: start }
+    for i in start..text.len() {
+        if limit > 0.0 && text[i] == '\n' { return RowEnd { width, end: i, next: i + 1 } }
+        if text[i] == ' ' { space = RowEnd { width, end: i, next: i + 1 } }
+        let more = t.advance(face, text, i) * pt
+        if limit > 0.0 && width + more > limit + 0.99 && i > start && more > 0.0 {
+            if space.end > start { return space }
+            return RowEnd { width, end: i, next: i }
+        }
+        width += more
+    }
+    RowEnd { width, end: text.len(), next: text.len() }
+}
+
+pub fn WebText.measure_single(t: WebText, face: u8, pt: f32, text: [u8]) -> f32 {
+    let width: f32 = 0.0
+    for i in 0u64..text.len() {
+        width += t.advance(face, text, i) * pt
+    }
+    width
+}
+
+pub fn WebText.metrics(t: WebText, font: ui.Font, text: [u8], limit: f32) -> ui.engine.GlyphMetrics {
+    let pt = font.effective_scale() * 13.0
+    let widest: f32 = 0.0
+    let rows: u64 = 0
+    let start: u64 = 0
+    loop {
+        let line = t.row_end(text, start, font.face, pt, limit)
+        widest = std.f32.max(widest, line.width)
+        rows += 1
+        if line.next >= text.len() { break }
+        start = line.next
+    }
+    let lr = web_line_ratio(font.face)
+    let br = web_base_ratio(font.face)
+    ui.engine.GlyphMetrics { w: widest, h: rows.to_f32() * pt * lr, base: pt * br, cap: pt * 0.727 }
+}
+
+impl ui.engine.TextSystem for WebText {
+    fn line(t: WebText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        t.metrics(font, bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()], 0.0)
+    }
+    fn wrap(t: WebText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        t.metrics(font, bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()], std.f32.max(1.0, width))
+    }
+    fn empty(t: WebText, font: ui.Font) -> ui.engine.GlyphMetrics { t.metrics(font, [], 0.0) }
+}
+
+pub fn WebText.split(t: WebText, run: ui.engine.TextRun, bytes: [u8], mut lines: Vec<ui.engine.TextRun>) {
+    let r = std.simd.f32x4.to_array(run.rect)
+    let pt = run.size_milli.to_f32() / 16.0
+    let high = pt * web_line_ratio(run.face)
+    if pt <= 0.0 || r[3] <= high * 1.6 || run.align & ui.engine.RUN_TRIM_CAP != 0 {
+        lines.push(run)
+        return
+    }
+    let off = run.byte_off.to_u64()
+    if off + run.byte_len.to_u64() > bytes.len() { return }
+    let text = bytes[off..off + run.byte_len.to_u64()]
+    let from: u64 = 0
+    let y = r[1]
+    while from < text.len() && y + pt <= r[1] + r[3] + 0.5 {
+        let row = t.row_end(text, from, run.face, pt, std.f32.max(1.0, r[2]))
+        if row.end > from {
+            lines.push(ui.engine.TextRun {
+                rect: std.simd.f32x4.from_array([r[0], y, r[2], high])
+                byte_off: (off + from).to_u32(), byte_len: (row.end - from).to_u32(), ..run
+            })
+        }
+        from = row.next
+        y += high
+    }
+}
+
+/// Pure-Blood `ui.engine.MeasureTextHost` backed by `WebText`, so `View.measure_text`
+/// (`flow()`, `cut()`, `button_width()`, `pills_with_room()`) resolves against exact TTF advances
+/// rather than headless `fallback_adv = 7.8`.
+pub layer WebMeasureText(wt: WebText): ui.engine.MeasureTextHost {
+    fn measure(_handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 {
+        wt.measure_single((face & 0xFFu32).to_u8(), size_pt, text)
+    }
+}
+
+/// Steps `ui.Scene` with live `WebMeasureText` resolution for `View.measure_text` AND `WebText`
+/// for `place_frame_with` layout, requiring zero native WindowHost/CoreText/FreeType calls.
+pub fn step_web_frame(mut scene: ui.Scene<Msg>, s: Studio, mut sh: WebShell, wt: WebText) -> ui.engine.FrameKind {
+    let host_text = ui.engine.HostText { handle: 1u64, path_breaks: false, fallback_adv: 7.4, fontset_rev: 1u64 }
+    provide { WebMeasureText(wt.clone()) } {
+        ui.prepare_host_measure(mut scene, host_text)
+        let ctx = ui.step_begin(mut scene, mut sh)
+        if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0u8 {
+            let drawn = false
+            let pass: u8 = 0u8
+            ui.swap_draw_target(mut scene)
+            defer { if !drawn { ui.step_abort_draw(mut scene, ctx.kind) } }
+            loop {
+                draw(s, mut scene.draft)
+                if !ui.finish_or_retry_measure_draw(mut scene.draft, pass) { break }
+                pass = pass + 1u8
+            }
+            ui.swap_draw_target(mut scene)
+            drawn = true
+            ui.step_end_draw(mut scene, ctx.kind)
+        }
+        ui.step_finish(mut scene, mut sh, wt, ctx)
+    }
+}

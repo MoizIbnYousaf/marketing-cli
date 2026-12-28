@@ -178,7 +178,7 @@ pub layer Listens: http.SseHub needs { http.SseHub, Near, server.live.Audience }
     /// The server would write them into a stream of its own kind, see [[server.live.next]].
     fn drain_pending() -> Vec<http.SseDelivery> { server.live.Audience.bring(http.SseHub.drain_pending()); [] }
     fn subscriber_count(topic: str) -> u64 { http.SseHub.subscriber_count(topic) + (if Near.is_there() && !Near.is_closed() { 1 } else { 0 }) }
-    fn claim_reactor(reactor_id: u64) -> bool { http.SseHub.claim_reactor(reactor_id) }
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool { http.SseHub.claim_reactor(reactor_id, move wake) }
     fn release_reactor(reactor_id: u64) { http.SseHub.release_reactor(reactor_id) }
 }
 

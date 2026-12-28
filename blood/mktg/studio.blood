@@ -21,8 +21,11 @@ struct Env { @std.Json(rename: "STUDIO_PORT") port: str }
 struct Urls { dashboard: str, api: str }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
+struct EntryWays { browser: str, terminal: str, rex_block: str, cli: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct Answer {
-    mode: str, binary: str, version: str, argv: Vec<str>, env: Env, urls: Urls, exit_code: Option<u8> = .None
+    mode: str, binary: str, version: str, argv: Vec<str>, env: Env, urls: Urls, entry_ways: EntryWays, exit_code: Option<u8> = .None
     @std.Json(omit_empty) shown: Option<bool> = .None
     @std.Json(omit_empty) already: Option<bool> = .None
     @std.Json(omit_empty) notes: Option<Vec<str>> = .None
@@ -57,7 +60,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
     let port = if port_override is .Some(p) { "$p" } else { std.sys.Env.var("STUDIO_PORT") ?? "$USUAL" }
     let a = Answer {
         mode: "preview", binary: if found is .Some(f) { f.binary.clone() } else { "mktg-studio" }, version: if found is .Some(f) { version(f) } else { "unresolved" }
-        argv: words.clone(), env: Env { port: port.clone() }, urls: at(port)
+        argv: words.clone(), env: Env { port: port.clone() }, urls: at(port), entry_ways: ways_at(port)
     }
     if s.dry {
         let start: Vec<str> = if found is .Some(f) { f.start.clone() } else { ["mktg-studio"] }
@@ -77,6 +80,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
         a.mode = "open"
         a.env = Env { port: "${o.port}" }
         a.urls = at("${o.port}")
+        a.entry_ways = ways_at("${o.port}")
         a.shown = .Some(o.shown)
         a.already = .Some(o.already)
         take_role(s.cwd, cleaned)
@@ -141,6 +145,14 @@ priv fn without_port_flag(args: Vec<str>) -> Vec<str> {
 
 priv fn answer(a: Answer, s: mktg.call.Shared) -> mktg.shell.Next fails { core.Refusal } { .Say(mktg.output.done(.{ json: std.json.encode(a) }, s)?) }
 priv fn at(port: str) -> Urls { Urls { dashboard: "http://localhost:$port", api: "http://localhost:$port" } }
+priv fn ways_at(port: str) -> EntryWays {
+    EntryWays {
+        browser: "http://localhost:$port",
+        terminal: "mktg studio --rex",
+        rex_block: "com.moiz.mktg.studio",
+        cli: "mktg studio do --list --json",
+    }
+}
 
 priv fn preview_text(a: Answer, start: Vec<str>, s: mktg.call.Shared) -> str {
     let words = if a.argv.len() == 0 { "(no args)" } else { std.text.join(a.argv, " ") }

@@ -177,6 +177,6 @@ priv fn of_picture(video: Option<Picture>, faststart: Option<bool>) -> Vec<Check
         failed("even-dimensions", v.width % 2 == 0 && v.height % 2 == 0, if there { "${v.width}x${v.height}" } else { none })
         warned("fps-limit", v.fps is .Some(n) && n <= 60.05, "fps=${if v.fps is .Some(n) { ground.js.float_text(n) } else { "unknown" }} (max 60)")
         warned("bt709-color-tags", v.color_space == .Some(TV) && v.color_primaries == .Some(TV) && v.color_transfer == .Some(TV)
-            "color_space=${v.color_space ?? "unset"}, color_primaries=${v.color_primaries ?? "unset"}, transfer=${v.color_transfer ?? "unset"}")
+            "color_space=${v.color_space.clone() ?? "unset"}, color_primaries=${v.color_primaries.clone() ?? "unset"}, transfer=${v.color_transfer.clone() ?? "unset"}")
     ]
 }

@@ -6,7 +6,7 @@ test "Plan.check_full persists scope-matched snapshots, degrades gracefully when
         defer std.r#test.TempDir.close_quiet(move tmp)
         let web = "${tmp.path()}/web.json"
         let env = std.sys.EnvMap.from([("MKTG_BROWSER", "none")])?
-        provide { std.sys.Env.Fixed(env), core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
+        provide { std.sys.Clock.Test, std.sys.Env.Fixed(env), core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
             let root = core.Place.root()
             let links = std.text.join(["<a href=\"/p$i\">P$i</a>" for i in 1..=6u64], " ")
             let pages1: Vec<(str, str)> = [("/", html("Harbor Coffee Roasters Home", links))]
@@ -28,7 +28,7 @@ test "Plan.check_full persists scope-matched snapshots, degrades gracefully when
                 pages2.push(("/p$i", html("Harbor Coffee Product $i", "Fresh batch $i").replace("</head>", "<meta name=\"robots\" content=\"noindex\"></head>").replace("the oven", "roaster $i")))
             }
             ground.files.write_whole(web, site(pages2))?
-            std.sys.Clock.sleep(std.time.millis(5))
+            std.sys.Clock.TestControl.advance(std.time.millis(5))
             let second = plan.check_full(root, .{ strict: true, rendered: true }, { _a, _b => () })?
             assert second.regressions.status == "compared"
             assert second.regressions.regressions.any({ r => r.kind == "mass-accidental-noindex" && r.count == 5 })

@@ -110,11 +110,11 @@ pub fn a_piece(s: Studio, mut v: ui.View<Msg>, name: str, p: core.teardown.Shown
         v.stack("shot", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             let shape = v.style(ui.Style { bg: .Some(look.paper), radius: 8.0, clip_children: true })
             if is_words {
-                in_column(mut v, "words", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 18.0, right: 16.0, bottom: 22.0 } }) { mut v => clamped(mut v, "is", p.title, 7, Letters { face: LEAD, pt: 17.0, line: 23.0 }, wide - 32.0, look.ink) }
+                v.col( "words", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 18.0, right: 16.0, bottom: 22.0 } }) { mut v => clamped(mut v, "is", p.title, 7, Letters { face: LEAD, pt: 17.0, line: 23.0 }, wide - 32.0, look.ink) }
             } else {
                 // Its room is there before it is.
                 let (high, size, id) = if s.picture_of(name, p.id) is .Some(is) && is.w > 0.0 { let (high, size) = cropped(is, wide); (high, size, is.id) } else { (LEAST_SHOT, ui.Size { w: wide, h: LEAST_SHOT }, ui.ImageId.none()) }
-                in_column(mut v, "picture", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high), align: .Center }) { mut v => v.image("is", size, id) }
+                v.col( "picture", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high), align: .Center }) { mut v => v.image("is", size, id) }
             }
             v.rect("edge", ui.Box { style: v.style(ui.Style { border: .Some(look.line), hover_border: .Some(look.line_strong), border_w: 1.0, radius: 8.0, inherit_hover: true }), w: .Fill, h: .Fill })
             v.decorative()
@@ -174,12 +174,12 @@ pub fn piece_over(s: Studio, mut v: ui.View<Msg>, one: OpenPiece) {
                 let picture = ui.Box { style: ground, w: .Fixed(left), h: .Fixed(if is_narrow { shot_high } else { std.f32.max(shot_high, std.f32.max(high, tall)) }), align: .Center, justify: .Center }
                 let says = ui.Box { w: .Fixed(right), h: .Fixed(if is_narrow { high } else { std.f32.max(high, tall) }), gap: 12.0, pad: ui.Insets.all(pad) }
                 if is_narrow {
-                    if has_picture { in_column(mut v, "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
-                    in_column(mut v, "says", says) { mut v => piece_says(s, mut v, p, from, room) }
+                    if has_picture { v.col( "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
+                    v.col( "says", says) { mut v => piece_says(s, mut v, p, from, room) }
                 } else {
-                    in_row(mut v, "both", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        if has_picture { in_column(mut v, "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
-                        in_column(mut v, "says", says) { mut v => piece_says(s, mut v, p, from, room) }
+                    v.row( "both", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        if has_picture { v.col( "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
+                        v.col( "says", says) { mut v => piece_says(s, mut v, p, from, room) }
                     }
                 }
             }

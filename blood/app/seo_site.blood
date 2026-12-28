@@ -28,7 +28,7 @@ pub fn site_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
         for (id, name) in LEVELS {
             let here = [i for i in 0..n if health.faults[i].level == id]
             if here.is_empty() { continue }
-            in_column(mut v, id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.col( id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 level(mut v, look, "level", name, 16.0, id == "stops")
                 up_to_many(s, mut v, "faults-$id", here.len()) { mut v, i => a_fault(s, mut v, now, health.faults[here[i]], room) }
             }
@@ -56,11 +56,11 @@ priv fn regression_banner(mut v: ui.View<Msg>, look: Look, regressions: Vec<SeoR
     let heading = "${many(regressions.len(), "audit regression")} since last check"
 
     v.spacer("before-regressions", .Fill, .Fixed(16.0))
-    in_row(mut v, "regressions", ui.Box { style: v.style(ui.Style { bg: .Some(bg), border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true }), w: .Fill, h: .Hug }) { mut v =>
+    v.row( "regressions", ui.Box { style: v.style(ui.Style { bg: .Some(bg), border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true }), w: .Fill, h: .Hug }) { mut v =>
         v.describe(0u8, heading)
         v.rect("stripe", ui.Box { style: v.style(ui.Style { bg: .Some(accent) }), w: .Fixed(4.0), h: .Fill })
-        in_column(mut v, "body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
-            in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col( "body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+            v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 words(mut v, "title", heading, STRONG, 14.0, accent)
             }
             for i in 0..regressions.len() {
@@ -73,8 +73,8 @@ priv fn regression_banner(mut v: ui.View<Msg>, look: Look, regressions: Vec<SeoR
                     hex(if is_day { 0xFEF3C7 } else { 0x3A2C13 })
                 }
                 let kind_tag = "${r.kind_label()} (${count(r.count)})"
-                in_column(mut v, "reg-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                    in_row(mut v, "tag", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.col( "reg-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.row( "tag", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                         words(mut v, "is", kind_tag, STRONG, 11.5, pill_ink)
                     }
                     if !r.summary.trim().is_empty() { flow(mut v, "sum", [Bit { text: r.summary.trim(), ink: look.ink }], inner, 13.0, LINE) }
@@ -135,7 +135,7 @@ priv fn crawled_pages_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) 
                 border: .Some(if is_on { look.line_strong } else { look.line })
                 border_w: 1.0
             })
-            in_row(mut v, "filter-$key", ui.Box { style: pill, w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.row( "filter-$key", ui.Box { style: pill, w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.on_click(.Choose { what: PAGE_FILTER_KEY, text: key.clone() })
                 v.describe(if is_on { ui.SELECTED } else { 0u8 }, "Filter pages: $text")
                 words(mut v, "is", text, if is_on { STRONG } else { TEXT }, 12.5, if is_on { look.ink } else { look.ink_2 })
@@ -195,30 +195,30 @@ priv fn a_crawled_page(mut v: ui.View<Msg>, look: Look, p: SeoPageRow, idx: u64,
     }
     let meta_line = std.text.join(meta, " · ")
 
-    in_column(mut v, "crawled-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col( "crawled-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.describe(0u8, "HTTP $status_text $path, $meta_line${if p.js_gap { ", JS gap" } else { "" }}${if !p.indexable { ", noindex" } else { "" }}${if !cwv.is_empty() { ", $cwv" } else { "" }}")
-        in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: PAGE_ROW - 1.0, gap: 3.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
-            in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                in_row(mut v, "st", ui.Box { style: v.style(ui.Style { bg: .Some(st_bg), radius: 6.0 }), w: .Fixed(38.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+        v.col( "in", ui.Box { w: .Fill, h: .Hug, min_h: PAGE_ROW - 1.0, gap: 3.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            v.row( "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.row( "st", ui.Box { style: v.style(ui.Style { bg: .Some(st_bg), radius: 6.0 }), w: .Fixed(38.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
                     words(mut v, "is", status_text, STRONG, 11.5, st_ink)
                 }
                 away(mut v, "path", path, p.url, path_w, STRONG, 13.5, look.ink)
                 v.space()
                 if show_pills {
                     if !cwv.is_empty() {
-                        in_row(mut v, "cwv", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(cwv_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.row( "cwv", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(cwv_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                             words(mut v, "is", cwv, STRONG, 11.0, cwv_ink)
                         }
                     }
                     if p.js_gap {
                         let js_bg = hex(if is_day { 0xFEF3C7 } else { 0x332712 })
                         let js_ink = hex(if is_day { 0x92400E } else { 0xFBBF24 })
-                        in_row(mut v, "js-gap", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(js_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.row( "js-gap", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(js_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                             words(mut v, "is", "JS gap", STRONG, 11.0, js_ink)
                         }
                     }
                     if !p.indexable {
-                        in_row(mut v, "noindex", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.row( "noindex", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                             words(mut v, "is", "Noindex", STRONG, 11.0, look.ink_3)
                         }
                     }
@@ -249,8 +249,8 @@ priv fn a_fault(s: Studio, mut v: ui.View<Msg>, now: Seo, fault: Fault, room: f3
             rows_apart(s, mut v, "pages-${fault.id}", fault.pages.len(), 5, PAGE_LINE, 10.0) { mut v, i =>
                 let one = fault.pages[i]
                 let more = fitted(mut v, one.more ?? "", room * 0.6, TEXT, 13.0)
-                in_column(mut v, "page-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(PAGE_LINE - 1.0), gap: 16.0, align: .Center }) { mut v =>
+                v.col( "page-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.row( "in", ui.Box { w: .Fill, h: .Fixed(PAGE_LINE - 1.0), gap: 16.0, align: .Center }) { mut v =>
                         away(mut v, "name", path_of(one.address), one.address, room - 16.0 - v.measure_text(more, ui.Font.sized(13.0, TEXT)), TEXT, 14.0, look.ink)
                         v.space()
                         if !more.is_empty() { words(mut v, "more", more, TEXT, 13.0, look.ink_3) }
@@ -342,16 +342,16 @@ priv fn compared(s: Studio, mut v: ui.View<Msg>, now: Seo, sides: Sides, room: f
     let (left, numbers) = (room - 32.0, wide[1] + wide[2] + wide[3])
     if is_small || wide[0] + numbers > left { wide[0] = std.f32.max(left - numbers, 60.0) }
         else { let share = left / (wide[0] + numbers); for one in mut wide { one = one * share } }
-    in_column(mut v, "table", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        in_row(mut v, "heads", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
-            in_row(mut v, "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => words(mut v, "is", "Site", TEXT, 13.0, look.ink_3) }
+    v.col( "table", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row( "heads", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
+            v.row( "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => words(mut v, "is", "Site", TEXT, 13.0, look.ink_3) }
             for n in 0..HEADS.len() { cell(mut v, HEADS[n], HEADS[n], wide[n + 1], gap, TEXT, 13.0, look.ink_3) }
         }
         line(mut v, "under", look)
         for i in 0..all.len() {
             let face = if i == 0 { STRONG } else { TEXT }
-            in_row(mut v, "site-$i", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
-                in_row(mut v, "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => cut(mut v, "is", if i == 0 { "You" } else { all[i].site }, wide[0], face, 14.0, look.ink) }
+            v.row( "site-$i", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
+                v.row( "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => cut(mut v, "is", if i == 0 { "You" } else { all[i].site }, wide[0], face, 14.0, look.ink) }
                 for n in 0..HEADS.len() { cell(mut v, HEADS[n], known[i][n] ?? "Not known", wide[n + 1], gap, face, 14.0, if known[i][n] is .Some(_) { look.ink } else { look.ink_3 }) }
                 if i > 0 { more_button(mut v, look, "beside", all[i].site) }
             }
@@ -369,8 +369,8 @@ priv fn widest(mut v: ui.View<Msg>, text: str, is_word: bool, face: u8, pt: f32)
 /// Words at the right of a column, on as many lines as they need.
 priv fn cell(mut v: ui.View<Msg>, key: str, text: str, wide: f32, gap: f32, face: u8, pt: f32, ink: ui.Color) {
     let lines = said_lines(text, [], wide - gap + 0.5, .None) { t, _ => v.measure_text(t, ui.Font.sized(pt, face)) }
-    in_column(mut v, key, ui.Box { w: .Fixed(wide), h: .Hug, align: .End, pad: ui.Insets.xy(0.0, if lines.len() > 1 { 9.0 } else { 0.0 }) }) { mut v =>
-        for i in 0..lines.len() { in_row(mut v, "line-$i", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => for one in lines[i] { words(mut v, "is", one.text, face, pt, ink) } } }
+    v.col( key, ui.Box { w: .Fixed(wide), h: .Hug, align: .End, pad: ui.Insets.xy(0.0, if lines.len() > 1 { 9.0 } else { 0.0 }) }) { mut v =>
+        for i in 0..lines.len() { v.row( "line-$i", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => for one in lines[i] { words(mut v, "is", one.text, face, pt, ink) } } }
     }
 }
 const HEADS: [str; 3] = ["Searches", "Visits a month", "Sites that link"]
@@ -410,11 +410,11 @@ priv fn indexnow_setup_card(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32)
     let note = "Notify Bing, Yandex, and Yep immediately when your pages change. Free with a host-verified key file."
 
     part(mut v, look, "indexnow", "IndexNow", [quiet(look, note)], .Nothing, room) { mut v =>
-        in_column(mut v, "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+        v.col( "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
             v.describe(0u8, "IndexNow $status_label for $display_host, $submitted")
             if room >= 380.0 {
-                in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                    in_row(mut v, "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.row( "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.row( "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                         dot(mut v, look, sig)
                         words(mut v, "lbl", status_label, STRONG, 14.0, look.ink)
                     }
@@ -422,7 +422,7 @@ priv fn indexnow_setup_card(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32)
                     words(mut v, "submitted", submitted, TEXT, 13.0, look.ink_3)
                 }
             } else {
-                in_row(mut v, "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.row( "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                     dot(mut v, look, sig)
                     words(mut v, "lbl", status_label, STRONG, 14.0, look.ink)
                 }
@@ -431,7 +431,7 @@ priv fn indexnow_setup_card(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32)
             if !display_host.is_empty() {
                 one_line(mut v, "host") { mut v => cut(mut v, "is", "Host: $display_host", std.f32.max(60.0, room - 32.0), TEXT, 13.0, look.ink_3) }
             }
-            in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row( "do", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 do_button(s, mut v, "indexnow-check", "Check IndexNow", false, check_act)
             }
         }
