@@ -30,7 +30,7 @@ pub extern service VideoDeck {
     fn take_frame(mut dims: [u32], mut into: [u8]) -> bool = "studio_video_take_frame"
     fn take_pb(mut dims: [u32]) -> u64 = "studio_video_take_pb"
     fn release_pb(pb: u64) = "studio_video_release_pb"
-    fn write_rex_frame(rex_handle: u64, mode: i32, mut dims: [u32], mut out_name: [u8]) -> u64 = "studio_video_write_rex_frame"
+    fn write_rex_frame(rex_handle: u64, mode: i32, target_w: u32, target_h: u32, mut dims: [u32], mut out_name: [u8]) -> u64 = "studio_video_write_rex_frame"
     fn take_waveform(mut out: [u8], mut meta: [u32]) -> u64 = "studio_video_take_waveform"
     fn take_storyboard(mut out: [u8], mut meta: [u32]) -> u64 = "studio_video_take_storyboard"
     fn prewarm(path: [u8]) = "studio_video_prewarm"
@@ -161,17 +161,19 @@ pub struct VideoSync {
 }
 
 /// Chooses decoded texture bounds and frame rate based on display mode and measured `q=0` ACK RTT.
+/// Uses symmetric longest-edge caps so 9:16 portrait Reels decode at full crisp height (e.g. 540x960)
+/// instead of being crushed by landscape-only height caps.
 pub fn video_quality_for(host: VideoHost, rtt_ms: u64) -> VideoQuality {
     match host {
-        .Native => VideoQuality { max_w: 1280, max_h: 720, max_fps: 60 }
+        .Native => VideoQuality { max_w: 1280, max_h: 1280, max_fps: 60 }
         .LocalRex => {
-            if rtt_ms > 40 { VideoQuality { max_w: 480, max_h: 270, max_fps: 10 } }
-            else if rtt_ms >= 10 { VideoQuality { max_w: 640, max_h: 360, max_fps: 15 } }
-            else { VideoQuality { max_w: 960, max_h: 540, max_fps: 30 } }
+            if rtt_ms > 40 { VideoQuality { max_w: 480, max_h: 480, max_fps: 10 } }
+            else if rtt_ms >= 20 { VideoQuality { max_w: 640, max_h: 640, max_fps: 15 } }
+            else { VideoQuality { max_w: 960, max_h: 960, max_fps: 30 } }
         }
         .RemoteRex => {
-            if rtt_ms > 40 { VideoQuality { max_w: 480, max_h: 270, max_fps: 10 } }
-            else { VideoQuality { max_w: 640, max_h: 360, max_fps: 15 } }
+            if rtt_ms > 40 { VideoQuality { max_w: 480, max_h: 480, max_fps: 10 } }
+            else { VideoQuality { max_w: 640, max_h: 640, max_fps: 15 } }
         }
     }
 }
@@ -525,10 +527,12 @@ pub fn Studio.video_bypass_geometry(
     let fx = place.rect.x + std.f32.max(0.0, (place.rect.w - fitted.w) * 0.5)
     let fy = place.rect.y + std.f32.max(0.0, (place.rect.h - fitted.h) * 0.5)
     let sc = std.num.max<u64>(1, sz.scale).to_f32()
-    let vx = std.f32.round(std.f32.max(0.0, fx * sc)).to_u32()
-    let vy = std.f32.round(std.f32.max(0.0, fy * sc)).to_u32()
-    let vw = std.num.min(sz.width.to_u32() - std.num.min(vx, sz.width.to_u32()), std.f32.round(std.f32.max(2.0, fitted.w * sc)).to_u32())
-    let vh = std.num.min(sz.height.to_u32() - std.num.min(vy, sz.height.to_u32()), std.f32.round(std.f32.max(2.0, fitted.h * sc)).to_u32())
+    let vx = std.num.min(sz.width.to_u32(), std.f32.floor(std.f32.max(0.0, fx * sc)).to_u32())
+    let vy = std.num.min(sz.height.to_u32(), std.f32.floor(std.f32.max(0.0, fy * sc)).to_u32())
+    let vx2 = std.num.min(sz.width.to_u32(), std.f32.ceil(std.f32.max(0.0, (fx + fitted.w) * sc)).to_u32())
+    let vy2 = std.num.min(sz.height.to_u32(), std.f32.ceil(std.f32.max(0.0, (fy + fitted.h) * sc)).to_u32())
+    let vw = if vx2 > vx { vx2 - vx } else { 0u32 }
+    let vh = if vy2 > vy { vy2 - vy } else { 0u32 }
     if vw < 16u32 || vh < 16u32 { return .None }
     let max_rad = std.f32.max(std.f32.max(place.radii.tl, place.radii.tr), std.f32.max(place.radii.br, place.radii.bl))
     let rad_px = std.f32.round(std.f32.max(0.0, max_rad * sc)).to_u32()

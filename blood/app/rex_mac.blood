@@ -445,6 +445,30 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
                     }
                     // Window.has_pending_offscreen() records whether a new frame was encoded.
                     let _ = session.scene.step_host_with(s, mut window, draw)
+                    // Keep direct cutout/place strictly in lockstep with the layout just painted.
+                    if s.video.direct_layer {
+                        let at_now = s.look_around_scene(mut session.scene)
+                        let geo_now = s.video_bypass_geometry(at_now.video, pane.size, RexSurface.can_direct_video())
+                        if geo_now is .Some((vplace, cutout)) {
+                            if pane.direct_cutout != .Some(cutout) || pane.direct_place != .Some(vplace) {
+                                pane.direct_cutout = .Some(cutout)
+                                pane.direct_place = .Some(vplace)
+                                pane.direct_frame_pending = true
+                            }
+                            pane.direct_hud = if at_now.video_bar is .Some(bp) && bp.visible { .Some(bp.rect) } else { .None }
+                        } else {
+                            s.video.direct_layer = false
+                            pane.direct_cutout = .None
+                            pane.direct_place = .None
+                            pane.direct_hud = .None
+                            pane.direct_frame_pending = false
+                            pane.direct_hud_only = false
+                            let _ = RexSurface.clear_video_layer()
+                            pane.force_emit = true
+                            session.scene.invalidate()
+                            let _ = session.scene.step_host_with(s, mut window, draw)
+                        }
+                    }
                 }
                 if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
                 if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
@@ -558,7 +582,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
         }
         let text_mode = RexSurface.ready() == .Text
         if text_mode {
-            if s.video.direct_layer {
+            if s.video.direct_layer || pane.direct_place is .Some(_) || pane.direct_cutout is .Some(_) || pane.direct_hud is .Some(_) {
                 s.video.direct_layer = false
                 pane.direct_cutout = .None
                 pane.direct_place = .None
@@ -629,12 +653,13 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
                 s.video.direct_layer = true
                 pane.direct_cutout = .Some(cutout)
                 pane.direct_place = .Some(vplace)
+                pane.direct_hud = if at.video_bar is .Some(bp) && bp.visible { .Some(bp.rect) } else { .None }
                 if geom_changed {
                     force_draw = true
                     pane.force_emit = true
                     pane.direct_frame_pending = true
                 }
-            } else if s.video.direct_layer {
+            } else if s.video.direct_layer || pane.direct_place is .Some(_) || pane.direct_cutout is .Some(_) || pane.direct_hud is .Some(_) {
                 s.video.direct_layer = false
                 pane.direct_cutout = .None
                 pane.direct_place = .None
@@ -644,11 +669,6 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, RexWire, 
                 let _ = RexSurface.clear_video_layer()
                 force_draw = true
                 pane.force_emit = true
-            }
-            if at.video_bar is .Some(bp) && bp.visible {
-                pane.direct_hud = .Some(bp.rect)
-            } else {
-                pane.direct_hud = .None
             }
             let now_ms = std.time.wall_ns().to_u64() / 1_000_000
             let vstep = s.sync_video_window(mut window, VideoSync {

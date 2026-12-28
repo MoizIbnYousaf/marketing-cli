@@ -131,6 +131,7 @@ struct RexFlight {
     placement: u64
     sent_at: u64
     uploads: u64
+    sample_rtt: bool = false
     reply: Option<bool> = .None
 }
 
@@ -151,8 +152,10 @@ fn RexQueue.room(q: RexQueue) -> u64 {
     if pipe { std.num.min(REX_SLOTS / 2, REX_SLOTS - q.used) } else { REX_SLOTS - q.used }
 }
 
-fn RexQueue.sent(mut q: RexQueue, mut pane: RexPane, uploads: u64) {
-    q.flying.push(RexFlight { image: pane.waiting, placement: pane.placement, sent_at: pane.sent_at, uploads })
+fn RexQueue.sent(mut q: RexQueue, mut pane: RexPane, uploads: u64, sample_rtt: bool = false) {
+    // Only sample RTT when no prior frame (e.g. a 25 MB full-screen z=1 cutout) is queued ahead on the wire.
+    let clean_rtt = sample_rtt && q.flying.is_empty()
+    q.flying.push(RexFlight { image: pane.waiting, placement: pane.placement, sent_at: pane.sent_at, uploads, sample_rtt: clean_rtt })
     q.used += uploads
     pane.waiting = 0
     pane.placement = 0
@@ -171,7 +174,7 @@ fn RexQueue.reply(mut q: RexQueue, image: u64, place: u64, ok: bool, now: u64 = 
         if q.flying[i].image != image || (place != 0 && q.flying[i].placement != place) { continue }
         if q.flying[i].reply is .None {
             q.flying[i].reply = .Some(ok)
-            if ok && now > 0 { q.note_rtt(q.flying[i].sent_at, now) }
+            if ok && now > 0 && q.flying[i].sample_rtt { q.note_rtt(q.flying[i].sent_at, now) }
         }
         break
     }
@@ -404,12 +407,12 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32, stream_mode: 
             if ok { t.pane.can_file = true }
             continue
         }
-        let probe_sent = t.pane.sent_at
         if t.pane.accept(image, place) {
             // Only a capability probe can be outside the frame queue.
+            // Do not sample RTT here: the probe is sent before Metal/Cairo/SQLite/font boot,
+            // so its read delay reflects startup latency (~100-300 ms), not terminal round-trip RTT.
             RexWire.acked(handle)
             if ok {
-                t.queue.note_rtt(probe_sent, now)
                 if !t.patch_probed {
                     t.patch_probed = true
                     if !rex_write(handle, REX_PATCH_PROBE_SEQ) { t.display = .Closed }
@@ -466,11 +469,11 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32, stream_mode: 
     t.decoder.take()
 }
 
-priv fn RexTerminal.transmit(mut t: RexTerminal, handle: u64, packet: RexPacket) -> bool needs { RexWire } {
+priv fn RexTerminal.transmit(mut t: RexTerminal, handle: u64, packet: RexPacket, sample_rtt: bool = false) -> bool needs { RexWire } {
     t.flush_at = 0
     if packet.body.is_empty() { t.queue.moving = false; return true }
     if !rex_write(handle, packet.body) { return false }
-    t.queue.sent(mut t.pane, packet.uploads)
+    t.queue.sent(mut t.pane, packet.uploads, sample_rtt)
     true
 }
 
@@ -553,9 +556,10 @@ priv fn RexTerminal.present_video_direct(mut t: RexTerminal, handle: u64, sz: Re
     t.pane.slots = t.queue.room()
     if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 || !t.pane.can_patch { return true }
     let next = t.pane.clone()
-    if next.video_frame_direct(handle, sz, place, std.sys.Clock.now()) is .Some(packet) {
+    let exact_scale = (!std.os.linux() && !t.pane.inline_direct) || t.queue.rtt_ms < 25
+    if next.video_frame_direct(handle, sz, place, std.sys.Clock.now(), exact_scale) is .Some(packet) {
         t.pane = move next
-        return t.transmit(handle, packet)
+        return t.transmit(handle, packet, true)
     }
     true
 }
@@ -631,6 +635,17 @@ pub layer Kitty(handle: u64, override_scale: u64, stream_mode: bool): RexSurface
     }
     fn clear_video_layer() -> bool {
         std.sync.Mutex.with(terminal, { mut t =>
+            if std.mem.replace(mut t.draft, .None) is .Some(prev) {
+                RexWire.abort(handle, prev.packet.uploads.to_u32())
+            }
+            if t.display == .Pixels && (!stream_mode || t.attached) {
+                // Keep video_placed/hud_active armed so the very next RexPane.frame()
+                // deletes i=7090 + HUD + old z=1 cutout atomically inside CSI ?2026h..l.
+                if t.pane.video_placed || t.pane.hud_active != 0 || t.pane.ui_cutout.w > 0 || t.pane.ui_cutout.h > 0 {
+                    t.pane.full = true
+                }
+                return true
+            }
             let code = t.pane.clear_video_layers()
             code.is_empty() || rex_write(handle, code)
         })

@@ -1224,7 +1224,7 @@ static int g_vid_rot = 0;
 static uint32_t g_vid_src_w = 0;
 static uint32_t g_vid_src_h = 0;
 static uint32_t g_vid_max_w = 640;
-static uint32_t g_vid_max_h = 360;
+static uint32_t g_vid_max_h = 640;
 static uint32_t g_vid_max_fps = 30;
 static uint64_t g_vid_gen = 0;
 static pid_t g_vid_pid = -1;
@@ -2299,7 +2299,7 @@ bool studio_video_open(const uint8_t *path, size_t len, uint32_t max_w, uint32_t
     g_vid_src_w = 0;
     g_vid_src_h = 0;
     g_vid_max_w = max_w >= 64 ? max_w : 640;
-    g_vid_max_h = max_h >= 64 ? max_h : 360;
+    g_vid_max_h = max_h >= 64 ? max_h : 640;
     g_vid_max_fps = (max_fps >= 6 && max_fps <= 60) ? max_fps : 30;
     g_vid_frame_w = 0;
     g_vid_frame_h = 0;
@@ -2546,6 +2546,7 @@ bool studio_video_take_frame(uint32_t *dims, size_t dims_len, uint8_t *into, siz
 
 // 1-pass direct AVFrame -> RxSlot.base RGB24 writer via libyuv I420ToRAW/NV12ToRAW or sws_scale!
 uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
+                                      uint32_t target_w, uint32_t target_h,
                                       uint32_t *dims, size_t dims_len,
                                       uint8_t *out_name, size_t name_cap) {
     if (!rex_handle || !dims || dims_len < 2 || !out_name || name_cap < 192) return 0uLL;
@@ -2571,7 +2572,10 @@ uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
     pthread_mutex_unlock(&g_vid_mu);
 
     if (!snap && !ff_copy) return 0uLL;
-    size_t rgb_bytes = (size_t)fw * fh * 3u;
+    bool use_target = (snap != NULL && target_w >= 16u && target_h >= 16u && target_w <= 3840u && target_h <= 3840u);
+    uint32_t out_w = use_target ? target_w : fw;
+    uint32_t out_h = use_target ? target_h : fh;
+    size_t rgb_bytes = (size_t)out_w * out_h * 3u;
     uint8_t *dst = studio_rex_slot_begin(rex_handle, rgb_bytes, mode);
     if (!dst) {
         if (snap) g_av.av_frame_free(&snap);
@@ -2580,16 +2584,16 @@ uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
     }
     bool ok = false;
     if (snap) {
-        ok = av_convert_frame_direct(snap, rot, fw, fh, AV_PIX_RGB24, dst);
+        ok = av_convert_frame_direct(snap, rot, out_w, out_h, AV_PIX_RGB24, dst);
         g_av.av_frame_free(&snap);
     } else if (ff_copy) {
-        studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)fw * fh);
+        studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * out_h);
         free(ff_copy);
         ok = true;
     }
     if (!ok) return 0uLL;
     uint64_t written = studio_rex_slot_finish(rex_handle, rgb_bytes, mode, out_name, name_cap);
-    if (written > 0uLL) { dims[0] = fw; dims[1] = fh; }
+    if (written > 0uLL) { dims[0] = out_w; dims[1] = out_h; }
     return written;
 }
 
