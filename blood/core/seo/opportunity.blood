@@ -1,0 +1,317 @@
+/// Cross-source Search Opportunity Scorer joining Google Search Console striking-distance pages (pos 4..20)
+/// with organic landing page performance from GA4, Plausible, PostHog, or Umami.
+///
+/// The transparent percentile formula and join-coverage reporting follow OpenSEO
+/// (MIT, Copyright (c) 2026 Ben Senescu), `SearchOpportunityService.ts`.
+namespace core.seo
+
+/// One scored search opportunity joining a striking-distance GSC page with analytics business value.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchOpportunity {
+    pub url: str
+    pub normalized_key: str
+    pub score: u64
+    pub impressions: f64
+    pub clicks: f64
+    pub position: f64
+    pub sessions: f64
+    pub business_value: f64
+    pub business_value_metric: str
+    pub demand_pct: f64
+    pub business_value_pct: f64
+    pub reachability_pct: f64
+    pub provider: str
+}
+
+/// Complete cross-source opportunity report with explicit join coverage, truncation, and honesty warnings.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OpportunityReport {
+    pub opportunities: Vec<SearchOpportunity>
+    pub gsc_candidates: u64
+    pub joined_count: u64
+    pub unmatched_gsc_count: u64
+    pub join_coverage: f64
+    pub business_value_metric: str
+    pub truncated: bool
+    pub warnings: Vec<str> = []
+}
+
+priv fn round_n(v: f64, scale: f64) -> f64 {
+    if !std.f64.is_finite(v) { return 0.0 }
+    std.f64.round(v * scale) / scale
+}
+
+/// Normalizes a full URL or relative path for GSC <-> analytics joining:
+/// strips scheme, strips `www.`, strips tracking parameters and fragments, and strips trailing slash
+/// (preserving `/` for the site root).
+pub fn normalize_opportunity_url(raw: str, site_host: Option<str>) -> str {
+    let trimmed = ground.text.trim(raw)
+    if trimmed == "" { return "" }
+    let full = if core.site.address.read(trimmed) is .Some(_) {
+        trimmed
+    } else {
+        let host = if site_host is .Some(h) && ground.text.trim(h) != "" {
+            ground.text.without_start(std.text.ascii_lower_str(ground.text.trim(h)), "www.")
+        } else {
+            ""
+        }
+        let path = if trimmed.starts_with("/") { trimmed } else { "/$trimmed" }
+        if host != "" { "https://$host$path" } else { "https://relative.invalid$path" }
+    }
+    let clean = core.site.address.one(full) ?? full
+    let .Some(u) = core.site.address.read(clean) else { return clean }
+    let bare_host = ground.text.without_start(std.text.ascii_lower_str(u.host), "www.")
+    let path = if u.path == "" || u.path == "/" { "/" } else { ground.text.without_end(u.path, "/") }
+    let query = if u.query is .Some(q) && q != "" { "?$q" } else { "" }
+    if bare_host == "relative.invalid" { "$path$query" } else { "$bare_host$path$query" }
+}
+
+priv fn infer_gsc_site_host(gsc_pages: [GscPageRow]) -> Option<str> {
+    let counts: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
+    for p in gsc_pages {
+        if core.site.address.read(p.page) is .Some(u) {
+            let h = ground.text.without_start(std.text.ascii_lower_str(u.host), "www.")
+            if h != "" { counts.insert(h.clone(), (counts.lookup(h) ?? 0) + 1) }
+        }
+    }
+    let best: Option<str> = .None
+    let best_count: u64 = 0
+    for (h, n) in counts.entries() {
+        if n > best_count { best = .Some(h.clone()); best_count = n }
+    }
+    best
+}
+
+struct GscPageAgg {
+    priv display_url: str
+    priv best_clicks: f64
+    priv clicks: f64
+    priv impressions: f64
+    priv pos_weighted: f64
+}
+
+priv fn aggregate_gsc_pages(gsc_pages: [GscPageRow], site_host: Option<str>) -> ground.by_name.ByName<GscPageAgg> {
+    let acc: ground.by_name.ByName<GscPageAgg> = ground.by_name.ByName.new()
+    for p in gsc_pages {
+        let key = normalize_opportunity_url(p.page, site_host)
+        if key == "" || !std.f64.is_finite(p.position) || p.position < 1.0 { continue }
+        let clicks = if std.f64.is_finite(p.clicks) && p.clicks > 0.0 { p.clicks } else { 0.0 }
+        let impressions = if std.f64.is_finite(p.impressions) && p.impressions > 0.0 { p.impressions } else { 0.0 }
+        let weight = if impressions > 0.0 { impressions } else { 1.0 }
+        match acc.lookup(key) {
+            .None => acc.insert(key, GscPageAgg {
+                display_url: ground.text.trim(p.page), best_clicks: clicks, clicks, impressions, pos_weighted: p.position * weight
+            })
+            .Some(prev) => {
+                let prefer_new = clicks > prev.best_clicks || (clicks == prev.best_clicks && p.page.starts_with("https://") && !prev.display_url.starts_with("https://"))
+                acc.insert(key, GscPageAgg {
+                    display_url: if prefer_new { ground.text.trim(p.page) } else { prev.display_url }
+                    best_clicks: std.f64.max(prev.best_clicks, clicks)
+                    clicks: prev.clicks + clicks
+                    impressions: prev.impressions + impressions
+                    pos_weighted: prev.pos_weighted + p.position * weight
+                })
+            }
+        }
+    }
+    acc
+}
+
+struct AnalyticsPageAgg {
+    priv provider: str
+    priv sessions: f64
+    priv visits: f64
+    priv users: f64
+    priv key_event_sum: f64
+    priv key_event_weight: f64
+    priv engage_sum: f64
+    priv engage_weight: f64
+    priv bounce_sum: f64
+    priv bounce_weight: f64
+}
+
+priv fn aggregate_analytics_pages(pages: [OrganicLandingPage], site_host: Option<str>) -> ground.by_name.ByName<AnalyticsPageAgg> {
+    let acc: ground.by_name.ByName<AnalyticsPageAgg> = ground.by_name.ByName.new()
+    for p in pages {
+        let key = normalize_opportunity_url(p.path_or_url, site_host)
+        if key == "" { continue }
+        let sessions = if std.f64.is_finite(p.sessions) && p.sessions > 0.0 { p.sessions } else { 0.0 }
+        let visits = if std.f64.is_finite(p.visits) && p.visits > 0.0 { p.visits } else { sessions }
+        let users = if std.f64.is_finite(p.users) && p.users > 0.0 { p.users } else { 0.0 }
+        let w = std.f64.max(1.0, std.f64.max(sessions, visits))
+        let (ks, kw): (f64, f64) = if p.key_event_rate is .Some(v) && std.f64.is_finite(v) && v >= 0.0 { (v * w, w) } else { (0.0, 0.0) }
+        let (es, ew): (f64, f64) = if p.engagement_rate is .Some(v) && std.f64.is_finite(v) && v >= 0.0 { (v * w, w) } else { (0.0, 0.0) }
+        let (bs, bw): (f64, f64) = if p.bounce_rate is .Some(v) && std.f64.is_finite(v) && v >= 0.0 { (v * w, w) } else { (0.0, 0.0) }
+        match acc.lookup(key) {
+            .None => acc.insert(key, AnalyticsPageAgg {
+                provider: std.text.ascii_lower_str(ground.text.trim(p.provider))
+                sessions, visits, users, key_event_sum: ks, key_event_weight: kw
+                engage_sum: es, engage_weight: ew, bounce_sum: bs, bounce_weight: bw
+            })
+            .Some(prev) => acc.insert(key, AnalyticsPageAgg {
+                provider: prev.provider
+                sessions: prev.sessions + sessions, visits: prev.visits + visits, users: prev.users + users
+                key_event_sum: prev.key_event_sum + ks, key_event_weight: prev.key_event_weight + kw
+                engage_sum: prev.engage_sum + es, engage_weight: prev.engage_weight + ew
+                bounce_sum: prev.bounce_sum + bs, bounce_weight: prev.bounce_weight + bw
+            })
+        }
+    }
+    acc
+}
+
+priv fn AnalyticsPageAgg.business_value(a: AnalyticsPageAgg) -> (f64, str) {
+    if a.key_event_weight > 0.0 {
+        return (a.key_event_sum / a.key_event_weight, "key_event_rate")
+    }
+    if a.provider == "ga4" {
+        if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
+        if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
+        return (a.sessions, "sessions")
+    }
+    if a.provider == "posthog" || a.provider == "plausible" {
+        if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
+        if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
+        return (a.sessions, "sessions")
+    }
+    if a.provider == "umami" {
+        return (if a.visits > 0.0 { a.visits } else { a.sessions }, "visits")
+    }
+    if a.engage_weight > 0.0 { return (a.engage_sum / a.engage_weight, "engagement_rate") }
+    if a.bounce_weight > 0.0 { return (std.f64.clamp(1.0 - a.bounce_sum / a.bounce_weight, 0.0, 1.0), "1 - bounce_rate") }
+    (if a.visits > 0.0 { a.visits } else { a.sessions }, "visits")
+}
+
+/// Computes mid-rank percentile scores in `[0.0, 1.0]`:
+/// - Single value or all-equal values receive `0.5`.
+/// - Distinct values span `0.0` (lowest) to `1.0` (highest) linearly by rank, with ties averaged.
+pub fn percentile_ranks(values: [f64]) -> Vec<f64> {
+    let n = values.len()
+    if n == 0 { return [] }
+    if n == 1 { return [0.5] }
+    let denom = (n - 1).to_f64()
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let v = values[i]
+        let below: u64 = 0
+        let equal: u64 = 0
+        for j in 0..n {
+            if values[j] < v { below += 1 }
+            else if values[j] == v { equal += 1 }
+        }
+        let rank = below.to_f64() + 0.5 * (equal - 1).to_f64()
+        out.push(rank / denom)
+    }
+    out
+}
+
+struct JoinedCandidate {
+    priv url: str
+    priv key: str
+    priv impressions: f64
+    priv clicks: f64
+    priv position: f64
+    priv sessions: f64
+    priv business_value: f64
+    priv metric: str
+    priv provider: str
+}
+
+/// Upstream truncation flags for honest opportunity reporting.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OpportunityOptions {
+    pub gsc_truncated: bool = false
+    pub analytics_truncated: bool = false
+}
+
+/// Scores striking-distance GSC pages (position 4..20) joined against organic analytics landing pages using
+/// `score = round(100 * (0.5 * pct(log1p(impressions)) + 0.3 * pct(business_value) + 0.2 * pct(20.0 - position)))`.
+pub fn score_search_opportunities(gsc_pages: [GscPageRow], analytics_pages: [OrganicLandingPage]) -> OpportunityReport {
+    score_search_opportunities_with(gsc_pages, analytics_pages, OpportunityOptions {})
+}
+
+/// Same as [[score_search_opportunities]] with explicit upstream truncation flags for honest reporting.
+pub fn score_search_opportunities_with(gsc_pages: [GscPageRow], analytics_pages: [OrganicLandingPage], opts: OpportunityOptions) -> OpportunityReport {
+    let gsc_truncated = opts.gsc_truncated
+    let analytics_truncated = opts.analytics_truncated
+    let site_host = infer_gsc_site_host(gsc_pages)
+    let gsc_map = aggregate_gsc_pages(gsc_pages, site_host)
+    let analytics_map = aggregate_analytics_pages(analytics_pages, site_host)
+
+    let joined: Vec<JoinedCandidate> = []
+    let gsc_candidates: u64 = 0
+    for (key, g) in gsc_map.entries() {
+        let weight = if g.impressions > 0.0 { g.impressions } else { 1.0 }
+        let pos = g.pos_weighted / weight
+        if pos < 4.0 || pos > 20.0 || g.impressions <= 0.0 { continue }
+        gsc_candidates += 1
+        let .Some(a) = analytics_map.lookup(key) else { continue }
+        let (bv, metric) = a.business_value()
+        joined.push(JoinedCandidate {
+            url: g.display_url.clone(), key: key.clone(), impressions: g.impressions, clicks: g.clicks, position: round_n(pos, 100.0)
+            sessions: if a.sessions > 0.0 { a.sessions } else { a.visits }, business_value: bv, metric, provider: a.provider
+        })
+    }
+
+    let demand_raw = [std.f64.log1p(std.f64.max(0.0, j.impressions)) for j in joined]
+    let business_raw = [j.business_value for j in joined]
+    let reach_raw = [20.0 - j.position for j in joined]
+
+    let demand_pcts = percentile_ranks(demand_raw)
+    let business_pcts = percentile_ranks(business_raw)
+    let reach_pcts = percentile_ranks(reach_raw)
+
+    let opportunities: Vec<SearchOpportunity> = []
+    let metrics_seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let ga4_fallback_used = false
+    for i in 0..joined.len() {
+        let j = joined[i]
+        let dp = demand_pcts[i]
+        let bp = business_pcts[i]
+        let rp = reach_pcts[i]
+        let raw_score = std.f64.round(100.0 * (0.5 * dp + 0.3 * bp + 0.2 * rp))
+        let score = std.f64.clamp(raw_score, 0.0, 100.0).to_u64()
+        // Track distinct metrics used across joined pages; duplicate insertions are expected.
+        let _new = metrics_seen.insert(j.metric.clone())
+        if j.provider == "ga4" && j.metric == "engagement_rate" { ga4_fallback_used = true }
+        opportunities.push(SearchOpportunity {
+            url: j.url.clone(), normalized_key: j.key.clone(), score, impressions: j.impressions, clicks: j.clicks
+            position: j.position, sessions: j.sessions, business_value: round_n(j.business_value, 10_000.0)
+            business_value_metric: j.metric.clone(), demand_pct: round_n(dp, 1_000.0)
+            business_value_pct: round_n(bp, 1_000.0), reachability_pct: round_n(rp, 1_000.0), provider: j.provider.clone()
+        })
+    }
+
+    opportunities.sort_by({ a, b =>
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if a.impressions != b.impressions { by_most(a.impressions, b.impressions) }
+        else if a.position != b.position { if a.position < b.position { .Less } else { .Greater } }
+        else { std.text.cmp(a.url, b.url) }
+    })
+
+    let joined_count = opportunities.len()
+    let unmatched = gsc_candidates - joined_count
+    let join_coverage = if gsc_candidates == 0 { 0.0 } else { round_n(joined_count.to_f64() / gsc_candidates.to_f64(), 1_000.0) }
+    let metric_list = metrics_seen.to_vec_cloned()
+    let business_value_metric = if metric_list.is_empty() { "none" } else if metric_list.len() == 1 { metric_list[0].clone() } else { "mixed" }
+    let truncated = gsc_truncated || analytics_truncated
+    let warnings: Vec<str> = []
+    if gsc_truncated { warnings.push("GSC page data was truncated at the row limit; additional striking-distance opportunities may exist") }
+    if analytics_truncated { warnings.push("Analytics landing-page data was truncated at the row limit; some GSC pages may appear unmatched") }
+    if gsc_candidates > 0 && joined_count == 0 {
+        warnings.push("None of the $gsc_candidates striking-distance GSC pages matched analytics landing pages; verify site domain and URL paths")
+    } else if gsc_candidates > 0 && join_coverage < 0.5 {
+        warnings.push("Low join coverage (${round_n(join_coverage * 100.0, 10.0)}%: $joined_count of $gsc_candidates striking-distance GSC pages matched analytics)")
+    }
+    if ga4_fallback_used {
+        warnings.push("GA4 key_event_rate was absent on one or more pages; fell back to engagement_rate for business value")
+    }
+
+    OpportunityReport {
+        opportunities, gsc_candidates, joined_count, unmatched_gsc_count: unmatched
+        join_coverage, business_value_metric, truncated, warnings
+    }
+}

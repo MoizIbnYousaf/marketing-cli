@@ -1,0 +1,62 @@
+namespace core.seo
+
+test "cannibalization detector canonicalizes URLs, enforces thresholds, and ranks by split-impression impact" {
+    let rows: Vec<GscQueryPageRow> = [
+        // Same canonical URL across http/https/www/trailing-slash/utm -> NOT cannibalization!
+        GscQueryPageRow { query: "cold brew guide", page: "https://www.harbor.example/guide/", clicks: 40.0, impressions: 600.0, position: 3.0 }
+        GscQueryPageRow { query: "cold brew guide", page: "http://harbor.example/guide?utm_source=email", clicks: 20.0, impressions: 400.0, position: 3.5 }
+
+        // Below 15% secondary share (900 primary vs 100 secondary = 10%) -> NOT flagged
+        GscQueryPageRow { query: "espresso tamper", page: "https://harbor.example/tamper", clicks: 50.0, impressions: 900.0, position: 4.0 }
+        GscQueryPageRow { query: "espresso tamper", page: "https://harbor.example/blog/tamper", clicks: 2.0, impressions: 100.0, position: 12.0 }
+
+        // Below min_total_impressions (80 < 100) despite 50% split -> NOT flagged
+        GscQueryPageRow { query: "niche filter", page: "https://harbor.example/f1", clicks: 5.0, impressions: 40.0, position: 6.0 }
+        GscQueryPageRow { query: "niche filter", page: "https://harbor.example/f2", clicks: 4.0, impressions: 40.0, position: 8.0 }
+
+        // Issue B: 1,000 total impressions, 300 split (30%) -> medium
+        GscQueryPageRow { query: "coffee subscription", page: "https://harbor.example/club", clicks: 70.0, impressions: 700.0, position: 5.0 }
+        GscQueryPageRow { query: "coffee subscription", page: "https://harbor.example/blog/best-subscription", clicks: 15.0, impressions: 300.0, position: 11.0 }
+
+        // Issue A: 2,000 total impressions, 800 split across 2 competing URLs (40%) -> high, MUST rank first!
+        GscQueryPageRow { query: "single origin beans", page: "https://harbor.example/beans", clicks: 120.0, impressions: 1200.0, position: 6.0 }
+        GscQueryPageRow { query: "single origin beans", page: "https://harbor.example/shop/single-origin", clicks: 45.0, impressions: 500.0, position: 7.5 }
+        GscQueryPageRow { query: "single origin beans", page: "https://harbor.example/blog/single-origin-guide", clicks: 10.0, impressions: 300.0, position: 14.0 }
+    ]
+
+    let rep = detect_cannibalization(rows, CannibalConfig {})
+    assert rep.queries_scanned == 5 && rep.multi_url_queries == 4 && rep.issues.len() == 2
+    assert rep.total_split_impressions == 1100.0
+
+    // Ranked by split_impressions descending: 800 before 300
+    let first = rep.issues[0]
+    assert first.query == "single origin beans" && first.primary_url == "https://harbor.example/beans"
+    assert first.competing_urls.len() == 2 && first.split_impressions == 800.0 && first.secondary_share == 0.4
+    assert first.severity == "high" && first.avg_positions.len() == 3 && !first.recommended_action.is_empty()
+
+    let second = rep.issues[1]
+    assert second.query == "coffee subscription" && second.primary_url == "https://harbor.example/club"
+    assert second.competing_urls == ["https://harbor.example/blog/best-subscription"] && second.split_impressions == 300.0 && second.secondary_share == 0.3
+    assert second.recommended_action.contains("301-redirect")
+}
+
+test "rank snapshot cannibalization detects oscillating URLs while ignoring canonical variants" {
+    let snaps: Vec<Places> = [
+        Places { at: "2026-01-01T00:00:00Z", source: "treg", country: "US", site: "https://harbor.example/", rows: [
+            PlaceRow { words: "coffee club", place: .Some(5.0), page: .Some("https://harbor.example/club"), sites: [] }
+            PlaceRow { words: "cold brew", place: .Some(3.0), page: .Some("https://www.harbor.example/brew/"), sites: [] }
+        ] }
+        Places { at: "2026-01-08T00:00:00Z", source: "treg", country: "US", site: "https://harbor.example/", rows: [
+            PlaceRow { words: "coffee club", place: .Some(9.0), page: .Some("https://harbor.example/blog/club"), sites: [] }
+            PlaceRow { words: "cold brew", place: .Some(3.0), page: .Some("http://harbor.example/brew"), sites: [] }
+        ] }
+        Places { at: "2026-01-15T00:00:00Z", source: "treg", country: "US", site: "https://harbor.example/", rows: [
+            PlaceRow { words: "coffee club", place: .Some(4.0), page: .Some("https://harbor.example/club"), sites: [] }
+            PlaceRow { words: "cold brew", place: .Some(2.0), page: .Some("https://harbor.example/brew"), sites: [] }
+        ] }
+    ]
+    let issues = detect_rank_cannibalization(snaps)
+    assert issues.len() == 1 && issues[0].query == "coffee club"
+    assert issues[0].primary_url == "https://harbor.example/club" && issues[0].competing_urls == ["https://harbor.example/blog/club"]
+    assert issues[0].url_switches == 2 && issues[0].snapshots_seen == 3 && !issues[0].recommended_action.is_empty()
+}

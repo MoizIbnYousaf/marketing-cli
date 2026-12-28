@@ -6,24 +6,28 @@ const LARGEST: u64 = 20_000_000
 const HOW: str = "In Search Console open Performance, choose Export, then Download zip"
 
 struct Counted { priv words: str, priv clicks: f64, priv shown: f64, priv place: f64 }
-struct Export { priv searches: Vec<Counted>, priv days: Vec<Day> }
+struct Export { priv searches: Vec<Counted>, priv days: Vec<Day>, priv pages: Vec<Counted> = [] }
 
 priv fn read_export(file: [u8]) -> Export needs { ground.text.Icu } fails { core.Refusal } {
     if file.len() > LARGEST { fail core.invalid("That file is too big for an export of Search Console", [HOW.clone()]) }
     if file.len() < 2 || file[0] != 'P' || file[1] != 'K' {
         let searches = searches_in(std.text.from_utf8_lossy(file))
         if searches.len() == 0 || ground.rx.of("^https?:", "").test(searches[0].words) { fail core.invalid("That file has no searches in it. $HOW", []) }
-        return .{ searches, days: [] }
+        return .{ searches, days: [], pages: [] }
     }
     let files = unzip(file) catch { NoZip { .. } => fail core.invalid("That zip cannot be opened. $HOW", []) }
     let days: Vec<Day> = []
     let queries: Option<str> = .None
+    let pages_csv: Option<str> = .None
     for (name, csv) in files {
+        let lower = std.text.ascii_lower_str(name)
         if days.len() == 0 { days = days_in(csv) }
-        if queries is .None && std.text.ascii_lower_str(name) == "queries.csv" { queries = .Some(csv.clone()) }
+        if queries is .None && lower == "queries.csv" { queries = .Some(csv.clone()) }
+        if pages_csv is .None && lower == "pages.csv" { pages_csv = .Some(csv.clone()) }
     }
     let .Some(csv) = queries else { fail core.invalid("That zip has no Queries.csv in it. $HOW. With Google in another language, open the zip and give the file with the searches", []) }
-    .{ searches: searches_in(csv), days }
+    let pages = if pages_csv is .Some(pcsv) { searches_in(pcsv) } else { [] }
+    .{ searches: searches_in(csv), days, pages }
 }
 
 // --- The zip
@@ -119,3 +123,51 @@ priv fn days_in(csv: str) -> Vec<Day> {
     out.sort_by({ a, b => std.text.cmp(a.on, b.on) })
     out
 }
+
+/// Parses a Search Console `Pages.csv` table into typed page rows.
+pub fn parse_gsc_pages_csv(csv: str) -> Vec<GscPageRow> {
+    let out: Vec<GscPageRow> = []
+    for c in searches_in(csv) {
+        if !ground.rx.of("^https?:", "i").test(c.words) { continue }
+        let ctr = if c.shown > 0.0 { c.clicks / c.shown } else { 0.0 }
+        out.push(GscPageRow { page: c.words.clone(), clicks: c.clicks, impressions: c.shown, ctr, position: c.place })
+    }
+    out
+}
+
+/// Parses a `query,page,clicks,impressions,ctr,position` CSV export into typed query+page rows.
+pub fn parse_gsc_query_page_csv(csv: str) -> Vec<GscQueryPageRow> {
+    let out: Vec<GscQueryPageRow> = []
+    let rows = rows_of(csv)
+    for i in 1..rows.len() {
+        let r = rows[i]
+        if r.len() < 6 { continue }
+        let query = ground.text.trim(r[0])
+        let page = ground.text.trim(r[1])
+        let clicks = count_in(r[2])
+        let impressions = count_in(r[3])
+        let position = place_in(r[5])
+        if query == "" || page == "" || position < 1.0 { continue }
+        let ctr = if impressions > 0.0 { clicks / impressions } else { 0.0 }
+        out.push(GscQueryPageRow { query, page, clicks, impressions, ctr, position })
+    }
+    out
+}
+
+/// Reads `Pages.csv` from either a Search Console ZIP archive or a standalone pages CSV file.
+pub fn read_export_pages(file: [u8]) -> Vec<GscPageRow> fails { core.Refusal } {
+    if file.len() > LARGEST { fail core.invalid("That file is too big for an export of Search Console", [HOW.clone()]) }
+    if file.len() < 2 || file[0] != 'P' || file[1] != 'K' {
+        let pages = parse_gsc_pages_csv(std.text.from_utf8_lossy(file))
+        if pages.len() == 0 { fail core.invalid("That file has no Search Console page rows in it. $HOW", []) }
+        return pages
+    }
+    let files = unzip(file) catch { NoZip { .. } => fail core.invalid("That zip cannot be opened. $HOW", []) }
+    for (name, csv) in files {
+        if std.text.ascii_lower_str(name) == "pages.csv" { return parse_gsc_pages_csv(csv) }
+    }
+    fail core.invalid("That zip has no Pages.csv in it. $HOW", [])
+}
+
+/// Parses Search Console `Dates.csv` rows in ascending date order, without synthesizing missing dates.
+pub fn parse_gsc_dates_csv(csv: str) -> Vec<Day> { days_in(csv) }
