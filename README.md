@@ -1,6 +1,6 @@
 # marketing-cli
 
-Marketing for one person who runs a business alone. marketing-cli turns the agent app you already use, such as Claude Code or Codex, into your chief marketing officer. It finds out who buys from you, writes the posts, watches how it goes and tells you what to do next. You say yes or no.
+Your complete AI Chief Marketing Officer for Claude Code, Codex, Antigravity, Cursor, and Pi. It replaces Hootsuite, social inboxes, content calendars, and paid SEO/AEO tools with 53 marketing skills, a full-pixel native Blood Studio (with a Rex 1.1 custom block and inline video engine), native Open-SEO, AEO, and Local 7-band rank grids, and a pinned Blood Browser (`v0.1.12` with daily upstream sync). Nothing goes public, is sent to anybody, or costs money without your explicit approval.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/home-dark.webp">
@@ -15,7 +15,7 @@ curl -fsSL https://www.marketing-cli.com/install.sh | sh
 npm i -g marketing-cli && mktg update --plugins
 ```
 
-The direct installer downloads the verified native binary for your machine, links `mktg` and `mktg-studio`, and registers the plugin in your detected agent apps (`--no-plugins` skips plugin wiring). With npm, `mktg update --plugins` wires each app using its own command, such as `claude` or `codex` (see [docs/PACKAGING.md](docs/PACKAGING.md)). Restart your agent app, then say:
+The direct installer downloads the verified native binary for your machine, links `mktg` and `mktg-studio`, and registers the plugin in your detected agent apps (`--no-plugins` skips plugin wiring; `--with-browser` also installs the pinned Blood Browser binary). With npm, `mktg update --plugins` wires each app using its own command, such as `claude` or `codex` (see [docs/PACKAGING.md](docs/PACKAGING.md)). Restart your agent app, then say:
 
 > Set up the marketing for my-site.com
 
@@ -95,10 +95,10 @@ Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://12
 </tr>
 <tr>
 <td><b>Results</b> says what worked, and what the CMO learned from it.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/results-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/results-light.webp" alt="Studio's results page"></picture></td>
-<td><b>Search</b> lists what is wrong with your site and what people find it for (SEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-light.webp" alt="Studio's search page"></picture></td>
+<td><b>Search</b> runs native Open-SEO technical crawls, rendered Core Web Vitals, per-page inspection, search opportunities, cannibalization detection, IndexNow status, and a 7-band Local Geo-Grid (SEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-light.webp" alt="Studio's search page"></picture></td>
 </tr>
 <tr>
-<td><b>AI answers</b> shows whether ChatGPT, Gemini, Perplexity and Google's AI recommend you when a buyer asks, and who they name instead (AEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-light.webp" alt="Studio's page about AI answers"></picture></td>
+<td><b>AI answers</b> tracks whether ChatGPT, Claude, Gemini, Perplexity, Copilot, and Google's AI recommend you, with 90% matched-cell coverage trends, citation source ownership, and LLM fan-out queries (AEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-light.webp" alt="Studio's page about AI answers"></picture></td>
 <td><b>Leads</b> is one table of companies that fit, with a source for each answer, and at most five to write to today. You send the letters yourself.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/leads-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/leads-light.webp" alt="Studio's table of leads"></picture></td>
 </tr>
 <tr>
@@ -155,9 +155,9 @@ Everything in this table is optional. The first column is what works without any
 
 | Without any account | Better with | What that adds | How you connect it |
 |---|---|---|---|
-| Your agent reads the web, up to a daily limit | [Firecrawl](https://www.firecrawl.dev) | No daily limit, teardowns of whole sites, ads, and reading companies' sites for Leads | `npm i -g firecrawl-cli`, then `firecrawl login --browser` |
-| `mktg seo health` finds the faults of your site. An export of Google Search Console says what you are found for | [treg](https://treg.to) | Search numbers, places in Google, links, companies that fit, and asking AI engines | `TREG_TOKEN` |
-| `mktg aeo look` says whether AI can read your site. Answers you paste are counted | treg and Firecrawl | The same questions asked on every engine, again and again | as above |
+| `mktg browser read` (pinned `blood-browser` `v0.1.12`, SHA-256 verified, daily upstream sync) reads public web pages locally in ~20 ms and powers `--render` SPA/CWV audits with zero API keys | [Firecrawl](https://www.firecrawl.dev) | Automatic fallback on WAF-blocked pages, teardowns of whole sites, ads, and reading companies' sites for Leads | `mktg browser install` (free); `npm i -g firecrawl-cli`, then `firecrawl login --browser` |
+| `mktg seo health` (`--render`, `--strict`), `opportunities`, `cannibal`, `alerts`, `local`, `report`, and `indexnow` run natively on your site and Google Search Console exports | [treg](https://treg.to) | Search numbers, places in Google, links, companies that fit, and asking AI engines | `TREG_TOKEN` |
+| `mktg aeo look` and `mktg aeo fanout` check AI readability, citation ownership, and search fan-out queries; answers you paste are counted | treg and Firecrawl | The same questions asked on every engine, again and again | as above |
 | `mktg transcribe` writes down recordings on your computer | [ElevenLabs](https://elevenlabs.io) | Text to speech in one voice of your own, with captions | `ELEVENLABS_API_KEY` |
 | Posts go out from your computer | [Typefully](https://typefully.com) or [Postiz](https://postiz.com) | Posting through a service, if you use one already | `TYPEFULLY_API_KEY`, `POSTIZ_API_KEY` |
 | Emails are written and checked | [Resend](https://resend.com) | Sending them | `RESEND_API_KEY` |
@@ -367,7 +367,7 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.12.1` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.13.0` to pin a version).
 
 **Or via npm:**
 
@@ -436,7 +436,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.12.1`.
+The first line reports `0.13.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
@@ -679,8 +679,9 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg outbox` | `list`, `run`, `open`, `browser`, `retry`, `mark-sent`, `cancel`, `take-down`, `results`, `timer` | Posts this computer sends by itself, and posts it opens for the person to send: what waits, what went out, and what needs a person |
 | `mktg compete` | `scan`, `watch`, `list`, `diff` | Watch competitors' pages, see what changed since the last look, and which skill to use on it |
 | `mktg catalog` | `list`, `info`, `sync`, `status`, `add` | List and check the outside open source projects marketing-cli works with, such as Postiz and OpenSEO, and add one |
-| `mktg seo` | `health`, `overview`, `fixes`, `set`, `found`, `ideas`, `places`, `links`, `others`, `save`, `status`, `link-project`, `sync-keywords`, `open`, `metrics`, `indexnow` | Be found in search: check your site, see what you are found for, and what to do next |
-| `mktg aeo` | `questions`, `agree`, `track`, `ask`, `save`, `read`, `look`, `fixes`, `compare`, `answers` | Find out whether ChatGPT, Claude, Gemini, Perplexity and Google's AI answers recommend you, who they recommend instead, and what to fix |
+| `mktg browser` | `install`, `update`, `check-update`, `doctor`, `read` | Install, verify, and update the pinned `blood-browser` (`v0.1.12`) companion binary and read public web pages locally |
+| `mktg seo` | `health`, `overview`, `fixes`, `set`, `found`, `ideas`, `places`, `links`, `others`, `save`, `status`, `link-project`, `sync-keywords`, `open`, `metrics`, `indexnow`, `opportunities`, `cannibal`, `alerts`, `local`, `report`, `research-log` | Be found in search: native Open-SEO crawls, rendered CWV (`--render`), opportunities, cannibalization, 7-band Local Geo-Grid, IndexNow, and reports |
+| `mktg aeo` | `questions`, `agree`, `track`, `ask`, `save`, `read`, `look`, `fixes`, `compare`, `answers`, `fanout` | Find out whether ChatGPT, Claude, Gemini, Perplexity, Copilot, and Google's AI answers recommend you, track 90% coverage trends, citation ownership, and LLM fan-out queries |
 | `mktg leads` | `list`, `show`, `who`, `agree`, `find`, `bring`, `keep`, `add`, `column`, `remove-column`, `fill`, `stop`, `answer`, `contact`, `write`, `sender`, `sent`, `mark`, `no`, `forget`, `delete`, `export` | Find companies that fit, fill in what matters, and have a message ready for the few to write to today |
 | `mktg notebook` | `look`, `write`, `answer`, `done` | The CMO's Notebook: how the marketing is going, the gaps that wait for a yes, and what each sentence rests on |
 | `mktg studio` | `do`, `read` | Open Marketing Studio in the browser: the screens and their API, on one port of this computer |

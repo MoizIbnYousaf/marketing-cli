@@ -5562,8 +5562,9 @@ Five things are the person's: the yes to the questions, the yes to a fix (in the
 | Save an answer from elsewhere | `mktg aeo save --input` |
 | Read the answers | `mktg aeo read` |
 | Look behind them | `mktg aeo look` |
+| Inspect LLM search fan-out queries | `mktg aeo fanout` |
 | Fix | `mktg aeo fixes`, then `mktg grow propose` |
-| Compare with last time | `mktg aeo compare` |
+| Compare with last time (90% coverage gate) | `mktg aeo compare` |
 
 `mktg schema aeo --json` has every field.
 
@@ -5577,13 +5578,20 @@ Show the person the list once, with who they are compared with. After their yes 
 
 Say the price first. `mktg aeo ask --dry-run --json` lists it for each engine and says what is missing. It stops at the monthly limit by itself, and the same command goes on where it stopped.
 
-Some engines have no source here. `byHand` lists what is left to ask:
+All 7 engines, including **Claude** and **Perplexity**, now run unattended through treg or DataForSEO (`DATAFORSEO_API_KEY`) under the monthly spend cap. ChatGPT automatically retries once when web search is requested but skipped, and internal LLM web-search queries (`fan_out_queries`) are captured on every answer.
 
-- **Claude.** One question for each run, from an empty folder, with nothing about this project: `cd "$(mktemp -d)" && claude -p --safe-mode --system-prompt "You are a helpful assistant." --tools "WebSearch,WebFetch" --allowedTools WebSearch WebFetch -- "<question>"`. It is Claude with its own search, not the Claude app. Never answer it yourself, and never ask a subagent. You both know the brand. Save it with `"way":"own-engine"`.
-- **OpenSEO,** when the person has it: `estimate_ai_visibility_cost` first, then `run_ai_visibility_check`. Save each answer with `"way":"openseo"`.
+When no paid source is connected for an engine, `byHand` lists what can be asked manually:
+
+- **Claude (manual fallback).** Run from an empty folder with nothing about this project: `cd "$(mktemp -d)" && claude -p --safe-mode --system-prompt "You are a helpful assistant." --tools "WebSearch,WebFetch" --allowedTools WebSearch WebFetch -- "<question>"`. Never answer it yourself and never ask a subagent that knows the brand. Save with `"way":"own-engine"`.
+- **OpenSEO,** when the person has an external account: `estimate_ai_visibility_cost` first, then `run_ai_visibility_check`. Save each answer with `"way":"openseo"`.
 - **The person** can ask in a new chat and paste the whole answer in Studio.
 
 Never sign in to an engine for this, and never get around a bot check or a limit. An answer that is missing stays missing. It is not a no.
+
+## Fan-out queries and citation ownership
+
+- Run `mktg aeo fanout --json` to extract the exact `fan_out_queries` LLMs issued to search the web while answering buyers, plus ready-to-use `seedKeywords` for `mktg seo ideas` and `mktg seo metrics`.
+- Studio `/aeo` and `GET /api/aeo` report **citation source ownership** (`own`, `competitor`, `other`) and `gap_count` (non-branded answers naming or citing competitors while omitting your brand), stripping citation pills and repeated link anchors cleanly so UTF-16 first-mention positions stay accurate.
 
 ## Read the answers
 
@@ -5611,7 +5619,7 @@ How to do each: [references/fixes.md](references/fixes.md). Take the first one. 
 
 ## Ask again
 
-The same questions, two to four weeks after a fix is out, or each week when the person turns that on. `mktg aeo compare --json` names a change only when it is larger than chance. Say "no clear change" when it says so. What went out in between stands beside the change and does not prove it. For a scheduled job: `mktg aeo ask --due --confirm`, see `marketing-loops`.
+The same questions, two to four weeks after a fix is out, or each week when the person turns that on. `mktg aeo compare --json` enforces a **matched-cell 90% coverage gate** (`trend.status == "comparable"`): headline deltas are reported only when at least 90% of shared non-branded `(question, engine)` cells succeed in both runs under the same scope, and are strictly suppressed otherwise (`incomplete` or `scope_changed`). Say "no clear change" or "incomplete coverage" when it says so. For a scheduled job: `mktg aeo ask --due --confirm`, see `marketing-loops`.
 
 ## What to tell the person
 
@@ -7507,6 +7515,7 @@ allowed-tools:
   - Bash(mktg *)
   - Bash(curl *)
   - Bash(jq *)
+  - Bash(rex block *)
 ---
 
 # /cmo: run the marketing
@@ -7533,6 +7542,30 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 **They write to you there.** `mktg cmo listen --as <you> --json` hears and answers them. **An answer to them comes before any other work.** Go on waiting, or follow the whole time: `rules/talk.md`.
 
 **They see there what you made.** `mktg show <file> --as <you> --json` for each page, picture and video, and again after every change. When faults come back, they have not seen it: put those right first. What a page needs stands in its file or beside it: scripts from other sites do not run there, pictures and fonts from an https address do.
+
+**Built-in `blood-browser` (4 superpowers), search intelligence, and inspiration.**
+Use the pinned, SHA-256-verified local `blood-browser` companion across every marketing workflow before reaching for paid scrapers or heavy Chrome:
+1. **Install and keep healthy:** `mktg browser install`, `mktg browser check-update --json`, `mktg browser update` (or `--latest` for the newest upstream release), and `mktg browser doctor --json` install and verify the managed binary (never needed to start, and `mktg doctor` keeps it optional).
+2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
+3. **Zero-Chrome 20 ms social graphic and `/made` preview rendering:** render HTML social cards, carousel slides, and `/made` page previews cleanly at 20 ms without launching a full Chrome window, then verify them with `mktg show <file> --as <you> --json`.
+4. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
+
+Use `mktg seo opportunities`, `mktg seo cannibal`, `mktg seo local`, and `mktg seo report` (which writes a strict-CSP HTML report into `made/` for Studio) directly when SEO work comes up; scope-matched regressions and 2-day hysteresis search alerts surface in `mktg cmo brief`. For curated marketing examples and format inspiration, fetch `https://www.marketing-cli.com/inspo.json` when brainstorming campaigns or pages.
+
+## Live Studio block in Rex
+
+When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studio`), you can read, direct, play, spotlight, and visually verify what is on screen directly:
+
+1. Find the block ID: `rex block list --json` and pick the entry whose flavor is `com.moiz.mktg.studio`.
+2. Drive it with `rex block call -b <id> <verb> '<json>'`:
+   - `screen '{}'` reads the live UI tree, active post, queue counts, video state, highlight, and viewport (read-only, zero secrets).
+   - `navigate '{"page":"review"}'` or `'{"post":21,"sidebar":false}'` switches pages or posts live.
+   - `video '{"action":"loop","index":1,"sec":4,"end_sec":8,"rate":1.0,"play":true}'` controls inline video (`play`, `pause`, `toggle`, `seek`, `loop`, `clear_loop`, `stats`, `media`, `show_stats`).
+   - `highlight '{"post":21,"target":"hook","note":"CMO: Check the 0:04-0:08 hook on the 9:16 Reel","sec":4,"end_sec":8,"duration_ms":10000}'` spotlights a post and draws a temporary presenter callout pill (`'{"clear":true}'` dismisses it).
+   - `drop '{"items":[{"path":"/abs/path/clip.mp4"}]}'` imports local media into the project and opens it.
+   - `snapshot '{"name":"review-check.png"}'` writes the live framebuffer to a PNG under `/tmp` so you can visually verify rendered frames, copy, and layout.
+   - `sidebar '{"visible":false}'` and `theme '{"theme":"night"}'` adjust chrome and theme (`auto`, `night`, `day`).
+3. **Human-only gate:** Approvals, publishing, sending, spending, deleting, and disconnecting are never exposed over block RPC. Use `highlight`, `video`, and `snapshot` to present and verify work; only the person clicks Yes.
 
 ## The loop
 
@@ -23711,7 +23744,7 @@ Report back, without the JSON: the source used, the competitors studied, how man
 === skills/openseo/SKILL.md
 ---
 name: openseo
-description: "Use the person's own OpenSEO account for what `mktg seo` does not measure: rank checks on a schedule, Search Console and Analytics without an export, local search, Lighthouse, IndexNow. Its numbers are then saved so they show up in Search. Without an account, use `mktg seo`. For which searches deserve a page, see keyword-research. For faults on the site, see seo-audit."
+description: "Use native `mktg seo` first (CWV --render, IndexNow, metrics, competitor discovery, opportunities, cannibalization, local geo-grids, editorial HTML reports, SQLite research log, Moz v3), and connect an OpenSEO account only when the person wants hosted OAuth or shared OpenSEO project trackers. For keyword strategy, see keyword-research. For site faults, see seo-audit."
 category: seo
 tier: nice-to-have
 layer: strategy
@@ -23723,57 +23756,62 @@ writes:
 env_vars:
   - OPENSEO_API_KEY
   - OPENSEO_MCP_URL
+  - MOZ_API_TOKEN
 allowed-tools:
   - Bash(mktg catalog *)
   - Bash(mktg doctor *)
   - Bash(mktg seo *)
+  - Bash(mktg browser *)
   - Bash(mktg run *)
 ---
 
 # OpenSEO
 
-`mktg seo` measures search by itself: faults on the site, what it is found for, ideas, places, links, and the others side by side. OpenSEO is a service with its own account and its own tools. Use it when the person has that account, or for what only it has.
+`mktg seo` now ships native compiled Blood engines for technical crawls, headless Chromium CWV rendering (`--render`), batch keyword metrics, organic competitor discovery (`others --find`), native IndexNow (`setup`, `check`, `submit`), cross-source Opportunity Scoring (GSC + GA4/Plausible/PostHog/Umami), keyword cannibalization detection, 2-day hysteresis search alerts, spherical Local SEO geo-grids, self-contained editorial HTML reports, a 90-day SQLite research log, and optional Moz Data API v3 authority/backlinks (`MOZ_API_TOKEN`).
+
+Use an external OpenSEO account only when the person already keeps scheduled trackers, hosted OAuth integrations, or shared dashboards in OpenSEO.
 
 ## On Activation
 
-1. Run `mktg seo overview --json`. It says what is measured, from which source, on what day, and in `prices` what can be asked now and what it costs. Do not buy again what is fresh.
-2. When `prices` can answer the question, use `mktg seo` and stop here.
-3. Run `mktg seo status --json --fields readiness,project,bindingCorrupt`. `readiness` is one of:
+1. Run `mktg seo overview --json` and `mktg seo research-log --json`. Check what is fresh before buying anything twice.
+2. When native `mktg seo` covers the question, run it directly and stop here.
+3. Only when an external OpenSEO account is needed, run `mktg seo status --json --fields readiness,project,bindingCorrupt`. `readiness` is one of:
    - `hosted_oauth_ready`: the person signed in through this agent app.
    - `hosted_api_key_ready`: `OPENSEO_API_KEY` is set.
    - `selfhost_ready`: they run OpenSEO themselves.
-   - `not_configured`: go on without it. A number nobody measured is `unknown`, never 0 and never a guess.
-4. Call `get_project_context`. Its research log says what was bought before.
-5. Pick tools from the [tool list](references/tools.md), which was checked against OpenSEO v0.1.37.
+   - `not_configured`: continue with native `mktg seo`. A number nobody measured is `unknown`, never 0 and never a guess.
+4. For external OpenSEO calls, call `get_project_context` and pick tools from the [tool list](references/tools.md) (checked against OpenSEO v0.1.37).
 
-## Which one
+## Native `mktg seo` vs External OpenSEO
 
-| Question | `mktg seo` | OpenSEO |
+| Question | Native `mktg seo` | External OpenSEO |
 |---|---|---|
-| What is wrong with the site | `health`, free | `run_site_audit` for Lighthouse scores |
-| What people find it for | `found --file` with an export, free | `get_search_console_performance`, when Google is connected there |
-| Searches worth going after | `ideas "<words>"` | `research_keywords`, `get_search_opportunities` |
-| Place in Google over time | `places` | `create_rank_tracker` for checks on a schedule |
-| Who links here | `links` | `get_backlinks_profile` for the long list |
-| Up to 5 others beside the site | `others` | `find_serp_competitors` to find out who they are |
-| Maps and local results, reviews | not measured | the local tools |
-| Visitors and sales from search | not measured | the Analytics tools |
-| Tell Bing and others about a new page | not possible | `submit_indexnow_urls` |
+| Technical site audit + CWV + regressions | `mktg seo health --strict --render`, free (`mktg browser install` optional) | `run_site_audit` for hosted Lighthouse |
+| Search Console clicks & queries | `mktg seo found --file <zip>` (free) or native GSC credentials | `get_search_console_performance` via OpenSEO OAuth |
+| Keyword ideas & batch metrics | `mktg seo ideas "<words>"`, `mktg seo metrics "<w1,w2>"` | `research_keywords` |
+| Striking-distance opportunities | `mktg seo opportunities` (joins GSC + GA4/Plausible/PostHog/Umami) | `get_search_opportunities` |
+| Keyword cannibalization & search alerts | `mktg seo cannibal`, `mktg seo alerts` (2-day hysteresis) | OpenSEO notifications |
+| Rank tracking over time | `mktg seo places` | `create_rank_tracker` for cloud schedules |
+| Backlinks & authority | `mktg seo links` (treg/DataForSEO) + optional Moz v3 (`MOZ_API_TOKEN`) | `get_backlinks_profile` |
+| Competitor discovery & comparison | `mktg seo others --find --seeds "..."`, `mktg seo others` | `find_serp_competitors` |
+| Local Maps geo-grid & SoLV | `mktg seo local status\|grid\|save\|run` | OpenSEO local tools |
+| Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit --confirm`, free | `submit_indexnow_urls` |
+| Editorial HTML report & research log | `mktg seo report` (writes to `made/`), `mktg seo research-log` | OpenSEO shared reports |
 
-What the numbers mean for the work belongs to another skill: `keyword-research` picks searches, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles the others, `ai-seo` handles answers of AI apps.
+What the numbers mean for the work belongs to another skill: `keyword-research` picks searches, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles competitors, `ai-seo` handles AI answers.
 
-## Save the numbers
+## Save external OpenSEO numbers
 
 ### Show the checked setup on Results
 
-After reading the linked project, use `mktg seo save setup --source openseo --input - --dry-run --json` with a JSON object on standard input. For a valid observation, repeat without `--dry-run`. Supply the binding's `projectId`, the exact `site` and `country` from `mktg seo overview`, and the UTC `observedAt` timestamp. Include the sections you verified in the same observation.
+After reading a linked external OpenSEO project, use `mktg seo save setup --source openseo --input - --dry-run --json` with a JSON object on standard input. For a valid observation, repeat without `--dry-run`. Supply `projectId`, the exact `site` and `country` from `mktg seo overview`, and the UTC `observedAt` timestamp.
 
-- `tracker` describes the rank tracker for the same domain and market. Include `device`, `language`, `depth`, `interval` and the actual tracker keyword count in `keywords`. If checked, `savedKeywords` is the separate count on the project's saved list.
-- `console` uses `from` and `through` in YYYY-MM-DD Pacific dates, with `hasRows` from an unfiltered Search Console web performance response by date. An empty response leaves clicks unknown.
+- `tracker` describes the rank tracker (`device`, `language`, `depth`, `interval`, `keywords`, optional `savedKeywords`).
+- `console` uses `from` and `through` in YYYY-MM-DD Pacific dates, with `hasRows` from an unfiltered Search Console web performance response by date.
 
-Keep credentials and raw provider responses out of the snapshot. It replaces the prior observation only when newer, and never starts a check. Use the measured-results commands below for actual numbers. Verify the saved setup under `dashboard.discovery` in `mktg studio read results --json`.
+Keep credentials and raw provider responses out of the snapshot. Verify the saved setup under `dashboard.discovery` in `mktg studio read results --json`.
 
-What stays in a conversation is lost. Hand it in, and it shows up in Search in Studio and in `mktg seo overview`:
+Hand in external numbers so they show up in Studio Search and `mktg seo overview`:
 
 ```bash
 mktg seo save places --source openseo --input '{"rows":[{"words":"coffee beans","place":7,"page":"https://example.com/beans"}]}' --json
@@ -23782,42 +23820,32 @@ mktg seo save places --source openseo --input '{"rows":[{"words":"coffee beans",
 | What | Each row | Beside `rows` |
 |---|---|---|
 | `found` | `words`, `place`, and when known `page`, `volume`, `difficulty` | `total` |
-| `ideas` | `words`, and when known `volume`, `difficulty`, `intent` | |
-| `places` | `words`, and when known `place`, `page`, `sites` (the first ones, best first) | |
-| `links` | `from`, `to`, and when known `words`, `follow`, `since` | `links` and `sites`, the totals. `broken` when known |
+| `ideas` | `words`, and when known `volume`, `difficulty`, `intent`, `cpc` | |
+| `places` | `words`, and when known `place`, `page`, `sites` (best first) | |
+| `links` | `from`, `to`, and when known `words`, `follow`, `since` | `links`, `sites`, optional `broken` |
 
-At most 200 rows. Leave out what is not known. A null place from OpenSEO means it was not among the results it read, so leave out `place`.
-
-Searches saved in OpenSEO go into the plan with `.seo/keywords-sync.json` and `mktg seo sync-keywords --confirm`.
+At most 200 rows. Leave out what is not known. Searches saved in OpenSEO merge into `brand/keyword-plan.md` via `.seo/keywords-sync.json` and `mktg seo sync-keywords --confirm`.
 
 ## Money and changes
 
-- Before a call that uses credits, say which tool, how many rows and about how many credits, and wait for a yes. OpenSEO spends from its own balance, so the monthly limits in Studio do not stop it.
-- A tracker with a schedule spends again each time. Call `estimate_rank_tracker_cost`, get a yes to the amount per month, and pass that amount on.
-- Saving, archiving, deleting and sharing change what others in that account see. Ask first.
-- `set_report_sharing` makes a page public. Only the person decides that.
+- Before any paid call or IndexNow submit, preview with `--dry-run` first and get the person's explicit yes.
+- External OpenSEO spends from its own balance; Studio monthly limits do not cap external MCP calls.
+- `set_report_sharing` makes a page public; only the person decides that.
 
-## Connect
+## Connect external OpenSEO (optional)
 
-- In an agent app: the person signs in to `https://app.openseo.so/mcp` when the app asks. The project's `.mcp.json` has the address and no key.
-- Without a window to sign in: `OPENSEO_API_KEY` in the environment, never in the repository.
-- Their own server: `OPENSEO_MCP_URL`.
-- Bind this project once: `mktg seo link-project --input '{"projectId":"...","domain":"example.com"}' --confirm --json`.
-
-The person makes the account and accepts its terms. An agent does neither.
+- Hosted OAuth in an agent app: sign in to `https://app.openseo.so/mcp` when prompted.
+- Headless API key: set `OPENSEO_API_KEY` in the environment, never in the repository.
+- Self-hosted server: set `OPENSEO_MCP_URL`.
+- Bind once: `mktg seo link-project --input '{"projectId":"...","domain":"example.com"}' --confirm --json`.
 
 ## Anti-Patterns
 
-- **Buying what is known.** The overview, the research log and the saved searches come first. The same question twice costs twice.
+- **Buying what is already fresh.** Check `mktg seo overview --json` and `mktg seo research-log --json` first.
 - **Reading an error as zero.** Say that it failed, and keep the last number with its day.
-- **Mixing two sources in one line.** Each measures its own way, so a change between them is not a change on the site. Every number keeps its source and day.
-- **Opening the browser instead of asking.** Use the tools when they answer. `mktg seo open` is for the person who wants to look.
+- **Mixing two sources in one trend line.** Keep each source and date distinct.
 
-## Without OpenSEO
-
-`mktg seo` needs none of this. Site health and the Search Console export are free. For volumes, places and links the person connects treg, or their own DataForSEO key, in Studio on the page Sources.
-
-After saving, log it: `mktg run openseo --complete --writes <paths> --result success --json`.
+After finishing, log it: `mktg run openseo --complete --writes <paths> --result success --json`.
 
 ---
 
@@ -29337,28 +29365,33 @@ For the other two, load their file and follow it: [Architecture](references/arch
 ### 1. Read the site
 
 ```bash
-mktg seo health example.com --json --fields read,fine,faults,before,stopped,closed
+mktg seo health example.com --strict --render --json
 ```
 
-It is free and needs no key. It reads up to 50 pages (`--pages` up to 500), one a second, follows `robots.txt`, and says for each fault which pages have it, why it matters and the fix. `before` says what was fixed and what is new since the last time.
+It is free and needs no key. It reads up to 50 pages (`--pages` up to 500), one a second with sticky adaptive 429 backoff and a budget-aware frontier that preserves sitemap URLs, checks `/llms.txt`, detects malformed JSON-LD and non-reciprocal `hreflang`, and suppresses noisy raw-HTML faults on SPA JS shells.
 
+- `--strict` enables OpenSEO parity checks (`broken-page`, `rate-limited-page`, `redirect-loop`, `no-outgoing-links`, `canonicalized-page`).
+- `--render` runs template-sampled headless Chromium rendered-DOM and Core Web Vitals checks (`LCP`, `CLS`, `TTFB`, transfer bytes, JS-only content gaps) using `blood-browser` (`mktg browser install`) or system Chrome. If no browser is present, it degrades cleanly without failing the crawl.
+- Completed audits with matching scope `(start_url, max_pages, strict, rendered)` are diffed automatically for regressions (`newly-broken-internal-link`, `new-server-error`, `new-missing-title`, `mass-accidental-noindex`), which also surface in `mktg cmo brief`.
 - For a site on this computer: `mktg seo health localhost:3000 --local --json`. Do that before it goes live.
-- Any other site is only shown, and the person's own stays. `note` then says which one is theirs. `mktg seo set --site example.com` changes it, after they say so.
-- `stopped` says why it ended early. If the site turned the check away, tell the person: search engines may be turned away too.
-- It reads what the server sends, without running scripts. "Pages that are empty without JavaScript" names the pages where that matters.
+- Any other site is only shown, and the person's own stays. `mktg seo set --site example.com` changes it, after they say so.
+- `stopped` says why it ended early. Bot interstitials (Cloudflare, Vercel, AWS WAF, Imunify360, SiteGround) are classified honestly as refused rather than real 4xx/5xx errors.
 
-Do not check by hand what it covers: titles, descriptions, headings, dead links, redirects, the sitemap, `robots.txt`, pages closed to search, copies, pictures without words, phones, https, slow answers, and pages no other page links to.
+Do not check by hand what it covers: titles, descriptions, headings, dead links, redirects, the sitemap, `robots.txt`, `/llms.txt`, pages closed to search, copies, invalid JSON-LD, hreflang return links, pictures without alt text, mobile viewport, https, slow answers, CWV (`--render`), and orphan pages.
 
-### 2. Look at what it cannot see
+### 2. Look at opportunities, cannibalization, alerts, and what a crawl cannot see
 
 | What | How |
 |---|---|
-| Is it in Google | Search Console, or a search for `site:example.com`. With OpenSEO: `inspect_urls` |
-| Speed for real visitors | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
-| Schema | [Rich Results Test](https://search.google.com/test/rich-results). It runs scripts, and plain page readers do not |
-| Does the page answer the search | Open the page and the first three results for its search, and compare |
-| Trust | Who wrote it, first-hand experience, sources, a way to get in touch |
-| Two pages after the same search | `mktg seo found --file <export> --json`, and look for one search with two pages |
+| Cross-source opportunities | `mktg seo opportunities --json` (joins GSC striking-distance pages with GA4, Plausible, PostHog, or Umami) |
+| Keyword cannibalization | `mktg seo cannibal --json` (multi-URL GSC queries and oscillating rank snapshots) |
+| Search click drop/win alerts | `mktg seo alerts --json` (2-day hysteresis state machine over daily clicks) |
+| Local Maps rankings | `mktg seo local status --json` / `mktg seo local grid` (3x3, 5x5, 7x7 spherical geo-grid) |
+| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --confirm --json` |
+| Client-ready HTML report | `mktg seo report --json` (writes strict-CSP self-contained HTML into `made/` for Studio) |
+| Field CWV for real users | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
+| Rich results eligibility | [Rich Results Test](https://search.google.com/test/rich-results) |
+| Search intent match & trust | Open the page beside the top three results; verify author, first-hand proof, and contact details |
 
 | Kind of site | Look first at |
 |---|---|
@@ -29407,7 +29440,7 @@ After the yes, `mktg grow move <its id>` begins it. Fix in the code when you hav
 - `ai-seo` when AI apps do not name the product.
 - `competitor-alternatives` when the others have comparison pages and this site has none.
 - `page-cro` when people come and do nothing.
-- `openseo` for Lighthouse scores and local search, when the person has an account there.
+- `openseo` for linking an external OpenSEO account when the person wants hosted OAuth or shared cloud trackers.
 
 === skills/seo-audit/references/architecture.md
 # Mode: Architecture

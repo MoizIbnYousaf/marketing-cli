@@ -253,7 +253,7 @@ Blood and its browser scripts:
 
 ## blood-browser (`context-dot-dev/blood-browser`)
 
-- Source: https://github.com/context-dot-dev/blood-browser (`v0.1.1`, commit `e10f75252b1e7b4317a4c102a86fdd6ffe5cbeb2`)
+- Source: https://github.com/context-dot-dev/blood-browser (`v0.1.12`, commit `a14972a33970b607dfe22ae0657918fe6bc9c643`)
 - License: MIT (Copyright (c) 2026 Context.dev and Blood Browser contributors), with component-level notices below
 - Integration Boundary: Pinned prebuilt companion binary downloaded on demand and SHA-256 verified against `blood/core/page/blood-browser.pin.json` into `~/.local/share/marketing-cli/bin/blood-browser`. Zero upstream source files are vendored into `marketing-cli`.
 
@@ -262,11 +262,12 @@ When the optional prebuilt `blood-browser` companion binary is downloaded or dis
 | Component in `blood-browser` | Upstream Path | License / Terms |
 |---|---|---|
 | Core browser engine and CLI | `pkg/*` | MIT License (Copyright (c) 2026 Context.dev and Blood Browser contributors) |
-| Public Suffix List | `pkg/netio/suffixes.blood` (also referenced as `pkg/net/suffixes.blood`) | Mozilla Public License 2.0 (MPL-2.0; file-level copyleft remains MPL-2.0, https://mozilla.org/MPL/2.0/) |
+| Public Suffix List | `pkg/net/suffixes.blood` | Mozilla Public License 2.0 (MPL-2.0; file-level copyleft remains MPL-2.0, https://mozilla.org/MPL/2.0/) |
 | Built-in fallback font (renamed subset of Liberation Sans) | `pkg/fonts/fallback_data.blood` | SIL Open Font License 1.1 (full text reproduced under [SIL Open Font License 1.1](#sil-open-font-license-11)) |
 | CSS counter styles | `pkg/layout/counter_sets.blood` | W3C Software and Document License (2023) |
 | WHATWG encoding tables, named character entities, and web-platform-tests IDL bindings | `pkg/html/encoding_tables.blood`, `pkg/html/entities_table.blood`, `tools/idl/*.idl` | BSD 3-Clause (Copyright WHATWG: Apple, Google, Mozilla, Microsoft; web-platform-tests contributors; W3C and WHATWG specification terms) |
-| Unicode character data, CLDR names and formats, and ICU word lists (Thai, Khmer, Burmese) | `pkg/fonts/unidata.blood`, `pkg/unorm`, `pkg/engine/js/intl_data.blood`, `pkg/layout/thai_data.blood`, `sea_words_data.blood` | Unicode License V3 (Copyright (c) 1991-2026 Unicode, Inc.) |
+| Unicode character data, CLDR names and formats, ICU4X calendar data, and ICU word lists (Thai, Khmer, Burmese) | `pkg/fonts/unidata.blood`, `pkg/unorm`, `pkg/engine/js/intl_data.blood`, `temporal_data.blood`, `date_names.blood`, `pkg/layout/thai_data.blood`, `sea_words_data.blood` | Unicode License V3 (Copyright (c) 1991-2026 Unicode, Inc.) |
+| MinGW-w64 runtime (Windows upstream executable only; not fetched by `marketing-cli`) | Windows executable | Public domain and ZPL-2.1 |
 | AV1 numeric tables | `pkg/avif` | Alliance for Open Media (AOM) notice |
 | WebCrypto adaptation and standard library runtime | `pkg/webcrypto`, compiled runtime | MIT License (Copyright 2026 Anomaly) |
 | `pow` math routine, fdlibm elementary functions, and WebGL names | `pkg/engine/js/num_pow.blood`, `num_math.blood`, `pkg/engine/web/webgl_names.blood` | MIT (Copyright 2018 Arm Limited), Sun fdlibm notice, and Khronos Group notice |

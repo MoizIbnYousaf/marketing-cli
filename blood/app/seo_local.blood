@@ -301,19 +301,27 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
                         let bl = local_band_look(look, band)
                         let is_center = r == center && c == center
                         let is_selected = r == sel_r && c == sel_c
-                        in_stack(mut v, "pin-$r-$c", ui.Box { w: .Fixed(cell), h: .Fixed(cell), align: .Center, justify: .Center }) { mut v =>
+                        in_stack(mut v, "pin-$r-$c", ui.Box { w: .Fixed(cell), h: .Fixed(cell) }) { mut v =>
                             v.on_click(.Choose { what: LOCAL_PIN_KEY, text: pin_coord_key(r, c) })
                             v.describe(if is_selected { ui.SELECTED } else { 0u8 }, pin_spoken(r, c, is_center, rank, band, comp))
                             if is_center {
                                 let store_ring = if look.light == .Day { hex(DAY) } else { hex(GO) }
-                                v.rect("storefront-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(store_ring), border_w: 2.0 }), w: .Fixed(halo_d), h: .Fixed(halo_d) })
+                                in_row(mut v, "storefront-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    v.decorative()
+                                    v.rect("storefront-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(store_ring), border_w: 2.0 }), w: .Fixed(halo_d), h: .Fixed(halo_d) })
+                                }
                             }
                             if is_selected {
-                                v.rect("selected-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.ink), border_w: 2.0 }), w: .Fixed(ring_d), h: .Fixed(ring_d) })
+                                in_row(mut v, "selected-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    v.decorative()
+                                    v.rect("selected-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.ink), border_w: 2.0 }), w: .Fixed(ring_d), h: .Fixed(ring_d) })
+                                }
                             }
                             let disc = v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 })
-                            in_row(mut v, "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
-                                words(mut v, "rank", local_pin_label(rank), STRONG, pin_pt, bl.ink)
+                            in_row(mut v, "disc-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                in_row(mut v, "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
+                                    words(mut v, "rank", local_pin_label(rank), STRONG, pin_pt, bl.ink)
+                                }
                             }
                         }
                     }
