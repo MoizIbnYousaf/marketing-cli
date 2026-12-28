@@ -1,0 +1,252 @@
+namespace core.blood_browser
+
+struct Captured {
+    url: str = ""
+    method: str = ""
+    auth: str = ""
+    content_type: str = ""
+    body: str = ""
+    reply_status: u16 = 200
+    reply_headers: Vec<(str, str)> = []
+    reply_body: str = ""
+}
+
+shareable service MockLineState {
+    fn get() -> Captured
+    fn set(c: Captured)
+}
+layer MockLineState.Here: MockLineState {
+    let state: std.sync.Mutex<Captured> = std.sync.Mutex.new<Captured>(Captured {})
+    fn get() -> Captured { std.sync.Mutex.with(state, { s => s.clone() }) }
+    fn set(c: Captured) { std.sync.Mutex.with(state, { mut s => { s = c.clone() } }) }
+}
+layer Line.Captured: core.calls.Line needs { MockLineState } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let s = MockLineState.get()
+        s.url = r.url.clone()
+        s.method = r.method.clone()
+        s.auth = ""
+        s.content_type = ""
+        for h in r.headers {
+            if h.starts_with("Authorization: ") { s.auth = h[15..h.len()].clone() }
+            if h.starts_with("Content-Type: ") { s.content_type = h[14..h.len()].clone() }
+        }
+        s.body = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        MockLineState.set(s)
+        ground.web.Answer { status: s.reply_status, headers: s.reply_headers.clone(), body: std.bytes.of_str(s.reply_body) }
+    }
+}
+
+layer TestComputer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+priv fn write_script(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.write_whole(path, content)?
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o755)?
+}
+
+test "SSRF guard rejects loopback, link-local metadata, private IPs, file URLs, and credentials" {
+    for blocked in [
+        "http://127.0.0.1/", "http://127.0.0.1:9222/v1/render", "http://localhost/admin", "http://sub.localhost/"
+        "http://169.254.169.254/latest/meta-data/", "http://metadata.google.internal/computeMetadata/v1/"
+        "http://10.0.0.1/", "http://172.16.0.1/", "http://192.168.1.1/", "http://100.64.0.1/"
+        "http://[::1]/", "http://[::ffff:127.0.0.1]/", "file:///etc/passwd", "javascript:alert(1)"
+        "data:text/html,<h1>x</h1>", "https://user:pass@example.com/", ""
+    ] {
+        assert (try check_url(blocked)).is_err()
+    }
+    assert (try check_url("https://example.com/pricing")).is_ok()
+    assert (try check_url("http://example.com/")).is_ok()
+}
+
+test "token auth framing, serve arguments, and listening event parsing" {
+    let body = render_request_body("https://example.com/pricing", "US", 15_000)
+    let v = ground.js.or_null(body)
+    assert core.shape.said(v, "url") == "https://example.com/pricing"
+    assert core.shape.yes(v, "json")
+    assert core.shape.texts(v, "outputs") == ["markdown", "html", "data"]
+    assert core.shape.count(v, "timeout_ms") == 15_000
+    assert core.shape.said(v, "language") == "en-US,en;q=0.9"
+    assert core.shape.said(v, "script").contains("document.querySelectorAll")
+
+    let req = build_http_request(45_123, "deadbeef", body, 15_000)
+    assert req.method == "POST"
+    assert req.url == "http://127.0.0.1:45123/v1/render"
+    assert !req.follow
+    assert req.headers.contains("Authorization: Bearer deadbeef")
+    assert req.headers.contains("Content-Type: application/json")
+    assert req.headers.contains("Accept: application/json")
+
+    let args = serve_args(45_123, 15_000)
+    assert args[0] == "serve"
+    assert args.contains("--host") && args.contains("127.0.0.1")
+    assert args.contains("--port") && args.contains("45123")
+    assert !args.contains("--allow-private-networks")
+    assert !args.contains("html")
+
+    assert parse_listening_port("{\"event\":\"listening\",\"port\":45123,\"workers\":1}") == .Some(45_123)
+    assert parse_listening_port("{\"event\":\"listening\",\"port\":0}") is .None
+    assert parse_listening_port("{\"event\":\"other\",\"port\":45123}") is .None
+    assert parse_listening_port("not json") is .None
+}
+
+test "parse_render_response extracts markdown, html, title, links, and metadata and matches firecrawl shape" {
+    let payload = """
+    {
+      "url": "https://harbor.example/pricing",
+      "status": 200,
+      "title": "Harbor Pricing",
+      "content_type": "application/json",
+      "data": {
+        "markdown": "# Pricing\\n\\nSimple plans.",
+        "html": "<html><head><title>Harbor Pricing</title></head><body><h1>Pricing</h1></body></html>",
+        "data": {
+          "links": ["https://harbor.example/start", "https://harbor.example/docs", "javascript:void(0)"],
+          "metadata": {
+            "title": "Harbor Pricing",
+            "description": "Clear pricing for teams",
+            "canonical": "https://harbor.example/pricing"
+          }
+        }
+      },
+      "notes": [],
+      "request_id": "1"
+    }
+    """
+    let outcome = parse_render_response(200, [], payload, "https://harbor.example/pricing")
+    let .Ok { page } = outcome else { assert false; return }
+    assert page.url == "https://harbor.example/pricing"
+    assert page.status == 200
+    assert !page.waf_blocked
+    assert page.title == .Some("Harbor Pricing")
+    assert page.markdown == "# Pricing\n\nSimple plans."
+    assert page.html.contains("<h1>Pricing</h1>")
+    assert page.links == ["https://harbor.example/start", "https://harbor.example/docs"]
+    assert core.shape.said(page.metadata, "description") == "Clear pricing for teams"
+    assert core.shape.count(page.metadata, "statusCode") == 200
+
+    // Downstream compatibility with core.firecrawl.read_page.
+    let fc_page = core.firecrawl.read_page(to_firecrawl_shape(page), "https://harbor.example/pricing")
+    let .Some(parsed) = fc_page else { assert false; return }
+    assert parsed.title == .Some("Harbor Pricing")
+    assert parsed.markdown == "# Pricing\n\nSimple plans."
+    assert parsed.links == ["https://harbor.example/start", "https://harbor.example/docs"]
+}
+
+test "WAF and SSRF error envelopes produce explicit typed fallback outcomes" {
+    // HTTP 403 -> WafBlocked
+    let w403 = parse_render_response(200, [], "{\"url\":\"https://x.example\",\"status\":403,\"title\":\"Access Denied\",\"data\":{\"markdown\":\"Access Denied\",\"html\":\"<h1>403</h1>\"}}", "https://x.example")
+    assert w403 is .WafBlocked { status: 403, .. }
+
+    // cf-mitigated header -> WafBlocked
+    let cf = parse_render_response(200, [("cf-mitigated", "challenge")], "{\"url\":\"https://x.example\",\"status\":200,\"title\":\"Hi\",\"data\":{\"markdown\":\"Hi\",\"html\":\"<p>Hi</p>\"}}", "https://x.example")
+    assert cf is .WafBlocked { .. }
+
+    // Cloudflare challenge body on 200 -> WafBlocked
+    let body_chl = parse_render_response(200, [], "{\"url\":\"https://x.example\",\"status\":200,\"title\":\"Just a moment...\",\"data\":{\"markdown\":\"Checking your browser\",\"html\":\"<title>Just a moment...</title>\"}}", "https://x.example")
+    assert body_chl is .WafBlocked { .. }
+
+    // blood-browser server-side DNS SSRF block -> BlockedUrl
+    let blocked = parse_render_response(403, [], "{\"error\":{\"code\":\"blocked\",\"message\":\"private targets and proxies are disabled\"}}", "https://rebind.example")
+    assert blocked is .BlockedUrl { .. }
+
+    // 404 -> Empty
+    let not_found = parse_render_response(200, [], "{\"url\":\"https://x.example/missing\",\"status\":404,\"title\":\"Not Found\",\"data\":{\"markdown\":\"Not Found\",\"html\":\"<h1>404</h1>\"}}", "https://x.example/missing")
+    assert not_found is .Empty { status: 404, .. }
+}
+
+test "graceful missing-binary handling and SSRF short-circuit before spawning" {
+    provide { TestComputer } {
+        let tmp = std.r#test.TempDir.with_prefix("bb-missing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let empty_home = "${tmp.path()}/home"
+        let empty_bin = "${tmp.path()}/empty-bin"
+        provide {
+            core.Place.At("${tmp.path()}/proj", tmp.path())
+            core.calls.Kept
+            core.sources.Settings.Of(["HOME=$empty_home", "PATH=$empty_bin"])
+            core.sources.Known.Here
+            MockLineState.Here
+        } {
+            provide { Line.Captured } {
+                assert ready()? is .No { fix: .Some("mktg browser install"), .. }
+                assert render_page("https://harbor.example/", "US")? is .Unavailable { .. }
+                assert render_page("http://127.0.0.1:8080/", "US")? is .BlockedUrl { .. }
+                assert render_page("http://169.254.169.254/latest/meta-data/", "US")? is .BlockedUrl { .. }
+                assert render_page("file:///etc/passwd", "US")? is .BlockedUrl { .. }
+
+                // BlockedUrl in send() fails with Refusal so private URLs never leak to cloud fallbacks.
+                let call = plan(.Page { url: "file:///etc/passwd", country: "US" }) ?? { assert false; return }
+                assert (try send(call.call)).is_err()
+            }
+        }
+    }
+}
+
+test "ephemeral serve receives CSPRNG bearer token via env, answers authenticated POST /v1/render, and is reaped" {
+    provide { TestComputer } {
+        let tmp = std.r#test.TempDir.with_prefix("bb-ephemeral")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let record_file = "${tmp.path()}/served.txt"
+        let mock_bin = "${tmp.path()}/blood-browser"
+        let script = """
+#!/bin/sh
+PORT=""
+PREV=""
+for a in "$$@"; do
+  if [ "$$PREV" = "--port" ]; then PORT="$$a"; fi
+  PREV="$$a"
+done
+printf '%s\\n%s\\n' "$$BLOOD_BROWSER_TOKEN" "$$*" > "$$RECORD_FILE"
+printf '{"event":"listening","port":%s,"workers":1}\\n' "$$PORT" >&2
+sleep 60
+"""
+        write_script(mock_bin, script)?
+
+        provide {
+            core.Place.At("${tmp.path()}/proj", tmp.path())
+            core.calls.Kept
+            core.sources.Settings.Of([
+                "MKTG_BLOOD_BROWSER=$mock_bin"
+                "RECORD_FILE=$record_file"
+                "HOME=${tmp.path()}/home"
+                "PATH=/usr/bin:/bin"
+            ])
+            core.sources.Known.Here
+            MockLineState.Here
+        } {
+            provide { Line.Captured } {
+                let initial = Captured {
+                    reply_status: 200
+                    reply_body: "{\"url\":\"https://harbor.example/\",\"status\":200,\"title\":\"Harbor\",\"data\":{\"markdown\":\"# Harbor\",\"html\":\"<h1>Harbor</h1>\",\"data\":{\"links\":[\"https://harbor.example/buy\"],\"metadata\":{\"title\":\"Harbor\"}}}}"
+                }
+                MockLineState.set(initial)
+
+                assert ready()? is .Yes { .. }
+                let outcome = render_page("https://harbor.example/", "US", 10_000)?
+                let .Ok { page } = outcome else { assert false; return }
+                assert page.title == .Some("Harbor")
+                assert page.markdown == "# Harbor"
+                assert page.links == ["https://harbor.example/buy"]
+
+                let recorded = core.disk.text_or_none(record_file) ?? ""
+                let lines = recorded.lines()
+                assert lines.len() >= 2
+                let child_token = lines[0]
+                let child_args = lines[1]
+                assert core.blood_browser_install.is_sha256_hex(child_token)
+                assert child_args.starts_with("serve --host 127.0.0.1 --port ")
+                assert !child_args.contains("--allow-private-networks")
+                assert !child_args.contains(child_token)
+
+                let cap = MockLineState.get()
+                assert cap.method == "POST"
+                assert cap.url.starts_with("http://127.0.0.1:") && cap.url.ends_with("/v1/render")
+                assert cap.auth == "Bearer $child_token"
+                assert cap.content_type == "application/json"
+                assert core.calls.Keys.hide("leaked=$child_token") == "leaked=[hidden]"
+            }
+        }
+    }
+}

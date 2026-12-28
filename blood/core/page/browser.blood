@@ -11,15 +11,21 @@ const FLAGS: [str; 14] = [
     "--disable-sync", "--use-mock-keychain", "--password-store=basic", "--hide-scrollbars", "--mute-audio", "--force-color-profile=srgb", "--no-startup-window"
 ]
 
-/// MKTG_BROWSER names one. "none" leaves browsers out.
+/// Resolves a CDP-capable browser in priority order:
+/// MKTG_BROWSER ("none" disables browsers) -> managed blood-browser -> PATH blood-browser ->
+/// system Chrome/Edge/Brave/Chromium -> Playwright cache.
 pub fn find() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var_non_empty("MKTG_BROWSER") is .Some(named) { return if named != "none" && core.disk.exists(named) { .Some(named) } else { .None } }
     let home = std.sys.Env.var("HOME") ?? ""
+    let managed = core.blood_browser_install.managed_path(home)
+    if managed != "" && core.disk.is_program(managed) { return .Some(managed) }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    if core.disk.program_in(path_env, "blood-browser") is .Some(on_path) { return .Some(on_path) }
     let is_mac = std.os.target() is .MacOs
     if is_mac {
         for d in ["/Applications", "$home/Applications"] { for a in APPS { if core.disk.exists("$d/$a") { return .Some("$d/$a") } } }
     } else {
-        for d in (std.sys.Env.var("PATH") ?? "").split(":") { for a in ON_THE_PATH { if core.disk.exists("$d/$a") { return .Some("$d/$a") } } }
+        for d in path_env.split(":") { for a in ON_THE_PATH { if core.disk.exists("$d/$a") { return .Some("$d/$a") } } }
     }
     let cache = std.sys.Env.var_non_empty("PLAYWRIGHT_BROWSERS_PATH") ?? (if is_mac { "$home/Library/Caches/ms-playwright" } else { "$home/.cache/ms-playwright" })
     let builds: Vec<str> = [n.clone() for n in core.disk.names_or_none(cache) if n.starts_with("chromium")]

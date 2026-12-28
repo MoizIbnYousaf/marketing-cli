@@ -1,0 +1,42 @@
+namespace core.browser
+
+priv fn make_exec(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? "."
+    ground.files.make_folder(dir, 0o755)?
+    ground.files.write_whole(path, "#!/bin/sh\nexit 0\n")?
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o755)?
+}
+
+test "browser discovery resolves MKTG_BROWSER, managed blood-browser, and PATH blood-browser with none escape hatch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-find")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = "${tmp.path()}/home"
+        let bin_dir = "${tmp.path()}/bin"
+        let custom = "${tmp.path()}/custom-browser"
+        let managed = core.blood_browser_install.managed_path(home)
+        let path_bin = "$bin_dir/blood-browser"
+        make_exec(custom)?
+        make_exec(managed)?
+        make_exec(path_bin)?
+
+        // MKTG_BROWSER=none disables all browser discovery.
+        let env_none = std.sys.EnvMap.from([("MKTG_BROWSER", "none"), ("HOME", home.clone()), ("PATH", bin_dir.clone())])?
+        provide { std.sys.Env.Fixed(env_none) } { assert find() is .None }
+
+        // Explicit MKTG_BROWSER wins over managed and PATH blood-browser.
+        let env_custom = std.sys.EnvMap.from([("MKTG_BROWSER", custom.clone()), ("HOME", home.clone()), ("PATH", bin_dir.clone())])?
+        provide { std.sys.Env.Fixed(env_custom) } { assert find() == .Some(custom.clone()) }
+
+        // Managed blood-browser wins over PATH blood-browser and system browsers.
+        let env_managed = std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", bin_dir.clone())])?
+        provide { std.sys.Env.Fixed(env_managed) } { assert find() == .Some(managed.clone()) }
+
+        // Without managed binary, PATH blood-browser is discovered.
+        let empty_home = "${tmp.path()}/empty-home"
+        let env_path = std.sys.EnvMap.from([("HOME", empty_home), ("PATH", bin_dir.clone())])?
+        provide { std.sys.Env.Fixed(env_path) } { assert find() == .Some(path_bin) }
+    }
+}

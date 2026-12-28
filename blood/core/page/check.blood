@@ -127,8 +127,6 @@ priv fn seen_by(mut b: core.browser.Browser, address: str, top: str, sizes: [(u6
 priv fn inspect(mut b: core.browser.Browser, address: str, top: str, sizes: [(u64, u64)], local_only: bool, get: |str| -> Got from { get }) -> (Vec<Tab>, Vec<std.json.Value>) needs { ground.cmem.CMemory, Scripts } fails { core.browser.Broken } {
     // These setup calls return no data. Protocol errors still abort the operation.
     let _ = b.ask("Browser.setDownloadBehavior", Behavior { behavior: "deny" }, "")?
-    // Asked for once for the whole browser, so frames, workers and new windows are in it.
-    let _ = b.ask("Fetch.enable", Patterns { patterns: [Pattern { url: "*" }] }, "")?
     let listen = ground.cmem.text_at(Scripts.listen())
     let look = if local_only { PLATE.clone() } else { ground.cmem.text_at(Scripts.look()) }
     let tabs: Vec<Tab> = []
@@ -137,6 +135,8 @@ priv fn inspect(mut b: core.browser.Browser, address: str, top: str, sizes: [(u6
         let context = core.shape.said(b.ask("Target.createBrowserContext", Plain {}, "")?, "browserContextId")
         let id = core.shape.said(b.ask("Target.createTarget", NewTab { url: "about:blank", browser_context_id: context, new_window: true }, "")?, "targetId")
         let session = core.shape.said(b.ask("Target.attachToTarget", Attach { target_id: id.clone(), flatten: true }, "")?, "sessionId")
+        // Enable Fetch per tab session so both Chrome and blood-browser intercept requests identically.
+        let _ = b.ask("Fetch.enable", Patterns { patterns: [Pattern { url: "*" }] }, session)?
         let _ = b.ask("Page.enable", Plain {}, session)?
         // Without this the listener is left out of a page that has no script of its own.
         let _ = b.ask("Runtime.enable", Plain {}, session)?
@@ -271,7 +271,7 @@ priv fn answers(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, asked
         }
         let params = ground.js.compact(s.params)
         match s.method ?? "" {
-            "Fetch.requestPaused" => { if ground.js.decoded<Paused>(params) is .Some(p) { settle(mut b, mut tabs, top, p, get)? } }
+            "Fetch.requestPaused" => { if ground.js.decoded<Paused>(params) is .Some(p) { settle(mut b, mut tabs, top, s.session_id ?? "", p, get)? } }
             // The page's own process says this, before its answer to the look. Its request may be heard of after that.
             "Page.frameRequestedNavigation" => {
                 if ground.js.decoded<Navigation>(params) is .Some(n) && n.disposition == "currentTab" { for i in 0..tabs.len() { if tabs[i].id == n.frame_id { note(mut tabs[i].away, n.url) } } }
@@ -283,11 +283,18 @@ priv fn answers(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, asked
     [a.clone() ?? .Null for a in out]
 }
 
-priv fn settle(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, p: Paused, get: |str| -> Got from { get }) fails { core.browser.Broken } {
+priv fn settle(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, session: str, p: Paused, get: |str| -> Got from { get }) fails { core.browser.Broken } {
     let url = p.request.url
     let tab: Option<u64> = .None
-    for i in 0..tabs.len() { if tabs[i].id == p.frame_id { tab = .Some(i) } }
+    let owner: Option<u64> = .None
+    for i in 0..tabs.len() {
+        if tabs[i].id == p.frame_id { tab = .Some(i) }
+        if session != "" && tabs[i].session == session { owner = .Some(i) }
+    }
+    if owner is .None { owner = tab }
+    let reply_session = if session != "" { session.clone() } else if owner is .Some(i) { tabs[i].session.clone() } else { "" }
     let is_page = p.resource_type == "Document" && tab is .Some(_)
+    let is_local_only = if owner is .Some(i) { tabs[i].local_only } else { tabs.any({ t => t.local_only }) }
     // A page that opens another one, or itself again, would take the check away with it.
     let is_other = if tab is .Some(i) { is_page && tabs[i].has_page } else { false }
     if !is_other && url.starts_with(top) {
@@ -297,10 +304,10 @@ priv fn settle(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, p: Pau
         match got {
             .Served { status, headers, body } => {
                 if !is_page || status == 200 {
-                    if status == 404 && tab is .Some(i) { note(mut tabs[i].missing, name_of(url, top) ?? url) }
+                    if status == 404 && owner is .Some(i) { note(mut tabs[i].missing, name_of(url, top) ?? url) }
                     let response_headers: Vec<Header> = []
                     for (name, value) in headers { if !OF_THE_WIRE.any({ w => w == std.text.ascii_lower_str(name) }) { response_headers.push(Header { name: name.clone(), value: value.clone() }) } }
-                    let _ = b.send("Fetch.fulfillRequest", Fulfil { request_id: p.request_id.clone(), response_code: status, response_headers, body: std.enc.base64_str(body, .Standard) }, "")?
+                    let _ = b.send("Fetch.fulfillRequest", Fulfil { request_id: p.request_id.clone(), response_code: status, response_headers, body: std.enc.base64_str(body, .Standard) }, reply_session)?
                     return
                 }
                 trouble = .Some("Studio answered $status")
@@ -309,11 +316,11 @@ priv fn settle(mut b: core.browser.Browser, mut tabs: Vec<Tab>, top: str, p: Pau
             .Nothing => {}
         }
         if is_page && tab is .Some(i) { tabs[i].trouble = trouble }
-    } else if !is_other && permitted(url, tabs.any({ t => t.local_only })) {
-        let _ = b.send("Fetch.continueRequest", Goes { request_id: p.request_id.clone() }, "")?
+    } else if !is_other && permitted(url, is_local_only) {
+        let _ = b.send("Fetch.continueRequest", Goes { request_id: p.request_id.clone() }, reply_session)?
         return
-    } else if !is_other && tab is .Some(i) && (name_of(url, top) ?? "").starts_with("/") && name_of(url, top) != .Some("/favicon.ico") {
+    } else if !is_other && owner is .Some(i) && (name_of(url, top) ?? "").starts_with("/") && name_of(url, top) != .Some("/favicon.ico") {
         note(mut tabs[i].missing, name_of(url, top) ?? url)
     }
-    let _ = b.send("Fetch.failRequest", Fails { request_id: p.request_id.clone(), error_reason: "Aborted" }, "")?
+    let _ = b.send("Fetch.failRequest", Fails { request_id: p.request_id.clone(), error_reason: "Aborted" }, reply_session)?
 }
