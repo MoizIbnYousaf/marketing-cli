@@ -10,6 +10,7 @@ INSTALL_DIR="${MKTG_INSTALL_DIR:-$HOME/.local/share/marketing-cli}"
 BIN_DIR="${MKTG_BIN_DIR:-$HOME/.local/bin}"
 VERSION="${MKTG_VERSION:-}"
 NO_PLUGINS="${MKTG_NO_PLUGINS:-0}"
+WITH_BROWSER="${MKTG_WITH_BROWSER:-0}"
 BASE_URL_OVERRIDE="${MKTG_RELEASE_BASE_URL:-}"
 
 usage() {
@@ -23,6 +24,7 @@ Options:
   --dir <path>      Install directory (default: ~/.local/share/marketing-cli)
   --bin-dir <path>  Symlink directory (default: ~/.local/bin)
   --no-plugins      Skip running `mktg update --plugins` after install
+  --with-browser    Also install the pinned blood-browser binary (`mktg browser install`)
   -h, --help        Show this help message
 
 Environment variables:
@@ -30,6 +32,7 @@ Environment variables:
   MKTG_INSTALL_DIR       Same as --dir
   MKTG_BIN_DIR           Same as --bin-dir
   MKTG_NO_PLUGINS=1      Same as --no-plugins
+  MKTG_WITH_BROWSER=1    Same as --with-browser
 EOF
 }
 
@@ -60,6 +63,10 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-plugins)
             NO_PLUGINS=1
+            shift
+            ;;
+        --with-browser)
+            WITH_BROWSER=1
             shift
             ;;
         --version)
@@ -269,6 +276,13 @@ if [ "$NO_PLUGINS" != "1" ]; then
     say "connecting marketing-cli plugins to detected agent apps..."
     if ! "${BIN_DIR}/mktg" update --plugins; then
         say "plugin registration did not finish cleanly; run \`mktg update --plugins\` to inspect."
+    fi
+fi
+
+if [ "$WITH_BROWSER" = "1" ]; then
+    say "installing pinned blood-browser binary..."
+    if ! "${BIN_DIR}/mktg" browser install; then
+        say "blood-browser install did not finish cleanly; run \`mktg browser doctor\` to inspect."
     fi
 fi
 

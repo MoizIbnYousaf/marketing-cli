@@ -1,0 +1,558 @@
+/// `mktg browser`: manage the pinned, SHA-256-verified `blood-browser` companion binary
+/// (`install`, `update`, `check-update`, `doctor`) and read public JS-rendered pages locally (`read <url>`).
+namespace mktg.browser
+
+const NAMES: [str; 5] = ["install", "update", "check-update", "doctor", "read"]
+const LATEST_RELEASE_URL: str = "https://api.github.com/repos/context-dot-dev/blood-browser/releases/latest"
+const CHECK_UPDATE_TIMEOUT_MS: u64 = 5_000
+const DOWNLOAD_TIMEOUT_MS: u64 = 120_000
+const VERSION_TIMEOUT_MS: u64 = 5_000
+const MAX_API_BYTES: u64 = 1_000_000
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, core.calls.Calls } fails { core.Refusal } {
+    let action = c.words.get_cloned(0) ?? "doctor"
+    if !NAMES.any({ n => n == action }) {
+        fail core.invalid("Unknown browser subcommand: '$action'", ["Available: ${std.text.join(NAMES.to_vec(), ", ")}", "mktg browser doctor --json"])
+    }
+    c.no_more_than(if action == "read" { 2 } else { 1 })?
+    let home = mktg.place.home()
+    match action {
+        "doctor" => doctor(home, c.shared)
+        "check-update" => check_update(home, c.shared)
+        "install" => install_or_update(c, home, false)?
+        "update" => if c.has("--latest") { update_latest(c, home)? } else { install_or_update(c, home, true)? }
+        _ => read_page(c)?
+    }
+}
+
+// --- Upstream GitHub Releases lookup (best-effort, injected via core.calls.Line so offline tests never hit GitHub)
+
+struct UpstreamRelease {
+    tag: str
+    version: str
+    asset_name: str
+    asset_url: str
+    asset_sha256: Option<str>
+    checksums_url: Option<str>
+}
+
+priv fn strip_v(tag: str) -> str {
+    let t = ground.text.trim(tag)
+    if t.len() > 1 && (t.byte(0) == 'v' || t.byte(0) == 'V') && t.byte(1) >= '0' && t.byte(1) <= '9' {
+        t[1..t.len()].clone()
+    } else {
+        t
+    }
+}
+
+priv fn parse_digest_sha256(raw: str) -> Option<str> {
+    let t = std.text.ascii_lower_str(ground.text.trim(raw))
+    let hex = if t.starts_with("sha256:") { t[7..t.len()].clone() } else { t }
+    if core.blood_browser_install.is_sha256_hex(hex) { .Some(hex) } else { .None }
+}
+
+/// Parses a `SHA256SUMS.txt` or `<asset>.sha256` body for the 64-char hex digest of `asset_name`.
+pub fn parse_sha256_sums(body: str, asset_name: str) -> Option<str> {
+    for raw_line in body.lines() {
+        let line = ground.text.trim(raw_line)
+        if line.is_empty() || line.starts_with("#") { continue }
+        let parts: Vec<str> = [p.clone() for p in line.split(" ") if !p.is_empty()]
+        if parts.is_empty() { continue }
+        let cand = std.text.ascii_lower_str(parts[0])
+        if !core.blood_browser_install.is_sha256_hex(cand) { continue }
+        if parts.len() == 1 { return .Some(cand) }
+        let last = ground.text.trim(parts[parts.len() - 1])
+        let clean_name = if last.starts_with("*") { last[1..last.len()].clone() } else { last }
+        if clean_name == asset_name || clean_name.ends_with("/$asset_name") { return .Some(cand) }
+    }
+    .None
+}
+
+priv fn is_checksum_asset(name: str, want_asset: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low == "sha256sums.txt" || low == "sha256sums" || low == "checksums.txt" || low == "${std.text.ascii_lower_str(want_asset)}.sha256"
+}
+
+/// Parses a GitHub Releases `/releases/latest` JSON payload for `target`.
+pub fn parse_latest_release(body: str, target: Option<core.blood_browser_install.Target>) -> Option<UpstreamRelease> {
+    let root = ground.js.or_none(body)?
+    let tag = ground.text.trim(core.shape.said(root, "tag_name"))
+    if tag == "" { return .None }
+    let version = strip_v(tag)
+    if version == "" { return .None }
+    let want_asset = match target { .Some(t) => t.asset(), .None => "" }
+    let asset_url = ""
+    let asset_sha256: Option<str> = .None
+    let checksums_url: Option<str> = .None
+    for a in core.shape.list(root, "assets") {
+        let name = core.shape.said(a, "name")
+        let url = core.shape.said(a, "browser_download_url")
+        if !core.calls.is_safe(url) { continue }
+        if want_asset != "" && name == want_asset {
+            asset_url = url.clone()
+            let dig = core.shape.said(a, "digest")
+            if parse_digest_sha256(dig) is .Some(h) { asset_sha256 = .Some(h) }
+        } else if want_asset != "" && checksums_url is .None && is_checksum_asset(name, want_asset) {
+            checksums_url = .Some(url.clone())
+        }
+    }
+    .Some(UpstreamRelease { tag, version, asset_name: want_asset, asset_url, asset_sha256, checksums_url })
+}
+
+priv fn fetch_latest_release(target: Option<core.blood_browser_install.Target>) -> Option<UpstreamRelease> needs { core.calls.Line } {
+    let .Ok(answer) = try core.calls.Line.ask(ground.web.Request {
+        method: "GET"
+        url: LATEST_RELEASE_URL.clone()
+        headers: ["Accept: application/vnd.github+json", "User-Agent: marketing-cli"]
+        timeout_ms: CHECK_UPDATE_TIMEOUT_MS
+        follow: true
+        max_bytes: MAX_API_BYTES
+    }) else { return .None }
+    if answer.status != 200 { return .None }
+    parse_latest_release(std.text.from_utf8_lossy(answer.body), target)
+}
+
+@derive(std.Json)
+struct CheckUpdateOut {
+    installed_version: Option<str>
+    pinned_version: str
+    latest_tag: Option<str>
+    latest_version: Option<str>
+    update_available: bool
+    checked_online: bool
+    upgrade_command: Option<str>
+    say: str
+}
+
+priv fn compute_update_status(st: core.blood_browser_install.DoctorStatus, upstream: Option<UpstreamRelease>) -> CheckUpdateOut {
+    let installed = st.installed_version.clone()
+    let pinned = st.pinned_version.clone()
+    if upstream is .Some(rel) {
+        let newer_than_pin = core.semver.compare(pinned, rel.version) == .Less
+        let (avail, cmd, say): (bool, Option<str>, str) = match installed {
+            .None => (true, .Some(if newer_than_pin { "mktg browser update --latest" } else { "mktg browser install" }), "blood-browser is not installed (pinned v$pinned, latest ${rel.tag})")
+            .Some(iv) => {
+                if core.semver.compare(iv, rel.version) == .Less {
+                    let c = if newer_than_pin { "mktg browser update --latest" } else { "mktg browser update" }
+                    (true, .Some(c), "Update available: installed v$iv, latest ${rel.tag} (pinned v$pinned)")
+                } else if core.semver.compare(iv, pinned) == .Less {
+                    (true, .Some("mktg browser update"), "Update available: installed v$iv, pinned v$pinned")
+                } else {
+                    (false, .None, "blood-browser v$iv is up to date (latest ${rel.tag}, pinned v$pinned)")
+                }
+            }
+        }
+        return CheckUpdateOut {
+            installed_version: installed
+            pinned_version: pinned
+            latest_tag: .Some(rel.tag.clone())
+            latest_version: .Some(rel.version.clone())
+            update_available: avail
+            checked_online: true
+            upgrade_command: cmd
+            say
+        }
+    }
+    let (avail, cmd, say): (bool, Option<str>, str) = match st.health {
+        .Ready => (false, .None, "Offline: blood-browser v$pinned matches pinned version (could not reach GitHub Releases)")
+        .VersionMismatch => (true, .Some("mktg browser update"), "Offline: installed v${installed ?? "unknown"} differs from pinned v$pinned")
+        .Missing => (false, .Some("mktg browser install"), "Offline: blood-browser is not installed (pinned v$pinned)")
+        _ => (false, .Some("mktg browser install --force"), "Offline: ${st.say}")
+    }
+    CheckUpdateOut {
+        installed_version: installed
+        pinned_version: pinned
+        latest_tag: .None
+        latest_version: .None
+        update_available: avail
+        checked_online: false
+        upgrade_command: cmd
+        say
+    }
+}
+
+priv fn check_update(home: str, s: mktg.call.Shared) -> mktg.output.Done needs { core.calls.Line, std.sys.Fs, std.sys.Process } {
+    let st = core.blood_browser_install.doctor_status(home)
+    let upstream = fetch_latest_release(core.blood_browser_install.host_target())
+    let out = compute_update_status(st, upstream)
+    let glyph = if out.update_available { s.yellow("!") } else if out.checked_online { s.green("\u{2713}") } else { s.dim("\u{25CB}") }
+    let hint: Vec<str> = if out.upgrade_command is .Some(cmd) { ["$cmd --json"] } else { [] }
+    let more = if out.upgrade_command is .Some(cmd) { "\n  Run: $cmd" } else { "" }
+    .{ json: std.json.encode(out), display: .Some("  $glyph ${out.say}$more"), help: hint }
+}
+
+// --- Doctor
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DoctorOut {
+    ok: bool
+    health: core.blood_browser_install.Health
+    path: str
+    target: Option<str>
+    pinned_version: str
+    installed_version: Option<str>
+    say: str
+    @std.Json(omit_empty, rename: "update_available") update_available: Option<bool> = .None
+    @std.Json(omit_empty, rename: "latest_tag") latest_tag: Option<str> = .None
+    @std.Json(omit_empty, rename: "upgrade_command") upgrade_command: Option<str> = .None
+}
+
+priv fn doctor(home: str, s: mktg.call.Shared) -> mktg.output.Done needs { core.calls.Line, std.sys.Fs, std.sys.Process } {
+    let st = core.blood_browser_install.doctor_status(home)
+    let upstream = fetch_latest_release(core.blood_browser_install.host_target())
+    let out = DoctorOut {
+        ok: st.ok
+        health: st.health
+        path: st.path.clone()
+        target: st.target.clone()
+        pinned_version: st.pinned_version.clone()
+        installed_version: st.installed_version.clone()
+        say: st.say.clone()
+    }
+    let upgrade_line = ""
+    if upstream is .Some(rel) {
+        let up = compute_update_status(st, .Some(rel))
+        out.update_available = .Some(up.update_available)
+        out.latest_tag = up.latest_tag.clone()
+        out.upgrade_command = up.upgrade_command.clone()
+        if up.update_available && up.latest_tag is .Some(lt) {
+            upgrade_line = "\n  Upstream update available: $lt (run: ${up.upgrade_command ?? "mktg browser update --latest"})"
+        }
+    }
+    let glyph = match st.health {
+        .Ready => s.green("\u{2713}")
+        .Missing => s.dim("\u{25CB}")
+        _ => s.yellow("!")
+    }
+    let hint: Vec<str> = if out.upgrade_command is .Some(cmd) {
+        ["$cmd --json"]
+    } else {
+        match st.health {
+            .Ready => []
+            .VersionMismatch => ["mktg browser update --json"]
+            _ => ["mktg browser install --json"]
+        }
+    }
+    let more = if upgrade_line != "" {
+        upgrade_line
+    } else if st.health == .Ready {
+        ""
+    } else if st.health == .VersionMismatch {
+        "\n  Run: mktg browser update"
+    } else {
+        "\n  Run: mktg browser install"
+    }
+    .{ json: std.json.encode(out), display: .Some("  $glyph ${st.say}$more"), help: hint }
+}
+
+// --- Pinned install / update and --latest upstream update
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DryInstall {
+    dry_run: bool = true
+    action: str
+    path: str
+    version: str
+    target: str
+    url: str
+    sha256: str
+    @std.Json(omit_empty) verified_sha256: Option<bool> = .None
+    @std.Json(omit_empty) warning: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct InstallResult {
+    action: str
+    already_installed: bool = false
+    path: str
+    version: str
+    target: str
+    sha256: str
+    bytes: u64 = 0
+    @std.Json(omit_empty) verified_sha256: Option<bool> = .None
+    @std.Json(omit_empty) warning: Option<str> = .None
+}
+
+priv fn install_or_update(c: mktg.call.Call, home: str, is_update: bool) -> mktg.output.Done needs { core.calls.Line, ground.hash.CommonCrypto, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let label = if is_update { "update" } else { "install" }
+    let .Some(target) = core.blood_browser_install.host_target() else {
+        fail core.invalid("No prebuilt blood-browser binary is available for this platform (supported: macos-arm64, linux-x64, linux-arm64)", ["mktg browser doctor --json"])
+    }
+    let pin = core.blood_browser_install.pinned()
+    let asset = pin.asset_for(target)
+    let dest = core.blood_browser_install.managed_path(home)
+    if c.shared.dry {
+        let url = pin.download_url(target)
+        let out = DryInstall { action: label.clone(), path: dest.clone(), version: pin.version.clone(), target: target.id(), url: url.clone(), sha256: asset.sha256.clone() }
+        return .{ json: std.json.encode(out), display: .Some("Would download blood-browser v${pin.version} (${target.id()}) from $url, verify SHA-256, and install to $dest.") }
+    }
+    let force = c.has("--force")
+    let current = core.blood_browser_install.doctor_status(home)
+    if !force && current.health == .Ready {
+        let out = InstallResult { action: label, already_installed: true, path: current.path.clone(), version: pin.version.clone(), target: target.id(), sha256: asset.sha256.clone(), bytes: core.disk.size(current.path) ?? 0 }
+        return .{ json: std.json.encode(out), display: .Some("  ${c.shared.green("\u{2713}")} blood-browser v${pin.version} is already installed at ${current.path}") }
+    }
+    let done = core.blood_browser_install.install(home, pin, target)?
+    let out = InstallResult { action: label, already_installed: false, path: done.path.clone(), version: done.version.clone(), target: done.target.clone(), sha256: done.sha256.clone(), bytes: done.bytes }
+    .{ json: std.json.encode(out), display: .Some("  ${c.shared.green("\u{2713}")} Installed blood-browser v${done.version} (${done.target}, ${done.bytes} bytes) to ${done.path}"), help: ["mktg browser doctor --json"] }
+}
+
+priv fn resolve_upstream_sha256(rel: UpstreamRelease, pin: core.blood_browser_install.Pin, target: core.blood_browser_install.Target) -> Option<str> needs { core.calls.Line } {
+    if rel.version == pin.version { return .Some(pin.asset_for(target).sha256) }
+    if rel.asset_sha256 is .Some(h) { return .Some(h.clone()) }
+    let .Some(sum_url) = rel.checksums_url else { return .None }
+    let .Ok(answer) = try core.calls.Line.ask(ground.web.Request {
+        method: "GET"
+        url: sum_url.clone()
+        headers: ["User-Agent: marketing-cli"]
+        timeout_ms: CHECK_UPDATE_TIMEOUT_MS
+        follow: true
+        max_bytes: MAX_API_BYTES
+    }) else { return .None }
+    if answer.status != 200 { return .None }
+    parse_sha256_sums(std.text.from_utf8_lossy(answer.body), rel.asset_name)
+}
+
+priv fn stage_and_verify_version(dir: str, dest: str, content: [u8]) -> str needs { std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    ground.files.make_folder(dir, 0o755) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind))
+    }
+    let made = std.sys.AtomicFile.create(dest, 0o755) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dest, core.disk.why(kind))
+    }
+    let written = try made.write_all(content)
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move made)
+    let prepared = try {
+        written?
+        std.sys.set_file_mode(fd, 0o755)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    let ok = try { prepared?; closed? }
+    if ok is .Err(std.sys.IoError { kind, .. }) {
+        std.sys.Fs.remove_os(tmp) ?? ()
+        fail core.io(dest, core.disk.why(kind))
+    }
+    let tmp_path = tmp.to_str() catch {
+        std.Malformed { .. } => {
+            std.sys.Fs.remove_os(tmp) ?? ()
+            fail core.io(dest, "temporary path is not valid UTF-8")
+        }
+    }
+    let ran = ground.programs.run(tmp_path, ["--version"], VERSION_TIMEOUT_MS, .None)
+    let .Some(found_ver) = (if ran.code == .Some(0) { core.blood_browser_install.parse_version(ran.out) } else { Option<str>.None }) else {
+        std.sys.Fs.remove_os(tmp) ?? ()
+        fail core.Refusal {
+            code: "CORRUPT_ARCHIVE", exit: 1
+            message: "Refused upstream blood-browser binary: --version check failed before install"
+            fixes: ["Use the verified pin instead: mktg browser update --json"]
+        }
+    }
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(dest)) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove_os(tmp) ?? ()
+            fail core.io(dest, core.disk.why(kind))
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind))
+    }
+    found_ver
+}
+
+priv fn update_latest(c: mktg.call.Call, home: str) -> mktg.output.Done needs { core.calls.Line, ground.hash.CommonCrypto, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    if home == "" { fail core.invalid("HOME directory is required to install blood-browser", []) }
+    let .Some(target) = core.blood_browser_install.host_target() else {
+        fail core.invalid("No prebuilt blood-browser binary is available for this platform (supported: macos-arm64, linux-x64, linux-arm64)", ["mktg browser doctor --json"])
+    }
+    let .Some(rel) = fetch_latest_release(.Some(target)) else {
+        fail core.network("Could not fetch latest blood-browser release from GitHub Releases ($LATEST_RELEASE_URL)")
+    }
+    if rel.asset_url == "" || !core.calls.is_safe(rel.asset_url) {
+        fail core.network("Latest blood-browser release ${rel.tag} does not include a prebuilt asset for ${target.id()} (${rel.asset_name})")
+    }
+    let pin = core.blood_browser_install.pinned()
+    let expected_sha = resolve_upstream_sha256(rel, pin, target)
+    let dest = core.blood_browser_install.managed_path(home)
+    let dir = core.blood_browser_install.managed_dir(home)
+
+    if c.shared.dry {
+        let warn: Option<str> = if expected_sha is .None {
+            .Some("Upstream release ${rel.tag} has no published SHA-256 checksum; opt-in --latest will inflate, check --version, and install atomically.")
+        } else {
+            .None
+        }
+        let out = DryInstall {
+            action: "update-latest"
+            path: dest.clone()
+            version: rel.version.clone()
+            target: target.id()
+            url: rel.asset_url.clone()
+            sha256: expected_sha.clone() ?? "unverified-upstream"
+            verified_sha256: .Some(expected_sha is .Some(_))
+            warning: warn
+        }
+        let verify_note = if expected_sha is .Some(_) { "verify SHA-256" } else { "verify --version (no upstream SHA-256 checksum)" }
+        return .{ json: std.json.encode(out), display: .Some("Would download latest blood-browser ${rel.tag} (${target.id()}) from ${rel.asset_url}, $verify_note, and install atomically to $dest.") }
+    }
+
+    let force = c.has("--force")
+    let current = core.blood_browser_install.doctor_status(home)
+    if !force && current.installed_version == .Some(rel.version.clone()) {
+        let out = InstallResult {
+            action: "update-latest"
+            already_installed: true
+            path: current.path.clone()
+            version: rel.version.clone()
+            target: target.id()
+            sha256: expected_sha.clone() ?? ""
+            bytes: core.disk.size(current.path) ?? 0
+            verified_sha256: .Some(expected_sha is .Some(_))
+        }
+        return .{ json: std.json.encode(out), display: .Some("  ${c.shared.green("\u{2713}")} blood-browser ${rel.tag} is already installed at ${current.path}") }
+    }
+
+    let answer = core.calls.Line.ask(ground.web.Request {
+        method: "GET"
+        url: rel.asset_url.clone()
+        headers: ["User-Agent: marketing-cli"]
+        timeout_ms: DOWNLOAD_TIMEOUT_MS
+        follow: true
+        max_bytes: core.blood_browser_install.MAX_ARCHIVE_BYTES
+    }) catch {
+        ground.web.Error.Refused { why } => fail core.invalid(why, [])
+        ground.web.Error.NotSent { why } => fail core.network("Could not download blood-browser: $why")
+        ground.web.Error.NoAnswer { why, .. } => fail core.network("Download of blood-browser did not finish: $why")
+        ground.web.Error.TooLarge => fail core.network("blood-browser archive exceeded the safety cap")
+    }
+    if answer.status != 200 {
+        fail core.network("Downloading blood-browser from ${rel.asset_url} answered HTTP ${answer.status}")
+    }
+
+    let actual_sha = ground.hash.sha256(answer.body)
+    let inflated = if expected_sha is .Some(want) {
+        core.blood_browser_install.verify_and_inflate(answer.body, want, core.blood_browser_install.MAX_BINARY_BYTES)?
+    } else {
+        let bytes = std.compress.gzip.decompress(answer.body, core.blood_browser_install.MAX_BINARY_BYTES) catch {
+            _ => fail core.Refusal { code: "CORRUPT_ARCHIVE", exit: 1, message: "Refused blood-browser archive: gzip decompression failed", fixes: ["Retry or run mktg browser update --json"] }
+        }
+        if bytes.is_empty() {
+            fail core.Refusal { code: "CORRUPT_ARCHIVE", exit: 1, message: "Refused blood-browser archive: decompressed binary is empty", fixes: ["Retry or run mktg browser update --json"] }
+        }
+        bytes
+    }
+
+    let reported_ver = stage_and_verify_version(dir, dest, inflated)?
+    let verified = expected_sha is .Some(_)
+    let warning: Option<str> = if verified {
+        .None
+    } else {
+        .Some("Upstream release ${rel.tag} did not publish a SHA-256 checksum; installed atomically after --version check (v$reported_ver, archive SHA-256: $actual_sha).")
+    }
+    let out = InstallResult {
+        action: "update-latest"
+        already_installed: false
+        path: dest.clone()
+        version: reported_ver.clone()
+        target: target.id()
+        sha256: actual_sha
+        bytes: inflated.len()
+        verified_sha256: .Some(verified)
+        warning: warning.clone()
+    }
+    let warn_line = if warning is .Some(w) { "\n  ${c.shared.yellow("!")} $w" } else { "" }
+    .{
+        json: std.json.encode(out)
+        display: .Some("  ${c.shared.green("\u{2713}")} Installed blood-browser v$reported_ver (${target.id()}, ${inflated.len()} bytes) to $dest$warn_line")
+        help: ["mktg browser doctor --json"]
+    }
+}
+
+// --- Local SSRF-hardened JS page read
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DryRead {
+    dry_run: bool = true
+    action: str = "read"
+    url: str
+    @std.Json(omit_empty) country: str = ""
+    timeout_ms: u64
+}
+
+@derive(std.Json)
+struct ReadResult {
+    url: str
+    title: Option<str>
+    markdown: str
+    links: Vec<str>
+    metadata: std.json.Value
+    status: u16
+    waf_blocked: bool
+}
+
+priv fn read_page(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, core.calls.Calls } fails { core.Refusal } {
+    let raw_url = c.words.get_cloned(1) ?? c.text("--url") ?? fail core.invalid("Missing URL to read", ["Usage: mktg browser read <url> --json", "Example: mktg browser read https://example.com --json"])
+    // Strictly validate SSRF rules up front so private/loopback/file URLs never pass even on --dry-run.
+    let _checked = core.blood_browser.check_url(raw_url)?
+    let country = c.text("--country") ?? ""
+    let timeout_ms = core.blood_browser.clamp_timeout(if c.has("--timeout") { ground.text.count(c.text("--timeout") ?? "") ?? core.blood_browser.DEFAULT_TIMEOUT_MS } else { core.blood_browser.DEFAULT_TIMEOUT_MS })
+    if c.shared.dry {
+        let out = DryRead { url: raw_url.clone(), country: country.clone(), timeout_ms }
+        return .{ json: std.json.encode(out), display: .Some("Would render $raw_url locally with blood-browser (timeout ${timeout_ms} ms, public URLs only). Free") }
+    }
+    let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    let outcome = provide {
+        core.Place.At(c.shared.cwd.clone(), mktg.place.home()), core.sources.Settings.Of(settings), core.sources.Known.Here
+    } { core.blood_browser.render_page(raw_url, country, timeout_ms)? }
+    match outcome {
+        .Ok { page } => {
+            let head = page.title.clone() ?? page.url.clone()
+            let link_count = page.links.len()
+            let md_len = page.markdown.len()
+            let out = ReadResult {
+                url: page.url
+                title: page.title
+                markdown: page.markdown
+                links: page.links
+                metadata: page.metadata
+                status: page.status
+                waf_blocked: page.waf_blocked
+            }
+            .{ json: std.json.encode(out), display: .Some("  ${c.shared.green("\u{2713}")} $head (HTTP ${out.status}, $md_len bytes markdown, $link_count links)") }
+        }
+        .WafBlocked { status, say } => {
+            let out = ReadResult {
+                url: raw_url.clone()
+                title: .None
+                markdown: ""
+                links: []
+                metadata: std.json.object().finish()
+                status
+                waf_blocked: true
+            }
+            .{
+                json: std.json.encode(out)
+                display: .Some("  ${c.shared.yellow("!")} $say")
+                help: ["Anti-bot challenge detected; fall back to Firecrawl for WAF-protected pages"]
+            }
+        }
+        .BlockedUrl { say } => fail core.invalid(say, ["Use a public http:// or https:// URL"])
+        .Unavailable { say } => fail core.Refusal {
+            code: "MISSING_DEPENDENCY"
+            exit: 3
+            message: say
+            fixes: ["mktg browser install --json", "mktg browser doctor --json"]
+        }
+        .Empty { status, say } => fail core.invalid("$say (HTTP $status)", ["Check that the URL is publicly reachable"])
+        .Failed { say } => fail core.Refusal {
+            code: "BROWSER_FAILED"
+            exit: 1
+            message: say
+            fixes: ["mktg browser doctor --json", "mktg browser update --json"]
+        }
+    }
+}

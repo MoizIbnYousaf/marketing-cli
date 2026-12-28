@@ -284,3 +284,56 @@ test "chatgpt web_search=false auto-retries once cleanly in Treg and direct Data
         } }
     }
 }
+
+layer Line.PageWaf: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.starts_with("http://127.0.0.1:") {
+            return reply(403, [("cf-mitigated", "challenge")], "<html><title>Just a moment...</title></html>")
+        }
+        fail .NotSent { why: "no network in test" }
+    }
+}
+
+test "blood-browser leads free .Page reads, enforces SSRF refusal without cloud fallback, and falls back on unavailable or WAF" {
+    provide { Computer } {
+        assert ALL[0] == .BloodBrowser && ALL[1] == .FirecrawlOpen && Id.BloodBrowser.id() == "blood-browser"
+        assert named("blood-browser") == .Some(.BloodBrowser)
+
+        let tmp = std.r#test.TempDir.with_prefix("sources-bb")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // 1. Offers put blood-browser ahead of firecrawl-open for .Page even when caller passed [.FirecrawlOpen, .Firecrawl].
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of(["MKTG_BLOOD_BROWSER=none", "PATH=/nonexistent", "HOME=${tmp.path()}/home"]), Known.Here } {
+            provide { Line.PageWaf } {
+                let offs = offers(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen, .Firecrawl])?
+                assert offs.len() == 3 && offs[0].source == "blood-browser" && offs[1].source == "firecrawl-open" && offs[2].source == "firecrawl"
+                assert !offs[0].ready && offs[0].fix == .Some("mktg browser install")
+
+                // 2. SSRF refusal strictly fails before any fallback source is ever tried.
+                for blocked in ["file:///etc/passwd", "http://127.0.0.1:8080/secret", "http://169.254.169.254/latest/meta-data/"] {
+                    let res = try ask(.Page { url: blocked.clone(), country: "US" }, [.FirecrawlOpen, .Firecrawl], 0, { v => core.firecrawl.read_page(v, blocked) })
+                    assert res is .Err(_)
+                }
+
+                // 3. When blood-browser is unavailable, ask records NotConnected for blood-browser and falls back to FirecrawlOpen/Firecrawl.
+                let fallback = ask(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen], 0, { v => core.firecrawl.read_page(v, "https://harbor.example/") })?
+                assert fallback.got is .None && fallback.tried.len() == 2 && fallback.tried[0].source == .BloodBrowser && fallback.tried[0].state == .NotConnected && fallback.tried[1].source == .FirecrawlOpen
+            }
+        }
+
+        // 4. When blood-browser is present and hits a WAF 403 challenge, ask records Failed ($0) and falls back cleanly to FirecrawlOpen.
+        let stub = "${tmp.path()}/fake-blood-browser"
+        ground.files.write_whole(stub, "#!/bin/sh\necho '{\"event\":\"listening\",\"port\":49123}'\nsleep 2\n")?
+        assert ground.programs.run("/bin/chmod", ["+x", stub.clone()], 5_000, .None).code == .Some(0u8)
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Kept, Settings.Of(["MKTG_BLOOD_BROWSER=$stub", "PATH=/nonexistent", "HOME=${tmp.path()}/home"]), Known.Here } {
+            provide { Line.PageWaf } {
+                let offs2 = offers(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen])?
+                assert offs2[0].source == "blood-browser" && offs2[0].ready && offs2[0].can && offs2[0].most == .Some(0.0)
+                let waf = ask(.Page { url: "https://harbor.example/", country: "US" }, [.FirecrawlOpen], 0, { v => core.firecrawl.read_page(v, "https://harbor.example/") })?
+                assert waf.got is .None && waf.tried.len() == 2
+                assert waf.tried[0].source == .BloodBrowser && waf.tried[0].state == .Failed && waf.tried[0].cost == 0.0
+                assert waf.tried[1].source == .FirecrawlOpen
+            }
+        }
+    }
+}

@@ -40,28 +40,33 @@ For the other two, load their file and follow it: [Architecture](references/arch
 ### 1. Read the site
 
 ```bash
-mktg seo health example.com --json --fields read,fine,faults,before,stopped,closed
+mktg seo health example.com --strict --render --json
 ```
 
-It is free and needs no key. It reads up to 50 pages (`--pages` up to 500), one a second, follows `robots.txt`, and says for each fault which pages have it, why it matters and the fix. `before` says what was fixed and what is new since the last time.
+It is free and needs no key. It reads up to 50 pages (`--pages` up to 500), one a second with sticky adaptive 429 backoff and a budget-aware frontier that preserves sitemap URLs, checks `/llms.txt`, detects malformed JSON-LD and non-reciprocal `hreflang`, and suppresses noisy raw-HTML faults on SPA JS shells.
 
+- `--strict` enables OpenSEO parity checks (`broken-page`, `rate-limited-page`, `redirect-loop`, `no-outgoing-links`, `canonicalized-page`).
+- `--render` runs template-sampled headless Chromium rendered-DOM and Core Web Vitals checks (`LCP`, `CLS`, `TTFB`, transfer bytes, JS-only content gaps) using `blood-browser` (`mktg browser install`) or system Chrome. If no browser is present, it degrades cleanly without failing the crawl.
+- Completed audits with matching scope `(start_url, max_pages, strict, rendered)` are diffed automatically for regressions (`newly-broken-internal-link`, `new-server-error`, `new-missing-title`, `mass-accidental-noindex`), which also surface in `mktg cmo brief`.
 - For a site on this computer: `mktg seo health localhost:3000 --local --json`. Do that before it goes live.
-- Any other site is only shown, and the person's own stays. `note` then says which one is theirs. `mktg seo set --site example.com` changes it, after they say so.
-- `stopped` says why it ended early. If the site turned the check away, tell the person: search engines may be turned away too.
-- It reads what the server sends, without running scripts. "Pages that are empty without JavaScript" names the pages where that matters.
+- Any other site is only shown, and the person's own stays. `mktg seo set --site example.com` changes it, after they say so.
+- `stopped` says why it ended early. Bot interstitials (Cloudflare, Vercel, AWS WAF, Imunify360, SiteGround) are classified honestly as refused rather than real 4xx/5xx errors.
 
-Do not check by hand what it covers: titles, descriptions, headings, dead links, redirects, the sitemap, `robots.txt`, pages closed to search, copies, pictures without words, phones, https, slow answers, and pages no other page links to.
+Do not check by hand what it covers: titles, descriptions, headings, dead links, redirects, the sitemap, `robots.txt`, `/llms.txt`, pages closed to search, copies, invalid JSON-LD, hreflang return links, pictures without alt text, mobile viewport, https, slow answers, CWV (`--render`), and orphan pages.
 
-### 2. Look at what it cannot see
+### 2. Look at opportunities, cannibalization, alerts, and what a crawl cannot see
 
 | What | How |
 |---|---|
-| Is it in Google | Search Console, or a search for `site:example.com`. With OpenSEO: `inspect_urls` |
-| Speed for real visitors | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
-| Schema | [Rich Results Test](https://search.google.com/test/rich-results). It runs scripts, and plain page readers do not |
-| Does the page answer the search | Open the page and the first three results for its search, and compare |
-| Trust | Who wrote it, first-hand experience, sources, a way to get in touch |
-| Two pages after the same search | `mktg seo found --file <export> --json`, and look for one search with two pages |
+| Cross-source opportunities | `mktg seo opportunities --json` (joins GSC striking-distance pages with GA4, Plausible, PostHog, or Umami) |
+| Keyword cannibalization | `mktg seo cannibal --json` (multi-URL GSC queries and oscillating rank snapshots) |
+| Search click drop/win alerts | `mktg seo alerts --json` (2-day hysteresis state machine over daily clicks) |
+| Local Maps rankings | `mktg seo local status --json` / `mktg seo local grid` (3x3, 5x5, 7x7 spherical geo-grid) |
+| Instant Bing/Yandex/Yep ping | `mktg seo indexnow setup\|check\|submit --confirm --json` |
+| Client-ready HTML report | `mktg seo report --json` (writes strict-CSP self-contained HTML into `made/` for Studio) |
+| Field CWV for real users | [PageSpeed Insights](https://pagespeed.web.dev): LCP under 2.5 s, INP under 200 ms, CLS under 0.1 |
+| Rich results eligibility | [Rich Results Test](https://search.google.com/test/rich-results) |
+| Search intent match & trust | Open the page beside the top three results; verify author, first-hand proof, and contact details |
 
 | Kind of site | Look first at |
 |---|---|
@@ -110,4 +115,4 @@ After the yes, `mktg grow move <its id>` begins it. Fix in the code when you hav
 - `ai-seo` when AI apps do not name the product.
 - `competitor-alternatives` when the others have comparison pages and this site has none.
 - `page-cro` when people come and do nothing.
-- `openseo` for Lighthouse scores and local search, when the person has an account there.
+- `openseo` for linking an external OpenSEO account when the person wants hosted OAuth or shared cloud trackers.

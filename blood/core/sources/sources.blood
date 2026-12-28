@@ -47,13 +47,15 @@ pub bundle Asks = { Settings, Known, core.calls.Line, core.calls.Keys, core.Plac
 // --- The sources, the free ones first
 
 @derive(std.Copy, std.Eq, std.Show)
-pub enum Id { FirecrawlOpen, Firecrawl, Treg, DataForSeo }
-pub const ALL: [Id; 4] = [.FirecrawlOpen, .Firecrawl, .Treg, .DataForSeo]
+pub enum Id { BloodBrowser, FirecrawlOpen, Firecrawl, Treg, DataForSeo }
+pub const ALL: [Id; 5] = [.BloodBrowser, .FirecrawlOpen, .Firecrawl, .Treg, .DataForSeo]
+/// Default source chain for `.Page` reads: local `blood-browser` first ($0), falling back to Firecrawl.
+pub const PAGE_SOURCES: [Id; 3] = [.BloodBrowser, .FirecrawlOpen, .Firecrawl]
 
 /// As files and commands write it.
-pub fn Id.id(s: Id) -> str { match s { .FirecrawlOpen => "firecrawl-open", .Firecrawl => "firecrawl", .Treg => "treg", .DataForSeo => "dataforseo" } }
-pub fn Id.name(s: Id) -> str { match s { .FirecrawlOpen => "Firecrawl without an account", .Firecrawl => "Firecrawl", .Treg => "treg", .DataForSeo => "DataForSEO" } }
-pub fn Id.unit(s: Id) -> core.money.Unit { match s { .FirecrawlOpen => .Credits, .Firecrawl => .Credits, .Treg => .Usd, .DataForSeo => .Usd } }
+pub fn Id.id(s: Id) -> str { match s { .BloodBrowser => "blood-browser", .FirecrawlOpen => "firecrawl-open", .Firecrawl => "firecrawl", .Treg => "treg", .DataForSeo => "dataforseo" } }
+pub fn Id.name(s: Id) -> str { match s { .BloodBrowser => "blood-browser", .FirecrawlOpen => "Firecrawl without an account", .Firecrawl => "Firecrawl", .Treg => "treg", .DataForSeo => "DataForSEO" } }
+pub fn Id.unit(s: Id) -> core.money.Unit { match s { .BloodBrowser => .Credits, .FirecrawlOpen => .Credits, .Firecrawl => .Credits, .Treg => .Usd, .DataForSeo => .Usd } }
 pub fn Id.who(s: Id) -> core.spending.Who { core.spending.Who { id: s.id(), name: s.name(), unit: s.unit() } }
 pub fn named(id: str) -> Option<Id> {
     for s in ALL { if s.id() == id { return .Some(s) } }
@@ -90,6 +92,7 @@ pub fn unsure(say: str) -> Sent { .Failed { say: say.clone(), cost: .Some(0.0), 
 /// How this source would answer. `.None`: it cannot.
 pub fn plan(s: Id, q: Question) -> Option<Plan> {
     match s {
+        .BloodBrowser => core.blood_browser.plan(q)
         .FirecrawlOpen => core.firecrawl.plan(q, false)
         .Firecrawl => core.firecrawl.plan(q, true)
         .Treg => core.treg.plan(q)
@@ -98,7 +101,7 @@ pub fn plan(s: Id, q: Question) -> Option<Plan> {
 }
 /// Whether it can be asked from here, now. Asking this is free.
 pub fn ready(s: Id) -> Ready needs { Asks } fails { core.Refusal } {
-    match s { .FirecrawlOpen => core.firecrawl.ready(false)?, .Firecrawl => core.firecrawl.ready(true)?, .Treg => core.treg.ready()?, .DataForSeo => core.dataforseo.ready()? }
+    match s { .BloodBrowser => core.blood_browser.ready()?, .FirecrawlOpen => core.firecrawl.ready(false)?, .Firecrawl => core.firecrawl.ready(true)?, .Treg => core.treg.ready()?, .DataForSeo => core.dataforseo.ready()? }
 }
 /// Today's price where it is higher than the list says, for a source whose prices move. Asking this is free.
 priv fn price(s: Id, p: Plan) -> Option<f64> needs { Asks } fails { core.Refusal } {
@@ -107,9 +110,9 @@ priv fn price(s: Id, p: Plan) -> Option<f64> needs { Asks } fails { core.Refusal
     .Some(std.f64.max(n, p.most ?? 0.0))
 }
 /// It knows a call by its id, and charges once for the same one. Any other call may cost its price each time it goes out.
-priv fn charges_once(s: Id, c: Call) -> bool { match s { .FirecrawlOpen => true, .Firecrawl => core.firecrawl.charges_once(c), .Treg => true, .DataForSeo => false } }
+priv fn charges_once(s: Id, c: Call) -> bool { match s { .BloodBrowser => true, .FirecrawlOpen => true, .Firecrawl => core.firecrawl.charges_once(c), .Treg => true, .DataForSeo => false } }
 priv fn send(s: Id, c: Call, id: str) -> Sent needs { Asks } fails { core.Refusal } {
-    match s { .FirecrawlOpen => core.firecrawl.send(c, id, false)?, .Firecrawl => core.firecrawl.send(c, id, true)?, .Treg => core.treg.send(c, id)?, .DataForSeo => core.dataforseo.send(c)? }
+    match s { .BloodBrowser => core.blood_browser.send(c)?, .FirecrawlOpen => core.firecrawl.send(c, id, false)?, .Firecrawl => core.firecrawl.send(c, id, true)?, .Treg => core.treg.send(c, id)?, .DataForSeo => core.dataforseo.send(c)? }
 }
 
 // --- What it would cost
@@ -129,10 +132,23 @@ pub struct Offer {
     pub fix: Option<str>
 }
 
+/// Places `BloodBrowser` ahead of `FirecrawlOpen` for `.Page` reads when not already listed explicitly.
+priv fn with_browser_first(q: Question, from: [Id]) -> Vec<Id> {
+    if !(q is .Page { .. }) || from.any({ s => s == .BloodBrowser }) || !from.any({ s => s == .FirecrawlOpen }) {
+        return from.to_vec()
+    }
+    let out: Vec<Id> = []
+    for s in from {
+        if s == .FirecrawlOpen { out.push(.BloodBrowser) }
+        out.push(s)
+    }
+    out
+}
+
 /// What each of these sources would take for it, in this order, without asking any of them the question.
 pub fn offers(q: Question, from: [Id]) -> Vec<Offer> needs { Asks } fails { core.Refusal } {
     let out: Vec<Offer> = []
-    for s in from { if planned(s, q) is .Some(p) { out.push(offer(s, p)?) } }
+    for s in with_browser_first(q, from) { if planned(s, q) is .Some(p) { out.push(offer(s, p)?) } }
     out
 }
 priv fn offer(s: Id, p: Plan) -> Offer needs { Asks } fails { core.Refusal } {
@@ -179,8 +195,13 @@ pub struct Asked<T> { pub got: Option<Got<T>>, pub tried: Vec<Try> }
 /// Asks the sources in this order. The next one is asked only when the one before has nothing. An answer that is at most
 /// `days` old is still good and costs nothing. `read` gets what the source said, and `.None` says that no answer is in it.
 pub fn ask<T>(q: Question, from: [Id], days: u64, read: |std.json.Value| -> Option<T> from {}) -> Asked<T> needs { Asks } fails { core.Refusal } {
+    let order = with_browser_first(q, from)
+    if q is .Page { url, .. } && order.any({ s => s == .BloodBrowser }) {
+        // Enforce SSRF refusal up front so private/file targets never fall back to cloud Firecrawl even when blood-browser is absent.
+        let _checked = core.blood_browser.check_url(url)?
+    }
     let tried: Vec<Try> = []
-    for s in from {
+    for s in order {
         let .Some(p) = planned(s, q) else { continue }
         match ask_one(s, q.name(), p, days)? {
             .No(t) => tried.push(t.clone())
@@ -272,7 +293,7 @@ pub fn all() -> Vec<Info> needs { Asks } fails { core.Refusal } {
     out
 }
 priv fn answers(s: Id) -> Vec<str> {
-    match s { .FirecrawlOpen => core.firecrawl.answers(false), .Firecrawl => core.firecrawl.answers(true), .Treg => core.treg.answers(), .DataForSeo => core.dataforseo.answers() }
+    match s { .BloodBrowser => core.blood_browser.answers(), .FirecrawlOpen => core.firecrawl.answers(false), .Firecrawl => core.firecrawl.answers(true), .Treg => core.treg.answers(), .DataForSeo => core.dataforseo.answers() }
 }
 
 // --- The limit

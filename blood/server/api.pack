@@ -109,7 +109,7 @@
 === GET /api/leads/rows/:id
 {"method":"GET","path":"/api/leads/rows/:id","description":"One company: every answer with who said it, the page, the sentence, the day and what it cost","params":["fields"],"errors":["NOT_FOUND","INTERNAL_ERROR"]}
 === GET /api/seo
-{"method":"GET","path":"/api/seo","description":"Search on one look: is it getting better, the next step, the site and its faults, what people find it for, places over time, ideas, links, the others, and what each lookup would cost","params":["fields"],"errors":["INTERNAL_ERROR"]}
+{"method":"GET","path":"/api/seo","description":"Search on one look: is it getting better, the next step, the site and its faults, crawled pages, regressions, opportunities, cannibalization, search alerts, local geo-grid, IndexNow status, research count, and what each lookup would cost","params":["fields","pages_offset","pages_limit"],"errors":["INTERNAL_ERROR"]}
 === GET /api/aeo
 {"method":"GET","path":"/api/aeo","description":"Whether AI recommends the person: the questions, the last check with who is recommended, named and cited, what changed, the fixes, what goes on now and the one next step","params":["fields"],"errors":["INTERNAL_ERROR"]}
 === GET /api/aeo/answers/:question
@@ -367,7 +367,9 @@
 === action seo.weekly
 {"name":"seo.weekly","does":"Look again each week while Studio is open, or stop that. Turning it on needs the person's yes","who":"both","undo":"seo.weekly, the other way","saves":true,"confirm":false,"command":"mktg studio do seo.weekly","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"on":{"type":"boolean"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"},"yesBy":{"description":"the name of the person who said yes, after you showed it to them","type":"string","maxLength":200},"said":{"description":"the person's exact words","type":"string","maxLength":2000}},"required":["on"],"additionalProperties":false}}
 === action seo.check-site
-{"name":"seo.check-site","does":"Read the person's site and list each fault with its fix. Free. It goes on after the answer","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.check-site","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"pages":{"default":50,"type":"integer","minimum":1,"maximum":500},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+{"name":"seo.check-site","does":"Read the person's site and list each fault with its fix. Free. It goes on after the answer","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.check-site","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"pages":{"default":50,"type":"integer","minimum":1,"maximum":500},"strict":{"type":"boolean","description":"include OpenSEO parity checks"},"render":{"type":"boolean","description":"run template-sampled headless Chromium CWV and rendered-DOM checks"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.health
+{"name":"seo.health","does":"Run a full site health audit with optional strict checks and headless Chromium CWV rendering. Free. It goes on after the answer","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.health","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"pages":{"default":50,"type":"integer","minimum":1,"maximum":500},"strict":{"type":"boolean","description":"include OpenSEO parity checks"},"render":{"type":"boolean","description":"run template-sampled headless Chromium CWV and rendered-DOM checks"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
 === action seo.add-export
 {"name":"seo.add-export","does":"Add the file that Search Console exports: what Google really counted. Free","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.add-export","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"data":{"type":"string","minLength":1,"maxLength":5333336,"description":"the zip or CSV file, in base64"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"required":["data"],"additionalProperties":false}}
 === action seo.check-found
@@ -384,6 +386,24 @@
 {"name":"seo.check-others","does":"Put the site beside the others, and collect what they are found for. A dry run says the price","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.check-others","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
 === action seo.save
 {"name":"seo.save","does":"Keep search numbers from another tool, such as OpenSEO, so they show up with the rest","who":"cmo","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.save","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"what":{"type":"string","enum":["found","ideas","places","links"]},"source":{"type":"string","minLength":1,"maxLength":40,"description":"where they come from, such as openseo"},"rows":{"maxItems":200,"type":"array","items":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{}}},"total":{"type":"number"},"links":{"type":"number"},"sites":{"type":"number"},"broken":{"type":"number"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"required":["what","source","rows","agent"],"additionalProperties":false}}
+=== action seo.metrics
+{"name":"seo.metrics","does":"Fetch batch search volume, keyword difficulty, CPC, and intent for specific keywords. A dry run says the price","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.metrics","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"words":{"maxItems":100,"type":"array","items":{"type":"string","minLength":1,"maxLength":80}},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.others_find
+{"name":"seo.others_find","does":"Discover domains competing in Google organic results for seed keywords. A dry run says the price","who":"both","undo":null,"saves":false,"confirm":false,"command":"mktg studio do seo.others_find","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"seeds":{"maxItems":20,"type":"array","items":{"type":"string","minLength":1,"maxLength":80}},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.indexnow
+{"name":"seo.indexnow","does":"Set up, verify, or submit changed URLs via IndexNow (Bing, Yandex, Yep). Submitting needs the person's yes","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.indexnow","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"action":{"default":"check","type":"string","enum":["check","setup","submit"]},"urls":{"maxItems":10000,"type":"array","items":{"type":"string","minLength":1,"maxLength":2000}},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"},"yesBy":{"description":"the name of the person who said yes, after you showed them the URLs","type":"string","maxLength":200},"said":{"description":"the person's exact words","type":"string","maxLength":2000}},"additionalProperties":false}}
+=== action seo.opportunities
+{"name":"seo.opportunities","does":"Score striking-distance Search Console pages joined with organic analytics landing-page performance","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.opportunities","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"startDate":{"type":"string","minLength":10,"maxLength":10},"endDate":{"type":"string","minLength":10,"maxLength":10},"provider":{"type":"string","enum":["ga4","plausible","posthog","umami"]},"limit":{"default":500,"type":"integer","minimum":1,"maximum":5000},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.cannibal
+{"name":"seo.cannibal","does":"Detect multi-URL keyword cannibalization across Search Console query+page data and historical rank snapshots","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.cannibal","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"startDate":{"type":"string","minLength":10,"maxLength":10},"endDate":{"type":"string","minLength":10,"maxLength":10},"minImpressions":{"type":"number","minimum":0},"minSecondaryShare":{"type":"number","minimum":0,"maximum":1},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.local
+{"name":"seo.local","does":"Inspect, configure, preview, or run a spherical Local SEO geo-grid tracker on Google Maps","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.local","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"action":{"default":"status","type":"string","enum":["status","grid","save","remove","run"]},"id":{"type":"string","minLength":1,"maxLength":64},"keyword":{"type":"string","minLength":1,"maxLength":120},"businessName":{"type":"string","minLength":1,"maxLength":200},"placeId":{"type":"string","minLength":1,"maxLength":200},"cid":{"type":"string","minLength":1,"maxLength":64},"centerLat":{"type":"number","minimum":-85,"maximum":85},"centerLng":{"type":"number","minimum":-180,"maximum":180},"gridSize":{"type":"integer","minimum":3,"maximum":7},"radiusKm":{"type":"number","minimum":0,"maximum":200},"languageCode":{"type":"string","minLength":2,"maxLength":10},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.report
+{"name":"seo.report","does":"Generate a self-contained editorial HTML SEO and AEO report into made/ so Studio displays it immediately","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do seo.report","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"out":{"type":"string","minLength":1,"maxLength":300},"title":{"type":"string","minLength":1,"maxLength":200},"period":{"type":"string","minLength":1,"maxLength":120},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action seo.research_log
+{"name":"seo.research_log","does":"Read the 90-day auto-pruned SEO and AEO research log and recorded spend from SQLite","who":"both","undo":null,"saves":false,"confirm":false,"command":"mktg studio do seo.research_log","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"kind":{"type":"string","minLength":1,"maxLength":64},"limit":{"default":50,"type":"integer","minimum":1,"maximum":1000},"days":{"default":90,"type":"integer","minimum":1,"maximum":365},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
+=== action browser.doctor
+{"name":"browser.doctor","does":"Check whether the managed pinned blood-browser binary is installed and matches the pinned version","who":"both","undo":null,"saves":false,"confirm":false,"command":"mktg studio do browser.doctor","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
 === action talk.say
 {"name":"talk.say","does":"Say something to the CMO, about a thing on the screen or in general, or answer its question","who":"person","undo":null,"saves":true,"confirm":false,"command":"mktg studio do request.create","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"text":{"type":"string","maxLength":2000,"description":"their words. Empty only when a picture says it"},"about":{"description":"what they pointed at","type":"object","properties":{"page":{"type":"string","minLength":1,"maxLength":200},"label":{"type":"string","minLength":1,"maxLength":2000},"words":{"anyOf":[{"type":"string","maxLength":20000},{"type":"null"}]},"post":{"anyOf":[{"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},{"type":"null"}]},"made":{"default":null,"anyOf":[{"type":"object","properties":{"file":{"type":"string","minLength":1,"maxLength":1024},"selector":{"anyOf":[{"type":"string","minLength":1,"maxLength":1000},{"type":"null"}]},"nth":{"type":"integer","minimum":0,"maximum":9007199254740991}},"required":["file","selector","nth"]},{"type":"null"}]}},"required":["page","label","words","post"]},"hold":{"description":"the post in about.post does not go out: it goes back to work for this change, as with feedback. Refused when it cannot be stopped. Left out, an approved post stays on its way","type":"boolean"},"answers":{"description":"the id of the CMO's question, when they press one of its choices","type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},"pictures":{"default":[],"description":"PNG, JPEG, WebP or GIF files in base64, each up to 10 MB","maxItems":4,"type":"array","items":{"type":"string"}}},"required":["text"],"additionalProperties":false}}
 === action talk.answer
@@ -404,6 +424,8 @@
 {"name":"aeo.look","does":"Check if the engines can open the site, and who is named on the pages behind the answers. Free. It goes on after the answer","who":"both","undo":null,"saves":true,"confirm":false,"command":"mktg studio do aeo.look","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
 === action aeo.weekly
 {"name":"aeo.weekly","does":"Ask the same questions again each week while Studio is open, under the monthly limit, or stop that. Turning it on needs the person's yes","who":"both","undo":"aeo.weekly, the other way","saves":true,"confirm":false,"command":"mktg studio do aeo.weekly","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"on":{"type":"boolean"},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"},"yesBy":{"description":"the name of the person who said yes, after you showed it to them","type":"string","maxLength":200},"said":{"description":"the person's exact words","type":"string","maxLength":2000}},"required":["on"],"additionalProperties":false}}
+=== action aeo.fanout
+{"name":"aeo.fanout","does":"Inspect internal web-search queries emitted by LLMs during the latest AEO check and export seed keywords","who":"both","undo":null,"saves":false,"confirm":false,"command":"mktg studio do aeo.fanout","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"limit":{"default":25,"type":"integer","minimum":1,"maximum":200},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"additionalProperties":false}}
 === action leads.who
 {"name":"leads.who","does":"Say who fits, in one sentence and up to 8 checks. A company that fails a must is left out. A change needs the person's yes again","who":"both","undo":"leads.who, with what it was","saves":true,"confirm":false,"command":"mktg studio do leads.who","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"who":{"type":"string","minLength":1,"maxLength":500,"description":"one sentence: who the person sells to"},"not":{"description":"who to leave out","type":"string","minLength":1,"maxLength":500},"checks":{"maxItems":8,"type":"array","items":{"type":"object","properties":{"say":{"type":"string","minLength":1,"maxLength":500},"when":{"type":"object","properties":{"column":{"type":"string","maxLength":80},"is":{"type":"string","enum":["known","yes","no","same as","one of","has","more than","less than"]},"than":{"anyOf":[{"anyOf":[{"type":"string","maxLength":2000},{"type":"number"},{"type":"boolean"}]},{"maxItems":50,"type":"array","items":{"anyOf":[{"type":"string","maxLength":2000},{"type":"number"},{"type":"boolean"}]}}]}},"required":["column","is"]},"worth":{"anyOf":[{"type":"number","minimum":1,"maximum":5},{"type":"string","const":"must"}]}},"required":["say","when"]}},"agent":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[^<>]*$","description":"your own name, such as codex"}},"required":["who"],"additionalProperties":false}}
 === action leads.agree
@@ -598,6 +620,8 @@
 {"doing":"Turning the weekly look at Search on","stops":true}
 === how seo.check-site
 {"doing":"Checking your site"}
+=== how seo.health
+{"doing":"Checking your site"}
 === how seo.add-export
 {"doing":"Reading your Search Console numbers","mostBytes":5334336}
 === how seo.check-found
@@ -614,6 +638,24 @@
 {"doing":"Looking at the others"}
 === how seo.save
 {"doing":"Writing down search numbers"}
+=== how seo.metrics
+{"doing":"Looking up keyword metrics"}
+=== how seo.others_find
+{"doing":"Finding organic competitors"}
+=== how seo.indexnow
+{"doing":"Checking IndexNow"}
+=== how seo.opportunities
+{"doing":"Scoring search opportunities"}
+=== how seo.cannibal
+{"doing":"Checking keyword cannibalization"}
+=== how seo.local
+{"doing":"Checking local SEO geo-grid"}
+=== how seo.report
+{"doing":"Writing the editorial HTML report"}
+=== how seo.research_log
+{"doing":"Reading the research log"}
+=== how browser.doctor
+{"doing":"Checking blood-browser"}
 === how talk.say
 {"instead":"You write with talk.answer. What they said to you somewhere else goes on with request.create","mostBytes":55989600,"stops":true}
 === how talk.answer
@@ -634,6 +676,8 @@
 {"doing":"Looking behind the answers"}
 === how aeo.weekly
 {"doing":"Turning the weekly questions on","stops":true}
+=== how aeo.fanout
+{"doing":"Reading AI fan-out queries"}
 === how leads.who
 {"doing":"Writing down who fits"}
 === how leads.agree

@@ -15,6 +15,104 @@ pub struct Step { pub say: str, pub why: str, @std.Json(rename: "do") pub act: O
 @derive(std.Json)
 pub struct LinksBefore { pub at: str, pub sites: f64 }
 
+// --- Additive Studio / API view rows (literal snake_case wire contract)
+
+@derive(std.Json)
+pub struct SeoPageRow {
+    pub url: str
+    pub status: u16 = 200
+    pub title: str = ""
+    pub words: u64 = 0
+    pub ttfb_ms: u64 = 0
+    pub depth: Option<u64> = .None
+    pub indexable: bool = true
+    pub schema_types: Vec<str> = []
+    pub missing_alt: u64 = 0
+    pub out_links: u64 = 0
+    pub lcp_ms: Option<f64> = .None
+    pub cls: Option<f64> = .None
+    pub js_gap: bool = false
+}
+
+@derive(std.Json)
+pub struct SeoRegressionRow {
+    pub kind: str
+    pub severity: str
+    pub summary: str
+    pub count: u64
+}
+
+@derive(std.Json)
+pub struct SeoOpportunityRow {
+    pub url: str
+    pub query: str
+    pub position: f64
+    pub impressions: f64
+    pub business_value: f64
+    pub score: u64
+}
+
+@derive(std.Json)
+pub struct SeoCannibalRow {
+    pub query: str
+    pub primary_url: str
+    pub competing_count: u64
+    pub split_impressions: f64
+    pub action: str
+}
+
+@derive(std.Json)
+pub struct SeoAlertRow {
+    pub kind: str
+    pub state: str
+    pub delta_pct: f64
+    pub summary: str
+}
+
+@derive(std.Json)
+pub struct SeoLocalPointView {
+    pub row: u64
+    pub col: u64
+    pub rank: Option<u64> = .None
+    pub band: str
+    pub top_competitor: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SeoLocalGridView {
+    pub keyword: str
+    pub grid_size: u64
+    pub top3_percent: f64
+    pub average_rank: Option<f64> = .None
+    pub found: u64
+    pub total: u64
+    pub points: Vec<SeoLocalPointView> = []
+}
+
+@derive(std.Json)
+pub struct SeoIndexNowView {
+    pub configured: bool
+    pub verified: bool
+    pub host: str
+    pub submitted_count: u64
+}
+
+/// Sidecar files written by Wave 2 engines for instant read-only display in `/api/seo` and `mktg seo overview`.
+pub const RENDERED_LATEST_FILE: str = ".seo/audits/rendered-latest.json"
+pub const OPPORTUNITIES_FILE: str = ".seo/opportunities.json"
+pub const CANNIBAL_FILE: str = ".seo/cannibal.json"
+pub const INDEXNOW_VERIFIED_FILE: str = ".seo/indexnow-verified.json"
+const MAX_VIEW_PAGES: u64 = 500
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct IndexNowVerified {
+    pub host: str
+    pub key_location: str
+    pub verified: bool
+    pub checked_at: str
+}
+
 /// What the files say, without asking anybody.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -38,6 +136,14 @@ pub struct Kept {
     pub planned: Option<core.proposals.Planned>
     pub better: Better
     pub next: Option<Step>
+    @std.Json(omit_empty) pub pages: Vec<SeoPageRow> = []
+    @std.Json(omit_empty) pub regressions: Vec<SeoRegressionRow> = []
+    @std.Json(omit_empty) pub opportunities: Vec<SeoOpportunityRow> = []
+    @std.Json(omit_empty) pub cannibal: Vec<SeoCannibalRow> = []
+    @std.Json(omit_empty) pub alerts: Vec<SeoAlertRow> = []
+    @std.Json(omit_empty) pub local: Option<SeoLocalGridView> = .None
+    @std.Json(omit_empty) pub indexnow: Option<SeoIndexNowView> = .None
+    @std.Json(rename: "research_count") pub research_count: u64 = 0
 }
 /// `fixes`: everything worth doing, the most urgent first.
 pub struct Look { pub kept: Kept, pub fixes: Vec<Fix> }
@@ -141,6 +247,284 @@ priv fn next_of(k: Kept, fixes: [Fix], price: Price) -> Option<Step> needs { std
 
 bundle Reads = { ground.hash.CommonCrypto, Knows, std.sys.Clock }
 
+priv fn leading_u64(text: str) -> Option<u64> {
+    let found = ground.rx.of(r"\d+", "").first(text, 0)?
+    ground.text.count(found.text(text, 0))
+}
+
+priv fn seconds_to_ms(text: str) -> Option<u64> {
+    let found = ground.rx.of(r"\d+(?:\.\d+)?", "").first(text, 0)?
+    let secs = ground.text.number(found.text(text, 0))?
+    if !std.f64.is_finite(secs) || secs < 0.0 { return .None }
+    .Some(std.f64.round(secs * 1000.0).to_u64())
+}
+
+priv fn load_rendered_latest(root: str) -> Option<core.site.rendered.RenderedAudit> needs { std.sys.Fs } {
+    let v = (core.project.read_json(root, RENDERED_LATEST_FILE) catch { core.Refusal { .. } => .None })?
+    ground.js.decoded<core.site.rendered.RenderedAudit>(ground.js.compact(v))
+}
+
+priv fn pages_from_health(
+    health: Option<Health>
+    scoped: [ScopedAudit]
+    rendered: Option<core.site.rendered.RenderedAudit>
+) -> Vec<SeoPageRow> {
+    let .Some(h) = health else { return [] }
+    let status_by_key: std.BTreeMap<str, u16> = std.BTreeMap.new()
+    let extra_statuses: Vec<UrlStatus> = []
+    if scoped.len() > 0 && core.site.address.same_site(scoped[0].health.site, h.site) {
+        for s in scoped[0].statuses {
+            let k = core.site.address.key(s.url)
+            status_by_key.insert(k, s.status)
+            extra_statuses.push(s.clone())
+        }
+    }
+    let hidden: std.BTreeSet<str> = std.BTreeSet.new()
+    let js_gaps: std.BTreeSet<str> = std.BTreeSet.new()
+    let missing_alts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let depths: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let slow_ms: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for f in h.faults {
+        for at in f.pages {
+            let k = core.site.address.key(at.address)
+            match f.id {
+                "hidden" | "home-hidden" => { let _ = hidden.insert(k) }
+                "needs-javascript" => { let _ = js_gaps.insert(k) }
+                "no-alt" => { if at.more is .Some(m) && leading_u64(m) is .Some(n) { missing_alts.insert(k, n) } }
+                "deep" => { if at.more is .Some(m) && leading_u64(m) is .Some(n) { depths.insert(k, n) } }
+                "slow" => { if at.more is .Some(m) && seconds_to_ms(m) is .Some(ms) { slow_ms.insert(k, ms) } }
+                _ => ()
+            }
+        }
+    }
+    let rendered_by_key: std.BTreeMap<str, core.site.rendered.RenderedPageAudit> = std.BTreeMap.new()
+    if rendered is .Some(ra) && ra.status == "ok" {
+        for rp in ra.pages {
+            rendered_by_key.insert(core.site.address.key(rp.url), rp.clone())
+        }
+    }
+    let seen_keys: std.BTreeSet<str> = std.BTreeSet.new()
+    let out: Vec<SeoPageRow> = []
+    for p in h.pages {
+        if out.len() >= MAX_VIEW_PAGES { break }
+        let k = core.site.address.key(p.address)
+        let _ = seen_keys.insert(k.clone())
+        let rp = rendered_by_key.get_cloned(k)
+        let lcp: Option<f64> = if rp is .Some(r) { r.rendered.cwv.lcp_ms } else { .None }
+        let cls: Option<f64> = if rp is .Some(r) { r.rendered.cwv.cls } else { .None }
+        let ttfb: u64 = if rp is .Some(r) && r.rendered.cwv.ttfb_ms is .Some(t) && t >= 0.0 {
+            std.f64.round(t).to_u64()
+        } else { slow_ms.get_cloned(k) ?? 0 }
+        let has_js_gap = js_gaps.contains(k) || (if rp is .Some(r) { r.js_dependent } else { false })
+        out.push(SeoPageRow {
+            url: p.address.clone()
+            status: status_by_key.get_cloned(k) ?? 200
+            title: p.title.clone()
+            words: p.words
+            ttfb_ms: ttfb
+            depth: depths.get_cloned(k)
+            indexable: !hidden.contains(k)
+            schema_types: p.schema.clone()
+            missing_alt: missing_alts.get_cloned(k) ?? 0
+            out_links: p.out_links
+            lcp_ms: lcp
+            cls
+            js_gap: has_js_gap
+        })
+    }
+    for s in extra_statuses {
+        if out.len() >= MAX_VIEW_PAGES { break }
+        let k = core.site.address.key(s.url)
+        if seen_keys.contains(k) || (s.status >= 200 && s.status < 300) { continue }
+        let _ = seen_keys.insert(k)
+        out.push(SeoPageRow {
+            url: s.url.clone()
+            status: s.status
+            indexable: false
+        })
+    }
+    out
+}
+
+priv fn regressions_from_scoped(scoped: [ScopedAudit]) -> Vec<SeoRegressionRow> {
+    if scoped.len() < 2 { return [] }
+    let report = compare_scoped_audits(scoped[0], scoped[1..scoped.len()])
+    [SeoRegressionRow { kind: r.kind.clone(), severity: r.level.clone(), summary: r.summary.clone(), count: r.count } for r in report.regressions]
+}
+
+priv fn opportunities_from_files(root: str, found: Option<Found>) -> Vec<SeoOpportunityRow> needs { std.sys.Fs } {
+    let .Some(v) = (core.project.read_json(root, OPPORTUNITIES_FILE) catch { core.Refusal { .. } => .None }) else { return [] }
+    let .Some(report) = ground.js.decoded<OpportunityReport>(ground.js.compact(v)) else { return [] }
+    let query_by_key: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let host: Option<str> = .None
+    if found is .Some(f) {
+        host = if core.site.address.read(f.site) is .Some(u) { .Some(u.host.clone()) } else { .None }
+        for r in f.rows {
+            if r.page is .Some(pg) {
+                let k = normalize_opportunity_url(pg, host)
+                if k != "" && !query_by_key.contains(k) { query_by_key.insert(k, r.words.clone()) }
+            }
+        }
+    }
+    let out: Vec<SeoOpportunityRow> = []
+    for o in report.opportunities {
+        if out.len() >= 50 { break }
+        let q = query_by_key.get_cloned(o.normalized_key) ?? query_by_key.get_cloned(normalize_opportunity_url(o.url, host)) ?? ""
+        out.push(SeoOpportunityRow {
+            url: o.url.clone()
+            query: q
+            position: o.position
+            impressions: o.impressions
+            business_value: o.business_value
+            score: o.score
+        })
+    }
+    out
+}
+
+priv fn cannibal_from_files(root: str, found: Option<Found>, places: [Places]) -> Vec<SeoCannibalRow> needs { std.sys.Fs } {
+    let out: Vec<SeoCannibalRow> = []
+    if (core.project.read_json(root, CANNIBAL_FILE) catch { core.Refusal { .. } => .None }) is .Some(v) {
+        if ground.js.decoded<CannibalReport>(ground.js.compact(v)) is .Some(rep) {
+            for issue in rep.issues {
+                if out.len() >= 50 { break }
+                out.push(SeoCannibalRow {
+                    query: issue.query.clone()
+                    primary_url: issue.primary_url.clone()
+                    competing_count: issue.competing_urls.len()
+                    split_impressions: issue.split_impressions
+                    action: issue.recommended_action.clone()
+                })
+            }
+            if !out.is_empty() { return out }
+        }
+    }
+    if found is .Some(f) {
+        let qp: Vec<GscQueryPageRow> = []
+        for r in f.rows {
+            if r.page is .Some(pg) {
+                qp.push(GscQueryPageRow { query: r.words.clone(), page: pg.clone(), clicks: r.clicks ?? 0.0, impressions: r.shown ?? r.volume ?? 0.0, position: r.place })
+            }
+        }
+        if qp.len() >= 2 {
+            let rep = detect_cannibalization(qp, CannibalConfig {})
+            for issue in rep.issues {
+                if out.len() >= 50 { break }
+                out.push(SeoCannibalRow {
+                    query: issue.query.clone()
+                    primary_url: issue.primary_url.clone()
+                    competing_count: issue.competing_urls.len()
+                    split_impressions: issue.split_impressions
+                    action: issue.recommended_action.clone()
+                })
+            }
+        }
+    }
+    if out.is_empty() && places.len() >= 2 {
+        for r in detect_rank_cannibalization(places) {
+            if out.len() >= 50 { break }
+            out.push(SeoCannibalRow {
+                query: r.query.clone()
+                primary_url: r.primary_url.clone()
+                competing_count: r.competing_urls.len()
+                split_impressions: r.url_switches.to_f64()
+                action: r.recommended_action.clone()
+            })
+        }
+    }
+    out
+}
+
+priv fn alert_state_str(s: AlertState) -> str {
+    match s { .Watching => "watching", .Pending => "pending", .Active => "active", .Recovering => "recovering" }
+}
+priv fn alert_kind_str(k: SearchAlertKind) -> str {
+    match k { .Decline => "decline", .Win => "win", .Recovered => "recovered" }
+}
+
+priv fn alerts_from_files(root: str, found: Option<Found>) -> Vec<SeoAlertRow> needs { std.sys.Fs } {
+    let persisted = load_search_alert_state(root) catch { core.Refusal { .. } => initial_search_alert_state() }
+    let state = if found is .Some(f) && f.days.len() >= 14 {
+        evaluate_search_alerts(persisted, days_to_organic_points(f.days)).state
+    } else { persisted }
+    let st_label = alert_state_str(state.state)
+    let out: Vec<SeoAlertRow> = []
+    if state.state == .Pending {
+        let since = state.pending_since ?? state.last_evaluated_date ?? ""
+        out.push(SeoAlertRow {
+            kind: "decline"
+            state: "pending"
+            delta_pct: -25.0
+            summary: if since != "" { "Pending search click decline since $since (awaiting day 2 confirmation)" } else { "Pending search click decline (awaiting day 2 confirmation)" }
+        })
+    }
+    let total = state.history.len()
+    let take = std.num.min(total, 10)
+    for i in 0..take {
+        let a = state.history[total - 1 - i].clone()
+        let row_state = if i == 0 && a.kind == .Decline && (state.state == .Active || state.state == .Recovering) {
+            st_label.clone()
+        } else {
+            match a.kind { .Decline => "active", .Win => "watching", .Recovered => "watching" }
+        }
+        out.push(SeoAlertRow { kind: alert_kind_str(a.kind), state: row_state, delta_pct: a.delta_percent, summary: a.message.clone() })
+    }
+    out
+}
+
+priv fn local_view_of_scan(scan: LocalGridScan) -> SeoLocalGridView {
+    let target_name = std.text.ascii_lower_str(ground.text.trim(scan.config.business_name))
+    let pts: Vec<SeoLocalPointView> = []
+    for p in scan.points {
+        let top_comp: Option<str> = .None
+        for c in p.competitors {
+            let matches_target = (scan.config.place_id is .Some(tp) && c.place_id is .Some(cp) && cp == tp)
+                || (scan.config.cid is .Some(tc) && c.cid is .Some(cc) && cc == tc)
+                || (target_name != "" && std.text.ascii_lower_str(ground.text.trim(c.title)) == target_name)
+            if !matches_target {
+                top_comp = .Some(c.title.clone())
+                break
+            }
+        }
+        pts.push(SeoLocalPointView { row: p.row, col: p.col, rank: p.rank, band: p.band.clone(), top_competitor: top_comp })
+    }
+    SeoLocalGridView {
+        keyword: scan.config.keyword.clone()
+        grid_size: scan.config.grid_size
+        top3_percent: scan.summary.top3_percent
+        average_rank: scan.summary.average_rank
+        found: scan.summary.found
+        total: scan.summary.total_points
+        points: pts
+    }
+}
+
+priv fn local_from_files(root: str) -> Option<SeoLocalGridView> needs { std.sys.Fs } {
+    let grids = list_local_grid_configs(root) catch { core.Refusal { .. } => [] }
+    let newest: Option<LocalGridScan> = .None
+    for g in grids {
+        let scan = latest_local_grid_scan(root, g.id) catch { core.Refusal { .. } => .None }
+        if scan is .Some(s) {
+            if !(newest is .Some(cur) && cur.at >= s.at) { newest = .Some(s) }
+        }
+    }
+    if newest is .Some(scan) { .Some(local_view_of_scan(scan)) } else { .None }
+}
+
+priv fn indexnow_from_files(root: str) -> Option<SeoIndexNowView> needs { std.sys.Fs } {
+    let v = (core.project.read_json(root, ".seo/indexnow.json") catch { core.Refusal { .. } => .None })?
+    let s = ground.js.decoded<IndexNowState>(ground.js.compact(v))?
+    if s.version != 1 || s.key == "" || s.host == "" { return .None }
+    let verified = s.last_submit is .Some(_)
+    if (core.project.read_json(root, INDEXNOW_VERIFIED_FILE) catch { core.Refusal { .. } => .None }) is .Some(vv) {
+        if ground.js.decoded<IndexNowVerified>(ground.js.compact(vv)) is .Some(rec) && rec.host == s.host {
+            verified = rec.verified
+        }
+    }
+    let submitted: u64 = if s.last_submit is .Some(ls) { ls.url_count } else { 0 }
+    .Some(SeoIndexNowView { configured: true, verified, host: s.host, submitted_count: submitted })
+}
+
 priv fn look_with(root: str, s: Settings, price: Price) -> Look needs { Reads } fails { core.Refusal } {
     let g = core.growth.load(root)?
     let founds = FOUND.all<Found>(root)?
@@ -156,10 +540,22 @@ priv fn look_with(root: str, s: Settings, price: Price) -> Look needs { Reads } 
     near.truncate(NEAR_SHOWN)
     // Where the site almost comes first, its page gets better. A second one would stand in its way.
     let ideas = [i.clone() for i in open_ideas(root, s.searches)? if g.ruled_out(i.words) is .None && !near.any({ r => r.words == i.words })]
+    let health = HEALTH.last<Health>(root)?
+    let all_places = PLACES.all<Places>(root)?
+    let scoped = SCOPED_AUDITS.all<ScopedAudit>(root) catch { core.Refusal { .. } => [] }
+    let rendered = load_rendered_latest(root)
     let k = Kept {
         site: s.site.clone(), country: s.country.clone(), country_from: s.country_from.clone(), searches: s.searches.clone(), others: s.others.clone(), weekly: s.weekly
-        health: HEALTH.last<Health>(root)?, found, near, places: followed(PLACES.all<Places>(root)?, s.searches), ideas, links: last, links_before
+        health: health.clone(), found: found.clone(), near, places: followed(all_places.clone(), s.searches), ideas, links: last, links_before
         sides: OTHERS.last<Sides>(root)?, planned: core.proposals.planned_from(g, "seo"), better: .{ state: "none", say: "", why: "", days: .None }, next: .None
+        pages: pages_from_health(health, scoped, rendered)
+        regressions: regressions_from_scoped(scoped)
+        opportunities: opportunities_from_files(root, found)
+        cannibal: cannibal_from_files(root, found, all_places)
+        alerts: alerts_from_files(root, found)
+        local: local_from_files(root)
+        indexnow: indexnow_from_files(root)
+        research_count: 0
     }
     let fixes = fixes_of(k, g)
     k.better = better_of(k)
@@ -179,15 +575,282 @@ pub fn prices(root: str) -> Prices needs { Buying } fails { core.Refusal } {
 }
 pub fn look(root: str, p: Prices) -> Look needs { Reads } fails { core.Refusal } { look_with(root, read(root)?, p.places)? }
 
-/// The look as one answer. The check of the site comes without its pages, and of the fixes only where the plan has them:
-/// `mktg seo fixes` has the rest.
+/// Enriches `Look` with SQLite WAL audit pages (supporting `?pages_offset`/`?pages_limit`) and `seo_research_log` count.
+/// Safe on older schemas that lack v15 tables.
+pub fn Look.enrich_from_db(mut l: Look, pages_offset: u64 = 0, pages_limit: u64 = MAX_VIEW_PAGES) needs { ground.db.Db } {
+    let lim = if pages_limit == 0 || pages_limit > MAX_VIEW_PAGES { MAX_VIEW_PAGES } else { pages_limit }
+    if (try core.sql.rows("SELECT COUNT(*) AS n FROM seo_research_log", [])).ok() is .Some(r) && !r.rows.is_empty() {
+        let cnt = r.int(0, "n")
+        if cnt > 0 { l.kept.research_count = cnt.to_u64() }
+    }
+    let existing_by_key: std.BTreeMap<str, SeoPageRow> = std.BTreeMap.new()
+    for p in l.kept.pages { existing_by_key.insert(core.site.address.key(p.url), p.clone()) }
+    if l.kept.site is .Some(site) {
+        if (try core.seo.store.list_audits(.None, 5, 0)).ok() is .Some(audits) {
+            for audit in audits {
+                if !core.site.address.same_site(audit.start_url, site) { continue }
+                if (try core.seo.store.query_pages(audit.id, .{ limit: lim, offset: pages_offset })).ok() is .Some(slice) && !slice.pages.is_empty() {
+                    let rows: Vec<SeoPageRow> = []
+                    for rec in slice.pages {
+                        let prev = existing_by_key.get_cloned(core.site.address.key(rec.url))
+                        rows.push(SeoPageRow {
+                            url: rec.url.clone()
+                            status: rec.status
+                            title: rec.title.clone()
+                            words: rec.word_count
+                            ttfb_ms: rec.ttfb_ms
+                            depth: rec.depth
+                            indexable: rec.indexable
+                            schema_types: rec.json_ld_types.clone()
+                            missing_alt: if prev is .Some(p) { p.missing_alt } else { 0 }
+                            out_links: rec.out_links
+                            lcp_ms: if rec.lcp_ms is .Some(ms) { .Some(ms.to_f64()) } else if prev is .Some(p) { p.lcp_ms } else { .None }
+                            cls: if rec.cls is .Some(c) { .Some(c) } else if prev is .Some(p) { p.cls } else { .None }
+                            js_gap: if prev is .Some(p) { p.js_gap } else { false }
+                        })
+                    }
+                    l.kept.pages = rows
+                    return
+                }
+            }
+        }
+    }
+    l.slice_pages(pages_offset, lim)
+}
+
+/// Applies clean offset/limit pagination over in-memory `pages` when SQLite is not used.
+pub fn Look.slice_pages(mut l: Look, pages_offset: u64, pages_limit: u64) {
+    let lim = if pages_limit == 0 || pages_limit > MAX_VIEW_PAGES { MAX_VIEW_PAGES } else { pages_limit }
+    let total = l.kept.pages.len()
+    if pages_offset >= total { l.kept.pages = []; return }
+    let end = std.num.min(total, pages_offset + lim)
+    if pages_offset > 0 || end < total { l.kept.pages = l.kept.pages.slice(pages_offset, end) }
+}
+
+/// Persists a completed `HealthReport` into SQLite WAL tables (`seo_audits` + `seo_pages`).
+pub fn persist_health_report_to_store(report: HealthReport) -> core.seo.store.AuditRecord needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let (stops, hurts, tidy): (u64, u64, u64) = (0, 0, 0)
+    for f in report.health.faults {
+        match f.level {
+            "stops" => stops += f.pages.len()
+            "hurts" => hurts += f.pages.len()
+            _ => tidy += f.pages.len()
+        }
+    }
+    let scope_key = "${core.site.address.key(report.scope.start_url)}|${report.scope.max_pages}|${report.scope.strict}|${report.scope.rendered}"
+    let scoped = ScopedAudit { scope: report.scope.clone(), health: report.health.clone(), statuses: report.statuses.clone() }
+    let rows = pages_from_health(.Some(report.health.clone()), [scoped], report.rendered)
+    let meta_by_key: std.BTreeMap<str, Page> = std.BTreeMap.new()
+    for p in report.health.pages { meta_by_key.insert(core.site.address.key(p.address), p.clone()) }
+    let page_records: Vec<core.seo.store.PageRecord> = []
+    for row in rows {
+        let meta = meta_by_key.get_cloned(core.site.address.key(row.url))
+        page_records.push(core.seo.store.PageRecord {
+            url: row.url.clone()
+            status: row.status
+            title: row.title.clone()
+            meta_desc: if meta is .Some(m) { m.description.clone() } else { "" }
+            word_count: row.words
+            ttfb_ms: row.ttfb_ms
+            depth: row.depth
+            indexable: row.indexable
+            json_ld_types: row.schema_types.clone()
+            og_complete: if meta is .Some(m) { m.og_image is .Some(_) } else { false }
+            hreflang_count: if meta is .Some(m) { m.hreflang.len() } else { 0 }
+            lcp_ms: if row.lcp_ms is .Some(v) && v >= 0.0 { .Some(std.f64.round(v).to_u64()) } else { .None }
+            cls: row.cls
+            out_links: row.out_links
+        })
+    }
+    core.seo.store.save_audit(core.seo.store.AuditInput {
+        start_url: report.health.site.clone()
+        scope_key
+        pages_count: if report.health.read > 0 { report.health.read } else { page_records.len() }
+        stops, hurts, tidy
+        rendered: report.scope.rendered
+        created_at: report.health.at.clone()
+    }, page_records, [])?
+}
+
+/// Persists rendered CWV audit results for fast `/api/seo` reads alongside `.seo/audits/`.
+pub fn save_rendered_latest(root: str, rendered: core.site.rendered.RenderedAudit) needs { std.sys.Fs } fails { core.Refusal } {
+    core.project.write_json(root, RENDERED_LATEST_FILE, ground.js.compact(ground.js.of(rendered)))?
+}
+
+/// Records the latest IndexNow key verification outcome for `/api/seo`.
+pub fn save_indexnow_verified(root: str, check: IndexNowCheckResult) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let rec = IndexNowVerified { host: check.host.clone(), key_location: check.key_location.clone(), verified: check.status == "found", checked_at: core.now() }
+    core.project.write_json(root, INDEXNOW_VERIFIED_FILE, ground.js.compact(ground.js.of(rec)))?
+}
+
+/// Persists the latest cross-source OpportunityReport for `/api/seo`.
+pub fn save_opportunities_report(root: str, report: OpportunityReport) needs { std.sys.Fs } fails { core.Refusal } {
+    core.project.write_json(root, OPPORTUNITIES_FILE, ground.js.compact(ground.js.of(report)))?
+}
+
+/// Persists the latest CannibalReport for `/api/seo`.
+pub fn save_cannibal_report(root: str, report: CannibalReport) needs { std.sys.Fs } fails { core.Refusal } {
+    core.project.write_json(root, CANNIBAL_FILE, ground.js.compact(ground.js.of(report)))?
+}
+
+/// Output metadata for a generated self-contained editorial HTML SEO/AEO report.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct EditorialReportResult {
+    pub path: str
+    pub id: Option<str> = .None
+    pub bytes: u64
+    pub dry_run: bool
+    @std.Json(omit_empty) pub made_url: Option<str> = .None
+}
+
+/// Assembles an editorial SEO/AEO report from real project files in `.seo/` and `.aeo/`.
+pub fn build_editorial_report(root: str, title_override: Option<str>, period_override: Option<str>) -> core.seo.report_html.Report needs { Reads, ground.files.Turns } fails { core.Refusal } {
+    let l = standing(root)?
+    let k = l.kept
+    let site = k.site.clone() ?? "Unknown site"
+    let today = core.days.today()
+    let title = title_override.clone() ?? "SEO and AEO Report: ${if k.site is .Some(s) { core.site.address.site_of(s) } else { "Site" }}"
+    let period = period_override.clone() ?? "As of $today"
+
+    let metrics: Vec<core.seo.report_html.MetricCard> = []
+    let severity: Option<core.seo.report_html.SeverityCounts> = .None
+    if k.health is .Some(h) {
+        let (stops, hurts, tidy): (u64, u64, u64) = (0, 0, 0)
+        for f in h.faults {
+            match f.level { "stops" => stops += f.pages.len(), "hurts" => hurts += f.pages.len(), _ => tidy += f.pages.len() }
+        }
+        severity = .Some(.{ stops, hurts, tidy, fine: h.fine })
+        let tone = if stops > 0 { "bad" } else if hurts > 0 { "warn" } else { "good" }
+        metrics.push(.{ label: "Healthy Pages", value: "${h.fine}/${h.read}", delta: if h.before is .Some(b) { .Some("${b.fixed} fixed, ${b.fresh} new") } else { .None }, tone })
+    }
+    if k.found is .Some(f) {
+        if f.clicks_in() is .Some(c) {
+            let delta = c.now - c.before
+            let sign = if delta >= 0.0 { "+" } else { "" }
+            metrics.push(.{ label: "Clicks (${c.days}d)", value: core.say.commas(c.now), delta: .Some("$sign${core.say.commas(delta)} vs prior ${c.days}d"), tone: if delta > 0.0 { "good" } else if delta < 0.0 { "warn" } else { "neutral" } })
+        }
+    }
+    if k.local is .Some(loc) {
+        metrics.push(.{ label: "Local SoLV (Top 3)", value: "${std.text.fmt_f64_fixed(loc.top3_percent, 1)}%", delta: if loc.average_rank is .Some(avg) { .Some("Avg rank ${std.text.fmt_f64_fixed(avg, 1)}") } else { .None }, tone: if loc.top3_percent >= 50.0 { "good" } else if loc.top3_percent > 0.0 { "warn" } else { "bad" } })
+    }
+    let aeo_now: Option<core.aeo.Now> = (try core.aeo.now(root)).ok()
+    if aeo_now is .Some(an) && an.score is .Some(sc) && sc.counted > 0 {
+        metrics.push(.{ label: "AI Mentions", value: "${sc.you.named.n}/${sc.you.named.of}", delta: if sc.you.recommended.of > 0 { .Some("Recommended: ${sc.you.recommended.n}/${sc.you.recommended.of}") } else { .None }, tone: "neutral" })
+    }
+
+    let sparklines: Vec<core.seo.report_html.SparklineSeries> = []
+    if k.found is .Some(f) && f.days.len() >= 2 {
+        sparklines.push(.{ title: "Daily Search Clicks", labels: [d.on.clone() for d in f.days], values: [d.clicks for d in f.days] })
+    }
+
+    let rank_grids: Vec<core.seo.report_html.LocalRankGrid> = []
+    if k.local is .Some(loc) {
+        let mid = loc.grid_size / 2
+        let pts = [core.seo.report_html.RankGridPoint { row: p.row, col: p.col, rank: p.rank, is_center: p.row == mid && p.col == mid } for p in loc.points]
+        rank_grids.push(.{ keyword: loc.keyword.clone(), size: loc.grid_size, points: pts })
+    }
+
+    let moves: Vec<core.seo.report_html.Move> = []
+    for i in 0..std.num.min(l.fixes.len(), 5) {
+        let fx = l.fixes[i]
+        let prio = match fx.when { "first" => "P0", "next" => "P1", _ => "P2" }
+        moves.push(.{ title: fx.name.clone(), priority: prio, impact: fx.why.clone(), facts: fx.evidence.clone(), steps: [fx.how.clone()], why: fx.why.clone() })
+    }
+
+    let tables: Vec<core.seo.report_html.Table> = []
+    if !k.regressions.is_empty() {
+        tables.push(.{
+            title: "Scope-Matched Audit Regressions"
+            headers: ["Kind", "Severity", "Count", "Summary"]
+            rows: [[r.kind.clone(), r.severity.clone(), "${r.count}", r.summary.clone()] for r in k.regressions]
+            numeric_cols: [2]
+        })
+    }
+    if !k.opportunities.is_empty() {
+        tables.push(.{
+            title: "Prioritized Search Opportunities"
+            headers: ["Score", "URL", "Position", "Impressions", "Business Value"]
+            rows: [["${o.score}", o.url.clone(), std.text.fmt_f64_fixed(o.position, 1), core.say.commas(o.impressions), std.text.fmt_f64_fixed(o.business_value, 3)] for o in k.opportunities]
+            numeric_cols: [0, 2, 3, 4]
+        })
+    }
+    if !k.cannibal.is_empty() {
+        tables.push(.{
+            title: "Keyword Cannibalization"
+            headers: ["Query", "Primary URL", "Competing URLs", "Split Impressions", "Action"]
+            rows: [[c.query.clone(), c.primary_url.clone(), "${c.competing_count}", core.say.commas(c.split_impressions), c.action.clone()] for c in k.cannibal]
+            numeric_cols: [2, 3]
+        })
+    }
+    if !k.pages.is_empty() {
+        let take = std.num.min(k.pages.len(), 50)
+        tables.push(.{
+            title: "Crawled Pages (Top $take)"
+            headers: ["URL", "Status", "Words", "TTFB (ms)", "LCP (ms)", "Indexable"]
+            rows: [[k.pages[i].url.clone(), "${k.pages[i].status}", "${k.pages[i].words}", "${k.pages[i].ttfb_ms}", if k.pages[i].lcp_ms is .Some(lcp) { std.text.fmt_f64_fixed(lcp, 0) } else { "-" }, if k.pages[i].indexable { "yes" } else { "no" }] for i in 0..take]
+            numeric_cols: [1, 2, 3, 4]
+        })
+    }
+
+    let methodology: Vec<str> = [
+        "All figures are derived strictly from local crawl snapshots (.seo/audits/), Search Console/analytics data (.seo/), and AEO runs (.aeo/)."
+        "Zero external scripts, styles, or network requests are embedded (strict Content-Security-Policy: default-src 'none')."
+    ]
+    let summary = if k.better.why != "" { k.better.why.clone() } else if k.next is .Some(n) { "${n.say}. ${n.why}" } else { "Generated from current project search and AI visibility data." }
+    core.seo.report_html.Report {
+        title, site, generated_at: core.now(), period
+        verdict_headline: k.better.say.clone()
+        verdict_summary: summary
+        metrics, severity, sparklines, rank_grids, moves, data_tables: tables, methodology
+    }
+}
+
+priv fn safe_report_path(out_rel: Option<str>, today: str) -> str fails { core.Refusal } {
+    let raw = ground.text.trim(out_rel ?? "made/seo-report-$today.html")
+    if raw == "" || raw.starts_with("/") || raw.starts_with("~") || raw.contains("..") || raw.contains("\\") || ground.rx.of(r"[\x00-\x1f\x7f]", "").test(raw) {
+        fail core.invalid("Report output path must be a safe relative path inside the project (for example made/seo-report-$today.html)", [])
+    }
+    let lower = std.text.ascii_lower_str(raw)
+    if !(lower.ends_with(".html") || lower.ends_with(".htm")) {
+        fail core.invalid("Report output path must end with .html", [])
+    }
+    raw
+}
+
+/// Renders a self-contained editorial HTML SEO/AEO report into `<project>/made/` (or a validated relative path)
+/// and registers it in `.mktg/made/` so Studio `/made` displays it immediately.
+pub fn write_editorial_report(
+    root: str
+    out_rel: Option<str>
+    title_override: Option<str>
+    period_override: Option<str>
+    dry: bool
+) -> EditorialReportResult needs { Reads, ground.files.Turns, std.os.Libc } fails { core.Refusal } {
+    let rel = safe_report_path(out_rel, core.days.today())?
+    let report = build_editorial_report(root, title_override, period_override)?
+    let html = core.seo.report_html.render(report)
+    if dry {
+        return EditorialReportResult { path: rel, id: .None, bytes: html.len(), dry_run: true, made_url: .None }
+    }
+    core.project.write_all(root, [(rel.clone(), html.clone())])?
+    let id: Option<str> = .None
+    let made_url: Option<str> = .None
+    if core.made.now(root, rel) is .Some(v) {
+        let (_kept, _trouble) = core.made.keep(root, v, .{})
+        id = .Some(v.id.clone())
+        made_url = .Some("/made/${v.id}")
+    }
+    EditorialReportResult { path: rel, id, bytes: html.len(), dry_run: false, made_url }
+}
+
+/// The look as one answer, preserving `health.pages` and all additive fields (`pages`, `regressions`,
+/// `opportunities`, `cannibal`, `alerts`, `local`, `indexnow`, `research_count`).
 pub fn Look.json(l: Look, p: Prices) -> std.json.Value {
     let out = std.json.object()
     let kept = ground.js.of(l.kept)
     for name in core.shape.names(kept) {
-        let v = core.shape.child(kept, name)
-        let rest = [n.clone() for n in core.shape.names(v) if n != "pages"]
-        out.push(name, if name == "health" && core.shape.is_object(v) { core.shape.picked(v, rest) } else { v })
+        out.push(name, core.shape.child(kept, name))
     }
     let plan = std.json.object()
     for f in l.fixes { if f.in_plan is .Some(state) { plan.push(f.id, ground.js.of(state)) } }

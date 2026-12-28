@@ -30,9 +30,16 @@ priv fn numbers_of(k: Kept) -> Vec<core.areas.AreaNumber> {
     out
 }
 
+priv fn active_decline(k: Kept) -> Option<SeoAlertRow> {
+    for a in k.alerts {
+        if a.kind == "decline" && a.state == "active" { return .Some(a.clone()) }
+    }
+    .None
+}
+
 priv fn state_of(l: Look, step: Option<core.areas.AreaStep>) -> core.areas.State {
     let k = l.kept
-    if stops_in(l) is .Some(_) { return .Broken }
+    if stops_in(l) is .Some(_) || k.regressions.len() > 0 || active_decline(k) is .Some(_) { return .Broken }
     if k.health is .None && k.found is .None && k.links is .None && k.places.len() == 0 { return .Empty }
     let .Some(s) = step else { return if k.planned is .Some(_) { .Work } else { .Good } }
     if s.who == "person" { return .NeedsPerson }
@@ -45,11 +52,35 @@ pub fn area(root: str) -> core.areas.Area needs { Reads } fails { core.Refusal }
     let k = l.kept
     // Without a site there is nothing to go on yet, and the goal and the brand come before it.
     let step: Option<core.areas.AreaStep> = if k.site is .Some(_) && k.next is .Some(n) { area_step(n) } else { .None }
+    let next_steps: Vec<core.areas.AreaStep> = []
     let said: Vec<str> = []
-    if stops_in(l) is .Some(f) { said.push(f.what) }
+    if k.regressions.len() > 0 {
+        let reg = k.regressions[0].clone()
+        said.push("Audit regression: ${reg.summary}")
+        next_steps.push(core.areas.AreaStep {
+            how: "mktg seo overview --json"
+            ask: "Inspect and fix the ${reg.kind} regression?"
+            why: reg.summary
+            who: "cmo"
+            mends: .Some(true)
+        })
+    }
+    if active_decline(k) is .Some(alert) {
+        said.push(alert.summary.clone())
+        next_steps.push(core.areas.AreaStep {
+            how: "mktg seo alerts --json"
+            ask: "Investigate the confirmed search click decline?"
+            why: alert.summary
+            who: "cmo"
+            mends: .Some(true)
+        })
+    } else if stops_in(l) is .Some(f) {
+        said.push(f.what)
+    }
+    if step is .Some(s) && next_steps.len() < 3 { next_steps.push(s.clone()) }
     said.push(k.better.say.clone())
     if k.better.why != "" { said.push(k.better.why.clone()) }
     let now = if k.site is .None { "Nothing is measured yet. Checking a site is free, and so is a place on Google Maps for whoever has none." } else { std.text.join(["$s." for s in said], " ") }
     let skill: Option<str> = if k.next is .Some(n) { n.skill.clone() } else { .None }
-    .{ area: "seo", state: state_of(l, step), now, numbers: numbers_of(k), next: if step is .Some(s) { [s] } else { [] }, more: "mktg seo overview --json", skill: skill ?? "seo-audit" }
+    .{ area: "seo", state: state_of(l, step), now, numbers: numbers_of(k), next: next_steps, more: "mktg seo overview --json", skill: skill ?? "seo-audit" }
 }

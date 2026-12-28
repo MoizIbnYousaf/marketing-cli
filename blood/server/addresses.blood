@@ -209,10 +209,12 @@ pub fn folders(c: Call, app: server.routes.App) -> Did needs { OnFiles } fails {
         "source.limit" => c.does { a => server.sources.limit(a)? }?
         "seo.set" => c.does { a => server.seo.set(a)? }?
         "seo.weekly" => c.does { a => server.seo.weekly_look(a)? }?
-        "seo.check-site" => c.does { a => server.seo.check_site(a)? }?
+        "seo.check-site" | "seo.health" => c.does { a => server.seo.check_site(a)? }?
         "seo.add-export" => c.does { a => server.seo.add_export(a)? }?
         "seo.drop-idea" => c.does { a => server.seo.drop_idea(a)? }?
         "seo.save" => c.does { a => server.seo.save(a)? }?
+        "seo.report" => c.does { a => server.seo.report(a)? }?
+        "seo.research_log" => c.does { a => server.seo.research_log(a)? }?
         "GET /api/leads" => c.does { a => server.leads.show(a)? }?
         "GET /api/leads/rows" => c.does { a => server.leads.rows(a)? }?
         "GET /api/leads/rows/:id" => c.does { a => server.leads.row(a)? }?
@@ -229,6 +231,7 @@ pub fn folders(c: Call, app: server.routes.App) -> Did needs { OnFiles } fails {
         "aeo.read" => c.does { a => server.aeo.read(a)? }?
         "aeo.weekly" => c.does { a => server.aeo.weekly_ask(a)? }?
         "aeo.look" => c.does { a => server.aeo.look(a)? }?
+        "aeo.fanout" => c.does { a => server.aeo.fanout(a)? }?
         "POST /api/brand/reset" | "brand.reset" => c.does { a => server.brand_start.reset(a)? }?
         _ => .NotHere
     }
@@ -296,6 +299,13 @@ pub fn outside(c: Call, app: server.routes.App) -> Did needs { Others } fails { 
         "seo.find-ideas" => c.does { a => server.seo.find_ideas(a)? }?
         "seo.check-links" => c.does { a => server.seo.check_links(a)? }?
         "seo.check-others" => c.does { a => server.seo.check_others(a)? }?
+        "seo.metrics" => c.does { a => server.seo.check_metrics(a)? }?
+        "seo.others_find" => c.does { a => server.seo.find_others(a)? }?
+        "seo.indexnow" => c.does { a => server.seo.indexnow(a)? }?
+        "seo.opportunities" => c.does { a => server.seo.opportunities(a)? }?
+        "seo.cannibal" => c.does { a => server.seo.cannibal(a)? }?
+        "seo.local" => c.does { a => server.seo.local(a)? }?
+        "browser.doctor" => c.does { a => server.seo.browser_doctor(a)? }?
         "leads.find" => c.does { a => server.leads.find(a)? }?
         "leads.fill" => c.does { a => server.leads.fill(a)? }?
         // The page they name is read, to see whether it says so.

@@ -18,6 +18,7 @@ pub fn needs_yes(name: str, a: server.asked.Asked) -> Option<Theirs> needs { cor
         "account.remove" => .Some(Theirs { say: core.removal.ASKS, everywhere: true })
         "timer.set" if is_on => .Some(Theirs { say: core.timer.ASKS, everywhere: true })
         "seo.weekly" if is_on => .Some(Theirs { say: "Shall I look at your site and your places again each week?" })
+        "seo.indexnow" if a.maybe("action") == .Some("submit") => .Some(Theirs { kind: .Sends, say: "Shall I submit these URLs to IndexNow (Bing, Yandex, Yep)?" })
         "aeo.weekly" if is_on => .Some(Theirs { say: "Shall I ask the AI engines the same questions again each week?" })
         "plan.answer" => .Some(Theirs { talk_counts: true, say: match a.must("answer") { "yes" => "Shall we do this?", "skip" => "Shall we leave this out?", _ => "What should be different about this?" } })
         "notebook.answer" => .Some(Theirs {
@@ -68,6 +69,13 @@ pub fn shows(name: str, a: server.asked.Asked) -> Vec<core.yes.Leaving> needs { 
             [core.timer.shown([w.as_str() ?? "" for w in core.shape.list(would, "command")])]
         }
         "seo.weekly" => [core.seo.weekly_leaves(root)?]
+        "seo.indexnow" => {
+            let urls = a.texts("urls") ?? []
+            let parts: Map<str, str> = Map.new()
+            parts.insert("urls", std.text.join(urls, ", "))
+            parts.insert("endpoints", "Bing, Yandex, Yep")
+            [.{ what: "Submit URLs to IndexNow", parts }]
+        }
         "aeo.weekly" => [core.aeo.weekly_leaves(root)?]
         "plan.answer" => {
             let out: Vec<core.yes.Leaving> = []

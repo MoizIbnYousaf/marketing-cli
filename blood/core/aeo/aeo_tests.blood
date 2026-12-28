@@ -259,3 +259,54 @@ test "claude is planned and executed unattended via direct DataForSEO in ask_all
         }
     }
 }
+
+test "Now.view serializes additive trend, fanout, ownership, and claude_auto in literal snake_case" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-view-v013")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let .Some(s) = load(root)?.program.agreed else { assert false; return }
+        let q = s.questions[1].clone()
+        let key = "claude/${q.id}-1"
+        let qs: Map<str, str> = Map.new()
+        qs.insert(q.id.clone(), q.text.clone())
+        // Run 1: single run -> trend status is no_previous and deltas are strictly omitted.
+        let a1: Map<str, Answer> = Map.new()
+        a1.insert(key.clone(), Answer {
+            at: "2026-04-01T10:01:00Z", way: "api", state: .Answered, say: .None, searched: .Some(true)
+            sources: [core.ai_answers.Page { url: "https://roast.example/guide", title: .Some("Roast Guide") }, core.ai_answers.Page { url: "https://review.example/top", title: .Some("Top Coffee") }]
+            names: [Seen { name: "Roast Lane", at: 4 }]
+            judged: .Some(Judged { on: "2026-04-01T10:02:00Z", recommended: [Seen { name: "Roast Lane", at: 4 }], wrong: [] })
+            fan_out_queries: ["best local coffee beans"]
+        })
+        let r1 = Run { id: "2026-04-01", country: "CA", version: 1, questions: qs.clone(), asks: [key.clone()], answers: a1 }
+        ground.files.write_whole("$root/.aeo/runs/2026-04-01/run.json", std.json.encode(r1))?
+        let v1 = ground.js.parse(std.json.encode(now(root)?.view()))?
+        assert core.shape.yes(v1, "claude_auto")
+        let tr1 = core.shape.child(v1, "trend")
+        assert core.shape.said(tr1, "status") == "no_previous"
+        assert core.shape.number(tr1, "named_delta") is .None && core.shape.number(tr1, "cited_delta") is .None && core.shape.number(tr1, "recommended_delta") is .None
+        let fo1 = core.shape.list(v1, "fanout")
+        assert fo1.len() == 1 && core.shape.said(fo1[0], "query") == "best local coffee beans" && core.shape.count(fo1[0], "count") == 1 && core.shape.texts(fo1[0], "engines") == ["claude"]
+        let own1 = core.shape.child(v1, "ownership")
+        assert core.shape.count(own1, "competitor") == 1 && core.shape.count(own1, "other") == 1 && core.shape.count(own1, "gap_count") >= 1
+
+        // Run 2: same matched cell with brand now named -> comparable trend with positive named_delta.
+        let a2: Map<str, Answer> = Map.new()
+        a2.insert(key.clone(), Answer {
+            at: "2026-04-08T10:01:00Z", way: "api", state: .Answered, say: .None, searched: .Some(true)
+            sources: [core.ai_answers.Page { url: "https://review.example/top", title: .Some("Top Coffee") }]
+            names: [Seen { name: "Harbor Coffee", at: 0 }]
+            judged: .Some(Judged { on: "2026-04-08T10:02:00Z", recommended: [Seen { name: "Harbor Coffee", at: 0 }], wrong: [] })
+            fan_out_queries: ["best local coffee beans", "artisan espresso roast"]
+        })
+        let r2 = Run { id: "2026-04-08", country: "CA", version: 1, questions: qs, asks: [key], answers: a2 }
+        ground.files.write_whole("$root/.aeo/runs/2026-04-08/run.json", std.json.encode(r2))?
+        let v2 = ground.js.parse(std.json.encode(now(root)?.view()))?
+        let tr2 = core.shape.child(v2, "trend")
+        assert core.shape.said(tr2, "status") == "comparable" && core.shape.count(tr2, "matched_cells") == 1
+        assert core.shape.number(tr2, "named_delta") is .Some(d) && d > 0.0
+        assert core.shape.list(v2, "fanout").len() == 2
+    }
+}

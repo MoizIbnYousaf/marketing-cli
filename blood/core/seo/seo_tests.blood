@@ -472,3 +472,142 @@ test "pages and query-page GSC CSV exports parse cleanly from ZIP and standalone
     let qp = parse_gsc_query_page_csv(qp_csv)
     assert qp.len() == 1 && qp[0].query == "coffee club" && qp[0].page == "https://harbor.example/club" && qp[0].position == 4.5
 }
+
+// --- Wave 2 wiring: additive /api/seo contract, DB enrichment, editorial HTML report, CMO brief regressions & alerts
+
+test "Look.json preserves health.pages, serializes all 8 additive snake_case fields, supports pagination, and enriches from SQLite" {
+    provide { Computer, ground.cmem.CMemory, ground.db.Sqlite, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-look-v013")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        says(root, .{ site: .Some("harbor.example"), country: .Some("US"), follow: ["coffee club"] })?
+
+        // Two scope-matched audits so regressions detect a new missing title and health.pages has 2 real pages.
+        let p_home = Page { address: "https://harbor.example/", title: "Harbor Coffee", description: "Fresh beans", words: 450, schema: ["Organization"], out_links: 6 }
+        let p_shop = Page { address: "https://harbor.example/shop", title: "", description: "Shop", words: 300, schema: ["Product"], out_links: 4 }
+        let prev_h = Health { site: "https://harbor.example/", at: "2026-04-01T10:00:00.000Z", read: 2, fine: 2, faults: [], stopped: .None, closed: 0, pages: [p_home.clone(), Page { title: "Shop", ..p_shop.clone() }], before: .None }
+        let cur_fault = Fault { id: "no-title", level: "hurts", what: "Missing title", why: "Hurts CTR", fix: "Add title", pages: [At { address: "https://harbor.example/shop", more: .None }] }
+        let cur_h = Health { site: "https://harbor.example/", at: "2026-04-02T10:00:00.000Z", read: 2, fine: 1, faults: [cur_fault], stopped: .None, closed: 0, pages: [p_home.clone(), p_shop.clone()], before: .None }
+        let scope = AuditScope { start_url: "https://harbor.example/", max_pages: 50 }
+        HEALTH.put(root, prev_h.at, ground.js.of(prev_h))?
+        HEALTH.put(root, cur_h.at, ground.js.of(cur_h))?
+        SCOPED_AUDITS.put(root, prev_h.at.clone(), ground.js.of(ScopedAudit { scope: scope.clone(), health: prev_h, statuses: [UrlStatus { url: "https://harbor.example/", status: 200 }, UrlStatus { url: "https://harbor.example/shop", status: 200 }] }))?
+        SCOPED_AUDITS.put(root, cur_h.at, ground.js.of(ScopedAudit { scope, health: cur_h.clone(), statuses: [UrlStatus { url: "https://harbor.example/", status: 200 }, UrlStatus { url: "https://harbor.example/shop", status: 200 }] }))?
+
+        // Rendered CWV sidecar for page 1.
+        let rendered = core.site.rendered.RenderedAudit {
+            status: "ok"
+            pages: [core.site.rendered.RenderedPageAudit {
+                url: "https://harbor.example/"
+                template: "/"
+                cluster_size: 1
+                rendered: core.site.rendered.RenderedDom { url: "https://harbor.example/", template: "/", title: "Harbor Coffee", cwv: core.site.rendered.CwvMetrics { lcp_ms: .Some(1850.0), cls: .Some(0.04), ttfb_ms: .Some(120.0) } }
+                js_dependent: true
+            }]
+        }
+        save_rendered_latest(root, rendered)?
+
+        // Opportunities & cannibalization sidecars.
+        let opp_rep = OpportunityReport {
+            opportunities: [SearchOpportunity { url: "https://harbor.example/shop", normalized_key: "harbor.example/shop", score: 84, impressions: 1200.0, clicks: 15.0, position: 7.4, sessions: 50.0, business_value: 0.82, business_value_metric: "conversion_rate", demand_pct: 0.8, business_value_pct: 0.9, reachability_pct: 0.8, provider: "ga4" }]
+            gsc_candidates: 1, joined_count: 1, unmatched_gsc_count: 0, join_coverage: 1.0, business_value_metric: "conversion_rate", truncated: false, warnings: []
+        }
+        save_opportunities_report(root, opp_rep)?
+        let can_rep = CannibalReport {
+            issues: [CannibalIssue { query: "coffee club", primary_url: "https://harbor.example/club", competing_urls: ["https://harbor.example/blog"], avg_positions: [], total_impressions: 900.0, total_clicks: 24.0, split_impressions: 360.0, secondary_share: 0.4, secondary_click_share: 0.3, severity: "medium", recommended_action: "consolidate" }]
+            queries_scanned: 1, multi_url_queries: 1, total_split_impressions: 360.0
+        }
+        save_cannibal_report(root, can_rep)?
+
+        // Search console days for active 2-day hysteresis alert (28 days: 14 high baseline, 14 low).
+        let days: Vec<Day> = []
+        for i in 0..28 {
+            let on = core.days.add("2026-03-01", i.to_i64())
+            let clicks = if i < 14 { 100.0 } else { 40.0 }
+            days.push(Day { on, clicks, shown: 2000.0 })
+        }
+        let found = Found { at: "2026-04-02T10:00:00.000Z", source: SEARCH_CONSOLE, counted: true, site: "https://harbor.example/", total: 1.0, clicks: .Some(1960.0), days, rows: [FoundRow { words: "coffee club", place: 7.4, page: .Some("https://harbor.example/shop"), shown: .Some(1200.0), clicks: .Some(15.0), volume: .None, difficulty: .None }] }
+        FOUND.put(root, found.at, ground.js.of(found))?
+
+        // Local geo-grid config + scan.
+        let cfg = LocalGridConfig { id: "downtown", keyword: "coffee shop", business_name: "Harbor Coffee", center_lat: 43.65, center_lng: -79.38, grid_size: 3, radius_km: 2.0 }
+        let _ = save_local_grid_config(root, cfg, false)?
+        let scan = LocalGridScan {
+            id: "downtown", at: "2026-04-02T10:00:00.000Z", config: cfg, zoom: 14
+            points: [LocalGridPoint { index: 0, row: 0, col: 0, lat: 43.65, lng: -79.38, rank: .Some(2), band: "1-3", competitors: [LocalPointRank { rank: 1, business_key: "roast", title: "Roast Lane" }] }]
+            businesses: []
+            summary: LocalSummary { total_points: 1, found: 1, top3: 1, top3_percent: 100.0, average_rank: .Some(2.0), average_rank_all: 2.0, bands: Map.new() }
+        }
+        let _ = save_local_grid_scan(root, scan, false)?
+
+        // IndexNow config + verified sidecar.
+        let _idx = indexnow_setup(root, false)?
+        save_indexnow_verified(root, IndexNowCheckResult { host: "harbor.example", key_location: "https://harbor.example/k.txt", status: "found", message: "ok" })?
+
+        // SQLite DB with research_log entry + stored audit.
+        let db = core.tables.file(root)
+        provide { core.tables.Kept(db.clone()), core.Live.Nobody } {
+            core.tables.bring_up()?
+            let _rec = core.seo.research_log.record(.{ kind: "audit", target: "https://harbor.example/", summary_json: "{\"ok\":true}", cost_cents: 0 })?
+        }
+
+        let pr = provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([]), Line.Made } { prices(root)? }
+        let look = standing(root)?
+        provide { ground.db.Db.Reading(db) } { look.enrich_from_db() }
+        let full_v = look.json(pr)
+
+        // health.pages is NO LONGER stripped!
+        let h_pages = core.shape.list(core.shape.child(full_v, "health"), "pages")
+        assert h_pages.len() == 2
+
+        // All 8 additive snake_case fields present and accurately populated.
+        let pages = core.shape.list(full_v, "pages")
+        assert pages.len() == 2
+        assert core.shape.said(pages[0], "url") == "https://harbor.example/"
+        assert core.shape.number(pages[0], "lcp_ms") == .Some(1850.0)
+        assert core.shape.yes(pages[0], "js_gap")
+        assert core.shape.count(pages[0], "out_links") == 6
+        assert core.shape.texts(pages[0], "schema_types") == ["Organization"]
+
+        let regs = core.shape.list(full_v, "regressions")
+        assert regs.len() == 1 && core.shape.said(regs[0], "kind") == "new-missing-title" && (core.shape.said(regs[0], "severity") == "stops" || core.shape.said(regs[0], "severity") == "hurts")
+
+        let opps = core.shape.list(full_v, "opportunities")
+        assert opps.len() == 1 && core.shape.said(opps[0], "query") == "coffee club" && core.shape.count(opps[0], "score") == 84 && core.shape.number(opps[0], "business_value") == .Some(0.82)
+
+        let cans = core.shape.list(full_v, "cannibal")
+        assert cans.len() == 1 && core.shape.said(cans[0], "primary_url") == "https://harbor.example/club" && core.shape.count(cans[0], "competing_count") == 1 && core.shape.number(cans[0], "split_impressions") == .Some(360.0)
+
+        let alerts = core.shape.list(full_v, "alerts")
+        assert !alerts.is_empty() && core.shape.said(alerts[0], "kind") == "decline"
+
+        let loc = core.shape.child(full_v, "local")
+        assert core.shape.said(loc, "keyword") == "coffee shop" && core.shape.count(loc, "grid_size") == 3 && core.shape.said(core.shape.list(loc, "points")[0], "top_competitor") == "Roast Lane"
+
+        let idx_v = core.shape.child(full_v, "indexnow")
+        assert core.shape.yes(idx_v, "configured") && core.shape.yes(idx_v, "verified") && core.shape.said(idx_v, "host") == "harbor.example"
+        assert core.shape.count(full_v, "research_count") == 1
+
+        // Pagination via slice_pages works cleanly.
+        look.slice_pages(1, 1)
+        let paged_v = look.json(pr)
+        let paged = core.shape.list(paged_v, "pages")
+        assert paged.len() == 1 && core.shape.said(paged[0], "url") == "https://harbor.example/shop"
+
+        // CMO brief area surfaces regressions and active 2-day hysteresis declines as urgent Broken state.
+        let a = area(root)?
+        assert a.state == .Broken
+        assert a.next.any({ s => s.how == "mktg seo overview --json" && s.mends == .Some(true) })
+        assert a.next.any({ s => s.how == "mktg seo alerts --json" && s.mends == .Some(true) })
+
+        // Editorial HTML report writes strict-CSP self-contained HTML into made/ and registers in core.made.
+        let dry_r = write_editorial_report(root, .None, .None, .None, true)?
+        assert dry_r.dry_run && !core.disk.exists("$root/${dry_r.path}")
+        let real_r = write_editorial_report(root, .None, .None, .None, false)?
+        assert !real_r.dry_run && real_r.path.starts_with("made/seo-report-") && real_r.path.ends_with(".html")
+        let html = std.sys.Fs.read_text("$root/${real_r.path}")?
+        assert html.contains("<!doctype html>") && html.contains("Content-Security-Policy") && !html.contains("<script") && !html.contains("\u{2014}")
+        let made_files = core.made.list(root, []).made
+        assert made_files.any({ m => m.path == real_r.path })
+    }
+}

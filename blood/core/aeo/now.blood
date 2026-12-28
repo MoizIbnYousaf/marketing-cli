@@ -129,6 +129,45 @@ fn Now.free_fix(n: Now) -> Option<Fix> {
 /// How much of a check is asked.
 @derive(std.Json)
 pub struct CheckView { pub id: str, pub on: str, pub asks: u64, pub left: u64, pub look: Option<Look> }
+
+/// Additive matched-cell 90%-coverage trend summary for `GET /api/aeo`.
+@derive(std.Json)
+pub struct TrendView {
+    pub status: str
+    pub coverage: f64
+    pub matched_cells: u64
+    @std.Json(omit_empty) pub named_delta: Option<f64> = .None
+    @std.Json(omit_empty) pub cited_delta: Option<f64> = .None
+    @std.Json(omit_empty) pub recommended_delta: Option<f64> = .None
+}
+
+/// Additive top LLM web-search fan-out query row for `GET /api/aeo`.
+@derive(std.Json)
+pub struct FanoutRow {
+    pub query: str
+    pub count: u64
+    pub engines: Vec<str> = []
+}
+
+/// Additive citation source ownership rollup and competitor gap count for `GET /api/aeo`.
+@derive(Copy, std.Json)
+pub struct OwnershipView {
+    pub own: u64
+    pub competitor: u64
+    pub other: u64
+    pub gap_count: u64
+}
+
+priv fn trend_status_str(s: TrendStatus) -> str {
+    match s {
+        .Comparable => "comparable"
+        .Incomplete => "incomplete"
+        .ScopeChanged => "scope_changed"
+        .NoPrevious => "no_previous"
+        .NoData => "no_data"
+    }
+}
+
 /// Everything the page in Studio shows.
 @derive(std.Json)
 pub struct View {
@@ -144,15 +183,48 @@ pub struct View {
     pub aside: Map<str, Aside>
     pub check: Option<CheckView>
     pub fixes: Vec<Fix>
+    @std.Json(omit_empty) pub trend: Option<TrendView> = .None
+    @std.Json(omit_empty) pub fanout: Vec<FanoutRow> = []
+    @std.Json(omit_empty) pub ownership: Option<OwnershipView> = .None
+    pub claude_auto: bool = true
 }
 pub fn Now.view(n: Now) -> View needs { ground.text.Icu } {
     let left_out: Map<str, Aside> = Map.new()
     let set: Option<Setup> = if n.program.proposed is .Some(s) { .Some(s.clone()) } else { n.program.agreed.clone() }
     if set is .Some(s) { let of = asides(s); for q in s.questions { if of.of(q.text) is .Some(why) { left_out.insert(q.id.clone(), why) } } }
+    let trend: Option<TrendView> = .None
+    let fanout: Vec<FanoutRow> = []
+    let ownership: Option<OwnershipView> = .None
+    if n.program.agreed is .Some(s) && !n.runs.is_empty() {
+        let tr = trend_of(n.runs, s)
+        trend = .Some(TrendView {
+            status: trend_status_str(tr.status)
+            coverage: tr.coverage
+            matched_cells: tr.matched_cells
+            named_delta: if tr.status == .Comparable && tr.named is .Some(d) { .Some(d.delta) } else { .None }
+            cited_delta: if tr.status == .Comparable && tr.cited is .Some(d) { .Some(d.delta) } else { .None }
+            recommended_delta: if tr.status == .Comparable && tr.recommended is .Some(d) { .Some(d.delta) } else { .None }
+        })
+    }
+    if n.last is .Some(run) {
+        let fs = fanout_summary(run)
+        let take = std.num.min(fs.top_queries.len(), 30)
+        for i in 0..take {
+            let q = fs.top_queries[i]
+            fanout.push(FanoutRow { query: q.query.clone(), count: q.count, engines: [id_of(e) for e in q.engines] })
+        }
+        if n.program.agreed is .Some(s) {
+            let own = citation_ownership(run, s, false)
+            let gaps = competitor_gaps(run, s)
+            ownership = .Some(OwnershipView { own: own.counts.own, competitor: own.counts.competitor, other: own.counts.other, gap_count: gaps.len() })
+        }
+    }
+    let claude_auto = ASK_FROM.any({ src => core.sources.plan(src, .Ai { engine: .Claude, words: "q", country: "US" }) is .Some(_) })
     .{
         program: n.program.clone(), older: if n.older is .Some(o) { o.questions.len() } else { 0 }, score: n.score.clone(), comparison: n.comparison.clone(), unread: n.unread
         planned: n.planned.clone(), next: n.next(), aside: left_out
         check: if n.last is .Some(r) { .Some(.{ id: r.id.clone(), on: r.day(), asks: r.asks.len(), left: n.left, look: r.look.clone() }) } else { .None }
         fixes: [Fix { ready: .None, ..f.clone() } for f in n.fixes]
+        trend, fanout, ownership, claude_auto
     }
 }
