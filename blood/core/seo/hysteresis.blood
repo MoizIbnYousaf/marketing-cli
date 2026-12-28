@@ -1,0 +1,311 @@
+/// 2-Day Hysteresis Search Change Alert Engine (`Watching -> Pending -> Active -> Recovering`)
+/// over daily Google Search Console / organic click series.
+///
+/// Follows OpenSEO's `compareSearchWeeks` design (MIT, Copyright (c) 2026 Ben Senescu),
+/// `src/server/features/notifications/searchChanges.ts`:
+/// - Never treats omitted GSC dates as zero.
+/// - `Decline` requires 2 consecutive days of >= max(25, 25%) rolling-week click drop (min 50 baseline clicks).
+/// - `Win` requires beating all 3 prior rolling weeks (with >= max(25, 25%) over prior week, min 50 baseline)
+///   and respects a 28-day cooldown.
+/// - Persists alert state in `.seo/search-alerts.json`.
+namespace core.seo
+
+const SEARCH_ALERTS_FILE: str = ".seo/search-alerts.json"
+const ALERT_MIN_BASELINE_CLICKS: f64 = 50.0
+const ALERT_MIN_DELTA_CLICKS: f64 = 25.0
+const ALERT_MIN_DELTA_RATIO: f64 = 0.25
+const ALERT_DECLINE_CONFIRM_DAYS: u64 = 2
+const ALERT_RECOVERY_CONFIRM_DAYS: u64 = 2
+const ALERT_WIN_COOLDOWN_DAYS: i64 = 28
+const ALERT_HISTORY_CAP: u64 = 50
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum AlertState { Watching, Pending, Active, Recovering }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum SearchAlertKind { Decline, Win, Recovered }
+
+/// One emitted search-change alert event.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchAlert {
+    pub kind: SearchAlertKind
+    pub date: str
+    pub current_week_clicks: f64
+    pub baseline_week_clicks: f64
+    pub delta_clicks: f64
+    pub delta_percent: f64
+    pub message: str
+}
+
+/// Persisted state in `.seo/search-alerts.json`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchAlertState {
+    pub version: i64 = 1
+    pub state: AlertState = .Watching
+    pub consecutive_decline_days: u64 = 0
+    pub consecutive_recovery_days: u64 = 0
+    @std.Json(omit_empty) pub pending_since: Option<str> = .None
+    @std.Json(omit_empty) pub active_since: Option<str> = .None
+    @std.Json(omit_empty) pub baseline_clicks: Option<f64> = .None
+    @std.Json(omit_empty) pub last_win_at: Option<str> = .None
+    @std.Json(omit_empty) pub last_evaluated_date: Option<str> = .None
+    pub history: Vec<SearchAlert> = []
+}
+
+/// Result of running the hysteresis alert engine over a daily series.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AlertEvaluation {
+    pub state: SearchAlertState
+    pub emitted: Vec<SearchAlert>
+    pub evaluated_days: u64
+    pub skipped_incomplete_days: u64
+    pub warnings: Vec<str> = []
+}
+
+/// Default clean initial alert state (`Watching`).
+pub fn initial_search_alert_state() -> SearchAlertState { SearchAlertState {} }
+
+/// Converts `core.seo.Day` rows (from GSC exports) into `DailyOrganicPoint` rows.
+pub fn days_to_organic_points(days: [Day]) -> Vec<DailyOrganicPoint> {
+    [DailyOrganicPoint { date: d.on.clone(), clicks_or_sessions: d.clicks, impressions: .Some(d.shown), users: .None } for d in days]
+}
+
+priv fn build_daily_click_map(series: [DailyOrganicPoint]) -> std.BTreeMap<str, f64> {
+    let by_day: std.BTreeMap<str, f64> = std.BTreeMap.new()
+    for p in series {
+        let day = ground.text.trim(p.date)
+        if !core.days.is_day(day) || !std.f64.is_finite(p.clicks_or_sessions) || p.clicks_or_sessions < 0.0 { continue }
+        by_day.insert(day, p.clicks_or_sessions)
+    }
+    by_day
+}
+
+/// Sums clicks for the 7-day calendar window `[end_date - 6 ..= end_date]`.
+/// Returns `.None` if ANY of the 7 calendar dates is omitted, so missing GSC dates are NEVER treated as zero.
+priv fn complete_week_sum(by_day: std.BTreeMap<str, f64>, end_date: str) -> Option<f64> {
+    let total = 0.0
+    for offset in 0..7i64 {
+        let d = core.days.add(end_date, 0 - offset)
+        let .Some(clicks) = by_day.get_cloned(d) else { return .None }
+        total += clicks
+    }
+    .Some(total)
+}
+
+priv fn pct_delta(delta: f64, base: f64) -> f64 {
+    if base <= 0.0 { return 0.0 }
+    std.f64.round((delta / base) * 1000.0) / 10.0
+}
+
+priv fn meets_decline_threshold(current_week: f64, baseline_week: f64) -> bool {
+    if baseline_week < ALERT_MIN_BASELINE_CLICKS { return false }
+    let drop = baseline_week - current_week
+    drop >= std.f64.max(ALERT_MIN_DELTA_CLICKS, baseline_week * ALERT_MIN_DELTA_RATIO)
+}
+
+priv fn push_history(mut state: SearchAlertState, alert: SearchAlert) {
+    state.history.push(alert.clone())
+    if state.history.len() > ALERT_HISTORY_CAP {
+        let start = state.history.len() - ALERT_HISTORY_CAP
+        state.history = state.history.slice(start, state.history.len())
+    }
+}
+
+/// Advances the 4-state hysteresis state machine by one single anchor date `as_of_date`.
+/// Returns `(next_state, newly_emitted_alerts, evaluated_completely)`.
+/// When any required calendar date in the rolling 7-day windows is omitted, returns the unchanged state
+/// with `evaluated_completely = false` (never treating missing dates as zero).
+pub fn step_search_alert(prev: SearchAlertState, series: [DailyOrganicPoint], as_of_date: str) -> (SearchAlertState, Vec<SearchAlert>, bool) {
+    let by_day = build_daily_click_map(series)
+    step_search_alert_map(prev, by_day, as_of_date)
+}
+
+priv fn step_search_alert_map(prev: SearchAlertState, by_day: std.BTreeMap<str, f64>, as_of_date: str) -> (SearchAlertState, Vec<SearchAlert>, bool) {
+    let state = prev.clone()
+    let emitted: Vec<SearchAlert> = []
+    if !core.days.is_day(as_of_date) { return (state, emitted, false) }
+    let .Some(cur_week) = complete_week_sum(by_day, as_of_date) else { return (state, emitted, false) }
+    let prev_end_1 = core.days.add(as_of_date, -7)
+    let .Some(prev_week_1) = complete_week_sum(by_day, prev_end_1) else { return (state, emitted, false) }
+
+    let compare_base = match state.state {
+        .Active | .Recovering => state.baseline_clicks ?? prev_week_1
+        _ => prev_week_1
+    }
+    let is_declining = meets_decline_threshold(cur_week, compare_base)
+    let is_consecutive = match state.last_evaluated_date {
+        .None => true
+        .Some(last) => core.days.between(last, as_of_date) == 1
+    }
+
+    match state.state {
+        .Watching => {
+            if is_declining {
+                state.state = .Pending
+                state.consecutive_decline_days = 1
+                state.consecutive_recovery_days = 0
+                state.pending_since = .Some(as_of_date.clone())
+                state.baseline_clicks = .Some(prev_week_1)
+            } else {
+                // Check Win only while Watching, requiring all 3 prior weeks complete and a 28-day cooldown.
+                let prev_end_2 = core.days.add(as_of_date, -14)
+                let prev_end_3 = core.days.add(as_of_date, -21)
+                if complete_week_sum(by_day, prev_end_2) is .Some(prev_week_2) && complete_week_sum(by_day, prev_end_3) is .Some(prev_week_3) {
+                    let gain = cur_week - prev_week_1
+                    let threshold = std.f64.max(ALERT_MIN_DELTA_CLICKS, prev_week_1 * ALERT_MIN_DELTA_RATIO)
+                    let beats_all_three = cur_week > prev_week_1 && cur_week > prev_week_2 && cur_week > prev_week_3
+                    let cooldown_ok = match state.last_win_at {
+                        .None => true
+                        .Some(last) => core.days.between(last, as_of_date) >= ALERT_WIN_COOLDOWN_DAYS
+                    }
+                    if prev_week_1 >= ALERT_MIN_BASELINE_CLICKS && gain >= threshold && beats_all_three && cooldown_ok {
+                        let max_prior = std.f64.max(prev_week_1, std.f64.max(prev_week_2, prev_week_3))
+                        let win_delta = cur_week - max_prior
+                        let alert = SearchAlert {
+                            kind: .Win, date: as_of_date.clone()
+                            current_week_clicks: cur_week, baseline_week_clicks: max_prior
+                            delta_clicks: win_delta, delta_percent: pct_delta(win_delta, max_prior)
+                            message: "Search clicks hit a 4-week high on $as_of_date (${ground.js.float_text(cur_week)} vs prior best ${ground.js.float_text(max_prior)})"
+                        }
+                        state.last_win_at = .Some(as_of_date.clone())
+                        push_history(mut state, alert.clone())
+                        emitted.push(alert)
+                    }
+                }
+            }
+        }
+        .Pending => {
+            if is_declining {
+                if !is_consecutive {
+                    state.consecutive_decline_days = 1
+                    state.pending_since = .Some(as_of_date.clone())
+                    state.baseline_clicks = .Some(prev_week_1)
+                } else {
+                    state.consecutive_decline_days += 1
+                }
+                if state.consecutive_decline_days >= ALERT_DECLINE_CONFIRM_DAYS {
+                    let base = state.baseline_clicks ?? prev_week_1
+                    let delta = cur_week - base
+                    let alert = SearchAlert {
+                        kind: .Decline, date: as_of_date.clone()
+                        current_week_clicks: cur_week, baseline_week_clicks: base
+                        delta_clicks: delta, delta_percent: pct_delta(delta, base)
+                        message: "Confirmed 2-day search click decline on $as_of_date (${ground.js.float_text(cur_week)} vs baseline ${ground.js.float_text(base)})"
+                    }
+                    state.state = .Active
+                    state.active_since = .Some(as_of_date.clone())
+                    state.consecutive_recovery_days = 0
+                    push_history(mut state, alert.clone())
+                    emitted.push(alert)
+                }
+            } else {
+                state.state = .Watching
+                state.consecutive_decline_days = 0
+                state.consecutive_recovery_days = 0
+                state.pending_since = .None
+                state.baseline_clicks = .None
+            }
+        }
+        .Active => {
+            if !is_declining {
+                state.state = .Recovering
+                state.consecutive_recovery_days = 1
+            } else {
+                state.consecutive_decline_days += 1
+                state.consecutive_recovery_days = 0
+            }
+        }
+        .Recovering => {
+            if is_declining {
+                // Dipped back into decline: return to Active without emitting a duplicate Decline alert.
+                state.state = .Active
+                state.consecutive_recovery_days = 0
+                state.consecutive_decline_days += 1
+            } else {
+                if !is_consecutive { state.consecutive_recovery_days = 1 } else { state.consecutive_recovery_days += 1 }
+                if state.consecutive_recovery_days >= ALERT_RECOVERY_CONFIRM_DAYS {
+                    let base = state.baseline_clicks ?? prev_week_1
+                    let delta = cur_week - base
+                    let alert = SearchAlert {
+                        kind: .Recovered, date: as_of_date.clone()
+                        current_week_clicks: cur_week, baseline_week_clicks: base
+                        delta_clicks: delta, delta_percent: pct_delta(delta, base)
+                        message: "Search clicks recovered on $as_of_date (${ground.js.float_text(cur_week)} vs baseline ${ground.js.float_text(base)})"
+                    }
+                    state.state = .Watching
+                    state.consecutive_decline_days = 0
+                    state.consecutive_recovery_days = 0
+                    state.pending_since = .None
+                    state.active_since = .None
+                    state.baseline_clicks = .None
+                    push_history(mut state, alert.clone())
+                    emitted.push(alert)
+                }
+            }
+        }
+    }
+
+    state.last_evaluated_date = .Some(as_of_date.clone())
+    (state, emitted, true)
+}
+
+/// Evaluates all unprocessed dates in chronological order (`date > prev.last_evaluated_date`) over `series`.
+/// Omitted dates are skipped rather than treated as zero.
+pub fn evaluate_search_alerts(prev: SearchAlertState, series: [DailyOrganicPoint]) -> AlertEvaluation {
+    let by_day = build_daily_click_map(series)
+    let dates = by_day.keys_cloned()
+    let state = prev.clone()
+    let emitted: Vec<SearchAlert> = []
+    let evaluated_days: u64 = 0
+    let skipped_incomplete_days: u64 = 0
+    for d in dates {
+        if state.last_evaluated_date is .Some(last) && !core.days.is_after(d, last) { continue }
+        let (next, newly, ok) = step_search_alert_map(state, by_day, d)
+        if ok {
+            state = next
+            evaluated_days += 1
+            for a in newly { emitted.push(a.clone()) }
+        } else {
+            skipped_incomplete_days += 1
+        }
+    }
+    let warnings: Vec<str> = []
+    if skipped_incomplete_days > 0 && evaluated_days == 0 && dates.len() >= 14 {
+        warnings.push("Skipped $skipped_incomplete_days date(s) because rolling 7-day windows had omitted dates (missing GSC dates are never treated as zero)")
+    }
+    AlertEvaluation { state, emitted, evaluated_days, skipped_incomplete_days, warnings }
+}
+
+// --- Persistence in `.seo/search-alerts.json`
+
+/// Loads `.seo/search-alerts.json`, returning a fresh `Watching` state if the file does not exist yet.
+pub fn load_search_alert_state(root: str) -> SearchAlertState needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, SEARCH_ALERTS_FILE)? else { return initial_search_alert_state() }
+    let s = ground.js.decoded<SearchAlertState>(ground.js.compact(v)) ?? fail core.project.damaged(SEARCH_ALERTS_FILE)
+    if s.version != 1 { fail core.project.damaged(SEARCH_ALERTS_FILE) }
+    s
+}
+
+/// Saves `.seo/search-alerts.json` under the project SEO lock.
+pub fn save_search_alert_state(root: str, state: SearchAlertState, dry: bool) needs { ground.files.Turns } fails { core.Refusal } {
+    TURN.run(root, dry, { =>
+        if !dry { core.project.write_json(root, SEARCH_ALERTS_FILE, ground.js.compact(ground.js.of(state)))? }
+    })?
+}
+
+/// Loads persisted alert state, evaluates all new dates in `series`, and writes back `.seo/search-alerts.json` unless `dry`.
+pub fn update_search_alerts(root: str, series: [DailyOrganicPoint], dry: bool) -> AlertEvaluation needs { ground.files.Turns } fails { core.Refusal } {
+    TURN.run(root, dry, { =>
+        let current = load_search_alert_state(root)?
+        let result = evaluate_search_alerts(current, series)
+        if !dry {
+            core.project.write_json(root, SEARCH_ALERTS_FILE, ground.js.compact(ground.js.of(result.state)))?
+        }
+        result
+    })?
+}

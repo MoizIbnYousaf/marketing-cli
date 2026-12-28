@@ -1,0 +1,134 @@
+namespace core.seo
+
+fn approx(a: f64, b: f64, eps: f64) -> bool { std.f64.abs(a - b) <= eps }
+
+test "spherical NxN geo-grid math generates exact symmetric coordinates for 3x3, 5x5, and 7x7" {
+    // 3x3 at lat 60.0 (where cos(60 deg) = 0.5 exactly!)
+    let cfg3 = LocalGridConfig { id: "oslo-coffee", keyword: "coffee shop", business_name: "Harbor Coffee", center_lat: 60.0, center_lng: 10.0, grid_size: 3, radius_km: 5.0 }
+    let g3 = generate_local_grid(cfg3)?
+    assert g3.len() == 9
+    // Center point (index 4, row 1, col 1) is exact center
+    assert g3[4].row == 1 && g3[4].col == 1 && approx(g3[4].lat, 60.0, 1.0e-12) && approx(g3[4].lng, 10.0, 1.0e-12)
+    // North-West corner (row 0, col 0): +5km lat, -5km lng at cos(60)=0.5
+    let dlat = 5.0 / 110.574
+    let dlng = 5.0 / (111.32 * 0.5)
+    assert approx(g3[0].lat, 60.0 + dlat, 1.0e-9) && approx(g3[0].lng, 10.0 - dlng, 1.0e-9)
+    // South-East corner (row 2, col 2): -5km lat, +5km lng
+    assert approx(g3[8].lat, 60.0 - dlat, 1.0e-9) && approx(g3[8].lng, 10.0 + dlng, 1.0e-9)
+
+    // 5x5 and 7x7 counts and centers
+    let cfg5 = LocalGridConfig { id: "austin-5", keyword: "coffee", business_name: "Harbor", center_lat: 30.2672, center_lng: -97.7431, grid_size: 5, radius_km: 4.0 }
+    let g5 = generate_local_grid(cfg5)?
+    assert g5.len() == 25 && g5[12].row == 2 && g5[12].col == 2 && approx(g5[12].lat, 30.2672, 1.0e-12) && approx(g5[12].lng, -97.7431, 1.0e-12)
+
+    let cfg7 = LocalGridConfig { id: "austin-7", keyword: "coffee", business_name: "Harbor", center_lat: 30.2672, center_lng: -97.7431, grid_size: 7, radius_km: 6.0 }
+    let g7 = generate_local_grid(cfg7)?
+    assert g7.len() == 49 && g7[24].row == 3 && g7[24].col == 3 && approx(g7[24].lat, 30.2672, 1.0e-12)
+
+    // Even grid size and invalid coords rejected
+    let bad_even = LocalGridConfig { id: "bad", keyword: "coffee", business_name: "Harbor", center_lat: 30.0, center_lng: -97.0, grid_size: 4, radius_km: 5.0 }
+    assert (try generate_local_grid(bad_even)) is .Err(r) && r.code == "INVALID_ARGS"
+    let bad_lat = LocalGridConfig { id: "bad", keyword: "coffee", business_name: "Harbor", center_lat: 89.0, center_lng: 0.0, grid_size: 3, radius_km: 5.0 }
+    assert (try generate_local_grid(bad_lat)) is .Err(_)
+}
+
+test "local_grid_zoom matches OpenSEO viewport formula and 7-band classifier covers all boundaries" {
+    // Equator (cos=1), radius=5 -> edge=10 -> floor(log2(2404.5)) = 11
+    assert local_grid_zoom(0.0, 5.0) == 11
+    assert local_grid_zoom_for_edge(0.0, 10.0) == 11
+    // Lat 60 (cos=0.5), radius=5 -> edge=10 -> floor(log2(1202.25)) = 10
+    assert local_grid_zoom(60.0, 5.0) == 10
+    // Austin lat 30.2672, radius=1 -> edge=2 -> floor(log2(24045 * 0.8637 / 2)) = floor(log2(10383.8)) = 13
+    assert local_grid_zoom(30.2672, 1.0) == 13
+    // Clamping to [4, 18]
+    assert local_grid_zoom(0.0, 5000.0) == 4
+    assert local_grid_zoom(0.0, 0.005) == 18
+
+    // 7-band classifier boundaries
+    assert local_rank_band(.Some(1)) == "1-3" && local_rank_band(.Some(3)) == "1-3"
+    assert local_rank_band(.Some(4)) == "4-5" && local_rank_band(.Some(5)) == "4-5"
+    assert local_rank_band(.Some(6)) == "6-7" && local_rank_band(.Some(7)) == "6-7"
+    assert local_rank_band(.Some(8)) == "8-10" && local_rank_band(.Some(10)) == "8-10"
+    assert local_rank_band(.Some(11)) == "11-15" && local_rank_band(.Some(15)) == "11-15"
+    assert local_rank_band(.Some(16)) == "16-20" && local_rank_band(.Some(20)) == "16-20"
+    assert local_rank_band(.Some(21)) == "21+" && local_rank_band(.None) == "21+"
+}
+
+test "DataForSEO Google Maps SERP parser skips paid ads, enforces depth=20, computes SoLV, and persists under .seo/local/" {
+    let raw = ground.js.parse("""
+    {"status_code":20000,"tasks":[{"status_code":20000,"result":[{"items":[
+        {"type":"maps_paid_item","rank_group":1,"title":"Ad Coffee","place_id":"ad1"},
+        {"type":"maps_search","rank_group":1,"title":"Rival Roasters","place_id":"pid_rival","cid":"111","domain":"rival.example","address":"100 Main St","category":"Coffee shop","rating":{"value":4.8,"votes_count":210}},
+        {"type":"maps_search","rank_group":2,"title":"Harbor Coffee","place_id":"pid_harbor","cid":"222","domain":"harbor.example","address":"200 Oak St","category":"Coffee shop","rating":{"value":4.9,"votes_count":340}},
+        {"type":"maps_search","rank_group":21,"title":"Too Far Coffee","place_id":"pid_far"}
+    ]}]}]}
+    """)?
+    let items = parse_dataforseo_maps_serp(raw)
+    assert items.len() == 2 && items[0].rank == 1 && items[0].title == "Rival Roasters"
+    assert items[1].rank == 2 && items[1].place_id == .Some("pid_harbor") && items[1].reviews_count == .Some(340)
+
+    let cfg = LocalGridConfig {
+        id: "austin-coffee", keyword: "specialty coffee", business_name: "Harbor Coffee"
+        place_id: .Some("pid_harbor"), center_lat: 30.2672, center_lng: -97.7431, grid_size: 3, radius_km: 2.0
+    }
+    let coords = generate_local_grid(cfg)?
+    // 9 points: 3 points in top 3 (ranks 1, 2, 3), 2 points ranked 6 and 12, 4 points unranked
+    let point_items: Vec<(LocalGridCoord, Vec<LocalMapsItem>)> = []
+    let ranks: [Option<u64>; 9] = [.Some(1), .Some(2), .Some(3), .Some(6), .Some(12), .None, .None, .None, .None]
+    for i in 0..9u64 {
+        let list: Vec<LocalMapsItem> = [LocalMapsItem { rank: 1, title: "Rival Roasters", place_id: .Some("pid_rival") }]
+        if ranks[i] is .Some(r) {
+            list = [
+                LocalMapsItem { rank: r, title: "Harbor Coffee", place_id: .Some("pid_harbor"), rating: .Some(4.9), reviews_count: .Some(340) }
+                LocalMapsItem { rank: if r == 1 { 2 } else { 1 }, title: "Rival Roasters", place_id: .Some("pid_rival") }
+            ]
+        }
+        point_items.push((coords[i], list))
+    }
+
+    let scan = build_local_grid_scan(cfg, "2026-01-20T12:00:00.000Z", point_items)?
+    assert scan.zoom == local_grid_zoom(30.2672, 2.0) && scan.depth == 20
+    assert scan.businesses.len() == 2
+    assert scan.summary.total_points == 9 && scan.summary.found == 5 && scan.summary.top3 == 3
+    // SoLV = 3/9 * 100 = 33.3%; avg found = (1+2+3+6+12)/5 = 4.8; avg all = (24 + 4*21)/9 = 108/9 = 12.0
+    assert scan.summary.top3_percent == 33.3 && scan.summary.average_rank == .Some(4.8) && scan.summary.average_rank_all == 12.0
+    assert scan.summary.bands.lookup("1-3") == .Some(3) && scan.summary.bands.lookup("6-7") == .Some(1) && scan.summary.bands.lookup("11-15") == .Some(1) && scan.summary.bands.lookup("21+") == .Some(4)
+
+    // Persistence under .seo/local/
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let _dry = save_local_grid_config(root, cfg, true)?
+        assert list_local_grid_configs(root)?.is_empty()
+        let _saved = save_local_grid_config(root, cfg, false)?
+        assert load_local_grid_config(root, "austin-coffee")? is .Some(g) && g.keyword == "specialty coffee"
+
+        let rel = save_local_grid_scan(root, scan, false)?
+        assert rel.starts_with(".seo/local/scans/austin-coffee-") && core.disk.exists("$root/$rel")
+        let latest = latest_local_grid_scan(root, "austin-coffee")?
+        assert latest is .Some(s) && s.summary.top3_percent == 33.3 && s.businesses.len() == 2
+        assert list_local_grid_scans(root, "austin-coffee")?.len() == 1
+
+        // Path traversal grid id refused
+        assert (try latest_local_grid_scan(root, "../etc")) is .Err(r) && r.code == "INVALID_ARGS"
+        assert remove_local_grid_config(root, "austin-coffee", false)? && list_local_grid_configs(root)?.is_empty()
+    }
+}
+
+test "run_local_grid_scan executes against DataForSEO Maps via stubbed core.calls.Desk" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        let cfg = LocalGridConfig {
+            id: "mini-grid", keyword: "coffee", business_name: "Harbor Coffee"
+            place_id: .Some("pid_harbor"), center_lat: 30.2672, center_lng: -97.7431, grid_size: 3, radius_km: 2.0
+        }
+        for i in 0..9u64 {
+            let rank = if i == 4 { 1u64 } else { 4u64 }
+            core.calls.Desk.says(core.calls.made(200, [("content-type", "application/json")], "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":$rank,\"title\":\"Harbor Coffee\",\"place_id\":\"pid_harbor\"}]}]}]}"))
+        }
+        let scan = run_local_grid_scan(cfg, std.Redacted.new<str>("user@harbor.example:dfs_secret_pass"), .None)?
+        assert scan.points.len() == 9 && scan.points[4].rank == .Some(1) && scan.summary.top3 == 1 && scan.summary.found == 9
+        assert core.calls.Desk.asked().len() == 9 && core.calls.Desk.asked()[0].contains("/v3/serp/google/maps/live/advanced")
+    } }
+}

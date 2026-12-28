@@ -1,0 +1,483 @@
+/// Native Local SEO Spherical Geo-Grid Engine, Google Maps Viewport Zoom Math,
+/// DataForSEO Maps SERP Parser (`depth=20`), and `.seo/local/` Persistence.
+///
+/// The spherical coordinate projection, viewport zoom formula, and 7-band rank classification
+/// follow OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), `src/shared/local-seo.ts` and `LocalSeoService.ts`.
+namespace core.seo
+
+const LOCAL_KM_PER_DEG_LAT: f64 = 110.574
+const LOCAL_KM_PER_DEG_LNG_EQ: f64 = 111.32
+const LOCAL_VIEWPORT_CONSTANT: f64 = 24_045.0
+const LOCAL_ZOOM_MIN: f64 = 4.0
+const LOCAL_ZOOM_MAX: f64 = 18.0
+const LOCAL_DEFAULT_DEPTH: u64 = 20
+const LOCAL_GRIDS_FILE: str = ".seo/local/grids.json"
+const LOCAL_SCANS_DIR: str = ".seo/local/scans"
+const LOCAL_MAX_SCANS_PER_GRID: u64 = 24
+const LOCAL_DFS_DEFAULT_BASE: str = "https://api.dataforseo.com"
+const LOCAL_MAPS_ENDPOINT: str = "/v3/serp/google/maps/live/advanced"
+
+/// Configuration for one Local SEO geo-grid tracker.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalGridConfig {
+    pub id: str
+    pub keyword: str
+    pub business_name: str
+    @std.Json(omit_empty) pub place_id: Option<str> = .None
+    @std.Json(omit_empty) pub cid: Option<str> = .None
+    pub center_lat: f64
+    pub center_lng: f64
+    /// Must be an odd grid size: 3, 5, or 7.
+    pub grid_size: u64 = 5
+    /// Half-width in km from center to outer edge (full grid edge = 2 * radius_km).
+    pub radius_km: f64 = 5.0
+    pub language_code: str = "en"
+}
+
+/// One generated spherical grid coordinate in row-major order (North->South, West->East).
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalGridCoord {
+    pub index: u64
+    pub row: u64
+    pub col: u64
+    pub lat: f64
+    pub lng: f64
+}
+
+/// One parsed item from a DataForSEO Google Maps SERP response.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalMapsItem {
+    pub rank: u64
+    pub title: str
+    @std.Json(omit_empty) pub place_id: Option<str> = .None
+    @std.Json(omit_empty) pub cid: Option<str> = .None
+    @std.Json(omit_empty) pub domain: Option<str> = .None
+    @std.Json(omit_empty) pub address: Option<str> = .None
+    @std.Json(omit_empty) pub category: Option<str> = .None
+    @std.Json(omit_empty) pub rating: Option<f64> = .None
+    @std.Json(omit_empty) pub reviews_count: Option<u64> = .None
+}
+
+/// Deduplicated business metadata captured across all grid points in a scan.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalBusinessSnapshot {
+    pub key: str
+    pub title: str
+    @std.Json(omit_empty) pub place_id: Option<str> = .None
+    @std.Json(omit_empty) pub cid: Option<str> = .None
+    @std.Json(omit_empty) pub domain: Option<str> = .None
+    @std.Json(omit_empty) pub address: Option<str> = .None
+    @std.Json(omit_empty) pub category: Option<str> = .None
+    @std.Json(omit_empty) pub rating: Option<f64> = .None
+    @std.Json(omit_empty) pub reviews_count: Option<u64> = .None
+}
+
+/// One ranked business at a specific grid coordinate.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalPointRank {
+    pub rank: u64
+    pub business_key: str
+    pub title: str
+    @std.Json(omit_empty) pub place_id: Option<str> = .None
+    @std.Json(omit_empty) pub cid: Option<str> = .None
+}
+
+/// Measured result for one point on the NxN geo-grid.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalGridPoint {
+    pub index: u64
+    pub row: u64
+    pub col: u64
+    pub lat: f64
+    pub lng: f64
+    pub rank: Option<u64> = .None
+    /// 7-band classifier: "1-3", "4-5", "6-7", "8-10", "11-15", "16-20", or "21+".
+    pub band: str
+    pub competitors: Vec<LocalPointRank> = []
+}
+
+/// Aggregate Local SEO visibility metrics across the grid (SoLV, ARP, found count, 7-band counts).
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalSummary {
+    pub total_points: u64
+    pub found: u64
+    pub top3: u64
+    /// Share of Local Voice (SoLV): percentage of grid points ranked in positions 1..3.
+    pub top3_percent: f64
+    /// Mean rank across found points (`.None` when unranked at every point).
+    pub average_rank: Option<f64> = .None
+    /// Mean rank across all points counting unranked points as 21.
+    pub average_rank_all: f64
+    pub bands: Map<str, u64>
+}
+
+/// Complete persisted geo-grid scan snapshot.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalGridScan {
+    pub version: i64 = 1
+    pub id: str
+    pub at: str
+    pub config: LocalGridConfig
+    pub zoom: u64
+    pub depth: u64 = LOCAL_DEFAULT_DEPTH
+    pub points: Vec<LocalGridPoint>
+    pub businesses: Vec<LocalBusinessSnapshot>
+    pub summary: LocalSummary
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct LocalGridRegistry {
+    version: i64 = 1
+    grids: Vec<LocalGridConfig> = []
+}
+
+// --- Spherical geometry, viewport zoom, and 7-band classifier
+
+priv fn local_round(v: f64, scale: f64) -> f64 {
+    if !std.f64.is_finite(v) { return 0.0 }
+    std.f64.round(v * scale) / scale
+}
+
+priv fn wrap_lng(lng: f64) -> f64 {
+    let x = lng
+    while x > 180.0 { x -= 360.0 }
+    while x < -180.0 { x += 360.0 }
+    x
+}
+
+/// Validates a `LocalGridConfig` (id, keyword, business name, lat/lng bounds, odd grid size 3/5/7, positive radius).
+pub fn validate_local_grid_config(config: LocalGridConfig) fails { core.Refusal } {
+    core.resource_id(config.id, "local grid")?
+    if ground.text.trim(config.keyword) == "" { fail core.invalid("Local grid keyword cannot be empty", []) }
+    if ground.text.trim(config.business_name) == "" && config.place_id is .None && config.cid is .None {
+        fail core.invalid("Local grid needs a businessName, placeId, or cid", [])
+    }
+    if !(config.grid_size == 3 || config.grid_size == 5 || config.grid_size == 7) {
+        fail core.invalid("Local grid size must be 3, 5, or 7 (got ${config.grid_size})", [])
+    }
+    if !std.f64.is_finite(config.radius_km) || config.radius_km <= 0.0 || config.radius_km > 200.0 {
+        fail core.invalid("Local grid radiusKm must be between 0 and 200 km", [])
+    }
+    if !std.f64.is_finite(config.center_lat) || config.center_lat < -85.0 || config.center_lat > 85.0 {
+        fail core.invalid("Local grid centerLat must be between -85 and 85", [])
+    }
+    if !std.f64.is_finite(config.center_lng) || config.center_lng < -180.0 || config.center_lng > 180.0 {
+        fail core.invalid("Local grid centerLng must be between -180 and 180", [])
+    }
+}
+
+/// Computes OpenSEO's exact Google Maps viewport zoom from full grid edge length `edge_km`:
+/// `clamp(4, 18, floor(log2(24045.0 * cos(lat) / edge_km)))`.
+/// Prevents outer grid columns from dropping the center storefront outside a mobile viewport.
+pub fn local_grid_zoom_for_edge(center_lat: f64, edge_km: f64) -> u64 {
+    if !std.f64.is_finite(edge_km) || edge_km <= 0.0 { return LOCAL_ZOOM_MAX.to_u64() }
+    let lat_rad = std.f64.clamp(center_lat, -85.0, 85.0) * (std.f64.PI / 180.0)
+    let cos_lat = std.f64.max(0.01, std.f64.cos(lat_rad))
+    let raw = std.f64.floor(std.f64.log2((LOCAL_VIEWPORT_CONSTANT * cos_lat) / edge_km))
+    std.f64.clamp(raw, LOCAL_ZOOM_MIN, LOCAL_ZOOM_MAX).to_u64()
+}
+
+/// Computes Google Maps viewport zoom for a grid with half-width `radius_km` (`edge_km = 2.0 * radius_km`).
+pub fn local_grid_zoom(center_lat: f64, radius_km: f64) -> u64 {
+    local_grid_zoom_for_edge(center_lat, radius_km * 2.0)
+}
+
+/// Generates row-major spherical NxN coordinates (`110.574 km/deg lat`, `111.32 * cos(lat) km/deg lng`)
+/// ordered North-to-South (`row 0..N-1`), West-to-East (`col 0..N-1`).
+/// The center point `(N/2, N/2)` is always exact `(center_lat, center_lng)`.
+pub fn generate_local_grid(config: LocalGridConfig) -> Vec<LocalGridCoord> fails { core.Refusal } {
+    validate_local_grid_config(config)?
+    let n = config.grid_size
+    let half = (n / 2).to_i64()
+    let step_km = config.radius_km / half.to_f64()
+    let lat_rad = config.center_lat * (std.f64.PI / 180.0)
+    let cos_lat = std.f64.max(0.01, std.f64.cos(lat_rad))
+    let km_per_deg_lng = LOCAL_KM_PER_DEG_LNG_EQ * cos_lat
+
+    let out: Vec<LocalGridCoord> = []
+    let idx: u64 = 0
+    for row in 0..n {
+        let dy_km = (half - row.to_i64()).to_f64() * step_km
+        let lat = std.f64.clamp(config.center_lat + dy_km / LOCAL_KM_PER_DEG_LAT, -85.0, 85.0)
+        for col in 0..n {
+            let dx_km = (col.to_i64() - half).to_f64() * step_km
+            let lng = wrap_lng(config.center_lng + dx_km / km_per_deg_lng)
+            out.push(LocalGridCoord { index: idx, row, col, lat, lng })
+            idx += 1
+        }
+    }
+    out
+}
+
+/// Classifies a Maps rank into OpenSEO's 7 color bands:
+/// `1-3`, `4-5`, `6-7`, `8-10`, `11-15`, `16-20`, `21+`.
+pub fn local_rank_band(rank: Option<u64>) -> str {
+    match rank {
+        .Some(r) if r >= 1 && r <= 3 => "1-3"
+        .Some(r) if r >= 4 && r <= 5 => "4-5"
+        .Some(r) if r >= 6 && r <= 7 => "6-7"
+        .Some(r) if r >= 8 && r <= 10 => "8-10"
+        .Some(r) if r >= 11 && r <= 15 => "11-15"
+        .Some(r) if r >= 16 && r <= 20 => "16-20"
+        _ => "21+"
+    }
+}
+
+/// Summarizes a list of grid points into SoLV (`top3_percent`), `top3`, `found`, `average_rank`,
+/// `average_rank_all` (unranked = 21), and 7-band distribution.
+pub fn summarize_local_points(points: [LocalGridPoint]) -> LocalSummary {
+    let bands: Map<str, u64> = Map.new()
+    for b in ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+"] { bands.insert(b.clone(), 0) }
+    let total = points.len()
+    let found: u64 = 0
+    let top3: u64 = 0
+    let found_sum: u64 = 0
+    let all_sum: u64 = 0
+    for p in points {
+        let band = local_rank_band(p.rank)
+        bands.insert(band.clone(), (bands.lookup(band) ?? 0) + 1)
+        if p.rank is .Some(r) && r >= 1 && r <= LOCAL_DEFAULT_DEPTH {
+            found += 1
+            found_sum += r
+            all_sum += r
+            if r <= 3 { top3 += 1 }
+        } else {
+            all_sum += LOCAL_DEFAULT_DEPTH + 1
+        }
+    }
+    let top3_percent = if total == 0 { 0.0 } else { local_round((top3.to_f64() / total.to_f64()) * 100.0, 10.0) }
+    let average_rank: Option<f64> = if found > 0 { .Some(local_round(found_sum.to_f64() / found.to_f64(), 100.0)) } else { .None }
+    let average_rank_all = if total == 0 { 0.0 } else { local_round(all_sum.to_f64() / total.to_f64(), 100.0) }
+    LocalSummary { total_points: total, found, top3, top3_percent, average_rank, average_rank_all, bands }
+}
+
+// --- DataForSEO Google Maps SERP request + parser (`depth=20`)
+
+/// Builds one DataForSEO `/v3/serp/google/maps/live/advanced` request payload (`depth=20`, mobile viewport).
+pub fn local_maps_request_body(keyword: str, lat: f64, lng: f64, zoom: u64, language_code: str) -> std.json.Value {
+    let lang = if ground.text.trim(language_code) == "" { "en" } else { ground.text.trim(language_code) }
+    let o = std.json.object()
+    o.push("keyword", ground.js.of(ground.text.trim(keyword)))
+    o.push("location_coordinate", ground.js.of("${ground.js.float_text(local_round(lat, 1_000_000.0))},${ground.js.float_text(local_round(lng, 1_000_000.0))},${zoom}z"))
+    o.push("language_code", ground.js.of(lang))
+    o.push("device", ground.js.of("mobile"))
+    o.push("os", ground.js.of("android"))
+    o.push("depth", ground.js.of(LOCAL_DEFAULT_DEPTH))
+    o.finish()
+}
+
+/// Parses a DataForSEO Google Maps SERP response, skipping paid map ads and returning up to `depth=20` organic
+/// `maps_search` listings ordered by rank ascending.
+pub fn parse_dataforseo_maps_serp(answer: std.json.Value) -> Vec<LocalMapsItem> {
+    let task = core.searches.task_of(answer)
+    let result = core.shape.list(task, "result").get_cloned(0) ?? .Null
+    let items = core.shape.list(result, "items")
+    let out: Vec<LocalMapsItem> = []
+    for item in items {
+        let kind = core.shape.said(item, "type")
+        if kind != "" && kind != "maps_search" { continue }
+        let raw_rank = core.shape.number(item, "rank_group") ?? core.shape.number(item, "rank_absolute") ?? continue
+        if !std.f64.is_finite(raw_rank) || raw_rank < 1.0 { continue }
+        let rank = raw_rank.to_u64()
+        if rank > LOCAL_DEFAULT_DEPTH { continue }
+        let title = ground.text.trim(core.shape.said(item, "title"))
+        if title == "" { continue }
+        let rating_obj = core.shape.child(item, "rating")
+        let rating = core.shape.number(rating_obj, "value")
+        let reviews: Option<u64> = if core.shape.number(rating_obj, "votes_count") is .Some(n) && n >= 0.0 { .Some(n.to_u64()) } else { .None }
+        let place_id = core.shape.text(item, "place_id")
+        let cid = core.shape.text(item, "cid")
+        let domain = core.shape.text(item, "domain")
+        let address = core.shape.text(item, "address")
+        let category = core.shape.text(item, "category")
+        out.push(LocalMapsItem { rank, title, place_id, cid, domain, address, category, rating, reviews_count: reviews })
+    }
+    out.sort_by({ a, b => a.rank.cmp(b.rank) })
+    out
+}
+
+priv fn business_key_of(item: LocalMapsItem) -> str {
+    if item.place_id is .Some(pid) && ground.text.trim(pid) != "" { return "place:${ground.text.trim(pid)}" }
+    if item.cid is .Some(c) && ground.text.trim(c) != "" { return "cid:${ground.text.trim(c)}" }
+    "name:${std.text.ascii_lower_str(ground.text.trim(item.title))}"
+}
+
+priv fn matches_target_business(config: LocalGridConfig, item: LocalMapsItem) -> bool {
+    if config.place_id is .Some(target_pid) && ground.text.trim(target_pid) != "" {
+        if item.place_id is .Some(pid) && ground.text.trim(pid) == ground.text.trim(target_pid) { return true }
+    }
+    if config.cid is .Some(target_cid) && ground.text.trim(target_cid) != "" {
+        if item.cid is .Some(c) && ground.text.trim(c) == ground.text.trim(target_cid) { return true }
+    }
+    let target_name = std.text.ascii_lower_str(ground.text.trim(config.business_name))
+    target_name != "" && std.text.ascii_lower_str(ground.text.trim(item.title)) == target_name
+}
+
+/// Assembles a complete `LocalGridScan` with deduplicated business snapshots, per-point target & competitor
+/// rankings, 7-band classifications, and SoLV/ARP summary.
+pub fn build_local_grid_scan(config: LocalGridConfig, at: str, point_items: [(LocalGridCoord, Vec<LocalMapsItem>)]) -> LocalGridScan fails { core.Refusal } {
+    validate_local_grid_config(config)?
+    let zoom = local_grid_zoom(config.center_lat, config.radius_km)
+    let businesses_map: ground.by_name.ByName<LocalBusinessSnapshot> = ground.by_name.ByName.new()
+    let points: Vec<LocalGridPoint> = []
+
+    for (coord, items) in point_items {
+        let target_rank: Option<u64> = .None
+        let competitors: Vec<LocalPointRank> = []
+        for item in items {
+            let bkey = business_key_of(item)
+            if !businesses_map.contains(bkey) {
+                businesses_map.insert(bkey.clone(), LocalBusinessSnapshot {
+                    key: bkey.clone(), title: item.title.clone(), place_id: item.place_id.clone(), cid: item.cid.clone()
+                    domain: item.domain.clone(), address: item.address.clone(), category: item.category.clone()
+                    rating: item.rating, reviews_count: item.reviews_count
+                })
+            }
+            if target_rank is .None && matches_target_business(config, item) {
+                target_rank = .Some(item.rank)
+            }
+            competitors.push(LocalPointRank {
+                rank: item.rank, business_key: bkey, title: item.title.clone()
+                place_id: item.place_id.clone(), cid: item.cid.clone()
+            })
+        }
+        points.push(LocalGridPoint {
+            index: coord.index, row: coord.row, col: coord.col, lat: coord.lat, lng: coord.lng
+            rank: target_rank, band: local_rank_band(target_rank), competitors
+        })
+    }
+
+    let businesses: Vec<LocalBusinessSnapshot> = [b.clone() for (_, b) in businesses_map.entries()]
+    let summary = summarize_local_points(points)
+    LocalGridScan { version: 1, id: config.id.clone(), at: at.clone(), config: config.clone(), zoom, depth: LOCAL_DEFAULT_DEPTH, points, businesses, summary }
+}
+
+/// Runs a live geo-grid scan across every coordinate in `config` through DataForSEO Maps SERP (`core.calls.Ask`).
+pub fn run_local_grid_scan(config: LocalGridConfig, api_key: std.Redacted<str>, base_url: Option<str>) -> LocalGridScan needs { core.calls.Calls, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    validate_local_grid_config(config)?
+    let base = validated_analytics_base(base_url ?? "", LOCAL_DFS_DEFAULT_BASE)?
+    remember_redacted(api_key)
+    let raw_key = ground.text.trim(api_key.expose().to_owned())
+    let encoded_key = if raw_key.contains(":") { std.enc.base64_str(std.bytes.of_str(raw_key), .Standard) } else { raw_key }
+    let coords = generate_local_grid(config)?
+    let zoom = local_grid_zoom(config.center_lat, config.radius_km)
+    let point_items: Vec<(LocalGridCoord, Vec<LocalMapsItem>)> = []
+    for coord in coords {
+        let payload = ground.js.list([local_maps_request_body(config.keyword, coord.lat, coord.lng, zoom, config.language_code)])
+        let json = analytics_ask("DataForSEO Maps", "POST", "$base$LOCAL_MAPS_ENDPOINT", [("Authorization", "Basic $encoded_key")], .Json { value: payload })?
+        point_items.push((coord, parse_dataforseo_maps_serp(json)))
+    }
+    build_local_grid_scan(config, core.now(), point_items)?
+}
+
+// --- Persistence under `.seo/local/`
+
+/// Lists all saved Local SEO grid configurations from `.seo/local/grids.json`.
+pub fn list_local_grid_configs(root: str) -> Vec<LocalGridConfig> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, LOCAL_GRIDS_FILE)? else { return [] }
+    let reg = ground.js.decoded<LocalGridRegistry>(ground.js.compact(v)) ?? fail core.project.damaged(LOCAL_GRIDS_FILE)
+    if reg.version != 1 { fail core.project.damaged(LOCAL_GRIDS_FILE) }
+    reg.grids
+}
+
+/// Loads one saved Local SEO grid configuration by `id`.
+pub fn load_local_grid_config(root: str, id: str) -> Option<LocalGridConfig> needs { std.sys.Fs } fails { core.Refusal } {
+    for g in list_local_grid_configs(root)? {
+        if g.id == id { return .Some(g.clone()) }
+    }
+    .None
+}
+
+/// Inserts or updates a Local SEO grid configuration in `.seo/local/grids.json`.
+pub fn save_local_grid_config(root: str, config: LocalGridConfig, dry: bool) -> LocalGridConfig needs { ground.files.Turns } fails { core.Refusal } {
+    validate_local_grid_config(config)?
+    TURN.run(root, dry, { =>
+        let grids = list_local_grid_configs(root)?
+        let replaced = false
+        for i in 0..grids.len() {
+            if grids[i].id == config.id { grids[i] = config.clone(); replaced = true }
+        }
+        if !replaced { grids.push(config.clone()) }
+        if !dry {
+            core.project.write_json(root, LOCAL_GRIDS_FILE, ground.js.compact(ground.js.of(LocalGridRegistry { version: 1, grids })))?
+        }
+        config.clone()
+    })?
+}
+
+/// Removes a saved Local SEO grid configuration by `id`. Returns `true` if a grid was removed.
+pub fn remove_local_grid_config(root: str, id: str, dry: bool) -> bool needs { ground.files.Turns } fails { core.Refusal } {
+    core.resource_id(id, "local grid")?
+    TURN.run(root, dry, { =>
+        let grids = list_local_grid_configs(root)?
+        let next = [g.clone() for g in grids if g.id != id]
+        let removed = next.len() != grids.len()
+        if removed && !dry {
+            core.project.write_json(root, LOCAL_GRIDS_FILE, ground.js.compact(ground.js.of(LocalGridRegistry { version: 1, grids: next })))?
+        }
+        removed
+    })?
+}
+
+priv fn local_scan_files(root: str, grid_id: str) -> Vec<str> needs { std.sys.Fs } {
+    let prefix = "$grid_id-"
+    let dated = ground.rx.of(r"-\d{4}-[\dT-]+\.json$", "")
+    let out = [n.clone() for n in core.disk.names_or_none("$root/$LOCAL_SCANS_DIR") if n.starts_with(prefix) && dated.test(n)]
+    out.sort()
+    out.reverse()
+    out
+}
+
+/// Saves a `LocalGridScan` under `.seo/local/scans/<id>-<timestamp>.json` and prunes older scans beyond 24 per grid.
+pub fn save_local_grid_scan(root: str, scan: LocalGridScan, dry: bool) -> str needs { ground.files.Turns } fails { core.Refusal } {
+    validate_local_grid_config(scan.config)?
+    core.resource_id(scan.id, "local grid")?
+    let when = scan.at[0..std.num.min(scan.at.len(), 23)].clone().replace(":", "-").replace(".", "-")
+    let rel = "$LOCAL_SCANS_DIR/${scan.id}-$when.json"
+    TURN.run(root, dry, { =>
+        if !dry {
+            core.project.write_json(root, rel, ground.js.compact(ground.js.of(scan)))?
+            let files = local_scan_files(root, scan.id)
+            for i in LOCAL_MAX_SCANS_PER_GRID..files.len() {
+                // Pruning old scan snapshots is best-effort; a retained old scan causes no data loss.
+                let _removed = (try std.sys.Fs.remove("$root/$LOCAL_SCANS_DIR/${files[i]}")).is_ok()
+            }
+        }
+        rel.clone()
+    })?
+}
+
+/// Lists persisted scans for `grid_id`, newest first.
+pub fn list_local_grid_scans(root: str, grid_id: str) -> Vec<LocalGridScan> needs { std.sys.Fs } fails { core.Refusal } {
+    core.resource_id(grid_id, "local grid")?
+    let out: Vec<LocalGridScan> = []
+    for f in local_scan_files(root, grid_id) {
+        let rel = "$LOCAL_SCANS_DIR/$f"
+        let .Some(v) = core.project.read_json(root, rel)? else { continue }
+        let scan = ground.js.decoded<LocalGridScan>(ground.js.compact(v)) ?? fail core.project.damaged(rel)
+        if scan.version != 1 { fail core.project.damaged(rel) }
+        out.push(scan)
+    }
+    out
+}
+
+/// Returns the newest persisted scan for `grid_id`, or `.None` if none exists yet.
+pub fn latest_local_grid_scan(root: str, grid_id: str) -> Option<LocalGridScan> needs { std.sys.Fs } fails { core.Refusal } {
+    core.resource_id(grid_id, "local grid")?
+    let files = local_scan_files(root, grid_id)
+    if files.is_empty() { return .None }
+    let rel = "$LOCAL_SCANS_DIR/${files[0]}"
+    let .Some(v) = core.project.read_json(root, rel)? else { return .None }
+    let scan = ground.js.decoded<LocalGridScan>(ground.js.compact(v)) ?? fail core.project.damaged(rel)
+    if scan.version != 1 { fail core.project.damaged(rel) }
+    .Some(scan)
+}

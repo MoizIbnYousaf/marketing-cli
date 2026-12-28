@@ -408,3 +408,67 @@ test "a dated search setup is local, guarded, replayable and bound to the right 
         assert std.sys.Fs.read_text(path)? == "{"
     }
 }
+
+// --- Statistically honest GSC shaping
+
+test "best_page_per_query collapses multi-page rows so top-3 winners never trigger false striking distance" {
+    let rows: Vec<GscQueryPageRow> = [
+        // "coffee club" already ranks #2.1 on /club -> secondary /blog/club at #9.4 must NOT trigger striking distance!
+        GscQueryPageRow { query: "Coffee Club", page: "https://harbor.example/blog/club", clicks: 5.0, impressions: 500.0, position: 9.4 }
+        GscQueryPageRow { query: "coffee club", page: "https://harbor.example/club", clicks: 90.0, impressions: 1200.0, position: 2.1 }
+        // "espresso beans" has two striking-distance pages (#6.2 and #14.0) -> collapses to #6.2
+        GscQueryPageRow { query: "espresso beans", page: "https://harbor.example/old", clicks: 4.0, impressions: 300.0, position: 14.0 }
+        GscQueryPageRow { query: "espresso beans", page: "https://harbor.example/beans", clicks: 25.0, impressions: 900.0, position: 6.2 }
+        // "tea gift" ranks #24.0 -> outside striking distance
+        GscQueryPageRow { query: "tea gift", page: "https://harbor.example/tea", clicks: 1.0, impressions: 400.0, position: 24.0 }
+    ]
+    let collapsed = best_page_per_query(rows)
+    assert collapsed.len() == 3
+    let striking = striking_distance_queries(rows, 100.0)
+    assert striking.len() == 1 && striking[0].query == "espresso beans" && striking[0].page == "https://harbor.example/beans" && striking[0].position == 6.2
+
+    // Found.almost_there also collapses duplicate query entries to their best-ranking page first
+    let found = Found {
+        at: "2026-01-01T00:00:00Z", source: SEARCH_CONSOLE, counted: true, site: "https://harbor.example/", total: 3.0, clicks: .Some(120.0), days: []
+        rows: [
+            FoundRow { words: "coffee club", place: 8.5, page: .Some("https://harbor.example/blog"), shown: .Some(800.0), clicks: .Some(4.0), volume: .None, difficulty: .None }
+            FoundRow { words: "coffee club", place: 1.8, page: .Some("https://harbor.example/club"), shown: .Some(1500.0), clicks: .Some(100.0), volume: .None, difficulty: .None }
+            FoundRow { words: "espresso beans", place: 7.0, page: .Some("https://harbor.example/beans"), shown: .Some(600.0), clicks: .Some(16.0), volume: .None, difficulty: .None }
+        ]
+    }
+    let near = found.almost_there()
+    assert near.len() == 1 && near[0].words == "espresso beans"
+}
+
+test "build_click_changes omits ambiguous missing keys on truncated exports instead of fabricating 0-to-N deltas" {
+    let prev: Vec<ClickRow> = [
+        ClickRow { key: "coffee club", clicks: 100.0, impressions: 1000.0, position: .Some(3.0) }
+        ClickRow { key: "old page", clicks: 40.0, impressions: 500.0, position: .Some(5.0) }
+    ]
+    let cur: Vec<ClickRow> = [
+        ClickRow { key: "coffee club", clicks: 140.0, impressions: 1200.0, position: .Some(2.5) }
+        ClickRow { key: "new page", clicks: 30.0, impressions: 400.0, position: .Some(6.0) }
+    ]
+
+    // Untruncated (row_limit = 10 > 2): missing keys are genuinely 0 -> "new page" is +30 gainer, "old page" is -40 loser
+    let full = build_click_changes(prev, cur, 10)
+    assert !full.previous_truncated && !full.current_truncated && full.omitted_ambiguous == 0 && full.warnings.is_empty()
+    assert full.gainers.len() == 2 && full.gainers[0].key == "coffee club" && full.gainers[0].delta_clicks == 40.0 && full.gainers[1].key == "new page" && full.gainers[1].delta_clicks == 30.0
+    assert full.losers.len() == 1 && full.losers[0].key == "old page" && full.losers[0].delta_clicks == -40.0
+
+    // Truncated at row_limit = 2: BOTH "new page" (missing in truncated prev) and "old page" (missing in truncated cur) are ambiguous and omitted!
+    let trunc = build_click_changes(prev, cur, 2)
+    assert trunc.previous_truncated && trunc.current_truncated && trunc.omitted_ambiguous == 2 && trunc.warnings.len() == 2
+    assert trunc.gainers.len() == 1 && trunc.gainers[0].key == "coffee club" && trunc.gainers[0].delta_clicks == 40.0
+    assert trunc.losers.is_empty()
+}
+
+test "pages and query-page GSC CSV exports parse cleanly from ZIP and standalone CSV" {
+    let pages_csv = "Top pages,Clicks,Impressions,CTR,Position\nhttps://harbor.example/pricing,25,\"1,500\",1.67%,6.4\n"
+    let zip = zipped([("Dates.csv", DAYS), ("Queries.csv", QUERIES), ("Pages.csv", pages_csv)])
+    let pages = read_export_pages(zip)?
+    assert pages.len() == 1 && pages[0].page == "https://harbor.example/pricing" && pages[0].clicks == 25.0 && pages[0].impressions == 1500.0 && pages[0].position == 6.4
+    let qp_csv = "Query,Page,Clicks,Impressions,CTR,Position\ncoffee club,https://harbor.example/club,12,400,3%,4.5\n"
+    let qp = parse_gsc_query_page_csv(qp_csv)
+    assert qp.len() == 1 && qp[0].query == "coffee club" && qp[0].page == "https://harbor.example/club" && qp[0].position == 4.5
+}

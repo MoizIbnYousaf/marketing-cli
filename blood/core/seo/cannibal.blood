@@ -1,0 +1,295 @@
+/// Multi-URL Keyword Cannibalization Detector over Google Search Console `["query", "page"]` rows
+/// and historical `Places` rank snapshots. Canonicalizes URLs before comparing so protocol, `www`,
+/// trailing-slash, and tracking-parameter variants never produce false self-cannibalization.
+namespace core.seo
+
+/// Thresholds for GSC keyword cannibalization detection.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CannibalConfig {
+    /// Minimum total impressions across all competing URLs for a query.
+    pub min_total_impressions: f64 = 100.0
+    /// Minimum share of impressions held by non-primary URLs (`0.15` = 15%).
+    pub min_secondary_share: f64 = 0.15
+}
+
+/// Per-URL performance breakdown for a cannibalized query.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CannibalUrlStat {
+    pub url: str
+    pub canonical_key: str
+    pub avg_position: f64
+    pub impressions: f64
+    pub clicks: f64
+    pub impression_share: f64
+}
+
+/// One detected multi-URL keyword cannibalization issue ranked by split-impression impact.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CannibalIssue {
+    pub query: str
+    pub primary_url: str
+    pub competing_urls: Vec<str>
+    pub avg_positions: Vec<CannibalUrlStat>
+    pub total_impressions: f64
+    pub total_clicks: f64
+    pub split_impressions: f64
+    pub secondary_share: f64
+    pub secondary_click_share: f64
+    /// "high", "medium", or "low".
+    pub severity: str
+    pub recommended_action: str
+}
+
+/// Complete GSC cannibalization scan result.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CannibalReport {
+    pub issues: Vec<CannibalIssue>
+    pub queries_scanned: u64
+    pub multi_url_queries: u64
+    pub total_split_impressions: f64
+}
+
+/// One cannibalization issue detected from historical rank snapshots flipping between URLs.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RankCannibalIssue {
+    pub query: str
+    pub primary_url: str
+    pub competing_urls: Vec<str>
+    pub avg_positions: Vec<CannibalUrlStat>
+    pub snapshots_seen: u64
+    pub url_switches: u64
+    pub recommended_action: str
+}
+
+priv fn cannibal_round(v: f64, scale: f64) -> f64 {
+    if !std.f64.is_finite(v) { return 0.0 }
+    std.f64.round(v * scale) / scale
+}
+
+priv fn canonical_page_key(url: str) -> str {
+    let trimmed = ground.text.trim(url)
+    if trimmed == "" { return "" }
+    let clean = core.site.address.one(trimmed) ?? trimmed
+    core.site.address.key(clean)
+}
+
+struct UrlBucket {
+    priv display_url: str
+    priv best_impressions: f64
+    priv clicks: f64
+    priv impressions: f64
+    priv pos_weighted: f64
+}
+
+struct QueryGroup {
+    priv display_query: str
+    priv best_impressions: f64
+    priv urls: ground.by_name.ByName<UrlBucket>
+}
+
+priv fn choose_consolidation_action(primary_url: str, primary_pos: f64, competing_best_pos: f64, secondary_share: f64) -> str {
+    if primary_pos <= 10.0 && competing_best_pos > primary_pos + 3.0 {
+        "Consolidate competing content into $primary_url and 301-redirect or canonicalize secondary URLs"
+    } else if std.f64.abs(primary_pos - competing_best_pos) <= 3.0 && secondary_share >= 0.30 {
+        "Merge overlapping sections into one authoritative page at $primary_url, or clearly separate search intent and internal anchor text"
+    } else if primary_pos > 10.0 {
+        "Merge competing pages into a single stronger target at $primary_url and 301-redirect secondary URLs to concentrate ranking signals"
+    } else {
+        "Consolidate duplicate targeting into $primary_url via canonical tags or 301 redirects and align internal links"
+    }
+}
+
+/// Scans `["query", "page"]` Search Console rows for multi-URL keyword cannibalization.
+/// Flags queries with 2+ distinct canonical URLs where `total_impressions >= config.min_total_impressions`
+/// and `secondary_share >= config.min_secondary_share`, ranked by `split_impressions` descending.
+pub fn detect_cannibalization(rows: [GscQueryPageRow], config: CannibalConfig) -> CannibalReport {
+    let min_imp = std.f64.max(0.0, config.min_total_impressions)
+    let min_share = std.f64.clamp(config.min_secondary_share, 0.0, 1.0)
+    let groups: ground.by_name.ByName<QueryGroup> = ground.by_name.ByName.new()
+
+    for r in rows {
+        let q_raw = ground.text.trim(r.query)
+        let q_key = std.text.ascii_lower_str(q_raw)
+        let p_key = canonical_page_key(r.page)
+        if q_key == "" || p_key == "" || !std.f64.is_finite(r.position) || r.position < 1.0 { continue }
+        let clicks = if std.f64.is_finite(r.clicks) && r.clicks > 0.0 { r.clicks } else { 0.0 }
+        let impressions = if std.f64.is_finite(r.impressions) && r.impressions > 0.0 { r.impressions } else { 0.0 }
+        let weight = if impressions > 0.0 { impressions } else { 1.0 }
+
+        let group = match groups.lookup(q_key) {
+            .Some(g) => g
+            .None => QueryGroup { display_query: q_raw.clone(), best_impressions: impressions, urls: ground.by_name.ByName.new() }
+        }
+        if impressions > group.best_impressions {
+            group.display_query = q_raw
+            group.best_impressions = impressions
+        }
+        match group.urls.lookup(p_key) {
+            .None => group.urls.insert(p_key, UrlBucket {
+                display_url: ground.text.trim(r.page), best_impressions: impressions, clicks, impressions, pos_weighted: r.position * weight
+            })
+            .Some(prev) => {
+                let prefer_new = impressions > prev.best_impressions || (impressions == prev.best_impressions && r.page.starts_with("https://") && !prev.display_url.starts_with("https://"))
+                group.urls.insert(p_key, UrlBucket {
+                    display_url: if prefer_new { ground.text.trim(r.page) } else { prev.display_url }
+                    best_impressions: std.f64.max(prev.best_impressions, impressions)
+                    clicks: prev.clicks + clicks
+                    impressions: prev.impressions + impressions
+                    pos_weighted: prev.pos_weighted + r.position * weight
+                })
+            }
+        }
+        groups.insert(q_key, group)
+    }
+
+    let queries_scanned = groups.len()
+    let multi_url_queries: u64 = 0
+    let total_split_impressions = 0.0
+    let issues: Vec<CannibalIssue> = []
+
+    for (_, group) in groups.entries() {
+        if group.urls.len() < 2 { continue }
+        multi_url_queries += 1
+        let total_impressions = 0.0
+        let total_clicks = 0.0
+        let stats: Vec<CannibalUrlStat> = []
+        for (ckey, b) in group.urls.entries() {
+            total_impressions += b.impressions
+            total_clicks += b.clicks
+            let weight = if b.impressions > 0.0 { b.impressions } else { 1.0 }
+            stats.push(CannibalUrlStat {
+                url: b.display_url.clone(), canonical_key: ckey.clone(), avg_position: cannibal_round(b.pos_weighted / weight, 100.0)
+                impressions: b.impressions, clicks: b.clicks, impression_share: 0.0
+            })
+        }
+        if total_impressions < min_imp || total_impressions <= 0.0 { continue }
+
+        for s in mut stats {
+            s.impression_share = cannibal_round(s.impressions / total_impressions, 1_000.0)
+        }
+        stats.sort_by({ a, b =>
+            if a.clicks != b.clicks { by_most(a.clicks, b.clicks) }
+            else if a.impressions != b.impressions { by_most(a.impressions, b.impressions) }
+            else if a.avg_position != b.avg_position { if a.avg_position < b.avg_position { .Less } else { .Greater } }
+            else { std.text.cmp(a.url, b.url) }
+        })
+
+        let primary = stats[0].clone()
+        let split_impressions = total_impressions - primary.impressions
+        let secondary_share = split_impressions / total_impressions
+        if secondary_share < min_share { continue }
+
+        let secondary_clicks = total_clicks - primary.clicks
+        let secondary_click_share = if total_clicks > 0.0 { cannibal_round(secondary_clicks / total_clicks, 1_000.0) } else { 0.0 }
+        let competing_urls: Vec<str> = []
+        let competing_best_pos = stats[1].avg_position
+        for i in 1..stats.len() {
+            competing_urls.push(stats[i].url.clone())
+            if stats[i].avg_position < competing_best_pos { competing_best_pos = stats[i].avg_position }
+        }
+        let severity = if secondary_share >= 0.35 && split_impressions >= 500.0 { "high" }
+            else if secondary_share >= 0.25 || split_impressions >= 200.0 { "medium" }
+            else { "low" }
+        let action = choose_consolidation_action(primary.url, primary.avg_position, competing_best_pos, secondary_share)
+        total_split_impressions += split_impressions
+        issues.push(CannibalIssue {
+            query: group.display_query.clone(), primary_url: primary.url, competing_urls, avg_positions: stats
+            total_impressions, total_clicks, split_impressions, secondary_share: cannibal_round(secondary_share, 1_000.0)
+            secondary_click_share, severity, recommended_action: action
+        })
+    }
+
+    issues.sort_by({ a, b =>
+        if a.split_impressions != b.split_impressions { by_most(a.split_impressions, b.split_impressions) }
+        else if a.secondary_share != b.secondary_share { by_most(a.secondary_share, b.secondary_share) }
+        else if a.total_impressions != b.total_impressions { by_most(a.total_impressions, b.total_impressions) }
+        else { std.text.cmp(a.query, b.query) }
+    })
+
+    CannibalReport { issues, queries_scanned, multi_url_queries, total_split_impressions }
+}
+
+struct RankUrlSeen {
+    priv display_url: str
+    priv count: u64
+    priv pos_sum: f64
+}
+
+struct RankQueryHistory {
+    priv display_query: str
+    priv last_key: Option<str>
+    priv switches: u64
+    priv snapshots_seen: u64
+    priv urls: ground.by_name.ByName<RankUrlSeen>
+}
+
+/// Scans chronological `Places` rank snapshots to detect queries whose ranking URL oscillates
+/// across 2+ distinct canonical URLs. Accepts snapshots in any order and normalizes chronologically by `at`.
+pub fn detect_rank_cannibalization(snapshots: [Places]) -> Vec<RankCannibalIssue> {
+    if snapshots.is_empty() { return [] }
+    let ordered = snapshots.to_vec()
+    ordered.sort_by({ a, b => std.text.cmp(a.at, b.at) })
+    let latest = ordered[ordered.len() - 1].clone()
+    let histories: ground.by_name.ByName<RankQueryHistory> = ground.by_name.ByName.new()
+
+    for snap in ordered {
+        if snap.source != latest.source || snap.country != latest.country || snap.site != latest.site { continue }
+        for row in snap.rows {
+            let .Some(page) = row.page else { continue }
+            let .Some(pos) = row.place else { continue }
+            let q_raw = ground.text.trim(row.words)
+            let q_key = std.text.ascii_lower_str(q_raw)
+            let p_key = canonical_page_key(page)
+            if q_key == "" || p_key == "" || pos < 1.0 { continue }
+            let h = match histories.lookup(q_key) {
+                .Some(existing) => existing
+                .None => RankQueryHistory { display_query: q_raw, last_key: .None, switches: 0, snapshots_seen: 0, urls: ground.by_name.ByName.new() }
+            }
+            if h.last_key is .Some(prev_k) && prev_k != p_key { h.switches += 1 }
+            h.last_key = .Some(p_key.clone())
+            h.snapshots_seen += 1
+            match h.urls.lookup(p_key) {
+                .None => h.urls.insert(p_key, RankUrlSeen { display_url: ground.text.trim(page), count: 1, pos_sum: pos })
+                .Some(prev) => h.urls.insert(p_key, RankUrlSeen { display_url: prev.display_url, count: prev.count + 1, pos_sum: prev.pos_sum + pos })
+            }
+            histories.insert(q_key, h)
+        }
+    }
+
+    let out: Vec<RankCannibalIssue> = []
+    for (_, h) in histories.entries() {
+        if h.urls.len() < 2 { continue }
+        let stats: Vec<CannibalUrlStat> = []
+        for (ckey, seen) in h.urls.entries() {
+            let share = seen.count.to_f64() / h.snapshots_seen.to_f64()
+            stats.push(CannibalUrlStat {
+                url: seen.display_url.clone(), canonical_key: ckey.clone()
+                avg_position: cannibal_round(seen.pos_sum / seen.count.to_f64(), 100.0)
+                impressions: seen.count.to_f64(), clicks: 0.0, impression_share: cannibal_round(share, 1_000.0)
+            })
+        }
+        stats.sort_by({ a, b =>
+            if a.impressions != b.impressions { by_most(a.impressions, b.impressions) }
+            else if a.avg_position != b.avg_position { if a.avg_position < b.avg_position { .Less } else { .Greater } }
+            else { std.text.cmp(a.url, b.url) }
+        })
+        let primary = stats[0].clone()
+        let competing = [stats[i].url.clone() for i in 1..stats.len()]
+        let action = "Stabilize ranking on ${primary.url} by consolidating or redirecting competing URLs and aligning internal anchor text"
+        out.push(RankCannibalIssue {
+            query: h.display_query.clone(), primary_url: primary.url, competing_urls: competing, avg_positions: stats
+            snapshots_seen: h.snapshots_seen, url_switches: h.switches, recommended_action: action
+        })
+    }
+    out.sort_by({ a, b =>
+        if a.url_switches != b.url_switches { b.url_switches.cmp(a.url_switches) }
+        else if a.snapshots_seen != b.snapshots_seen { b.snapshots_seen.cmp(a.snapshots_seen) }
+        else { std.text.cmp(a.query, b.query) }
+    })
+    out
+}

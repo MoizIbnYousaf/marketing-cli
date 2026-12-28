@@ -1,0 +1,711 @@
+/// Self-contained editorial HTML SEO/AEO report generator, pure inline SVG charts,
+/// and automated anti-slop number-lock verification (`verify_clean_copy`).
+///
+/// Output HTML has zero external assets, strict CSP (`default-src 'none'`), print-ready
+/// `@page` counters, and follows OpenSEO's editorial report structure
+/// (Verdict -> Plan -> Moves -> Data -> Methodology) so reports render cleanly in
+/// Studio `/made` via `mktg show` and print directly to PDF.
+namespace core.seo.report_html
+
+// --- Report Data Model
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Table {
+    pub title: str
+    pub headers: Vec<str>
+    pub rows: Vec<Vec<str>>
+    /// Zero-based column indices to right-align with tabular numerals.
+    pub numeric_cols: Vec<u64> = []
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Move {
+    pub title: str
+    pub priority: str = "P1"
+    pub impact: str = ""
+    pub facts: Vec<str> = []
+    pub steps: Vec<str> = []
+    pub why: str = ""
+    pub table: Option<Table> = .None
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct MetricCard {
+    pub label: str
+    pub value: str
+    pub delta: Option<str> = .None
+    /// One of: "good", "warn", "bad", "neutral".
+    pub tone: str = "neutral"
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct SparklineSeries {
+    pub title: str
+    pub unit: str = ""
+    /// True for rank charts where lower numbers (#1) appear higher visually.
+    pub invert_y: bool = false
+    pub labels: Vec<str> = []
+    pub values: Vec<f64> = []
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct RankGridPoint {
+    pub row: u64
+    pub col: u64
+    /// 1..=20 for ranked positions, `.None` for unranked (20+).
+    pub rank: Option<u64> = .None
+    pub is_center: bool = false
+    pub label: Option<str> = .None
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct LocalRankGrid {
+    pub keyword: str
+    pub business: str = ""
+    pub size: u64
+    pub points: Vec<RankGridPoint>
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct SeverityCounts {
+    pub stops: u64 = 0
+    pub hurts: u64 = 0
+    pub tidy: u64 = 0
+    pub fine: u64 = 0
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Report {
+    pub title: str
+    pub site: str
+    pub generated_at: str
+    pub period: str = ""
+    pub verdict_headline: str
+    pub verdict_summary: str
+    pub metrics: Vec<MetricCard> = []
+    pub severity: Option<SeverityCounts> = .None
+    pub sparklines: Vec<SparklineSeries> = []
+    pub rank_grids: Vec<LocalRankGrid> = []
+    pub moves: Vec<Move> = []
+    pub data_tables: Vec<Table> = []
+    pub methodology: Vec<str> = []
+}
+
+// --- 7-Band Local SEO Rank Grid Colors (Print-Safe)
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct RankBand {
+    pub band: u8
+    pub fill: str
+    pub ink: str
+    pub label: str
+}
+
+/// Maps a local map rank to one of 7 high-contrast, print-safe color bands.
+pub fn rank_band(rank: Option<u64>) -> RankBand {
+    let .Some(r) = rank else { return RankBand { band: 7, fill: "#64748b", ink: "#ffffff", label: "20+" } }
+    if r >= 1 && r <= 3 { RankBand { band: 1, fill: "#15803d", ink: "#ffffff", label: "1-3" } }
+    else if r <= 5 { RankBand { band: 2, fill: "#22c55e", ink: "#052e16", label: "4-5" } }
+    else if r <= 7 { RankBand { band: 3, fill: "#84cc16", ink: "#1a2e05", label: "6-7" } }
+    else if r <= 10 { RankBand { band: 4, fill: "#eab308", ink: "#422006", label: "8-10" } }
+    else if r <= 15 { RankBand { band: 5, fill: "#f97316", ink: "#ffffff", label: "11-15" } }
+    else if r <= 20 { RankBand { band: 6, fill: "#ef4444", ink: "#ffffff", label: "16-20" } }
+    else { RankBand { band: 7, fill: "#64748b", ink: "#ffffff", label: "20+" } }
+}
+
+/// Renders a 7-band color Local SEO Rank Grid as pure inline SVG (zero external assets, print-safe).
+pub fn render_rank_grid_svg(grid: LocalRankGrid) -> str {
+    let size = if grid.size == 0 { 1u64 } else { grid.size }
+    let cell: u64 = 44
+    let pad_x: u64 = 32
+    let pad_top: u64 = 52
+    let grid_px = size * cell
+    let width = std.num.max(grid_px + pad_x * 2, 420)
+    let left_offset = (width - grid_px) / 2
+    let legend_y = pad_top + grid_px + 28
+    let height = legend_y + 44
+
+    let top3: u64 = 0
+    let found: u64 = 0
+    let rank_sum: u64 = 0
+    for p in grid.points {
+        if p.rank is .Some(r) && r >= 1 && r <= 20 {
+            found += 1
+            rank_sum += r
+            if r <= 3 { top3 += 1 }
+        }
+    }
+    let total = grid.points.len()
+    let solv = if total > 0 { std.f64.round(top3.to_f64() / total.to_f64() * 100.0).to_u64() } else { 0 }
+    let avg_text = if found > 0 { fmt_one_dec(rank_sum.to_f64() / found.to_f64()) } else { "n/a" }
+
+    let out = ""
+    out.push("<svg viewBox=\"0 0 $width $height\" width=\"$width\" height=\"$height\" role=\"img\" aria-label=\"Local rank grid for ${esc(grid.keyword)}\" style=\"max-width:100%;height:auto;display:block\">")
+    out.push("<rect x=\"0\" y=\"0\" width=\"$width\" height=\"$height\" rx=\"10\" fill=\"#f8f9fb\" stroke=\"#e5e7eb\" stroke-width=\"1\"/>")
+    let heading = if grid.business != "" { "${grid.keyword} (${grid.business})" } else { grid.keyword.clone() }
+    out.push("<text x=\"16\" y=\"22\" font-size=\"13\" font-weight=\"600\" fill=\"#0c0e12\" font-family=\"ui-sans-serif,system-ui,sans-serif\">${esc(heading)}</text>")
+    out.push("<text x=\"16\" y=\"39\" font-size=\"11\" fill=\"#5e6470\" font-family=\"ui-sans-serif,system-ui,sans-serif\">SoLV Top 3: ${solv}% | Avg rank: $avg_text | Found: $found/$total</text>")
+
+    // Grid guide lines
+    for idx in 0..size {
+        let cx = left_offset + idx * cell + cell / 2
+        let cy = pad_top + idx * cell + cell / 2
+        let x0 = left_offset + cell / 2
+        let x1 = left_offset + (size - 1) * cell + cell / 2
+        let y0 = pad_top + cell / 2
+        let y1 = pad_top + (size - 1) * cell + cell / 2
+        out.push("<line x1=\"$x0\" y1=\"$cy\" x2=\"$x1\" y2=\"$cy\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>")
+        out.push("<line x1=\"$cx\" y1=\"$y0\" x2=\"$cx\" y2=\"$y1\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>")
+    }
+
+    // Pins
+    for p in grid.points {
+        if p.row >= size || p.col >= size { continue }
+        let cx = left_offset + p.col * cell + cell / 2
+        let cy = pad_top + p.row * cell + cell / 2
+        let b = rank_band(p.rank)
+        let text = if p.rank is .Some(r) && r <= 20 { "$r" } else { "20+" }
+        if p.is_center {
+            out.push("<circle cx=\"$cx\" cy=\"$cy\" r=\"18\" fill=\"none\" stroke=\"#0c0e12\" stroke-width=\"2.5\"/>")
+        }
+        out.push("<circle cx=\"$cx\" cy=\"$cy\" r=\"14\" fill=\"${b.fill}\" stroke=\"#ffffff\" stroke-width=\"1.5\"/>")
+        out.push("<text x=\"$cx\" y=\"${cy + 4}\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"600\" fill=\"${b.ink}\" font-family=\"ui-monospace,SFMono-Regular,monospace\">$text</text>")
+    }
+
+    // 7-band legend bar
+    let bands: [Option<u64>; 7] = [.Some(1), .Some(4), .Some(6), .Some(8), .Some(11), .Some(16), .None]
+    let swatch_w = (width - 32) / 7
+    for i in 0u64..7u64 {
+        let b = rank_band(bands[i])
+        let sx = 16 + i * swatch_w
+        out.push("<rect x=\"$sx\" y=\"$legend_y\" width=\"${swatch_w - 4}\" height=\"18\" rx=\"4\" fill=\"${b.fill}\"/>")
+        out.push("<text x=\"${sx + (swatch_w - 4) / 2}\" y=\"${legend_y + 13}\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"600\" fill=\"${b.ink}\" font-family=\"ui-monospace,SFMono-Regular,monospace\">${b.label}</text>")
+    }
+    out.push("</svg>")
+    out
+}
+
+/// Renders a crisp trend sparkline as pure inline SVG. Handles empty, single-point, and flat series safely.
+pub fn render_sparkline_svg(series: SparklineSeries) -> str {
+    let w: u64 = 340
+    let h: u64 = 104
+    let left: f64 = 14.0
+    let right: f64 = 326.0
+    let top: f64 = 30.0
+    let bottom: f64 = 78.0
+
+    let latest_text = if series.values.is_empty() { "n/a" } else { "${fmt_one_dec(series.values[series.values.len() - 1])}${series.unit}" }
+    let out = ""
+    out.push("<svg viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\" role=\"img\" aria-label=\"Trend sparkline for ${esc(series.title)}\" style=\"max-width:100%;height:auto;display:block\">")
+    out.push("<rect x=\"0\" y=\"0\" width=\"$w\" height=\"$h\" rx=\"8\" fill=\"#f8f9fb\" stroke=\"#e5e7eb\" stroke-width=\"1\"/>")
+    out.push("<text x=\"14\" y=\"18\" font-size=\"12\" font-weight=\"600\" fill=\"#0c0e12\" font-family=\"ui-sans-serif,system-ui,sans-serif\">${esc(series.title)}</text>")
+    out.push("<text x=\"326\" y=\"18\" text-anchor=\"end\" font-size=\"12\" font-weight=\"600\" fill=\"#0c0e12\" font-family=\"ui-monospace,SFMono-Regular,monospace\">${esc(latest_text)}</text>")
+    out.push("<line x1=\"14\" y1=\"54\" x2=\"326\" y2=\"54\" stroke=\"#e5e7eb\" stroke-width=\"1\" stroke-dasharray=\"3 3\"/>")
+
+    let n = series.values.len()
+    if n > 0 {
+        let min_v = series.values[0]
+        let max_v = series.values[0]
+        for v in series.values {
+            if v < min_v { min_v = v }
+            if v > max_v { max_v = v }
+        }
+        let span = max_v - min_v
+        let coords: Vec<str> = []
+        let xs: Vec<f64> = []
+        let ys: Vec<f64> = []
+        for i in 0..n {
+            let x = if n == 1 { (left + right) / 2.0 } else { left + (right - left) * i.to_f64() / (n - 1).to_f64() }
+            let norm = if span == 0.0 { 0.5 } else { (series.values[i] - min_v) / span }
+            let y = if series.invert_y { top + norm * (bottom - top) } else { bottom - norm * (bottom - top) }
+            xs.push(x)
+            ys.push(y)
+            coords.push("${fmt_one_dec(x)},${fmt_one_dec(y)}")
+        }
+        if n > 1 {
+            let poly = "${fmt_one_dec(xs[0])},${fmt_one_dec(bottom)} ${std.text.join(coords, " ")} ${fmt_one_dec(xs[n - 1])},${fmt_one_dec(bottom)}"
+            out.push("<polygon points=\"$poly\" fill=\"#0c0e12\" fill-opacity=\"0.08\"/>")
+            out.push("<polyline points=\"${std.text.join(coords, " ")}\" fill=\"none\" stroke=\"#0c0e12\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
+        }
+        out.push("<circle cx=\"${fmt_one_dec(xs[0])}\" cy=\"${fmt_one_dec(ys[0])}\" r=\"3\" fill=\"#5e6470\"/>")
+        out.push("<circle cx=\"${fmt_one_dec(xs[n - 1])}\" cy=\"${fmt_one_dec(ys[n - 1])}\" r=\"3.5\" fill=\"#0c0e12\"/>")
+    }
+
+    let first_lbl = if series.labels.len() > 0 { series.labels[0].clone() } else { "" }
+    let last_lbl = if series.labels.len() > 1 { series.labels[series.labels.len() - 1].clone() } else { "" }
+    if first_lbl != "" {
+        out.push("<text x=\"14\" y=\"96\" font-size=\"10\" fill=\"#5e6470\" font-family=\"ui-monospace,SFMono-Regular,monospace\">${esc(first_lbl)}</text>")
+    }
+    if last_lbl != "" {
+        out.push("<text x=\"326\" y=\"96\" text-anchor=\"end\" font-size=\"10\" fill=\"#5e6470\" font-family=\"ui-monospace,SFMono-Regular,monospace\">${esc(last_lbl)}</text>")
+    }
+    out.push("</svg>")
+    out
+}
+
+/// Renders a horizontal severity breakdown stacked bar (stops / hurts / tidy / fine) as pure inline SVG.
+pub fn render_severity_bar_svg(counts: SeverityCounts) -> str {
+    let w: u64 = 560
+    let h: u64 = 72
+    let bar_x: f64 = 16.0
+    let bar_y: f64 = 14.0
+    let bar_w: f64 = 528.0
+    let bar_h: f64 = 18.0
+    let total = counts.stops + counts.hurts + counts.tidy + counts.fine
+
+    let out = ""
+    out.push("<svg viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\" role=\"img\" aria-label=\"Issue severity breakdown\" style=\"max-width:100%;height:auto;display:block\">")
+    out.push("<rect x=\"0\" y=\"0\" width=\"$w\" height=\"$h\" rx=\"8\" fill=\"#f8f9fb\" stroke=\"#e5e7eb\" stroke-width=\"1\"/>")
+    out.push("<rect x=\"16\" y=\"14\" width=\"528\" height=\"18\" rx=\"4\" fill=\"#e5e7eb\"/>")
+
+    let segs: [(str, u64, str); 4] = [
+        ("Stops", counts.stops, "#dc2626")
+        ("Hurts", counts.hurts, "#ea580c")
+        ("Tidy", counts.tidy, "#eab308")
+        ("Fine", counts.fine, "#16a34a")
+    ]
+    if total > 0 {
+        let cur_x = bar_x
+        for (_, cnt, color) in segs {
+            if cnt == 0 { continue }
+            let seg_w = bar_w * cnt.to_f64() / total.to_f64()
+            out.push("<rect x=\"${fmt_one_dec(cur_x)}\" y=\"${fmt_one_dec(bar_y)}\" width=\"${fmt_one_dec(seg_w)}\" height=\"${fmt_one_dec(bar_h)}\" fill=\"$color\"/>")
+            cur_x += seg_w
+        }
+    }
+
+    let col_w: u64 = 132
+    for i in 0u64..4u64 {
+        let (label, cnt, color) = segs[i]
+        let lx = 16 + i * col_w
+        let pct = if total > 0 { std.f64.round(cnt.to_f64() / total.to_f64() * 100.0).to_u64() } else { 0 }
+        out.push("<rect x=\"$lx\" y=\"46\" width=\"10\" height=\"10\" rx=\"2\" fill=\"$color\"/>")
+        out.push("<text x=\"${lx + 15}\" y=\"55\" font-size=\"11\" fill=\"#0c0e12\" font-family=\"ui-sans-serif,system-ui,sans-serif\">$label: $cnt (${pct}%)</text>")
+    }
+    out.push("</svg>")
+    out
+}
+
+// --- Self-Contained Editorial HTML Report Renderer
+
+const REPORT_CSS: str = r#"@page{size:A4;margin:18mm 16mm 20mm 16mm;@bottom-left{content:"SEO & AEO Report";font-size:9pt;color:#5e6470}@bottom-right{content:"Page " counter(page) " of " counter(pages);font-size:9pt;color:#5e6470}}
+:root{--paper:#ffffff;--muted:#f8f9fb;--line:#e5e7eb;--line-strong:#cfd3da;--ink:#0c0e12;--ink-2:#3d424d;--ink-3:#5e6470;--good:#15803d;--warn:#b45309;--bad:#b91c1c;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 14px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+main{max-width:960px;margin:0 auto;padding:40px 28px 64px}
+h1,h2,h3,p,ul,ol,figure{margin:0;padding:0}
+h1{font-size:28px;line-height:1.2;font-weight:600;letter-spacing:-.02em}
+h2{font-size:19px;line-height:1.3;font-weight:600;letter-spacing:-.01em;margin:32px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;line-height:1.35;font-weight:600}
+a{color:inherit;text-decoration-color:var(--line-strong);text-underline-offset:3px}
+.head{padding-bottom:20px;border-bottom:2px solid var(--ink)}
+.meta{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px;font-size:12px;color:var(--ink-3)}
+.verdict-lead{font-size:17px;font-weight:600;margin-bottom:6px}
+.verdict-copy{color:var(--ink-2);margin-bottom:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0 18px}
+.card{padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--muted)}
+.card-label{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3)}
+.card-val{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
+.card-delta{font-size:12px;margin-top:2px;color:var(--ink-3)}
+.card.good .card-val,.card.good .card-delta{color:var(--good)}
+.card.warn .card-val,.card.warn .card-delta{color:var(--warn)}
+.card.bad .card-val,.card.bad .card-delta{color:var(--bad)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:14px 0}
+.chart-block{margin:14px 0}
+.plan-list{display:grid;gap:10px;list-style:none}
+.plan-item{display:grid;grid-template-columns:28px 1fr;gap:12px;align-items:start;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--muted)}
+.badge{display:inline-flex;align-items:center;justify-content:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#0c0e12;color:#ffffff}
+.plan-impact{font-size:13px;color:var(--ink-2);margin-top:3px}
+.move{margin:18px 0 26px;padding:18px 20px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.move-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.move-sub{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);margin:14px 0 6px;font-weight:600}
+.facts{margin:0 0 12px 18px;list-style:disc;color:var(--ink-2)}
+.facts li{margin:4px 0}
+.do{margin:14px 0;padding:14px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--muted)}
+.do-title{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2);margin-bottom:10px}
+.do ol{list-style:none;display:grid;gap:8px}
+.do li{display:grid;grid-template-columns:24px 1fr;gap:10px;align-items:start}
+.step{width:22px;height:22px;border-radius:999px;background:var(--ink);color:#ffffff;font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.why{color:var(--ink-2)}
+table{width:100%;border-collapse:collapse;margin:10px 0 4px;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-3);background:var(--muted);font-weight:600}
+th.num,td.num{text-align:right;font-family:ui-monospace,SFMono-Regular,monospace}
+details.data-fold{margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:var(--paper)}
+details.data-fold summary{cursor:pointer;font-weight:600;font-size:14px}
+.method-list{margin:8px 0 0 18px;list-style:disc;color:var(--ink-2)}
+.method-list li{margin:4px 0}
+footer{margin-top:40px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-3)}
+@media print{body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{padding:0}.move,.card,.do,figure,details.data-fold{break-inside:avoid}details.data-fold{border:1px solid #d4d8e0}}"#
+
+/// Renders a complete, zero-external-asset, strict-CSP, print-ready HTML report
+/// structured as Verdict -> Plan (1-3 moves) -> Moves -> Data -> Methodology.
+pub fn render(report: Report) -> str {
+    let body = ""
+
+    // Header
+    body.push("<header class=\"head\"><h1>${esc(report.title)}</h1><div class=\"meta\"><span>Site: ${esc(report.site)}</span>")
+    if report.period != "" { body.push("<span>Period: ${esc(report.period)}</span>") }
+    body.push("<span>Generated: ${esc(report.generated_at)}</span></div></header>\n")
+
+    // 1. Verdict
+    body.push("<section id=\"verdict\" class=\"verdict\"><h2>Verdict</h2>")
+    body.push("<p class=\"verdict-lead\">${esc(report.verdict_headline)}</p>")
+    body.push("<p class=\"verdict-copy\">${esc(report.verdict_summary)}</p>")
+    if !report.metrics.is_empty() {
+        body.push("<div class=\"cards\">")
+        for m in report.metrics {
+            let tone = match m.tone { "good" => " good", "warn" => " warn", "bad" => " bad", _ => "" }
+            body.push("<div class=\"card$tone\"><div class=\"card-label\">${esc(m.label)}</div><div class=\"card-val\">${esc(m.value)}</div>")
+            if m.delta is .Some(d) && d != "" { body.push("<div class=\"card-delta\">${esc(d)}</div>") }
+            body.push("</div>")
+        }
+        body.push("</div>")
+    }
+    if report.severity is .Some(sev) {
+        body.push("<figure class=\"chart-block\">${render_severity_bar_svg(sev)}</figure>")
+    }
+    if !report.sparklines.is_empty() {
+        body.push("<div class=\"charts\">")
+        for s in report.sparklines { body.push("<figure>${render_sparkline_svg(s)}</figure>") }
+        body.push("</div>")
+    }
+    if !report.rank_grids.is_empty() {
+        body.push("<div class=\"charts\">")
+        for g in report.rank_grids { body.push("<figure>${render_rank_grid_svg(g)}</figure>") }
+        body.push("</div>")
+    }
+    body.push("</section>\n")
+
+    // 2. Plan (1-3 prioritized moves)
+    let plan_count = std.num.min(report.moves.len(), 3)
+    body.push("<section id=\"plan\" class=\"plan\"><h2>Plan</h2>")
+    if plan_count == 0 {
+        body.push("<p class=\"verdict-copy\">No priority moves recorded for this period.</p>")
+    } else {
+        body.push("<ol class=\"plan-list\">")
+        for i in 0..plan_count {
+            let mv = report.moves[i]
+            let n = i + 1
+            body.push("<li class=\"plan-item\"><span class=\"step\">$n</span><div><div><a href=\"#move-$n\"><strong>${esc(mv.title)}</strong></a> <span class=\"badge\">${esc(mv.priority)}</span></div>")
+            if mv.impact != "" { body.push("<div class=\"plan-impact\">${esc(mv.impact)}</div>") }
+            body.push("</div></li>")
+        }
+        body.push("</ol>")
+    }
+    body.push("</section>\n")
+
+    // 3. Moves (Facts + .do circled checklist + Why + 1 compact table)
+    body.push("<section id=\"moves\" class=\"moves\"><h2>Moves</h2>")
+    for i in 0..report.moves.len() {
+        let mv = report.moves[i]
+        let n = i + 1
+        body.push("<article class=\"move\" id=\"move-$n\" data-move-title=\"${esc(mv.title)}\">")
+        body.push("<div class=\"move-head\"><h3>Move $n: ${esc(mv.title)}</h3><span class=\"badge\">${esc(mv.priority)}</span></div>")
+        if mv.impact != "" { body.push("<p class=\"plan-impact\">${esc(mv.impact)}</p>") }
+        if !mv.facts.is_empty() {
+            body.push("<div class=\"move-sub\">Facts</div><ul class=\"facts\">")
+            for f in mv.facts { body.push("<li>${esc(f)}</li>") }
+            body.push("</ul>")
+        }
+        if !mv.steps.is_empty() {
+            body.push("<div class=\"do\"><div class=\"do-title\">Action Checklist</div><ol>")
+            for s_idx in 0..mv.steps.len() {
+                body.push("<li><span class=\"step\">${s_idx + 1}</span><span>${esc(mv.steps[s_idx])}</span></li>")
+            }
+            body.push("</ol></div>")
+        }
+        if mv.why != "" {
+            body.push("<div class=\"move-sub\">Why</div><p class=\"why\">${esc(mv.why)}</p>")
+        }
+        if mv.table is .Some(t) {
+            body.push(render_table(t))
+        }
+        body.push("</article>")
+    }
+    body.push("</section>\n")
+
+    // 4. Data (<details> collapsible tables)
+    body.push("<section id=\"data\" class=\"data\"><h2>Data</h2>")
+    if report.data_tables.is_empty() {
+        body.push("<p class=\"verdict-copy\">No supplemental data tables attached.</p>")
+    } else {
+        for t in report.data_tables {
+            body.push("<details class=\"data-fold\"><summary>${esc(t.title)} (${t.rows.len()} rows)</summary>${render_table(t)}</details>")
+        }
+    }
+    body.push("</section>\n")
+
+    // 5. Methodology
+    body.push("<section id=\"methodology\" class=\"methodology\"><h2>Methodology</h2>")
+    if report.methodology.is_empty() {
+        body.push("<p class=\"verdict-copy\">Generated locally from verified crawl, search, and AI visibility measurements.</p>")
+    } else {
+        body.push("<ul class=\"method-list\">")
+        for m in report.methodology { body.push("<li>${esc(m)}</li>") }
+        body.push("</ul>")
+    }
+    body.push("</section>\n")
+
+    body.push("<footer>Self-contained report generated for ${esc(report.site)} on ${esc(report.generated_at)}. Zero external assets or trackers.</footer>")
+
+    let lines: Vec<str> = [
+        "<!doctype html>"
+        "<html lang=\"en\">"
+        "<head>"
+        "<meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">"
+        "<meta name=\"referrer\" content=\"no-referrer\">"
+        "<meta name=\"robots\" content=\"noindex\">"
+        "<title>${esc(report.title)}</title>"
+        "<style>$REPORT_CSS</style>"
+        "</head>"
+        "<body>"
+        "<main>"
+        body
+        "</main>"
+        "</body>"
+        "</html>"
+        ""
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn render_table(t: Table) -> str {
+    let out = "<table>"
+    if !t.headers.is_empty() {
+        out.push("<thead><tr>")
+        for c in 0..t.headers.len() {
+            let cls = if t.numeric_cols.contains(c) { " class=\"num\"" } else { "" }
+            out.push("<th$cls>${esc(t.headers[c])}</th>")
+        }
+        out.push("</tr></thead>")
+    }
+    out.push("<tbody>")
+    for row in t.rows {
+        out.push("<tr>")
+        for c in 0..row.len() {
+            let cls = if t.numeric_cols.contains(c) { " class=\"num\"" } else { "" }
+            out.push("<td$cls>${esc(row[c])}</td>")
+        }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table>")
+    out
+}
+
+// --- Anti-Slop Number Lock Guard (`verify_clean_copy`)
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum CopyViolationKind {
+    EmDash
+    MoveCountChanged
+    MoveTitleChanged
+    TokenDropped
+    TokenInvented
+    UrlChanged
+    EmptyOutput
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct CopyViolation {
+    pub kind: CopyViolationKind
+    pub token: str
+    pub detail: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct CopyCheck {
+    pub ok: bool
+    pub violations: Vec<CopyViolation>
+    pub original_tokens: Vec<str>
+    pub edited_tokens: Vec<str>
+}
+
+/// Verifies that a prose polish edit (`edited`) preserves every structured fact from `original`:
+/// move count and move titles, URLs/paths, numbers, percentages, volumes, KD, positions, and
+/// currency metrics, and rejects any inserted em dash (U+2014 or HTML mdash entity).
+pub fn verify_clean_copy(original: str, edited: str) -> CopyCheck {
+    let violations: Vec<CopyViolation> = []
+
+    if ground.text.trim(original) != "" && ground.text.trim(edited) == "" {
+        violations.push(CopyViolation { kind: .EmptyOutput, token: "", detail: "Edited copy is empty" })
+        return CopyCheck { ok: false, violations, original_tokens: [], edited_tokens: [] }
+    }
+
+    // 1. Reject em dashes (U+2014) and HTML mdash entities
+    let lower_edit = std.text.ascii_lower_str(edited)
+    if edited.contains("\u{2014}") || lower_edit.contains("&mdash;") || lower_edit.contains("&#8212;") || lower_edit.contains("&#x2014;") {
+        violations.push(CopyViolation { kind: .EmDash, token: "U+2014", detail: "Edited copy introduces an em dash" })
+    }
+
+    // 2. Move count and move titles lock
+    let orig_moves = extract_moves(original)
+    let edit_moves = extract_moves(edited)
+    if !orig_moves.is_empty() {
+        if orig_moves.len() != edit_moves.len() {
+            violations.push(CopyViolation {
+                kind: .MoveCountChanged
+                token: "${orig_moves.len()}->${edit_moves.len()}"
+                detail: "Move count changed from ${orig_moves.len()} to ${edit_moves.len()}"
+            })
+        } else {
+            for i in 0..orig_moves.len() {
+                if orig_moves[i] != edit_moves[i] {
+                    violations.push(CopyViolation {
+                        kind: .MoveTitleChanged
+                        token: edit_moves[i].clone()
+                        detail: "Move ${i + 1} title changed from '${orig_moves[i]}' to '${edit_moves[i]}'"
+                    })
+                }
+            }
+        }
+    }
+
+    // 3. Prepare prose text (strip HTML style/svg/tags if HTML) and compare URLs
+    let orig_plain = to_plain_body(original)
+    let edit_plain = to_plain_body(edited)
+
+    let (orig_urls, orig_no_urls) = extract_urls(orig_plain)
+    let (edit_urls, edit_no_urls) = extract_urls(edit_plain)
+    diff_multisets(orig_urls, edit_urls, .UrlChanged, .UrlChanged, mut violations)
+
+    // 4. Structured numeric / SEO token lock (numbers, %, volumes, KD, positions, currency)
+    let orig_tokens = extract_structured_tokens(orig_no_urls)
+    let edit_tokens = extract_structured_tokens(edit_no_urls)
+    diff_multisets(orig_tokens, edit_tokens, .TokenDropped, .TokenInvented, mut violations)
+
+    CopyCheck { ok: violations.is_empty(), violations, original_tokens: orig_tokens, edited_tokens: edit_tokens }
+}
+
+/// Convenience wrapper that fails with `core.Refusal` when `verify_clean_copy` detects any violation.
+pub fn assert_clean_copy(original: str, edited: str) fails { core.Refusal } {
+    let check = verify_clean_copy(original, edited)
+    if check.ok { return }
+    let details: Vec<str> = [v.detail.clone() for v in check.violations[0..std.num.min(check.violations.len(), 6)]]
+    fail core.invalid(
+        "Copy polish rejected by number lock (${check.violations.len()} violations): ${std.text.join(details, "; ")}"
+        ["Keep all move titles, counts, numbers, percentages, KD, volumes, positions, and URLs intact without em dashes"]
+    )
+}
+
+priv fn extract_moves(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // HTML data-move-title attributes (emitted by `render`)
+    let attr_rx = ground.rx.of(r#"data-move-title="([^"]+)""#, "gi")
+    for m in attr_rx.all(text) {
+        let title = normalize_move_title(core.html.decode(m.text(text, 1)))
+        if title != "" { out.push(title) }
+    }
+    if !out.is_empty() { return out }
+
+    // Markdown or plain-text Move headings: "Move 1: Title", "## Move 2: Title"
+    let md_rx = ground.rx.of(r"^\s*(?:#{1,4}\s+)?move\s+\d+\s*[:.-]\s*(.+?)\s*$", "gim")
+    for m in md_rx.all(text) {
+        let title = normalize_move_title(m.text(text, 1))
+        if title != "" { out.push(title) }
+    }
+    out
+}
+
+priv fn normalize_move_title(raw: str) -> str {
+    let clean = ground.rx.of(r"\s+", "g").replace_all(ground.text.trim(raw), { _ => " " })
+    std.text.ascii_lower_str(clean)
+}
+
+priv fn to_plain_body(text: str) -> str {
+    if !text.contains("</") { return text.clone() }
+    let stripped = core.html.without(core.html.without_code(text), ["head"])
+    core.html.decode(core.html.without_tags(stripped, " "))
+}
+
+priv fn extract_urls(text: str) -> (Vec<str>, str) {
+    let urls: Vec<str> = []
+    let full_rx = ground.rx.of(r#"https?://[^\s<>"'\)\]\}]+"#, "gi")
+    let after_full = full_rx.replace_all(text, { f =>
+        let raw = trim_url_punct(f.text(text, 0))
+        if raw != "" { urls.push(std.text.ascii_lower_str(raw)) }
+        " "
+    })
+    let path_rx = ground.rx.of(r#"(^|[\s(\["'`])(/[a-zA-Z0-9._~-]+(?:/[a-zA-Z0-9._~-]*)*)"#, "g")
+    let after_paths = path_rx.replace_all(after_full, { f =>
+        let p = trim_url_punct(f.text(after_full, 2))
+        if p != "" && p != "/" { urls.push(std.text.ascii_lower_str(p)) }
+        "${f.text(after_full, 1)} "
+    })
+    (urls, after_paths)
+}
+
+priv fn trim_url_punct(raw: str) -> str {
+    let end = raw.len()
+    while end > 0 {
+        let b = raw.byte(end - 1)
+        if b == '.' || b == ',' || b == ';' || b == ':' || b == ')' || b == ']' || b == '\'' || b == '"' { end -= 1 } else { break }
+    }
+    raw[0..end].clone()
+}
+
+priv fn extract_structured_tokens(text: str) -> Vec<str> {
+    let pattern = ground.rx.of(
+        r"(?:\bkd\s*:?\s*(\d+(?:\.\d+)?)\b|\b(?:vol|volume)\s*:?\s*(\d[\d,]*(?:\.\d+)?\s*[km]?)\b|\b(?:pos|position|rank)\s*:?\s*#?(\d+(?:\.\d+)?\+?)\b|\btop\s+(\d+)\b|([\$€£]\d[\d,]*(?:\.\d+)?)|(#\d+(?:\.\d+)?\+?)|([+-]?\d[\d,]*(?:\.\d+)?\s*(?:%|ms|s|k|m|b|/month|/mo|\+))(?![a-zA-Z0-9])|([+-]?\d[\d,]*(?:\.\d+)?))"
+        "gi"
+    )
+    let out: Vec<str> = []
+    for m in pattern.all(text) {
+        let g1 = m.text(text, 1)
+        let g2 = m.text(text, 2)
+        let g3 = m.text(text, 3)
+        let g4 = m.text(text, 4)
+        let g5 = m.text(text, 5)
+        let g6 = m.text(text, 6)
+        let g7 = m.text(text, 7)
+        let g8 = m.text(text, 8)
+        if g1 != "" { out.push("kd:${canon_num(g1)}") }
+        else if g2 != "" { out.push("vol:${canon_num(g2)}") }
+        else if g3 != "" { out.push("pos:${canon_num(g3)}") }
+        else if g4 != "" { out.push("top:${canon_num(g4)}") }
+        else if g5 != "" { out.push(canon_num(g5)) }
+        else if g6 != "" { out.push(canon_num(g6)) }
+        else if g7 != "" { out.push(canon_num(g7).replace("/month", "/mo")) }
+        else if g8 != "" { out.push(canon_num(g8)) }
+    }
+    out
+}
+
+priv fn canon_num(raw: str) -> str {
+    std.text.ascii_lower_str(raw.replace(",", "").replace(" ", ""))
+}
+
+priv fn diff_multisets(orig: [str], edit: [str], drop_kind: CopyViolationKind, invent_kind: CopyViolationKind, mut violations: Vec<CopyViolation>) {
+    let orig_counts: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    let edit_counts: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let keys: Vec<str> = []
+    for t in orig {
+        orig_counts.insert(t.clone(), (orig_counts.get_cloned(t) ?? 0) + 1)
+        if seen.insert(t.clone()) { keys.push(t.clone()) }
+    }
+    for t in edit {
+        edit_counts.insert(t.clone(), (edit_counts.get_cloned(t) ?? 0) + 1)
+        if seen.insert(t.clone()) { keys.push(t.clone()) }
+    }
+    keys.sort()
+    for key in keys {
+        let o = orig_counts.get_cloned(key) ?? 0
+        let e = edit_counts.get_cloned(key) ?? 0
+        if o > e {
+            violations.push(CopyViolation { kind: drop_kind, token: key.clone(), detail: "Dropped token '$key' (expected $o, found $e)" })
+        } else if e > o {
+            violations.push(CopyViolation { kind: invent_kind, token: key.clone(), detail: "Invented token '$key' (expected $o, found $e)" })
+        }
+    }
+}
+
+priv fn esc(s: str) -> str { core.web_page.esc(s) }
+
+priv fn fmt_one_dec(x: f64) -> str {
+    let rounded = std.f64.round(x * 10.0) / 10.0
+    ground.js.float_text(rounded)
+}

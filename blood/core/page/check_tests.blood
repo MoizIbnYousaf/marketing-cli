@@ -63,3 +63,80 @@ test "a preview keeps the whole page at the highest density within the decoded s
     assert backing_size(390, 844, 843.0) is .None
     assert backing_size(390, 844, 844.5) is .None
 }
+
+test "Fetch.enable and Fetch request replies always target the per-tab session" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.hash.CommonCrypto, Scripts } {
+        let tmp = std.r#test.TempDir.with_prefix("fetch-session")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.create_dir("${tmp.path()}/own")?
+        let log_file = "${tmp.path()}/fetch.log"
+        // A minimal CDP responder on FD 3/4 that refuses browser-level Fetch.* (exactly like blood-browser)
+        // and verifies every Fetch.* command carries a non-empty tab sessionId.
+        let mock = """
+exec python3 -u -c '
+import json, os, sys
+r = os.fdopen(3, "rb", buffering=0)
+w = os.fdopen(4, "wb", buffering=0)
+log_path = sys.argv[1]
+buf = bytearray()
+tab_n = 0
+def send(obj):
+    w.write(json.dumps(obj).encode("utf-8") + b"\\x00")
+    w.flush()
+while True:
+    chunk = r.read(4096)
+    if not chunk:
+        break
+    buf.extend(chunk)
+    while b"\\x00" in buf:
+        idx = buf.index(b"\\x00")
+        raw = bytes(buf[:idx]).decode("utf-8")
+        del buf[:idx + 1]
+        msg = json.loads(raw)
+        mid = msg["id"]
+        method = msg["method"]
+        sid = msg.get("sessionId", "")
+        if method.startswith("Fetch."):
+            with open(log_path, "a", encoding="utf-8") as lf:
+                lf.write(f"{method}:{sid}\\n")
+            if not sid:
+                send({"id": mid, "error": {"code": -32601, "message": "Fetch requires tab session"}})
+                continue
+        if method == "Target.createBrowserContext":
+            tab_n += 1
+            send({"id": mid, "result": {"browserContextId": f"ctx-{tab_n}"}})
+        elif method == "Target.createTarget":
+            send({"id": mid, "result": {"targetId": f"tab-{tab_n}"}})
+        elif method == "Target.attachToTarget":
+            tid = msg["params"]["targetId"]
+            send({"id": mid, "result": {"sessionId": f"sess-{tid}"}})
+        elif method == "Page.navigate":
+            tid = sid.replace("sess-", "")
+            send({"method": "Fetch.requestPaused", "sessionId": sid, "params": {"requestId": f"req-doc-{tid}", "request": {"url": "http://127.0.0.1:4999/shut/a-token/page.html", "method": "GET"}, "resourceType": "Document", "frameId": tid}})
+            send({"method": "Fetch.requestPaused", "sessionId": sid, "params": {"requestId": f"req-web-{tid}", "request": {"url": "https://cdn.example/style.css", "method": "GET"}, "resourceType": "Stylesheet", "frameId": tid}})
+            send({"method": "Fetch.requestPaused", "sessionId": sid, "params": {"requestId": f"req-bad-{tid}", "request": {"url": "http://127.0.0.1:8080/secret", "method": "GET"}, "resourceType": "XHR", "frameId": tid}})
+            send({"id": mid, "result": {"frameId": tid}})
+        elif method == "Page.createIsolatedWorld":
+            send({"id": mid, "result": {"executionContextId": 42}})
+        elif method == "Runtime.evaluate":
+            send({"id": mid, "result": {"result": {"value": {"found": [], "refused": [], "tooLong": False}}}})
+        else:
+            send({"id": mid, "result": {}})
+' "$log_file"
+"""
+        let bin = stand_in(tmp.path(), "mock-cdp", mock)?
+        let env = std.sys.EnvMap.from([("MKTG_BROWSER", bin), ("TMPDIR", "${tmp.path()}/own")])?
+        provide { std.sys.Env.Fixed(env) } {
+            let l = look("${TOP}page.html", 5_000, { _ => Got.Served { status: 200, headers: [("content-type", "text/html")], body: std.bytes.of_str("<h1>Hi</h1>") } })
+            assert l.state == .Clean
+        }
+        let logged = core.disk.text_or_none(log_file) ?? ""
+        assert logged.contains("Fetch.enable:sess-tab-1")
+        assert logged.contains("Fetch.enable:sess-tab-2")
+        assert logged.contains("Fetch.fulfillRequest:sess-tab-1")
+        assert logged.contains("Fetch.continueRequest:sess-tab-1")
+        assert logged.contains("Fetch.failRequest:sess-tab-1")
+        assert logged.contains("Fetch.fulfillRequest:sess-tab-2")
+        assert !logged.contains("Fetch.enable:\n")
+    }
+}

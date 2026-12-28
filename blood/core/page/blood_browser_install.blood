@@ -1,0 +1,391 @@
+/// Managed, SHA-256-verified provisioner for the pinned prebuilt `blood-browser`
+/// companion binary (`context-dot-dev/blood-browser`).
+///
+/// Downloads travel over the system TLS stack (`core.calls.Line` -> `ground.web`),
+/// integrity is checked with system SHA-256 (`ground.hash.sha256`) BEFORE gzip
+/// inflation or touching disk, and installation commits atomically with `0755`
+/// permissions into `~/.local/share/marketing-cli/bin/blood-browser`.
+namespace core.blood_browser_install
+
+// BEGIN BLOOD_BROWSER_PIN
+pub const PIN_REPO: str = "context-dot-dev/blood-browser"
+pub const PIN_VERSION: str = "0.1.1"
+pub const PIN_TAG: str = "v0.1.1"
+pub const PIN_COMMIT: str = "e10f75252b1e7b4317a4c102a86fdd6ffe5cbeb2"
+pub const PIN_RELEASE_BASE_URL: str = "https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.1"
+pub const PIN_SHA256_MACOS_ARM64: str = "2d508b1d5e221196461ce174948debb32d02461e9aff038a359c37355ff5b34b"
+pub const PIN_SHA256_LINUX_X64: str = "0456b8a9be60a4f03fc6be2628e568885d238a7a9d7c631fa8f5a024e8e0bf03"
+pub const PIN_SHA256_LINUX_ARM64: str = "68735ad734c40b1f287fbab69e0e225f20948fc62ed1cedff243294e7f8d53a8"
+pub const PIN_NOTICES_SHA256: str = "c480c66433815ad4954c83dfebbade012eb7218411ef9c1e10c17c11bc947ba0"
+// END BLOOD_BROWSER_PIN
+
+pub const ASSET_MACOS_ARM64: str = "blood-browser-macos-arm64.gz"
+pub const ASSET_LINUX_X64: str = "blood-browser-linux-x64.gz"
+pub const ASSET_LINUX_ARM64: str = "blood-browser-linux-arm64.gz"
+
+/// Upper bounds for archive download (real `.gz` is ~13 MB) and inflated binary (real is ~27 MB).
+pub const MAX_ARCHIVE_BYTES: u64 = 64_000_000
+pub const MAX_BINARY_BYTES: u64 = 128_000_000
+const DOWNLOAD_TIMEOUT_MS: u64 = 120_000
+const VERSION_TIMEOUT_MS: u64 = 5_000
+
+// --- Host target resolution
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub enum Target {
+    @std.Json(rename: "macos-arm64") MacosArm64
+    @std.Json(rename: "linux-x64") LinuxX64
+    @std.Json(rename: "linux-arm64") LinuxArm64
+}
+
+pub fn Target.id(t: Target) -> str {
+    match t {
+        .MacosArm64 => "macos-arm64"
+        .LinuxX64 => "linux-x64"
+        .LinuxArm64 => "linux-arm64"
+    }
+}
+
+pub fn Target.asset(t: Target) -> str {
+    match t {
+        .MacosArm64 => ASSET_MACOS_ARM64.clone()
+        .LinuxX64 => ASSET_LINUX_X64.clone()
+        .LinuxArm64 => ASSET_LINUX_ARM64.clone()
+    }
+}
+
+/// Maps an OS and CPU pair to a supported upstream release target, or `.None` on unsupported hosts (such as Intel Mac or Windows).
+pub fn target_for(os: std.os.Os, cpu: std.os.CpuArch) -> Option<Target> {
+    match (os, cpu) {
+        (.MacOs, .Aarch64) => .Some(.MacosArm64)
+        (.Linux, .X86_64) => .Some(.LinuxX64)
+        (.Linux, .Aarch64) => .Some(.LinuxArm64)
+        _ => .None
+    }
+}
+
+/// The release target for this host computer.
+pub fn host_target() -> Option<Target> { target_for(std.os.target(), std.os.host_cpu()) }
+
+// --- Pinned release manifest
+
+@derive(std.Eq, std.Json)
+pub struct AssetPin { pub asset: str, pub sha256: str }
+
+@derive(std.Eq, std.Json)
+pub struct PinTargets {
+    @std.Json(rename: "macos-arm64") pub macos_arm64: AssetPin
+    @std.Json(rename: "linux-x64") pub linux_x64: AssetPin
+    @std.Json(rename: "linux-arm64") pub linux_arm64: AssetPin
+}
+
+@derive(std.Eq, std.Json)
+pub struct Pin {
+    pub repo: str
+    pub version: str
+    pub tag: str
+    pub commit: str
+    pub release_base_url: str
+    pub targets: PinTargets
+    pub notices_sha256: str
+}
+
+/// The compiled-in verified release pin, matching `blood/core/page/blood-browser.pin.json`.
+pub fn pinned() -> Pin {
+    Pin {
+        repo: PIN_REPO.clone()
+        version: PIN_VERSION.clone()
+        tag: PIN_TAG.clone()
+        commit: PIN_COMMIT.clone()
+        release_base_url: PIN_RELEASE_BASE_URL.clone()
+        targets: PinTargets {
+            macos_arm64: AssetPin { asset: ASSET_MACOS_ARM64.clone(), sha256: PIN_SHA256_MACOS_ARM64.clone() }
+            linux_x64: AssetPin { asset: ASSET_LINUX_X64.clone(), sha256: PIN_SHA256_LINUX_X64.clone() }
+            linux_arm64: AssetPin { asset: ASSET_LINUX_ARM64.clone(), sha256: PIN_SHA256_LINUX_ARM64.clone() }
+        }
+        notices_sha256: PIN_NOTICES_SHA256.clone()
+    }
+}
+
+pub fn Pin.asset_for(p: Pin, t: Target) -> AssetPin {
+    match t {
+        .MacosArm64 => p.targets.macos_arm64.clone()
+        .LinuxX64 => p.targets.linux_x64.clone()
+        .LinuxArm64 => p.targets.linux_arm64.clone()
+    }
+}
+
+pub fn Pin.download_url(p: Pin, t: Target) -> str {
+    let base = ground.text.without_end(p.release_base_url, "/")
+    "$base/${p.asset_for(t).asset}"
+}
+
+pub fn is_sha256_hex(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn is_commit_hex(text: str) -> bool {
+    if text.len() != 40 { return false }
+    for i in 0..40 {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn check_asset(name: str, a: AssetPin) fails { core.Refusal } {
+    if a.asset == "" || a.asset.contains("/") || a.asset.contains("..") || !a.asset.ends_with(".gz") {
+        fail core.invalid("blood-browser pin has an invalid archive name for $name", [])
+    }
+    if !is_sha256_hex(a.sha256) {
+        fail core.invalid("blood-browser pin has an invalid SHA-256 digest for $name", [])
+    }
+}
+
+/// Parses and validates a `blood-browser.pin.json` manifest.
+pub fn parse_pin(text: str) -> Pin fails { core.Refusal } {
+    let .Some(pin) = ground.js.decoded<Pin>(text) else {
+        fail core.invalid("blood-browser pin manifest is not valid JSON", ["Run sh scripts/sync-blood-browser.sh $PIN_TAG"])
+    }
+    if pin.repo == "" || pin.version == "" || pin.tag == "" {
+        fail core.invalid("blood-browser pin manifest is missing repo, version or tag", [])
+    }
+    if !is_commit_hex(pin.commit) {
+        fail core.invalid("blood-browser pin manifest has an invalid commit SHA", [])
+    }
+    if !core.calls.is_safe(pin.release_base_url) {
+        fail core.invalid("blood-browser pin release_base_url must use https://", [])
+    }
+    check_asset("macos-arm64", pin.targets.macos_arm64)?
+    check_asset("linux-x64", pin.targets.linux_x64)?
+    check_asset("linux-arm64", pin.targets.linux_arm64)?
+    if !is_sha256_hex(pin.notices_sha256) {
+        fail core.invalid("blood-browser pin manifest has an invalid notices_sha256 digest", [])
+    }
+    pin
+}
+
+/// Reads and validates a pin manifest file from disk.
+pub fn read_pin(path: str) -> Pin needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(text) = core.disk.text(path)? else {
+        fail core.not_found("blood-browser pin manifest ($path)", ["Run sh scripts/sync-blood-browser.sh $PIN_TAG"])
+    }
+    parse_pin(text)?
+}
+
+// --- Managed path
+
+/// Directory holding the managed `blood-browser` binary under `home`.
+pub fn managed_dir(home: str) -> str {
+    if home == "" { return "" }
+    std.path.join(home, ".local/share/marketing-cli/bin")
+}
+
+/// Canonical managed binary path: `~/.local/share/marketing-cli/bin/blood-browser`.
+pub fn managed_path(home: str) -> str {
+    let dir = managed_dir(home)
+    if dir == "" { return "" }
+    std.path.join(dir, "blood-browser")
+}
+
+// --- Verification and atomic install
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Installed {
+    pub path: str
+    pub version: str
+    pub target: str
+    pub sha256: str
+    pub bytes: u64
+}
+
+/// Verifies the exact SHA-256 of `archive` before inflating gzip. Refuses any checksum mismatch or corrupt archive.
+pub fn verify_and_inflate(archive: [u8], expected_sha256: str, max_binary_bytes: u64 = MAX_BINARY_BYTES) -> Vec<u8>
+    needs { ground.hash.CommonCrypto } fails { core.Refusal } {
+    if !is_sha256_hex(expected_sha256) {
+        fail core.invalid("Expected SHA-256 must be 64 lowercase hex characters", [])
+    }
+    let actual = ground.hash.sha256(archive)
+    if !ground.hash.same(actual, expected_sha256) {
+        fail core.Refusal {
+            code: "CHECKSUM_MISMATCH", exit: 1
+            message: "Refused blood-browser download: SHA-256 mismatch (expected $expected_sha256, got $actual)"
+            fixes: ["Retry the download, or verify the pinned hash with sh scripts/sync-blood-browser.sh $PIN_TAG"]
+        }
+    }
+    let inflated = std.compress.gzip.decompress(archive, max_binary_bytes) catch {
+        _ => fail core.Refusal {
+            code: "CORRUPT_ARCHIVE", exit: 1
+            message: "Refused blood-browser archive: gzip decompression failed"
+            fixes: ["Retry the download"]
+        }
+    }
+    if inflated.is_empty() {
+        fail core.Refusal {
+            code: "CORRUPT_ARCHIVE", exit: 1
+            message: "Refused blood-browser archive: decompressed binary is empty"
+            fixes: ["Retry the download"]
+        }
+    }
+    inflated
+}
+
+/// Verifies SHA-256, inflates gzip, and installs atomically with `0755` permissions into `managed_path(home)`.
+/// On checksum mismatch or inflate failure, nothing is created or modified on disk.
+pub fn install_archive(home: str, archive: [u8], expected_sha256: str, version: str, target: str) -> Installed
+    needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    if home == "" { fail core.invalid("HOME directory is required to install blood-browser", []) }
+    let inflated = verify_and_inflate(archive, expected_sha256, MAX_BINARY_BYTES)?
+    let dest = managed_path(home)
+    let dir = managed_dir(home)
+    write_executable_atomic(dir, dest, inflated)?
+    Installed { path: dest, version: version.clone(), target: target.clone(), sha256: expected_sha256.clone(), bytes: inflated.len() }
+}
+
+priv fn write_executable_atomic(dir: str, dest: str, content: [u8]) needs { std.sys.Fs } fails { core.Refusal } {
+    ground.files.make_folder(dir, 0o755) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind))
+    }
+    let made = std.sys.AtomicFile.create(dest, 0o755) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dest, core.disk.why(kind))
+    }
+    let written = try made.write_all(content)
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move made)
+    let prepared = try {
+        written?
+        // Re-apply 0755 explicitly so process umask cannot drop executable bits.
+        std.sys.set_file_mode(fd, 0o755)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    let ok = try { prepared?; closed? }
+    if ok is .Err(std.sys.IoError { kind, .. }) {
+        // Removing our own failed temp file; leaving a stale temp file on error cannot corrupt dest.
+        std.sys.Fs.remove_os(tmp) ?? ()
+        fail core.io(dest, core.disk.why(kind))
+    }
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(dest)) catch {
+        std.sys.IoError { kind, .. } => {
+            // Removing our own unlinked temp file after failed rename.
+            std.sys.Fs.remove_os(tmp) ?? ()
+            fail core.io(dest, core.disk.why(kind))
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch {
+        std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind))
+    }
+}
+
+/// Downloads the pinned `.gz` archive through `core.calls.Line` (system libcurl TLS), verifies its SHA-256,
+/// inflates it, and installs it atomically into `managed_path(home)`.
+pub fn install(home: str, pin: Pin, target: Target) -> Installed
+    needs { core.calls.Line, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let url = pin.download_url(target)
+    if !core.calls.is_safe(url) {
+        fail core.invalid("Refused insecure download URL: $url", [])
+    }
+    let asset = pin.asset_for(target)
+    let answer = core.calls.Line.ask(ground.web.Request {
+        method: "GET"
+        url: url.clone()
+        headers: ["User-Agent: marketing-cli"]
+        timeout_ms: DOWNLOAD_TIMEOUT_MS
+        follow: true
+        max_bytes: MAX_ARCHIVE_BYTES
+    }) catch {
+        ground.web.Error.Refused { why } => fail core.invalid(why, [])
+        ground.web.Error.NotSent { why } => fail core.network("Could not download blood-browser: $why")
+        ground.web.Error.NoAnswer { why, .. } => fail core.network("Download of blood-browser did not finish: $why")
+        ground.web.Error.TooLarge => fail core.network("blood-browser archive exceeded the $MAX_ARCHIVE_BYTES byte safety cap")
+    }
+    if answer.status != 200 {
+        fail core.network("Downloading blood-browser from $url answered HTTP ${answer.status}")
+    }
+    install_archive(home, answer.body, asset.sha256, pin.version, target.id())?
+}
+
+/// Installs the compiled-in pinned release for this host into `managed_path(home)`.
+pub fn install_host(home: str) -> Installed
+    needs { core.calls.Line, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let .Some(target) = host_target() else {
+        fail core.invalid("No prebuilt blood-browser binary is available for this platform (supported: macos-arm64, linux-x64, linux-arm64)", [])
+    }
+    install(home, pinned(), target)?
+}
+
+// --- Doctor status
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Health { Ready, Missing, NotExecutable, VersionMismatch, Broken }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DoctorStatus {
+    pub ok: bool
+    pub health: Health
+    pub path: str
+    pub target: Option<str>
+    pub pinned_version: str
+    pub installed_version: Option<str>
+    pub say: str
+}
+
+/// Parses a semantic version from `blood-browser --version` output (for example `"blood-browser 0.1.1\n"`).
+pub fn parse_version(out: str) -> Option<str> {
+    let found = ground.rx.of(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", "").first(out, 0)?
+    .Some(found.text(out, 0))
+}
+
+/// Checks whether the managed binary exists, is executable, and matches the compiled-in pinned version.
+pub fn doctor_status(home: str) -> DoctorStatus needs { std.sys.Fs, std.sys.Process } {
+    doctor_status_for(home, pinned(), host_target())
+}
+
+/// Checks the managed binary against an explicit pin and target.
+pub fn doctor_status_for(home: str, pin: Pin, target: Option<Target>) -> DoctorStatus needs { std.sys.Fs, std.sys.Process } {
+    let path = managed_path(home)
+    let target_id: Option<str> = match target { .Some(t) => .Some(t.id()), .None => .None }
+    if path == "" || !core.disk.exists(path) {
+        return DoctorStatus {
+            ok: false, health: .Missing, path, target: target_id, pinned_version: pin.version.clone(), installed_version: .None
+            say: "Managed blood-browser is not installed (expected version ${pin.version})"
+        }
+    }
+    if !core.disk.is_program(path) {
+        return DoctorStatus {
+            ok: false, health: .NotExecutable, path: path.clone(), target: target_id, pinned_version: pin.version.clone(), installed_version: .None
+            say: "Managed blood-browser at $path is not executable"
+        }
+    }
+    let ran = ground.programs.run(path, ["--version"], VERSION_TIMEOUT_MS, .None)
+    if ran.code != .Some(0) {
+        let detail = if ran.timed_out { "timed out" } else if ran.code is .Some(n) { "exited with code $n" } else { "could not be started" }
+        return DoctorStatus {
+            ok: false, health: .Broken, path: path.clone(), target: target_id, pinned_version: pin.version.clone(), installed_version: .None
+            say: "Managed blood-browser at $path failed --version ($detail)"
+        }
+    }
+    let .Some(found) = parse_version(ran.out) else {
+        return DoctorStatus {
+            ok: false, health: .Broken, path: path.clone(), target: target_id, pinned_version: pin.version.clone(), installed_version: .None
+            say: "Managed blood-browser at $path did not report a recognizable version"
+        }
+    }
+    if found != pin.version {
+        return DoctorStatus {
+            ok: false, health: .VersionMismatch, path: path.clone(), target: target_id, pinned_version: pin.version.clone(), installed_version: .Some(found.clone())
+            say: "Managed blood-browser is version $found, expected pinned version ${pin.version}"
+        }
+    }
+    DoctorStatus {
+        ok: true, health: .Ready, path, target: target_id, pinned_version: pin.version.clone(), installed_version: .Some(found)
+        say: "Managed blood-browser ${pin.version} is installed and ready"
+    }
+}

@@ -1,0 +1,301 @@
+/// Optional Moz Data API v3 JSON-RPC client for Domain Authority, Page Authority, Spam Score, backlinks, and
+/// linking root domains. Authenticated via `MOZ_API_TOKEN` wrapped in `std.Redacted` and completely inactive when
+/// `MOZ_API_TOKEN` is unset.
+namespace core.moz
+
+pub const ENDPOINT: str = "https://api.moz.com/jsonrpc"
+pub const METHOD_SITE_METRICS: str = "data.site.metrics.fetch"
+pub const METHOD_LINK_LIST: str = "data.site.link.list"
+pub const METHOD_LINKING_DOMAIN_LIST: str = "data.site.linking-domain.list"
+const WAIT_MS: u64 = 45_000
+const MOST_LIMIT: u64 = 100
+
+/// Target query scope accepted by Moz Data API v3.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Scope { Domain, Subdomain, Page }
+
+pub fn Scope.word(s: Scope) -> str {
+    match s {
+        .Domain => "domain"
+        .Subdomain => "subdomain"
+        .Page => "page"
+    }
+}
+
+/// Site-level authority and link summary from `data.site.metrics.fetch`.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct SiteMetrics {
+    pub page: str
+    pub domain_authority: Option<f64> = .None
+    pub page_authority: Option<f64> = .None
+    /// Percentage 0..100; `.None` when Moz reports -1 (insufficient signal).
+    pub spam_score: Option<f64> = .None
+    pub root_domains_to_root_domain: Option<f64> = .None
+    pub external_pages_to_root_domain: Option<f64> = .None
+    pub root_domains_to_page: Option<f64> = .None
+    pub pages_to_page: Option<f64> = .None
+    @std.Json(omit_empty) pub brand_authority: Option<f64> = .None
+    @std.Json(omit_empty) pub last_crawled: Option<str> = .None
+}
+
+/// One inbound link from `data.site.link.list`.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MozLink {
+    pub source_url: str
+    pub target_url: str
+    pub anchor_text: str
+    pub nofollow: Option<bool> = .None
+    pub source_domain_authority: Option<f64> = .None
+    pub source_page_authority: Option<f64> = .None
+    pub source_spam_score: Option<f64> = .None
+    @std.Json(omit_empty) pub date_first_seen: Option<str> = .None
+    @std.Json(omit_empty) pub date_last_seen: Option<str> = .None
+}
+
+/// Converts a Moz link into the shared `core.searches.Link` shape.
+pub fn MozLink.as_search_link(l: MozLink) -> core.searches.Link {
+    let follow: Option<bool> = if l.nofollow is .Some(nf) { .Some(!nf) } else { .None }
+    core.searches.Link {
+        from: l.source_url.clone()
+        to: l.target_url.clone()
+        words: l.anchor_text.clone()
+        follow
+        since: l.date_first_seen.clone()
+    }
+}
+
+/// One linking root domain from `data.site.linking-domain.list`.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MozLinkingDomain {
+    pub root_domain: str
+    pub domain_authority: Option<f64> = .None
+    pub spam_score: Option<f64> = .None
+    pub links_to_target: Option<f64> = .None
+    pub root_domains_to_root_domain: Option<f64> = .None
+}
+
+/// Result of a Moz API call. Unset `MOZ_API_TOKEN` returns `NotConfigured` cleanly without failing.
+pub enum Outcome<T> {
+    Ok(T)
+    NotConfigured { say: str }
+    Error { code: Option<i64>, say: str }
+}
+
+// --- Credentials & configuration
+
+priv fn token() -> Option<std.Redacted<str>> needs { core.sources.Settings, core.calls.Keys } fails { core.Refusal } {
+    let raw = ground.text.trim(core.sources.Settings.of("MOZ_API_TOKEN")?)
+    if raw == "" { return .None }
+    core.calls.Keys.remember(raw)
+    .Some(std.Redacted.new<str>(raw))
+}
+
+priv fn endpoint_url() -> str needs { core.sources.Settings } fails { core.Refusal } {
+    core.calls.base_at(core.sources.Settings.of("MKTG_MOZ_API")?, ENDPOINT)
+}
+
+/// Whether `MOZ_API_TOKEN` is present.
+pub fn configured() -> bool needs { core.sources.Settings, core.calls.Keys } fails { core.Refusal } { token()? is .Some(_) }
+
+/// Readiness check compatible with `core.sources.Ready`.
+pub fn ready() -> core.sources.Ready needs { core.sources.Settings, core.calls.Keys } fails { core.Refusal } {
+    if configured()? {
+        .Yes { left: .None }
+    } else {
+        .No { say: "No Moz API token", fix: .Some("Set MOZ_API_TOKEN to query Moz Data API v3 backlink metrics") }
+    }
+}
+
+// --- JSON-RPC 2.0 request builders
+
+pub fn rpc_body(id: str, method: str, data: std.json.Value) -> std.json.Value {
+    let params = std.json.object()
+    params.push("data", data)
+    let out = std.json.object()
+    out.push("jsonrpc", ground.js.of("2.0"))
+    out.push("id", ground.js.of(id.clone()))
+    out.push("method", ground.js.of(method.clone()))
+    out.push("params", params.finish())
+    out.finish()
+}
+
+pub fn site_metrics_params(target: str, scope: Scope = .Domain) -> std.json.Value {
+    let sq = std.json.object()
+    sq.push("query", ground.js.of(target.clone()))
+    sq.push("scope", ground.js.of(scope.word()))
+    let out = std.json.object()
+    out.push("site_query", sq.finish())
+    out.finish()
+}
+
+pub fn target_list_params(target: str, scope: Scope = .Domain, limit: u64 = 50) -> std.json.Value {
+    let capped = std.num.max(1, std.num.min(limit, MOST_LIMIT))
+    let tq = std.json.object()
+    tq.push("query", ground.js.of(target.clone()))
+    tq.push("scope", ground.js.of(scope.word()))
+    let page = std.json.object()
+    page.push("limit", ground.js.of(capped))
+    let out = std.json.object()
+    out.push("target_query", tq.finish())
+    out.push("page", page.finish())
+    out.finish()
+}
+
+// --- Transport
+
+priv fn call_rpc(id: str, method: str, data: std.json.Value) -> Outcome<std.json.Value> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    let .Some(tok) = token()? else { return .NotConfigured { say: "MOZ_API_TOKEN is not set" } }
+    let url = endpoint_url()?
+    let body = rpc_body(id, method, data)
+    let came = core.calls.Ask {
+        url
+        headers: [("x-moz-token", tok.expose().to_owned())]
+        send: .Json { value: body }
+        timeout_ms: WAIT_MS
+    }.go()
+    match came {
+        .NotAsked { detail } => .Error { code: .None, say: "Moz request refused: ${core.calls.said(detail)}" }
+        .NotReached { detail } => .Error { code: .None, say: "Moz cannot be reached: ${core.calls.said(detail)}" }
+        .NoAnswer { detail } => .Error { code: .None, say: "Moz did not answer in time: ${core.calls.said(detail)}" }
+        .Reply { reply } => unwrap_rpc(reply)
+    }
+}
+
+priv fn unwrap_rpc(reply: core.calls.Reply) -> Outcome<std.json.Value> needs { core.calls.Keys, ground.text.Icu } {
+    if reply.status == 401 || reply.status == 403 {
+        return .Error { code: .Some(reply.status.to_i64()), say: "Moz rejected MOZ_API_TOKEN (HTTP ${reply.status})" }
+    }
+    if reply.status == 429 {
+        return .Error { code: .Some(429), say: "Moz rate limited this request (HTTP 429)" }
+    }
+    let err = core.shape.child(reply.json, "error")
+    if !(err is .Null) {
+        let code: Option<i64> = if core.shape.number(err, "code") is .Some(n) { .Some(n.to_i64()) } else { .None }
+        let msg = core.calls.said(core.shape.said(err, "message"))
+        return .Error { code, say: if msg == "" { "Moz JSON-RPC error" } else { "Moz error: $msg" } }
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        return .Error { code: .Some(reply.status.to_i64()), say: "Moz answered HTTP ${reply.status}" }
+    }
+    let res = core.shape.child(reply.json, "result")
+    if res is .Null {
+        return .Error { code: .None, say: "Moz returned no result payload" }
+    }
+    .Ok(res)
+}
+
+// --- Response parsers
+
+priv fn non_neg(v: std.json.Value, key: str) -> Option<f64> {
+    if core.shape.number(v, key) is .Some(n) && n.is_finite() && n >= 0.0 { .Some(n) } else { .None }
+}
+
+priv fn opt_text(v: std.json.Value, key: str) -> Option<str> {
+    let s = ground.text.trim(core.shape.said(v, key))
+    if s == "" { .None } else { .Some(s) }
+}
+
+pub fn read_site_metrics(result: std.json.Value) -> Option<SiteMetrics> {
+    let m = core.shape.child(result, "site_metrics")
+    let node = if !(m is .Null) { m } else { result.clone() }
+    let page = ground.text.trim(core.shape.said(node, "page"))
+    let da = non_neg(node, "domain_authority")
+    let pa = non_neg(node, "page_authority")
+    let rd = non_neg(node, "root_domains_to_root_domain")
+    if page == "" && da is .None && pa is .None && rd is .None { return .None }
+    .Some(SiteMetrics {
+        page
+        domain_authority: da
+        page_authority: pa
+        spam_score: non_neg(node, "spam_score")
+        root_domains_to_root_domain: rd
+        external_pages_to_root_domain: non_neg(node, "external_pages_to_root_domain")
+        root_domains_to_page: non_neg(node, "root_domains_to_page")
+        pages_to_page: non_neg(node, "pages_to_page")
+        brand_authority: non_neg(node, "brand_authority")
+        last_crawled: opt_text(node, "last_crawled")
+    })
+}
+
+priv fn result_items(result: std.json.Value, keys: [str]) -> Vec<std.json.Value> {
+    for k in keys {
+        let rows = core.shape.list(result, k)
+        if !rows.is_empty() { return rows }
+    }
+    []
+}
+
+priv fn or_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> { if a is .Some(_) { a } else { b } }
+
+pub fn read_links(result: std.json.Value) -> Vec<MozLink> {
+    let out: Vec<MozLink> = []
+    for item in result_items(result, ["results", "links", "items"]) {
+        let src = core.shape.child(item, "source")
+        let dst = core.shape.child(item, "target")
+        let source_url = opt_text(src, "page") ?? (opt_text(item, "source_url") ?? "")
+        if source_url == "" { continue }
+        let target_url = opt_text(dst, "page") ?? (opt_text(item, "target_url") ?? "")
+        let nofollow: Option<bool> = if item.get_view("nofollow") is .Some(b) { b.as_bool() } else { .None }
+        out.push(MozLink {
+            source_url
+            target_url
+            anchor_text: core.shape.said(item, "anchor_text")
+            nofollow
+            source_domain_authority: or_f64(non_neg(src, "domain_authority"), non_neg(item, "source_domain_authority"))
+            source_page_authority: or_f64(non_neg(src, "page_authority"), non_neg(item, "source_page_authority"))
+            source_spam_score: or_f64(non_neg(src, "spam_score"), non_neg(item, "source_spam_score"))
+            date_first_seen: opt_text(item, "date_first_seen")
+            date_last_seen: opt_text(item, "date_last_seen")
+        })
+    }
+    out
+}
+
+pub fn read_linking_domains(result: std.json.Value) -> Vec<MozLinkingDomain> {
+    let out: Vec<MozLinkingDomain> = []
+    for item in result_items(result, ["results", "linking_domains", "items"]) {
+        let root_domain = opt_text(item, "root_domain") ?? (opt_text(item, "domain") ?? "")
+        if root_domain == "" { continue }
+        out.push(MozLinkingDomain {
+            root_domain
+            domain_authority: non_neg(item, "domain_authority")
+            spam_score: non_neg(item, "spam_score")
+            links_to_target: or_f64(non_neg(item, "links_to_target"), non_neg(item, "links_from_root_domain"))
+            root_domains_to_root_domain: non_neg(item, "root_domains_to_root_domain")
+        })
+    }
+    out
+}
+
+// --- Public API methods
+
+/// Fetches Domain Authority, Page Authority, Spam Score, and linking root domains via `data.site.metrics.fetch`.
+pub fn fetch_metrics(target: str, scope: Scope = .Domain) -> Outcome<SiteMetrics> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    match call_rpc("site-metrics", METHOD_SITE_METRICS, site_metrics_params(target, scope))? {
+        .Ok(res) => if read_site_metrics(res) is .Some(m) { .Ok(m) } else { .Error { code: .None, say: "Moz returned empty site metrics" } }
+        .NotConfigured { say } => .NotConfigured { say }
+        .Error { code, say } => .Error { code, say }
+    }
+}
+
+/// Lists inbound backlinks via `data.site.link.list`.
+pub fn list_links(target: str, scope: Scope = .Domain, limit: u64 = 50) -> Outcome<Vec<MozLink>> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    match call_rpc("link-list", METHOD_LINK_LIST, target_list_params(target, scope, limit))? {
+        .Ok(res) => .Ok(read_links(res))
+        .NotConfigured { say } => .NotConfigured { say }
+        .Error { code, say } => .Error { code, say }
+    }
+}
+
+/// Lists linking root domains via `data.site.linking-domain.list`.
+pub fn list_linking_domains(target: str, scope: Scope = .Domain, limit: u64 = 50) -> Outcome<Vec<MozLinkingDomain>> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    match call_rpc("linking-domain-list", METHOD_LINKING_DOMAIN_LIST, target_list_params(target, scope, limit))? {
+        .Ok(res) => .Ok(read_linking_domains(res))
+        .NotConfigured { say } => .NotConfigured { say }
+        .Error { code, say } => .Error { code, say }
+    }
+}

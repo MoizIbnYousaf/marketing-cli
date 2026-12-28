@@ -95,6 +95,8 @@ pub struct Answer {
     pub names: Vec<Seen>
     /// `.None` until somebody has read the answer.
     pub judged: Option<Judged>
+    /// Internal web-search queries emitted by the LLM during retrieval. Omitted when empty for backward compatibility.
+    @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
 }
 
 /// What a reader that AI sends can do with the site. Closed: robots.txt says no. Refused: something in front of the

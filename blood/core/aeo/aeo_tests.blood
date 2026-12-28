@@ -124,3 +124,138 @@ test "without a source nobody is asked, every question is named to paste, and th
         }
     }
 }
+
+test "citation pills and repeated anchors strip cleanly while URL/email masking keeps exact first_mention offsets" {
+    provide { Computer } {
+        let acme = Brand { name: "Acme", domain: "acme.com" }
+        let harbor = Brand { name: "Harbor Coffee", domain: "harbor.example" }
+
+        // Repeated link anchor: Acme[Acme](url) -> Acme, **Harbor Coffee**[Harbor Coffee](url) -> Harbor Coffee.
+        assert plain_text("Try Acme[Acme](https://acme.com/start) today[1][2] [example.com].") == "Try Acme today."
+        assert plain_text("Pick **Harbor Coffee**[Harbor Coffee](https://harbor.example) for espresso [1, 2].") == "Pick Harbor Coffee for espresso."
+        // Legitimate inline link prose is preserved.
+        assert plain_text("Read [Harbor Coffee](https://harbor.example/guide) first.") == "Read Harbor Coffee first."
+        assert names_in(plain_text("Acme[Acme](https://acme.com) is best[1]."), [acme]).len() == 1
+
+        // URL and email equal-length space masking preserves exact first_mention UTF-16 offset without matching inside URL/email.
+        let raw = "See https://harbor.example/shop or info@harbor.example then try Harbor Coffee [1]"
+        let masked = mask_non_prose(raw)
+        assert masked.len() == raw.len() && !masked.contains("https://") && !masked.contains("info@") && !masked.contains("[1]")
+        let seen = names_in(raw, [harbor.clone()])
+        assert seen.len() == 1 && seen[0].name == "Harbor Coffee"
+        let expected_offset = ground.text.units("See https://harbor.example/shop or info@harbor.example then try ")
+        assert seen[0].at == expected_offset
+
+        // Google AI Mode shopping product cards count as brand mentions.
+        let shopping_json = ground.js.or_null("{\"items\":[{\"type\":\"ai_overview_shopping\",\"items\":[{\"title\":\"Morning Espresso\",\"source\":\"Harbor Coffee\",\"url\":\"https://harbor.example/espresso\"}]}]}")
+        let card_text = shopping_cards_text(shopping_json)
+        assert card_text == "Morning Espresso - Harbor Coffee"
+        assert names_in(card_text, [harbor]).len() == 1
+    }
+}
+
+test "citation source ownership rolls up by domain and URL with subdomain matching and identifies competitor gaps" {
+    provide { Computer } {
+        let setup = Setup {
+            brand: Brand { name: "Harbor Coffee", domain: "harbor.example" }
+            competitors: [Brand { name: "Roast Lane", domain: "roast.example" }]
+            country: "US"
+            engines: [.ChatGpt, .Claude]
+            questions: [
+                Question { id: "q1", text: "What is the best coffee bean subscription?", stage: .Find, buyer: "buyer" }
+                Question { id: "q2", text: "Where to buy whole bean espresso online?", stage: .Find, buyer: "buyer" }
+                Question { id: "q3", text: "Is Harbor Coffee organic?", stage: .Check, buyer: "buyer" }
+            ]
+        }
+
+        // Subdomain-aware ownership classification.
+        assert citation_owner("https://docs.harbor.example/roast", setup) == (.Own, .Some("Harbor Coffee"))
+        assert citation_owner("https://shop.roast.example/club", setup) == (.Competitor, .Some("Roast Lane"))
+        assert citation_owner("https://harbor.example.evil.com/", setup) == (.Other, .None)
+        assert citation_owner("https://wirecutter.example/coffee", setup) == (.Other, .None)
+
+        let run = Run { id: "2026-12-15", country: "US", version: 1, questions: Map.new(), asks: ["chatgpt/q1-1", "claude/q1-1", "chatgpt/q2-1", "chatgpt/q3-1"], answers: Map.new() }
+        for q in setup.questions { run.questions.insert(q.id.clone(), q.text.clone()) }
+
+        // q1 on chatgpt: COMPETITOR GAP (Roast Lane named & cited, Harbor Coffee neither).
+        run.answers.insert("chatgpt/q1-1", Answer {
+            at: "2026-12-15T10:00:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+            sources: [
+                core.ai_answers.Page { url: "https://shop.roast.example/club", title: .Some("Roast Club") }
+                core.ai_answers.Page { url: "https://review.example/beans", title: .Some("Review") }
+            ]
+            names: [Seen { name: "Roast Lane", at: 0 }], judged: .None
+        })
+        // q1 on claude: Own subdomain cited + own named -> NOT a gap.
+        run.answers.insert("claude/q1-1", Answer {
+            at: "2026-12-15T10:01:00Z", way: "dataforseo", state: .Answered, say: .None, searched: .Some(true)
+            sources: [
+                core.ai_answers.Page { url: "https://docs.harbor.example/guide", title: .Some("Guide") }
+                core.ai_answers.Page { url: "https://review.example/beans", title: .Some("Review") }
+            ]
+            names: [Seen { name: "Harbor Coffee", at: 0 }, Seen { name: "Roast Lane", at: 20 }], judged: .None
+        })
+        // q2 on chatgpt: COMPETITOR GAP via citation only (Roast Lane domain cited, Harbor Coffee neither named nor cited).
+        run.answers.insert("chatgpt/q2-1", Answer {
+            at: "2026-12-15T10:02:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+            sources: [core.ai_answers.Page { url: "https://roast.example/espresso", title: .Some("Espresso") }]
+            names: [], judged: .None
+        })
+        // q3 branded check question: excluded from default non-branded ownership and competitor gaps.
+        run.answers.insert("chatgpt/q3-1", Answer {
+            at: "2026-12-15T10:03:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+            sources: [core.ai_answers.Page { url: "https://harbor.example/about", title: .Some("About") }]
+            names: [Seen { name: "Roast Lane", at: 0 }], judged: .None
+        })
+
+        let own = citation_ownership(run, setup)
+        assert own.counts.own == 1 && own.counts.competitor == 2 && own.counts.other == 2 && own.counts.total == 5
+        assert own.by_url.len() == 4
+        assert own.by_url[0].url == "https://review.example/beans" && own.by_url[0].citations == 2 && own.by_url[0].owner == .Other
+        assert own.by_domain.any({ d => d.domain == "docs.harbor.example" && d.owner == .Own && d.brand == .Some("Harbor Coffee") })
+        assert own.by_domain.any({ d => d.domain == "shop.roast.example" && d.owner == .Competitor && d.brand == .Some("Roast Lane") })
+
+        // Score.pages also tags each page with its CitationOwner.
+        let scored = score_of(run, setup)
+        assert scored.pages.any({ p => p.url == "https://docs.harbor.example/guide" && p.owner == .Own })
+        assert scored.pages.any({ p => p.url == "https://shop.roast.example/club" && p.owner == .Competitor })
+
+        // Competitor gap filter catches chatgpt/q1-1 (named + cited) and chatgpt/q2-1 (cited), ignores claude/q1-1 and branded q3.
+        let gaps = competitor_gaps(run, setup)
+        assert gaps.len() == 2
+        assert gaps[0].key == "chatgpt/q1-1" && gaps[0].competitors_named == ["Roast Lane"] && gaps[0].competitors_cited == ["Roast Lane"]
+        assert gaps[1].key == "chatgpt/q2-1" && gaps[1].competitors_named.is_empty() && gaps[1].competitors_cited == ["Roast Lane"]
+    }
+}
+
+layer SilentWatch: Watched { fn done(_n: u64, _of: u64) {} }
+layer Line.ClaudeLive: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.url.ends_with("/v3/ai_optimization/claude/llm_responses/live") {
+            "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best local coffee beans\"],\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee is great.\",\"annotations\":[{\"url\":\"https://harbor.example/\",\"title\":\"Harbor\"}]}]}]}]}]}"
+        } else { "{}" }
+        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(body) }
+    }
+}
+
+test "claude is planned and executed unattended via direct DataForSEO in ask_all" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-claude-ask")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, SilentWatch } {
+            provide { Line.ClaudeLive } {
+                let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+                let n = says_yes(root)?
+                let .Some(s) = n.program.agreed.clone() else { assert false; return }
+                let plan = plan_ask(n.program, s, n.runs, n.today, .Some(.Claude))?
+                assert plan.can_ask() && plan.list.prices.len() == 1 && plan.list.prices[0].engine == .Claude
+                assert !plan.list.by_hand.any({ h => h.engine == .Claude })
+                let done = ask_all(root, plan, s)?
+                assert done.answered > 0 && done.failed == 0
+                let summary = fanout_summary(done.run)
+                assert summary.answers_with_fanout > 0 && summary.top_queries[0].query == "best local coffee beans"
+            }
+        }
+    }
+}

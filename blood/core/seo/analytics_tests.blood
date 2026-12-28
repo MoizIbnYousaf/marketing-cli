@@ -1,0 +1,182 @@
+namespace core.seo
+
+layer AnalyticsTestEnv = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Desk.Made, core.calls.Kept }
+
+fn ok_json(body: str) -> ground.web.Answer { core.calls.made(200, [("content-type", "application/json")], body) }
+
+test "gsc client fetches query-page, page, daily without fabricating missing dates, and url inspection" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        let token = "gsc_secret_token_987654321"
+        let creds = GscCredentials { site_url: "https://harbor.example/", access_token: std.Redacted.new<str>(token.clone()) }
+
+        // 1. query + page (hits row_limit = 2 -> truncated = true)
+        core.calls.Desk.says(ok_json("""
+        {"rows":[
+            {"keys":["coffee club","https://harbor.example/club"],"clicks":42,"impressions":1200,"ctr":0.035,"position":5.2},
+            {"keys":["coffee club","https://harbor.example/blog/club"],"clicks":8,"impressions":400,"ctr":0.02,"position":11.4}
+        ]}
+        """))
+        let qp = gsc_search_analytics_query_pages(creds, "2026-01-01", "2026-01-28", 2)?
+        assert qp.truncated && qp.rows.len() == 2 && qp.rows[0].query == "coffee club" && qp.rows[0].clicks == 42.0 && qp.rows[1].position == 11.4
+
+        // 2. pages (below row_limit = 10 -> truncated = false)
+        core.calls.Desk.says(ok_json("""
+        {"rows":[{"keys":["https://harbor.example/pricing"],"clicks":19,"impressions":850,"ctr":0.022,"position":7.5}]}
+        """))
+        let pages = gsc_search_analytics_pages(creds, "2026-01-01", "2026-01-28", 10)?
+        assert !pages.truncated && pages.rows.len() == 1 && pages.rows[0].page == "https://harbor.example/pricing" && pages.rows[0].position == 7.5
+
+        // 3. daily (out of order + missing 2026-01-02 -> sorted, missing date NOT fabricated as zero)
+        core.calls.Desk.says(ok_json("""
+        {"rows":[
+            {"keys":["2026-01-03"],"clicks":14,"impressions":500},
+            {"keys":["2026-01-01"],"clicks":11,"impressions":410}
+        ]}
+        """))
+        let daily = gsc_search_analytics_daily(creds, "2026-01-01", "2026-01-03")?
+        assert daily.len() == 2 && daily[0].date == "2026-01-01" && daily[0].clicks_or_sessions == 11.0 && daily[1].date == "2026-01-03" && daily[1].impressions == .Some(500.0)
+
+        // 4. URL inspection
+        core.calls.Desk.says(ok_json("""
+        {"inspectionResult":{"indexStatusResult":{
+            "verdict":"PASS","coverageState":"Submitted and indexed","indexingState":"INDEXING_ALLOWED",
+            "robotsTxtState":"ALLOWED","pageFetchState":"SUCCESSFUL",
+            "googleCanonical":"https://harbor.example/pricing","userCanonical":"https://harbor.example/pricing",
+            "lastCrawlTime":"2026-01-27T08:15:00Z","crawledAs":"MOBILE"
+        }}}
+        """))
+        let insp = gsc_inspect_url(creds, "https://harbor.example/pricing", "en-US")?
+        assert insp.verdict == "PASS" && insp.coverage_state == "Submitted and indexed" && insp.google_canonical == .Some("https://harbor.example/pricing") && insp.crawled_as == .Some("MOBILE")
+
+        // 5. Auth error redacts token from refusal message
+        core.calls.Desk.says(core.calls.made(401, [("content-type", "application/json")], "{\"error_description\":\"invalid bearer $token\"}"))
+        let err = try gsc_search_analytics_pages(creds, "2026-01-01", "2026-01-28", 10)
+        assert err is .Err(r) && r.code == "AUTH_FAILED" && !r.message.contains(token) && r.message.contains("[hidden]")
+
+        // 6. Invalid date range rejected before network
+        assert (try gsc_search_analytics_pages(creds, "2026-02-01", "2026-01-01", 10)) is .Err(r) && r.code == "INVALID_ARGS"
+    } }
+}
+
+test "ga4 data report and admin measurement health audit detect all misconfigurations" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        let creds = Ga4Credentials { property_id: "properties/123456", access_token: std.Redacted.new<str>("ga4_secret_tok_abcdef") }
+
+        // Organic report (overview, landing pages, daily)
+        core.calls.Desk.says(ok_json("""
+        {"rows":[{"metricValues":[{"value":"420"},{"value":"350"},{"value":"980"},{"value":"0.68"},{"value":"0.32"},{"value":"0.055"},{"value":"23"}]}]}
+        """))
+        core.calls.Desk.says(ok_json("""
+        {"rows":[
+            {"dimensionValues":[{"value":"/pricing"}],"metricValues":[{"value":"150"},{"value":"120"},{"value":"300"},{"value":"0.75"},{"value":"0.25"},{"value":"0.08"},{"value":"12"}]},
+            {"dimensionValues":[{"value":"(not set)"}],"metricValues":[{"value":"10"},{"value":"10"},{"value":"10"},{"value":"0.1"},{"value":"0.9"},{"value":"0"},{"value":"0"}]}
+        ]}
+        """))
+        core.calls.Desk.says(ok_json("""
+        {"rows":[
+            {"dimensionValues":[{"value":"20260102"}],"metricValues":[{"value":"220"},{"value":"190"}]},
+            {"dimensionValues":[{"value":"20260101"}],"metricValues":[{"value":"200"},{"value":"160"}]}
+        ]}
+        """))
+        let rep = ga4_organic_report(creds, "2026-01-01", "2026-01-02", 100)?
+        assert rep.provider == "ga4" && rep.overview.sessions == 420.0 && rep.overview.key_event_rate == .Some(0.055)
+        assert rep.landing_pages.len() == 1 && rep.landing_pages[0].path_or_url == "/pricing" && rep.landing_pages[0].key_event_rate == .Some(0.08)
+        assert rep.daily.len() == 2 && rep.daily[0].date == "2026-01-01" && rep.daily[1].date == "2026-01-02"
+
+        // Health Case 1: missing web stream + 0 key events
+        core.calls.Desk.says(ok_json("{\"dataStreams\":[{\"name\":\"properties/123456/dataStreams/9\",\"type\":\"IOS_APP_DATA_STREAM\"}]}"))
+        core.calls.Desk.says(ok_json("{\"keyEvents\":[]}"))
+        let h1 = ga4_measurement_health(creds)?
+        assert !h1.healthy && h1.web_stream_count == 0 && h1.key_event_count == 0
+        assert h1.issues.any({ i => i.code == "missing-web-stream" && i.severity == "critical" })
+        assert h1.issues.any({ i => i.code == "no-key-events" })
+
+        // Health Case 2: web stream present, enhanced measurement & site search disabled, 0 key events
+        core.calls.Desk.says(ok_json("{\"dataStreams\":[{\"name\":\"properties/123456/dataStreams/1\",\"type\":\"WEB_DATA_STREAM\"}]}"))
+        core.calls.Desk.says(ok_json("{\"streamEnabled\":false,\"siteSearchEnabled\":false}"))
+        core.calls.Desk.says(ok_json("{\"keyEvents\":[]}"))
+        let h2 = ga4_measurement_health(creds)?
+        assert !h2.healthy && h2.web_stream_count == 1 && h2.enhanced_measurement_enabled == .Some(false) && h2.site_search_enabled == .Some(false)
+        assert h2.issues.len() == 3 && h2.issues.any({ i => i.code == "enhanced-measurement-disabled" }) && h2.issues.any({ i => i.code == "site-search-disabled" })
+
+        // Health Case 3: healthy GA4 property
+        core.calls.Desk.says(ok_json("{\"dataStreams\":[{\"name\":\"properties/123456/dataStreams/1\",\"type\":\"WEB_DATA_STREAM\"}]}"))
+        core.calls.Desk.says(ok_json("{\"streamEnabled\":true,\"siteSearchEnabled\":true}"))
+        core.calls.Desk.says(ok_json("{\"keyEvents\":[{\"name\":\"properties/123456/keyEvents/signup\"},{\"name\":\"properties/123456/keyEvents/purchase\"}]}"))
+        let h3 = ga4_measurement_health(creds)?
+        assert h3.healthy && h3.issues.is_empty() && h3.web_stream_count == 1 && h3.key_event_count == 2
+    } }
+}
+
+test "plausible, posthog, and umami share the exact uniform organic analytics contract" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        // Plausible (percentage bounce rate 35 -> normalized 0.35, engagement 0.65)
+        let pl = PlausibleCredentials { site_id: "harbor.example", api_key: std.Redacted.new<str>("pl_secret_key_12345") }
+        core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[300,240,710,35]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/roast\"],\"metrics\":[120,100,28]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[150,120]},{\"dimensions\":[\"2026-01-02\"],\"metrics\":[150,120]}]}"))
+        let pl_rep = plausible_organic_report(pl, "2026-01-01", "2026-01-02", 50)?
+        assert pl_rep.provider == "plausible" && pl_rep.overview.sessions == 300.0 && pl_rep.overview.bounce_rate == .Some(0.35)
+        assert pl_rep.landing_pages.len() == 1 && pl_rep.landing_pages[0].bounce_rate == .Some(0.28) && pl_rep.landing_pages[0].engagement_rate == .Some(0.72)
+
+        // PostHog HogQL
+        let ph = PostHogCredentials { project_id: "42", api_key: std.Redacted.new<str>("phx_secret_key_12345") }
+        core.calls.Desk.says(ok_json("{\"results\":[[500,410,1200,0.40]]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[[\"/beans\",210,180,0.30]]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[[\"2026-01-01\",250,205],[\"2026-01-02\",250,205]]}"))
+        let ph_rep = posthog_organic_report(ph, "2026-01-01", "2026-01-02", 50)?
+        assert ph_rep.provider == "posthog" && ph_rep.overview.sessions == 500.0 && ph_rep.overview.engagement_rate == .Some(0.60)
+        assert ph_rep.landing_pages.len() == 1 && ph_rep.landing_pages[0].path_or_url == "/beans" && ph_rep.landing_pages[0].engagement_rate == .Some(0.70)
+
+        // Umami
+        let um = UmamiCredentials { website_id: "site-uuid-1", api_key: std.Redacted.new<str>("um_secret_key_12345") }
+        core.calls.Desk.says(ok_json("{\"visits\":{\"value\":200},\"visitors\":{\"value\":160},\"pageviews\":{\"value\":480},\"bounces\":{\"value\":50}}"))
+        core.calls.Desk.says(ok_json("[{\"x\":\"/guide\",\"y\":95},{\"x\":\"/pricing\",\"y\":65}]"))
+        core.calls.Desk.says(ok_json("{\"sessions\":[{\"x\":\"2026-01-01T00:00:00Z\",\"y\":90},{\"x\":\"2026-01-02T00:00:00Z\",\"y\":110}]}"))
+        let um_rep = umami_organic_report(um, "2026-01-01", "2026-01-02", 50)?
+        assert um_rep.provider == "umami" && um_rep.overview.sessions == 200.0 && um_rep.overview.bounce_rate == .Some(0.25)
+        assert um_rep.landing_pages.len() == 2 && um_rep.landing_pages[0].visits == 95.0 && um_rep.daily.len() == 2 && um_rep.daily[0].date == "2026-01-01"
+    } }
+}
+
+test "ssrf guard blocks private and metadata endpoints while credential discovery stays graceful when unconfigured" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+        for bad in [
+            "http://plausible.io"
+            "https://169.254.169.254/latest"
+            "https://metadata.google.internal/"
+            "https://10.0.0.5/api"
+            "https://192.168.1.10/api"
+            "https://user:pass@plausible.io"
+        ] {
+            assert (try validated_analytics_base(bad, "https://plausible.io")) is .Err(_)
+        }
+        assert validated_analytics_base("https://analytics.harbor.example/", "https://plausible.io")? == "https://analytics.harbor.example"
+        assert validated_analytics_base("http://127.0.0.1:4999/", "https://plausible.io")? == "http://127.0.0.1:4999"
+
+        let tmp = std.r#test.TempDir.with_prefix("analytics-disc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Completely unconfigured: never throws, returns .None cleanly
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let status = discover_analytics_status(root)?
+            assert !status.gsc.configured && !status.ga4.configured && !status.plausible.configured && !status.posthog.configured && !status.umami.configured
+            assert status.active_analytics_provider is .None
+            assert fetch_configured_analytics(root, "2026-01-01", "2026-01-02", 50)? is .None
+        }
+
+        // Configured via .seo/analytics.json + env token: never exposes secret in discovery status
+        ground.files.write_whole("$root/.seo/analytics.json", "{\"version\":1,\"preferredProvider\":\"plausible\",\"plausibleSiteId\":\"harbor.example\"}")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PLAUSIBLE_API_KEY", "pl_live_secret_99999")])?) } {
+            let status = discover_analytics_status(root)?
+            assert status.plausible.configured && status.active_analytics_provider == .Some("plausible")
+            assert !ground.js.compact(ground.js.of(status)).contains("pl_live_secret_99999")
+            core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[50,40,90,40]}]}"))
+            core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/\"],\"metrics\":[50,40,40]}]}"))
+            core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[50,40]}]}"))
+            let fetched = fetch_configured_analytics(root, "2026-01-01", "2026-01-01", 50)?
+            assert fetched is .Some(r) && r.provider == "plausible" && r.overview.sessions == 50.0
+        }
+    } }
+}
