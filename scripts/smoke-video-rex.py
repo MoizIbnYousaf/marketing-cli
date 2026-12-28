@@ -643,6 +643,7 @@ class FrameRecord:
     cutout_uploads: int
     hud_uploads: int
     pinned_file_transfers: int
+    deleted_images: list[int]
     headers: list[dict[str, str]]
     placements: int
     frame_hash: str
@@ -930,6 +931,8 @@ class RexTerminal:
         if op == "d":
             kind = opts.get("d", "")
             if kind == "I":
+                if self.active_frame is not None:
+                    self.active_frame["deleted_images"].append(image)
                 self.images.pop(image, None)
                 for key in list(self.placement):
                     if key[0] == image:
@@ -1124,6 +1127,7 @@ class RexTerminal:
             cutout_uploads=frame["cutout_uploads"],
             hud_uploads=frame["hud_uploads"],
             pinned_file_transfers=frame["pinned_file_transfers"],
+            deleted_images=list(frame["deleted_images"]),
             headers=frame["headers"],
             placements=len(self.placement),
             frame_hash=fhash,
@@ -1299,6 +1303,7 @@ class RexTerminal:
                         "cutout_uploads": 0,
                         "hud_uploads": 0,
                         "pinned_file_transfers": 0,
+                        "deleted_images": [],
                         "headers": [],
                         "ack": None,
                     }
@@ -2083,6 +2088,63 @@ def test_4_portrait_and_webm(
         )
         portrait_frames = len({f.frame_hash for f in t.frames[start_idx:]})
         portrait_patches = sum(1 for f in t.frames[start_idx:] if f.patches > 0)
+
+        # Verify 9:16 direct z=0 placement has zero c=/r= stretch and fits exactly inside vrect!
+        assert KITTY_VIDEO_ID in t.images and any(k[0] == KITTY_VIDEO_ID for k in t.placement), (
+            f"Test 4: expected z=0 direct video i={KITTY_VIDEO_ID} active during portrait playback"
+        )
+        vid_place = next(v for k, v in t.placement.items() if k[0] == KITTY_VIDEO_ID)
+        _vz, v_left, v_top, v_dst_w, v_dst_h, *_ = vid_place
+        assert v_dst_h > v_dst_w, f"Test 4: z=0 portrait placement not vertical: {v_dst_w}x{v_dst_h}"
+        assert v_left >= vrect[0] - 2 and v_top >= vrect[1] - 2, (
+            f"Test 4: z=0 portrait placement misaligned above/left of stage {vrect}: ({v_left},{v_top})"
+        )
+        assert v_left + v_dst_w <= vrect[0] + vrect[2] + 2 and v_top + v_dst_h <= vrect[1] + vrect[3] + 2, (
+            f"Test 4: z=0 portrait placement overflowed stage {vrect}: ({v_left},{v_top},{v_dst_w},{v_dst_h})"
+        )
+
+        # Regression for v0.12.1 Bug #1: while z=0 direct video i=7090 is live, click Accounts in
+        # the sidebar (triggering s.stop_video() -> direct_layer = false) and assert the VERY NEXT
+        # normal UI frame atomically emits a=d,d=I,i=7090 so i=7090 can NEVER stick on /accounts!
+        accounts_btn = find_node(screen, lambda n: node_label(n) == "Accounts")
+        assert accounts_btn is not None, "Accounts sidebar button not found on DESKTOP viewport"
+        ax, ay = node_center(accounts_btn, 1)
+        nav_frame_idx = len(t.frames)
+        t.write(sgr_click(ax, ay))
+        t.wait(
+            lambda: (scr := t.try_screen()) is not None
+            and scr.get("page") == "/accounts"
+            and len(t.frames) > nav_frame_idx
+            and KITTY_VIDEO_ID not in t.images,
+            timeout=3.0,
+            label="Test 4 /accounts navigation atomically retired i=7090",
+        )
+        t.settle(0.15)
+        nav_frames = t.frames[nav_frame_idx:]
+        # Verify the very first normal (non-cutout, non-HUD, non-video) UI frame after /accounts nav deleted i=7090!
+        first_normal_ui = next(
+            (
+                f for f in nav_frames
+                if f.direct_video_uploads == 0
+                and f.direct_video_patches == 0
+                and f.cutout_uploads == 0
+                and f.hud_uploads == 0
+            ),
+            None,
+        )
+        assert first_normal_ui is not None and KITTY_VIDEO_ID in first_normal_ui.deleted_images, (
+            f"Test 4: first normal UI frame after /accounts nav did not delete i={KITTY_VIDEO_ID}: "
+            f"deleted={[f.deleted_images for f in nav_frames]}"
+        )
+        assert KITTY_VIDEO_ID not in t.images, f"i={KITTY_VIDEO_ID} leaked in images on /accounts"
+        assert not any(k[0] == KITTY_VIDEO_ID for k in t.placement), (
+            f"i={KITTY_VIDEO_ID} placement stuck on /accounts: {list(t.placement)}"
+        )
+        acct_rgb = t.snapshot(output / "test4-accounts-clean.png" if output else None)
+        acct_stats = region_color_stats(acct_rgb, DESKTOP[2], DESKTOP[3], vrect)
+        assert not (acct_stats["g"] > acct_stats["r"] + 20.0 and acct_stats["g"] > acct_stats["b"] + 20.0), (
+            f"Test 4: green video pixels still stuck over /accounts page! stats={acct_stats}"
+        )
 
     webm_frames = 0
     if webm_id is not None:

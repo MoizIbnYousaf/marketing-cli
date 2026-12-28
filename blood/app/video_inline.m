@@ -73,6 +73,9 @@ typedef struct {
 
 static pthread_mutex_t g_vid_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_aux_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_scale_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *g_scale_buf = NULL;
+static size_t g_scale_cap = 0;
 static atomic_bool g_wake_pending = false;
 static atomic_bool g_dl_queued = false;
 
@@ -131,7 +134,7 @@ static double g_ab_out = -1.0;
 static uint32_t g_src_w = 0;
 static uint32_t g_src_h = 0;
 static uint32_t g_max_w = 1280;
-static uint32_t g_max_h = 720;
+static uint32_t g_max_h = 1280;
 static uint32_t g_max_fps = 60;
 static uint64_t g_gen = 0;
 
@@ -1033,7 +1036,25 @@ static void av_request_chase_seek(double seconds, bool exact) {
     av_start_cadence(30u);
 }
 
-// Lazy BGRA CVPixelBuffer -> RGBA8 conversion directly into caller buffer (fallback/tests only).
+// High-quality Accelerate vImage Lanczos-3 resampling for 4-byte interleaved pixels (BGRA or RGBA).
+// Caller holds g_scale_mu; returns pointer to g_scale_buf containing dst_w x dst_h x 4 bytes, or NULL.
+static uint8_t *scale_4ch_vimage_locked(const uint8_t *src, uint32_t src_w, uint32_t src_h, size_t src_stride,
+                                        uint32_t dst_w, uint32_t dst_h) {
+    size_t need = (size_t)dst_w * (size_t)dst_h * 4u;
+    if (need == 0 || need > 64u * 1024u * 1024u) return NULL;
+    if (g_scale_cap < need) {
+        uint8_t *nb = (uint8_t *)realloc(g_scale_buf, need);
+        if (!nb) return NULL;
+        g_scale_buf = nb;
+        g_scale_cap = need;
+    }
+    vImage_Buffer sv = { (void *)(uintptr_t)src, (vImagePixelCount)src_h, (vImagePixelCount)src_w, src_stride };
+    vImage_Buffer dv = { g_scale_buf, (vImagePixelCount)dst_h, (vImagePixelCount)dst_w, (size_t)dst_w * 4u };
+    vImage_Error err = vImageScale_ARGB8888(&sv, &dv, NULL, kvImageHighQualityResampling);
+    return (err == kvImageNoError) ? g_scale_buf : NULL;
+}
+
+// Lazy BGRA CVPixelBuffer -> RGBA8 conversion directly into caller buffer (fallback/snapshots/tests).
 static bool convert_pb_to_rgba(CVPixelBufferRef pb, int rot, uint32_t dst_w, uint32_t dst_h, uint8_t *dst) {
     if (!pb || !dst || dst_w == 0 || dst_h == 0) return false;
     if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return false;
@@ -1061,30 +1082,46 @@ static bool convert_pb_to_rgba(CVPixelBufferRef pb, int rot, uint32_t dst_w, uin
             }
         }
     } else if (rot == 0) {
-        uint32_t stack_lut[2048];
-        uint32_t *xlut = (dst_w <= 2048u) ? stack_lut : (uint32_t *)malloc((size_t)dst_w * sizeof(uint32_t));
-        if (!xlut) {
-            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-            return false;
-        }
-        for (uint32_t dx = 0; dx < dst_w; dx++) {
-            uint32_t sx = (uint32_t)(((uint64_t)dx * src_w) / dst_w);
-            xlut[dx] = (sx < src_w ? sx : src_w - 1u) * 4u;
-        }
-        for (uint32_t dy = 0; dy < dst_h; dy++) {
-            uint32_t sy = (uint32_t)(((uint64_t)dy * src_h) / dst_h);
-            if (sy >= src_h) sy = src_h - 1u;
-            const uint8_t *srow = src + (size_t)sy * src_stride;
-            uint8_t *drow = dst + (size_t)dy * dst_w * 4u;
-            for (uint32_t dx = 0; dx < dst_w; dx++) {
-                const uint8_t *p = srow + xlut[dx];
-                drow[dx * 4u + 0u] = p[2];
-                drow[dx * 4u + 1u] = p[1];
-                drow[dx * 4u + 2u] = p[0];
-                drow[dx * 4u + 3u] = 255u;
+        bool scaled_ok = false;
+        pthread_mutex_lock(&g_scale_mu);
+        uint8_t *scaled = scale_4ch_vimage_locked(src, src_w, src_h, src_stride, dst_w, dst_h);
+        if (scaled) {
+            size_t count = (size_t)dst_w * (size_t)dst_h;
+            for (size_t i = 0; i < count; i++) {
+                dst[i * 4u + 0u] = scaled[i * 4u + 2u];
+                dst[i * 4u + 1u] = scaled[i * 4u + 1u];
+                dst[i * 4u + 2u] = scaled[i * 4u + 0u];
+                dst[i * 4u + 3u] = 255u;
             }
+            scaled_ok = true;
         }
-        if (xlut != stack_lut) free(xlut);
+        pthread_mutex_unlock(&g_scale_mu);
+        if (!scaled_ok) {
+            uint32_t stack_lut[2048];
+            uint32_t *xlut = (dst_w <= 2048u) ? stack_lut : (uint32_t *)malloc((size_t)dst_w * sizeof(uint32_t));
+            if (!xlut) {
+                CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+                return false;
+            }
+            for (uint32_t dx = 0; dx < dst_w; dx++) {
+                uint32_t sx = (uint32_t)(((uint64_t)dx * src_w) / dst_w);
+                xlut[dx] = (sx < src_w ? sx : src_w - 1u) * 4u;
+            }
+            for (uint32_t dy = 0; dy < dst_h; dy++) {
+                uint32_t sy = (uint32_t)(((uint64_t)dy * src_h) / dst_h);
+                if (sy >= src_h) sy = src_h - 1u;
+                const uint8_t *srow = src + (size_t)sy * src_stride;
+                uint8_t *drow = dst + (size_t)dy * dst_w * 4u;
+                for (uint32_t dx = 0; dx < dst_w; dx++) {
+                    const uint8_t *p = srow + xlut[dx];
+                    drow[dx * 4u + 0u] = p[2];
+                    drow[dx * 4u + 1u] = p[1];
+                    drow[dx * 4u + 2u] = p[0];
+                    drow[dx * 4u + 3u] = 255u;
+                }
+            }
+            if (xlut != stack_lut) free(xlut);
+        }
     } else {
         for (uint32_t dy = 0; dy < dst_h; dy++) {
             uint32_t ry = (uint32_t)(((uint64_t)dy * rot_h) / dst_h);
@@ -1109,7 +1146,7 @@ static bool convert_pb_to_rgba(CVPixelBufferRef pb, int rot, uint32_t dst_w, uin
     return true;
 }
 
-// 1-pass BGRA CVPixelBuffer -> RGB24 straight into Rex SHM/file slot (NEON accelerated 1:1).
+// 1-pass BGRA CVPixelBuffer -> RGB24 straight into Rex SHM/file slot (NEON 1:1 or vImage Lanczos-3).
 static bool convert_pb_to_rgb24(CVPixelBufferRef pb, int rot, uint32_t dst_w, uint32_t dst_h, uint8_t *dst) {
     if (!pb || !dst || dst_w == 0 || dst_h == 0) return false;
     if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return false;
@@ -1134,29 +1171,39 @@ static bool convert_pb_to_rgb24(CVPixelBufferRef pb, int rot, uint32_t dst_w, ui
             }
         }
     } else if (rot == 0) {
-        uint32_t stack_lut[2048];
-        uint32_t *xlut = (dst_w <= 2048u) ? stack_lut : (uint32_t *)malloc((size_t)dst_w * sizeof(uint32_t));
-        if (!xlut) {
-            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-            return false;
+        bool scaled_ok = false;
+        pthread_mutex_lock(&g_scale_mu);
+        uint8_t *scaled = scale_4ch_vimage_locked(src, src_w, src_h, src_stride, dst_w, dst_h);
+        if (scaled) {
+            studio_rex_bgra_to_rgb24(scaled, dst, (size_t)dst_w * (size_t)dst_h);
+            scaled_ok = true;
         }
-        for (uint32_t dx = 0; dx < dst_w; dx++) {
-            uint32_t sx = (uint32_t)(((uint64_t)dx * src_w) / dst_w);
-            xlut[dx] = (sx < src_w ? sx : src_w - 1u) * 4u;
-        }
-        for (uint32_t dy = 0; dy < dst_h; dy++) {
-            uint32_t sy = (uint32_t)(((uint64_t)dy * src_h) / dst_h);
-            if (sy >= src_h) sy = src_h - 1u;
-            const uint8_t *srow = src + (size_t)sy * src_stride;
-            uint8_t *drow = dst + (size_t)dy * dst_w * 3u;
-            for (uint32_t dx = 0; dx < dst_w; dx++) {
-                const uint8_t *p = srow + xlut[dx];
-                drow[dx * 3u + 0u] = p[2];
-                drow[dx * 3u + 1u] = p[1];
-                drow[dx * 3u + 2u] = p[0];
+        pthread_mutex_unlock(&g_scale_mu);
+        if (!scaled_ok) {
+            uint32_t stack_lut[2048];
+            uint32_t *xlut = (dst_w <= 2048u) ? stack_lut : (uint32_t *)malloc((size_t)dst_w * sizeof(uint32_t));
+            if (!xlut) {
+                CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+                return false;
             }
+            for (uint32_t dx = 0; dx < dst_w; dx++) {
+                uint32_t sx = (uint32_t)(((uint64_t)dx * src_w) / dst_w);
+                xlut[dx] = (sx < src_w ? sx : src_w - 1u) * 4u;
+            }
+            for (uint32_t dy = 0; dy < dst_h; dy++) {
+                uint32_t sy = (uint32_t)(((uint64_t)dy * src_h) / dst_h);
+                if (sy >= src_h) sy = src_h - 1u;
+                const uint8_t *srow = src + (size_t)sy * src_stride;
+                uint8_t *drow = dst + (size_t)dy * dst_w * 3u;
+                for (uint32_t dx = 0; dx < dst_w; dx++) {
+                    const uint8_t *p = srow + xlut[dx];
+                    drow[dx * 3u + 0u] = p[2];
+                    drow[dx * 3u + 1u] = p[1];
+                    drow[dx * 3u + 2u] = p[0];
+                }
+            }
+            if (xlut != stack_lut) free(xlut);
         }
-        if (xlut != stack_lut) free(xlut);
     } else {
         for (uint32_t dy = 0; dy < dst_h; dy++) {
             uint32_t ry = (uint32_t)(((uint64_t)dy * rot_h) / dst_h);
@@ -1377,7 +1424,7 @@ bool studio_video_open(const uint8_t *path, size_t len, uint32_t max_w, uint32_t
     g_src_w = 0;
     g_src_h = 0;
     g_max_w = max_w >= 64 ? max_w : 1280;
-    g_max_h = max_h >= 64 ? max_h : 720;
+    g_max_h = max_h >= 64 ? max_h : 1280;
     g_max_fps = (max_fps >= 6 && max_fps <= 60) ? max_fps : 60;
     g_frame_w = 0;
     g_frame_h = 0;
@@ -1896,8 +1943,10 @@ bool studio_video_take_frame(uint32_t *dims, size_t dims_len, uint8_t *into, siz
 }
 
 // 1-pass Direct-to-SHM/File RGB24 writer for Rex z=0 video bypass:
-// writes straight from VideoToolbox CVPixelBuffer into RxSlot.base with 0 intermediate copies!
+// scales full-res VideoToolbox CVPixelBuffer straight to exact target_w x target_h (when requested)
+// using Accelerate vImage Lanczos-3 + NEON BGRA->RGB24 into RxSlot.base.
 uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
+                                      uint32_t target_w, uint32_t target_h,
                                       uint32_t *dims, size_t dims_len,
                                       uint8_t *out_name, size_t name_cap) {
     if (!rex_handle || !dims || dims_len < 2 || !out_name || name_cap < 192) return 0uLL;
@@ -1923,7 +1972,9 @@ uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
     pthread_mutex_unlock(&g_vid_mu);
 
     if (!pb && !ff_copy) return 0uLL;
-    size_t rgb_bytes = (size_t)fw * (size_t)fh * 3u;
+    uint32_t out_w = (target_w >= 16u && target_h >= 16u && target_w <= 3840u && target_h <= 3840u) ? target_w : fw;
+    uint32_t out_h = (target_w >= 16u && target_h >= 16u && target_w <= 3840u && target_h <= 3840u) ? target_h : fh;
+    size_t rgb_bytes = (size_t)out_w * (size_t)out_h * 3u;
     uint8_t *dst = studio_rex_slot_begin(rex_handle, rgb_bytes, mode);
     if (!dst) {
         if (pb) CVPixelBufferRelease(pb);
@@ -1933,19 +1984,36 @@ uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
 
     bool converted = false;
     if (pb) {
-        converted = convert_pb_to_rgb24(pb, rot, fw, fh, dst);
+        converted = convert_pb_to_rgb24(pb, rot, out_w, out_h, dst);
         CVPixelBufferRelease(pb);
     } else if (ff_copy) {
-        studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)fw * (size_t)fh);
+        if (out_w == fw && out_h == fh) {
+            studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * (size_t)out_h);
+            converted = true;
+        } else {
+            pthread_mutex_lock(&g_scale_mu);
+            uint8_t *scaled = scale_4ch_vimage_locked(ff_copy, fw, fh, (size_t)fw * 4u, out_w, out_h);
+            if (scaled) {
+                studio_rex_rgba_to_rgb24(scaled, dst, (size_t)out_w * (size_t)out_h);
+                converted = true;
+            }
+            pthread_mutex_unlock(&g_scale_mu);
+            if (!converted) {
+                out_w = fw;
+                out_h = fh;
+                rgb_bytes = (size_t)out_w * (size_t)out_h * 3u;
+                studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * (size_t)out_h);
+                converted = true;
+            }
+        }
         free(ff_copy);
-        converted = true;
     }
     if (!converted) return 0uLL;
 
     uint64_t written = studio_rex_slot_finish(rex_handle, rgb_bytes, mode, out_name, name_cap);
     if (written > 0uLL) {
-        dims[0] = fw;
-        dims[1] = fh;
+        dims[0] = out_w;
+        dims[1] = out_h;
     }
     return written;
 }
@@ -2051,6 +2119,12 @@ void studio_video_close(void) {
     g_frame_seq = 0;
     g_gen++;
     pthread_mutex_unlock(&g_vid_mu);
+
+    pthread_mutex_lock(&g_scale_mu);
+    free(g_scale_buf);
+    g_scale_buf = NULL;
+    g_scale_cap = 0;
+    pthread_mutex_unlock(&g_scale_mu);
 
     dispatch_async(g_av_queue, ^{
         @autoreleasepool { av_teardown(); }

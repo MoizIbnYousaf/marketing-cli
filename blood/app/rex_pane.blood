@@ -35,26 +35,44 @@ pub struct RexVideoPlace {
     src_h: u32 = 0
 }
 
-/// Computes single-axis GPU scaling (`c=` OR `r=`, never both!) for a classic Kitty `z=0` video
-/// placement so Kitty/Ghostty/Rex scales from native video resolution to Retina with zero distortion.
+/// Computes exact cell coordinates and scaling for a classic Kitty `z=0` video placement.
+/// When the decoder already wrote exact `place.w x place.h` pixels (`src_w == w && src_h == h`),
+/// omits `c=` and `r=` completely for 1:1 Retina pixel perfection with zero cell-grid rounding.
+/// Otherwise emits single-axis CONTAIN scaling (`c=` OR `r=`, never both!) centered inside the
+/// cutout so the video NEVER overflows its `z=1` mask.
 pub fn rex_video_axis(sz: RexSize, place: RexVideoPlace) -> (u64, u64, u64, u64, str) {
-    let cell_w = std.num.max<u64>(1, sz.width / std.num.max<u64>(1, sz.cols))
-    let cell_h = std.num.max<u64>(1, sz.height / std.num.max<u64>(1, sz.rows))
     let vx = place.x.to_u64()
     let vy = place.y.to_u64()
     let vw = std.num.max<u64>(1, place.w.to_u64())
     let vh = std.num.max<u64>(1, place.h.to_u64())
-    let col = vx / cell_w
-    let row = vy / cell_h
-    let ox = vx - col * cell_w
-    let oy = vy - row * cell_h
-    let c_cols = std.num.max<u64>(1, (vw + cell_w - 1) / cell_w)
-    let r_rows = std.num.max<u64>(1, (vh + cell_h - 1) / cell_h)
-    let scaled_h = if place.src_w > 0 && place.src_h > 0 {
-        c_cols * cell_w * place.src_h.to_u64() / place.src_w.to_u64()
+    let (col, row, ox, oy) = sz.at_xy(vx, vy)
+    if place.src_w == place.w && place.src_h == place.h {
+        return (col, row, ox, oy, "")
+    }
+    let cols = std.num.max<u64>(1, sz.cols)
+    let rows = std.num.max<u64>(1, sz.rows)
+    let sw = std.num.max<u64>(1, sz.width)
+    let sh = std.num.max<u64>(1, sz.height)
+    let c_cols = std.num.max<u64>(1, vw * cols / sw)
+    let r_rows = std.num.max<u64>(1, vh * rows / sh)
+    let c_w = c_cols * sw / cols
+    let c_h = if place.src_w > 0 && place.src_h > 0 {
+        (c_w * place.src_h.to_u64() + place.src_w.to_u64() / 2) / place.src_w.to_u64()
     } else { vh }
-    let axis = if scaled_h >= vh { "c=$c_cols" } else { "r=$r_rows" }
-    (col, row, ox, oy, axis)
+    if c_w <= vw && c_h <= vh {
+        let adj_x = vx + (if vw > c_w { (vw - c_w) / 2 } else { 0 })
+        let adj_y = vy + (if vh > c_h { (vh - c_h) / 2 } else { 0 })
+        let (ac, ar, aox, aoy) = sz.at_xy(adj_x, adj_y)
+        return (ac, ar, aox, aoy, "c=$c_cols")
+    }
+    let r_h = r_rows * sh / rows
+    let r_w = if place.src_w > 0 && place.src_h > 0 {
+        (r_h * place.src_w.to_u64() + place.src_h.to_u64() / 2) / place.src_h.to_u64()
+    } else { vw }
+    let adj_x = vx + (if vw > r_w { (vw - r_w) / 2 } else { 0 })
+    let adj_y = vy + (if vh > r_h { (vh - r_h) / 2 } else { 0 })
+    let (ac, ar, aox, aoy) = sz.at_xy(adj_x, adj_y)
+    (ac, ar, aox, aoy, "r=$r_rows")
 }
 
 @derive(Copy, Eq)
@@ -235,22 +253,27 @@ pub fn RexPane.retire(pane: RexPane, bands: Vec<RexBand>) -> str {
 }
 
 /// Retires the dedicated `z=0` video image and any active `z=2` HUD strip, leaving normal UI clean.
+/// Idempotent: calling twice emits no duplicate escapes; resets `pane.full = true` when any layer was active.
 pub fn RexPane.clear_video_layers(mut pane: RexPane) -> str {
     let out = ""
+    let had = false
     if pane.video_placed {
         out.push("\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\")
         pane.video_placed = false
+        had = true
     }
     if pane.hud_active != 0 {
         out.push("\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\")
         pane.hud_active = 0
+        had = true
     }
     pane.video_place = RexVideoPlace {}
     pane.video_grid = .None
-    if pane.ui_cutout.w > 0 && pane.ui_cutout.h > 0 {
+    if pane.ui_cutout.w > 0 || pane.ui_cutout.h > 0 {
         pane.ui_cutout = RexCutout {}
-        pane.full = true
+        had = true
     }
+    if had { pane.full = true }
     out
 }
 
@@ -273,6 +296,19 @@ pub fn RexSize.at(sz: RexSize, top: u64, left: u64 = 0) -> (str, u64) {
     let row = ((top + 1) * sz.rows - 1) / sz.height
     let col = left * sz.cols / sz.width
     ("\u{1b}[${row + 1};${col + 1}H", top - row * sz.height / sz.rows)
+}
+
+/// Exact `(col, row, ox, oy)` for arbitrary pixel `(vx, vy)`, matching `RexSize.at` on fractional
+/// Retina cell grids without integer-truncated `cell_w`/`cell_h` drift.
+pub fn RexSize.at_xy(sz: RexSize, vx: u64, vy: u64) -> (u64, u64, u64, u64) {
+    if sz.width == 0 || sz.height == 0 || sz.cols == 0 || sz.rows == 0 { return (0, 0, 0, 0) }
+    let row = std.num.min(sz.rows - 1, ((vy + 1) * sz.rows - 1) / sz.height)
+    let col = std.num.min(sz.cols - 1, ((vx + 1) * sz.cols - 1) / sz.width)
+    let col_px = col * sz.width / sz.cols
+    let row_px = row * sz.height / sz.rows
+    let ox = if vx >= col_px { vx - col_px } else { 0 }
+    let oy = if vy >= row_px { vy - row_px } else { 0 }
+    (col, row, ox, oy)
 }
 
 pub fn RexBand.reuse(b: RexBand, width: u64, offset: u64, quiet: u64) -> str {
@@ -392,6 +428,11 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
     let cuts: Vec<u64> = if left == 0 { [0, width] } else { [0, left, right, width] }
     let columns = cuts.len() - 1
     if pane.slots < columns { return .None }
+    // Always retire any active z=0 direct video, z=2 HUD, or z=1 cutout state atomically inside
+    // this same synchronized update so an orphaned video layer can never survive on another page.
+    let video_clear = if pane.video_placed || pane.hud_active != 0 || pane.ui_cutout.w > 0 || pane.ui_cutout.h > 0 {
+        pane.clear_video_layers()
+    } else { "" }
     // Kitty anchors placements to cells. A font change can move them even
     // when the dimensions and every byte of the framebuffer stayed equal.
     if pane.grid != .Some(sz) { pane.full = true }
@@ -492,6 +533,7 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, stride: u64, r
         }
     }
     let out = RexPacket { body: "\u{1b}[?2026h" }
+    if !video_clear.is_empty() { out.body.push(video_clear) }
     out.body.push(pane.retire(bands))
     let last: u64 = 0
     for i in 0..bands.len() { if bands[i].place == 0 { last = i } }
@@ -555,6 +597,12 @@ pub fn RexPane.frame_cutout(mut pane: RexPane, handle: u64, sz: RexSize, stride:
     let plc = pane.serial()
     let band = RexBand { top: 0, high: height, left: 0, span: width, image: img, place: plc, source: 0 }
     let out = RexPacket { body: "\u{1b}[?2026h", bytes: size, uploaded: height, uploads: 1 }
+    if pane.video_placed && pane.ui_cutout != cutout {
+        out.body.push("\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\")
+        pane.video_placed = false
+        pane.video_place = RexVideoPlace {}
+        pane.video_grid = .None
+    }
     out.body.push(pane.retire([band]))
     if pane.hud_active != 0 {
         out.body.push("\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\")
@@ -574,13 +622,17 @@ pub fn RexPane.frame_cutout(mut pane: RexPane, handle: u64, sz: RexSize, stride:
 /// Streams a decoded video frame DIRECTLY from decoder memory into `RxSlot.base` (`z=0`, `f=24`,
 /// `i=REX_VIDEO_ID`), bypassing `ui.Scene`, Metal/Cairo repaint, GPU readback, and FNV-1a row hashing.
 /// Keeps `RX_RAW` active even on remote Rex so Rex Server compresses once over Tailscale.
-pub fn RexPane.video_frame_direct(mut pane: RexPane, handle: u64, sz: RexSize, place: RexVideoPlace, now: u64) -> Option<RexPacket> needs { VideoDeck } {
+/// When `exact_scale` is true and the box fits within 1920x1920, scales directly to exact `place.w x place.h`
+/// pixels and omits `c=`/`r=` for zero seam, zero overflow, and crisp 1:1 Retina output.
+pub fn RexPane.video_frame_direct(mut pane: RexPane, handle: u64, sz: RexSize, place: RexVideoPlace, now: u64, exact_scale: bool = true) -> Option<RexPacket> needs { VideoDeck } {
     if pane.waiting != 0 || pane.slots == 0 || place.w == 0 || place.h == 0 { return .None }
     let base_med: i32 = if pane.temporary { 2 } else if pane.can_file && !std.os.linux() { 3 } else { 1 }
     let mode: i32 = base_med + 4 // RX_RAW: skip slow single-threaded zlib on video frames
+    let req_w: u32 = if exact_scale && place.w >= 16u32 && place.h >= 16u32 && place.w <= 1920u32 && place.h <= 1920u32 { place.w } else { 0u32 }
+    let req_h: u32 = if req_w > 0u32 { place.h } else { 0u32 }
     let dims: [u32; 2] = [0u32; 2]
     let name: [u8; 192] = [0u8; 192]
-    let size = VideoDeck.write_rex_frame(handle, mode, mut dims, mut name)
+    let size = VideoDeck.write_rex_frame(handle, mode, req_w, req_h, mut dims, mut name)
     if size == 0 || dims[0] == 0 || dims[1] == 0 { return .None }
     let fw = dims[0].to_u64()
     let fh = dims[1].to_u64()
@@ -594,8 +646,9 @@ pub fn RexPane.video_frame_direct(mut pane: RexPane, handle: u64, sz: RexSize, p
         "\u{1b}[?2026h\u{1b}_Ga=f,i=${REX_VIDEO_ID},r=1,X=1,x=0,y=0,t=$medium,f=24,s=$fw,v=$fh,S=$size,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l"
     } else {
         let (col, row, ox, oy, axis) = rex_video_axis(sz, eff_place)
+        let scale_opt = if axis.is_empty() { "" } else { ",$axis" }
         let clear = if pane.video_placed { "\u{1b}_Ga=d,d=I,i=${REX_VIDEO_ID},q=2\u{1b}\\" } else { "" }
-        "\u{1b}[?2026h${clear}\u{1b}[${row + 1};${col + 1}H\u{1b}_Ga=T,i=${REX_VIDEO_ID},p=1,z=0,t=$medium,f=24,s=$fw,v=$fh,S=$size,X=$ox,Y=$oy,$axis,C=1,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l"
+        "\u{1b}[?2026h${clear}\u{1b}[${row + 1};${col + 1}H\u{1b}_Ga=T,i=${REX_VIDEO_ID},p=1,z=0,t=$medium,f=24,s=$fw,v=$fh,S=$size,X=$ox,Y=$oy${scale_opt},C=1,q=0;$payload\u{1b}\\\u{1b}[H\u{1b}[?2026l"
     }
     pane.video_placed = true
     pane.video_place = eff_place
@@ -627,12 +680,7 @@ pub fn RexPane.hud_strip(mut pane: RexPane, handle: u64, sz: RexSize, x: u64, y:
     let medium = if base_med == 2 { "t" } else if base_med == 3 { "f" } else { "s" }
     let next_id = if pane.hud_active == REX_HUD_BASE { REX_HUD_BASE + 1 } else { REX_HUD_BASE }
     let old_clear = if pane.hud_active != 0 { "\u{1b}_Ga=d,d=I,i=${pane.hud_active},q=2\u{1b}\\" } else { "" }
-    let cell_w = std.num.max<u64>(1, sz.width / std.num.max<u64>(1, sz.cols))
-    let cell_h = std.num.max<u64>(1, sz.height / std.num.max<u64>(1, sz.rows))
-    let col = x / cell_w
-    let row = y / cell_h
-    let ox = x - col * cell_w
-    let oy = y - row * cell_h
+    let (col, row, ox, oy) = sz.at_xy(x, y)
     let body = "\u{1b}[?2026h\u{1b}[${row + 1};${col + 1}H\u{1b}_Ga=T,i=$next_id,p=1,z=2,t=$medium,f=32,s=$w,v=$h,S=$size${format},X=$ox,Y=$oy,C=1,q=0;$payload\u{1b}\\${old_clear}\u{1b}[H\u{1b}[?2026l"
     pane.hud_active = next_id
     pane.waiting = next_id

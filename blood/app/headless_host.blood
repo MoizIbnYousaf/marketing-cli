@@ -357,6 +357,28 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
                 }
                 // The frame kind is already recorded by the backend. Only dirty frames need painting.
                 let _ = session.scene.step_with(s, mut sh, metrics, draw)
+                if o.is_rex && target_frames == 0 && s.video.direct_layer {
+                    let at_now = s.look_around_scene(mut session.scene)
+                    let geo_now = s.video_bypass_geometry(at_now.video, pane.size, RexSurface.can_direct_video())
+                    if geo_now is .Some((vplace, cutout)) {
+                        if pane.direct_cutout != .Some(cutout) || pane.direct_place != .Some(vplace) {
+                            pane.direct_cutout = .Some(cutout)
+                            pane.direct_place = .Some(vplace)
+                            pane.direct_frame_pending = true
+                        }
+                        pane.direct_hud = if at_now.video_bar is .Some(bp) && bp.visible { .Some(bp.rect) } else { .None }
+                    } else {
+                        s.video.direct_layer = false
+                        pane.direct_cutout = .None
+                        pane.direct_place = .None
+                        pane.direct_hud = .None
+                        pane.direct_frame_pending = false
+                        pane.direct_hud_only = false
+                        let _ = RexSurface.clear_video_layer()
+                        session.scene.invalidate()
+                        let _ = session.scene.step_with(s, mut sh, metrics, draw)
+                    }
+                }
                 if o.is_rex {
                     if !pane.show(host, mut sh, s) { return 1 }
                     if pane.direct_frame_pending && s.video.direct_layer && pane.direct_place is .Some(_) {
@@ -436,7 +458,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         s.run_pages(talk.port, at.made)
         if at.made is .Some(_) && s.show_plate(mut talk) { force_draw = true }
         if o.is_rex && RexSurface.ready() == .Text {
-            if s.video.direct_layer {
+            if s.video.direct_layer || pane.direct_place is .Some(_) || pane.direct_cutout is .Some(_) || pane.direct_hud is .Some(_) {
                 s.video.direct_layer = false
                 pane.direct_cutout = .None
                 pane.direct_place = .None
@@ -468,11 +490,12 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
                 s.video.direct_layer = true
                 pane.direct_cutout = .Some(cutout)
                 pane.direct_place = .Some(vplace)
+                pane.direct_hud = if at.video_bar is .Some(bp) && bp.visible { .Some(bp.rect) } else { .None }
                 if geom_changed {
                     force_draw = true
                     pane.direct_frame_pending = true
                 }
-            } else if s.video.direct_layer {
+            } else if s.video.direct_layer || pane.direct_place is .Some(_) || pane.direct_cutout is .Some(_) || pane.direct_hud is .Some(_) {
                 s.video.direct_layer = false
                 pane.direct_cutout = .None
                 pane.direct_place = .None
@@ -481,11 +504,6 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
                 pane.direct_hud_only = false
                 let _ = RexSurface.clear_video_layer()
                 force_draw = true
-            }
-            if at.video_bar is .Some(bp) && bp.visible {
-                pane.direct_hud = .Some(bp.rect)
-            } else {
-                pane.direct_hud = .None
             }
         }
         let can_upload = !o.is_rex || RexSurface.ready() == .Pixels

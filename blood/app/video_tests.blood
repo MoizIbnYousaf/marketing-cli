@@ -74,11 +74,11 @@ test "video timecodes, rate cycle, quality tiers, and tick snapping behave accur
     r = next_video_rate(r); assert format_video_rate(r) == "0.5x"
     r = next_video_rate(r); assert format_video_rate(r) == "1x"
 
-    assert video_quality_for(.Native, 0) == VideoQuality { max_w: 1280, max_h: 720, max_fps: 60 }
-    assert video_quality_for(.LocalRex, 2) == VideoQuality { max_w: 960, max_h: 540, max_fps: 30 }
-    assert video_quality_for(.LocalRex, 25) == VideoQuality { max_w: 640, max_h: 360, max_fps: 15 }
-    assert video_quality_for(.RemoteRex, 5) == VideoQuality { max_w: 640, max_h: 360, max_fps: 15 }
-    assert video_quality_for(.RemoteRex, 80) == VideoQuality { max_w: 480, max_h: 270, max_fps: 10 }
+    assert video_quality_for(.Native, 0) == VideoQuality { max_w: 1280, max_h: 1280, max_fps: 60 }
+    assert video_quality_for(.LocalRex, 2) == VideoQuality { max_w: 960, max_h: 960, max_fps: 30 }
+    assert video_quality_for(.LocalRex, 25) == VideoQuality { max_w: 640, max_h: 640, max_fps: 15 }
+    assert video_quality_for(.RemoteRex, 5) == VideoQuality { max_w: 640, max_h: 640, max_fps: 15 }
+    assert video_quality_for(.RemoteRex, 80) == VideoQuality { max_w: 480, max_h: 480, max_fps: 10 }
 
     // Click within 8pt of the 4.0s tick on a 10.0s, 200pt track (tick at x=80.0).
     assert snap_mark_sec([4.0, 8.0], 10.0, 200.0, 84.0) == .Some(4.0)
@@ -480,7 +480,7 @@ test "macOS native VideoDeck decodes real silent mp4 and webm frames and fast du
         }
         VideoDeck.release_pb(pb)
 
-        // 2. Direct-to-SHM z=0 video writer via RexPane.video_frame_direct.
+        // 2. Direct-to-SHM z=0 video writer via RexPane.video_frame_direct (exact 1:1 target pixels, no c=/r=).
         provide { RexWire } {
             let rh = RexWire.open(0)
             assert rh != 0
@@ -490,6 +490,7 @@ test "macOS native VideoDeck decodes real silent mp4 and webm frames and fast du
             let vplace = RexVideoPlace { x: 80, y: 40, w: 320, h: 180 }
             let .Some(vpkt1) = rpane.video_frame_direct(rh, rsz, vplace, 100) else { assert false; return }
             assert vpkt1.body.contains("a=T,i=${REX_VIDEO_ID},p=1,z=0,") && vpkt1.body.contains("f=24,s=320,v=180,")
+            assert !vpkt1.body.contains(",c=") && !vpkt1.body.contains(",r=")
             assert !vpkt1.body.contains("o=z")
             assert vpkt1.bytes == 320 * 180 * 3
             assert rpane.accept(REX_VIDEO_ID, 1)
@@ -499,6 +500,16 @@ test "macOS native VideoDeck decodes real silent mp4 and webm frames and fast du
             let .Some(vpkt2) = rpane.video_frame_direct(rh, rsz, vplace, 200) else { assert false; return }
             assert vpkt2.body.contains("a=f,i=${REX_VIDEO_ID},r=1,X=1,x=0,y=0,") && !vpkt2.body.contains("a=T,")
             assert rpane.accept(REX_VIDEO_ID, 0)
+            RexWire.acked(rh)
+
+            // Exact vImage Lanczos-3 scaling to non-native cutout dimensions (240x135) with zero c=/r= stretch!
+            let scaled_place = RexVideoPlace { x: 84, y: 44, w: 240, h: 135 }
+            let .Some(vpkt3) = rpane.video_frame_direct(rh, rsz, scaled_place, 300) else { assert false; return }
+            assert vpkt3.body.contains("a=d,d=I,i=${REX_VIDEO_ID},q=2")
+            assert vpkt3.body.contains("a=T,i=${REX_VIDEO_ID},p=1,z=0,") && vpkt3.body.contains("f=24,s=240,v=135,")
+            assert !vpkt3.body.contains(",c=") && !vpkt3.body.contains(",r=")
+            assert vpkt3.bytes == 240 * 135 * 3
+            assert rpane.accept(REX_VIDEO_ID, 1)
             RexWire.acked(rh)
         }
 
