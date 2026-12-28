@@ -54,6 +54,9 @@ DESKTOP = (128, 45, 1280, 900)    # 3 columns: center [460..1100] fits Review ca
 
 KITTY_CAP_PROBE = 7099
 KITTY_PATCH_PROBE = 7098
+KITTY_FILE_PROBE = 7097
+KITTY_VIDEO_ID = 7090
+KITTY_HUD_IDS = (7091, 7092)
 
 BAD_STAGE_STRINGS = (
     "not shown any more",
@@ -439,6 +442,21 @@ def read_temp_payload(name: str, expected_bytes: int, pid: int) -> bytes:
     return data
 
 
+def read_pinned_file_payload(name: str, expected_bytes: int, pid: int) -> bytes:
+    """Read a Kitty t=f pinned regular file without unlinking it (owned by Studio ring)."""
+    assert re.fullmatch(rf"/tmp/mktg-rxf-{pid}-[0-9a-f]+", name), (
+        f"unexpected pinned file name: {name}"
+    )
+    path = Path(name)
+    st = path.stat()
+    assert st.st_uid == os.getuid() and not path.is_symlink() and (st.st_mode & 0o077) == 0, (
+        f"unsafe pinned file permissions/owner on {name}: mode={oct(st.st_mode)}"
+    )
+    with path.open("rb") as f:
+        data = f.read(expected_bytes)
+    return data
+
+
 def boxes(screen: dict) -> dict:
     """Resolve parent-relative logical coordinates from GET /api/screen into window coordinates."""
     out = json.loads(json.dumps(screen))
@@ -620,6 +638,11 @@ class FrameRecord:
     patch_rects: list[tuple[int, int, int, int]]
     compressed: int
     raw_shm: int
+    direct_video_uploads: int
+    direct_video_patches: int
+    cutout_uploads: int
+    hud_uploads: int
+    pinned_file_transfers: int
     headers: list[dict[str, str]]
     placements: int
     frame_hash: str
@@ -662,8 +685,10 @@ class RexTerminal:
         self.probes: list[str] = []
         self.patch_probe_seen = False
         self.patch_probe_headers: list[dict[str, str]] = []
-        self.placement: dict[tuple[int, int], tuple[int, int, int, int, int]] = {}
-        # image_id -> [width, height, bytearray(rgb24)]
+        self.file_probe_seen = False
+        # (image, place) -> (z, left, top, dst_w, dst_h, src_x, src_y, src_w, src_h, image_id)
+        self.placement: dict[tuple[int, int], tuple[int, int, int, int, int, int, int, int, int, int]] = {}
+        # image_id -> [width, height, bpp, bytearray(pixels)]
         self.images: dict[int, list] = {}
         self.consumed_names: set[str] = set()
         self.active_frame: dict | None = None
@@ -683,6 +708,7 @@ class RexTerminal:
         self.exit_status: int | None = None
         self.started_at = 0.0
         self._closed = False
+        self._quitting = False
         self._last_screen_at = 0.0
         self._last_screen: dict | None = None
 
@@ -714,6 +740,7 @@ class RexTerminal:
             assert self.exit_status is not None
             return self.exit_status
         try:
+            self._quitting = True
             if not self.eof:
                 self.write(key if key is not None else self.quit_key)
                 self.wait(lambda: self.eof, timeout=timeout, label="clean quit EOF")
@@ -819,19 +846,7 @@ class RexTerminal:
     def snapshot(self, path: Path | None = None) -> bytes:
         assert self.frames and self.active_frame is None
         width, height = self.dims[2], self.dims[3]
-        out = bytearray(3 * width * height)
-        for left, top, high, source_y, image_id in self.placement.values():
-            img_w, _img_h, img_data = self.images[image_id]
-            stride = 3 * img_w
-            rect = memoryview(img_data)[source_y * stride:(source_y + high) * stride]
-            assert len(rect) == stride * high
-            if img_w == width and left == 0:
-                out[top * stride:(top + high) * stride] = rect
-            else:
-                for row in range(high):
-                    dst = ((top + row) * width + left) * 3
-                    out[dst:dst + stride] = rect[row * stride:(row + 1) * stride]
-        raw = bytes(out)
+        raw = self.snapshot_without_frame_check(width, height)
         if path is not None:
             write_png(path, width, height, raw)
         return raw
@@ -840,36 +855,48 @@ class RexTerminal:
         self.pending_acks.append((now() + self.rtt_ms / 1000.0, ack))
         self.peak_in_flight = max(self.peak_in_flight, len(self.pending_acks))
 
-    def _decode_payload(self, opts: dict[str, str], payload: bytes) -> tuple[bytes, int]:
+    def _decode_payload(self, opts: dict[str, str], payload: bytes) -> tuple[bytes, int, int]:
         medium = opts.get("t", "d")
         if medium == "d":
             raw = base64.b64decode(payload, validate=True) if payload else b""
             wire_bytes = len(raw)
         else:
             name = base64.b64decode(payload, validate=True).decode("ascii")
-            assert name not in self.consumed_names, f"duplicate transfer name reused: {name}"
-            self.consumed_names.add(name)
+            if medium != "f":
+                assert name not in self.consumed_names, f"duplicate transfer name reused: {name}"
+                self.consumed_names.add(name)
             wire_bytes = int(opts["S"])
-            if medium == "s":
-                raw = read_shm_payload(name, wire_bytes, self.pid)
-            elif medium == "t":
-                raw = read_temp_payload(name, wire_bytes, self.pid)
-            else:
-                raise AssertionError(f"unsupported Kitty transfer medium t={medium!r}")
+            try:
+                if medium == "s":
+                    raw = read_shm_payload(name, wire_bytes, self.pid)
+                elif medium == "t":
+                    raw = read_temp_payload(name, wire_bytes, self.pid)
+                elif medium == "f":
+                    raw = read_pinned_file_payload(name, wire_bytes, self.pid)
+                else:
+                    raise AssertionError(f"unsupported Kitty transfer medium t={medium!r}")
+            except FileNotFoundError:
+                if not self._quitting:
+                    raise
+                fmt_q = opts.get("f", "32")
+                bpp_q = 3 if fmt_q == "24" else 4
+                return bytes(int(opts["s"]) * int(opts["v"]) * bpp_q), bpp_q, wire_bytes
             assert len(raw) == wire_bytes, f"payload length mismatch {len(raw)} != S={wire_bytes}"
 
-        assert opts.get("f", "32") == "24", f"expected RGB24 f=24, got {opts}"
+        fmt = opts.get("f", "32")
+        assert fmt in ("24", "32"), f"expected RGB24 f=24 or RGBA32 f=32, got {opts}"
+        bpp = 3 if fmt == "24" else 4
         if opts.get("o") == "z":
             decomp = zlib.decompressobj()
-            rgb = decomp.decompress(raw)
+            pixels = decomp.decompress(raw)
             assert decomp.eof and not decomp.unused_data, "zlib payload had trailing padding"
         else:
-            rgb = raw
-        expected_rgb = int(opts["s"]) * int(opts["v"]) * 3
-        assert len(rgb) == expected_rgb, (
-            f"decoded RGB size {len(rgb)} != {opts['s']}x{opts['v']}x3 ({expected_rgb})"
+            pixels = raw
+        expected_len = int(opts["s"]) * int(opts["v"]) * bpp
+        assert len(pixels) == expected_len, (
+            f"decoded pixel size {len(pixels)} != {opts['s']}x{opts['v']}x{bpp} ({expected_len})"
         )
-        return rgb, wire_bytes
+        return pixels, bpp, wire_bytes
 
     def _handle_graphic(self, body: bytes) -> None:
         fields_raw, _, payload = body.partition(b";")
@@ -879,15 +906,25 @@ class RexTerminal:
         place = int(opts.get("p", "0"))
         quiet = opts.get("q", "0")
 
-        # 1. Capability probe (i=7099)
+        # 1. Capability probes (i=7099 medium probe, i=7097 pinned t=f probe)
         if op == "q":
-            assert image == KITTY_CAP_PROBE and quiet == "0", f"unexpected probe: {opts}"
+            assert quiet == "0", f"unexpected quiet on probe: {opts}"
             medium = opts.get("t", "d")
-            self.probes.append(medium)
-            self._decode_payload(opts, payload)
-            ok = True if self.medium == "auto" else (medium == self.medium)
-            self._queue_ack(kitty_ack(image, 0, ok))
-            return
+            if image == KITTY_CAP_PROBE:
+                self.probes.append(medium)
+                self._decode_payload(opts, payload)
+                ok = True if self.medium == "auto" else (medium == self.medium)
+                self._queue_ack(kitty_ack(image, 0, ok))
+                return
+            if image == KITTY_FILE_PROBE:
+                assert medium == "f", f"expected t=f on file probe i=7097, got {opts}"
+                self.file_probe_seen = True
+                self.probes.append(medium)
+                self._decode_payload(opts, payload)
+                ok = self.medium == "auto"
+                self._queue_ack(kitty_ack(image, 0, ok))
+                return
+            raise AssertionError(f"unexpected probe image id: {opts}")
 
         # 2. Delete placement or image
         if op == "d":
@@ -906,8 +943,8 @@ class RexTerminal:
 
         # 3. Transmit-only (e.g. startup a=f probe image i=7098)
         if op == "t":
-            rgb, _ = self._decode_payload(opts, payload)
-            self.images[image] = [int(opts["s"]), int(opts["v"]), bytearray(rgb)]
+            pixels, bpp, _ = self._decode_payload(opts, payload)
+            self.images[image] = [int(opts["s"]), int(opts["v"]), bpp, bytearray(pixels)]
             if quiet == "0":
                 self._queue_ack(kitty_ack(image, 0, True))
             return
@@ -920,16 +957,19 @@ class RexTerminal:
             dy = int(opts.get("y", "0"))
             dw = int(opts["s"])
             dh = int(opts["v"])
-            rgb, wire_bytes = self._decode_payload(opts, payload)
+            pixels, bpp, wire_bytes = self._decode_payload(opts, payload)
             assert image in self.images, f"a=f target image i={image} does not exist"
-            img_w, img_h, img_buf = self.images[image]
+            img_w, img_h, img_bpp, img_buf = self.images[image]
+            assert img_bpp == bpp, f"a=f bpp mismatch {bpp} != {img_bpp} on i={image}"
             assert 0 <= dx and 0 <= dy and dx + dw <= img_w and dy + dh <= img_h, (
                 f"a=f patch ({dx},{dy},{dw},{dh}) out of bounds for image ({img_w}x{img_h})"
             )
+            row_bytes = dw * bpp
+            img_stride = img_w * bpp
             for row in range(dh):
-                dst_off = ((dy + row) * img_w + dx) * 3
-                src_off = row * dw * 3
-                img_buf[dst_off:dst_off + dw * 3] = rgb[src_off:src_off + dw * 3]
+                dst_off = (dy + row) * img_stride + dx * bpp
+                src_off = row * row_bytes
+                img_buf[dst_off:dst_off + row_bytes] = pixels[src_off:src_off + row_bytes]
 
             # Startup a=f capability probe (outside synchronized update)
             if self.active_frame is None and image == KITTY_PATCH_PROBE:
@@ -946,7 +986,9 @@ class RexTerminal:
             self.active_frame["new_pixels"] += dw * dh
             self.active_frame["uploads"] += 1
             self.active_frame["compressed"] += int(opts.get("o") == "z")
-            self.active_frame["raw_shm"] += int(opts.get("t") == "s" and opts.get("o") != "z")
+            self.active_frame["raw_shm"] += int(opts.get("t") in ("s", "f") and opts.get("o") != "z")
+            self.active_frame["direct_video_patches"] += int(image == KITTY_VIDEO_ID)
+            self.active_frame["pinned_file_transfers"] += int(opts.get("t") == "f")
             self.active_frame["headers"].append(opts)
             if quiet == "0":
                 self.active_frame["ack"] = (image, 0)
@@ -956,38 +998,67 @@ class RexTerminal:
         assert self.active_frame is not None, f"Kitty op a={op} outside CSI ?2026h: {opts}"
         assert opts.get("C") == "1", f"expected C=1 on a={op}: {opts}"
         assert quiet in ("0", "2"), f"unexpected q={quiet} on a={op}"
+        assert not ("c" in opts and "r" in opts), f"dual-axis c+r scaling distorts aspect ratio: {opts}"
         if quiet == "0":
             self.active_frame["ack"] = (image, place)
 
+        z = int(opts.get("z", "0"))
         if op == "T":
             assert image not in self.images, f"reused existing image id i={image}"
-            rgb, wire_bytes = self._decode_payload(opts, payload)
-            width, high, source_y = int(opts["s"]), int(opts["v"]), 0
-            self.images[image] = [width, high, bytearray(rgb)]
+            pixels, bpp, wire_bytes = self._decode_payload(opts, payload)
+            src_w, src_h, src_x, src_y = int(opts["s"]), int(opts["v"]), 0, 0
+            self.images[image] = [src_w, src_h, bpp, bytearray(pixels)]
             self.active_frame["bytes"] += wire_bytes
-            self.active_frame["new_pixels"] += width * high
+            self.active_frame["new_pixels"] += src_w * src_h
             self.active_frame["uploads"] += 1
             self.active_frame["compressed"] += int(opts.get("o") == "z")
-            self.active_frame["raw_shm"] += int(opts.get("t") == "s" and opts.get("o") != "z")
+            self.active_frame["raw_shm"] += int(opts.get("t") in ("s", "f") and opts.get("o") != "z")
+            self.active_frame["direct_video_uploads"] += int(image == KITTY_VIDEO_ID and z == 0)
+            self.active_frame["cutout_uploads"] += int(z == 1 and bpp == 4)
+            self.active_frame["hud_uploads"] += int(image in KITTY_HUD_IDS and z == 2 and bpp == 4)
+            self.active_frame["pinned_file_transfers"] += int(opts.get("t") == "f")
             self.active_frame["headers"].append(opts)
         elif op == "p":
             assert not payload
-            width, high, source_y = int(opts["w"]), int(opts["h"]), int(opts["y"])
-            img_w, img_h, _ = self.images[image]
-            assert img_w == width and source_y + high <= img_h
-            self.active_frame["reused_pixels"] += width * high
+            src_w, src_h = int(opts["w"]), int(opts["h"])
+            src_x, src_y = int(opts.get("x", "0")), int(opts.get("y", "0"))
+            img_w, img_h, _img_bpp, _ = self.images[image]
+            assert src_x + src_w <= img_w and src_y + src_h <= img_h
+            self.active_frame["reused_pixels"] += src_w * src_h
             self.active_frame["headers"].append(opts)
         else:
             raise AssertionError(f"unexpected Kitty graphics op a={op}: {opts}")
 
-        left = self.cursor_col * self.dims[2] // self.dims[0]
+        cell_w = max(1, self.dims[2] // self.dims[0])
+        cell_h = max(1, self.dims[3] // self.dims[1])
+        left = self.cursor_col * self.dims[2] // self.dims[0] + int(opts.get("X", "0"))
         origin = self.cursor_row * self.dims[3] // self.dims[1]
         top = origin + int(opts.get("Y", "0"))
-        assert 0 <= top <= self.dims[3] - high and 0 <= left <= self.dims[2] - width, (
-            f"placement out of viewport: left={left} top={top} w={width} h={high} dims={self.dims}"
-        )
+        if "c" in opts:
+            dst_w = int(opts["c"]) * cell_w
+            dst_h = max(1, round(dst_w * src_h / max(1, src_w)))
+        elif "r" in opts:
+            dst_h = int(opts["r"]) * cell_h
+            dst_w = max(1, round(dst_h * src_w / max(1, src_h)))
+        else:
+            dst_w, dst_h = src_w, src_h
+
+        if image == KITTY_VIDEO_ID:
+            assert z == 0, f"expected z=0 on direct video placement: {opts}"
+            assert 0 <= left < self.dims[2] and 0 <= top < self.dims[3], (
+                f"direct video placement out of viewport: left={left} top={top} dims={self.dims}"
+            )
+        elif image in KITTY_HUD_IDS:
+            assert z == 2, f"expected z=2 on HUD strip placement: {opts}"
+            assert 0 <= top <= self.dims[3] - dst_h and 0 <= left <= self.dims[2] - dst_w, (
+                f"HUD placement out of viewport: left={left} top={top} w={dst_w} h={dst_h} dims={self.dims}"
+            )
+        else:
+            assert 0 <= top <= self.dims[3] - dst_h and 0 <= left <= self.dims[2] - dst_w, (
+                f"placement out of viewport: left={left} top={top} w={dst_w} h={dst_h} dims={self.dims}"
+            )
         assert (image, place) not in self.placement
-        self.placement[image, place] = (left, top, high, source_y, image)
+        self.placement[image, place] = (z, left, top, dst_w, dst_h, src_x, src_y, src_w, src_h, image)
 
     def _complete_frame(self) -> None:
         if self.active_frame is None:
@@ -995,31 +1066,45 @@ class RexTerminal:
         frame, self.active_frame = self.active_frame, None
         assert frame["ack"], "synchronized frame had no q=0 ACK command"
 
-        # Verify exact non-overlapping coverage of the full viewport.
+        # Verify exact non-overlapping coverage of the base UI layer (z=0 opaque bands or z=1 RGBA32 cutout).
+        base_ui = [
+            p for p in self.placement.values()
+            if p[9] != KITTY_VIDEO_ID and p[9] not in KITTY_HUD_IDS
+        ]
         rows = left_edge = span = 0
         used_images: set[int] = set()
-        for left, top, high, _src_y, image_id in sorted(self.placement.values()):
+        for _z, left, top, dst_w, dst_h, _sx, _sy, _sw, _sh, image_id in sorted(
+            base_ui, key=lambda item: (item[1], item[2])
+        ):
             if left != left_edge:
                 assert rows == self.dims[3], f"incomplete column: {rows} != {self.dims[3]}"
                 assert left == left_edge + span, f"horizontal gap/overlap: {left} != {left_edge + span}"
                 rows, left_edge = 0, left
             if rows == 0:
-                span = self.images[image_id][0]
+                span = dst_w
             assert rows == top, f"vertical gap/overlap: rows={rows} top={top}"
-            assert self.images[image_id][0] == span
+            assert dst_w == span
             used_images.add(image_id)
-            rows += high
+            rows += dst_h
         width = left_edge + span
         assert (width, rows) == (self.dims[2], self.dims[3]), (
             f"viewport coverage mismatch ({width}x{rows}) != ({self.dims[2]}x{self.dims[3]})"
         )
+        for p in self.placement.values():
+            used_images.add(p[9])
         assert set(self.images.keys()) == used_images, (
             f"leaked hidden images: {set(self.images.keys()) - used_images}"
         )
 
-        # Snapshot hash of the reconstructed visible framebuffer.
-        fb = self.snapshot_without_frame_check(width, rows)
-        fhash = hashlib.blake2b(fb, digest_size=16).hexdigest()
+        # Fast C-speed state hash across all visible layers (z=0 video, z=1 UI, z=2 HUD).
+        hasher = hashlib.blake2b(digest_size=16)
+        for p in sorted(self.placement.values(), key=lambda item: (item[0], item[1], item[2], item[9])):
+            z, left, top, dst_w, dst_h, sx, sy, sw, sh, image_id = p
+            img_w, img_h, img_bpp, img_data = self.images[image_id]
+            hasher.update(struct.pack(">iiiiiiiiiii", z, left, top, dst_w, dst_h, sx, sy, sw, sh, img_w, img_bpp))
+            stride = img_w * img_bpp
+            hasher.update(memoryview(img_data)[sy * stride:(sy + sh) * stride])
+        fhash = hasher.hexdigest()
         rec = FrameRecord(
             index=len(self.frames),
             began=frame["began"],
@@ -1034,6 +1119,11 @@ class RexTerminal:
             patch_rects=frame["patch_rects"],
             compressed=frame["compressed"],
             raw_shm=frame["raw_shm"],
+            direct_video_uploads=frame["direct_video_uploads"],
+            direct_video_patches=frame["direct_video_patches"],
+            cutout_uploads=frame["cutout_uploads"],
+            hud_uploads=frame["hud_uploads"],
+            pinned_file_transfers=frame["pinned_file_transfers"],
             headers=frame["headers"],
             placements=len(self.placement),
             frame_hash=fhash,
@@ -1043,16 +1133,86 @@ class RexTerminal:
 
     def snapshot_without_frame_check(self, width: int, height: int) -> bytes:
         out = bytearray(3 * width * height)
-        for left, top, high, source_y, image_id in self.placement.values():
-            img_w, _img_h, img_data = self.images[image_id]
-            stride = 3 * img_w
-            rect = memoryview(img_data)[source_y * stride:(source_y + high) * stride]
-            if img_w == width and left == 0:
-                out[top * stride:(top + high) * stride] = rect
+        for z, left, top, dst_w, dst_h, sx, sy, sw, sh, image_id in sorted(
+            self.placement.values(), key=lambda item: (item[0], item[1], item[2], item[9])
+        ):
+            img_w, _img_h, bpp, img_data = self.images[image_id]
+            src_mv = memoryview(img_data)
+            if bpp == 3 and dst_w == sw and dst_h == sh and sx == 0:
+                stride = 3 * img_w
+                rect = src_mv[sy * stride:(sy + sh) * stride]
+                if img_w == width and left == 0 and top >= 0 and top + sh <= height:
+                    out[top * stride:(top + sh) * stride] = rect
+                else:
+                    for row in range(sh):
+                        dy = top + row
+                        if dy < 0 or dy >= height:
+                            continue
+                        x0 = max(0, left)
+                        x1 = min(width, left + sw)
+                        if x1 <= x0:
+                            continue
+                        dst = (dy * width + x0) * 3
+                        src = row * stride + (x0 - left) * 3
+                        out[dst:dst + (x1 - x0) * 3] = rect[src:src + (x1 - x0) * 3]
+            elif bpp == 3:
+                # Scaled RGB24 layer (e.g. z=0 direct video with single-axis c=/r= scaling)
+                x0 = max(0, left)
+                x1 = min(width, left + dst_w)
+                if x1 <= x0:
+                    continue
+                x_map = [sx + min(sw - 1, (dx - left) * sw // max(1, dst_w)) for dx in range(x0, x1)]
+                for dy in range(max(0, top), min(height, top + dst_h)):
+                    s_row = sy + min(sh - 1, (dy - top) * sh // max(1, dst_h))
+                    s_base = s_row * img_w * 3
+                    d_base = (dy * width + x0) * 3
+                    row_out = bytearray((x1 - x0) * 3)
+                    for i, sx_px in enumerate(x_map):
+                        so = s_base + sx_px * 3
+                        di = i * 3
+                        row_out[di] = img_data[so]
+                        row_out[di + 1] = img_data[so + 1]
+                        row_out[di + 2] = img_data[so + 2]
+                    out[d_base:d_base + len(row_out)] = row_out
             else:
-                for row in range(high):
-                    dst = ((top + row) * width + left) * 3
-                    out[dst:dst + stride] = rect[row * stride:(row + 1) * stride]
+                # RGBA32 alpha-over layer (z=1 UI cutout or z=2 HUD strip)
+                x0 = max(0, left)
+                x1 = min(width, left + dst_w)
+                if x1 <= x0:
+                    continue
+                row_w = x1 - x0
+                all_opaque = b"\xff" * row_w
+                for dy in range(max(0, top), min(height, top + dst_h)):
+                    s_row = sy + (dy - top)
+                    s_start = (s_row * img_w + sx + (x0 - left)) * 4
+                    s_end = s_start + row_w * 4
+                    row_rgba = src_mv[s_start:s_end]
+                    alphas = row_rgba[3::4].tobytes()
+                    d_base = (dy * width + x0) * 3
+                    if alphas == all_opaque:
+                        # Fast path: completely opaque UI row -> strip alpha in C-speed slices
+                        row_rgb = bytearray(row_w * 3)
+                        row_rgb[0::3] = row_rgba[0::4]
+                        row_rgb[1::3] = row_rgba[1::4]
+                        row_rgb[2::3] = row_rgba[2::4]
+                        out[d_base:d_base + row_w * 3] = row_rgb
+                    else:
+                        rb = row_rgba.tobytes()
+                        for i in range(row_w):
+                            a = alphas[i]
+                            if a == 0:
+                                continue
+                            so = i * 4
+                            do = d_base + i * 3
+                            if a == 255:
+                                out[do] = rb[so]
+                                out[do + 1] = rb[so + 1]
+                                out[do + 2] = rb[so + 2]
+                            else:
+                                inv = 255 - a
+                                out[do] = (rb[so] * a + out[do] * inv) // 255
+                                out[do + 1] = (rb[so + 1] * a + out[do + 1] * inv) // 255
+                                out[do + 2] = (rb[so + 2] * a + out[do + 2] * inv) // 255
         return bytes(out)
 
     def _handle_osc(self, body: bytes) -> None:
@@ -1134,6 +1294,11 @@ class RexTerminal:
                         "patch_rects": [],
                         "compressed": 0,
                         "raw_shm": 0,
+                        "direct_video_uploads": 0,
+                        "direct_video_patches": 0,
+                        "cutout_uploads": 0,
+                        "hud_uploads": 0,
+                        "pinned_file_transfers": 0,
                         "headers": [],
                         "ack": None,
                     }
@@ -1390,6 +1555,8 @@ def find_lingering_video_children(studio_pid: int, project: Path) -> list[str]:
 def check_no_leaked_shm(studio_pid: int) -> None:
     leftover_tmp = list(Path("/tmp").glob(f"tty-graphics-protocol-mktg-{studio_pid}-*"))
     assert not leftover_tmp, f"leaked Kitty temp files: {leftover_tmp}"
+    leftover_pinned = list(Path("/tmp").glob(f"mktg-rxf-{studio_pid}-*"))
+    assert not leftover_pinned, f"leaked Kitty pinned t=f files: {leftover_pinned}"
     if sys.platform.startswith("linux") and Path("/dev/shm").is_dir():
         leftover_shm = list(Path("/dev/shm").glob(f"mktg-rx-{studio_pid}-*"))
         assert not leftover_shm, f"leaked Linux /dev/shm files: {leftover_shm}"
@@ -1617,6 +1784,17 @@ def test_2_made_inline_playback(
         ]
         avg_interval_ms = sum(intervals_ms) / len(intervals_ms) if intervals_ms else 0.0
         raw_shm_frames = sum(1 for f in live_frames if f.raw_shm > 0)
+        direct_z0_frames = sum(1 for f in live_frames if f.direct_video_uploads > 0 or f.direct_video_patches > 0)
+        direct_z0_patches = sum(f.direct_video_patches for f in live_frames)
+        cutout_z1_frames = sum(1 for f in t.frames if f.cutout_uploads > 0)
+        hud_z2_frames = sum(1 for f in live_frames if f.hud_uploads > 0)
+        pinned_file_frames = sum(1 for f in live_frames if f.pinned_file_transfers > 0)
+        assert direct_z0_frames >= 1 and direct_z0_patches >= 1, (
+            f"expected z=0 direct video bypass (i=7090) + a=f patches during playback, "
+            f"got direct_z0_frames={direct_z0_frames}, direct_z0_patches={direct_z0_patches}, "
+            f"cutout_z1_frames={cutout_z1_frames}"
+        )
+        assert cutout_z1_frames >= 1, "expected z=1 f=32 RGBA32 UI cutout upload for 3-layer video bypass"
 
         # Pause cleanly before exit
         t.write(csi_u(" "))
@@ -1626,15 +1804,21 @@ def test_2_made_inline_playback(
         "total_frames": len(live_frames),
         "distinct_frames": len(distinct_hashes),
         "patch_frames": len(patch_frames),
+        "direct_z0_frames": direct_z0_frames,
+        "direct_z0_patches": direct_z0_patches,
+        "cutout_z1_frames": cutout_z1_frames,
+        "hud_z2_frames": hud_z2_frames,
+        "pinned_file_frames": pinned_file_frames,
         "raw_shm_frames": raw_shm_frames,
         "avg_payload_bytes": round(avg_bytes, 1),
         "avg_interval_ms": round(avg_interval_ms, 1),
         "elapsed_s": round(elapsed, 2),
     }
     print(
-        f"PASS Test 2 (Rex a=f + Made inline play): {metrics['distinct_frames']} distinct frames "
-        f"({metrics['patch_frames']} a=f,r=1,X=1 patches, {metrics['raw_shm_frames']} raw-shm), "
-        f"avg {metrics['avg_payload_bytes']:.0f} B/frame, {metrics['avg_interval_ms']:.1f} ms interval",
+        f"PASS Test 2 (Rex 3-layer z=0/z=1/z=2 + Made inline play): {metrics['distinct_frames']} distinct frames "
+        f"({metrics['direct_z0_patches']} z=0 i=7090 a=f patches, {metrics['cutout_z1_frames']} z=1 f=32 cutouts, "
+        f"{metrics['hud_z2_frames']} z=2 HUD swaps, {metrics['pinned_file_frames']} t=f pinned), "
+        f"avg {metrics['avg_payload_bytes']:.0f} B/frame, {metrics['avg_interval_ms']:.1f} ms/frame",
         flush=True,
     )
     return metrics

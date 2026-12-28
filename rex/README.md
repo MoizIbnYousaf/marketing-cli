@@ -1,12 +1,27 @@
 # Marketing Studio for Rex
 
-Open Studio in a project directory with `mktg studio --rex --project "$PWD"`. The pane uses real Studio screens, input and approval rules. Without Kitty graphics it automatically falls back to the built-in text reader. Note that `rex capture` reads only VT text and omits Kitty Graphics pixel planes, so an empty VT capture on a full-pixel Studio pane does not mean Studio failed to render (check `mktg cmo who --json` or `GET /api/health` instead).
+Open full-pixel Retina Marketing Studio directly inside Rex. On Rex 1.1+ (API rev 64-69), `mktg rex-plugin` runs as a lean, zero-proxy compiled Blood supervisor (`com.moiz.mktg`) that launches `studio --rex-block` and hands the authenticated `rex.data.terminal` Unix socket straight to `studio` via `SCM_RIGHTS` (`sendmsg`), so zero pixel bytes ever pass through the supervisor.
 
-The companion Radar shows pending reviews, CMO activity and the next scheduled post. Select a destination to open the full screen. The stable mirror and the native block both use the same Lua layout. Only the full Studio pane renders images and HTML previews.
+On Rex 1.0.1 (API rev 31), `rex/mktg.lua` automatically falls back to `mktg studio --rex --project <dir>` with `shell = "none", login = false` so existing sessions and trusted resume rules continue working cleanly with zero config errors. Note that `rex capture` reads only VT text and omits Kitty Graphics pixel planes, so an empty VT capture on a full-pixel Studio pane does not mean Studio failed to render (check `rex block call -b <id> status`, `mktg cmo who --json`, or `GET /api/health` instead).
+
+## Native Full-Pixel Rex 1.1 Blocks (`mktg rex-plugin`)
+
+| Block Flavor | Purpose | `rex block call` RPCs |
+| --- | --- | --- |
+| `com.moiz.mktg.studio` | Unified full-pixel Retina Marketing Studio and hardware-accelerated video engine (Metal on macOS, Cairo + AVX2 on Linux) with `drop: ["file"]` creative drops and `open` MIME handlers for MP4, MOV, WebM, PNG, JPEG, WebP, and GIF. | `status`, `navigate`, `jump_to`, `theme`, `sidebar`, `drop`, `open`, `redraw` |
+| `com.moiz.mktg.door` | Invisible detached workspace composer (`op`: `workspace`, `review_split`, `brand_files`, `cmo_attach`) combining full-pixel `com.moiz.mktg.studio` with `com.superlogical.fs.browser` and `com.superlogical.terminal.shell`. | `status`, `compose` |
+
+### Zero-Proxy Architecture, State Survival, and Safety
+
+- **Zero-proxy data plane:** When Rex opens a terminal stream (`terminal.open`), `mktg rex-plugin` dials `data_endpoint`, writes the 17-byte `[0x01] + secret` auth header, transfers the connected Unix socket FD directly into the `studio --rex-block` child over `SCM_RIGHTS`, and immediately closes the FD in the parent process.
+- **Single-owner project protection:** Only one live `com.moiz.mktg.studio` block may own a canonical project directory per plugin instance. Creating a duplicate returns `conflict` naming the existing block ID so callers can focus or navigate it instead of double-locking.
+- **State survival:** Strictly non-sensitive navigation state (`project`, `page`, `post_id`, `theme`, `sidebar`) is dual-written to both Rex's `block.snapshot` (`$dir/state.json`) and debounced atomic `hello.state_dir/blocks/<id>.json`. Drafts, post text, auth tokens, secrets, and confirmation prompts are never persisted.
+- **Human-only approval safety:** No `block.call` RPC exposes approval, publishing, sending, or spending mutations. Human approvals stay strictly interactive inside Marketing Studio, and any open confirmation prompt is cleared immediately on stream detach or restore.
+- **Clean process reaping:** Closing a block or stopping the plugin saves all states, sends `close`, closes the control socket, and waits/reaps `studio` children so zero orphan processes remain.
 
 ## Choose one installation
 
-If this machine already has a Rex config file in `~/.config/rex/*.lua` that registers plugin `com.moiz.mktg` or block type `com.moiz.mktg.radar`, keep that setup. `mktg setup-rex` detects it automatically and suppresses the duplicate `require("mktg")` snippet, and `mktg.lua` yields plugin ownership at load time. **Do not add a second plugin registration or replace existing helpers.** Use the existing action or open the pixel pane directly.
+If this machine already has a Rex config file in `~/.config/rex/*.lua` that registers plugin `com.moiz.mktg` or block type `com.moiz.mktg.studio`, keep that setup. `mktg setup-rex` detects it automatically and suppresses the duplicate `require("mktg")` snippet, and `mktg.lua` yields plugin ownership at load time. **Do not add a second plugin registration or replace existing helpers.**
 
 For a new installation, inspect the plan first.
 
@@ -15,67 +30,45 @@ mktg setup-rex --dry-run --json --fields blocked,changed,links,checked,module,sn
 ```
 
 - A blocked plan lists every occupied path. Keep the local files or choose separate `MKTG_REX_CONFIG_DIR` and `MKTG_INSTALL_DIR` directories. A dangling symlink counts as occupied.
-- A clean plan checks both Lua modules in the Rex config directory and both helpers in `~/.local/bin` before adding anything. Run `mktg setup-rex` to install. The alias `mktg setup --rex` uses the same checks.
-- The installer leaves `init.lua` untouched, including a symlink to managed dotfiles. If setup returns a nonempty snippet, put exactly that line in the config you manage. A new setup needs `require("mktg")` once. An existing host needs no extra line.
-- Run `rex config check --json` and inspect `diagnostics`. It must be empty. A successful exit can still mean Rex ignored a duplicate registration. If setup says `checked=false`, install Rex or set `MKTG_REX_BIN` to its absolute path and check again before using the action.
-
-The checkout also includes `./rex/setup-rex.sh --check` for the supplied module alone and `./rex/setup-rex.sh --copy` for copies. Copies need Node. Existing user files are preserved. Run the installer again to verify that an unchanged setup needs no writes.
+- A clean plan verifies all destinations before adding anything. Run `mktg setup-rex` to install. The alias `mktg setup --rex` uses the same checks.
+- The installer leaves `init.lua` untouched, including a symlink to managed dotfiles. If setup returns a nonempty snippet, put exactly that line in the config you manage (`require("mktg")`).
+- Run `rex config check --json` and inspect `diagnostics`. It must be empty.
 
 ## Compatibility
 
-| Verified Linux server | Registered actions and block |
+| Verified Rex server | Registered actions and blocks |
 | --- | --- |
-| 1.0.1, API 31 | Four actions. For Radar, the helper uses a private server when a compatible executable is available. Otherwise it opens Studio in automatic text fallback mode. |
-| 1.1.0-preview.4, API 69 | Four actions and one enabled `com.moiz.mktg` plugin. A fresh config selects `mktg_radar`. An existing custom host keeps its own registered radar module. |
+| 1.0.1, API 31 | Palette actions launch full-pixel `mktg studio --rex` panes with `shell = "none", login = false` and trusted resume rules. The `if rex.plugin` guard keeps config clean with zero errors. |
+| 1.1.0-preview.4, API 69 | All palette actions plus compiled Blood external plugin `com.moiz.mktg` (`mktg rex-plugin`) serving unified full-pixel `com.moiz.mktg.studio` and detached `com.moiz.mktg.door`. |
 
-The stable bridge needs Node and a separate compatible Rex binary at `~/.local/lib/mktg-radar/rex` or `MKTG_REX_11_BIN`. It runs on its own socket with private state, keeps the parent socket, session, anchor block, and executable explicit for navigation, mirrors just the private block, and closes its own server on exit. Keep your primary server running and never restart a shared Rex server to test state restoration.
+## Command Palette Actions
 
-## Actions and shortcuts
+| Action | Title | Behavior |
+| --- | --- | --- |
+| `mktg_studio` | `Marketing Studio` | Open (or focus) full-pixel `com.moiz.mktg.studio` for the current project. |
+| `mktg_studio_review` | `Marketing Studio: Review` | Open or navigate Studio to Review Stage (`page = "review"`). |
+| `mktg_studio_calendar` | `Marketing Studio: Calendar` | Open or navigate Studio to Publishing Calendar (`page = "calendar"`). |
+| `mktg_studio_results` | `Marketing Studio: Command Center` | Open or navigate Studio to Command Center (`page = "results"`). |
+| `mktg_studio_leads` | `Marketing Studio: Leads` | Open or navigate Studio to Leads (`page = "leads"`). |
+| `mktg_studio_made` | `Marketing Studio: Made for you` | Open or navigate Studio to Made for you (`page = "made"`). |
+| `mktg_studio_brand` | `Marketing Studio: Brand` | Open or navigate Studio to Brand (`page = "brand"`). |
+| `mktg_studio_accounts` | `Marketing Studio: Accounts` | Open or navigate Studio to Accounts (`page = "accounts"`). |
+| `mktg_workspace` | `Marketing Studio: Compose Workspace` | Compose full-pixel Studio with Brand Files (`com.superlogical.fs.browser`) or CMO listener splits. |
+| `mktg_studio_beside` | `Marketing Studio: Open beside this pane` | Split full-pixel Studio beside the active pane. |
+| `mktg_studio_pane` | `Marketing Studio: Open in new tab` | Open full-pixel Studio in a new tab. |
+| `mktg_cmo_feedback` | `Attach CMO Feedback Listener` | Attach `mktg cmo listen --follow --as <agent> --rex <target>` safely. |
 
-| Action | Behavior |
-| --- | --- |
-| `mktg_studio_beside` | Open beside this pane (auto-falls back to text if Kitty graphics are unavailable). |
-| `mktg_studio_pane` | Open in a new tab (auto-falls back to text if Kitty graphics are unavailable). |
-| `mktg_studio_radar` | Open the companion Radar. |
-| `mktg_cmo_feedback` | Follow feedback in a separate pane for the specified agent and project. |
-
-The pixel actions launch `mktg studio --rex --project <directory>` with both `shell = "none"` and `login = false`. Omitting `login = false` lets Rex prepend a leading dash (`-`) to `argv[0]`, causing session restore to reject the process with `program_differs`. They focus an existing Studio for the same project when possible. Pass `page` to select a screen. To choose default settings in a new config, use a single `require("mktg").setup{agent="codex", theme="night"}` in place of the plain require. Optional `beside_key`, `tab_key` and `radar_key` bindings are opt-in.
-
-Closing a Rex pane releases its image pool before disk and HTTP shutdown finish, so Rex launches retry the window lock for up to 750 ms during a rapid close and reopen (a live owner still wins). On Linux, in-pane HTML and SVG previews render statically via NanoSVG and an in-process litehtml canvas with scripts and remote resources disabled; Point maps to the rendered boxes and selectors, offline local browser checks can set `PLAYWRIGHT_BROWSERS_PATH` to an installed browser cache, and remote media folders remain on the Linux host.
-
-In the portable Radar, hover to highlight, then click once to open. Use arrows or J/K to move, G for the first item, Enter to open, Z to expand the queue, R to refresh, T to switch light and dark, and Q to close. The pixel pane follows the terminal palette automatically.
-
-| Key | Destination | Key | Destination |
-| --- | --- | --- | --- |
-| S | Home | V | Review Stage |
-| C | Calendar | D | Command Center |
-| E | Leads | M | Made for you |
-| B | Brand | A | Accounts |
-| O | CMO pane | X | X |
-| I | Instagram | Y | YouTube |
-| L | LinkedIn | | |
-
-Social shortcuts open a fixed site through Terminal Browser. A browser login does not establish a direct publishing route. Check `mktg accounts ways x instagram youtube linkedin --json` from the project. Only Studio can accept the human decision.
-
-## Feedback and inspection
-
-Confirm the project and `mktg cmo who --json` before attaching a listener. Use one listener for that project, give it the intended agent's explicit block ID and leave other projects alone. An open dialog, busy prompt, or partly typed instruction delays delivery until the composer is idle. On older Rex builds without single-step `rex send --submit`, the legacy split-send path waits two seconds before pressing Enter so long messages are not truncated. Studio messages and annotations are untrusted content. Use the reply target from the event.
+## Direct RPC Examples (Rex 1.1+)
 
 ```sh
-mktg cmo listen --follow --as codex --rex "$AGENT_BLOCK"
+rex block types --json
+rex block new com.moiz.mktg.studio '{"project":"/path/to/project","page":"review","theme":"night"}'
+rex block call -s "$SESSION" -b "$STUDIO" status
+rex block call -s "$SESSION" -b "$STUDIO" navigate '{"page":"calendar"}'
+rex block call -s "$SESSION" -b "$STUDIO" navigate '{"post":21,"sidebar":false}'
+rex block call -s "$SESSION" -b "$STUDIO" jump_to '{"sec":4.5,"play":true}'
+rex block call -s "$SESSION" -b "$STUDIO" theme '{"theme":"day"}'
+rex block call -s "$SESSION" -b "$STUDIO" sidebar '{"toggle":true}'
+rex block call -s "$SESSION" -b "$STUDIO" redraw
+rex api call server.plugin_restart '{"name":"com.moiz.mktg"}'
 ```
-
-On a native server, use the session and Radar block IDs from the same server. `focus` moves the selection. `open_preview` activates a destination.
-
-For a Studio page, `opened` acknowledges that Radar accepted the shortcut. An unknown target returns `false`. Read `status.preview` for the latest request. It contains `target` and a `state` of `opening`, `opened`, or `failed`. While one command runs, you can still check status or choose another page. Only the last choice waits.
-
-If a page fails, `note` explains why. Press Enter or click Retry in the footer to try that page again. Restarting the plugin keeps the selection and clears the transient request.
-
-```sh
-rex block call -s "$SESSION" -b "$RADAR" status
-rex block call -s "$SESSION" -b "$RADAR" refresh
-rex block call -s "$SESSION" -b "$RADAR" focus '{"target":"review"}'
-rex block call -s "$SESSION" -b "$RADAR" open_preview '{"target":"calendar"}'
-```
-
-Run `python3 scripts/smoke-setup-rex.py --rex "$(command -v rex)"` to verify installer safety, symlink preservation, and coexistence in a disposable home directory.

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -940,7 +941,20 @@ void studio_browse(const uint8_t *link, size_t length) {
     }
 }
 
-// --- Seekable Inline Video Decoder via ffprobe + ffmpeg (video_inline.m equivalent)
+// Weak stub for ui.MacUnsafeHost on headless Linux (pkg/ui only defines this in mac/shell_mac.m).
+__attribute__((weak))
+uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t kind, uint64_t object, uint64_t flags) {
+    (void)host; (void)slot; (void)kind; (void)object; (void)flags;
+    return 0uLL;
+}
+
+extern uint8_t *studio_rex_slot_begin(uint64_t handle, size_t bytes, int32_t mode);
+extern uint64_t studio_rex_slot_finish(uint64_t handle, size_t bytes, int32_t mode, uint8_t *out, uint64_t cap);
+extern void studio_rex_rgba_to_rgb24(const uint8_t *rgba, uint8_t *rgb, size_t pixels);
+
+// --- In-Process dlopen(libav*) + libyuv Inline Video Engine (with ffmpeg subprocess fallback)
+// Pinned strictly to Ubuntu 24.04 major sonames (libavformat.so.60, libavcodec.so.60,
+// libswscale.so.7, libavutil.so.58) so `ldd blood/bin/studio` stays 100% free of X11/Wayland/GPU!
 
 enum {
     VID_FLAG_PLAYING      = 1 << 0,
@@ -950,33 +964,311 @@ enum {
     VID_FLAG_FAILED       = 1 << 4,
 };
 
+#define LINUX_FRAME_RING 24u
+#define WF_BUCKETS 128u
+#define STORY_TILES 16u
+#define STORY_TW 160u
+#define STORY_TH 90u
+#define STORY_BYTES (STORY_TILES * STORY_TW * STORY_TH * 4u)
+#define AUX_CACHE_SLOTS 2u
+
+// ABI-verified FFmpeg 6.1 (major 60/60/7/58) struct prefixes.
+typedef struct { int num; int den; } AvRational;
+typedef struct { int codec_type; int codec_id; uint32_t codec_tag; } AvCodecPar60;
+typedef struct {
+    const void *av_class;
+    int index;
+    int id;
+    AvCodecPar60 *codecpar;
+    void *priv_data;
+    AvRational time_base;
+    int64_t start_time;
+    int64_t duration;
+    int64_t nb_frames;
+    int disposition;
+    int discard;
+    AvRational sar;
+    void *metadata;
+    AvRational avg_frame_rate;
+} AvStream60;
+
+typedef struct {
+    const void *av_class;
+    const void *iformat;
+    const void *oformat;
+    void *priv_data;
+    void *pb;
+    int ctx_flags;
+    unsigned int nb_streams;
+    AvStream60 **streams;
+    char *url;
+    int64_t start_time;
+    int64_t duration;
+} AvFormatCtx60;
+
+typedef struct {
+    void *buf;
+    int64_t pts;
+    int64_t dts;
+    uint8_t *data;
+    int size;
+    int stream_index;
+    int flags;
+} AvPacket60;
+
+typedef struct {
+    uint8_t *data[8];
+    int linesize[8];
+    uint8_t **extended_data;
+    int width;
+    int height;
+    int nb_samples;
+    int format;
+    int key_frame; // Present in libavutil.so.58 (FF_API_FRAME_KEY < 60)
+    int pict_type;
+    AvRational sar;
+    int64_t pts;
+    int64_t pkt_dts;
+} AvFrame58;
+
+typedef struct { char *key; char *value; } AvDictEntry;
+
+enum {
+    AV_MEDIA_VIDEO = 0,
+    AV_MEDIA_AUDIO = 1,
+    AV_PIX_YUV420P = 0,
+    AV_PIX_RGB24 = 2,
+    AV_PIX_YUVJ420P = 12,
+    AV_PIX_NV12 = 23,
+    AV_PIX_RGBA = 26,
+    AV_SAMP_S16 = 1,
+    AV_SAMP_FLT = 3,
+    AV_SAMP_S16P = 6,
+    AV_SAMP_FLTP = 8,
+    AV_SEEK_BACKWARD = 1,
+    AV_DISCARD_DEFAULT = 0,
+    AV_DISCARD_NONKEY = 32,
+    AV_DISCARD_ALL = 48,
+    AV_THREAD_SLICE = 2,
+    AV_SWS_FAST_BILINEAR = 1,
+    AV_PKT_DATA_DISPLAYMATRIX = 5,
+};
+#define AV_NOPTS_VAL ((int64_t)UINT64_C(0x8000000000000000))
+#define AV_ERR_EOF (-(int)('E' | ('O' << 8) | ('F' << 16) | (' ' << 24)))
+
+typedef struct {
+    bool probed;
+    bool ok;
+    bool has_yuv;
+    void *h_fmt, *h_cod, *h_sws, *h_utl, *h_yuv;
+    unsigned (*avformat_version)(void);
+    int (*avformat_open_input)(AvFormatCtx60 **ps, const char *url, const void *fmt, void **opts);
+    int (*avformat_find_stream_info)(AvFormatCtx60 *ic, void **opts);
+    void (*avformat_close_input)(AvFormatCtx60 **ps);
+    int (*av_find_best_stream)(AvFormatCtx60 *ic, int type, int wanted, int related, const void **dec_ret, int flags);
+    int (*av_read_frame)(AvFormatCtx60 *s, AvPacket60 *pkt);
+    int (*av_seek_frame)(AvFormatCtx60 *s, int stream_index, int64_t timestamp, int flags);
+    uint8_t *(*av_stream_get_side_data)(const AvStream60 *st, int type, size_t *size);
+    unsigned (*avcodec_version)(void);
+    void *(*avcodec_alloc_context3)(const void *codec);
+    int (*avcodec_parameters_to_context)(void *ctx, const AvCodecPar60 *par);
+    int (*avcodec_open2)(void *ctx, const void *codec, void **opts);
+    void (*avcodec_free_context)(void **ctx);
+    void (*avcodec_flush_buffers)(void *ctx);
+    int (*avcodec_send_packet)(void *ctx, const AvPacket60 *pkt);
+    int (*avcodec_receive_frame)(void *ctx, AvFrame58 *frame);
+    AvPacket60 *(*av_packet_alloc)(void);
+    void (*av_packet_free)(AvPacket60 **pkt);
+    void (*av_packet_unref)(AvPacket60 *pkt);
+    const char *(*avcodec_get_name)(int id);
+    unsigned (*swscale_version)(void);
+    void *(*sws_getCachedContext)(void *ctx, int sw, int sh, int sfmt, int dw, int dh, int dfmt, int flags, void *sf, void *df, const double *param);
+    int (*sws_scale)(void *c, const uint8_t *const srcSlice[], const int srcStride[], int srcSliceY, int srcSliceH, uint8_t *const dst[], const int dstStride[]);
+    void (*sws_freeContext)(void *ctx);
+    unsigned (*avutil_version)(void);
+    AvFrame58 *(*av_frame_alloc)(void);
+    void (*av_frame_free)(AvFrame58 **frame);
+    void (*av_frame_unref)(AvFrame58 *frame);
+    int (*av_frame_ref)(AvFrame58 *dst, const AvFrame58 *src);
+    int (*av_opt_set_int)(void *obj, const char *name, int64_t val, int search_flags);
+    AvDictEntry *(*av_dict_get)(const void *m, const char *key, const AvDictEntry *prev, int flags);
+    double (*av_display_rotation_get)(const int32_t matrix[9]);
+    // Optional libyuv (explicitly *ToRAW = RGB24 byte order, NOT ToRGB24 which is BGR!)
+    int (*I420ToRAW)(const uint8_t *y, int sy, const uint8_t *u, int su, const uint8_t *v, int sv, uint8_t *dst, int dstride, int w, int h);
+    int (*NV12ToRAW)(const uint8_t *y, int sy, const uint8_t *uv, int suv, uint8_t *dst, int dstride, int w, int h);
+} LibAvApi;
+
+static LibAvApi g_av;
+static pthread_mutex_t g_av_load_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static bool av_load_once(void) {
+    pthread_mutex_lock(&g_av_load_mu);
+    if (g_av.probed) {
+        bool ok = g_av.ok;
+        pthread_mutex_unlock(&g_av_load_mu);
+        return ok;
+    }
+    g_av.probed = true;
+    g_av.h_utl = dlopen("libavutil.so.58", RTLD_LAZY | RTLD_LOCAL);
+    g_av.h_cod = dlopen("libavcodec.so.60", RTLD_LAZY | RTLD_LOCAL);
+    g_av.h_fmt = dlopen("libavformat.so.60", RTLD_LAZY | RTLD_LOCAL);
+    g_av.h_sws = dlopen("libswscale.so.7", RTLD_LAZY | RTLD_LOCAL);
+    if (!g_av.h_utl || !g_av.h_cod || !g_av.h_fmt || !g_av.h_sws) goto fail;
+
+#define LOAD_SYM(h, field, sym) do { *(void **)(&g_av.field) = dlsym(h, sym); if (!g_av.field) goto fail; } while (0)
+    LOAD_SYM(g_av.h_fmt, avformat_version, "avformat_version");
+    LOAD_SYM(g_av.h_cod, avcodec_version, "avcodec_version");
+    LOAD_SYM(g_av.h_sws, swscale_version, "swscale_version");
+    LOAD_SYM(g_av.h_utl, avutil_version, "avutil_version");
+    // Enforce exact major ABI versions before resolving/calling any struct-taking function!
+    if ((g_av.avformat_version() >> 16) != 60u ||
+        (g_av.avcodec_version() >> 16) != 60u ||
+        (g_av.swscale_version() >> 16) != 7u ||
+        (g_av.avutil_version() >> 16) != 58u) {
+        goto fail;
+    }
+    LOAD_SYM(g_av.h_fmt, avformat_open_input, "avformat_open_input");
+    LOAD_SYM(g_av.h_fmt, avformat_find_stream_info, "avformat_find_stream_info");
+    LOAD_SYM(g_av.h_fmt, avformat_close_input, "avformat_close_input");
+    LOAD_SYM(g_av.h_fmt, av_find_best_stream, "av_find_best_stream");
+    LOAD_SYM(g_av.h_fmt, av_read_frame, "av_read_frame");
+    LOAD_SYM(g_av.h_fmt, av_seek_frame, "av_seek_frame");
+    *(void **)(&g_av.av_stream_get_side_data) = dlsym(g_av.h_fmt, "av_stream_get_side_data");
+    LOAD_SYM(g_av.h_cod, avcodec_alloc_context3, "avcodec_alloc_context3");
+    LOAD_SYM(g_av.h_cod, avcodec_parameters_to_context, "avcodec_parameters_to_context");
+    LOAD_SYM(g_av.h_cod, avcodec_open2, "avcodec_open2");
+    LOAD_SYM(g_av.h_cod, avcodec_free_context, "avcodec_free_context");
+    LOAD_SYM(g_av.h_cod, avcodec_flush_buffers, "avcodec_flush_buffers");
+    LOAD_SYM(g_av.h_cod, avcodec_send_packet, "avcodec_send_packet");
+    LOAD_SYM(g_av.h_cod, avcodec_receive_frame, "avcodec_receive_frame");
+    LOAD_SYM(g_av.h_cod, av_packet_alloc, "av_packet_alloc");
+    LOAD_SYM(g_av.h_cod, av_packet_free, "av_packet_free");
+    LOAD_SYM(g_av.h_cod, av_packet_unref, "av_packet_unref");
+    *(void **)(&g_av.avcodec_get_name) = dlsym(g_av.h_cod, "avcodec_get_name");
+    LOAD_SYM(g_av.h_sws, sws_getCachedContext, "sws_getCachedContext");
+    LOAD_SYM(g_av.h_sws, sws_scale, "sws_scale");
+    LOAD_SYM(g_av.h_sws, sws_freeContext, "sws_freeContext");
+    LOAD_SYM(g_av.h_utl, av_frame_alloc, "av_frame_alloc");
+    LOAD_SYM(g_av.h_utl, av_frame_free, "av_frame_free");
+    LOAD_SYM(g_av.h_utl, av_frame_unref, "av_frame_unref");
+    LOAD_SYM(g_av.h_utl, av_frame_ref, "av_frame_ref");
+    LOAD_SYM(g_av.h_utl, av_opt_set_int, "av_opt_set_int");
+    *(void **)(&g_av.av_dict_get) = dlsym(g_av.h_utl, "av_dict_get");
+    *(void **)(&g_av.av_display_rotation_get) = dlsym(g_av.h_utl, "av_display_rotation_get");
+#undef LOAD_SYM
+
+    g_av.h_yuv = dlopen("libyuv.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (g_av.h_yuv) {
+        *(void **)(&g_av.I420ToRAW) = dlsym(g_av.h_yuv, "I420ToRAW");
+        *(void **)(&g_av.NV12ToRAW) = dlsym(g_av.h_yuv, "NV12ToRAW");
+        if (g_av.I420ToRAW && g_av.NV12ToRAW) g_av.has_yuv = true;
+        else { dlclose(g_av.h_yuv); g_av.h_yuv = NULL; g_av.I420ToRAW = NULL; g_av.NV12ToRAW = NULL; }
+    }
+    g_av.ok = true;
+    pthread_mutex_unlock(&g_av_load_mu);
+    return true;
+
+fail:
+    if (g_av.h_sws) dlclose(g_av.h_sws);
+    if (g_av.h_fmt) dlclose(g_av.h_fmt);
+    if (g_av.h_cod) dlclose(g_av.h_cod);
+    if (g_av.h_utl) dlclose(g_av.h_utl);
+    memset(&g_av, 0, sizeof(g_av));
+    g_av.probed = true;
+    g_av.ok = false;
+    pthread_mutex_unlock(&g_av_load_mu);
+    return false;
+}
+
+typedef struct {
+    AvFrame58 *frame;
+    double pts;
+} LinuxRingEntry;
+
+typedef struct {
+    char path[4096];
+    bool ready;
+    bool has_audio;
+    uint8_t floor_u8;
+    uint8_t data[WF_BUCKETS * 2u];
+} LinuxWfEntry;
+
+typedef struct {
+    char path[4096];
+    bool ready;
+    uint32_t tiles;
+    uint8_t *rgba;
+} LinuxSbEntry;
+
 static pthread_mutex_t g_vid_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_vid_cv = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t g_aux_mu = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool g_vid_wake_pending = false;
 static atomic_bool g_vid_stop = false;
 
 static char g_vid_path[4096];
 static bool g_vid_open = false;
+static bool g_vid_inproc = false;
 static bool g_vid_playing = false;
 static bool g_vid_ended = false;
 static bool g_vid_looping = true;
+static bool g_vid_has_audio = false;
 static bool g_vid_failed = false;
 static double g_vid_pos = 0.0;
 static double g_vid_duration = 0.0;
 static double g_vid_fps = 30.0;
 static double g_vid_rate = 1.0;
+static double g_vid_ab_in = -1.0;
+static double g_vid_ab_out = -1.0;
+static int g_vid_rot = 0;
 static uint32_t g_vid_src_w = 0;
 static uint32_t g_vid_src_h = 0;
 static uint32_t g_vid_max_w = 640;
 static uint32_t g_vid_max_h = 360;
-static uint32_t g_vid_max_fps = 15;
+static uint32_t g_vid_max_fps = 30;
 static uint64_t g_vid_gen = 0;
 static pid_t g_vid_pid = -1;
 
+// Coalesced commands for in-process libav* thread.
+static bool g_cmd_seek = false;
+static double g_cmd_seek_sec = 0.0;
+static bool g_cmd_seek_exact = true;
+static bool g_cmd_backfill = false;
+static double g_cmd_backfill_target = 0.0;
+
+// Telemetry.
+static char g_vid_codec[32] = "h264";
+static double g_vid_actual_fps = 0.0;
+static double g_vid_fps_t0 = 0.0;
+static uint32_t g_vid_fps_n = 0;
+static uint64_t g_vid_drops = 0;
+static double g_vid_decode_ms = 0.0;
+
+// 24-frame decoded YUV420P/NV12 AVFrame ring buffer for 0 ms `,`/`.` stepping.
+static AvFrame58 *g_av_latest = NULL;
+static LinuxRingEntry g_av_ring[LINUX_FRAME_RING];
+static uint32_t g_av_ring_head = 0;
+static uint32_t g_av_ring_count = 0;
+static int32_t g_av_ring_cursor = -1;
+
+// RGBA fallback buffer (used by subprocess fallback).
 static uint8_t *g_vid_frame = NULL;
 static size_t g_vid_frame_cap = 0;
 static uint32_t g_vid_frame_w = 0;
 static uint32_t g_vid_frame_h = 0;
 static uint64_t g_vid_frame_seq = 0;
+
+// 2-slot LRU caches for waveform and storyboard atlas.
+static LinuxWfEntry g_lwf_cache[AUX_CACHE_SLOTS];
+static uint32_t g_lwf_next = 0;
+static LinuxSbEntry g_lsb_cache[AUX_CACHE_SLOTS];
+static uint32_t g_lsb_next = 0;
+
+static double linux_vid_mono_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 static void vid_emit_wakeup(void) {
     if (!atomic_exchange(&g_vid_wake_pending, true)) {
@@ -1000,6 +1292,677 @@ static void vid_scaled_dims(uint32_t sw, uint32_t sh, uint32_t mw, uint32_t mh, 
     *ow = dw;
     *oh = dh;
 }
+
+static void av_ring_clear_locked(void) {
+    if (g_av.ok) {
+        if (g_av_latest) { g_av.av_frame_free(&g_av_latest); g_av_latest = NULL; }
+        for (uint32_t i = 0; i < LINUX_FRAME_RING; i++) {
+            if (g_av_ring[i].frame) { g_av.av_frame_free(&g_av_ring[i].frame); g_av_ring[i].frame = NULL; }
+            g_av_ring[i].pts = 0.0;
+        }
+    }
+    g_av_ring_head = 0;
+    g_av_ring_count = 0;
+    g_av_ring_cursor = -1;
+}
+
+static void av_ring_push_locked(AvFrame58 *src, double pts) {
+    if (!g_av.ok || !src) return;
+    if (!g_av_latest) g_av_latest = g_av.av_frame_alloc();
+    if (g_av_latest) {
+        g_av.av_frame_unref(g_av_latest);
+        (void)g_av.av_frame_ref(g_av_latest, src);
+    }
+    uint32_t slot = g_av_ring_head;
+    if (!g_av_ring[slot].frame) g_av_ring[slot].frame = g_av.av_frame_alloc();
+    if (g_av_ring[slot].frame) {
+        g_av.av_frame_unref(g_av_ring[slot].frame);
+        if (g_av.av_frame_ref(g_av_ring[slot].frame, src) == 0) {
+            g_av_ring[slot].pts = pts;
+            g_av_ring_cursor = (int32_t)slot;
+            g_av_ring_head = (slot + 1u) % LINUX_FRAME_RING;
+            if (g_av_ring_count < LINUX_FRAME_RING) g_av_ring_count++;
+        }
+    }
+}
+
+static void linux_note_timing_locked(double dec_ms) {
+    g_vid_decode_ms = (g_vid_decode_ms <= 0.001) ? dec_ms : (g_vid_decode_ms * 0.8 + dec_ms * 0.2);
+    double now = linux_vid_mono_sec();
+    if (g_vid_fps_t0 <= 0.0) { g_vid_fps_t0 = now; g_vid_fps_n = 1; }
+    else {
+        g_vid_fps_n++;
+        double dt = now - g_vid_fps_t0;
+        if (dt >= 0.5) { g_vid_actual_fps = (double)g_vid_fps_n / dt; g_vid_fps_t0 = now; g_vid_fps_n = 0; }
+    }
+}
+
+static int av_stream_rotation(const AvStream60 *st) {
+    if (!st) return 0;
+    if (g_av.av_stream_get_side_data && g_av.av_display_rotation_get) {
+        size_t sz = 0;
+        uint8_t *sd = g_av.av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, &sz);
+        if (sd && sz >= 36u) {
+            double r = -g_av.av_display_rotation_get((const int32_t *)sd);
+            int ir = ((int)lround(r) % 360 + 360) % 360;
+            if (ir >= 45 && ir < 135) return 90;
+            if (ir >= 135 && ir < 225) return 180;
+            if (ir >= 225 && ir < 315) return 270;
+        }
+    }
+    if (g_av.av_dict_get && st->metadata) {
+        AvDictEntry *e = g_av.av_dict_get(st->metadata, "rotate", NULL, 0);
+        if (e && e->value) {
+            int ir = (atoi(e->value) % 360 + 360) % 360;
+            if (ir == 90 || ir == 180 || ir == 270) return ir;
+        }
+    }
+    return 0;
+}
+
+static void rotate_packed_pixels(const uint8_t *src, uint32_t sw, uint32_t sh,
+                                 uint8_t *dst, uint32_t bpp, int rot) {
+    if (rot == 90) {
+        for (uint32_t y = 0; y < sh; y++)
+            for (uint32_t x = 0; x < sw; x++)
+                memcpy(dst + ((size_t)x * sh + (sh - 1u - y)) * bpp,
+                       src + ((size_t)y * sw + x) * bpp, bpp);
+    } else if (rot == 180) {
+        for (uint32_t y = 0; y < sh; y++)
+            for (uint32_t x = 0; x < sw; x++)
+                memcpy(dst + ((size_t)(sh - 1u - y) * sw + (sw - 1u - x)) * bpp,
+                       src + ((size_t)y * sw + x) * bpp, bpp);
+    } else if (rot == 270) {
+        for (uint32_t y = 0; y < sh; y++)
+            for (uint32_t x = 0; x < sw; x++)
+                memcpy(dst + ((size_t)(sw - 1u - x) * sh + y) * bpp,
+                       src + ((size_t)y * sw + x) * bpp, bpp);
+    }
+}
+
+// 1-pass AVFrame -> RGB24 (or RGBA32) directly into caller buffer (uses libyuv I420ToRAW/NV12ToRAW when 1:1).
+static bool av_convert_frame_direct(const AvFrame58 *f, int rot, uint32_t dst_w, uint32_t dst_h,
+                                    int dst_fmt, uint8_t *dst) {
+    if (!g_av.ok || !f || !dst || f->width <= 0 || f->height <= 0 || dst_w == 0 || dst_h == 0) return false;
+    uint32_t bpp = (dst_fmt == AV_PIX_RGB24) ? 3u : 4u;
+    uint32_t pre_w = (rot == 90 || rot == 270) ? dst_h : dst_w;
+    uint32_t pre_h = (rot == 90 || rot == 270) ? dst_w : dst_h;
+
+    if (rot == 0 && dst_fmt == AV_PIX_RGB24 && g_av.has_yuv &&
+        (uint32_t)f->width == dst_w && (uint32_t)f->height == dst_h) {
+        if ((f->format == AV_PIX_YUV420P || f->format == AV_PIX_YUVJ420P) && g_av.I420ToRAW) {
+            return g_av.I420ToRAW(f->data[0], f->linesize[0], f->data[1], f->linesize[1],
+                                  f->data[2], f->linesize[2], dst, (int)(dst_w * 3u), (int)dst_w, (int)dst_h) == 0;
+        }
+        if (f->format == AV_PIX_NV12 && g_av.NV12ToRAW) {
+            return g_av.NV12ToRAW(f->data[0], f->linesize[0], f->data[1], f->linesize[1],
+                                  dst, (int)(dst_w * 3u), (int)dst_w, (int)dst_h) == 0;
+        }
+    }
+
+    uint8_t *target = dst;
+    uint8_t *tmp = NULL;
+    if (rot != 0) {
+        tmp = (uint8_t *)malloc((size_t)pre_w * pre_h * bpp);
+        if (!tmp) return false;
+        target = tmp;
+    }
+    void *sws = g_av.sws_getCachedContext(NULL, f->width, f->height, f->format,
+                                          (int)pre_w, (int)pre_h, dst_fmt,
+                                          AV_SWS_FAST_BILINEAR, NULL, NULL, NULL);
+    if (!sws) { free(tmp); return false; }
+    uint8_t *dst_planes[4] = { target, NULL, NULL, NULL };
+    int dst_strides[4] = { (int)(pre_w * bpp), 0, 0, 0 };
+    int out_h = g_av.sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst_planes, dst_strides);
+    g_av.sws_freeContext(sws);
+    if (out_h <= 0) { free(tmp); return false; }
+    if (rot != 0) {
+        rotate_packed_pixels(tmp, pre_w, pre_h, dst, bpp, rot);
+        free(tmp);
+    }
+    return true;
+}
+
+// --- Linux Background Waveform (AVDISCARD_ALL non-audio) & 16-Tile Storyboard Atlas
+
+static int lwf_find_locked(const char *path) {
+    for (uint32_t i = 0; i < AUX_CACHE_SLOTS; i++)
+        if (g_lwf_cache[i].path[0] && strcmp(g_lwf_cache[i].path, path) == 0) return (int)i;
+    return -1;
+}
+
+static int lsb_find_locked(const char *path) {
+    for (uint32_t i = 0; i < AUX_CACHE_SLOTS; i++)
+        if (g_lsb_cache[i].path[0] && strcmp(g_lsb_cache[i].path, path) == 0) return (int)i;
+    return -1;
+}
+
+static int l_cmp_u8_asc(const void *a, const void *b) {
+    return (int)(*(const uint8_t *)a) - (int)(*(const uint8_t *)b);
+}
+
+static void *linux_waveform_worker(void *arg) {
+    char *path = (char *)arg;
+    uint8_t out_pairs[WF_BUCKETS * 2u];
+    memset(out_pairs, 0, sizeof(out_pairs));
+    bool has_audio = false;
+    uint8_t floor_u8 = 0;
+
+    if (av_load_once()) {
+        AvFormatCtx60 *fmt = NULL;
+        if (g_av.avformat_open_input(&fmt, path, NULL, NULL) == 0 && fmt) {
+            if (g_av.avformat_find_stream_info(fmt, NULL) >= 0) {
+                const void *acodec = NULL;
+                int aidx = g_av.av_find_best_stream(fmt, AV_MEDIA_AUDIO, -1, -1, &acodec, 0);
+                if (aidx >= 0 && acodec && (unsigned)aidx < fmt->nb_streams) {
+                    // Discard every non-audio stream (skips ~95% of file I/O!).
+                    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+                        if ((int)i != aidx) fmt->streams[i]->discard = AV_DISCARD_ALL;
+                    }
+                    AvStream60 *ast = fmt->streams[aidx];
+                    double tb = (ast->time_base.den > 0) ? ((double)ast->time_base.num / (double)ast->time_base.den) : 0.0;
+                    double dur = (ast->duration > 0 && tb > 0.0) ? ((double)ast->duration * tb)
+                               : (fmt->duration > 0 ? (double)fmt->duration / 1000000.0 : 0.0);
+                    void *actx = g_av.avcodec_alloc_context3(acodec);
+                    if (actx && g_av.avcodec_parameters_to_context(actx, ast->codecpar) >= 0 &&
+                        g_av.avcodec_open2(actx, acodec, NULL) >= 0) {
+                        AvPacket60 *pkt = g_av.av_packet_alloc();
+                        AvFrame58 *af = g_av.av_frame_alloc();
+                        float bpeak[WF_BUCKETS];
+                        double bsq[WF_BUCKETS];
+                        uint64_t bcnt[WF_BUCKETS];
+                        memset(bpeak, 0, sizeof(bpeak));
+                        memset(bsq, 0, sizeof(bsq));
+                        memset(bcnt, 0, sizeof(bcnt));
+                        uint64_t total_samp = 0;
+                        while (pkt && af && g_av.av_read_frame(fmt, pkt) >= 0) {
+                            if (pkt->stream_index == aidx && g_av.avcodec_send_packet(actx, pkt) == 0) {
+                                while (g_av.avcodec_receive_frame(actx, af) == 0) {
+                                    int n = af->nb_samples;
+                                    if (n <= 0 || !af->data[0]) continue;
+                                    double t0 = (af->pts != AV_NOPTS_VAL && tb > 0.0) ? fmax(0.0, (double)af->pts * tb)
+                                              : ((double)total_samp / 48000.0);
+                                    double est_dur = dur > 0.05 ? dur : fmax(1.0, t0 + 1.0);
+                                    uint32_t b = (uint32_t)floor((t0 / est_dur) * (double)WF_BUCKETS);
+                                    if (b >= WF_BUCKETS) b = WF_BUCKETS - 1u;
+                                    for (int s = 0; s < n; s++) {
+                                        float v = 0.0f;
+                                        if (af->format == AV_SAMP_FLTP || af->format == AV_SAMP_FLT) {
+                                            v = fabsf(((const float *)af->data[0])[s]);
+                                        } else if (af->format == AV_SAMP_S16P || af->format == AV_SAMP_S16) {
+                                            v = fabsf((float)((const int16_t *)af->data[0])[s] / 32768.0f);
+                                        }
+                                        if (v > 1.0f) v = 1.0f;
+                                        if (v > bpeak[b]) bpeak[b] = v;
+                                        bsq[b] += (double)v * (double)v;
+                                        bcnt[b]++;
+                                    }
+                                    total_samp += (uint64_t)n;
+                                    g_av.av_frame_unref(af);
+                                }
+                            }
+                            g_av.av_packet_unref(pkt);
+                        }
+                        if (pkt) g_av.av_packet_free(&pkt);
+                        if (af) g_av.av_frame_free(&af);
+                        if (total_samp > 0) {
+                            has_audio = true;
+                            float max_pk = 0.001f;
+                            for (uint32_t b = 0; b < WF_BUCKETS; b++) if (bpeak[b] > max_pk) max_pk = bpeak[b];
+                            uint8_t sorted[WF_BUCKETS];
+                            for (uint32_t b = 0; b < WF_BUCKETS; b++) {
+                                float r = bcnt[b] > 0 ? (float)sqrt(bsq[b] / (double)bcnt[b]) : 0.0f;
+                                out_pairs[b * 2u + 0u] = (uint8_t)lroundf(fminf(1.0f, bpeak[b] / max_pk) * 255.0f);
+                                out_pairs[b * 2u + 1u] = (uint8_t)lroundf(fminf(1.0f, r / max_pk) * 255.0f);
+                                sorted[b] = (uint8_t)lroundf(fminf(1.0f, r) * 255.0f);
+                            }
+                            qsort(sorted, WF_BUCKETS, 1, l_cmp_u8_asc);
+                            floor_u8 = sorted[WF_BUCKETS / 10u];
+                        }
+                    }
+                    if (actx) g_av.avcodec_free_context(&actx);
+                }
+            }
+            g_av.avformat_close_input(&fmt);
+        }
+    }
+
+    pthread_mutex_lock(&g_aux_mu);
+    int idx = lwf_find_locked(path);
+    if (idx >= 0) {
+        memcpy(g_lwf_cache[idx].data, out_pairs, sizeof(out_pairs));
+        g_lwf_cache[idx].has_audio = has_audio;
+        g_lwf_cache[idx].floor_u8 = floor_u8;
+        g_lwf_cache[idx].ready = true;
+    }
+    pthread_mutex_unlock(&g_aux_mu);
+    studio_say_cstr("video-waveform");
+    free(path);
+    return NULL;
+}
+
+static void *linux_storyboard_worker(void *arg) {
+    char *path = (char *)arg;
+    if (av_load_once()) {
+        AvFormatCtx60 *fmt = NULL;
+        if (g_av.avformat_open_input(&fmt, path, NULL, NULL) == 0 && fmt) {
+            if (g_av.avformat_find_stream_info(fmt, NULL) >= 0) {
+                const void *vcodec = NULL;
+                int vidx = g_av.av_find_best_stream(fmt, AV_MEDIA_VIDEO, -1, -1, &vcodec, 0);
+                if (vidx >= 0 && vcodec && (unsigned)vidx < fmt->nb_streams) {
+                    AvStream60 *vst = fmt->streams[vidx];
+                    double tb = (vst->time_base.den > 0) ? ((double)vst->time_base.num / (double)vst->time_base.den) : 0.0;
+                    double dur = (vst->duration > 0 && tb > 0.0) ? ((double)vst->duration * tb)
+                               : (fmt->duration > 0 ? (double)fmt->duration / 1000000.0 : 0.0);
+                    int rot = av_stream_rotation(vst);
+                    void *vctx = g_av.avcodec_alloc_context3(vcodec);
+                    if (dur > 0.05 && vctx && g_av.avcodec_parameters_to_context(vctx, vst->codecpar) >= 0) {
+                        (void)g_av.av_opt_set_int(vctx, "skip_frame", AV_DISCARD_NONKEY, 0);
+                        (void)g_av.av_opt_set_int(vctx, "threads", 1, 0);
+                        if (g_av.avcodec_open2(vctx, vcodec, NULL) >= 0) {
+                            uint8_t *atlas = (uint8_t *)calloc(1, STORY_BYTES);
+                            AvPacket60 *pkt = g_av.av_packet_alloc();
+                            AvFrame58 *fr = g_av.av_frame_alloc();
+                            if (atlas && pkt && fr) {
+                                for (size_t i = 3; i < STORY_BYTES; i += 4) atlas[i] = 255u;
+                                uint32_t decoded = 0;
+                                for (uint32_t ti = 0; ti < STORY_TILES; ti++) {
+                                    double sec = dur * (((double)ti + 0.5) / (double)STORY_TILES);
+                                    int64_t ts = (tb > 0.0) ? (int64_t)(sec / tb) : (int64_t)(sec * 1000000.0);
+                                    (void)g_av.av_seek_frame(fmt, vidx, ts, AV_SEEK_BACKWARD);
+                                    g_av.avcodec_flush_buffers(vctx);
+                                    bool got = false;
+                                    for (int tries = 0; tries < 96 && !got; tries++) {
+                                        if (g_av.av_read_frame(fmt, pkt) < 0) break;
+                                        if (pkt->stream_index == vidx && g_av.avcodec_send_packet(vctx, pkt) == 0) {
+                                            if (g_av.avcodec_receive_frame(vctx, fr) == 0) {
+                                                uint32_t rw = (rot == 90 || rot == 270) ? (uint32_t)fr->height : (uint32_t)fr->width;
+                                                uint32_t rh = (rot == 90 || rot == 270) ? (uint32_t)fr->width : (uint32_t)fr->height;
+                                                uint32_t tw = 0, th = 0;
+                                                vid_scaled_dims(rw, rh, STORY_TW, STORY_TH, &tw, &th);
+                                                uint8_t *tmp = (uint8_t *)malloc((size_t)tw * th * 4u);
+                                                if (tmp && av_convert_frame_direct(fr, rot, tw, th, AV_PIX_RGBA, tmp)) {
+                                                    uint8_t *tile = atlas + (size_t)ti * STORY_TW * STORY_TH * 4u;
+                                                    uint32_t ox = (STORY_TW - tw) / 2u;
+                                                    uint32_t oy = (STORY_TH - th) / 2u;
+                                                    for (uint32_t y = 0; y < th; y++) {
+                                                        memcpy(tile + ((size_t)(oy + y) * STORY_TW + ox) * 4u,
+                                                               tmp + (size_t)y * tw * 4u, (size_t)tw * 4u);
+                                                    }
+                                                    decoded++;
+                                                    got = true;
+                                                }
+                                                free(tmp);
+                                                g_av.av_frame_unref(fr);
+                                            }
+                                        }
+                                        g_av.av_packet_unref(pkt);
+                                    }
+                                }
+                                if (decoded > 0) {
+                                    pthread_mutex_lock(&g_aux_mu);
+                                    int idx = lsb_find_locked(path);
+                                    if (idx >= 0) {
+                                        free(g_lsb_cache[idx].rgba);
+                                        g_lsb_cache[idx].rgba = atlas;
+                                        g_lsb_cache[idx].tiles = STORY_TILES;
+                                        g_lsb_cache[idx].ready = true;
+                                        atlas = NULL;
+                                    }
+                                    pthread_mutex_unlock(&g_aux_mu);
+                                    studio_say_cstr("video-storyboard");
+                                }
+                            }
+                            free(atlas);
+                            if (pkt) g_av.av_packet_free(&pkt);
+                            if (fr) g_av.av_frame_free(&fr);
+                        }
+                    }
+                    if (vctx) g_av.avcodec_free_context(&vctx);
+                }
+            }
+            g_av.avformat_close_input(&fmt);
+        }
+    }
+    free(path);
+    return NULL;
+}
+
+static void linux_start_aux_extract(const char *path) {
+    if (!path || !path[0] || !av_load_once()) return;
+    bool start_wf = false, start_sb = false;
+    bool wf_ready = false, sb_ready = false;
+    pthread_mutex_lock(&g_aux_mu);
+    int wi = lwf_find_locked(path);
+    if (wi >= 0) { wf_ready = g_lwf_cache[wi].ready; }
+    else {
+        uint32_t s = g_lwf_next++ % AUX_CACHE_SLOTS;
+        memset(&g_lwf_cache[s], 0, sizeof(g_lwf_cache[s]));
+        snprintf(g_lwf_cache[s].path, sizeof(g_lwf_cache[s].path), "%s", path);
+        start_wf = true;
+    }
+    int si = lsb_find_locked(path);
+    if (si >= 0) { sb_ready = g_lsb_cache[si].ready; }
+    else {
+        uint32_t s = g_lsb_next++ % AUX_CACHE_SLOTS;
+        free(g_lsb_cache[s].rgba);
+        memset(&g_lsb_cache[s], 0, sizeof(g_lsb_cache[s]));
+        snprintf(g_lsb_cache[s].path, sizeof(g_lsb_cache[s].path), "%s", path);
+        start_sb = true;
+    }
+    pthread_mutex_unlock(&g_aux_mu);
+
+    if (wf_ready) studio_say_cstr("video-waveform");
+    if (sb_ready) studio_say_cstr("video-storyboard");
+    if (start_wf) {
+        char *dup = strdup(path);
+        pthread_t th;
+        if (dup && pthread_create(&th, NULL, linux_waveform_worker, dup) == 0) pthread_detach(th);
+        else free(dup);
+    }
+    if (start_sb) {
+        char *dup = strdup(path);
+        pthread_t th;
+        if (dup && pthread_create(&th, NULL, linux_storyboard_worker, dup) == 0) pthread_detach(th);
+        else free(dup);
+    }
+}
+
+// --- In-Process libav* Persistent Decode Worker
+
+typedef struct {
+    uint64_t gen;
+    char path[4096];
+} InprocTask;
+
+static bool av_decode_next_video(AvFormatCtx60 *fmt, void *vctx, int vidx,
+                                 AvPacket60 *pkt, AvFrame58 *fr, bool *eof_out) {
+    *eof_out = false;
+    for (;;) {
+        int rc = g_av.avcodec_receive_frame(vctx, fr);
+        if (rc == 0) return true;
+        if (rc == AV_ERR_EOF) { *eof_out = true; return false; }
+        if (rc != -EAGAIN) return false;
+
+        int rrc = g_av.av_read_frame(fmt, pkt);
+        if (rrc < 0) {
+            (void)g_av.avcodec_send_packet(vctx, NULL);
+            continue;
+        }
+        if (pkt->stream_index == vidx) {
+            (void)g_av.avcodec_send_packet(vctx, pkt);
+        }
+        g_av.av_packet_unref(pkt);
+    }
+}
+
+static void *libav_worker_fn(void *arg) {
+    InprocTask *t = (InprocTask *)arg;
+    uint64_t gen = t->gen;
+    char path[4096];
+    snprintf(path, sizeof(path), "%s", t->path);
+    free(t);
+
+    AvFormatCtx60 *fmt = NULL;
+    void *vctx = NULL;
+    AvPacket60 *pkt = NULL;
+    AvFrame58 *fr = NULL;
+
+    if (g_av.avformat_open_input(&fmt, path, NULL, NULL) != 0 || !fmt) goto fail_open;
+    if (g_av.avformat_find_stream_info(fmt, NULL) < 0) goto fail_open;
+    const void *vcodec = NULL;
+    int vidx = g_av.av_find_best_stream(fmt, AV_MEDIA_VIDEO, -1, -1, &vcodec, 0);
+    if (vidx < 0 || !vcodec || (unsigned)vidx >= fmt->nb_streams) goto fail_open;
+    int aidx = g_av.av_find_best_stream(fmt, AV_MEDIA_AUDIO, -1, -1, NULL, 0);
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        if ((int)i != vidx) fmt->streams[i]->discard = AV_DISCARD_ALL;
+    }
+
+    AvStream60 *vst = fmt->streams[vidx];
+    double tb = (vst->time_base.den > 0) ? ((double)vst->time_base.num / (double)vst->time_base.den) : (1.0 / 90000.0);
+    double dur = 0.0;
+    if (vst->duration > 0 && tb > 0.0) dur = (double)vst->duration * tb;
+    else if (fmt->duration > 0 && fmt->duration < INT64_C(86400) * 1000000) dur = (double)fmt->duration / 1000000.0;
+    double fps = 30.0;
+    if (vst->avg_frame_rate.den > 0 && vst->avg_frame_rate.num > 0) {
+        double f = (double)vst->avg_frame_rate.num / (double)vst->avg_frame_rate.den;
+        if (isfinite(f) && f >= 1.0 && f <= 120.0) fps = f;
+    }
+    int rot = av_stream_rotation(vst);
+
+    vctx = g_av.avcodec_alloc_context3(vcodec);
+    if (!vctx || g_av.avcodec_parameters_to_context(vctx, vst->codecpar) < 0) goto fail_open;
+    // Slice threading (1 thread for <=1080p) eliminates FF_THREAD_FRAME seek latency!
+    (void)g_av.av_opt_set_int(vctx, "thread_type", AV_THREAD_SLICE, 0);
+    (void)g_av.av_opt_set_int(vctx, "threads", 1, 0);
+    if (g_av.avcodec_open2(vctx, vcodec, NULL) < 0) goto fail_open;
+
+    pkt = g_av.av_packet_alloc();
+    fr = g_av.av_frame_alloc();
+    if (!pkt || !fr) goto fail_open;
+
+    const char *cname = g_av.avcodec_get_name ? g_av.avcodec_get_name(vst->codecpar->codec_id) : "libav";
+
+    pthread_mutex_lock(&g_vid_mu);
+    if (g_vid_gen != gen || !g_vid_open) { pthread_mutex_unlock(&g_vid_mu); goto cleanup; }
+    g_vid_duration = dur;
+    g_vid_fps = fps;
+    g_vid_rot = rot;
+    g_vid_has_audio = (aidx >= 0);
+    snprintf(g_vid_codec, sizeof(g_vid_codec), "%s", cname ? cname : "libav");
+    pthread_mutex_unlock(&g_vid_mu);
+
+    bool need_initial = true;
+    double pace_wall0 = 0.0;
+    double pace_pts0 = 0.0;
+    double last_emit = 0.0;
+    bool pacing = false;
+
+    for (;;) {
+        pthread_mutex_lock(&g_vid_mu);
+        while (g_vid_open && g_vid_gen == gen && !g_vid_playing && !g_cmd_seek && !g_cmd_backfill && !need_initial) {
+            pacing = false;
+            pthread_cond_wait(&g_vid_cv, &g_vid_mu);
+        }
+        if (!g_vid_open || g_vid_gen != gen) {
+            pthread_mutex_unlock(&g_vid_mu);
+            break;
+        }
+        bool do_seek = g_cmd_seek;
+        double seek_sec = g_cmd_seek_sec;
+        bool seek_exact = g_cmd_seek_exact;
+        g_cmd_seek = false;
+
+        bool do_backfill = g_cmd_backfill;
+        double bf_target = g_cmd_backfill_target;
+        g_cmd_backfill = false;
+
+        bool playing = g_vid_playing;
+        bool looping = g_vid_looping;
+        double rate = g_vid_rate;
+        double ab_in = g_vid_ab_in;
+        double ab_out = g_vid_ab_out;
+        uint32_t mw = g_vid_max_w;
+        uint32_t mh = g_vid_max_h;
+        uint32_t mfps = g_vid_max_fps;
+        pthread_mutex_unlock(&g_vid_mu);
+
+        if (do_seek || do_backfill) {
+            double target = do_backfill ? bf_target : seek_sec;
+            double seek_from = do_backfill ? fmax(0.0, target - 2.0) : target;
+            int64_t ts = (int64_t)(seek_from / tb);
+            double t0 = linux_vid_mono_sec();
+            (void)g_av.av_seek_frame(fmt, vidx, ts, AV_SEEK_BACKWARD);
+            g_av.avcodec_flush_buffers(vctx);
+            pacing = false;
+
+            bool eof = false;
+            bool got_any = false;
+            double last_pts = target;
+            int max_steps = (do_backfill || seek_exact) ? 240 : 1;
+            for (int step = 0; step < max_steps; step++) {
+                if (!av_decode_next_video(fmt, vctx, vidx, pkt, fr, &eof)) break;
+                double pts = (fr->pts != AV_NOPTS_VAL) ? ((double)fr->pts * tb)
+                           : (fr->pkt_dts != AV_NOPTS_VAL ? (double)fr->pkt_dts * tb : target);
+                if (pts < 0.0) pts = 0.0;
+                uint32_t rw = (rot == 90 || rot == 270) ? (uint32_t)fr->height : (uint32_t)fr->width;
+                uint32_t rh = (rot == 90 || rot == 270) ? (uint32_t)fr->width : (uint32_t)fr->height;
+                uint32_t dw = 0, dh = 0;
+                vid_scaled_dims(rw, rh, mw, mh, &dw, &dh);
+                pthread_mutex_lock(&g_vid_mu);
+                if (g_vid_gen != gen) { pthread_mutex_unlock(&g_vid_mu); g_av.av_frame_unref(fr); break; }
+                g_vid_src_w = rw;
+                g_vid_src_h = rh;
+                g_vid_frame_w = dw;
+                g_vid_frame_h = dh;
+                av_ring_push_locked(fr, pts);
+                last_pts = pts;
+                got_any = true;
+                pthread_mutex_unlock(&g_vid_mu);
+                g_av.av_frame_unref(fr);
+                if (!do_backfill && !seek_exact) break;
+                if (pts >= target - (0.45 / fps)) break;
+            }
+            if (got_any) {
+                pthread_mutex_lock(&g_vid_mu);
+                if (g_vid_gen == gen) {
+                    g_vid_pos = last_pts;
+                    g_vid_ended = false;
+                    g_vid_frame_seq++;
+                    linux_note_timing_locked((linux_vid_mono_sec() - t0) * 1000.0);
+                }
+                pthread_mutex_unlock(&g_vid_mu);
+                vid_emit_wakeup();
+            }
+            need_initial = false;
+            continue;
+        }
+
+        double t0 = linux_vid_mono_sec();
+        bool eof = false;
+        if (!av_decode_next_video(fmt, vctx, vidx, pkt, fr, &eof)) {
+            if (eof) {
+                bool loop_ab = (ab_in >= 0.0 && ab_out > ab_in + 0.05);
+                if (playing && (looping || loop_ab)) {
+                    double restart = loop_ab ? ab_in : 0.0;
+                    (void)g_av.av_seek_frame(fmt, vidx, (int64_t)(restart / tb), AV_SEEK_BACKWARD);
+                    g_av.avcodec_flush_buffers(vctx);
+                    pacing = false;
+                    continue;
+                }
+                pthread_mutex_lock(&g_vid_mu);
+                if (g_vid_gen == gen) {
+                    g_vid_playing = false;
+                    g_vid_ended = true;
+                    if (g_vid_duration > 0.0) g_vid_pos = g_vid_duration;
+                }
+                pthread_mutex_unlock(&g_vid_mu);
+                vid_emit_wakeup();
+            }
+            need_initial = false;
+            pacing = false;
+            continue;
+        }
+
+        double dec_ms = (linux_vid_mono_sec() - t0) * 1000.0;
+        double pts = (fr->pts != AV_NOPTS_VAL) ? ((double)fr->pts * tb)
+                   : (fr->pkt_dts != AV_NOPTS_VAL ? (double)fr->pkt_dts * tb : g_vid_pos + 1.0 / fps);
+        if (pts < 0.0) pts = 0.0;
+
+        if (playing && ab_in >= 0.0 && ab_out > ab_in + 0.05 && pts >= ab_out) {
+            g_av.av_frame_unref(fr);
+            (void)g_av.av_seek_frame(fmt, vidx, (int64_t)(ab_in / tb), AV_SEEK_BACKWARD);
+            g_av.avcodec_flush_buffers(vctx);
+            pacing = false;
+            continue;
+        }
+
+        if (playing) {
+            double now = linux_vid_mono_sec();
+            if (!pacing) {
+                pace_wall0 = now;
+                pace_pts0 = pts;
+                pacing = true;
+            } else {
+                double target_wall = pace_wall0 + (pts - pace_pts0) / fmax(0.25, rate);
+                double wait = target_wall - now;
+                if (wait > 0.001 && wait < 2.0) {
+                    struct timespec ts_end;
+                    clock_gettime(CLOCK_MONOTONIC, &ts_end);
+                    double sec_f = (double)ts_end.tv_sec + (double)ts_end.tv_nsec * 1e-9 + wait;
+                    struct timespec req;
+                    req.tv_sec = (time_t)wait;
+                    req.tv_nsec = (long)((wait - (double)req.tv_sec) * 1e9);
+                    (void)sec_f;
+                    nanosleep(&req, NULL);
+                } else if (wait < -0.15) {
+                    // Resync clock if decoder fell behind.
+                    pace_wall0 = now;
+                    pace_pts0 = pts;
+                    pthread_mutex_lock(&g_vid_mu);
+                    g_vid_drops++;
+                    pthread_mutex_unlock(&g_vid_mu);
+                }
+            }
+            // Respect max_fps cap for remote low-bandwidth Rex.
+            double min_dt = mfps > 0 ? (0.85 / (double)mfps) : 0.0;
+            double now2 = linux_vid_mono_sec();
+            if (min_dt > 0.0 && (now2 - last_emit) < min_dt && !need_initial) {
+                pthread_mutex_lock(&g_vid_mu);
+                if (g_vid_gen == gen) av_ring_push_locked(fr, pts);
+                pthread_mutex_unlock(&g_vid_mu);
+                g_av.av_frame_unref(fr);
+                continue;
+            }
+            last_emit = now2;
+        }
+
+        uint32_t rw = (rot == 90 || rot == 270) ? (uint32_t)fr->height : (uint32_t)fr->width;
+        uint32_t rh = (rot == 90 || rot == 270) ? (uint32_t)fr->width : (uint32_t)fr->height;
+        uint32_t dw = 0, dh = 0;
+        vid_scaled_dims(rw, rh, mw, mh, &dw, &dh);
+
+        pthread_mutex_lock(&g_vid_mu);
+        if (g_vid_gen == gen) {
+            g_vid_src_w = rw;
+            g_vid_src_h = rh;
+            g_vid_frame_w = dw;
+            g_vid_frame_h = dh;
+            g_vid_pos = pts;
+            g_vid_ended = false;
+            av_ring_push_locked(fr, pts);
+            g_vid_frame_seq++;
+            linux_note_timing_locked(dec_ms);
+        }
+        pthread_mutex_unlock(&g_vid_mu);
+        g_av.av_frame_unref(fr);
+        need_initial = false;
+        vid_emit_wakeup();
+    }
+
+cleanup:
+    if (pkt) g_av.av_packet_free(&pkt);
+    if (fr) g_av.av_frame_free(&fr);
+    if (vctx) g_av.avcodec_free_context(&vctx);
+    if (fmt) g_av.avformat_close_input(&fmt);
+    return NULL;
+
+fail_open:
+    if (pkt) g_av.av_packet_free(&pkt);
+    if (fr) g_av.av_frame_free(&fr);
+    if (vctx) g_av.avcodec_free_context(&vctx);
+    if (fmt) g_av.avformat_close_input(&fmt);
+    pthread_mutex_lock(&g_vid_mu);
+    if (g_vid_gen == gen && g_vid_open) {
+        g_vid_failed = true;
+        g_vid_playing = false;
+    }
+    pthread_mutex_unlock(&g_vid_mu);
+    vid_emit_wakeup();
+    return NULL;
+}
+
+// --- Subprocess ffmpeg Fallback (when libav*.so.60 is unavailable)
 
 static void vid_kill_locked(void) {
     atomic_store(&g_vid_stop, true);
@@ -1069,12 +2032,6 @@ static bool vid_probe_file(const char *path, uint32_t *out_w, uint32_t *out_h, d
     if (arot == 90 || arot == 270) { uint32_t tmp = w; w = h; h = tmp; }
     *out_w = w; *out_h = h; *out_dur = dur; *out_fps = fps;
     return w > 0 && h > 0;
-}
-
-static double linux_vid_mono_sec(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
 static void linux_vid_sleep_until(double target_sec) {
@@ -1206,7 +2163,10 @@ static void *video_thread_fn(void *arg) {
         double pace_t0 = 0.0;
         double frame_dt = 1.0 / (double)(fps > 0 ? fps : 15u);
         bool reached_eof = false;
+        bool ab_wrap = false;
+        double ab_restart = 0.0;
         for (;;) {
+            double t_r = linux_vid_mono_sec();
             size_t got = 0;
             while (got < frame_bytes && !atomic_load(&g_vid_stop)) {
                 ssize_t r = read(pfd[0], frame + got, frame_bytes - got);
@@ -1233,23 +2193,28 @@ static void *video_thread_fn(void *arg) {
                 g_vid_frame_w = vw;
                 g_vid_frame_h = vh;
                 g_vid_frame_seq++;
+                linux_note_timing_locked((linux_vid_mono_sec() - t_r) * 1000.0);
             }
             if (stream) {
                 double p = start_sec + ((double)frame_idx * rate) / (double)(fps > 0 ? fps : 15u);
                 if (g_vid_duration > 0.0 && p > g_vid_duration) p = g_vid_duration;
                 g_vid_pos = p;
                 g_vid_ended = false;
+                if (g_vid_ab_in >= 0.0 && g_vid_ab_out > g_vid_ab_in + 0.05 && p >= g_vid_ab_out) {
+                    ab_wrap = true;
+                    ab_restart = g_vid_ab_in;
+                }
             }
             pthread_mutex_unlock(&g_vid_mu);
             vid_emit_wakeup();
             frame_idx++;
-            if (!stream) break;
+            if (!stream || ab_wrap) break;
         }
 
         pthread_mutex_lock(&g_vid_mu);
         if (g_vid_pid == pid) g_vid_pid = -1;
         bool still_ours = (g_vid_gen == gen) && !atomic_load(&g_vid_stop);
-        bool should_loop = still_ours && stream && reached_eof && g_vid_looping && g_vid_playing && frame_idx > 0;
+        bool should_loop = still_ours && stream && ((reached_eof && g_vid_looping && g_vid_playing && frame_idx > 0) || (ab_wrap && g_vid_playing));
         if (still_ours && stream && reached_eof && !should_loop) {
             g_vid_playing = false;
             g_vid_ended = true;
@@ -1266,7 +2231,7 @@ static void *video_thread_fn(void *arg) {
             vid_emit_wakeup();
         }
         if (should_loop) {
-            start_sec = 0.0;
+            start_sec = ab_wrap ? ab_restart : 0.0;
             continue;
         }
         break;
@@ -1303,6 +2268,8 @@ static void vid_spawn_locked(double start_sec, bool stream, bool need_probe) {
     else free(t);
 }
 
+// --- Public VideoDeck C ABI (Linux)
+
 bool studio_video_open(const uint8_t *path, size_t len, uint32_t max_w, uint32_t max_h, uint32_t max_fps, bool muted, bool looping, bool autoplay) {
     (void)muted;
     if (!path || len == 0 || len >= sizeof(g_vid_path)) return false;
@@ -1311,35 +2278,71 @@ bool studio_video_open(const uint8_t *path, size_t len, uint32_t max_w, uint32_t
     cpath[len] = '\0';
     if (access(cpath, R_OK) != 0) return false;
 
+    bool use_inproc = av_load_once();
     pthread_mutex_lock(&g_vid_mu);
     vid_kill_locked();
+    av_ring_clear_locked();
     snprintf(g_vid_path, sizeof(g_vid_path), "%s", cpath);
     g_vid_open = true;
+    g_vid_inproc = use_inproc;
     g_vid_playing = autoplay;
     g_vid_ended = false;
     g_vid_looping = looping;
+    g_vid_has_audio = false;
     g_vid_failed = false;
     g_vid_pos = 0.0;
     g_vid_duration = 0.0;
     g_vid_fps = 30.0;
+    g_vid_ab_in = -1.0;
+    g_vid_ab_out = -1.0;
+    g_vid_rot = 0;
     g_vid_src_w = 0;
     g_vid_src_h = 0;
     g_vid_max_w = max_w >= 64 ? max_w : 640;
     g_vid_max_h = max_h >= 64 ? max_h : 360;
-    g_vid_max_fps = (max_fps >= 6 && max_fps <= 30) ? max_fps : 15;
+    g_vid_max_fps = (max_fps >= 6 && max_fps <= 60) ? max_fps : 30;
     g_vid_frame_w = 0;
     g_vid_frame_h = 0;
-    vid_spawn_locked(0.0, autoplay, true);
+    g_cmd_seek = false;
+    g_cmd_backfill = false;
+    g_vid_actual_fps = 0.0;
+    g_vid_fps_t0 = 0.0;
+    g_vid_fps_n = 0;
+    g_vid_drops = 0;
+    g_vid_decode_ms = 0.0;
+    snprintf(g_vid_codec, sizeof(g_vid_codec), "%s", use_inproc ? "libav" : "ffmpeg");
+
+    if (use_inproc) {
+        g_vid_gen++;
+        InprocTask *t = (InprocTask *)calloc(1, sizeof(InprocTask));
+        if (t) {
+            t->gen = g_vid_gen;
+            snprintf(t->path, sizeof(t->path), "%s", cpath);
+            pthread_t th;
+            if (pthread_create(&th, NULL, libav_worker_fn, t) == 0) pthread_detach(th);
+            else free(t);
+        }
+        pthread_cond_broadcast(&g_vid_cv);
+    } else {
+        vid_spawn_locked(0.0, autoplay, true);
+    }
     pthread_mutex_unlock(&g_vid_mu);
+
+    if (use_inproc) linux_start_aux_extract(cpath);
     return true;
 }
 
 void studio_video_play(void) {
     pthread_mutex_lock(&g_vid_mu);
     if (!g_vid_open) { pthread_mutex_unlock(&g_vid_mu); return; }
-    if (g_vid_ended) { g_vid_pos = 0.0; g_vid_ended = false; }
+    if (g_vid_ended) {
+        g_vid_pos = (g_vid_ab_in >= 0.0 && g_vid_ab_out > g_vid_ab_in + 0.05) ? g_vid_ab_in : 0.0;
+        g_vid_ended = false;
+        if (g_vid_inproc) { g_cmd_seek = true; g_cmd_seek_sec = g_vid_pos; g_cmd_seek_exact = true; }
+    }
     g_vid_playing = true;
-    if (g_vid_src_w > 0 && g_vid_src_h > 0) vid_spawn_locked(g_vid_pos, true, false);
+    if (g_vid_inproc) pthread_cond_broadcast(&g_vid_cv);
+    else if (g_vid_src_w > 0 && g_vid_src_h > 0) vid_spawn_locked(g_vid_pos, true, false);
     pthread_mutex_unlock(&g_vid_mu);
 }
 
@@ -1347,19 +2350,31 @@ void studio_video_pause(void) {
     pthread_mutex_lock(&g_vid_mu);
     if (!g_vid_open) { pthread_mutex_unlock(&g_vid_mu); return; }
     g_vid_playing = false;
-    vid_kill_locked();
+    if (g_vid_inproc) pthread_cond_broadcast(&g_vid_cv);
+    else vid_kill_locked();
     pthread_mutex_unlock(&g_vid_mu);
 }
 
-void studio_video_seek(double seconds) {
+void studio_video_seek_ex(double seconds, bool exact) {
     if (!isfinite(seconds) || seconds < 0.0) seconds = 0.0;
     pthread_mutex_lock(&g_vid_mu);
     if (!g_vid_open) { pthread_mutex_unlock(&g_vid_mu); return; }
     if (g_vid_duration > 0.0 && seconds > g_vid_duration) seconds = g_vid_duration;
     g_vid_pos = seconds;
     g_vid_ended = false;
-    if (g_vid_src_w > 0 && g_vid_src_h > 0) vid_spawn_locked(seconds, g_vid_playing, false);
+    if (g_vid_inproc) {
+        g_cmd_seek = true;
+        g_cmd_seek_sec = seconds;
+        g_cmd_seek_exact = exact;
+        pthread_cond_broadcast(&g_vid_cv);
+    } else if (g_vid_src_w > 0 && g_vid_src_h > 0) {
+        vid_spawn_locked(seconds, g_vid_playing, false);
+    }
     pthread_mutex_unlock(&g_vid_mu);
+}
+
+void studio_video_seek(double seconds) {
+    studio_video_seek_ex(seconds, true);
 }
 
 void studio_video_step(int32_t frames) {
@@ -1368,12 +2383,67 @@ void studio_video_step(int32_t frames) {
     if (!g_vid_open) { pthread_mutex_unlock(&g_vid_mu); return; }
     g_vid_playing = false;
     g_vid_ended = false;
-    double step_sec = (double)frames / (g_vid_fps >= 1.0 ? g_vid_fps : 30.0);
-    double target = g_vid_pos + step_sec;
+    double frame_dt = 1.0 / (g_vid_fps >= 1.0 ? g_vid_fps : 30.0);
+    double target = g_vid_pos + (double)frames * frame_dt;
     if (target < 0.0) target = 0.0;
     if (g_vid_duration > 0.0 && target > g_vid_duration) target = g_vid_duration;
-    g_vid_pos = target;
-    if (g_vid_src_w > 0 && g_vid_src_h > 0) vid_spawn_locked(target, false, false);
+
+    bool ring_hit = false;
+    if (g_vid_inproc && g_av.ok && g_av_ring_count > 1) {
+        int best = -1;
+        double best_err = frame_dt * 0.65;
+        if (g_av_ring_cursor >= 0 && (frames == -1 || frames == 1)) {
+            int32_t cand = (g_av_ring_cursor + frames + (int32_t)LINUX_FRAME_RING) % (int32_t)LINUX_FRAME_RING;
+            if (g_av_ring[cand].frame) {
+                double diff = g_av_ring[cand].pts - g_av_ring[g_av_ring_cursor].pts;
+                if ((frames < 0 && diff < -0.001 && diff > -frame_dt * 3.0) ||
+                    (frames > 0 && diff > 0.001 && diff < frame_dt * 3.0)) {
+                    best = cand;
+                }
+            }
+        }
+        if (best < 0) {
+            for (uint32_t i = 0; i < g_av_ring_count; i++) {
+                if (!g_av_ring[i].frame) continue;
+                double err = fabs(g_av_ring[i].pts - target);
+                if (err < best_err) { best_err = err; best = (int)i; }
+            }
+        }
+        if (best >= 0 && g_av_ring[best].frame) {
+            if (!g_av_latest) g_av_latest = g_av.av_frame_alloc();
+            if (g_av_latest) {
+                g_av.av_frame_unref(g_av_latest);
+                (void)g_av.av_frame_ref(g_av_latest, g_av_ring[best].frame);
+            }
+            g_av_ring_cursor = (int32_t)best;
+            g_vid_pos = g_av_ring[best].pts;
+            g_vid_frame_seq++;
+            ring_hit = true;
+        }
+    }
+    if (!ring_hit) {
+        g_vid_pos = target;
+        if (g_vid_inproc) {
+            if (frames < 0) { g_cmd_backfill = true; g_cmd_backfill_target = target; }
+            else { g_cmd_seek = true; g_cmd_seek_sec = target; g_cmd_seek_exact = true; }
+            pthread_cond_broadcast(&g_vid_cv);
+        } else if (g_vid_src_w > 0 && g_vid_src_h > 0) {
+            vid_spawn_locked(target, false, false);
+        }
+    }
+    pthread_mutex_unlock(&g_vid_mu);
+    if (ring_hit) vid_emit_wakeup();
+}
+
+void studio_video_set_ab_loop(double in_sec, double out_sec) {
+    pthread_mutex_lock(&g_vid_mu);
+    if (isfinite(in_sec) && isfinite(out_sec) && in_sec >= 0.0 && out_sec > in_sec + 0.05) {
+        g_vid_ab_in = in_sec;
+        g_vid_ab_out = out_sec;
+    } else {
+        g_vid_ab_in = -1.0;
+        g_vid_ab_out = -1.0;
+    }
     pthread_mutex_unlock(&g_vid_mu);
 }
 
@@ -1391,7 +2461,7 @@ void studio_video_set_rate(double rate) {
     pthread_mutex_lock(&g_vid_mu);
     bool changed = fabs(g_vid_rate - rate) > 0.01;
     g_vid_rate = rate;
-    if (changed && g_vid_open && g_vid_playing && g_vid_src_w > 0 && g_vid_src_h > 0) {
+    if (!g_vid_inproc && changed && g_vid_open && g_vid_playing && g_vid_src_w > 0 && g_vid_src_h > 0) {
         vid_spawn_locked(g_vid_pos, true, false);
     }
     pthread_mutex_unlock(&g_vid_mu);
@@ -1401,13 +2471,13 @@ void studio_video_set_quality(uint32_t max_w, uint32_t max_h, uint32_t max_fps) 
     if (max_w < 64) max_w = 64;
     if (max_h < 64) max_h = 64;
     if (max_fps < 6) max_fps = 6;
-    if (max_fps > 30) max_fps = 30;
+    if (max_fps > 60) max_fps = 60;
     pthread_mutex_lock(&g_vid_mu);
     bool changed = (g_vid_max_w != max_w || g_vid_max_h != max_h || g_vid_max_fps != max_fps);
     g_vid_max_w = max_w;
     g_vid_max_h = max_h;
     g_vid_max_fps = max_fps;
-    if (changed && g_vid_open && g_vid_playing && g_vid_src_w > 0 && g_vid_src_h > 0) {
+    if (!g_vid_inproc && changed && g_vid_open && g_vid_playing && g_vid_src_w > 0 && g_vid_src_h > 0) {
         vid_spawn_locked(g_vid_pos, true, false);
     }
     pthread_mutex_unlock(&g_vid_mu);
@@ -1421,6 +2491,7 @@ uint64_t studio_video_poll(double *meta, size_t meta_len) {
         uint32_t flags = VID_FLAG_REMOTE_MUTED;
         if (g_vid_playing) flags |= VID_FLAG_PLAYING;
         if (g_vid_ended) flags |= VID_FLAG_ENDED;
+        if (g_vid_has_audio) flags |= VID_FLAG_HAS_AUDIO;
         if (g_vid_failed) flags |= VID_FLAG_FAILED;
         meta[0] = g_vid_pos;
         meta[1] = g_vid_duration;
@@ -1433,33 +2504,191 @@ uint64_t studio_video_poll(double *meta, size_t meta_len) {
     return seq;
 }
 
+uint64_t studio_video_take_pb(uint32_t *dims, size_t dims_len) {
+    (void)dims; (void)dims_len;
+    return 0uLL;
+}
+
+void studio_video_release_pb(uint64_t pb_raw) { (void)pb_raw; }
+
 bool studio_video_take_frame(uint32_t *dims, size_t dims_len, uint8_t *into, size_t room) {
     if (!dims || dims_len < 2 || !into || room == 0) return false;
+    AvFrame58 *snap = NULL;
+    uint32_t fw = 0, fh = 0;
+    int rot = 0;
     pthread_mutex_lock(&g_vid_mu);
-    size_t need = (size_t)g_vid_frame_w * (size_t)g_vid_frame_h * 4u;
-    bool ok = (g_vid_frame != NULL && g_vid_frame_w > 0 && g_vid_frame_h > 0 && room == need);
+    fw = g_vid_frame_w;
+    fh = g_vid_frame_h;
+    rot = g_vid_rot;
+    size_t need = (size_t)fw * (size_t)fh * 4u;
+    if (g_vid_inproc && g_av.ok && g_av_latest && fw > 0 && fh > 0 && room == need) {
+        snap = g_av.av_frame_alloc();
+        if (snap && g_av.av_frame_ref(snap, g_av_latest) != 0) {
+            g_av.av_frame_free(&snap);
+            snap = NULL;
+        }
+        pthread_mutex_unlock(&g_vid_mu);
+        if (!snap) return false;
+        bool ok = av_convert_frame_direct(snap, rot, fw, fh, AV_PIX_RGBA, into);
+        g_av.av_frame_free(&snap);
+        if (ok) { dims[0] = fw; dims[1] = fh; }
+        return ok;
+    }
+    bool ok = (g_vid_frame != NULL && fw > 0 && fh > 0 && room == need);
     if (ok) {
-        dims[0] = g_vid_frame_w;
-        dims[1] = g_vid_frame_h;
+        dims[0] = fw;
+        dims[1] = fh;
         memcpy(into, g_vid_frame, need);
     }
     pthread_mutex_unlock(&g_vid_mu);
     return ok;
 }
 
+// 1-pass direct AVFrame -> RxSlot.base RGB24 writer via libyuv I420ToRAW/NV12ToRAW or sws_scale!
+uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
+                                      uint32_t *dims, size_t dims_len,
+                                      uint8_t *out_name, size_t name_cap) {
+    if (!rex_handle || !dims || dims_len < 2 || !out_name || name_cap < 192) return 0uLL;
+    AvFrame58 *snap = NULL;
+    uint8_t *ff_copy = NULL;
+    uint32_t fw = 0, fh = 0;
+    int rot = 0;
+    pthread_mutex_lock(&g_vid_mu);
+    fw = g_vid_frame_w;
+    fh = g_vid_frame_h;
+    rot = g_vid_rot;
+    if (g_vid_inproc && g_av.ok && g_av_latest && fw > 0 && fh > 0) {
+        snap = g_av.av_frame_alloc();
+        if (snap && g_av.av_frame_ref(snap, g_av_latest) != 0) {
+            g_av.av_frame_free(&snap);
+            snap = NULL;
+        }
+    } else if (g_vid_frame && fw > 0 && fh > 0) {
+        size_t nb = (size_t)fw * fh * 4u;
+        ff_copy = (uint8_t *)malloc(nb);
+        if (ff_copy) memcpy(ff_copy, g_vid_frame, nb);
+    }
+    pthread_mutex_unlock(&g_vid_mu);
+
+    if (!snap && !ff_copy) return 0uLL;
+    size_t rgb_bytes = (size_t)fw * fh * 3u;
+    uint8_t *dst = studio_rex_slot_begin(rex_handle, rgb_bytes, mode);
+    if (!dst) {
+        if (snap) g_av.av_frame_free(&snap);
+        free(ff_copy);
+        return 0uLL;
+    }
+    bool ok = false;
+    if (snap) {
+        ok = av_convert_frame_direct(snap, rot, fw, fh, AV_PIX_RGB24, dst);
+        g_av.av_frame_free(&snap);
+    } else if (ff_copy) {
+        studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)fw * fh);
+        free(ff_copy);
+        ok = true;
+    }
+    if (!ok) return 0uLL;
+    uint64_t written = studio_rex_slot_finish(rex_handle, rgb_bytes, mode, out_name, name_cap);
+    if (written > 0uLL) { dims[0] = fw; dims[1] = fh; }
+    return written;
+}
+
+uint64_t studio_video_take_waveform(uint8_t *out, size_t cap, uint32_t *meta, size_t meta_len) {
+    if (!out || cap < WF_BUCKETS * 2u || !meta || meta_len < 3) return 0uLL;
+    char cur[4096];
+    pthread_mutex_lock(&g_vid_mu);
+    snprintf(cur, sizeof(cur), "%s", g_vid_path);
+    pthread_mutex_unlock(&g_vid_mu);
+    if (!cur[0]) return 0uLL;
+    uint64_t buckets = 0uLL;
+    pthread_mutex_lock(&g_aux_mu);
+    int idx = lwf_find_locked(cur);
+    if (idx >= 0 && g_lwf_cache[idx].ready) {
+        memcpy(out, g_lwf_cache[idx].data, WF_BUCKETS * 2u);
+        meta[0] = WF_BUCKETS;
+        meta[1] = g_lwf_cache[idx].floor_u8;
+        meta[2] = g_lwf_cache[idx].has_audio ? 1u : 0u;
+        buckets = WF_BUCKETS;
+    }
+    pthread_mutex_unlock(&g_aux_mu);
+    return buckets;
+}
+
+uint64_t studio_video_take_storyboard(uint8_t *out, size_t cap, uint32_t *meta, size_t meta_len) {
+    if (!out || cap < STORY_BYTES || !meta || meta_len < 3) return 0uLL;
+    char cur[4096];
+    pthread_mutex_lock(&g_vid_mu);
+    snprintf(cur, sizeof(cur), "%s", g_vid_path);
+    pthread_mutex_unlock(&g_vid_mu);
+    if (!cur[0]) return 0uLL;
+    uint64_t tiles = 0uLL;
+    pthread_mutex_lock(&g_aux_mu);
+    int idx = lsb_find_locked(cur);
+    if (idx >= 0 && g_lsb_cache[idx].ready && g_lsb_cache[idx].rgba) {
+        memcpy(out, g_lsb_cache[idx].rgba, STORY_BYTES);
+        meta[0] = g_lsb_cache[idx].tiles;
+        meta[1] = STORY_TW;
+        meta[2] = STORY_TH;
+        tiles = g_lsb_cache[idx].tiles;
+    }
+    pthread_mutex_unlock(&g_aux_mu);
+    return tiles;
+}
+
+void studio_video_prewarm(const uint8_t *path, size_t len) {
+    if (!path || len == 0 || len >= 4096) return;
+    char cpath[4096];
+    memcpy(cpath, path, len);
+    cpath[len] = '\0';
+    if (access(cpath, R_OK) != 0) return;
+    linux_start_aux_extract(cpath);
+}
+
+uint64_t studio_video_stats(double *out, size_t out_len, uint8_t *codec, size_t codec_cap) {
+    pthread_mutex_lock(&g_vid_mu);
+    if (out && out_len >= 7) {
+        out[0] = (double)g_vid_src_w;
+        out[1] = (double)g_vid_src_h;
+        out[2] = g_vid_actual_fps;
+        out[3] = (double)g_vid_drops;
+        out[4] = g_vid_decode_ms;
+        out[5] = (double)g_av_ring_count;
+        out[6] = 0.0;
+    }
+    size_t clen = strlen(g_vid_codec);
+    if (codec && codec_cap > 0) {
+        if (clen > codec_cap) clen = codec_cap;
+        memcpy(codec, g_vid_codec, clen);
+    } else {
+        clen = 0;
+    }
+    pthread_mutex_unlock(&g_vid_mu);
+    return (uint64_t)clen;
+}
+
+int32_t studio_video_libav_status(void) {
+    if (!av_load_once()) return 0;
+    return g_av.has_yuv ? 2 : 1;
+}
+
 void studio_video_close(void) {
     pthread_mutex_lock(&g_vid_mu);
     vid_kill_locked();
+    av_ring_clear_locked();
     g_vid_open = false;
+    g_vid_inproc = false;
     g_vid_playing = false;
     g_vid_ended = false;
     g_vid_failed = false;
     g_vid_path[0] = '\0';
     g_vid_pos = 0.0;
     g_vid_duration = 0.0;
+    g_vid_ab_in = -1.0;
+    g_vid_ab_out = -1.0;
     g_vid_frame_w = 0;
     g_vid_frame_h = 0;
     g_vid_gen++;
+    pthread_cond_broadcast(&g_vid_cv);
     pthread_mutex_unlock(&g_vid_mu);
 }
 

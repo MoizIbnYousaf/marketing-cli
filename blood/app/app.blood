@@ -153,6 +153,18 @@ pub enum Msg {
     /// The line at the top has been read, or the CMO has pointed long enough.
     Heard
     Seen
+    /// Dismisses the live CMO presenter spotlight banner (`highlight` block RPC).
+    DismissHighlight
+}
+
+/// Live visual-only presenter spotlight banner driven by `rex block call -b <id> highlight`.
+pub struct AgentHighlight {
+    id: u64 = 0
+    post: Option<u64> = .None
+    target: str = ""
+    note: str = ""
+    expires_at_ms: u64 = 0
+    duration_ms: u64 = 8_000
 }
 
 pub struct Studio {
@@ -325,6 +337,9 @@ pub struct Studio {
     /// Headless Linux inline project file picker state & pending picked path.
     file_picker: Option<FilePicker> = .None
     pending_picked_file: Option<str> = .None
+    /// Live CMO presenter spotlight banner driven by `highlight` block RPC.
+    agent_highlight: Option<AgentHighlight> = .None
+    agent_highlight_seq: u64 = 0
 }
 
 /// So long a button says "Copied".
@@ -361,6 +376,9 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
     if s.had_focus is .Some(focus) { ring_by_keyboard(mut v, focus) }
     name_by_words(mut v)
     if s.menu is .Some(_) || s.is_side_over || s.is_typing || s.moves.piece is .Some(_) { return }
+    if !s.video.is_active() && s.desk.draft is .None && s.made_now.about is .None && s.pointing is .None {
+        v.key(.Char { ch: 91u32 }, ui.Mods {}, .ToggleSide)
+    }
     if s.here() != .Web && s.here() != .Review { v.key(.Char { ch: 112u32 }, ui.Mods {}, .PointAt) }
     if s.pointing is .Some(_) { return }
     if s.on_strip { strip_keys(mut v) }
@@ -381,11 +399,25 @@ pub fn draw(s: Studio, mut v: ui.View<Msg>) {
 
 pub fn Studio.toggle_side(mut s: Studio) { if s.wide <= NARROW { s.is_side_over = !s.is_side_over } else { s.is_side_open = !s.is_side_open } }
 
+pub fn Studio.sidebar_visible(s: Studio) -> bool {
+    if s.wide > 0.0 && s.wide <= NARROW { s.is_side_over } else { s.is_side_open }
+}
+
+pub fn Studio.set_sidebar(mut s: Studio, visible: bool) {
+    s.is_side_open = visible
+    if s.wide > 0.0 && s.wide <= NARROW {
+        s.is_side_over = visible
+    } else {
+        s.is_side_over = false
+    }
+}
+
 /// In a narrow window the side bar comes over the page, and a press beside it puts it away.
 priv fn drawer(s: Studio, mut v: ui.View<Msg>) {
     let shade = if s.look.light == .Day { hex(0x0C0E12).with_alpha(0.25) } else { hex(0x000000).with_alpha(0.55) }
     v.stack("drawer", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Shut)
+        v.key(.Char { ch: 91u32 }, ui.Mods {}, .ToggleSide)
         v.rect(GROUND, ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
         v.on_click(.Shut)
         v.decorative()
@@ -416,11 +448,12 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Point { what } => s.on_point(what, mut cmds)
         .Talk { what } => s.on_talk(what, mut cmds)
         .Doubt { what } => s.on_doubt(what)
-        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
+        .Go { to } => { s.path = to; s.moves.piece = .None; s.on_web = false; s.pointing = .None; s.agent_highlight = .None; s.is_side_over = false; s.menu = .None; s.is_slow = false; s.told = .None; s.pasting = .None; s.sure = .None; s.takes = .None; s.reveal = .None; s.stop_video(); s.new_post = .None }
         .Web { to } => { s.path = to; s.on_web = true; s.told = .None }
         .ToggleSide => s.toggle_side()
         .Heard => s.told = .None
         .Seen => s.pointed = .None
+        .DismissHighlight => { s.agent_highlight = .None; s.pointed = .None }
         .Piece { at } => s.moves.piece = at
         .StepPiece { by } => s.step_piece(by)
         .Slide { what, by, most } => { let x = std.f32.clamp((s.moves.slid.lookup(what) ?? 0.0) + by, 0.0, most); let _ = s.moves.slid.insert(what, x) }

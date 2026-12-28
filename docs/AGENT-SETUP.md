@@ -94,18 +94,39 @@ Local queue profiles under `mktg-native` (`localOnly: true`, `connectionMethod: 
 
 ## Rex custom blocks (optional)
 
-Install the portable Marketing Studio Radar custom block (`com.moiz.mktg.radar`) and Rex actions for macOS and Linux without modifying a symlinked `~/.config/rex/init.lua`:
+On Rex 1.1+, Marketing Studio runs as a unified full-pixel Retina native custom block (`com.moiz.mktg.studio`, plus the invisible detached workspace composer `com.moiz.mktg.door`). Install the Rex integration without modifying a symlinked `~/.config/rex/init.lua`:
 
 ```sh
 mktg setup-rex --dry-run --json
 mktg setup-rex
 ```
 
-Then add `require("mktg")` to your Rex `init.lua` and verify with `rex config check --json` that `"diagnostics": []` is empty (`rex config check` exits `0` even when Rex ignores a duplicate plugin registration). See [rex/README.md](../rex/README.md) for RPCs, keyboard shortcuts, and Rex 1.0.1 bridge details.
+Then add `require("mktg")` to your Rex `init.lua` and verify both config health and advertised block types:
+
+```sh
+rex config check --json
+rex block types --json
+```
+
+Confirm `"diagnostics": []` is empty (`rex config check` exits `0` even when Rex ignores a duplicate plugin registration) and `com.moiz.mktg.studio` plus `com.moiz.mktg.door` are listed.
+
+Open full-pixel Studio directly as a native Rex block or control it via RPCs:
+
+```sh
+rex block new com.moiz.mktg.studio '{"project":"/path/to/project","page":"review"}'
+rex block call -b <block-id> status
+rex block call -b <block-id> navigate '{"page":"calendar"}'
+rex block call -b <block-id> sidebar '{"visible":false}'
+rex block call -b <block-id> theme '{"theme":"night"}'
+```
+
+- **Human approval boundary:** `approve`, `publish`, and `spend` are never exposed as block RPCs. Decisions happen interactively inside Marketing Studio.
+- **Standalone fallback (Rex 1.0.1 or non-Rex terminals):** Run `mktg studio --rex --project "$PWD"`. Terminals without Kitty graphics automatically fall back to the built-in text reader.
+- **High-speed video and synced remote audio:** Full-pixel panes use the 100x video engine (runtime `dlopen(libav*)` + direct `z=0` video compositing, `ffmpeg` fallback, hover storyboard scrubbing, and `I` telemetry HUD). When watching video from a remote or headless host, open `http://127.0.0.1:<port>/audio` (or over Tailscale/port-forward) for clock-synced audio playback. See [rex/README.md](../rex/README.md) for full RPC and action details.
 
 ## Headless Linux setup & troubleshooting (optional)
 
 - **PATH shadowing and version check:** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` (including inside subshells or script runners). An older global npm shim earlier on `PATH` can silently shadow a newly built native binary.
 - **Scheduled outbox sending on Linux:** `mktg outbox timer on` configures macOS `launchd` and exits `4` (`TIMER_FAILED`) on Linux. On Linux, schedule `mktg outbox run --timer --json` every minute via `cron` or a `systemd --user` timer.
 - **Package root (`MKTG_CLI_ROOT`):** Both `mktg` and `mktg-studio` locate their skills and manifests relative to the real executable, or via `MKTG_CLI_ROOT`. When setting `MKTG_CLI_ROOT`, point it to a directory that contains `skills-manifest.json` (along with `package.json`, `catalogs-manifest.json`, `skills/`, and `data/`).
-- **Native-only `GET /` `503` vs `/api/health` `200`:** Native-only builds ship without a separate web UI bundle, so `GET http://127.0.0.1:<port>/` returns HTTP `503` even while `GET /api/health` returns `200` and native macOS or full-pixel Rex Studio runs normally. Always check `/api/health` to verify Studio readiness.
+- **Native-only `GET /` `503` vs `/api/health` and `/audio` `200`:** Native-only builds ship without a separate web UI bundle, so `GET http://127.0.0.1:<port>/` returns HTTP `503` even while `GET /api/health` and `GET /audio` return `200` and native macOS or full-pixel Rex Studio runs normally. Always check `/api/health` to verify Studio readiness.

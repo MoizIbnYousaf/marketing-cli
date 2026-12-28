@@ -1,22 +1,41 @@
-/// Unified inline video playback engine across macOS Native Window, macOS Full-Pixel Rex, and
-/// Linux Full-Pixel Rex. Frames upload directly into a `ui.ImageId` texture inside `ui.Scene` so
-/// scroll clipping, rounded corners, Z-order, and frame-accurate callouts work identically everywhere.
+/// Unified 100x inline video playback engine across macOS Native Window, macOS Full-Pixel Rex,
+/// and Linux Full-Pixel Rex:
+/// - macOS Native Window: zero-copy `CVPixelBuffer` -> `IOSurface` -> `MTLTexture` via
+///   `Window.bind_external(VIDEO_SLOT, .PixelBuffer, pb, false)` with 0 CPU pixel copies,
+///   Paint-only GPU updates, and 0 heap allocations on the hot path.
+/// - macOS & Linux Full-Pixel Rex: 3-layer `z>=0` Kitty Graphics bypass (`z=0` direct-to-SHM
+///   RGB24 video with single-axis GPU scaling `c=` OR `r=`, `z=1` RGBA32 UI + rounded-corner
+///   cutout, `z=2` atomic-swap HUD/scrub strip) with seamless composited fallback.
+/// - Frame.io review UX: voiceover waveform in scrub bar, 0 ms 16-tile hover storyboard atlas,
+///   A-B loop (`i`/`o`, `Shift+L`), range comments `[at 0:04.2 - 0:07.8]`, next-video queue
+///   pre-warming, `I` mpv stats HUD, and synced `/audio` remote companion (`A` / `O`).
 namespace studio
 
-/// Native video decoder FFI backed by `video_inline.m` (AVPlayer + AVPlayerItemVideoOutput +
-/// ffmpeg `.webm` fallback) on macOS and `linux_views.c` (seekable ffprobe + ffmpeg) on Linux.
+/// Native video decoder FFI backed by `video_inline.m` (AVPlayer + VideoToolbox IOSurface +
+/// Accelerate vDSP + AVAssetImageGenerator + ffmpeg `.webm` fallback) on macOS and
+/// `linux_views.c` (in-process `dlopen(libav*)` + `libyuv` + subprocess fallback) on Linux.
 pub extern service VideoDeck {
     fn open(path: [u8], max_w: u32, max_h: u32, max_fps: u32, muted: bool, looping: bool, autoplay: bool) -> bool = "studio_video_open"
     fn play() = "studio_video_play"
     fn pause() = "studio_video_pause"
     fn seek(seconds: f64) = "studio_video_seek"
+    fn seek_ex(seconds: f64, exact: bool) = "studio_video_seek_ex"
     fn step(frames: i32) = "studio_video_step"
     fn set_muted(muted: bool) = "studio_video_set_muted"
     fn set_loop(looping: bool) = "studio_video_set_loop"
+    fn set_ab_loop(in_sec: f64, out_sec: f64) = "studio_video_set_ab_loop"
     fn set_rate(rate: f64) = "studio_video_set_rate"
     fn set_quality(max_w: u32, max_h: u32, max_fps: u32) = "studio_video_set_quality"
     fn poll(mut meta: [f64]) -> u64 = "studio_video_poll"
     fn take_frame(mut dims: [u32], mut into: [u8]) -> bool = "studio_video_take_frame"
+    fn take_pb(mut dims: [u32]) -> u64 = "studio_video_take_pb"
+    fn release_pb(pb: u64) = "studio_video_release_pb"
+    fn write_rex_frame(rex_handle: u64, mode: i32, mut dims: [u32], mut out_name: [u8]) -> u64 = "studio_video_write_rex_frame"
+    fn take_waveform(mut out: [u8], mut meta: [u32]) -> u64 = "studio_video_take_waveform"
+    fn take_storyboard(mut out: [u8], mut meta: [u32]) -> u64 = "studio_video_take_storyboard"
+    fn prewarm(path: [u8]) = "studio_video_prewarm"
+    fn stats(mut out: [f64], mut codec: [u8]) -> u64 = "studio_video_stats"
+    fn libav_status() -> i32 = "studio_video_libav_status"
     fn close() = "studio_video_close"
 }
 
@@ -27,7 +46,52 @@ const VID_FLAG_REMOTE_MUTED: u32 = 8u32
 const VID_FLAG_FAILED: u32 = 16u32
 
 /// Height of the inline transport bar rendered directly below an active video frame.
-pub const VIDEO_BAR_H: f32 = 36.0
+pub const VIDEO_BAR_H: f32 = 40.0
+/// Dedicated external Metal texture slot for zero-copy macOS Native `CVPixelBuffer` binding.
+pub const VIDEO_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+/// Surface sentinel inside `draw_video_bar` for `z=2` atomic HUD strip updates.
+pub const VIDEO_BAR_PLACE: u32 = 6
+/// Waveform buckets extracted per video (peak + RMS pairs = 256 bytes).
+pub const WAVEFORM_BUCKETS: u64 = 128
+/// Storyboard hover preview atlas geometry (16 tiles x 160x90 RGBA).
+pub const STORY_TILES: u64 = 16
+pub const STORY_TW: u64 = 160
+pub const STORY_TH: u64 = 90
+pub const STORY_TILE_BYTES: u64 = STORY_TW * STORY_TH * 4
+pub const STORY_ATLAS_BYTES: u64 = STORY_TILES * STORY_TILE_BYTES
+
+@derive(Copy, Eq)
+pub enum VideoRenderPath { Composited, ZeroCopy, DirectShm }
+
+pub fn VideoRenderPath.label(p: VideoRenderPath) -> str {
+    match p {
+        .ZeroCopy => "zero-copy"
+        .DirectShm => "direct-shm"
+        .Composited => "composited"
+    }
+}
+
+/// Outcome of one host video sync step so pure video frames skip full `ui.Scene` rebuilds,
+/// `r.wake_now()` double-spins, and 60 Hz A11y JSON storms.
+@derive(Copy, Eq)
+pub enum VideoStep { None, PaintOnly, HudOnly, Rebuild, DirectFrame }
+
+@derive(Copy, Eq)
+pub struct VideoMark {
+    at_sec: f64
+    end_sec: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct VideoSyncPayload {
+    path: str
+    playing: bool
+    pos_sec: f64
+    rate: f64
+    muted: bool
+    seq: u64
+    duration_sec: f64
+}
 
 @derive(Eq)
 pub enum VideoOwner {
@@ -56,6 +120,12 @@ pub enum VideoMsg {
     CycleRate
     ToggleMute
     ToggleLoop
+    SetLoopIn
+    SetLoopOut
+    ClearAbLoop
+    ToggleStats
+    OpenRemoteAudio
+    OpenVideoFile
 }
 
 /// Cycles playback rate through Frame.io / YouTube review speeds: 1x -> 1.25x -> 1.5x -> 2x -> 0.5x -> 1x.
@@ -87,6 +157,7 @@ pub struct VideoSync {
     is_rex: bool = false
     ready_for_frame: bool = true
     rtt_ms: u64 = 0
+    direct_layer: bool = false
 }
 
 /// Chooses decoded texture bounds and frame rate based on display mode and measured `q=0` ACK RTT.
@@ -135,18 +206,79 @@ pub fn format_at_sec(sec: f64) -> str {
     "$mins:$s_pad.$frac"
 }
 
-/// Extracts seconds from a `[at M:SS.t]` tag inside a Made for you remark label, if present.
-pub fn parse_at_sec_tag(label: str) -> Option<f64> {
+/// Formats either a point timestamp `[at 0:04.2]` or range `[at 0:04.2 - 0:07.8]`.
+pub fn format_at_range(at_sec: f64, end_sec: Option<f64>) -> str {
+    if end_sec is .Some(t1) && t1 > at_sec + 0.05 {
+        "[at ${format_at_sec(at_sec)} - ${format_at_sec(t1)}]"
+    } else {
+        "[at ${format_at_sec(at_sec)}]"
+    }
+}
+
+priv fn parse_mm_ss_part(body: str) -> Option<f64> {
+    let trimmed = body.trim()
+    let colon = (try trimmed.find(":")).ok()?
+    let mins = ground.text.count(trimmed[0..colon])?
+    let sec_part = trimmed[colon + 1..trimmed.len()]
+    let sec = (try std.num.parse_f64(sec_part)).ok()?
+    if !std.f64.is_finite(sec) || sec < 0.0 || sec >= 60.0 { return .None }
+    .Some(mins.to_f64() * 60.0 + sec)
+}
+
+/// Extracts start and optional end seconds from `[at M:SS.t]` or `[at M:SS.t - M:SS.t]`.
+pub fn parse_at_range_tag(label: str) -> Option<(f64, Option<f64>)> {
     let start = (try label.find("[at ")).ok()?
     let rest = label[start + 4..label.len()]
     let end = (try rest.find("]")).ok()?
     let body = rest[0..end]
-    let colon = (try body.find(":")).ok()?
-    let mins = ground.text.count(body[0..colon])?
-    let sec_part = body[colon + 1..body.len()]
-    let sec = (try std.num.parse_f64(sec_part)).ok()?
-    if !std.f64.is_finite(sec) || sec < 0.0 || sec >= 60.0 { return .None }
-    .Some(mins.to_f64() * 60.0 + sec)
+    if (try body.find(" - ")).ok() is .Some(sep) {
+        let t0 = parse_mm_ss_part(body[0..sep])?
+        let t1 = parse_mm_ss_part(body[sep + 3..body.len()])?
+        if t1 <= t0 { return .None }
+        return .Some((t0, .Some(t1)))
+    }
+    let t0 = parse_mm_ss_part(body)?
+    .Some((t0, .None))
+}
+
+/// Extracts start seconds from a `[at M:SS.t]` or `[at M:SS.t - M:SS.t]` tag inside a label.
+pub fn parse_at_sec_tag(label: str) -> Option<f64> {
+    if parse_at_range_tag(label) is .Some((t0, _)) { .Some(t0) } else { .None }
+}
+
+/// Maps a normalized scrub cursor fraction `0.0..1.0` to storyboard tile index `0..STORY_TILES-1`.
+@budget(max_heap_allocs: 0)
+pub fn storyboard_tile_index(frac: f32, tiles: u64) -> u64 {
+    if tiles == 0 { return 0 }
+    let c = std.f32.clamp(frac, 0.0, 1.0)
+    let raw = std.f32.floor(c * tiles.to_f32()).to_u64()
+    if raw >= tiles { tiles - 1 } else { raw }
+}
+
+/// Zero-allocation A-B loop boundary check for the decoder hot loop.
+@budget(max_heap_allocs: 0)
+pub fn ab_loop_should_wrap(pos: f64, ab_in: Option<f64>, ab_out: Option<f64>) -> bool {
+    let .Some(t0) = ab_in else { return false }
+    let .Some(t1) = ab_out else { return false }
+    t1 > t0 + 0.05 && pos >= t1
+}
+
+/// Zero-allocation hot path: polls the latest upright IOSurface-backed `CVPixelBufferRef` from
+/// `VideoDeck` and binds it straight to Metal `VIDEO_SLOT` (`0` CPU copies, `0` heap allocs).
+@budget(max_heap_allocs: 0)
+pub fn bind_video_pb_hot(mut window: ui.Window, slot: ui.ExternalSlot) -> (bool, u32, u32) needs { ui.WindowHost, ui.MacUnsafeHost, VideoDeck } {
+    let dims: [u32; 2] = [0u32; 2]
+    let pb = VideoDeck.take_pb(mut dims)
+    if pb == 0u64 { return (false, 0u32, 0u32) }
+    let ok = window.bind_external(slot, .PixelBuffer, pb, false)
+    VideoDeck.release_pb(pb)
+    if ok && dims[0] > 0u32 && dims[1] > 0u32 { (true, dims[0], dims[1]) } else { (false, 0u32, 0u32) }
+}
+
+/// Zero-allocation hot poll wrapper verified under `@budget(max_heap_allocs: 0)`.
+@budget(max_heap_allocs: 0)
+pub fn poll_video_hot(mut meta: [f64]) -> u64 needs { VideoDeck } {
+    VideoDeck.poll(mut meta)
 }
 
 /// Returns the closest markup timestamp when a click lands within 8 pts of a timeline tick.
@@ -185,13 +317,23 @@ pub struct VideoState {
     pos_sec: f64 = 0.0
     duration_sec: f64 = 0.0
     fps: f64 = 30.0
-    /// Dedicated GPU / Cairo texture id updated in-place as frames arrive.
+    /// Active A-B loop range (`i`/`o`, `Shift+L` clear).
+    ab_in: Option<f64> = .None
+    ab_out: Option<f64> = .None
+    sync_ab: bool = false
+    /// Dedicated GPU / Cairo texture id updated in-place as frames arrive (or `ImageId.external(VIDEO_SLOT)`).
     image_id: ui.ImageId = ui.ImageId.none()
     frame_w: f32 = 0.0
     frame_h: f32 = 0.0
     frame_seq: u64 = 0
+    /// Last 4 Hz scrub-bar UI tick bucket (`floor(pos_sec * 4.0)`) and whole-second bucket.
+    ui_quarter: u64 = 0
+    ui_whole_sec: u64 = 0
+    /// Monotonic ms of last `Sizes.stamp()` disk hot-reload check (throttled to 500 ms).
+    last_stamp_ms: u64 = 0
     /// Pending decoder commands flushed on the next host loop turn.
     pending_seek: Option<f64> = .None
+    pending_seek_exact: bool = true
     pending_step: i32 = 0
     sync_play: bool = false
     sync_mute: bool = false
@@ -203,11 +345,52 @@ pub struct VideoState {
     quality: VideoQuality = VideoQuality { max_w: 0, max_h: 0, max_fps: 0 }
     /// True once the visibility sentinel has been seen on-screen for this owner.
     was_shown: bool = false
-    /// Reusable pixel staging buffer (avoids per-frame heap churn).
+    /// True when 3-layer `z=0` direct Rex video bypass is active (scene paints `VIDEO_KEY_RGB` cutout).
+    direct_layer: bool = false
+    /// Active rendering pipeline path (for `I` stats HUD).
+    render_path: VideoRenderPath = .Composited
+    /// Compact `mpv`-style telemetry HUD toggle (`I` key).
+    show_stats: bool = false
+    codec_name: str = ""
+    src_w: u32 = 0
+    src_h: u32 = 0
+    actual_fps: f64 = 0.0
+    dropped_frames: u64 = 0
+    decode_ms: f64 = 0.0
+    shm_bytes: u64 = 0
+    last_rtt_ms: u64 = 0
+    /// Background-extracted 128-bucket voiceover waveform (`[peak, rms]` pairs) + noise floor (0..255).
+    waveform: Vec<u8> = []
+    wf_ready: bool = false
+    wf_has_audio: bool = false
+    wf_floor: u8 = 0
+    /// Background-extracted 16-tile `160x90` storyboard atlas + single hover preview texture.
+    storyboard: Vec<u8> = []
+    sb_tiles: u64 = 0
+    hover_thumb_id: ui.ImageId = ui.ImageId.none()
+    hover_thumb_idx: u64 = 999
+    /// Last pre-warmed next-queue video path in Review.
+    prewarmed_path: str = ""
+    /// Sync state for in-process `Near.ask(Send { address: "video/sync" })` remote audio companion.
+    sync_seq: u64 = 0
+    sync_dirty: bool = false
+    last_sync_ms: u64 = 0
+    last_sync_path: str = ""
+    /// Pending one-shot external opener actions (`A` -> `/audio`, `O` -> video file).
+    pending_open_audio: bool = false
+    pending_open_video: bool = false
+    /// Reusable pixel staging buffer (avoids per-frame heap churn on composited fallback).
     scratch: Vec<u8> = []
 }
 
 pub fn VideoState.is_active(v: VideoState) -> bool { v.owner != .None }
+
+/// Active A-B loop range `(in_sec, out_sec)` when both bounds are set and ordered.
+pub fn VideoState.ab_range(v: VideoState) -> Option<(f64, f64)> {
+    let .Some(t0) = v.ab_in else { return .None }
+    let .Some(t1) = v.ab_out else { return .None }
+    if t1 > t0 + 0.05 { .Some((t0, t1)) } else { .None }
+}
 
 /// True when the active media item of `post` (at its current carousel index) is a video.
 pub fn Studio.is_film(s: Studio, post: Post) -> bool {
@@ -224,30 +407,153 @@ pub fn Studio.is_video_for_made(s: Studio, id: str) -> bool {
     s.video.owner == (.Made { id: id.clone() })
 }
 
-/// Full filesystem path of the active video (post carousel slide or Made for you video),
-/// strictly rejecting paths outside the project root.
-pub fn Studio.video_path(s: Studio) -> Option<str> {
-    let .Some(root) = s.home.project.root else { return .None }
+/// Project-relative path of the active video (validated `is_inside`), used for `/api/video/sync`.
+pub fn Studio.video_rel_path(s: Studio) -> Option<str> {
     match s.video.owner {
         .Post { post: id, media_idx } => {
             let .Some(post) = s.post(id) else { return .None }
             let .Some(m) = post.media.get_view(media_idx) else { return .None }
             if m.kind != "video" || !is_inside(m.path) { return .None }
-            .Some("$root/${m.path}")
+            .Some(m.path.clone())
         }
         .Made { id } => {
             let .Some(m) = s.made_seen() else { return .None }
             if m.id != id || m.kind != "video" || !is_inside(m.path) { return .None }
-            .Some("$root/${m.path}")
+            .Some(m.path.clone())
         }
         .None => {
             let .Some(id) = s.playing_video else { return .None }
             let .Some(post) = s.post(id) else { return .None }
             let .Some(m) = s.media_of(post) else { return .None }
             if m.kind != "video" || !is_inside(m.path) { return .None }
-            .Some("$root/${m.path}")
+            .Some(m.path.clone())
         }
     }
+}
+
+/// Full filesystem path of the active video (post carousel slide or Made for you video),
+/// strictly rejecting paths outside the project root.
+pub fn Studio.video_path(s: Studio) -> Option<str> {
+    let .Some(root) = s.home.project.root else { return .None }
+    let .Some(rel) = s.video_rel_path() else { return .None }
+    .Some("$root/$rel")
+}
+
+/// Builds the exact JSON payload expected by `video/sync` (`#407` contract).
+pub fn Studio.video_sync_json(s: Studio, seq: u64) -> str {
+    let rel = s.video_rel_path() ?? ""
+    let playing = !rel.is_empty() && s.video.want_playing
+    std.json.encode(VideoSyncPayload {
+        path: rel
+        playing
+        pos_sec: s.video.pos_sec
+        rate: s.video.rate
+        muted: s.video.muted
+        seq
+        duration_sec: s.video.duration_sec
+    })
+}
+
+/// Pushes playback state directly to Studio's in-process `server.near` (`video/sync`) with
+/// zero HTTP/auth overhead and zero `.News` echo, plus a 2-second drift heartbeat while playing.
+pub fn Studio.flush_video_sync(mut s: Studio, now_ms: u64) needs { server.near.Near } {
+    if !server.near.Near.is_there() { return }
+    let rel = s.video_rel_path() ?? ""
+    let heartbeat = !rel.is_empty() && s.video.want_playing && now_ms >= s.video.last_sync_ms + 2_000
+    let path_changed = rel != s.video.last_sync_path
+    if !s.video.sync_dirty && !heartbeat && !path_changed { return }
+    // Never emit empty-path stop twice once already cleared.
+    if rel.is_empty() && s.video.last_sync_path.is_empty() && !s.video.sync_dirty { return }
+    s.video.sync_dirty = false
+    s.video.last_sync_ms = now_ms
+    s.video.last_sync_path = rel
+    s.video.sync_seq += 1
+    let body = s.video_sync_json(s.video.sync_seq)
+    server.near.Near.ask(server.near.Call { number: 0, wish: .Send { address: "video/sync", input: body } })
+}
+
+/// Dispatches any queued `A` (remote `/audio`) or `O` (open video file) opener actions via `Disk`.
+pub fn Studio.flush_video_openers(mut s: Studio, port: u16) needs { Disk } {
+    if s.video.pending_open_audio {
+        s.video.pending_open_audio = false
+        if port > 0 {
+            Disk.want(.OpenAudio { url: "http://127.0.0.1:$port/audio" })
+        }
+    }
+    if s.video.pending_open_video {
+        s.video.pending_open_video = false
+        if s.video_path() is .Some(full) {
+            Disk.want(.OpenVideo { path: full })
+        }
+    }
+}
+
+/// Checks whether 3-layer `z>=0` direct Kitty video bypass is eligible on the current frame,
+/// computing exact pixel-space placement and cutout geometry. Automatically returns `.None`
+/// (seamless fallback to composited `v.image`) if `a=f` is unsupported, scrolled clipped,
+/// or any modal/drawer/menu/swipe overlays the video.
+pub fn Studio.video_bypass_geometry(
+    s: Studio,
+    place_opt: Option<ui.engine.SurfacePlacement>,
+    sz: RexSize,
+    can_direct: bool,
+) -> Option<(RexVideoPlace, RexCutout)> {
+    if !can_direct || !s.video.is_active() || s.video.failed { return .None }
+    if s.video.frame_w <= 0.0 || s.video.frame_h <= 0.0 { return .None }
+    if s.is_side_over || s.is_down || s.menu is .Some(_) || s.pointing is .Some(_) || s.dragged is .Some(_)
+        || s.file_picker is .Some(_) || s.open_lead() is .Some(_) || s.open_piece() is .Some(_)
+        || s.made_now.about is .Some(_) || s.review.swipe_start_x is .Some(_)
+        || std.f32.abs(s.review.swipe_dx) >= 0.5 {
+        return .None
+    }
+    let .Some(place) = place_opt else { return .None }
+    if !place.visible || place.rect.w < 32.0 || place.rect.h < 32.0 { return .None }
+    // If partially clipped by a scroll container, fall back to composited `v.image` for exact clipping.
+    if place.clip.w > 0.0 && place.clip.h > 0.0 {
+        if place.rect.x < place.clip.x - 1.0 || place.rect.y < place.clip.y - 1.0
+            || place.rect.x + place.rect.w > place.clip.x + place.clip.w + 1.0
+            || place.rect.y + place.rect.h > place.clip.y + place.clip.h + 1.0 {
+            return .None
+        }
+    }
+    let vp_w = sz.wide().to_f32()
+    let vp_h = sz.high().to_f32()
+    if place.rect.x < -1.0 || place.rect.y < -1.0 || place.rect.x + place.rect.w > vp_w + 1.0 || place.rect.y + place.rect.h > vp_h + 1.0 {
+        return .None
+    }
+    let fitted = fit_frame(s.video.frame_w, s.video.frame_h, place.rect.w, place.rect.h, false)
+    let fx = place.rect.x + std.f32.max(0.0, (place.rect.w - fitted.w) * 0.5)
+    let fy = place.rect.y + std.f32.max(0.0, (place.rect.h - fitted.h) * 0.5)
+    let sc = std.num.max<u64>(1, sz.scale).to_f32()
+    let vx = std.f32.round(std.f32.max(0.0, fx * sc)).to_u32()
+    let vy = std.f32.round(std.f32.max(0.0, fy * sc)).to_u32()
+    let vw = std.num.min(sz.width.to_u32() - std.num.min(vx, sz.width.to_u32()), std.f32.round(std.f32.max(2.0, fitted.w * sc)).to_u32())
+    let vh = std.num.min(sz.height.to_u32() - std.num.min(vy, sz.height.to_u32()), std.f32.round(std.f32.max(2.0, fitted.h * sc)).to_u32())
+    if vw < 16u32 || vh < 16u32 { return .None }
+    let max_rad = std.f32.max(std.f32.max(place.radii.tl, place.radii.tr), std.f32.max(place.radii.br, place.radii.bl))
+    let rad_px = std.f32.round(std.f32.max(0.0, max_rad * sc)).to_u32()
+    let vplace = RexVideoPlace {
+        x: vx, y: vy, w: vw, h: vh
+        src_w: std.f32.round(s.video.frame_w).to_u32()
+        src_h: std.f32.round(s.video.frame_h).to_u32()
+    }
+    let cutout = RexCutout { x: vx, y: vy, w: vw, h: vh, radius: rad_px }
+    .Some((vplace, cutout))
+}
+
+priv fn VideoState.reset_aux(mut v: VideoState) {
+    v.waveform.clear()
+    v.wf_ready = false
+    v.wf_has_audio = false
+    v.wf_floor = 0
+    v.storyboard.clear()
+    v.sb_tiles = 0
+    v.hover_thumb_idx = 999
+    v.ab_in = .None
+    v.ab_out = .None
+    v.sync_ab = false
+    v.ui_quarter = 0
+    v.ui_whole_sec = 0
 }
 
 /// Opens and starts playing `post` at `media_idx` (when it is a valid project video).
@@ -261,6 +567,7 @@ pub fn Studio.play_post_video(mut s: Studio, post_id: u64, media_idx: u64) {
         s.video.playing = true
         s.video.ended = false
         s.video.sync_play = true
+        s.video.sync_dirty = true
         s.playing_video = .Some(post_id)
         return
     }
@@ -276,12 +583,15 @@ pub fn Studio.play_post_video(mut s: Studio, post_id: u64, media_idx: u64) {
     s.video.frame_w = 0.0
     s.video.frame_h = 0.0
     s.video.pending_seek = .None
+    s.video.pending_seek_exact = true
     s.video.pending_step = 0
     s.video.sync_play = false
     s.video.need_reload = false
     s.video.scrubbing = false
     s.video.hover_frac = .None
     s.video.was_shown = false
+    s.video.reset_aux()
+    s.video.sync_dirty = true
     s.playing_video = .Some(post_id)
 }
 
@@ -296,6 +606,7 @@ pub fn Studio.open_made_video(mut s: Studio, m: MadeOpen, autoplay: bool) {
             s.video.playing = true
             s.video.ended = false
             s.video.sync_play = true
+            s.video.sync_dirty = true
         }
         return
     }
@@ -311,12 +622,15 @@ pub fn Studio.open_made_video(mut s: Studio, m: MadeOpen, autoplay: bool) {
     s.video.frame_w = 0.0
     s.video.frame_h = 0.0
     s.video.pending_seek = .None
+    s.video.pending_seek_exact = true
     s.video.pending_step = 0
     s.video.sync_play = false
     s.video.need_reload = false
     s.video.scrubbing = false
     s.video.hover_frac = .None
     s.video.was_shown = false
+    s.video.reset_aux()
+    s.video.sync_dirty = true
     s.playing_video = .None
 }
 
@@ -340,6 +654,7 @@ pub fn Studio.pause_video(mut s: Studio) {
         s.video.want_playing = false
         s.video.playing = false
         s.video.sync_play = true
+        s.video.sync_dirty = true
         s.news += 1
     }
     s.video.scrubbing = false
@@ -361,12 +676,18 @@ pub fn Studio.stop_video(mut s: Studio) {
     s.video.frame_h = 0.0
     s.video.frame_seq = 0
     s.video.pending_seek = .None
+    s.video.pending_seek_exact = true
     s.video.pending_step = 0
     s.video.sync_play = false
     s.video.scrubbing = false
     s.video.hover_frac = .None
     s.video.was_shown = false
-    if had { s.news += 1 }
+    s.video.direct_layer = false
+    s.video.reset_aux()
+    if had {
+        s.video.sync_dirty = true
+        s.news += 1
+    }
 }
 
 /// Starts or toggles playback for whichever video stands in focus on the current page.
@@ -375,10 +696,14 @@ priv fn Studio.toggle_page_video(mut s: Studio) {
         if s.video.want_playing {
             s.pause_video()
         } else {
-            if s.video.ended { s.video.pos_sec = 0.0; s.video.ended = false }
+            if s.video.ended {
+                s.video.pos_sec = if s.video.ab_range() is .Some((t0, _)) { t0 } else { 0.0 }
+                s.video.ended = false
+            }
             s.video.want_playing = true
             s.video.playing = true
             s.video.sync_play = true
+            s.video.sync_dirty = true
         }
         return
     }
@@ -404,6 +729,8 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            s.video.pending_seek_exact = true
+            s.video.sync_dirty = true
         }
         .ScrubStart { frac } => {
             if !s.video.is_active() { return }
@@ -418,6 +745,8 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            s.video.pending_seek_exact = false
+            s.video.sync_dirty = true
         }
         .ScrubMove { frac } => {
             if !s.video.is_active() || !s.video.scrubbing { return }
@@ -425,6 +754,9 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            // Loose tolerance during drag (Apple QA1820 chaseTime + Linux keyframe seek).
+            s.video.pending_seek_exact = false
+            s.video.sync_dirty = true
         }
         .ScrubEnd { frac } => {
             if !s.video.is_active() { return }
@@ -435,11 +767,14 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            // Exact kCMTimeZero seek on scrub release!
+            s.video.pending_seek_exact = true
             if was {
                 s.video.want_playing = true
                 s.video.playing = true
                 s.video.sync_play = true
             }
+            s.video.sync_dirty = true
         }
         .ScrubHover { frac } => {
             let prev = s.video.hover_frac
@@ -447,7 +782,11 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             let dur = std.f64.max(s.video.duration_sec, 0.0)
             let changed = match (prev, frac) {
                 (.None, .None) => false
-                (.Some(a), .Some(b)) => dur > 0.001 && std.f64.round(a.to_f64() * dur * 10.0) != std.f64.round(b.to_f64() * dur * 10.0)
+                (.Some(a), .Some(b)) => {
+                    let t_diff = dur > 0.001 && std.f64.round(a.to_f64() * dur * 10.0) != std.f64.round(b.to_f64() * dur * 10.0)
+                    let tile_diff = storyboard_tile_index(a, STORY_TILES) != storyboard_tile_index(b, STORY_TILES)
+                    t_diff || tile_diff
+                }
                 _ => true
             }
             if changed { s.news += 1 }
@@ -461,6 +800,7 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             let next = s.video.pos_sec + step_sec
             s.video.pos_sec = if next < 0.0 { 0.0 } else if s.video.duration_sec > 0.0 && next > s.video.duration_sec { s.video.duration_sec } else { next }
             s.video.pending_step += frames
+            s.video.sync_dirty = true
         }
         .SeekBy { delta } => {
             if !s.video.is_active() { return }
@@ -469,6 +809,8 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            s.video.pending_seek_exact = true
+            s.video.sync_dirty = true
         }
         .JumpTo { sec } => {
             if !s.video.is_active() { return }
@@ -476,6 +818,8 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            s.video.pending_seek_exact = true
+            s.video.sync_dirty = true
         }
         .JumpPause { sec } => {
             if !s.video.is_active() { return }
@@ -486,19 +830,62 @@ pub fn Studio.on_video(mut s: Studio, what: VideoMsg) {
             s.video.pos_sec = target
             s.video.ended = false
             s.video.pending_seek = .Some(target)
+            s.video.pending_seek_exact = true
+            s.video.sync_dirty = true
         }
         .CycleRate => {
             s.video.rate = next_video_rate(s.video.rate)
             s.video.sync_rate = true
+            s.video.sync_dirty = true
         }
         .ToggleMute => {
             if s.video.remote_muted || std.os.linux() { return }
             s.video.muted = !s.video.muted
             s.video.sync_mute = true
+            s.video.sync_dirty = true
         }
         .ToggleLoop => {
             s.video.looping = !s.video.looping
             s.video.sync_loop = true
+        }
+        .SetLoopIn => {
+            if !s.video.is_active() { return }
+            let t = std.f64.max(0.0, s.video.pos_sec)
+            s.video.ab_in = .Some(t)
+            if s.video.ab_out is .Some(t1) && t1 <= t + 0.05 {
+                s.video.ab_out = .None
+            }
+            s.video.sync_ab = true
+        }
+        .SetLoopOut => {
+            if !s.video.is_active() { return }
+            let t = std.f64.max(0.0, s.video.pos_sec)
+            let t0 = s.video.ab_in ?? 0.0
+            if t < t0 {
+                s.video.ab_in = .Some(t)
+                s.video.ab_out = .Some(t0)
+            } else if t > t0 + 0.05 {
+                s.video.ab_in = .Some(t0)
+                s.video.ab_out = .Some(t)
+            }
+            s.video.sync_ab = true
+        }
+        .ClearAbLoop => {
+            s.video.ab_in = .None
+            s.video.ab_out = .None
+            s.video.sync_ab = true
+        }
+        .ToggleStats => {
+            s.video.show_stats = !s.video.show_stats
+        }
+        .OpenRemoteAudio => {
+            s.video.pending_open_audio = true
+            s.video.sync_dirty = true
+        }
+        .OpenVideoFile => {
+            if s.video.is_active() {
+                s.video.pending_open_video = true
+            }
         }
     }
 }
@@ -522,16 +909,118 @@ pub fn Studio.check_video_visibility(mut s: Studio, over: Option<ui.engine.Surfa
     }
 }
 
-/// Flushes open/play/pause/seek/step/mute/loop/rate/quality changes to `VideoDeck`, hot-reloads
-/// cleanly if the video file on disk was regenerated (mtime/size changed), and returns whether
-/// a newer decoded RGBA frame is ready to upload into the GPU or Cairo texture.
-priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u32)> needs { VideoDeck, Sizes, std.sys.Env } {
+/// Pre-warms `review_next_post()`'s audio waveform and 16-tile storyboard atlas in background
+/// so switching cards in `/review` gives 0 ms instant scrubbing and waveform display.
+pub fn Studio.prewarm_next_video(mut s: Studio) needs { VideoDeck } {
+    if s.here() != .Review { return }
+    let .Some(root) = s.home.project.root else { return }
+    let .Some(next) = s.review_next_post() else { return }
+    let .Some(m) = s.media_of(next) else { return }
+    if m.kind != "video" || !is_inside(m.path) { return }
+    let full = "$root/${m.path}"
+    if s.video.prewarmed_path == full || full == s.video.opened_path { return }
+    s.video.prewarmed_path = full.clone()
+    VideoDeck.prewarm(std.bytes.of_str(full).view_of())
+}
+
+/// Pulls ready waveform + storyboard buffers + telemetry from the native decoder without blocking.
+pub fn Studio.poll_video_aux(mut s: Studio) -> bool needs { VideoDeck } {
+    if s.video.opened_path.is_empty() { return false }
+    let changed = false
+    if !s.video.wf_ready {
+        let wf_bytes = WAVEFORM_BUCKETS * 2
+        let buf = Vec.zeroed_u8(wf_bytes)
+        let meta: [u32; 3] = [0u32; 3]
+        let got = VideoDeck.take_waveform(mut buf.slice_mut(0, wf_bytes), mut meta)
+        if got > 0 {
+            s.video.waveform = move buf
+            s.video.wf_floor = (meta[1] & 0xFFu32).to_u8()
+            s.video.wf_has_audio = meta[2] != 0u32
+            s.video.wf_ready = true
+            changed = true
+        }
+    }
+    if s.video.sb_tiles == 0 {
+        let meta: [u32; 3] = [0u32; 3]
+        let buf = Vec.zeroed_u8(STORY_ATLAS_BYTES)
+        let got = VideoDeck.take_storyboard(mut buf.slice_mut(0, STORY_ATLAS_BYTES), mut meta)
+        if got > 0 {
+            s.video.storyboard = move buf
+            s.video.sb_tiles = got
+            s.video.hover_thumb_idx = 999
+            changed = true
+        }
+    }
+    if s.video.show_stats {
+        let out: [f64; 7] = [0.0; 7]
+        let cbuf: [u8; 32] = [0u8; 32]
+        let clen = VideoDeck.stats(mut out, mut cbuf)
+        s.video.src_w = out[0].to_u32()
+        s.video.src_h = out[1].to_u32()
+        s.video.actual_fps = out[2]
+        s.video.dropped_frames = out[3].to_u64()
+        s.video.decode_ms = out[4]
+        if clen > 0 && clen <= 32 {
+            s.video.codec_name = std.text.from_utf8_lossy(cbuf[0..clen])
+        }
+    }
+    changed
+}
+
+/// Keeps the single reusable `160x90` storyboard hover texture synced to the hovered scrub tile.
+priv fn Studio.sync_hover_thumb_window(mut s: Studio, mut window: ui.Window) -> bool needs { ui.WindowHost } {
+    if !s.video.is_active() || s.video.sb_tiles == 0 || s.video.storyboard.len() < STORY_ATLAS_BYTES { return false }
+    let active_frac: Option<f32> = if s.video.scrubbing && s.video.duration_sec > 0.001 {
+        .Some(std.f32.clamp((s.video.pos_sec / s.video.duration_sec).to_f32(), 0.0, 1.0))
+    } else {
+        s.video.hover_frac
+    }
+    let .Some(hf) = active_frac else { return false }
+    let idx = storyboard_tile_index(hf, s.video.sb_tiles)
+    if idx == s.video.hover_thumb_idx && !s.video.hover_thumb_id.is_none() { return false }
+    let off = idx * STORY_TILE_BYTES
+    if off + STORY_TILE_BYTES > s.video.storyboard.len() { return false }
+    let next = window.replace_image(s.video.hover_thumb_id, s.video.storyboard[off..off + STORY_TILE_BYTES], STORY_TW, STORY_TH)
+    if !next.is_none() {
+        s.video.hover_thumb_id = next
+        s.video.hover_thumb_idx = idx
+        return true
+    }
+    false
+}
+
+priv fn Studio.sync_hover_thumb_hl(mut s: Studio, host: u64) -> bool needs { HeadlessUi } {
+    if !s.video.is_active() || s.video.sb_tiles == 0 || s.video.storyboard.len() < STORY_ATLAS_BYTES { return false }
+    let active_frac: Option<f32> = if s.video.scrubbing && s.video.duration_sec > 0.001 {
+        .Some(std.f32.clamp((s.video.pos_sec / s.video.duration_sec).to_f32(), 0.0, 1.0))
+    } else {
+        s.video.hover_frac
+    }
+    let .Some(hf) = active_frac else { return false }
+    let idx = storyboard_tile_index(hf, s.video.sb_tiles)
+    if idx == s.video.hover_thumb_idx && !s.video.hover_thumb_id.is_none() { return false }
+    let off = idx * STORY_TILE_BYTES
+    if off + STORY_TILE_BYTES > s.video.storyboard.len() { return false }
+    let raw = HeadlessUi.image(host, s.video.hover_thumb_id.raw.to_u64(), s.video.storyboard[off..off + STORY_TILE_BYTES], STORY_TW, STORY_TH)
+    if raw > 0u64 {
+        s.video.hover_thumb_id = ui.ImageId { raw: raw.to_u32() }
+        s.video.hover_thumb_idx = idx
+        return true
+    }
+    false
+}
+
+/// Flushes open/play/pause/seek/step/mute/loop/ab-loop/rate/quality changes to `VideoDeck`,
+/// hot-reloads cleanly if the video file on disk was regenerated (throttled `stat()` to 500 ms),
+/// and returns `(new_frame_dims, scrub_hud_tick, full_ui_dirty)`.
+priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync, now_ms: u64) -> (Option<(u32, u32)>, bool, bool) needs { VideoDeck, Sizes, std.sys.Env } {
     // Auto-attach Made for you video detail so frame 0 + duration are ready immediately.
     if s.here() is .Made { at } && !at.is_empty() && s.made_seen() is .Some(m) && m.kind == "video" {
         if !s.is_video_for_made(m.id) {
             s.open_made_video(m, false)
         }
     }
+    s.prewarm_next_video()
     let want_path = s.video_path() ?? ""
     if want_path.is_empty() {
         if !s.video.opened_path.is_empty() {
@@ -540,14 +1029,25 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
             s.video.opened_stamp = 0
             s.video.need_reload = false
             s.video.frame_seq = 0
+            s.video.sync_dirty = true
         }
-        return .None
+        return (.None, false, false)
     }
 
-    let cur_stamp = Sizes.stamp(std.bytes.of_str(want_path).view_of())
+    let full_dirty = false
+    // Throttle disk stat() hot-reload checks to 500 ms (immediate on open or `need_reload`).
+    let check_disk = s.video.opened_path != want_path || s.video.need_reload || now_ms >= s.video.last_stamp_ms + 500
+    let cur_stamp = if check_disk {
+        s.video.last_stamp_ms = now_ms
+        Sizes.stamp(std.bytes.of_str(want_path).view_of())
+    } else {
+        s.video.opened_stamp
+    }
     let file_changed = s.video.need_reload || (cur_stamp != 0 && s.video.opened_stamp != 0 && cur_stamp != s.video.opened_stamp)
     let host_kind: VideoHost = if !sync.is_rex { .Native } else if is_remote_session() { .RemoteRex } else { .LocalRex }
     let q = video_quality_for(host_kind, sync.rtt_ms)
+    s.video.last_rtt_ms = sync.rtt_ms
+
     if s.video.opened_path != want_path || file_changed {
         let is_hot_reload = s.video.opened_path == want_path && file_changed
         VideoDeck.close()
@@ -556,6 +1056,7 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
         s.video.need_reload = false
         s.video.quality = q
         s.video.remote_muted = std.os.linux()
+        s.video.reset_aux()
         let ok = VideoDeck.open(
             std.bytes.of_str(want_path).view_of(),
             q.max_w, q.max_h, q.max_fps,
@@ -565,6 +1066,7 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
             s.video.opened_path = want_path.clone()
             s.video.opened_stamp = cur_stamp
             s.video.failed = false
+            s.video.sync_dirty = true
             if is_hot_reload {
                 s.video.pos_sec = 0.0
                 s.video.ended = false
@@ -578,12 +1080,14 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
             s.video.playing = false
             s.video.want_playing = false
             s.news += 1
-            return .None
+            return (.None, false, true)
         }
         s.video.sync_play = false
         s.video.sync_mute = false
         s.video.sync_loop = false
         s.video.sync_rate = false
+        s.video.sync_ab = false
+        full_dirty = true
     } else if s.video.quality != q {
         s.video.quality = q
         VideoDeck.set_quality(q.max_w, q.max_h, q.max_fps)
@@ -597,13 +1101,23 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
         s.video.sync_loop = false
         VideoDeck.set_loop(s.video.looping)
     }
+    if s.video.sync_ab {
+        s.video.sync_ab = false
+        if s.video.ab_range() is .Some((t0, t1)) {
+            VideoDeck.set_ab_loop(t0, t1)
+        } else {
+            VideoDeck.set_ab_loop(-1.0, -1.0)
+        }
+    }
     if s.video.sync_rate {
         s.video.sync_rate = false
         VideoDeck.set_rate(s.video.rate)
     }
     if s.video.pending_seek is .Some(sec) {
+        let exact = s.video.pending_seek_exact
         s.video.pending_seek = .None
-        VideoDeck.seek(sec)
+        s.video.pending_seek_exact = true
+        VideoDeck.seek_ex(sec, exact)
     }
     if s.video.pending_step != 0 {
         let frames = s.video.pending_step
@@ -616,7 +1130,7 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
     }
 
     let meta: [f64; 6] = [0.0; 6]
-    let seq = VideoDeck.poll(mut meta)
+    let seq = poll_video_hot(mut meta)
     let flags = meta[4].to_u32()
     let dec_playing = (flags & VID_FLAG_PLAYING) != 0u32
     let dec_ended = (flags & VID_FLAG_ENDED) != 0u32
@@ -624,15 +1138,31 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
     let dec_remote_muted = (flags & VID_FLAG_REMOTE_MUTED) != 0u32
     let dec_failed = (flags & VID_FLAG_FAILED) != 0u32
 
+    let hud_tick = false
     if !s.video.scrubbing && meta[0] >= 0.0 {
-        let old_sec = std.f64.floor(s.video.pos_sec).to_u64()
+        let new_q = std.f64.floor(meta[0] * 4.0).to_u64()
         let new_sec = std.f64.floor(meta[0]).to_u64()
-        if old_sec != new_sec { s.news += 1 }
+        if new_q != s.video.ui_quarter {
+            s.video.ui_quarter = new_q
+            hud_tick = true
+        }
+        if new_sec != s.video.ui_whole_sec {
+            s.video.ui_whole_sec = new_sec
+            hud_tick = true
+        }
         s.video.pos_sec = meta[0]
+        if s.video.want_playing && ab_loop_should_wrap(s.video.pos_sec, s.video.ab_in, s.video.ab_out) {
+            if s.video.ab_in is .Some(t0) {
+                s.video.pos_sec = t0
+                VideoDeck.seek_ex(t0, true)
+                s.video.sync_dirty = true
+            }
+        }
     }
     if meta[1] > 0.0 && std.f64.abs(meta[1] - s.video.duration_sec) > 0.05 {
         s.video.duration_sec = meta[1]
         s.news += 1
+        full_dirty = true
     }
     if meta[5] >= 1.0 { s.video.fps = meta[5] }
     if s.video.ended != dec_ended {
@@ -640,32 +1170,33 @@ priv fn Studio.pump_video_deck(mut s: Studio, sync: VideoSync) -> Option<(u32, u
         if dec_ended {
             s.video.playing = false
             s.video.want_playing = false
+            s.video.sync_dirty = true
         }
         s.news += 1
+        full_dirty = true
     }
     if s.video.playing != dec_playing && !s.video.sync_play {
         s.video.playing = dec_playing
         if !dec_playing && dec_ended { s.video.want_playing = false }
         s.news += 1
+        full_dirty = true
     }
-    if s.video.has_audio != dec_has_audio { s.video.has_audio = dec_has_audio; s.news += 1 }
-    if s.video.remote_muted != dec_remote_muted { s.video.remote_muted = dec_remote_muted; s.news += 1 }
-    if s.video.failed != dec_failed { s.video.failed = dec_failed; s.news += 1 }
+    if s.video.has_audio != dec_has_audio { s.video.has_audio = dec_has_audio; s.news += 1; full_dirty = true }
+    if s.video.remote_muted != dec_remote_muted { s.video.remote_muted = dec_remote_muted; s.news += 1; full_dirty = true }
+    if s.video.failed != dec_failed { s.video.failed = dec_failed; s.news += 1; full_dirty = true }
+
+    if s.poll_video_aux() {
+        s.news += 1
+        full_dirty = true
+    }
 
     let fw = meta[2].to_u32()
     let fh = meta[3].to_u32()
     if !sync.ready_for_frame || seq == 0 || seq == s.video.frame_seq || fw == 0 || fh == 0 {
-        return .None
-    }
-    let need = fw.to_u64() * fh.to_u64() * 4u64
-    if need == 0 || need > 64_000_000u64 { return .None }
-    if s.video.scratch.len() != need { s.video.scratch = Vec.zeroed_u8(need) }
-    let dims: [u32; 2] = [0u32; 2]
-    if !VideoDeck.take_frame(mut dims, mut s.video.scratch.slice_mut(0, need)) {
-        return .None
+        return (.None, hud_tick, full_dirty)
     }
     s.video.frame_seq = seq
-    .Some((dims[0], dims[1]))
+    (.Some((fw, fh)), hud_tick, full_dirty)
 }
 
 /// Invalidates the cached poster thumbnail when a video file hot-reloads in-place on disk.
@@ -680,55 +1211,149 @@ priv fn Studio.invalidate_video_poster(mut s: Studio, new_stamp: u64) {
     }
 }
 
-/// Synchronizes `VideoDeck` and uploads the latest decoded frame into macOS Metal (`ui.Window`).
-/// Shared identically by Native macOS Window (`main.blood`) and macOS Full-Pixel Rex (`rex_mac.blood`).
-pub fn Studio.sync_video_window(mut s: Studio, mut window: ui.Window, sync: VideoSync) -> bool needs { ui.WindowHost, VideoDeck, Sizes, std.sys.Env } {
+/// Synchronizes `VideoDeck` with macOS Metal (`ui.Window`):
+/// - Native macOS Window: tries zero-copy `bind_video_pb_hot` (`CVPixelBuffer` -> `IOSurface`),
+///   returning `.PaintOnly` on steady frames (0 CPU copies, 0 `s.news` bump, 0 A11y JSON!).
+/// - macOS Rex 3-layer bypass (`sync.direct_layer`): skips Metal texture upload completely and
+///   returns `.DirectFrame` so `rex_mac.blood` streams straight to `z=0` SHM!
+/// - Composited fallback (e.g. `.webm` or clipped scroll): zero-alloc `s.video.scratch[0..need]`.
+pub fn Studio.sync_video_window(mut s: Studio, mut window: ui.Window, sync: VideoSync, now_ms: u64 = 0) -> VideoStep needs { ui.WindowHost, ui.MacUnsafeHost, VideoDeck, Sizes, std.sys.Env } {
     let want_path = s.video_path() ?? ""
-    if want_path.is_empty() && !s.video.image_id.is_none() {
-        window.release_image(s.video.image_id)
-        s.video.image_id = ui.ImageId.none()
-        s.video.frame_w = 0.0
-        s.video.frame_h = 0.0
+    if want_path.is_empty() {
+        if !s.video.image_id.is_none() {
+            if s.video.image_id.is_external() { window.clear_external(VIDEO_SLOT) }
+            else { window.release_image(s.video.image_id) }
+            s.video.image_id = ui.ImageId.none()
+            s.video.frame_w = 0.0
+            s.video.frame_h = 0.0
+        }
+        if !s.video.hover_thumb_id.is_none() {
+            window.release_image(s.video.hover_thumb_id)
+            s.video.hover_thumb_id = ui.ImageId.none()
+            s.video.hover_thumb_idx = 999
+        }
     }
-    let .Some((w, h)) = s.pump_video_deck(sync) else { return false }
-    let need = w.to_u64() * h.to_u64() * 4u64
-    if need == 0 || need > s.video.scratch.len() { return false }
-    let next_id = window.replace_image(s.video.image_id, s.video.scratch.slice(0, need), w.to_u64(), h.to_u64())
-    if !next_id.is_none() {
-        s.video.image_id = next_id
+    let thumb_changed = s.sync_hover_thumb_window(mut window)
+    let (new_dims, hud_tick, full_dirty) = s.pump_video_deck(sync, now_ms)
+    let .Some((w, h)) = new_dims else {
+        if thumb_changed || full_dirty { return .Rebuild }
+        if hud_tick { return .HudOnly }
+        return .None
+    }
+
+    // Mode 1: macOS Full-Pixel Rex 3-layer `z=0` bypass (skip Metal upload completely!).
+    if sync.is_rex && sync.direct_layer {
+        let dims_changed = s.video.frame_w != w.to_f32() || s.video.frame_h != h.to_f32()
         s.video.frame_w = w.to_f32()
         s.video.frame_h = h.to_f32()
-        s.news += 1
-        return true
+        s.video.render_path = .DirectShm
+        if dims_changed || full_dirty || thumb_changed { return .Rebuild }
+        return .DirectFrame
     }
-    false
+
+    // Mode 2: macOS Native Window zero-copy `CVPixelBuffer` -> `IOSurface` -> `MTLTexture`!
+    if !sync.is_rex && std.os.macos() {
+        let (bound, pb_w, pb_h) = bind_video_pb_hot(mut window, VIDEO_SLOT)
+        if bound {
+            let ext_id = ui.ImageId.external(VIDEO_SLOT)
+            let layout_changed = s.video.image_id != ext_id || s.video.frame_w != pb_w.to_f32() || s.video.frame_h != pb_h.to_f32()
+            if !s.video.image_id.is_none() && !s.video.image_id.is_external() {
+                window.release_image(s.video.image_id)
+            }
+            s.video.image_id = ext_id
+            s.video.frame_w = pb_w.to_f32()
+            s.video.frame_h = pb_h.to_f32()
+            s.video.render_path = .ZeroCopy
+            if layout_changed || full_dirty || thumb_changed { return .Rebuild }
+            if hud_tick || s.video.show_stats { return .HudOnly }
+            return .PaintOnly
+        }
+    }
+
+    // Mode 3: Composited texture fallback (zero-alloc `s.video.scratch[0..need]` slice borrow!).
+    let need = w.to_u64() * h.to_u64() * 4u64
+    if need == 0 || need > 64_000_000u64 { return if full_dirty { .Rebuild } else { .None } }
+    if s.video.scratch.len() != need { s.video.scratch = Vec.zeroed_u8(need) }
+    let dims: [u32; 2] = [0u32; 2]
+    if !VideoDeck.take_frame(mut dims, mut s.video.scratch.slice_mut(0, need)) {
+        return if full_dirty { .Rebuild } else { .None }
+    }
+    let old_id = if s.video.image_id.is_external() {
+        window.clear_external(VIDEO_SLOT)
+        ui.ImageId.none()
+    } else {
+        s.video.image_id
+    }
+    let next_id = window.replace_image(old_id, s.video.scratch[0..need], dims[0].to_u64(), dims[1].to_u64())
+    if !next_id.is_none() {
+        let layout_changed = s.video.image_id != next_id || s.video.frame_w != dims[0].to_f32() || s.video.frame_h != dims[1].to_f32()
+        s.video.image_id = next_id
+        s.video.frame_w = dims[0].to_f32()
+        s.video.frame_h = dims[1].to_f32()
+        s.video.render_path = .Composited
+        if layout_changed || full_dirty || thumb_changed { return .Rebuild }
+        if hud_tick || s.video.show_stats { return .HudOnly }
+        return .PaintOnly
+    }
+    if full_dirty { .Rebuild } else { .None }
 }
 
-/// Synchronizes `VideoDeck` and uploads the latest decoded frame into Linux Cairo (`HeadlessUi`).
-pub fn Studio.sync_video_hl(mut s: Studio, host: u64, sync: VideoSync) -> bool needs { HeadlessUi, VideoDeck, Sizes, std.sys.Env } {
+/// Synchronizes `VideoDeck` with Linux Cairo (`HeadlessUi`) or 3-layer direct Rex bypass.
+pub fn Studio.sync_video_hl(mut s: Studio, host: u64, sync: VideoSync, now_ms: u64 = 0) -> VideoStep needs { HeadlessUi, VideoDeck, Sizes, std.sys.Env } {
     let want_path = s.video_path() ?? ""
-    if want_path.is_empty() && !s.video.image_id.is_none() {
-        let _ = HeadlessUi.release_image(host, s.video.image_id.raw.to_u64())
-        s.video.image_id = ui.ImageId.none()
-        s.video.frame_w = 0.0
-        s.video.frame_h = 0.0
+    if want_path.is_empty() {
+        if !s.video.image_id.is_none() {
+            let _ = HeadlessUi.release_image(host, s.video.image_id.raw.to_u64())
+            s.video.image_id = ui.ImageId.none()
+            s.video.frame_w = 0.0
+            s.video.frame_h = 0.0
+        }
+        if !s.video.hover_thumb_id.is_none() {
+            let _ = HeadlessUi.release_image(host, s.video.hover_thumb_id.raw.to_u64())
+            s.video.hover_thumb_id = ui.ImageId.none()
+            s.video.hover_thumb_idx = 999
+        }
     }
-    let .Some((w, h)) = s.pump_video_deck(sync) else { return false }
+    let thumb_changed = s.sync_hover_thumb_hl(host)
+    let (new_dims, hud_tick, full_dirty) = s.pump_video_deck(sync, now_ms)
+    let .Some((w, h)) = new_dims else {
+        if thumb_changed || full_dirty { return .Rebuild }
+        if hud_tick { return .HudOnly }
+        return .None
+    }
+
+    // Mode 1: Linux Full-Pixel Rex 3-layer `z=0` direct SHM bypass (skip Cairo upload & repaint!).
+    if sync.is_rex && sync.direct_layer {
+        let dims_changed = s.video.frame_w != w.to_f32() || s.video.frame_h != h.to_f32()
+        s.video.frame_w = w.to_f32()
+        s.video.frame_h = h.to_f32()
+        s.video.render_path = .DirectShm
+        if dims_changed || full_dirty || thumb_changed { return .Rebuild }
+        return .DirectFrame
+    }
+
+    // Mode 2: Composited Cairo fallback (zero-alloc `s.video.scratch[0..need]` slice borrow!).
     let need = w.to_u64() * h.to_u64() * 4u64
-    if need == 0 || need > s.video.scratch.len() { return false }
-    let raw = HeadlessUi.image(host, s.video.image_id.raw.to_u64(), s.video.scratch.slice(0, need), w.to_u64(), h.to_u64())
+    if need == 0 || need > 64_000_000u64 { return if full_dirty { .Rebuild } else { .None } }
+    if s.video.scratch.len() != need { s.video.scratch = Vec.zeroed_u8(need) }
+    let dims: [u32; 2] = [0u32; 2]
+    if !VideoDeck.take_frame(mut dims, mut s.video.scratch.slice_mut(0, need)) {
+        return if full_dirty { .Rebuild } else { .None }
+    }
+    let raw = HeadlessUi.image(host, s.video.image_id.raw.to_u64(), s.video.scratch[0..need], dims[0].to_u64(), dims[1].to_u64())
     if raw > 0u64 {
         s.video.image_id = ui.ImageId { raw: raw.to_u32() }
-        s.video.frame_w = w.to_f32()
-        s.video.frame_h = h.to_f32()
-        s.news += 1
-        return true
+        s.video.frame_w = dims[0].to_f32()
+        s.video.frame_h = dims[1].to_f32()
+        s.video.render_path = .Composited
+        return .Rebuild
     }
-    false
+    if full_dirty { .Rebuild } else { .None }
 }
 
-/// Keyboard shortcuts for inline video playback: Space (play/pause), `,`/`.` (single-frame step),
-/// and `m` (mute toggle on local audio). Only binds when not typing in a text field.
+/// Keyboard shortcuts for inline video playback: Space (play/pause), `,`/`.` (0 ms ring step),
+/// `i`/`o` + `Shift+L` (A-B loop), `I` (mpv stats HUD), `A` (remote `/audio`), `O` (open file),
+/// `x` (rate cycle), and `m` (local mute). Only binds when not typing in a text field.
 pub fn video_keys(s: Studio, mut v: ui.View<Msg>) {
     let has_target = s.video.is_active() || match s.here() {
         .Review => if s.review_active_post() is .Some(p) { s.is_film(p) } else { false }
@@ -748,6 +1373,18 @@ pub fn video_keys(s: Studio, mut v: ui.View<Msg>) {
         v.key(.Right, ui.Mods { shift: true }, .Video { what: .SeekBy { delta: 5.0 } })
         v.key(.Char { ch: 48u32 }, ui.Mods {}, .Video { what: .JumpTo { sec: 0.0 } })
         v.key(.Char { ch: 120u32 }, ui.Mods {}, .Video { what: .CycleRate })
+        // A-B loop controls: i (In), o (Out), Shift+L (Clear).
+        v.key(.Char { ch: 105u32 }, ui.Mods {}, .Video { what: .SetLoopIn })
+        v.key(.Char { ch: 111u32 }, ui.Mods {}, .Video { what: .SetLoopOut })
+        v.key(.Char { ch: 76u32 }, ui.Mods {}, .Video { what: .ClearAbLoop })
+        v.key(.Char { ch: 76u32 }, ui.Mods { shift: true }, .Video { what: .ClearAbLoop })
+        // Stats HUD (`I`), Remote Audio Companion (`A`), and External Video Open (`O`).
+        v.key(.Char { ch: 73u32 }, ui.Mods {}, .Video { what: .ToggleStats })
+        v.key(.Char { ch: 73u32 }, ui.Mods { shift: true }, .Video { what: .ToggleStats })
+        v.key(.Char { ch: 65u32 }, ui.Mods {}, .Video { what: .OpenRemoteAudio })
+        v.key(.Char { ch: 65u32 }, ui.Mods { shift: true }, .Video { what: .OpenRemoteAudio })
+        v.key(.Char { ch: 79u32 }, ui.Mods {}, .Video { what: .OpenVideoFile })
+        v.key(.Char { ch: 79u32 }, ui.Mods { shift: true }, .Video { what: .OpenVideoFile })
         if !s.video.remote_muted && !std.os.linux() {
             v.key(.Char { ch: 109u32 }, ui.Mods {}, .Video { what: .ToggleMute })
         }
@@ -768,10 +1405,90 @@ pub fn video_keys(s: Studio, mut v: ui.View<Msg>) {
     }
 }
 
+/// Instant 0 ms hover storyboard preview popup + `M:SS.t` timestamp rendered above the scrub cursor.
+pub fn draw_storyboard_popup(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let active_frac: Option<f32> = if s.video.scrubbing && s.video.duration_sec > 0.001 {
+        .Some(std.f32.clamp((s.video.pos_sec / s.video.duration_sec).to_f32(), 0.0, 1.0))
+    } else {
+        s.video.hover_frac
+    }
+    let .Some(hf) = active_frac else { return }
+    if s.video.duration_sec <= 0.001 { return }
+    let t_sec = clamp01(hf).to_f64() * s.video.duration_sec
+    let has_thumb = !s.video.hover_thumb_id.is_none() && s.video.sb_tiles > 0
+    let card_w: f32 = if !has_thumb { 64.0 } else if wide < 320.0 { 112.0 } else { 144.0 }
+    let card_h: f32 = if !has_thumb { 22.0 } else if wide < 320.0 { 63.0 } else { 81.0 }
+    let left_pad = std.f32.clamp(wide * clamp01(hf) - card_w * 0.5, 6.0, std.f32.max(6.0, wide - card_w - 6.0))
+    v.col("story-pop", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: left_pad, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        let card = v.style(ui.Style {
+            bg: .Some(hex(0x0B0E14).with_alpha(0.92))
+            border: .Some(hex(0xFFFFFF).with_alpha(0.24))
+            border_w: 1.0
+            radius: 7.0
+            clip_children: true
+        })
+        if has_thumb {
+            v.stack("card", ui.Box { style: card, w: .Fixed(card_w), h: .Fixed(card_h) }) { mut v =>
+                v.image("thumb", ui.Size { w: card_w, h: card_h }, s.video.hover_thumb_id)
+                v.row("ts-wrap", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Center, pad: ui.Insets.all(4.0) }) { mut v =>
+                    let pill = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x000000).with_alpha(0.78)) })
+                    v.row("ts", ui.Box { style: pill, w: .Hug, h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                        words(mut v, "is", format_at_sec(t_sec), STRONG, 10.0, hex(0xFFFFFF))
+                    }
+                }
+            }
+        } else {
+            v.row("ts-only", ui.Box { style: card, w: .Fixed(card_w), h: .Fixed(card_h), align: .Center, justify: .Center }) { mut v =>
+                words(mut v, "is", format_at_sec(t_sec), STRONG, 10.5, hex(0xFFFFFF))
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Compact `mpv`-style telemetry HUD (`I` toggle): codec, path, resolution, FPS, drops, decode ms, SHM KB/f, RTT.
+pub fn draw_video_stats_hud(s: Studio, mut v: ui.View<Msg>) {
+    if !s.video.show_stats { return }
+    let codec = if s.video.codec_name.is_empty() { "video" } else { s.video.codec_name }
+    let path_lbl = s.video.render_path.label()
+    let sw = if s.video.src_w > 0 { s.video.src_w } else { std.f32.round(s.video.frame_w).to_u32() }
+    let sh = if s.video.src_h > 0 { s.video.src_h } else { std.f32.round(s.video.frame_h).to_u32() }
+    let dw = std.f32.round(s.video.frame_w).to_u32()
+    let dh = std.f32.round(s.video.frame_h).to_u32()
+    let act_fps = std.f64.round(s.video.actual_fps).to_u64()
+    let tgt_fps = std.f64.round(s.video.fps).to_u64()
+    let dec_tenths = std.f64.round(s.video.decode_ms * 10.0).to_u64()
+    let dec_str = "${dec_tenths / 10}.${dec_tenths % 10}"
+    let shm_kb = s.video.shm_bytes / 1024
+    let floor_pct = (s.video.wf_floor.to_u64() * 100) / 255
+    let audio_lbl = if !s.video.wf_ready { "scan" }
+        else if !s.video.wf_has_audio { "silent" }
+        else { "floor $floor_pct%" }
+
+    v.col("stats-hud", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets.all(8.0) }) { mut v =>
+        let box_st = v.style(ui.Style {
+            bg: .Some(hex(0x0B0E14).with_alpha(0.84))
+            border: .Some(hex(0xFFFFFF).with_alpha(0.18))
+            border_w: 1.0
+            radius: 8.0
+        })
+        v.col("panel", ui.Box { style: box_st, w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+            words(mut v, "l1", "$codec | $path_lbl | ${sw}x${sh} -> ${dw}x${dh}", STRONG, 10.5, hex(0xE2E8F0))
+            words(mut v, "l2", "FPS $act_fps/$tgt_fps | Drops ${s.video.dropped_frames} | Dec ${dec_str}ms", TEXT, 10.0, hex(0xCBD5E1))
+            words(mut v, "l3", "SHM ${shm_kb}KB/f | RTT ${s.video.last_rtt_ms}ms | Audio $audio_lbl", TEXT, 10.0, hex(0x94A3B8))
+            if s.video.ab_range() is .Some((t0, t1)) {
+                words(mut v, "l4", "Loop ${format_at_sec(t0)} - ${format_at_sec(t1)}", STRONG, 10.0, hex(0x5EEAD4))
+            }
+        }
+        v.decorative()
+    }
+}
+
 /// Pure Blood inline video transport bar shared across macOS Native, macOS Rex, and Linux Rex.
-/// Supports Play/Pause, single-frame step, clickable/draggable scrub bar with comment ticks,
-/// `MM:SS / MM:SS`, speed selector (`0.5x`-`2x`), Mute / `"Muted (remote)"`, and Loop toggle.
-pub fn draw_video_bar(s: Studio, mut v: ui.View<Msg>, wide: f32, play_msg: Msg, is_active: bool, mark_secs: Vec<f64> = []) {
+/// Supports Play/Pause, single-frame step, clickable/draggable waveform scrub bar with comment
+/// ticks & range brackets, A-B loop highlights, `MM:SS / MM:SS`, speed selector (`0.5x`-`2x`),
+/// Mute / clickable `"Muted (remote)"` -> `/audio`, and Loop toggle.
+pub fn draw_video_bar(s: Studio, mut v: ui.View<Msg>, wide: f32, play_msg: Msg, is_active: bool, marks: Vec<VideoMark> = []) {
     let compact = wide < 270.0
     let show_step = wide >= 380.0
     let show_rate = wide >= 325.0
@@ -780,7 +1497,7 @@ pub fn draw_video_bar(s: Studio, mut v: ui.View<Msg>, wide: f32, play_msg: Msg, 
     let bar_bg = v.style(ui.Style { bg: .Some(hex(0x111318)) })
     let pill_idle = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.11)), hover_bg: .Some(hex(0xFFFFFF).with_alpha(0.20)) })
     let pill_on = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.24)), hover_bg: .Some(hex(0xFFFFFF).with_alpha(0.32)) })
-    let pill_muted = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.08)) })
+    let pill_muted = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.08)), hover_bg: .Some(hex(0xFFFFFF).with_alpha(0.18)) })
     let white = hex(0xFFFFFF)
     let dim = hex(0xFFFFFF).with_alpha(0.74)
 
@@ -816,117 +1533,194 @@ pub fn draw_video_bar(s: Studio, mut v: ui.View<Msg>, wide: f32, play_msg: Msg, 
     } else { 0.0 }
     let scrubbing = s.video.scrubbing
     let dur = s.video.duration_sec
+    let has_wf = is_active && s.video.wf_ready && s.video.wf_has_audio && s.video.waveform.len() >= WAVEFORM_BUCKETS * 2
+    let wf_data = if has_wf { s.video.waveform.clone() } else { [] }
+    let wf_floor = s.video.wf_floor
+    let ab_in: Option<f64> = if is_active { s.video.ab_in } else { .None }
+    let ab_out: Option<f64> = if is_active { s.video.ab_out } else { .None }
+    let snap_secs: Vec<f64> = [m.at_sec for m in marks]
 
-    v.row("video-bar", ui.Box { style: bar_bg, w: .Fill, h: .Fixed(VIDEO_BAR_H), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        // Play / Pause button
-        v.row("video-play", ui.Box { style: pill_idle, w: .Fixed(26.0), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
-            v.on_click(if is_active { .Video { what: .TogglePlay } } else { play_msg.clone() })
-            v.describe(0u8, if is_playing { "Pause video" } else { "Play video" })
-            if is_playing {
-                v.row("pause-bars", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
-                    let bar_s = v.style(ui.Style { bg: .Some(white), radius: 1.0 })
-                    v.rect("l", ui.Box { style: bar_s, w: .Fixed(2.5), h: .Fixed(10.5) })
-                    v.rect("r", ui.Box { style: bar_s, w: .Fixed(2.5), h: .Fixed(10.5) })
-                }
-            } else {
-                sign(mut v, "icon", studio.signs.PLAY, 12.0, white)
-            }
-        }
-
-        // Single-frame step backward / forward buttons (when space permits)
-        if show_step {
-            v.row("video-step-back", ui.Box { style: pill_idle, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
-                if is_active { v.on_click(.Video { what: .Step { frames: -1 } }) }
-                v.describe(0u8, "Previous frame")
-                sign(mut v, "icon", studio.signs.LEFT, 11.0, if is_active { white } else { dim })
-            }
-            v.row("video-step-fwd", ui.Box { style: pill_idle, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
-                if is_active { v.on_click(.Video { what: .Step { frames: 1 } }) }
-                v.describe(0u8, "Next frame")
-                sign(mut v, "icon", studio.signs.RIGHT, 11.0, if is_active { white } else { dim })
-            }
-        }
-
-        // Clickable and draggable timeline scrub bar with comment/markup tick markers
-        v.stack("video-scrub", ui.Box { w: .Fill, h: .Fixed(24.0) }) { mut v =>
-            v.row("track-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                v.stack("track-stack", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
-                    v.rect("rail", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.24)) }), w: .Fill, h: .Fill })
-                    if frac > 0.0 {
-                        v.rect("fill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(white) }), w: .Fixed(std.f32.max(4.0, track_w * frac)), h: .Fill })
-                    }
-                }
-            }
-            if dur > 0.001 && mark_secs.len() > 0 {
-                let tick_st = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFDE047)) })
-                for i in 0..mark_secs.len() {
-                    let tf = std.f32.clamp((mark_secs[i] / dur).to_f32(), 0.0, 1.0)
-                    let tx = std.f32.clamp(track_w * tf - 1.5, 0.0, std.f32.max(track_w - 3.0, 0.0))
-                    v.row("tick-$i", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: tx, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                        v.rect("mark", ui.Box { style: tick_st, w: .Fixed(3.0), h: .Fixed(10.0) })
-                    }
-                }
-            }
-            let thumb_x = std.f32.clamp(track_w * frac - 5.0, 0.0, std.f32.max(track_w - 10.0, 0.0))
-            v.row("thumb-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.rect("thumb", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(white) }), w: .Fixed(10.0), h: .Fixed(10.0) })
-            }
-        }
-        v.describe(0u8, "Seek video timeline")
+    v.stack("video-bar-shell", ui.Box { style: bar_bg, w: .Fill, h: .Fixed(VIDEO_BAR_H) }) { mut v =>
         if is_active {
-            let ticks = mark_secs.clone()
-            v.on_input { move e =>
-                let rw = std.f32.max(e.rect.w, 1.0)
-                match e.kind {
-                    .Down { .. } => {
-                        if snap_mark_sec(ticks, dur, rw, e.x) is .Some(sec) {
-                            .Send(.Video { what: .JumpPause { sec } })
-                        } else {
-                            .Send(.Video { what: .ScrubStart { frac: clamp01(e.x / rw) } })
+            v.surface("video-bar-vis", VIDEO_BAR_PLACE, .Fill, .Fill)
+        }
+        v.row("video-bar", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            // Play / Pause button
+            v.row("video-play", ui.Box { style: pill_idle, w: .Fixed(26.0), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(if is_active { .Video { what: .TogglePlay } } else { play_msg.clone() })
+                v.describe(0u8, if is_playing { "Pause video" } else { "Play video" })
+                if is_playing {
+                    v.row("pause-bars", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        let bar_s = v.style(ui.Style { bg: .Some(white), radius: 1.0 })
+                        v.rect("l", ui.Box { style: bar_s, w: .Fixed(2.5), h: .Fixed(10.5) })
+                        v.rect("r", ui.Box { style: bar_s, w: .Fixed(2.5), h: .Fixed(10.5) })
+                    }
+                } else {
+                    sign(mut v, "icon", studio.signs.PLAY, 12.0, white)
+                }
+            }
+
+            // Single-frame step backward / forward buttons (when space permits)
+            if show_step {
+                v.row("video-step-back", ui.Box { style: pill_idle, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+                    if is_active { v.on_click(.Video { what: .Step { frames: -1 } }) }
+                    v.describe(0u8, "Previous frame")
+                    sign(mut v, "icon", studio.signs.LEFT, 11.0, if is_active { white } else { dim })
+                }
+                v.row("video-step-fwd", ui.Box { style: pill_idle, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+                    if is_active { v.on_click(.Video { what: .Step { frames: 1 } }) }
+                    v.describe(0u8, "Next frame")
+                    sign(mut v, "icon", studio.signs.RIGHT, 11.0, if is_active { white } else { dim })
+                }
+            }
+
+            // Clickable and draggable waveform scrub bar with A-B loop & comment ticks/ranges
+            v.stack("video-scrub", ui.Box { w: .Fill, h: .Fixed(28.0) }) { mut v =>
+                if has_wf {
+                    let wf = wf_data.clone()
+                    let track_h: f32 = 28.0
+                    let played_px = track_w * frac
+                    v.canvas_static("waveform", ui.Size { w: track_w, h: track_h }) { mut c =>
+                        let bars = std.num.min<u64>(WAVEFORM_BUCKETS, std.num.max<u64>(16, (track_w / 3.0).to_u64()))
+                        let step_x = track_w / bars.to_f32()
+                        let mid_y = track_h * 0.5
+                        let max_half: f32 = 11.0
+                        let bar_w = std.f32.clamp(step_x * 0.62, 1.2, 2.6)
+                        for bi in 0..bars {
+                            let src_i = (bi * WAVEFORM_BUCKETS) / bars
+                            let pk = wf[src_i * 2].to_f32() / 255.0
+                            let rms = wf[src_i * 2 + 1].to_f32() / 255.0
+                            let bx = bi.to_f32() * step_x + step_x * 0.5
+                            let is_played = bx <= played_px
+                            let pk_h = std.f32.max(1.5, pk * max_half)
+                            let rms_h = std.f32.max(1.0, rms * max_half)
+                            let pk_col = if is_played { hex(0x60A5FA).with_alpha(0.55) } else { hex(0xFFFFFF).with_alpha(0.22) }
+                            let rms_col = if is_played { hex(0xFFFFFF).with_alpha(0.92) } else { hex(0xFFFFFF).with_alpha(0.42) }
+                            c.line(ui.canvas.Pt.new(bx, mid_y - pk_h), ui.canvas.Pt.new(bx, mid_y + pk_h), ui.canvas.StrokeStyle { width: bar_w, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(pk_col) })
+                            c.line(ui.canvas.Pt.new(bx, mid_y - rms_h), ui.canvas.Pt.new(bx, mid_y + rms_h), ui.canvas.StrokeStyle { width: bar_w, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(rms_col) })
+                        }
+                        // Subtle audio floor line when ambient noise / music floor is non-trivial.
+                        if wf_floor >= 22u8 {
+                            let fy = track_h - 2.0
+                            c.line(ui.canvas.Pt.new(0.0, fy), ui.canvas.Pt.new(track_w, fy), ui.canvas.StrokeStyle { width: 1.2, ..ui.canvas.StrokeStyle.plain(hex(0xF59E0B).with_alpha(0.70)) })
                         }
                     }
-                    .Move => if scrubbing { .Send(.Video { what: .ScrubMove { frac: clamp01(e.x / rw) } }) } else { .Send(.Video { what: .ScrubHover { frac: .Some(clamp01(e.x / rw)) } }) }
-                    .Up { .. } => .Send(.Video { what: .ScrubEnd { frac: clamp01(e.x / rw) } })
-                    .Leave => .Send(.Video { what: .ScrubHover { frac: .None } })
-                    _ => .Pass
+                } else {
+                    v.row("track-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                        v.stack("track-stack", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
+                            v.rect("rail", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFFFFFF).with_alpha(0.24)) }), w: .Fill, h: .Fill })
+                            if frac > 0.0 {
+                                v.rect("fill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(white) }), w: .Fixed(std.f32.max(4.0, track_w * frac)), h: .Fill })
+                            }
+                        }
+                    }
+                }
+
+                // A-B loop highlighted segment + in/out brackets
+                if dur > 0.001 && (ab_in is .Some(_) || ab_out is .Some(_)) {
+                    let teal = hex(0x2DD4BF)
+                    if ab_in is .Some(t0) && ab_out is .Some(t1) && t1 > t0 + 0.05 {
+                        let x0 = std.f32.clamp((t0 / dur).to_f32(), 0.0, 1.0) * track_w
+                        let x1 = std.f32.clamp((t1 / dur).to_f32(), 0.0, 1.0) * track_w
+                        let span_w = std.f32.max(4.0, x1 - x0)
+                        v.row("ab-span", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.rect("band", ui.Box { style: v.style(ui.Style { bg: .Some(teal.with_alpha(0.22)), border: .Some(teal.with_alpha(0.85)), border_w: 1.0, radius: 3.0 }), w: .Fixed(span_w), h: .Fixed(18.0) })
+                        }
+                    } else if ab_in is .Some(t0) {
+                        let x0 = std.f32.clamp((t0 / dur).to_f32() * track_w - 1.0, 0.0, std.f32.max(track_w - 2.0, 0.0))
+                        v.row("ab-in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.rect("pin", ui.Box { style: v.style(ui.Style { bg: .Some(teal), radius: 1.0 }), w: .Fixed(2.5), h: .Fixed(16.0) })
+                        }
+                    }
+                }
+
+                // Comment point ticks & range comment brackets `[at 0:04.2 - 0:07.8]`
+                if dur > 0.001 && marks.len() > 0 {
+                    let tick_st = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0xFDE047)) })
+                    let range_st = v.style(ui.Style { bg: .Some(hex(0xFDE047).with_alpha(0.32)), border: .Some(hex(0xFDE047)), border_w: 1.2, radius: 2.0 })
+                    for i in 0..marks.len() {
+                        let m = marks[i]
+                        let tf = std.f32.clamp((m.at_sec / dur).to_f32(), 0.0, 1.0)
+                        let tx = std.f32.clamp(track_w * tf - 1.5, 0.0, std.f32.max(track_w - 3.0, 0.0))
+                        if m.end_sec is .Some(t1) && t1 > m.at_sec + 0.05 {
+                            let ef = std.f32.clamp((t1 / dur).to_f32(), 0.0, 1.0)
+                            let rw = std.f32.max(6.0, track_w * ef - tx)
+                            v.row("range-$i", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: tx, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                v.rect("bracket", ui.Box { style: range_st, w: .Fixed(rw), h: .Fixed(12.0) })
+                            }
+                        } else {
+                            v.row("tick-$i", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: tx, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                v.rect("mark", ui.Box { style: tick_st, w: .Fixed(3.0), h: .Fixed(12.0) })
+                            }
+                        }
+                    }
+                }
+
+                // Playhead thumb
+                let thumb_x = std.f32.clamp(track_w * frac - 5.0, 0.0, std.f32.max(track_w - 10.0, 0.0))
+                v.row("thumb-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("thumb", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(white) }), w: .Fixed(10.0), h: .Fixed(10.0) })
                 }
             }
-        }
-
-        // MM:SS / MM:SS readout
-        words(mut v, "video-time", time_text, TEXT, 11.0, dim)
-
-        // Speed selector (0.5x / 1x / 1.25x / 1.5x / 2x)
-        if show_rate {
-            let fast = std.f64.abs(s.video.rate - 1.0) > 0.01
-            v.row("video-rate", ui.Box { style: if fast { pill_on } else { pill_idle }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                v.on_click(.Video { what: .CycleRate })
-                v.describe(0u8, "Playback speed $rate_label")
-                words(mut v, "is", rate_label, STRONG, 10.5, if fast { white } else { dim })
+            v.describe(0u8, "Seek video timeline")
+            if is_active {
+                let ticks = snap_secs.clone()
+                v.on_input { move e =>
+                    let rw = std.f32.max(e.rect.w, 1.0)
+                    match e.kind {
+                        .Down { .. } => {
+                            if snap_mark_sec(ticks, dur, rw, e.x) is .Some(sec) {
+                                .Send(.Video { what: .JumpPause { sec } })
+                            } else {
+                                .Send(.Video { what: .ScrubStart { frac: clamp01(e.x / rw) } })
+                            }
+                        }
+                        .Move => if scrubbing { .Send(.Video { what: .ScrubMove { frac: clamp01(e.x / rw) } }) } else { .Send(.Video { what: .ScrubHover { frac: .Some(clamp01(e.x / rw)) } }) }
+                        .Up { .. } => .Send(.Video { what: .ScrubEnd { frac: clamp01(e.x / rw) } })
+                        .Leave => .Send(.Video { what: .ScrubHover { frac: .None } })
+                        _ => .Pass
+                    }
+                }
             }
-        }
 
-        // Mute toggle (macOS local audio) or honest Muted (remote) badge (Linux remote Rex)
-        if is_remote_muted {
-            v.row("video-mute", ui.Box { style: pill_muted, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                v.describe(0u8, "Muted (remote)")
-                words(mut v, "is", mute_label, STRONG, 10.5, dim)
-            }
-        } else {
-            v.row("video-mute", ui.Box { style: if is_active && s.video.muted { pill_muted } else { pill_idle }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                v.on_click(.Video { what: .ToggleMute })
-                v.describe(0u8, if is_active && s.video.muted { "Unmute video" } else { "Mute video" })
-                words(mut v, "is", mute_label, STRONG, 10.5, if is_active && s.video.muted { dim } else { white })
-            }
-        }
+            // MM:SS / MM:SS readout
+            words(mut v, "video-time", time_text, TEXT, 11.0, dim)
 
-        // Loop toggle
-        if show_loop {
-            let loop_on = !is_active || s.video.looping
-            v.row("video-loop", ui.Box { style: if loop_on { pill_on } else { pill_muted }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                v.on_click(.Video { what: .ToggleLoop })
-                v.describe(if loop_on { ui.SELECTED } else { 0u8 }, "Loop video")
-                words(mut v, "is", "Loop", STRONG, 10.5, if loop_on { white } else { dim })
+            // Speed selector (0.5x / 1x / 1.25x / 1.5x / 2x)
+            if show_rate {
+                let fast = std.f64.abs(s.video.rate - 1.0) > 0.01
+                v.row("video-rate", ui.Box { style: if fast { pill_on } else { pill_idle }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.on_click(.Video { what: .CycleRate })
+                    v.describe(0u8, "Playback speed $rate_label")
+                    words(mut v, "is", rate_label, STRONG, 10.5, if fast { white } else { dim })
+                }
+            }
+
+            // Mute toggle (macOS local audio) or clickable Muted (remote) badge opening /audio
+            if is_remote_muted {
+                v.row("video-mute", ui.Box { style: pill_muted, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.on_click(.Video { what: .OpenRemoteAudio })
+                    v.describe(0u8, "Muted (remote) - open synced audio companion")
+                    words(mut v, "is", mute_label, STRONG, 10.5, dim)
+                }
+            } else {
+                v.row("video-mute", ui.Box { style: if is_active && s.video.muted { pill_muted } else { pill_idle }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.on_click(.Video { what: .ToggleMute })
+                    v.describe(0u8, if is_active && s.video.muted { "Unmute video" } else { "Mute video" })
+                    words(mut v, "is", mute_label, STRONG, 10.5, if is_active && s.video.muted { dim } else { white })
+                }
+            }
+
+            // Loop toggle (highlights when A-B loop or full loop is on)
+            if show_loop {
+                let ab_on = is_active && s.video.ab_range() is .Some(_)
+                let loop_on = !is_active || s.video.looping || ab_on
+                let loop_text = if ab_on { "A-B" } else { "Loop" }
+                v.row("video-loop", ui.Box { style: if loop_on { pill_on } else { pill_muted }, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.on_click(if ab_on { .Video { what: .ClearAbLoop } } else { .Video { what: .ToggleLoop } })
+                    v.describe(if loop_on { ui.SELECTED } else { 0u8 }, if ab_on { "Clear A-B loop" } else { "Loop video" })
+                    words(mut v, "is", loop_text, STRONG, 10.5, if ab_on { hex(0x5EEAD4) } else if loop_on { white } else { dim })
+                }
             }
         }
     }

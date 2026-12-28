@@ -245,6 +245,9 @@ priv fn said_panel(s: Studio, mut v: ui.View<Msg>, said: Vec<Remark>, room: f32)
                 let one = said[i].clone()
                 if i > 0 { line(mut v, "line-$i", look) }
                 in_column(mut v, "said-${one.id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                    if s.video.is_active() && parse_at_sec_tag(one.part) is .Some(sec) {
+                        v.on_click(.Video { what: .JumpPause { sec } })
+                    }
                     in_row(mut v, "words", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
                         v.text_box("is", if one.text.is_empty() { many(one.pictures, "picture") } else { one.text }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(look.ink) }))
                         words(mut v, "stands", one.stands, TEXT, 13.0, look.ink_3)
@@ -360,8 +363,11 @@ priv fn made_video(s: Studio, mut v: ui.View<Msg>, m: MadeOpen) {
         let shell = v.style(ui.Style { bg: .Some(hex(0x000000)), border: .Some(look.line), border_w: 1.0, radius: 12.0, clip_children: true })
         v.col("player", ui.Box { style: shell, w: .Fixed(vw), h: .Hug }) { mut v =>
             v.stack("press", ui.Box { style: v.style(ui.Style { bg: .Some(hex(0x000000)) }), w: .Fixed(vw), h: .Fixed(vh) }) { mut v =>
+                let is_direct = is_active && s.video.direct_layer
                 v.row("frame", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    if has_live {
+                    if is_direct {
+                        v.rect("cutout-key", ui.Box { style: v.style(ui.Style { bg: .Some(hex(VIDEO_KEY_RGB)) }), w: .Fixed(img_sz.w), h: .Fixed(img_sz.h) })
+                    } else if has_live {
                         v.image("picture", img_sz, s.video.image_id)
                     } else if poster is .Some(p) && !p.id.is_none() {
                         v.image("picture", img_sz, p.id)
@@ -375,17 +381,21 @@ priv fn made_video(s: Studio, mut v: ui.View<Msg>, m: MadeOpen) {
                 if !(is_active && s.video.want_playing) && poster is .Some(p) && p.duration > 0.0 {
                     draw_duration_pill(mut v, p.duration)
                 }
+                if is_active {
+                    draw_storyboard_popup(s, mut v, vw)
+                    draw_video_stats_hud(s, mut v)
+                }
                 v.describe(0u8, "${m.name}. Press any frame to say what should change")
                 v.on_input { move e => match e.kind {
                     .Down { .. } => .Send(.Made { what: .PressVideo { x: x + e.x, y: y + e.y, across: e.x / vw, down: e.y / vh } })
                     _ => .Pass
                 } }
             }
-            let remark_ticks: Vec<f64> = []
+            let remark_marks: Vec<VideoMark> = []
             for r in s.remarks(m.id) {
-                if parse_at_sec_tag(r.part) is .Some(t) { remark_ticks.push(t) }
+                if parse_at_range_tag(r.part) is .Some((t0, t1)) { remark_marks.push(VideoMark { at_sec: t0, end_sec: t1 }) }
             }
-            draw_video_bar(s, mut v, vw, .Video { what: .TogglePlay }, is_active, remark_ticks)
+            draw_video_bar(s, mut v, vw, .Video { what: .TogglePlay }, is_active, remark_marks)
         }
     }
     if s.made_now.about is .Some(a) && a.at is .Some(at) {

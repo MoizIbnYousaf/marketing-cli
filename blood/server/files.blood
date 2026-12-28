@@ -10,7 +10,7 @@ const MOST_AT_ONCE: u64 = 4_194_304
 const MOST_WHOLE: u64 = 12_582_912
 
 /// `GET /api/assets/file` and `GET /api/cmo/content/media`.
-pub fn hand_out(a: server.asked.Asked) -> http.Response needs { core.Place, server.films.Films, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+pub fn hand_out(a: server.asked.Asked) -> http.Response needs { core.Place, ground.hash.CommonCrypto, server.films.Films, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
     let given = path(a, "Add ?path= with a file of the project")?
     let at = core.content.shown(core.Place.root(), given) catch {
         core.inside.No { why, .. } => fail if why.contains("does not exist") { not_there(why) } else { refused("PATH_TRAVERSAL", why, "Use a path inside the project") }
@@ -18,6 +18,13 @@ pub fn hand_out(a: server.asked.Asked) -> http.Response needs { core.Place, serv
     try {
         let .Some(file) = core.inside.open(core.Place.root(), at)? else { fail not_there("${at.rel} does not exist") }
         if !(file.there.kind is .File) { file.close(); fail refused("PATH_TRAVERSAL", "${at.rel} is not a file", "Use a path inside the project") }
+        if a.text("track") == .Some("audio") && core.content.kind_of(at.rel) == .Some("video") {
+            if server.audio.cached_audio_track(core.Place.root(), at.rel, file.real, file.there.len, file.there.modified.ns) is .Some(audio) {
+                file.close()
+                return send(move audio, [("Content-Type", "audio/mp4"), ("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"), ("X-Audio-Track", "audio")], a.range, a.conn)?
+            }
+            return send(move file, [("Content-Type", core.content.mime(at.full)), ("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"), ("X-Audio-Track", "fallback")], a.range, a.conn)?
+        }
         // Anybody may have written the file. Opened by itself, an SVG may not run a script with the cookie of Studio.
         send(move file, [("Content-Type", core.content.mime(at.full)), ("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")], a.range, a.conn)?
     } catch {

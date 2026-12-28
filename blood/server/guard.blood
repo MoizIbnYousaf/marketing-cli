@@ -94,7 +94,7 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
     if has_body && std.text.ascii_lower_str(kind) != "application/json" {
         return .Some(server.answer.problem(415, "BAD_INPUT", "Request bodies must be JSON", "Send Content-Type: application/json"))
     }
-    if stops || is_dry(req) { return .None }
+    if stops || is_dry(req) || path == "/api/video/sync" { return .None }
     let caller = ground.text.trim((req.header("x-forwarded-for") ?? req.header("x-real-ip") ?? "local").split(",").get_cloned(0) ?? "")
     let who = if is_person(req) { "person" } else { "agent" }
     match server.limit.Limit.take("$who:$caller:${req.method()}", std.sys.Clock.wall().ns.to_u64() / 1_000_000) {

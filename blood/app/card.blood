@@ -20,10 +20,11 @@ pub fn card(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
     let is_open = s.is_open(post)
     let (left, right) = beside_it(v)
     let room = wide - 2.0 - left - right
+    let is_spotlight = s.is_post_spotlighted(post.id)
     let shape = v.style(ui.Style {
         bg: .Some(look.paper), hover_bg: if is_open { .None } else { .Some(look.paper_over) }
-        border: .Some(if s.pointed == .Some(post.id) { look.unread } else { look.line })
-        border_w: if s.pointed == .Some(post.id) { 2.0 } else { 1.0 }, radius: 20.0, focus_for: head_of(post.id), fade_enter: true
+        border: .Some(if is_spotlight { look.unread } else { look.line })
+        border_w: if is_spotlight { 2.0 } else { 1.0 }, radius: 20.0, focus_for: head_of(post.id), fade_enter: true
     })
     v.col_rev("card-${post.id}", s.card_rev(post, wide), ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
         v.describe(0u8, post.title)

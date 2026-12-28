@@ -10,15 +10,27 @@ pub struct RexInput {
     resized: bool = false
     redraw: bool = false
     quit: bool = false
+    detached: bool = false
 }
 
 pub service RexSurface {
     fn start(text_only: bool) -> bool
+    fn attach_stream(fd: i32, cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> bool
+    fn detach_stream()
+    fn is_stream_attached() -> bool
+    fn stream_bytes() -> u64
+    fn force_redraw()
     fn read_input(wait_ms: i32) -> RexInput
     fn sources() -> Vec<i32>
     fn ready() -> RexReady
     fn rtt_ms() -> u64
     fn set_video(active: bool)
+    fn can_direct_video() -> bool
+    fn write_ui_cutout(width: u64, height: u64, bgra: [u8], cutout: RexCutout) -> bool
+    fn write_video_direct(place: RexVideoPlace) -> bool
+    fn write_hud_strip(x: u64, y: u64, w: u64, h: u64, stride: u64, bgra: [u8]) -> bool
+    fn clear_video_layer() -> bool
+    fn last_video_bytes() -> u64
     fn wait_ns(limit: u64) -> u64
     fn write_frame(width: u64, height: u64, bgra: [u8]) -> bool
     fn write_text(body: str) -> bool
@@ -33,18 +45,31 @@ pub service RexSurface {
 /// send, how a window looks or what an input means.
 pub extern service RexWire {
     fn open(terminal: i32) -> u64 = "studio_rex_open"
+    fn open_stream(sock_fd: i32, cols: u32, rows: u32, cell_w: u32, cell_h: u32) -> u64 = "studio_rex_open_stream"
+    fn swap_stream(handle: u64, sock_fd: i32, cols: u32, rows: u32, cell_w: u32, cell_h: u32) -> i32 = "studio_rex_swap_stream"
+    fn set_stream_px(handle: u64, px_w: u32, px_h: u32) -> i32 = "studio_rex_set_stream_px"
+    fn stream_fd(handle: u64) -> i32 = "studio_rex_stream_fd"
+    fn stream_bytes(handle: u64) -> u64 = "studio_rex_stream_bytes"
+    fn close_fd(fd: i32) = "studio_rex_close_fd"
+    fn recv_ctrl(ctrl_fd: i32, mut out: [u8], @ptr mut out_fd: [i32]) -> i32 = "studio_rex_recv_ctrl"
+    fn write_ctrl(ctrl_fd: i32, bytes: [u8]) -> i32 = "studio_rex_write_ctrl"
+    fn pack_inline(handle: u64, pixels: [u8], stride: u32, left: u32, width: u32, mut out: [u8]) -> u64 = "studio_rex_pack_inline"
+    fn send_fd_test(sock: i32, fd: i32, msg: [u8]) -> i32 = "studio_rex_send_fd_test"
+    fn socketpair_test(@ptr mut out_fds: [i32]) -> i32 = "studio_rex_socketpair_test"
     fn close(handle: u64) -> i32 = "studio_rex_close"
     fn wake(handle: u64) -> i32 = "studio_rex_wake"
     fn read(handle: u64, ms: i32, mut out: [u8]) -> i32 = "studio_rex_read"
     fn write(handle: u64, bytes: [u8]) -> i32 = "studio_rex_write"
     fn size(handle: u64, mut out: [u32]) -> i32 = "studio_rex_size"
     fn strip(handle: u64, pixels: [u8], stride: u32, left: u32, width: u32, mode: i32, mut name: [u8]) -> u64 = "studio_rex_strip"
+    fn strip_cutout(handle: u64, pixels: [u8], stride: u32, left: u32, width: u32, row_off: u32, cx: u32, cy: u32, cw: u32, ch: u32, radius: u32, mode: i32, mut name: [u8]) -> u64 = "studio_rex_strip_cutout"
     fn release(handle: u64, n: u32) = "studio_rex_release"
     fn abort(handle: u64, n: u32) = "studio_rex_abort"
     fn acked(handle: u64) = "studio_rex_acked"
     fn columns(handle: u64, width: u32, height: u32, stride: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
     fn dirty_box(handle: u64, mut out: [u32]) -> i32 = "studio_rex_dirty_box"
     fn commit(handle: u64) -> i32 = "studio_rex_commit"
+    fn write_png(path: [u8], bgra: [u8], width: u32, height: u32, stride: u32) -> u64 = "studio_rex_write_png_slice"
 }
 
 pub fn rex_write(handle: u64, text: str) -> bool needs { RexWire } {
@@ -114,15 +139,16 @@ struct RexQueue {
     used: u64 = 0
     retry: bool = false
     moving: bool = false
+    playing: bool = false
     rtt_ms: u64 = 0
 }
 
 fn RexQueue.room(q: RexQueue) -> u64 {
-    // A fragmented update still needs space for one upload per column.
+    // Allow 2-slot pipelining during scrolling, resize, OR active video playback to hide RTT!
+    let pipe = q.moving || q.playing
     if q.retry || q.flying.len() >= 2 || q.used > REX_SLOTS - 3 { return 0 }
-    if !q.moving && !q.flying.is_empty() { return 0 }
-    // Leave room for a second wheel or resize, even in a highly fragmented frame.
-    if q.moving { std.num.min(REX_SLOTS / 2, REX_SLOTS - q.used) } else { REX_SLOTS - q.used }
+    if !pipe && !q.flying.is_empty() { return 0 }
+    if pipe { std.num.min(REX_SLOTS / 2, REX_SLOTS - q.used) } else { REX_SLOTS - q.used }
 }
 
 fn RexQueue.sent(mut q: RexQueue, mut pane: RexPane, uploads: u64) {
@@ -176,7 +202,10 @@ pub struct RexTerminal {
     layout: Option<RexSize> = .None
     ask_after: u64 = 0
     patch_probed: bool = false
+    file_probed: bool = false
     video_active: bool = false
+    stream_mode: bool = false
+    attached: bool = false
 }
 
 /// The draft owns its original deadline even when more input arrives.
@@ -223,19 +252,27 @@ pub fn RexTerminal.fallback_code(mut t: RexTerminal) -> str {
     "$clear\u{1b}[?1016l\u{1b}[H\u{1b}[2J"
 }
 
-/// Retries with temporary files once if shared memory failed; otherwise falls back to text.
+/// Retries with temporary files (`t=t`), then inline base64 chunks (`t=d`), before falling back to text.
 pub fn RexTerminal.retry_or_fallback(mut t: RexTerminal, handle: u64, now: u64) -> str needs { RexWire } {
     if !t.pane.temporary {
         t.pane.temporary = true
         t.pane.full = true
         if t.pane.probe(handle, now) is .Some(code) { return code }
     }
+    if !t.pane.inline_direct {
+        t.pane.inline_direct = true
+        t.pane.can_file = false
+        t.pane.full = true
+        if t.pane.probe(handle, now) is .Some(code) { return code }
+    }
     t.fallback_code()
 }
 
-/// Falls back to text if the capability probe (> 225 ms) or an uploaded frame (> 3 s) went unanswered.
+/// Falls back to text if the capability probe or an uploaded frame went unanswered.
 pub fn RexTerminal.check_timeout(mut t: RexTerminal, now: u64) -> Option<str> {
-    if t.display == .Pixels && ((t.pane.waiting != 0 && now > t.pane.sent_at + 225_000_000) ||
+    if t.stream_mode && !t.attached { return .None }
+    let probe_ns: u64 = if t.stream_mode { 1_500_000_000 } else { 225_000_000 }
+    if t.display == .Pixels && ((t.pane.waiting != 0 && now > t.pane.sent_at + probe_ns) ||
         (!t.queue.flying.is_empty() && now > t.queue.flying[0].sent_at + 3_000_000_000)) {
         return .Some(t.fallback_code())
     }
@@ -262,15 +299,98 @@ priv fn RexTerminal.start(mut t: RexTerminal, handle: u64, text_only: bool) -> b
     t.display != .Closed
 }
 
-priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput needs { RexWire, std.sys.Clock } {
+priv fn RexTerminal.attach_stream(mut t: RexTerminal, handle: u64, fd: i32, cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> bool needs { RexWire, std.sys.Clock } {
+    t.stream_mode = true
+    if RexWire.swap_stream(handle, fd, cols.to_u32(), rows.to_u32(), cell_w.to_u32(), cell_h.to_u32()) != 1 { return false }
+    t.draft = .None
+    t.flush_at = 0
+    t.queue = RexQueue {}
+    t.pane = RexPane {}
+    t.decoder = RexDecoder {}
+    t.display = .Pixels
+    t.layout = .None
+    t.patch_probed = false
+    t.file_probed = false
+    t.video_active = false
+    t.attached = fd >= 0
+    if fd < 0 { return true }
+    let now = std.sys.Clock.now()
+    let init = "$REX_ENTER\u{1b}[14t\u{1b}[16t$REX_COLORS\u{1b}[?996n$REX_PATCH_PROBE_SEQ"
+    t.patch_probed = true
+    t.file_probed = true
+    if t.pane.probe(handle, now) is .Some(pseq) {
+        init.push(pseq)
+    } else {
+        init.push(t.retry_or_fallback(handle, now))
+    }
+    t.ask_after = now + 2_000_000_000
+    rex_write(handle, init)
+}
+
+priv fn RexTerminal.detach_stream(mut t: RexTerminal, handle: u64) needs { RexWire } {
+    t.stream_mode = true
+    let _ = RexWire.swap_stream(handle, -1, 0u32, 0u32, 0u32, 0u32)
+    t.attached = false
+    t.draft = .None
+    t.flush_at = 0
+    t.queue = RexQueue {}
+    t.pane = RexPane {}
+    t.decoder = RexDecoder {}
+    t.display = .Pixels
+    t.layout = .None
+    t.patch_probed = false
+    t.file_probed = false
+    t.video_active = false
+}
+
+priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32, stream_mode: bool) -> RexInput needs { RexWire, std.sys.Clock } {
+    t.stream_mode = stream_mode
+    if t.stream_mode && !t.attached { return RexInput {} }
     let bytes: [u8; 8192] = [0u8; 8192]
     // Drain a burst, but give the Studio server a turn even during a long drag.
     for i in 0..8 {
         let n = RexWire.read(handle, if i == 0 { ms } else { 0 }, mut bytes)
         if n == -2 { t.decoder.input.resized = true; continue }
-        if n < 0 { t.decoder.input.quit = true; break }
+        if n == -4 {
+            t.attached = false
+            t.draft = .None
+            t.flush_at = 0
+            t.queue = RexQueue {}
+            t.pane = RexPane {}
+            t.layout = .None
+            t.decoder.input.detached = true
+            break
+        }
+        if n < 0 {
+            if t.stream_mode {
+                t.attached = false
+                t.decoder.input.detached = true
+            } else {
+                t.decoder.input.quit = true
+            }
+            break
+        }
         if n == 0 { break }
         t.decoder.feed(bytes[0..n.to_u64()], if t.display == .Text { 1u64 } else { t.scale }, std.sys.Clock.now())
+    }
+    if t.stream_mode && !t.attached {
+        return t.decoder.take()
+    }
+    if t.stream_mode {
+        let win_px = std.mem.replace(mut t.decoder.win_px, .None)
+        let cell_px = std.mem.replace(mut t.decoder.cell_px, .None)
+        if win_px is .Some((pw, ph)) {
+            if RexWire.set_stream_px(handle, pw.to_u32(), ph.to_u32()) == 1 { t.decoder.input.resized = true }
+        } else if cell_px is .Some((cw, ch)) {
+            let dims: [u32; 4] = [0u32; 4]
+            if RexWire.size(handle, mut dims) == 1 && dims[0] > 0 && dims[1] > 0 {
+                let pw = dims[0].to_u64() * cw
+                let ph = dims[1].to_u64() * ch
+                if pw > 0 && ph > 0 && pw <= 32768 && ph <= 32768 {
+                    if RexWire.set_stream_px(handle, pw.to_u32(), ph.to_u32()) == 1 { t.decoder.input.resized = true }
+                }
+            }
+        }
     }
     let now = std.sys.Clock.now()
     t.decoder.idle(now)
@@ -280,17 +400,27 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
             if ok { t.pane.can_patch = true }
             continue
         }
+        if image == REX_FILE_PROBE {
+            if ok { t.pane.can_file = true }
+            continue
+        }
         let probe_sent = t.pane.sent_at
         if t.pane.accept(image, place) {
             // Only a capability probe can be outside the frame queue.
+            RexWire.acked(handle)
             if ok {
                 t.queue.note_rtt(probe_sent, now)
                 if !t.patch_probed {
                     t.patch_probed = true
                     if !rex_write(handle, REX_PATCH_PROBE_SEQ) { t.display = .Closed }
                 }
+                if !t.file_probed && !t.stream_mode && !std.os.linux() {
+                    t.file_probed = true
+                    if t.pane.probe_file(handle) is .Some(fseq) {
+                        if !rex_write(handle, fseq) { t.display = .Closed }
+                    }
+                }
             }
-            RexWire.acked(handle)
             if !ok { t.try_files(handle, now) }
         } else {
             let done = t.queue.reply(image, place, ok, now)
@@ -379,13 +509,68 @@ priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width:
             t.pane = move next
             return t.transmit(handle, packet)
         }
-        // No bytes left the program on allocation failure. Retry once with files.
-        if t.pane.temporary { break }
-        t.pane.temporary = true
-        t.pane.full = true
+        // No bytes left the program on allocation failure. Retry with files, then inline t=d.
+        if !t.pane.temporary {
+            t.pane.temporary = true
+            t.pane.full = true
+            continue
+        }
+        if !t.pane.inline_direct {
+            t.pane.inline_direct = true
+            t.pane.can_file = false
+            t.pane.full = true
+            continue
+        }
+        break
     }
     t.fallback(handle)
     t.display == .Text
+}
+
+priv fn RexTerminal.present_cutout(mut t: RexTerminal, handle: u64, sz: RexSize, width: u64, height: u64, bgra: [u8], cutout: RexCutout) -> bool needs { RexWire, std.sys.Clock } {
+    if t.display == .Closed { return false }
+    if !t.matches_layout(sz) { return true }
+    t.pane.slots = t.queue.room()
+    if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return true }
+    if std.mem.replace(mut t.draft, .None) is .Some(previous) {
+        RexWire.abort(handle, previous.packet.uploads.to_u32())
+    }
+    let next = t.pane.clone()
+    if next.frame_cutout(handle, sz, width, height, bgra, cutout, std.sys.Clock.now()) is .Some(packet) {
+        if !t.matches_layout(measure_rex(handle, sz.scale)) {
+            RexWire.abort(handle, packet.uploads.to_u32())
+            return true
+        }
+        t.pane = move next
+        return t.transmit(handle, packet)
+    }
+    t.present(handle, sz, width, height, bgra)
+}
+
+priv fn RexTerminal.present_video_direct(mut t: RexTerminal, handle: u64, sz: RexSize, place: RexVideoPlace) -> bool needs { RexWire, VideoDeck, std.sys.Clock } {
+    if t.display == .Closed { return false }
+    if !t.matches_layout(sz) { return true }
+    t.pane.slots = t.queue.room()
+    if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 || !t.pane.can_patch { return true }
+    let next = t.pane.clone()
+    if next.video_frame_direct(handle, sz, place, std.sys.Clock.now()) is .Some(packet) {
+        t.pane = move next
+        return t.transmit(handle, packet)
+    }
+    true
+}
+
+priv fn RexTerminal.present_hud_strip(mut t: RexTerminal, handle: u64, sz: RexSize, x: u64, y: u64, w: u64, h: u64, stride: u64, bgra: [u8]) -> bool needs { RexWire, std.sys.Clock } {
+    if t.display == .Closed { return false }
+    if !t.matches_layout(sz) { return true }
+    t.pane.slots = t.queue.room()
+    if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return true }
+    let next = t.pane.clone()
+    if next.hud_strip(handle, sz, x, y, w, h, stride, bgra, std.sys.Clock.now()) is .Some(packet) {
+        t.pane = move next
+        return t.transmit(handle, packet)
+    }
+    true
 }
 
 priv fn rex_report(argv: Vec<str>) -> str needs { ground.hash.CommonCrypto, std.sys.Process, std.sys.Env, std.sys.Clock } {
@@ -393,14 +578,64 @@ priv fn rex_report(argv: Vec<str>) -> str needs { ground.hash.CommonCrypto, std.
     rex_resume(std.sys.Process.pid().to_u64(), std.time.wall_ns().to_u64() / 1_000_000_000, argv, token)
 }
 
-pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, ground.hash.CommonCrypto, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub layer Kitty(handle: u64, override_scale: u64, stream_mode: bool): RexSurface needs { RexWire, VideoDeck, ground.hash.CommonCrypto, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let terminal: std.sync.Mutex<RexTerminal> = std.sync.Mutex.new<RexTerminal>(RexTerminal {})
-    fn sources() -> Vec<i32> { [0, RexWire.wake(handle)] }
+    fn sources() -> Vec<i32> {
+        if stream_mode {
+            let out: Vec<i32> = []
+            let sfd = RexWire.stream_fd(handle)
+            if sfd >= 0 { out.push(sfd) }
+            let wfd = RexWire.wake(handle)
+            if wfd >= 0 { out.push(wfd) }
+            return out
+        }
+        [0, RexWire.wake(handle)]
+    }
     fn start(text_only: bool) -> bool { std.sync.Mutex.with(terminal, { mut t => t.start(handle, text_only) }) }
-    fn read_input(wait_ms: i32) -> RexInput { std.sync.Mutex.with(terminal, { mut t => t.hear(handle, wait_ms) }) }
-    fn ready() -> RexReady { std.sync.Mutex.with(terminal, { t => if t.display == .Pixels && (t.pane.waiting != 0 || t.queue.room() == 0) { .Waiting } else { t.display } }) }
+    fn attach_stream(fd: i32, cols: u64, rows: u64, cell_w: u64, cell_h: u64) -> bool {
+        std.sync.Mutex.with(terminal, { mut t => t.attach_stream(handle, fd, cols, rows, cell_w, cell_h) })
+    }
+    fn detach_stream() { std.sync.Mutex.with(terminal, { mut t => t.detach_stream(handle) }) }
+    fn is_stream_attached() -> bool {
+        std.sync.Mutex.with(terminal, { t => if stream_mode { t.attached && RexWire.stream_fd(handle) >= 0 } else { t.display != .Closed } })
+    }
+    fn stream_bytes() -> u64 {
+        if stream_mode { RexWire.stream_bytes(handle) } else { 0u64 }
+    }
+    fn force_redraw() {
+        std.sync.Mutex.with(terminal, { mut t => t.pane.full = true; t.decoder.input.redraw = true })
+    }
+    fn read_input(wait_ms: i32) -> RexInput { std.sync.Mutex.with(terminal, { mut t => t.hear(handle, wait_ms, stream_mode) }) }
+    fn ready() -> RexReady {
+        std.sync.Mutex.with(terminal, { t =>
+            if stream_mode && !t.attached { return .Waiting }
+            if t.display == .Pixels && (t.pane.waiting != 0 || t.queue.room() == 0) { .Waiting } else { t.display }
+        })
+    }
     fn rtt_ms() -> u64 { std.sync.Mutex.with(terminal, { t => t.queue.rtt_ms }) }
-    fn set_video(active: bool) { std.sync.Mutex.with(terminal, { mut t => t.video_active = active }) }
+    fn set_video(active: bool) { std.sync.Mutex.with(terminal, { mut t => t.video_active = active; t.queue.playing = active }) }
+    fn can_direct_video() -> bool {
+        std.sync.Mutex.with(terminal, { t => t.display == .Pixels && t.pane.can_patch && !t.pane.inline_direct && (!stream_mode || t.attached) })
+    }
+    fn write_ui_cutout(width: u64, height: u64, bgra: [u8], cutout: RexCutout) -> bool {
+        let sz = measure_rex(handle, override_scale)
+        std.sync.Mutex.with(terminal, { mut t => t.present_cutout(handle, sz, width, height, bgra, cutout) })
+    }
+    fn write_video_direct(place: RexVideoPlace) -> bool {
+        let sz = measure_rex(handle, override_scale)
+        std.sync.Mutex.with(terminal, { mut t => t.present_video_direct(handle, sz, place) })
+    }
+    fn write_hud_strip(x: u64, y: u64, w: u64, h: u64, stride: u64, bgra: [u8]) -> bool {
+        let sz = measure_rex(handle, override_scale)
+        std.sync.Mutex.with(terminal, { mut t => t.present_hud_strip(handle, sz, x, y, w, h, stride, bgra) })
+    }
+    fn clear_video_layer() -> bool {
+        std.sync.Mutex.with(terminal, { mut t =>
+            let code = t.pane.clear_video_layers()
+            code.is_empty() || rex_write(handle, code)
+        })
+    }
+    fn last_video_bytes() -> u64 { std.sync.Mutex.with(terminal, { t => t.pane.last_video_bytes }) }
     fn wait_ns(limit: u64) -> u64 {
         let .Some(until) = std.sync.Mutex.with(terminal, { t => t.draft_due() }) else { return limit }
         let now = std.sys.Clock.now()
@@ -425,8 +660,12 @@ pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, g
             t.finished = true
             let clear = t.pane.retire([])
             let status = rex_status("clear", 0)
-            let resume = rex_report([])
-            let ok = rex_write(handle, "$clear$status$resume$REX_LEAVE")
+            let ok = if stream_mode {
+                if t.attached { rex_write(handle, "$clear$status$REX_LEAVE") } else { true }
+            } else {
+                let resume = rex_report([])
+                rex_write(handle, "$clear$status$resume$REX_LEAVE")
+            }
             RexWire.close(handle) == 1 && ok
         })
     }

@@ -8,9 +8,11 @@ This document defines the multi-architecture release matrix, archive layout, ver
 
 | Target ID | OS / Arch | Runtime Requirements | Build Environment |
 | --- | --- | --- | --- |
-| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (zero Node/Bun required for CLI + Studio) | macOS arm64 host + Blood 0.0.19 |
-| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.19 |
-| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.19 |
+| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.19 |
+| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.19 |
+| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.19 |
+
+All targets include the high-speed video engine (runtime `dlopen(libav*)` for zero-link in-process decoding when system FFmpeg libraries are present, with `ffmpeg` subprocess fallback, plus direct `z=0` Rex video compositing) and the built-in `/audio` remote companion page.
 
 ## Release Archive Layout
 
@@ -27,8 +29,8 @@ marketing-cli-v<version>-<target>/
   data/
     hosts.json
   rex/
-    mktg.lua
-    mktg_radar.lua
+    mktg.lua            # registers com.moiz.mktg -> mktg rex-plugin (com.moiz.mktg.studio + door) and 1.0.1 fallback
+    mktg_radar.lua      # Rex 1.0.1 / source-only fallback module
     mktg-radar
     mktg-radar-open
     package.json
@@ -51,7 +53,7 @@ Every Linux archive build runs the headless link check from `blood/check.sh` bef
 ldd blood/bin/studio | grep -Ei 'not found|lib(X11|Xext|xcb|Xrender|wayland|vulkan|wgpu|GLX|EGL|OpenGL|GLES|GL\.)'
 ```
 
-The command must produce zero matches so Linux servers without desktop libraries run full-pixel Studio inside Rex out of the box.
+The command must produce zero matches so Linux servers without desktop libraries run full-pixel Studio inside Rex out of the box (including `com.moiz.mktg.studio` custom blocks and standalone `mktg studio --rex`). In-process video decoding loads `libav*` via `dlopen` at runtime rather than hard-linking it, keeping `ldd` clean even on minimal hosts.
 
 ## Distribution Channels
 
@@ -86,5 +88,5 @@ Before cutting a public tag:
 1. Run the clean allowlist export and zero-leak audit against a staging directory.
 2. Run all 6 repository CI guards (`check-versions`, `check-em-dash`, `check-json-duplicates`, `check-hidden-content`, `derive-counts --check`, `verify-bundle`).
 3. Verify `blood check`, `./blood/lint.sh`, and `./blood/check.sh` on macOS arm64 and Linux (x86_64 and arm64).
-4. Verify `mktg --version --json`, `mktg setup-rex --dry-run --json`, and `mktg studio --rex --dry-run --json` from each extracted archive in a fresh disposable `HOME`.
+4. Verify `mktg --version --json`, `mktg setup-rex --dry-run --json`, `mktg studio --rex --dry-run --json`, `scripts/smoke-setup-rex.py`, and `scripts/smoke-rex-block.py` (scratch Rex 1.1 E2E for `com.moiz.mktg.studio`) from each extracted archive in a fresh disposable `HOME`.
 5. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.

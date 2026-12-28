@@ -1,0 +1,725 @@
+/// Unit and real-child integration tests for the compiled Blood Rex 1.1
+/// zero-proxy full-pixel plugin supervisor (`mktg rex-plugin`).
+/// Covers:
+///   - Control-pipe handshake, API version mismatch graceful `bye`, and rev 69 `welcome`
+///   - Unified 2-flavor offer (`com.moiz.mktg.studio`, `com.moiz.mktg.door`), MIME open claims,
+///     Command Palette actions, option validation, binary resolution, and ZERO approval/publish/spend RPCs
+///   - Non-sensitive state persistence (`project`, `page`, `post_id`, `theme`, `sidebar`) across
+///     `block.snapshot`, `hello.state_dir/blocks/<id>.json`, and `block.restore`
+///   - Real mock `studio` child spawn over `socketpair`, `SCM_RIGHTS` authenticated stream FD handoff,
+///     zero-proxy data transfer, `call`/`reply`/`state`/`detach`/`close`, and zero orphan reaping
+///   - Same-project conflict protection across canonical paths and symlinks
+///   - `com.moiz.mktg.door` full-pixel workspace composition and stream close
+///   - Pending RPC timeout guard so Rex never hangs when a child is silent
+namespace mktg.rex_plugin
+
+priv const TEST_BLOCK_1: str = "block:01950000-0000-7000-8000-000000000001"
+priv const TEST_BLOCK_2: str = "block:01950000-0000-7000-8000-000000000002"
+priv const TEST_BLOCK_3: str = "block:01950000-0000-7000-8000-000000000003"
+priv const TEST_SECRET_B64: str = "AAAAAAAAAAAAAAAAAAAAAA"
+
+priv fn make_pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (std.os.into_raw(move a), std.os.into_raw(move b))
+}
+
+priv fn write_line(fd: i32, line: str) needs { std.os.Libc } {
+    let full = "$line\n"
+    std.os.write_raw_all(fd, std.bytes.of_str(full)) ?? ()
+}
+
+priv fn read_nonblock_lines(fd: i32) -> Vec<str> needs { std.os.Libc } {
+    std.os.fcntl_nonblocking(fd, true) ?? ()
+    let raw = std.bytes.Bytes.new()
+    let buf: [u8; 65536] = [0; 65536]
+    for _ in 0..8 {
+        let n = std.os.Libc.read(fd, mut buf[..]) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        raw.push_bytes(buf[..][0..n.to_u64()])
+    }
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        if !line.is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn drain_fd(fd: i32) -> str needs { std.os.Libc } {
+    std.os.fcntl_nonblocking(fd, true) ?? ()
+    let raw = std.bytes.Bytes.new()
+    let buf: [u8; 65536] = [0; 65536]
+    for _ in 0..8 {
+        let n = std.os.Libc.read(fd, mut buf[..]) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        raw.push_bytes(buf[..][0..n.to_u64()])
+    }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let py = std.sys.which("python3", .BinaryOnly) ?? "/usr/bin/python3"
+    let path = "$dir/mock-studio"
+    let script = std.text.join([
+        "#!$py"
+        "import array, json, os, socket, sys"
+        "args = sys.argv[1:]"
+        "ctrl_fd = -1"
+        "project = ''"
+        "page = 'home'"
+        "theme = 'auto'"
+        "sidebar = True"
+        "i = 0"
+        "while i < len(args):"
+        "    a = args[i]"
+        "    if a == '--rex-ctrl-fd' and i + 1 < len(args):"
+        "        ctrl_fd = int(args[i + 1]); i += 2"
+        "    elif a == '--project' and i + 1 < len(args):"
+        "        project = args[i + 1]; i += 2"
+        "    elif a == '--page' and i + 1 < len(args):"
+        "        page = args[i + 1].lstrip('/') or 'home'; i += 2"
+        "    elif a == '--night':"
+        "        theme = 'night'; i += 1"
+        "    elif a == '--day':"
+        "        theme = 'day'; i += 1"
+        "    elif a == '--no-sidebar':"
+        "        sidebar = False; i += 1"
+        "    else:"
+        "        i += 1"
+        "sock = socket.fromfd(ctrl_fd, socket.AF_UNIX, socket.SOCK_STREAM)"
+        "os.close(ctrl_fd)"
+        "def send(obj):"
+        "    try:"
+        "        sock.sendall((json.dumps(obj, separators=(',', ':')) + '\\n').encode('utf-8'))"
+        "    except OSError:"
+        "        sys.exit(0)"
+        "send({'type': 'ready', 'version': '0.12.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
+        "buf = b''"
+        "stream_sock = None"
+        "detached = 0"
+        "written_bytes = 0"
+        "while True:"
+        "    data, ancdata, flags, addr = sock.recvmsg(4096, socket.CMSG_SPACE(16))"
+        "    fds = []"
+        "    for lvl, typ, cdata in ancdata:"
+        "        if lvl == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:"
+        "            arr = array.array('i')"
+        "            arr.frombytes(cdata[:len(cdata) - (len(cdata) % arr.itemsize)])"
+        "            fds.extend(arr)"
+        "    if not data:"
+        "        break"
+        "    buf += data"
+        "    while b'\\n' in buf:"
+        "        raw, buf = buf.split(b'\\n', 1)"
+        "        if not raw:"
+        "            continue"
+        "        msg = json.loads(raw.decode('utf-8'))"
+        "        t = msg.get('type')"
+        "        if t == 'attach':"
+        "            if stream_sock is not None:"
+        "                stream_sock.close(); stream_sock = None"
+        "            if fds:"
+        "                fd = fds.pop(0)"
+        "                stream_sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)"
+        "                os.close(fd)"
+        "                payload = ('FULLPIXEL:' + str(msg['cols']) + 'x' + str(msg['rows']) + '@' + str(msg.get('cell_w', 0)) + 'x' + str(msg.get('cell_h', 0))).encode('utf-8')"
+        "                stream_sock.sendall(payload)"
+        "                written_bytes = len(payload)"
+        "            if msg.get('seq', 0):"
+        "                send({'type': 'attached', 'seq': msg['seq'], 'ok': stream_sock is not None})"
+        "        elif t == 'detach':"
+        "            detached += 1"
+        "            if stream_sock is not None:"
+        "                stream_sock.close(); stream_sock = None"
+        "            send({'type': 'detached', 'bytes': written_bytes})"
+        "            written_bytes = 0"
+        "        elif t == 'call':"
+        "            cid = msg['id']"
+        "            m = msg['method']"
+        "            cargs = msg.get('args') or {}"
+        "            if m == 'navigate':"
+        "                if 'page' in cargs: page = str(cargs['page'])"
+        "                if 'sidebar' in cargs: sidebar = bool(cargs['sidebar'])"
+        "                pid_val = int(cargs.get('post', 0) or 0)"
+        "                send({'type': 'state', 'project': project, 'page': page, 'post_id': pid_val, 'theme': theme, 'sidebar': sidebar})"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'page': page, 'post_id': pid_val, 'sidebar': sidebar}})"
+        "            elif m == 'status':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'project': project, 'page': page, 'theme': theme, 'sidebar': sidebar, 'detached': detached, 'attached': stream_sock is not None}})"
+        "            elif m == 'jump_to':"
+        "                sec = float(cargs.get('sec', -1))"
+        "                if sec < 0:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': False, 'code': 'invalid_input', 'message': 'sec must be >= 0'})"
+        "                else:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'sec': sec}})"
+        "            elif m == 'screen':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'page': page, 'theme': theme, 'sidebar': sidebar, 'nodes': []}})"
+        "            elif m == 'video':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'action': cargs.get('action', ''), 'sec': float(cargs.get('sec', 0)), 'rate': float(cargs.get('rate', 1.0))}})"
+        "            elif m == 'highlight':"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'active': not bool(cargs.get('clear', False)), 'note': str(cargs.get('note', ''))}})"
+        "            elif m == 'snapshot':"
+        "                raw_name = str(cargs.get('name', cargs.get('path', '')) or '')"
+        "                if '..' in raw_name or '/' in raw_name:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': False, 'code': 'invalid_input', 'message': 'invalid snapshot name'})"
+        "                else:"
+        "                    send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'ok': True, 'path': '/tmp/mock.png', 'width': 1200, 'height': 800, 'bytes': 1234, 'renderer': 'metal'}})"
+        "            else:"
+        "                send({'type': 'reply', 'id': cid, 'ok': True, 'json': {'method': m}})"
+        "        elif t == 'close':"
+        "            if stream_sock is not None: stream_sock.close()"
+        "            sock.close()"
+        "            sys.exit(0)"
+        "    for extra in fds:"
+        "        os.close(extra)"
+    ], "\n")
+    std.sys.Fs.write(path, std.bytes.of_str("$script\n"))?
+    assert ground.programs.run("/bin/chmod", ["+x", path.clone()], 5_000, .None).code == .Some(0u8)
+    path
+}
+
+priv fn write_silent_studio(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/silent-studio"
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\nsleep 30\n"))?
+    assert ground.programs.run("/bin/chmod", ["+x", path.clone()], 5_000, .None).code == .Some(0u8)
+    path
+}
+
+priv fn pump_until(
+    mut host: HostSupervisor
+    mut plugin: Plugin
+    from_plugin: i32
+    needle: str
+    max_ms: u64
+    mut acc: Vec<str>
+) -> bool needs { ground.unix_fd.UnixFd, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    let deadline = std.perf.now_ns() + max_ms * 1_000_000
+    while std.perf.now_ns() < deadline {
+        let now = std.perf.now_ns()
+        host.tick(mut plugin, now)
+        let msg = plugin.next(now + 20_000_000)
+        let alive = host.step(mut plugin, move msg, std.perf.now_ns())
+        for l in read_nonblock_lines(from_plugin) { acc.push(l.clone()) }
+        if !needle.is_empty() && acc.any({ l => l.contains(needle) }) { return true }
+        if !alive { return false }
+    }
+    false
+}
+
+test "handshake sends graceful bye on Rex API revision mismatch and welcome on rev 69" {
+    provide { std.os.Libc, std.sys.Host } {
+        // 1. Old API revision (< 64) must send {"type":"bye","reason":...} and fail with Refused.
+        let (to_old, in_old) = make_pair()?
+        let (from_old, out_old) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_old))
+            std.os.close_quiet(std.os.from_raw(from_old))
+        }
+        write_line(to_old, "{\"type\":\"hello\",\"api_revision\":31,\"rex_version\":\"1.0.1\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let rejected = try Plugin.over(in_old, out_old, mktg_offer())
+        match move rejected {
+            .Ok(p) => {
+                Plugin.close(move p)
+                assert false
+            }
+            .Err(_) => {}
+        }
+        let old_lines = read_nonblock_lines(from_old)
+        assert old_lines.len() == 1
+        assert old_lines[0].contains("\"type\":\"bye\"")
+        assert old_lines[0].contains("64")
+
+        // 2. Current API revision (69) succeeds and emits unified 2-flavor welcome.
+        let (to_ok, in_ok) = make_pair()?
+        let (from_ok, out_ok) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_ok))
+            std.os.close_quiet(std.os.from_raw(from_ok))
+        }
+        write_line(to_ok, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"/tmp/s\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"/tmp/d.sock\"}")
+        let plugin = Plugin.over(in_ok, out_ok, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let welcome_text = drain_fd(from_ok)
+        assert welcome_text.contains("\"type\":\"welcome\"")
+        assert welcome_text.contains("\"api_revision\":69")
+        assert welcome_text.contains("\"name\":\"com.moiz.mktg\"")
+        assert welcome_text.contains("\"name\":\"studio\"")
+        assert welcome_text.contains("\"name\":\"door\"")
+        write_line(to_ok, "{\"type\":\"ping\",\"id\":7}")
+        write_line(to_ok, "{\"type\":\"shutdown\"}")
+        let end_msg = plugin.next(std.perf.now_ns() + 200_000_000)
+        assert end_msg is .End { .. }
+        Plugin.close(move plugin)
+
+        let ok_lines = read_nonblock_lines(from_ok)
+        assert ok_lines.any({ l => l.contains("\"type\":\"reply\",\"id\":7") })
+        assert ok_lines.any({ l => l.contains("\"type\":\"bye\"") })
+    }
+}
+
+test "offer declares ONLY studio and door flavors, MIME open claims, Command Palette actions, option checks, and ZERO approval or spend RPCs" {
+    let offer = mktg_offer()
+    let raw = welcome_json(offer)
+    let _ = std.json.decode_value_bytes(std.bytes.of_str(raw), 64)?
+    assert !raw.contains("\u{2014}")
+
+    // ONLY two clean flavors: studio and door (all legacy ANSI TUI flavors are gone).
+    assert offer.flavors.len() == 2
+    let names: Vec<str> = [f.name.clone() for f in offer.flavors]
+    assert names == ["studio", "door"]
+    assert kind_from_flavor("com.moiz.mktg.studio") == .Some(.Studio)
+    assert kind_from_flavor("com.moiz.mktg.door") == .Some(.Door)
+    assert kind_from_flavor("com.moiz.mktg.radar") is .None
+    assert kind_from_flavor("com.moiz.mktg.calendar") is .None
+    assert kind_from_flavor("com.moiz.mktg.metrics") is .None
+    assert kind_from_flavor("com.moiz.mktg.review") is .None
+
+    // Studio flavor declares drop: ["file"] and exact video/image MIME open claims.
+    let studio = offer.flavors[0]
+    assert studio.drop == ["file"]
+    assert studio.open.len() == 1
+    assert studio.open[0].rank == "fallback" && studio.open[0].many
+    for mime in ["video/mp4", "video/quicktime", "video/webm", "image/png", "image/jpeg", "image/webp", "image/gif"] {
+        assert studio.open[0].types.contains(mime)
+        assert raw.contains("\"$mime\"")
+    }
+
+    // Command Palette actions on navigate cover all 8 primary Marketing Studio destinations.
+    for title in [
+        "Marketing Studio: Home"
+        "Marketing Studio: Review"
+        "Marketing Studio: Calendar"
+        "Marketing Studio: Command Center"
+        "Marketing Studio: Leads"
+        "Marketing Studio: Made for you"
+        "Marketing Studio: Brand"
+        "Marketing Studio: Accounts"
+    ] {
+        assert raw.contains(title)
+    }
+
+    // All 4 Agent-Drives-Every-Pixel methods are advertised in welcome_json and whitelisted.
+    for method in ["screen", "video", "highlight", "snapshot"] {
+        assert raw.contains("\"$method\":{")
+        assert is_studio_method(method)
+    }
+    assert raw.contains("\"include_nodes\"")
+    assert raw.contains("\"clear_loop\"")
+    assert raw.contains("\"duration_ms\"")
+    assert raw.contains("\"show_stats\"")
+
+    // Security invariant: ZERO approval, publish, send, spend, delete, or disconnect RPCs in welcome_json or offer methods.
+    let forbidden: [str; 11] = ["approve", "post.approve", "publish", "send", "spend", "delete", "disconnect", "yes", "confirm", "pay", "outbox_send"]
+    for m in offer.methods {
+        let low = std.text.lower(m.name)
+        for bad in forbidden {
+            assert low != bad && !low.contains("approve") && !low.contains("publish") && !low.contains("spend") && !low.contains("delete") && !low.contains("disconnect")
+            assert !is_studio_method(bad)
+        }
+    }
+
+    // Option validation checks.
+    assert wrong_options(studio.options, "{\"project\":\"/tmp/p\",\"page\":\"/posts/21\",\"post\":21,\"theme\":\"night\",\"sidebar\":false}")? == ""
+    assert !wrong_options(studio.options, "{\"bogus\":true}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"theme\":\"neon\"}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"post\":\"not-int\"}")?.is_empty()
+    assert !wrong_options(studio.options, "{\"sidebar\":\"yes\"}")?.is_empty()
+
+    // REX_PLUGIN_PIPES + 17-byte stream header helpers.
+    assert parse_pipes_env("3,4") == .Some((3, 4))
+    assert parse_pipes_env("0,1").is_none()
+    assert parse_pipes_env("2,5").is_none()
+    assert parse_pipes_env("bad").is_none()
+    let .Some(head) = build_stream_header(TEST_SECRET_B64) else { assert false; return }
+    assert head.len() == 17 && head[0] == 1
+    assert build_stream_header("too-short").is_none()
+}
+
+test "binary resolution prefers MKTG_STUDIO_BIN, then sibling studio, then unified real self_path with studio argv0" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-bin-resolve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bin_dir = "${tmp.path()}/bin"
+        ground.files.make_folder(bin_dir, 0o755)?
+        let mktg_path = "$bin_dir/mktg"
+        let studio_path = "$bin_dir/studio"
+        let custom_path = "${tmp.path()}/custom-studio"
+        std.sys.Fs.write(mktg_path, std.bytes.of_str("bin"))?
+        std.sys.Fs.write(custom_path, std.bytes.of_str("bin"))?
+
+        // 1. MKTG_STUDIO_BIN override wins.
+        assert resolve_studio_binary_with(custom_path, mktg_path, tmp.path()) == custom_path
+        // 2. Without sibling studio, falls back to real(self_path).
+        let self_resolved = resolve_studio_binary_with("", mktg_path, tmp.path())
+        assert self_resolved == ground.files.real(mktg_path)
+        // Unified binary named `mktg` gets argv[0] = "studio" so Studio flag parser activates.
+        let unified_argv = build_studio_argv(self_resolved, 7, PersistedStudioState {
+            project: "/work/shop", page: "review", post_id: 21, theme: "night", sidebar: false
+        })
+        assert unified_argv == ["studio", "--rex-block", "--rex-ctrl-fd", "7", "--project", "/work/shop", "--page", "/posts/21", "--night", "--no-sidebar"]
+
+        // 3. When sibling `studio` exists beside `real(self_path)`, prefers sibling `studio`.
+        std.sys.Fs.write(studio_path, std.bytes.of_str("bin"))?
+        let sib_resolved = resolve_studio_binary_with("", mktg_path, tmp.path())
+        assert sib_resolved == ground.files.real(studio_path)
+        let sib_argv = build_studio_argv(sib_resolved, 9, PersistedStudioState {
+            project: "/work/shop", page: "calendar", post_id: 0, theme: "day", sidebar: true
+        })
+        assert sib_argv == [sib_resolved, "--rex-block", "--rex-ctrl-fd", "9", "--project", "/work/shop", "--page", "/calendar", "--day"]
+    }
+}
+
+test "snapshot and restore preserve non-sensitive studio state and round-trip dual-write files" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-snap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/shop"
+        let state_dir = "${tmp.path()}/plugin-state"
+        let snap_dir = "${tmp.path()}/rex-snap"
+        ground.files.make_folder(project, 0o755)?
+        ground.files.make_folder(state_dir, 0o755)?
+        ground.files.make_folder(snap_dir, 0o755)?
+        let mock = write_mock_studio(tmp.path())?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":${std.json.encode(state_dir)},\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"calendar\",\"theme\":\"night\",\"sidebar\":false}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 2_000, mut out_lines)
+
+        // Navigate live so child sends a state update (page=leads, post_id=42, sidebar=true).
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"navigate\",\"args\":{\"page\":\"leads\",\"post\":42,\"sidebar\":true}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 2_000, mut out_lines)
+
+        // Take a Rex snapshot and verify dual-write to both snap_dir/state.json and state_dir/blocks/<id>.json.
+        write_line(to_p, "{\"type\":\"block.snapshot\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"dir\":${std.json.encode(snap_dir)}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 2_000, mut out_lines)
+
+        let snap_text = (try std.sys.Fs.read_text("$snap_dir/state.json")).ok() ?? ""
+        let own_text = (try std.sys.Fs.read_text(own_state_path(state_dir, TEST_BLOCK_1))).ok() ?? ""
+        assert snap_text == own_text && !snap_text.is_empty()
+        assert snap_text.contains("\"page\":\"leads\"")
+        assert snap_text.contains("\"post_id\":42")
+        assert snap_text.contains("\"theme\":\"night\"")
+        assert snap_text.contains("\"sidebar\":true")
+        assert !snap_text.contains("token") && !snap_text.contains("secret")
+
+        // Restore the block passing original creation options: saved state (leads, post 42, sidebar true) must win!
+        write_line(to_p, "{\"type\":\"block.restore\",\"id\":4,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"calendar\",\"theme\":\"night\",\"sidebar\":false},\"dir\":${std.json.encode(snap_dir)}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":4", 2_000, mut out_lines)
+        assert host.blocks.len() == 1
+        assert host.blocks[0].state.page == "leads"
+        assert host.blocks[0].state.post_id == 42
+        assert host.blocks[0].state.theme == "night"
+        assert host.blocks[0].state.sidebar
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+    }
+}
+
+test "real mock studio child handles spawn, ready, SCM_RIGHTS stream attach, zero-proxy write, call/reply/state, detach, and clean close" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-e2e")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/harbor"
+        let state_dir = "${tmp.path()}/state"
+        // Keep AF_UNIX socket path well under macOS 104-byte sun_path limit regardless of TMPDIR length.
+        let data_sock = "/tmp/mktg-rx-${std.perf.now_ns() % 1_000_000_000}.sock"
+        std.sys.Fs.remove(data_sock) ?? ()
+        ground.files.make_folder(project, 0o755)?
+        ground.files.make_folder(state_dir, 0o755)?
+        let mock = write_mock_studio(tmp.path())?
+
+        // Bind a real AF_UNIX server pretending to be Rex's `data_endpoint`.
+        let listener = std.sys.Unix.listen(data_sock, 8)?
+        defer {
+            std.os.close_quiet(move listener)
+            std.sys.Fs.remove(data_sock) ?? ()
+        }
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":${std.json.encode(state_dir)},\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":${std.json.encode(data_sock)}}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        // 1. block.create spawns mock studio child and replies immediately.
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":10,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)},\"page\":\"review\",\"theme\":\"night\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":10", 2_000, mut out_lines)
+        let child_pid = host.blocks[0].pid
+        assert child_pid > 0
+
+        // Wait for child `ready` message to arrive over parent_ctrl via Plugin.next().
+        let ready_deadline = std.perf.now_ns() + 2_000_000_000
+        while !host.blocks[0].ready && std.perf.now_ns() < ready_deadline {
+            let msg = plugin.next(std.perf.now_ns() + 20_000_000)
+            let _ = host.step(mut plugin, move msg, std.perf.now_ns())
+        }
+        assert host.blocks[0].ready
+
+        // 2. terminal.open triggers direct dial -> 17-byte auth header -> SCM_RIGHTS attach -> ack-gated close in parent!
+        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":11,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":120,\"rows\":40,\"cell_width\":10,\"cell_height\":20}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":11", 2_000, mut out_lines)
+
+        // Accept the connection on Rex's mock data_endpoint and read auth header + child's direct pixel write!
+        let srv_fd = match (try std.sys.Unix.accept(listener)) {
+            .Ok(accepted) => std.os.into_raw(move accepted)
+            .Err(_) => {
+                host.shutdown_all(mut plugin)
+                Plugin.close(move plugin)
+                assert false
+                return
+            }
+        }
+        defer std.os.close_quiet(std.os.from_raw(srv_fd))
+        std.os.fcntl_nonblocking(srv_fd, true) ?? ()
+        let received = std.bytes.Bytes.new()
+        let rbuf: [u8; 256] = [0; 256]
+        for _ in 0..100 {
+            let n = std.os.Libc.read(srv_fd, mut rbuf[..]) catch { std.os.Errno { .. } => -1 }
+            if n > 0 {
+                received.push_bytes(rbuf[..][0..n.to_u64()])
+                if received.len() >= 39 { break }
+            } else {
+                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            }
+        }
+        // First 17 bytes: [0x01] + 16 zero bytes from TEST_SECRET_B64.
+        assert received.len() >= 17
+        assert received.view_of()[0] == 1
+        for k in 1..17 { assert received.view_of()[k] == 0 }
+        // Remaining bytes came DIRECTLY from mock studio child over the transferred FD with parsed cell_width/cell_height!
+        let child_payload = std.text.from_utf8_lossy(received.view_of()[17..received.len()])
+        assert child_payload == "FULLPIXEL:120x40@10x20"
+        // Pump child `attached` ack so parent releases its dup of raw_stream immediately.
+        let ack_deadline = std.perf.now_ns() + 1_000_000_000
+        while !host.blocks[0].pending_stream_fds.is_empty() && std.perf.now_ns() < ack_deadline {
+            let msg = plugin.next(std.perf.now_ns() + 20_000_000)
+            let _ = host.step(mut plugin, move msg, std.perf.now_ns())
+        }
+        assert host.blocks[0].pending_stream_fds.is_empty()
+
+        // 3. Forwarded block.call (ok + error) and forbidden method refusal.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":12,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"navigate\",\"args\":{\"page\":\"calendar\",\"sidebar\":false}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":12", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":12") && l.contains("\"page\":\"calendar\"") && l.contains("\"sidebar\":false") })
+        assert host.blocks[0].state.page == "calendar" && !host.blocks[0].state.sidebar
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":13,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"jump_to\",\"args\":{\"sec\":-5}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":13", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":13") && l.contains("\"code\":\"invalid_input\"") })
+
+        // Security gate: approve/publish/spend/delete/disconnect are NEVER forwarded.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":14,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"approve\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":14", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":14") && l.contains("\"code\":\"not_supported\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":141,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"delete\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":141", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":141") && l.contains("\"code\":\"not_supported\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":142,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"disconnect\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":142", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":142") && l.contains("\"code\":\"not_supported\"") })
+
+        // Forwarded Agent-Drives-Every-Pixel RPCs: screen, video, highlight, snapshot (+ traversal refusal).
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":143,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"screen\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":143", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":143") && l.contains("\"page\":\"calendar\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":144,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"video\",\"args\":{\"action\":\"loop\",\"sec\":4,\"end_sec\":8,\"rate\":1.25}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":144", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":144") && l.contains("\"action\":\"loop\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":145,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"highlight\",\"args\":{\"note\":\"Check hook\",\"duration_ms\":5000}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":145", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":145") && l.contains("\"active\":true") && l.contains("Check hook") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":146,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"snapshot\",\"args\":{\"name\":\"check.png\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":146", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":146") && l.contains("\"/tmp/mock.png\"") })
+
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":147,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"snapshot\",\"args\":{\"path\":\"../escape.png\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":147", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":147") && l.contains("\"code\":\"invalid_input\"") })
+
+        // 4. data.cancel sends detach to child + exact byte-count data.closed to Rex, while child stays alive!
+        write_line(to_p, "{\"type\":\"data.cancel\",\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":77}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"data.closed\"", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"type\":\"data.closed\"") && l.contains("\"count\":22") })
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":15,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"status\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":15", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":15") && l.contains("\"detached\":1") && l.contains("\"attached\":false") })
+
+        // 5. block.close sends close to child and reaps PID with ZERO orphans!
+        write_line(to_p, "{\"type\":\"block.close\",\"id\":16,\"block_id\":\"$TEST_BLOCK_1\"}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":16", 2_000, mut out_lines)
+        assert host.blocks.is_empty()
+        // Child PID must already be reaped (kill(pid, 0) returns false / ESRCH).
+        assert !ground.unix_fd.kill_child(child_pid, 0)
+
+        Plugin.close(move plugin)
+    }
+}
+
+test "same-project conflict protection refuses duplicate studio block cleanly while allowing door and post-close recreate" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-conflict")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/brand-shop"
+        let alias = "${tmp.path()}/brand-link"
+        ground.files.make_folder(project, 0o755)?
+        std.sys.Fs.symlink(project, alias)?
+        let mock = write_mock_studio(tmp.path())?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: mock, fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        // 1. First studio block succeeds.
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 2_000, mut out_lines)
+        assert host.blocks.len() == 1
+
+        // 2. Second studio block via symlink + trailing slash for the SAME canonical project is refused with conflict naming TEST_BLOCK_1!
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":2,\"block_id\":\"$TEST_BLOCK_2\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode("$alias/")}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 2_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":2") && l.contains("\"code\":\"conflict\"") && l.contains(TEST_BLOCK_1) })
+        assert host.blocks.len() == 1
+
+        // 3. A door block on the same project is ALLOWED (detached composer does not lock the project).
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":3,\"block_id\":\"$TEST_BLOCK_3\",\"session_id\":\"s1\",\"flavor\":\"door\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 2_000, mut out_lines)
+        assert host.blocks.len() == 2
+
+        // 4. Closing TEST_BLOCK_1 frees the project so TEST_BLOCK_2 now succeeds cleanly.
+        write_line(to_p, "{\"type\":\"block.close\",\"id\":4,\"block_id\":\"$TEST_BLOCK_1\"}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":4", 2_000, mut out_lines)
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":5,\"block_id\":\"$TEST_BLOCK_2\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(alias)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":5", 2_000, mut out_lines)
+        assert out_lines.any({ l => l == "{\"type\":\"reply\",\"id\":5}" })
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+    }
+}
+
+test "com.moiz.mktg.door composes full-pixel studio layouts with zero ANSI TUI flavors and closes streams cleanly" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-door")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/studio-proj"
+        ground.files.make_folder("$project/brand", 0o755)?
+        ground.files.make_folder("$project/made", 0o755)?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig { studio_bin: "", fallback_project: project.clone(), home: tmp.path().clone() })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"door\",\"options\":{\"project\":${std.json.encode(project)},\"cmo\":\"block:cmo-1\",\"agent\":\"codex\"}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 1_000, mut out_lines)
+
+        // All 4 compose ops emit ONLY com.moiz.mktg.studio / fs.browser / terminal.shell (zero legacy TUI flavors).
+        let req_id: u64 = 10
+        for op in ["workspace", "review_split", "brand_files", "cmo_attach"] {
+            write_line(to_p, "{\"type\":\"block.call\",\"id\":$req_id,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"compose\",\"args\":{\"op\":\"$op\"}}")
+            assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":$req_id", 1_000, mut out_lines)
+            let matched = false
+            for l in out_lines {
+                if l.contains("\"id\":$req_id") {
+                    matched = true
+                    assert l.contains("com.moiz.mktg.studio")
+                    assert !l.contains("com.moiz.mktg.radar")
+                    assert !l.contains("com.moiz.mktg.calendar")
+                    assert !l.contains("com.moiz.mktg.metrics")
+                    assert !l.contains("com.moiz.mktg.review")
+                }
+            }
+            assert matched
+            req_id += 1
+        }
+
+        // Opening a terminal stream on detached door accepts and immediately closes with done.
+        write_line(to_p, "{\"type\":\"terminal.open\",\"id\":20,\"block_id\":\"$TEST_BLOCK_1\",\"stream_id\":5,\"token\":\"$TEST_SECRET_B64\",\"size\":{\"columns\":80,\"rows\":24}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"terminal_result\":\"done\"", 1_000, mut out_lines)
+
+        host.shutdown_all(mut plugin)
+        Plugin.close(move plugin)
+    }
+}
+
+test "pending RPC timeout guard returns fallback status and refuses hung non-status calls without hanging Rex" {
+    provide { ground.unix_fd.Live, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rex-timeout")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/quiet"
+        ground.files.make_folder(project, 0o755)?
+        let silent = write_silent_studio(tmp.path())?
+
+        let (to_p, in_p) = make_pair()?
+        let (from_p, out_p) = make_pair()?
+        defer {
+            std.os.close_quiet(std.os.from_raw(to_p))
+            std.os.close_quiet(std.os.from_raw(from_p))
+        }
+        write_line(to_p, "{\"type\":\"hello\",\"api_revision\":69,\"rex_version\":\"1.1.0-preview.4\",\"state_dir\":\"\",\"scratch_dir\":\"\",\"host_id\":\"h1\",\"data_endpoint\":\"\"}")
+        let plugin = Plugin.over(in_p, out_p, mktg_offer()) catch { Refused { .. } => { assert false; return } }
+        let _ = drain_fd(from_p)
+        let host = HostSupervisor.new(HostConfig {
+            studio_bin: silent
+            fallback_project: project.clone()
+            home: tmp.path().clone()
+            call_timeout_ns: 80_000_000
+            status_timeout_ns: 80_000_000
+        })
+        let out_lines: Vec<str> = []
+
+        write_line(to_p, "{\"type\":\"block.create\",\"id\":1,\"block_id\":\"$TEST_BLOCK_1\",\"session_id\":\"s1\",\"flavor\":\"studio\",\"options\":{\"project\":${std.json.encode(project)}}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":1", 1_000, mut out_lines)
+
+        // Status on an unresponsive child times out cleanly into host fallback status JSON.
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":2,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"status\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":2", 1_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":2") && l.contains("\"ready\":false") })
+
+        // Non-status call times out cleanly with code: "timeout".
+        write_line(to_p, "{\"type\":\"block.call\",\"id\":3,\"block_id\":\"$TEST_BLOCK_1\",\"method\":\"redraw\",\"args\":{}}")
+        assert pump_until(mut host, mut plugin, from_p, "\"type\":\"reply\",\"id\":3", 1_000, mut out_lines)
+        assert out_lines.any({ l => l.contains("\"id\":3") && l.contains("\"code\":\"timeout\"") })
+
+        let pid = host.blocks[0].pid
+        host.shutdown_all(mut plugin)
+        assert !ground.unix_fd.kill_child(pid, 0)
+        Plugin.close(move plugin)
+    }
+}

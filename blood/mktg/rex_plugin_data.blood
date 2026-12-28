@@ -1,0 +1,90 @@
+/// Lightweight project path canonicalization and metadata helpers for `mktg rex-plugin`.
+/// Zero SQLite reads and zero subprocess forks on the plugin hot path.
+namespace mktg.rex_plugin
+
+/// Minimal stat-only project metadata used by `com.moiz.mktg.door` and fallback status.
+pub struct DoorProjectInfo {
+    pub project_name: str = "Marketing Studio"
+    pub project_root: str = ""
+    pub brand_dir_exists: bool = false
+    pub made_dir_exists: bool = false
+    pub media_dir_exists: bool = false
+}
+
+/// Expands leading `~` or `~/` against `home`.
+pub fn expand_home_path(raw: str, home: str) -> str {
+    let trimmed = ground.text.trim(raw)
+    if home.is_empty() { return trimmed }
+    if trimmed == "~" { return home.clone() }
+    if trimmed.starts_with("~/") { return "$home${trimmed[1..trimmed.len()]}" }
+    trimmed
+}
+
+/// Resolves a project path to a canonical symlink-free absolute path without trailing slash.
+/// Ensures two blocks pointing at the same project (via trailing slashes or symlinks) match.
+pub fn canonical_project(raw: str, fallback: str, home: str) -> str needs { std.sys.Fs } {
+    let chosen = expand_home_path(raw, home)
+    if chosen.is_empty() { chosen = expand_home_path(fallback, home) }
+    if chosen.is_empty() { return "" }
+    let abs = if chosen.starts_with("/") {
+        chosen
+    } else {
+        let base = expand_home_path(fallback, home)
+        if base.starts_with("/") { std.path.join(base, chosen) } else { std.path.join("/", chosen) }
+    }
+    let resolved = std.path.normalize(ground.files.real(abs))
+    if resolved.len() > 1 && resolved.ends_with("/") {
+        resolved[0..resolved.len() - 1].clone()
+    } else {
+        resolved
+    }
+}
+
+/// Returns a clean display name for a project folder.
+pub fn project_display_name(root: str) -> str {
+    if root.is_empty() { return "Marketing Studio" }
+    let base = std.path.file_name(root) ?? ""
+    if base.is_empty() { "Marketing Studio" } else { base }
+}
+
+/// Fast stat-only inspection for `com.moiz.mktg.door` layout composition.
+pub fn inspect_door_project(root: str) -> DoorProjectInfo needs { std.sys.Fs } {
+    let info = DoorProjectInfo { project_name: project_display_name(root), project_root: root.clone() }
+    if root.is_empty() || !core.disk.is_folder(root) { return info }
+    info.brand_dir_exists = core.disk.is_folder("$root/brand")
+    info.made_dir_exists = core.disk.is_folder("$root/made")
+    info.media_dir_exists = core.disk.is_folder("$root/media") || core.disk.is_folder("$root/marketing/media")
+    info
+}
+
+/// Normalizes a theme option to `"auto"`, `"night"`, or `"day"`.
+pub fn normalize_theme(raw: str) -> str {
+    match std.text.lower(ground.text.trim(raw)) {
+        "night" | "dark" => "night"
+        "day" | "light" => "day"
+        _ => "auto"
+    }
+}
+
+/// Normalizes a page identifier for non-sensitive state storage.
+pub fn normalize_page(raw: str) -> str {
+    let trimmed = ground.text.trim(raw)
+    if trimmed.is_empty() || trimmed == "/" { return "home" }
+    if trimmed.starts_with("/") { return trimmed }
+    std.text.lower(trimmed)
+}
+
+/// Converts normalized `page` + optional `post_id` into the `--page` CLI flag path for `studio --rex-block`.
+/// Returns `.None` when Studio should open the default Home route.
+pub fn page_to_cli_path(page: str, post_id: i64) -> Option<str> {
+    if post_id > 0 && !page.starts_with("/posts/") {
+        return .Some("/posts/$post_id")
+    }
+    let clean = normalize_page(page)
+    match clean {
+        "" | "home" | "/" => .None
+        "search" => .Some("/seo")
+        "answers" => .Some("/aeo")
+        other => if other.starts_with("/") { .Some(other) } else { .Some("/$other") }
+    }
+}

@@ -1,0 +1,965 @@
+/// Synced remote audio companion for Marketing Studio:
+/// - `GET /api/time`: lightweight clock-offset endpoint (`{"serverWallMs": <unix_ms>}`).
+/// - `POST /api/video/sync` & `GET /api/video/sync`: validated project-local playback state,
+///   SSE stream with 2-second drift heartbeat while playing, and `/api/events` broadcast.
+/// - `GET /audio`: self-contained HTML5 WebAudio companion for Mac, Windows, iPad, and iPhone.
+/// - Cached audio-only AAC transcoding for `GET /api/cmo/content/media?path=...&track=audio`.
+namespace server.audio
+
+pub const CHANNEL: str = "video-sync"
+/// Drift correction heartbeat interval while a synced video is playing (2 seconds).
+pub const DRIFT_HEARTBEAT_NS: u64 = 2_000_000_000
+/// Max request body bytes accepted by `POST /api/video/sync`.
+const MOST_SYNC_BODY: u64 = 4_096
+/// Per-project hidden cache folder for audio-only remuxes.
+const CACHE_REL: str = ".mktg/cache/audio"
+/// Max cached `.m4a` tracks kept per project before evicting oldest entries.
+const MAX_CACHED_TRACKS: u64 = 64
+/// Timeout for one audio-only `ffmpeg` transcode in milliseconds.
+const FFMPEG_TIMEOUT_MS: u64 = 15_000
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct TimeNow { pub server_wall_ms: i64 }
+
+@derive(std.Json)
+pub struct VideoSync {
+    pub path: str
+    pub playing: bool
+    pub pos_sec: f64
+    pub rate: f64
+    pub muted: bool
+    pub seq: u64
+    @std.Json(rename: "serverWallMs")
+    pub server_wall_ms: i64
+    @std.Json(omit_empty)
+    pub duration_sec: Option<f64> = .None
+}
+
+/// Stored playback anchor with monotonic timestamp so drift heartbeats and late-joining
+/// `/audio` companions project exact playback position without clock jumps.
+pub struct KeptSync {
+    pub state: VideoSync
+    pub mono_ns: u64
+}
+
+pub fn KeptSync.at(k: KeptSync, now_mono: u64, now_wall_ms: i64) -> VideoSync {
+    if !k.state.playing {
+        return VideoSync { server_wall_ms: now_wall_ms, ..k.state.clone() }
+    }
+    let elapsed_ns = now_mono.saturating_sub(k.mono_ns)
+    let elapsed_sec = elapsed_ns.to_f64() / 1_000_000_000.0
+    let pos = k.state.pos_sec + elapsed_sec * k.state.rate
+    let clamped = if k.state.duration_sec is .Some(dur) && dur > 0.0 && pos > dur { dur } else { pos }
+    VideoSync { pos_sec: clamped, server_wall_ms: now_wall_ms, ..k.state.clone() }
+}
+
+/// `GET /api/time` - returns server wall clock in Unix milliseconds for 3-ping RTT/2 sync.
+pub fn time_now() -> http.Response needs { std.sys.Clock } {
+    server.answer.of(200, TimeNow { server_wall_ms: std.sys.Clock.wall().ns / 1_000_000 })
+}
+
+/// Current live playback snapshot (extrapolated to right now when playing).
+pub fn current() -> Option<VideoSync> needs { server.live.Audience, std.sys.Clock } {
+    let .Some(kept) = server.live.Audience.video_sync() else { return .None }
+    .Some(kept.at(std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000))
+}
+
+/// `POST /api/video/sync` from an HTTP client.
+pub fn update_sync(bytes: [u8]) -> http.Response needs { core.Place, server.live.Shows, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    if bytes.len() > MOST_SYNC_BODY {
+        fail core.Refusal { code: "PAYLOAD_TOO_LARGE", exit: 2, message: "JSON input exceeds 4KB limit", fixes: ["Keep the video sync payload small"] }
+    }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail core.invalid("Invalid JSON", ["Send a valid JSON object as the request body"]) }
+    let parsed = ground.js.parse(text) catch { std.json.Bad { .. } => fail core.invalid("Invalid JSON", ["Send a valid JSON object as the request body"]) }
+    update_sync_value(parsed)?
+}
+
+/// `POST /api/video/sync` from the in-process native window via [[server.near]].
+pub fn update_sync_near(a: server.asked.Asked) -> http.Response needs { core.Place, server.live.Shows, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    update_sync_value(a.body)?
+}
+
+const ALLOWED_KEYS: [str; 7] = ["path", "playing", "pos_sec", "rate", "muted", "seq", "duration_sec"]
+
+priv fn update_sync_value(v: std.json.Value) -> http.Response needs { core.Place, server.live.Shows, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let compact = ground.js.compact(v)
+    if (v is .Object { .. } || v is .List { .. }) && (compact.contains("\"__proto__\"") || compact.contains("\"constructor\"")) {
+        fail core.Refusal { code: "UNSAFE_JSON_KEYS", exit: 2, message: "Unsafe JSON keys detected", fixes: ["Remove __proto__ or constructor keys from the payload"] }
+    }
+    if server.body.control_chars(v, "body") is .Some(field) { fail server.body.strange(field) }
+    let .Object { keys, .. } = v else { fail core.invalid("Invalid input: expected object", ["Send {path, playing, pos_sec, rate, muted, seq}"]) }
+    for key in keys.view_of() {
+        if !ALLOWED_KEYS.any({ k => k == key }) {
+            fail core.invalid("Unrecognized key: $key", ["Allowed fields: path, playing, pos_sec, rate, muted, seq, duration_sec"])
+        }
+    }
+
+    let raw_path = match v.get_view("path") {
+        .Some(.Str { value }) => value.clone()
+        _ => fail core.invalid("path: expected string", ["Send a project-relative video path or empty string when paused"])
+    }
+    let playing = match v.get_view("playing") {
+        .Some(.Bool { value }) => value
+        _ => fail core.invalid("playing: expected boolean", ["Send playing as true or false"])
+    }
+    let pos_sec = match v.get_view("pos_sec") {
+        .Some(n) => {
+            let x = n.as_f64() ?? std.f64.INFINITY
+            if !std.f64.is_finite(x) || x < 0.0 { fail core.invalid("pos_sec: expected non-negative finite number", ["Send pos_sec >= 0"]) }
+            x
+        }
+        .None => fail core.invalid("pos_sec: expected number", ["Send pos_sec in seconds"])
+    }
+    let rate = match v.get_view("rate") {
+        .Some(n) => {
+            let x = n.as_f64() ?? std.f64.INFINITY
+            if !std.f64.is_finite(x) || x < 0.25 || x > 4.0 { fail core.invalid("rate: expected finite number between 0.25 and 4.0", ["Use a playback speed such as 0.5, 1, 1.25, 1.5, or 2"]) }
+            x
+        }
+        .None => 1.0
+    }
+    let muted = match v.get_view("muted") {
+        .Some(.Bool { value }) => value
+        .None => false
+        _ => fail core.invalid("muted: expected boolean", ["Send muted as true or false"])
+    }
+    let prev_seq = if server.live.Audience.video_sync() is .Some(prev) { prev.state.seq } else { 0u64 }
+    let seq = match v.get_view("seq") {
+        .Some(n) => n.as_u64() ?? fail core.invalid("seq: expected non-negative integer", ["Send seq as an integer >= 0"])
+        .None => prev_seq + 1
+    }
+    let duration_sec: Option<f64> = match v.get_view("duration_sec") {
+        .None | .Some(.Null) => .None
+        .Some(n) => {
+            let x = n.as_f64() ?? std.f64.INFINITY
+            if !std.f64.is_finite(x) || x < 0.0 { fail core.invalid("duration_sec: expected non-negative finite number", ["Send duration_sec >= 0"]) }
+            .Some(x)
+        }
+    }
+
+    let safe_path = validate_video_path(raw_path, playing)?
+    let wall_ms = std.sys.Clock.wall().ns / 1_000_000
+    let mono_ns = std.sys.Clock.now()
+    let state = VideoSync { path: safe_path, playing, pos_sec, rate, muted, seq, server_wall_ms: wall_ms, duration_sec }
+    server.live.Audience.set_video_sync(KeptSync { state: state.clone(), mono_ns })
+    // Broadcast to dedicated `/api/video/sync` SSE subscribers and `/api/events` listeners.
+    server.live.also(CHANNEL, "video-sync", state)
+    server.live.show("video-sync", state)
+    server.answer.of(200, server.answer.Good { data: state })
+}
+
+/// Validates that `given` points strictly to a regular video file inside the project root.
+/// Empty path is allowed only while `playing == false` to clear active playback.
+priv fn validate_video_path(given: str, playing: bool) -> str needs { core.Place, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    if given == "" {
+        if playing { fail core.invalid("path is required while playing", ["Send a project video path such as content/demo.mp4"]) }
+        return ""
+    }
+    let root = core.Place.root()
+    let at = core.content.shown(root, given) catch {
+        core.inside.No { why, way } => {
+            if why.contains("does not exist") { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: why, fixes: ["Use a video path inside the project"] } }
+            if way { fail core.Refusal { code: "PATH_TRAVERSAL", exit: 2, message: why, fixes: ["Use a path inside the project"] } }
+            fail core.invalid(why, ["Use a project video file (.mp4, .webm, .mov, .m4v)"])
+        }
+    }
+    if core.content.kind_of(at.rel) != .Some("video") {
+        fail core.invalid("${at.rel} is not a video file", ["Use a project video file (.mp4, .webm, .mov, .m4v)"])
+    }
+    let opened = core.inside.open(root, at) catch {
+        core.inside.No { why, .. } => fail core.Refusal { code: "PATH_TRAVERSAL", exit: 2, message: why, fixes: ["Use a path inside the project"] }
+        std.sys.IoError { .. } => fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "${at.rel} cannot be read", fixes: ["Use a video path inside the project"] }
+    }
+    let .Some(file) = move opened else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "${at.rel} does not exist", fixes: ["Use a video path inside the project"] }
+    }
+    let is_file = file.there.kind is .File
+    file.close()
+    if !is_file {
+        fail core.Refusal { code: "PATH_TRAVERSAL", exit: 2, message: "${at.rel} is not a file", fixes: ["Use a path inside the project"] }
+    }
+    at.rel
+}
+
+/// `GET /api/video/sync` - opens the dedicated SSE stream by default, or returns JSON snapshot
+/// when `?format=json` or `Accept: application/json` (without `text/event-stream`) is requested.
+pub fn stream_sync(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub, server.live.Audience, std.sys.Clock } {
+    let query = server.asked.query_of(req) ?? []
+    let wants_json = query.any({ kv => kv.0 == "format" && kv.1 == "json" })
+    let accept = req.header("accept") ?? ""
+    if wants_json || (accept.contains("application/json") && !accept.contains("text/event-stream")) {
+        return .Reply(server.answer.of(200, server.answer.Good { data: current() }))
+    }
+    server.live.open_video(meta)
+}
+
+/// Builds or opens a cached audio-only AAC M4A transcode keyed by `(rel, size, mtime_ns)`.
+/// Returns `.None` when `ffmpeg` is absent, the video has no audio track, or cache creation fails,
+/// so callers fall back cleanly to serving the original media file.
+pub fn cached_audio_track(root: str, rel: str, real: str, len: u64, modified_ns: i64) -> Option<ground.files.Open>
+    needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let key = ground.hash.sha256(std.bytes.of_str("v1:$rel:$len:$modified_ns"))[0..32].clone()
+    let cache_dir = ground.inside.path(root, CACHE_REL) catch { ground.inside.Outside { .. } => return .None }
+    let item_rel = "$CACHE_REL/$key.m4a"
+    if open_cached(root, item_rel) is .Some(hit) { return .Some(move hit) }
+
+    let env: Vec<str> = ["$k=$v" for (k, v) in std.sys.Env.vars()]
+    let bin = ground.programs.resolve("ffmpeg", env)
+    if !bin.contains("/") { return .None }
+
+    ground.files.make_folder(cache_dir, 0o700) catch { std.sys.IoError { .. } => return .None }
+    let tmp = "$cache_dir/.tmp-$key-${ground.hash.random_hex(8)}.m4a"
+    let final_path = "$cache_dir/$key.m4a"
+    let ran = ground.programs.run(bin, [
+        "-nostdin", "-y", "-v", "error"
+        "-i", "file:$real"
+        "-map", "0:a:0"
+        "-vn"
+        "-c:a", "aac"
+        "-b:a", "64k"
+        "-ac", "2"
+        "-movflags", "+faststart"
+        "-f", "mp4"
+        tmp.clone()
+    ], FFMPEG_TIMEOUT_MS, .Some(env))
+    if ran.code != .Some(0) {
+        ground.files.clear(tmp)
+        return .None
+    }
+    let valid_tmp = match (try std.sys.Fs.stat(tmp)) {
+        .Ok(st) => st.kind is .File && st.len > 0
+        .Err(_) => false
+    }
+    if !valid_tmp {
+        ground.files.clear(tmp)
+        return .None
+    }
+    std.sys.Fs.rename(tmp, final_path) catch {
+        std.sys.IoError { .. } => {
+            ground.files.clear(tmp)
+            return .None
+        }
+    }
+    prune_cache(cache_dir, "$key.m4a")
+    open_cached(root, item_rel)
+}
+
+priv fn open_cached(root: str, item_rel: str) -> Option<ground.files.Open> needs { std.os.Libc, std.sys.Fs } {
+    let opened = ground.inside.open(root, item_rel) catch {
+        ground.inside.Outside { .. } => return .None
+        std.sys.IoError { .. } => return .None
+    }
+    let .Some(file) = move opened else { return .None }
+    if !(file.there.kind is .File) || file.there.len == 0 {
+        file.close()
+        return .None
+    }
+    .Some(move file)
+}
+
+priv fn prune_cache(cache_dir: str, keep_name: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(cache_dir) catch { std.sys.IoError { .. } => return }
+    let files: Vec<(i64, str)> = []
+    for e in entries {
+        if !e.name.ends_with(".m4a") || e.name.starts_with(".tmp-") || e.name == keep_name { continue }
+        let full = "$cache_dir/${e.name}"
+        if (try std.sys.Fs.lstat(full)) is .Ok(st) && st.kind is .File {
+            files.push((st.modified.ns, full))
+        }
+    }
+    if files.len() < MAX_CACHED_TRACKS { return }
+    files.sort_by({ a, b => a.0.cmp(b.0) })
+    let drop_n = files.len() - (MAX_CACHED_TRACKS - 1)
+    for i in 0..drop_n { ground.files.clear(files[i].1) }
+}
+
+/// `GET /audio` - self-contained dark/light HTML5 WebAudio companion.
+pub fn page(req: http.Request) -> http.Response needs { ground.hash.CommonCrypto } {
+    match req.method() { .Get => (), .Head => (), _ => return with_audio_headers(http.Response.status(405), "") }
+    let nonce = ground.hash.random_hex(16)
+    let html = AUDIO_HTML.replace("__NONCE__", nonce)
+    with_audio_headers(http.Response.text(200, html), nonce)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn with_audio_headers(move r: http.Response, nonce: str) -> http.Response {
+    let script_src = if nonce == "" { "'none'" } else { "'nonce-$nonce'" }
+    let csp = "default-src 'self'; script-src $script_src; style-src 'unsafe-inline'; media-src 'self' data: blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    r.with_header("Content-Security-Policy", csp)
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Origin-Agent-Cluster", "?1")
+}
+
+const AUDIO_HTML: str = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Marketing Studio Audio Companion</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f6f4;
+    --card: #ffffff;
+    --border: #e2e2dc;
+    --ink: #161614;
+    --muted: #66665f;
+    --chip: #f0f0ec;
+    --accent: #161614;
+    --accent-ink: #ffffff;
+    --ok-bg: rgba(22, 163, 74, 0.14);
+    --ok-ink: #166534;
+    --ok-dot: #16a34a;
+    --warn-bg: rgba(217, 119, 6, 0.14);
+    --warn-ink: #92400e;
+    --warn-dot: #d97706;
+    --err-bg: rgba(220, 38, 38, 0.14);
+    --err-ink: #991b1b;
+    --err-dot: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111214;
+      --card: #191b1f;
+      --border: #2a2d34;
+      --ink: #f3f4f6;
+      --muted: #9ca3af;
+      --chip: #23262d;
+      --accent: #f3f4f6;
+      --accent-ink: #111214;
+      --ok-bg: rgba(34, 197, 94, 0.16);
+      --ok-ink: #86efac;
+      --ok-dot: #22c55e;
+      --warn-bg: rgba(245, 158, 11, 0.16);
+      --warn-ink: #fcd34d;
+      --warn-dot: #f59e0b;
+      --err-bg: rgba(239, 68, 68, 0.16);
+      --err-ink: #fca5a5;
+      --err-dot: #ef4444;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    width: 100%;
+    max-width: 440px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .brand {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--muted);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--chip);
+    color: var(--muted);
+  }
+  .pill.ok { background: var(--ok-bg); color: var(--ok-ink); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .pill.err { background: var(--err-bg); color: var(--err-ink); }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .pill.ok .dot { background: var(--ok-dot); }
+  .pill.warn .dot { background: var(--warn-dot); }
+  .pill.err .dot { background: var(--err-dot); }
+  .enable-btn {
+    width: 100%;
+    min-height: 56px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    transition: transform 0.1s ease, opacity 0.15s ease;
+    margin-bottom: 18px;
+    touch-action: manipulation;
+  }
+  .enable-btn:active { transform: scale(0.985); }
+  .enable-btn.ready {
+    min-height: 42px;
+    font-size: 13px;
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+    border: 1px solid transparent;
+  }
+  .track {
+    background: var(--chip);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .file {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+    word-break: break-word;
+  }
+  .rel {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .metric {
+    background: var(--chip);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .val {
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .val.good { color: var(--ok-ink); }
+  .val.nudge { color: var(--warn-ink); }
+  .val.seek { color: var(--err-ink); }
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .mute-btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--ink);
+    border-radius: 10px;
+    padding: 9px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .mute-btn.muted {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+    border-color: transparent;
+  }
+  .foot {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .note {
+    margin: 12px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="top">
+      <span class="brand">Marketing Studio Audio</span>
+      <span id="connPill" class="pill warn"><span class="dot"></span><span id="connText">Connecting</span></span>
+    </div>
+
+    <button id="enableBtn" class="enable-btn" type="button">Enable Audio Sync</button>
+
+    <section class="track" aria-live="polite">
+      <div id="fileName" class="file">Waiting for video</div>
+      <div id="fileRel" class="rel">Start playback in Marketing Studio to sync audio here.</div>
+    </section>
+
+    <section class="metrics">
+      <div class="metric">
+        <div class="label">State / Time</div>
+        <div id="timeVal" class="val">Idle 00:00</div>
+      </div>
+      <div class="metric">
+        <div class="label">Speed</div>
+        <div id="rateVal" class="val">1x</div>
+      </div>
+      <div class="metric">
+        <div class="label">Sync Drift</div>
+        <div id="driftVal" class="val">0 ms</div>
+      </div>
+    </section>
+
+    <div class="controls">
+      <button id="muteBtn" class="mute-btn" type="button" aria-pressed="false">Sound On</button>
+      <span id="clockMeta" class="foot">Clock sync pending</span>
+    </div>
+
+    <p class="note">Streams audio-only track over localhost forwarding. Keep this tab open for live synced playback on Mac, Windows, iPad, or iPhone.</p>
+    <audio id="player" preload="auto" playsinline></audio>
+  </main>
+
+<script nonce="__NONCE__">
+(function () {
+  'use strict';
+
+  var SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+  var audio = document.getElementById('player');
+  var enableBtn = document.getElementById('enableBtn');
+  var connPill = document.getElementById('connPill');
+  var connText = document.getElementById('connText');
+  var fileNameEl = document.getElementById('fileName');
+  var fileRelEl = document.getElementById('fileRel');
+  var timeValEl = document.getElementById('timeVal');
+  var rateValEl = document.getElementById('rateVal');
+  var driftValEl = document.getElementById('driftVal');
+  var muteBtn = document.getElementById('muteBtn');
+  var clockMetaEl = document.getElementById('clockMeta');
+
+  var unlocked = false;
+  var localMuted = false;
+  var audioCtx = null;
+  var clockOffsetMs = 0;
+  var clockRttMs = 0;
+  var clockReady = false;
+  var state = null;
+  var loadedPath = '';
+  var fallbackTried = false;
+  var lastDriftMs = 0;
+  var es = null;
+  var reconnectTimer = null;
+
+  function setConn(kind, text) {
+    connPill.className = 'pill ' + kind;
+    connText.textContent = text;
+  }
+
+  function formatMMSS(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    var total = Math.floor(sec + 0.0001);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function formatRate(rate) {
+    if (!Number.isFinite(rate) || rate <= 0) return '1x';
+    var rounded = Math.round(rate * 100) / 100;
+    return String(rounded) + 'x';
+  }
+
+  function baseName(path) {
+    if (!path) return 'Waiting for video';
+    var parts = path.split('/');
+    return parts[parts.length - 1] || path;
+  }
+
+  function effectiveMuted() {
+    return localMuted || Boolean(state && state.muted);
+  }
+
+  function updateMuteUi() {
+    var m = effectiveMuted();
+    audio.muted = m;
+    muteBtn.setAttribute('aria-pressed', m ? 'true' : 'false');
+    muteBtn.className = m ? 'mute-btn muted' : 'mute-btn';
+    if (localMuted) {
+      muteBtn.textContent = 'Muted (Local)';
+    } else if (state && state.muted) {
+      muteBtn.textContent = 'Muted (Studio)';
+    } else {
+      muteBtn.textContent = 'Sound On';
+    }
+  }
+
+  function projectPos(s) {
+    if (!s) return 0;
+    var rate = (typeof s.rate === 'number' && Number.isFinite(s.rate) && s.rate > 0) ? s.rate : 1;
+    var base = (typeof s.pos_sec === 'number' && Number.isFinite(s.pos_sec) && s.pos_sec >= 0) ? s.pos_sec : 0;
+    if (!s.playing) return base;
+    var nowServer = Date.now() + clockOffsetMs;
+    var serverMs = (typeof s.serverWallMs === 'number' && Number.isFinite(s.serverWallMs)) ? s.serverWallMs : nowServer;
+    var elapsed = Math.max(0, (nowServer - serverMs) / 1000);
+    var pos = base + elapsed * rate;
+    if (Number.isFinite(audio.duration) && audio.duration > 0 && pos > audio.duration) {
+      pos = audio.duration;
+    }
+    return pos;
+  }
+
+  function updateReadout() {
+    if (!state || !state.path) {
+      fileNameEl.textContent = 'Waiting for video';
+      fileRelEl.textContent = 'Start playback in Marketing Studio to sync audio here.';
+      timeValEl.textContent = 'Idle 00:00';
+      rateValEl.textContent = '1x';
+      driftValEl.textContent = '0 ms';
+      driftValEl.className = 'val';
+      updateMuteUi();
+      return;
+    }
+    fileNameEl.textContent = baseName(state.path);
+    fileRelEl.textContent = state.path;
+    var shownSec = (unlocked && audio.readyState >= 1 && !audio.paused) ? audio.currentTime : projectPos(state);
+    timeValEl.textContent = (state.playing ? 'Playing ' : 'Paused ') + formatMMSS(shownSec);
+    rateValEl.textContent = formatRate(state.rate);
+    var d = Math.round(lastDriftMs);
+    var sign = d > 0 ? '+' : '';
+    driftValEl.textContent = sign + String(d) + ' ms';
+    var absD = Math.abs(d);
+    if (absD <= 40) driftValEl.className = 'val good';
+    else if (absD <= 150) driftValEl.className = 'val nudge';
+    else driftValEl.className = 'val seek';
+    updateMuteUi();
+  }
+
+  function updateMediaSession() {
+    if (!('mediaSession' in navigator) || !state || !state.path) return;
+    try {
+      if (typeof MediaMetadata === 'function') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: baseName(state.path),
+          artist: 'Marketing Studio'
+        });
+      }
+      navigator.mediaSession.playbackState = state.playing ? 'playing' : 'paused';
+    } catch (_err) {
+      // Optional MediaSession support varies across browsers.
+    }
+  }
+
+  function setNominalRate(rate) {
+    var r = (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0.25 && rate <= 4) ? rate : 1;
+    try {
+      audio.preservesPitch = true;
+      audio.webkitPreservesPitch = true;
+      if (Math.abs(audio.playbackRate - r) > 0.001) audio.playbackRate = r;
+    } catch (_err) {
+      // Ignore browser rate clamp errors before metadata loads.
+    }
+  }
+
+  function onPlayBlocked() {
+    unlocked = false;
+    enableBtn.className = 'enable-btn';
+    enableBtn.textContent = 'Tap to Resume Audio Sync';
+  }
+
+  function applyDrift(forceSeek) {
+    if (!state || !state.path) {
+      if (!audio.paused) audio.pause();
+      lastDriftMs = 0;
+      updateReadout();
+      return;
+    }
+    updateMuteUi();
+    if (!unlocked) {
+      updateReadout();
+      return;
+    }
+    if (audio.readyState < 1) {
+      updateReadout();
+      return;
+    }
+    var target = projectPos(state);
+    var rate = (typeof state.rate === 'number' && state.rate > 0) ? state.rate : 1;
+    var driftMs = (audio.currentTime - target) * 1000;
+    lastDriftMs = driftMs;
+    var absDrift = Math.abs(driftMs);
+
+    if (!state.playing) {
+      if (!audio.paused) audio.pause();
+      if (absDrift > 40) {
+        try { audio.currentTime = target; } catch (_err) {}
+      }
+      setNominalRate(rate);
+      updateMediaSession();
+      updateReadout();
+      return;
+    }
+
+    if (audio.paused) {
+      try { audio.currentTime = target; } catch (_err) {}
+      setNominalRate(rate);
+      var p = audio.play();
+      if (p && typeof p.catch === 'function') p.catch(onPlayBlocked);
+      updateMediaSession();
+      updateReadout();
+      return;
+    }
+
+    if (forceSeek || absDrift > 150) {
+      try { audio.currentTime = target; } catch (_err) {}
+      setNominalRate(rate);
+    } else if (absDrift > 25) {
+      // Gentle +/-2% rate nudge converges drift within 20-40 ms without audible pops.
+      var nudged = driftMs > 0 ? rate * 0.98 : rate * 1.02;
+      setNominalRate(nudged);
+    } else {
+      setNominalRate(rate);
+    }
+    updateMediaSession();
+    updateReadout();
+  }
+
+  function mediaUrl(path, audioOnly) {
+    var base = '/api/cmo/content/media?path=' + encodeURIComponent(path);
+    return audioOnly ? (base + '&track=audio') : base;
+  }
+
+  function loadTrackIfNeeded(path) {
+    if (!path) {
+      if (loadedPath) {
+        loadedPath = '';
+        fallbackTried = false;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      return false;
+    }
+    if (path === loadedPath) return false;
+    loadedPath = path;
+    fallbackTried = false;
+    audio.src = mediaUrl(path, true);
+    audio.load();
+    return true;
+  }
+
+  function applySync(next) {
+    if (!next || typeof next !== 'object') return;
+    var prevSeq = state ? state.seq : -1;
+    var switched = loadTrackIfNeeded(next.path || '');
+    state = next;
+    updateMediaSession();
+    if (!switched) {
+      var jumped = (typeof next.seq === 'number' && next.seq !== prevSeq);
+      applyDrift(jumped && Math.abs((audio.currentTime - projectPos(next)) * 1000) > 150);
+    } else {
+      updateReadout();
+    }
+  }
+
+  function calibrateClock() {
+    var bestRtt = Infinity;
+    var bestOffset = clockOffsetMs;
+    var samples = 0;
+
+    function pingOnce(left) {
+      var t0 = Date.now();
+      return fetch('/api/time', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('time ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          var t1 = Date.now();
+          if (data && typeof data.serverWallMs === 'number') {
+            var rtt = Math.max(0, t1 - t0);
+            var offset = data.serverWallMs - (t0 + rtt / 2);
+            samples += 1;
+            if (rtt < bestRtt) {
+              bestRtt = rtt;
+              bestOffset = offset;
+            }
+          }
+          if (left > 1) return pingOnce(left - 1);
+          if (samples > 0) {
+            if (!clockReady || Math.abs(bestOffset - clockOffsetMs) > 80) {
+              clockOffsetMs = bestOffset;
+            } else {
+              clockOffsetMs = clockOffsetMs * 0.6 + bestOffset * 0.4;
+            }
+            clockRttMs = bestRtt;
+            clockReady = true;
+            var offRounded = Math.round(clockOffsetMs);
+            var offSign = offRounded > 0 ? '+' : '';
+            clockMetaEl.textContent = 'Offset ' + offSign + offRounded + ' ms, RTT ' + Math.round(clockRttMs) + ' ms';
+          }
+        })
+        .catch(function () {
+          if (left > 1) return pingOnce(left - 1);
+        });
+    }
+
+    return pingOnce(3);
+  }
+
+  function bootstrapSession() {
+    return fetch('/api/auth/bootstrap', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('bootstrap ' + res.status);
+      });
+  }
+
+  function connectStream() {
+    if (es) {
+      try { es.close(); } catch (_err) {}
+      es = null;
+    }
+    setConn('warn', 'Connecting');
+    bootstrapSession()
+      .then(function () { return calibrateClock(); })
+      .then(function () {
+        es = new EventSource('/api/video/sync');
+        es.onopen = function () {
+          setConn('ok', unlocked ? 'Synced' : 'Connected');
+        };
+        es.onmessage = function (ev) {
+          try {
+            var frame = JSON.parse(ev.data);
+            if (frame && frame.type === 'video-sync' && frame.payload) {
+              setConn('ok', unlocked ? 'Synced' : 'Connected');
+              applySync(frame.payload);
+            }
+          } catch (_err) {
+            // Ignore malformed SSE frames.
+          }
+        };
+        es.onerror = function () {
+          setConn('warn', 'Reconnecting');
+          if (es) {
+            try { es.close(); } catch (_err) {}
+            es = null;
+          }
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connectStream, 1500);
+        };
+      })
+      .catch(function () {
+        setConn('err', 'Offline');
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connectStream, 2000);
+      });
+  }
+
+  function unlockAudio() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        var buf = audioCtx.createBuffer(1, 1, 22050);
+        var src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(audioCtx.destination);
+        src.start(0);
+      }
+    } catch (_err) {
+      // Fallback to direct HTMLAudioElement gesture unlock below.
+    }
+
+    unlocked = true;
+    enableBtn.className = 'enable-btn ready';
+    enableBtn.textContent = 'Audio Sync Active';
+    if (es && es.readyState === 1) setConn('ok', 'Synced');
+
+    if (state && state.path) {
+      loadTrackIfNeeded(state.path);
+      applyDrift(true);
+    } else {
+      // Prime HTMLAudioElement inside user gesture so Safari/iOS allows later playback.
+      audio.src = SILENT_WAV;
+      var p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(function () {
+          if (!loadedPath) {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+          }
+        }).catch(function () {});
+      }
+    }
+    updateReadout();
+  }
+
+  enableBtn.addEventListener('click', unlockAudio);
+  muteBtn.addEventListener('click', function () {
+    localMuted = !localMuted;
+    updateMuteUi();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'm' || ev.key === 'M') {
+      localMuted = !localMuted;
+      updateMuteUi();
+    }
+  });
+  audio.addEventListener('loadedmetadata', function () { applyDrift(true); });
+  audio.addEventListener('canplay', function () { applyDrift(false); });
+  audio.addEventListener('error', function () {
+    if (loadedPath && !fallbackTried) {
+      fallbackTried = true;
+      audio.src = mediaUrl(loadedPath, false);
+      audio.load();
+    }
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      calibrateClock().then(function () { applyDrift(false); });
+    }
+  });
+
+  setInterval(function () {
+    if (unlocked && state && state.playing && state.path) {
+      applyDrift(false);
+    } else {
+      updateReadout();
+    }
+  }, 200);
+
+  setInterval(function () {
+    if (es && es.readyState === 1) calibrateClock();
+  }, 30000);
+
+  connectStream();
+})();
+</script>
+</body>
+</html>
+"""

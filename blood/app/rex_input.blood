@@ -15,6 +15,8 @@ pub struct RexDecoder {
     matched: u64 = 0
     palette: RexPalette = RexPalette {}
     colors: bool = false
+    win_px: Option<(u64, u64)> = .None
+    cell_px: Option<(u64, u64)> = .None
     replies: Vec<(u64, u64, bool)> = []
     input: RexInput = RexInput {}
 }
@@ -103,6 +105,20 @@ priv fn RexDecoder.csi(mut d: RexDecoder, body: str, end: u8, scale: u64) {
     }
     if body.is_empty() && end == 'I' { d.colors = true; return }
     if body.is_empty() && end == 'O' { d.input.events.push(.Cancel); return }
+    if end == 't' {
+        let dims = body.split(";")
+        if dims.len() == 3 {
+            let tag = ground.text.count(dims[0]) ?? 0
+            let h = ground.text.count(dims[1]) ?? 0
+            let w = ground.text.count(dims[2]) ?? 0
+            if tag == 4 && w > 0 && h > 0 && w <= 32768 && h <= 32768 {
+                d.win_px = .Some((w, h))
+            } else if tag == 6 && w > 0 && h > 0 && w <= 256 && h <= 256 {
+                d.cell_px = .Some((w, h))
+            }
+        }
+        return
+    }
     if body.starts_with("?") || body.starts_with(">") || body.starts_with("=") { return }
     let args = body.split(";")
     let fields = (args.get_cloned(1) ?? "1").split(":")

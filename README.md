@@ -76,13 +76,17 @@ It names the skill and the part of it to read, the command, the place in Studio,
 
 ## Studio
 
-Studio is the window on all of it. It runs natively on your computer: as a native macOS desktop window, or as a full-pixel terminal pane inside Rex and on Linux:
+Studio is the window on all of it. It runs natively on your computer: as a native macOS desktop window (`mktg studio`), as a unified full-pixel Retina native Rex 1.1 custom block (`com.moiz.mktg.studio`, plus the detached layout helper `com.moiz.mktg.door`), or as a standalone terminal pane (`mktg studio --rex`) on Rex 1.0.1 and Linux:
 
 ```bash
 mktg studio
 ```
 
-In a terminal without Kitty graphics, terminal Studio automatically falls back to its built-in text reader. Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken). Check `GET /api/health` for readiness; native-only builds without a separate web UI bundle return HTTP `503` on `GET /` while native and terminal Studio run normally. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
+- **Rex 1.1 native custom block:** Run `mktg setup-rex` and add `require("mktg")` to `~/.config/rex/init.lua` to open full-pixel Marketing Studio directly inside any Rex pane (`com.moiz.mktg.studio`) with file drops, live navigation RPCs, and state restore across plugin restarts. Standalone `mktg studio --rex` stays available for Rex 1.0.1 and terminals outside Rex, falling back automatically to the built-in text reader without Kitty graphics.
+- **High-speed video engine:** Review Stage and Made for you play videos smoothly inside both native and full-pixel Rex panes using runtime in-process decode (`dlopen(libav*)` when present, `ffmpeg` fallback), direct `z=0` video compositing, hover storyboard scrubbing, waveform preview, and a live telemetry HUD (`I`).
+- **Synced remote `/audio` companion:** When reviewing video inside a remote or headless Rex pane, open `http://127.0.0.1:<port>/audio` (directly or over Tailscale/port-forward on a phone or laptop) for clock-synced audio playback (`/api/time`, `/api/video/sync`, `?track=audio`).
+
+Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken). Check `GET /api/health` for readiness; native-only builds without a separate web UI bundle return HTTP `503` on `GET /` while `/audio`, `/api/*`, native windows, and full-pixel Rex panes run normally. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
 
 <table>
 <tr>
@@ -363,7 +367,7 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.11.2` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, or set `MKTG_VERSION=0.12.0` to pin a version).
 
 **Or via npm:**
 
@@ -432,7 +436,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.11.2`.
+The first line reports `0.12.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
@@ -513,7 +517,7 @@ marketing-cli/
 │   ├── mktg/               CLI entrypoint, command handlers, embedded packs
 │   ├── server/             Marketing Studio HTTP API, SSE events, background workers
 │   └── app/                native macOS and Linux headless/Rex pixel Studio window
-├── rex/                    Rex terminal integration scripts and radar launcher
+├── rex/                    Rex 1.1 full-pixel custom block integration (com.moiz.mktg.studio) and 1.0.1 fallback
 ├── skills/                 one folder for each of the 53 skills
 ├── skills-manifest.json    each skill's category, what it reads and writes, and when to use it
 ├── catalogs-manifest.json  Postiz and OpenSEO, with the version they were checked at
@@ -656,7 +660,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg doctor` | - | Health checks for brand files, skills in each agent app, and CLI dependencies |
 | `mktg status` | - | Where this project stands, in one snapshot: brand files, skills, services, and what to do next |
 | `mktg setup` | - | Start every Claude Code session with `mktg status`, or print the universal agent setup prompt (`--prompt`) |
-| `mktg setup-rex` | - | Install Marketing Studio actions and the native Rex radar block without modifying `init.lua` |
+| `mktg setup-rex` | - | Install the unified full-pixel Marketing Studio Rex 1.1 custom block (`com.moiz.mktg.studio`) and Rex 1.0.1 fallback without modifying `init.lua` |
 | `mktg list` | - | Show available skills with install status |
 | `mktg update` | - | Show how each agent app gets the skills and the command that updates it (--host), run those commands (--plugins), check npm for a newer mktg (--check), or upgrade it (--upgrade) |
 | `mktg cleanup` | - | Remove skill copies and agent files that older marketing-cli versions left in agent app folders |
@@ -715,6 +719,8 @@ export PATH="$HOME/.blood/bin:$PATH"
 cd blood && blood test core        # one package (file or test name also works)
 node scripts/smoke-linux.mjs       # end-to-end native CLI and Studio smoke test in an isolated HOME
 node scripts/smoke-linux.mjs --cli # same smoke test launching Studio via `mktg studio`
+python3 scripts/smoke-rex-block.py # scratch Rex 1.1 E2E test for com.moiz.mktg.studio
+python3 scripts/smoke-video-rex.py # offline video engine and Review Stage Rex smoke test
 ```
 
 When running smoke tests inside a Linux container, pass `--init` (or another PID 1 child reaper) so background child processes and browser openers are reaped cleanly.

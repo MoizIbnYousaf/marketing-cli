@@ -1,0 +1,1606 @@
+/// Native Rex 1.1 custom-block control socket protocol (`--rex-block --rex-ctrl-fd <fd>`).
+/// Handles zero-proxy `SCM_RIGHTS` stream attach/detach, live navigation, full video playback
+/// direction, visual agent spotlight highlights, live screen inspection, atomic BGRA->PNG
+/// snapshots, theme, sidebar toggle, safe local media drop/open, and strict refusal of
+/// approval/publish/send/spend/delete/disconnect RPCs.
+namespace studio
+
+const MAX_DROP_BYTES: u64 = 524_288_000
+const DROP_COPY_CHUNK: u64 = 65_536
+const MAX_SCREEN_NODES: u64 = 500
+const MAX_HIGHLIGHT_NOTE_CHARS: u64 = 200
+const MAX_HIGHLIGHT_TARGET_CHARS: u64 = 48
+const DEFAULT_HIGHLIGHT_MS: u64 = 8_000
+const MIN_HIGHLIGHT_MS: u64 = 500
+const MAX_HIGHLIGHT_MS: u64 = 30_000
+
+@derive(std.Json)
+priv struct BlockStatusJson {
+    version: str
+    project: str
+    page: str
+    post_id: u64
+    pending: u64
+    scheduled: u64
+    working: u64
+    video_playing: bool
+    direct_z0: bool
+    theme: str
+    sidebar: bool
+    renderer: str
+    width: u64
+    height: u64
+    ready: bool
+    stream_attached: bool
+}
+
+@derive(Copy, std.Json)
+priv struct ScreenCountsJson {
+    pending: u64
+    scheduled: u64
+    working: u64
+}
+
+@derive(Copy, std.Json)
+priv struct ScreenMediaJson {
+    index: u64
+    count: u64
+    is_video: bool
+}
+
+@derive(Copy, std.Json)
+priv struct ScreenVideoJson {
+    has_video: bool
+    playing: bool
+    sec: f64
+    duration: f64
+    rate: f64
+    loop_a: Option<f64>
+    loop_b: Option<f64>
+    direct_z0: bool
+    show_stats: bool
+}
+
+@derive(std.Json)
+priv struct ScreenHighlightJson {
+    post: Option<u64>
+    target: str
+    note: str
+    expires_in_ms: u64
+}
+
+@derive(Copy, std.Json)
+priv struct ScreenViewportJson {
+    width: u64
+    height: u64
+    scale: u64
+}
+
+@derive(std.Json)
+priv struct BlockScreenJson {
+    version: str
+    project: str
+    page: str
+    post_id: u64
+    post_title: str
+    counts: ScreenCountsJson
+    media: ScreenMediaJson
+    video: ScreenVideoJson
+    highlight: Option<ScreenHighlightJson>
+    sidebar: bool
+    theme: str
+    viewport: ScreenViewportJson
+    renderer: str
+    focus: str
+    waits: u64
+    why_down: str
+    nodes: Vec<WindowPart>
+}
+
+@derive(std.Json)
+priv struct NavReplyJson {
+    page: str
+    post_id: u64
+    sidebar: bool
+}
+
+@derive(Copy, std.Json)
+priv struct JumpReplyJson {
+    sec: f64
+    playing: bool
+    active: bool
+}
+
+@derive(std.Json)
+priv struct VideoReplyJson {
+    ok: bool
+    playing: bool
+    sec: f64
+    duration: f64
+    rate: f64
+    media_index: u64
+    media_count: u64
+    loop_a: Option<f64>
+    loop_b: Option<f64>
+    show_stats: bool
+}
+
+@derive(std.Json)
+priv struct HighlightReplyJson {
+    ok: bool
+    active: bool
+    page: str
+    post_id: u64
+    target: str
+    note: str
+    duration_ms: u64
+}
+
+@derive(std.Json)
+priv struct SnapshotReplyJson {
+    ok: bool
+    path: str
+    width: u64
+    height: u64
+    bytes: u64
+    renderer: str
+}
+
+@derive(std.Json)
+priv struct ThemeReplyJson {
+    theme: str
+}
+
+@derive(Copy, std.Json)
+priv struct SidebarReplyJson {
+    sidebar: bool
+}
+
+@derive(std.Json)
+priv struct DropReplyJson {
+    imported: Vec<str>
+    page: str
+}
+
+@derive(std.Json)
+priv struct DeclinedReplyJson {
+    declined: bool
+    imported: Vec<str>
+    page: str
+}
+
+@derive(Copy, std.Json)
+priv struct RedrawReplyJson {
+    ok: bool
+}
+
+/// Host event-loop hook invoked by `RexBlockCtrl` for FD swap, on-demand a11y sync, or BGRA capture.
+@derive(Copy, Eq)
+pub enum CtrlHook {
+    Swap { after: bool }
+    SyncScene
+    Snapshot
+}
+
+/// Rendered BGRA8 framebuffer returned by the host event loop for `snapshot` PNG encoding.
+pub struct FrameSnap {
+    pixels: Vec<u8> = []
+    width: u64 = 0
+    height: u64 = 0
+    stride: u64 = 0
+}
+
+/// Outcome flags returned to the macOS (Metal) or Linux (Cairo) event loop after pumping `ctrl_fd`.
+@derive(Copy)
+pub struct CtrlOutcome {
+    should_close: bool = false
+    resized: bool = false
+    detached: bool = false
+    force_draw: bool = false
+    force_emit: bool = false
+    theme_changed: bool = false
+}
+
+/// Stateful controller for a `--rex-block` Studio process communicating over `ctrl_fd`.
+pub struct RexBlockCtrl {
+    active: bool = false
+    fd: i32 = -1
+    project: str = ""
+    theme_mode: str = "auto"
+    last_page: str = ""
+    last_post_id: u64 = 0
+    last_theme: str = ""
+    last_sidebar: bool = true
+    ready_sent: bool = false
+    snap_seq: u64 = 0
+}
+
+pub fn RexBlockCtrl.open(o: Opening, project: str) -> RexBlockCtrl {
+    let theme_mode = match o.light {
+        .Some(.Night) => "night"
+        .Some(.Day) => "day"
+        .None => "auto"
+    }
+    RexBlockCtrl {
+        active: o.is_rex_block && o.rex_ctrl_fd >= 0
+        fd: if o.is_rex_block { o.rex_ctrl_fd } else { -1 }
+        project: project.clone()
+        theme_mode
+    }
+}
+
+pub fn RexBlockCtrl.light_override(ctrl: RexBlockCtrl) -> Option<Light> {
+    match ctrl.theme_mode {
+        "night" => .Some(.Night)
+        "day" => .Some(.Day)
+        _ => .None
+    }
+}
+
+/// Maps friendly page names or raw paths to canonical Studio routes.
+pub fn normalize_studio_page(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "/" || trimmed == "home" || trimmed == "/home" {
+        return HOME.clone()
+    }
+    if trimmed.starts_with("/") {
+        return match trimmed {
+            "/search" => "/seo"
+            "/answers" => "/aeo"
+            "/library" => "/made"
+            _ => trimmed.clone()
+        }
+    }
+    match trimmed {
+        "review" => "/review"
+        "calendar" => "/calendar"
+        "results" | "command-center" | "metrics" => "/results"
+        "leads" => "/leads"
+        "made" | "library" => "/made"
+        "brand" => "/brand"
+        "accounts" => "/accounts"
+        "activity" => "/activity"
+        "notebook" => "/notebook"
+        "plan" => "/plan"
+        "search" | "seo" => "/seo"
+        "answers" | "aeo" => "/aeo"
+        "rules" => "/rules"
+        "sources" => "/sources"
+        "settings" => "/settings"
+        "posts" => "/posts"
+        _ => "/$trimmed"
+    }
+}
+
+/// True when `post_id` currently carries a native CMO spotlight or live `highlight` focus ring.
+pub fn Studio.is_post_spotlighted(s: Studio, post_id: u64) -> bool {
+    if s.pointed == .Some(post_id) { return true }
+    if s.agent_highlight is .Some(hl) && hl.post == .Some(post_id) { return true }
+    false
+}
+
+/// Expires an active agent spotlight once its timer elapses. Returns true when state changed.
+pub fn Studio.expire_highlight(mut s: Studio, now_ms: u64) -> bool {
+    let is_expired = if s.agent_highlight is .Some(hl) { hl.expires_at_ms > 0 && now_ms >= hl.expires_at_ms } else { false }
+    if !is_expired { return false }
+    let hl_post: Option<u64> = if s.agent_highlight is .Some(hl) { hl.post } else { .None }
+    s.agent_highlight = .None
+    if hl_post is .Some(pid) && s.pointed == .Some(pid) {
+        s.pointed = .None
+    }
+    s.news += 1
+    true
+}
+
+/// Sanitizes presenter callout text: strips control chars, collapses whitespace, and caps scalar count.
+pub fn sanitize_highlight_text(raw: str, max_chars: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    let prev_space = true
+    for c in raw.chars() {
+        if c < 32u32 || c == 127u32 {
+            if (c == 9u32 || c == 10u32 || c == 13u32) && !prev_space && count < max_chars {
+                out.push(" ")
+                count += 1
+                prev_space = true
+            }
+            continue
+        }
+        if c == 32u32 {
+            if !prev_space && count < max_chars {
+                out.push(" ")
+                count += 1
+                prev_space = true
+            }
+            continue
+        }
+        if count >= max_chars { break }
+        std.text.push_scalar(mut out, c)
+        count += 1
+        prev_space = false
+    }
+    out.trim()
+}
+
+/// Renders the live visual-only CMO presenter callout pill cleanly in both Day and Night themes.
+/// Clicking the pill dismisses it immediately; only the pill itself is an overlay so the page stays live.
+pub fn draw_agent_highlight(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let .Some(hl) = s.agent_highlight else { return }
+    if hl.note.is_empty() && hl.target.is_empty() { return }
+    let look = s.look
+    let is_day = look.light == .Day
+    let pill_bg = if is_day { hex(0xFFFFFF).with_alpha(0.97) } else { hex(0x161B26).with_alpha(0.95) }
+    let pill_hover = if is_day { hex(0xF8FAFC) } else { hex(0x1E2534) }
+    let badge_bg = if is_day { look.unread.with_alpha(0.14) } else { look.unread.with_alpha(0.24) }
+    let dot_col = if is_day { look.unread } else { hex(GO) }
+    let pill_shape = v.style(ui.Style {
+        overlay: true
+        corners: .Capsule
+        bg: .Some(pill_bg)
+        hover_bg: .Some(pill_hover)
+        border: .Some(look.unread)
+        border_w: 1.5
+        shadow_blur: if is_day { 14.0 } else { 18.0 }
+        shadow_dy: if is_day { 4.0 } else { 6.0 }
+        shadow_alpha: if is_day { 0.14 } else { 0.42 }
+        fade_enter: true
+    })
+    let badge_shape = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(badge_bg)
+    })
+    let note_font = ui.Font.sized(13.0, TEXT)
+    let badge_font = ui.Font.sized(11.0, STRONG)
+    let target_label = if hl.target.is_empty() { "" } else { hl.target.upper() }
+    let badge_w: f32 = if target_label.is_empty() { 0.0 } else { v.measure_text(target_label, badge_font) + 24.0 }
+    let max_pill = std.f32.max(180.0, room - 32.0)
+    let note_room = std.f32.max(64.0, max_pill - 72.0 - badge_w)
+    let note_shown = if hl.note.is_empty() { "" } else { fitted(mut v, hl.note, note_room, TEXT, 13.0) }
+    let note_w: f32 = if note_shown.is_empty() { 0.0 } else { std.f32.min(v.measure_text(note_shown, note_font) + 2.0, note_room) }
+    let desc = if !hl.target.is_empty() && !hl.note.is_empty() {
+        "CMO highlight ${hl.target}: ${hl.note}"
+    } else if !hl.note.is_empty() {
+        "CMO highlight: ${hl.note}"
+    } else {
+        "CMO highlight: ${hl.target}"
+    }
+
+    v.col("agent-highlight", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 16.0, top: BAR + 8.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.row("pill-${hl.id}", ui.Box { style: pill_shape, w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 7.0) }) { mut v =>
+            v.on_click(.DismissHighlight)
+            v.describe(0u8, desc)
+            v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(dot_col) }), w: .Fixed(8.0), h: .Fixed(8.0) })
+            if !target_label.is_empty() {
+                v.row("target", ui.Box { style: badge_shape, w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    words(mut v, "is", target_label, STRONG, 11.0, look.unread)
+                }
+            }
+            if !note_shown.is_empty() {
+                v.text_box("note", note_shown, .Fixed(note_w), .Hug, v.style(ui.Style { font: note_font, color: .Some(look.ink) }))
+            }
+            words(mut v, "dismiss", "x", STRONG, 11.5, look.ink_3)
+        }
+    }
+}
+
+/// Clears any open confirmation, approval, highlight, or modal hold prompt on stream attach or detach.
+pub fn Studio.clear_block_prompts(mut s: Studio) {
+    s.sure = .None
+    s.desk.leaving = .None
+    s.desk.as_it_is = .None
+    s.menu = .None
+    s.pointing = .None
+    s.pointed = .None
+    s.agent_highlight = .None
+    s.is_side_over = false
+    s.picks_day = .None
+    s.is_picking = false
+    s.file_picker = .None
+    s.review.swipe_start_x = .None
+    s.review.swipe_dx = 0.0
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+}
+
+/// Currently focused post on screen, when any.
+pub fn Studio.ctrl_active_post(s: Studio) -> Option<Post> {
+    if s.picked() is .Some(id) { return s.post(id) }
+    match s.here() {
+        .Review => s.review_active_post()
+        .Posts { .. } => s.open_post()
+        .Home => if s.desk.has_keys is .Some(id) { s.post(id) } else { .None }
+        _ => .None
+    }
+}
+
+/// Active post ID on the current screen, or 0 when no post is focused.
+pub fn Studio.ctrl_post_id(s: Studio) -> u64 {
+    if s.picked() is .Some(id) { return id }
+    match s.here() {
+        .Review => if s.review_active_post() is .Some(p) { p.id } else { 0u64 }
+        .Posts { .. } => if s.open_post() is .Some(p) { p.id } else { 0u64 }
+        _ => 0u64
+    }
+}
+
+priv fn opt_bool(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key) is .Some(b) { b.as_bool() } else { .None }
+}
+
+priv fn opt_u64(v: std.json.Value, key: str) -> Option<u64> {
+    if core.shape.number(v, key) is .Some(n) && std.f64.is_finite(n) && n >= 0.0 && n < 1.0e15 {
+        return .Some(n.to_u64())
+    }
+    if core.shape.text(v, key) is .Some(s) {
+        return ground.text.count(s.trim())
+    }
+    .None
+}
+
+priv fn strict_opt_f64(v: std.json.Value, key: str) -> Result<Option<f64>, str> {
+    let .Some(val) = v.get_view(key) else { return .Ok(.None) }
+    if val.is_null() { return .Ok(.None) }
+    let .Some(n) = val.as_f64() else { return .Err("$key must be a finite number") }
+    if !std.f64.is_finite(n) { return .Err("$key must be a finite number") }
+    .Ok(.Some(n))
+}
+
+priv fn strict_opt_u64(v: std.json.Value, key: str) -> Result<Option<u64>, str> {
+    let .Some(val) = v.get_view(key) else { return .Ok(.None) }
+    if val.is_null() { return .Ok(.None) }
+    let .Some(n) = val.as_f64() else { return .Err("$key must be a non-negative integer") }
+    if !std.f64.is_finite(n) || n < 0.0 || n >= 1.0e15 || std.f64.floor(n) != n {
+        return .Err("$key must be a non-negative integer")
+    }
+    .Ok(.Some(n.to_u64()))
+}
+
+priv fn strict_opt_bool(v: std.json.Value, key: str) -> Result<Option<bool>, str> {
+    let .Some(val) = v.get_view(key) else { return .Ok(.None) }
+    if val.is_null() { return .Ok(.None) }
+    let .Some(b) = val.as_bool() else { return .Err("$key must be a boolean") }
+    .Ok(.Some(b))
+}
+
+priv fn strict_opt_str(v: std.json.Value, key: str) -> Result<Option<str>, str> {
+    let .Some(val) = v.get_view(key) else { return .Ok(.None) }
+    if val.is_null() { return .Ok(.None) }
+    let .Some(s) = val.as_str() else { return .Err("$key must be a string") }
+    .Ok(.Some(s))
+}
+
+priv fn RexBlockCtrl.send_line(ctrl: RexBlockCtrl, line: str) needs { RexWire } {
+    if !ctrl.active || ctrl.fd < 0 { return }
+    let wire = "$line\n"
+    // Best-effort control socket write; disconnect is detected on the next recv_ctrl.
+    let _ = RexWire.write_ctrl(ctrl.fd, std.bytes.of_str(wire).view_of())
+}
+
+priv fn RexBlockCtrl.send_reply_ok(ctrl: RexBlockCtrl, id: u64, json_body: str) needs { RexWire } {
+    ctrl.send_line("{\"type\":\"reply\",\"id\":$id,\"ok\":true,\"json\":$json_body}")
+}
+
+priv fn RexBlockCtrl.send_reply_err(ctrl: RexBlockCtrl, id: u64, code: str, message: str) needs { RexWire } {
+    ctrl.send_line("{\"type\":\"reply\",\"id\":$id,\"ok\":false,\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}")
+}
+
+priv fn RexBlockCtrl.record_state(mut ctrl: RexBlockCtrl, s: Studio) {
+    ctrl.last_page = s.path.clone()
+    ctrl.last_post_id = s.ctrl_post_id()
+    ctrl.last_theme = ctrl.theme_mode.clone()
+    ctrl.last_sidebar = s.sidebar_visible()
+}
+
+/// Emits the initial `ready` line to the plugin host once Studio is initialized.
+pub fn RexBlockCtrl.emit_ready(mut ctrl: RexBlockCtrl, s: Studio) needs { RexWire } {
+    if !ctrl.active || ctrl.ready_sent { return }
+    ctrl.ready_sent = true
+    ctrl.record_state(s)
+    let ver = std.json.encode(core.VERSION)
+    let proj = std.json.encode(ctrl.project)
+    let page = std.json.encode(ctrl.last_page)
+    let theme = std.json.encode(ctrl.last_theme)
+    let sb = if ctrl.last_sidebar { "true" } else { "false" }
+    ctrl.send_line("{\"type\":\"ready\",\"version\":$ver,\"project\":$proj,\"page\":$page,\"post_id\":${ctrl.last_post_id},\"theme\":$theme,\"sidebar\":$sb}")
+}
+
+/// Reports exact bytes written on the closed Rex data stream so the plugin host can send accurate `data.closed`.
+pub fn RexBlockCtrl.emit_detached(ctrl: RexBlockCtrl) needs { RexSurface, RexWire } {
+    if !ctrl.active { return }
+    let bytes = RexSurface.stream_bytes()
+    ctrl.send_line("{\"type\":\"detached\",\"bytes\":$bytes}")
+}
+
+/// Emits a `state` event when `page`, `post_id`, `theme`, or `sidebar` changed.
+pub fn RexBlockCtrl.emit_state(mut ctrl: RexBlockCtrl, s: Studio, force: bool = false) needs { RexWire } {
+    if !ctrl.active { return }
+    let page = s.path.clone()
+    let post_id = s.ctrl_post_id()
+    let theme = ctrl.theme_mode.clone()
+    let sidebar = s.sidebar_visible()
+    if !force && page == ctrl.last_page && post_id == ctrl.last_post_id && theme == ctrl.last_theme && sidebar == ctrl.last_sidebar {
+        return
+    }
+    ctrl.last_page = page
+    ctrl.last_post_id = post_id
+    ctrl.last_theme = theme
+    ctrl.last_sidebar = sidebar
+    let proj = std.json.encode(ctrl.project)
+    let jpage = std.json.encode(ctrl.last_page)
+    let jtheme = std.json.encode(ctrl.last_theme)
+    let sb = if ctrl.last_sidebar { "true" } else { "false" }
+    ctrl.send_line("{\"type\":\"state\",\"project\":$proj,\"page\":$jpage,\"post_id\":${ctrl.last_post_id},\"theme\":$jtheme,\"sidebar\":$sb}")
+}
+
+priv fn is_forbidden_rpc(method: str) -> bool {
+    match method {
+        "approve" | "publish" | "send" | "spend" | "delete" | "disconnect" | "post" | "schedule" => true
+        _ => false
+    }
+}
+
+/// Returns true for allowed local creative/media file extensions (case-insensitive).
+pub fn is_allowed_drop_ext(path: str) -> bool {
+    let ext = (std.path.extension(path) ?? "").lower()
+    ext is "mp4" | "mov" | "webm" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "html"
+}
+
+/// Rejects `..` path traversal, backslashes, NUL, or control characters in a candidate path.
+pub fn is_safe_drop_input_path(path: str) -> bool {
+    let p = path.trim()
+    if p.is_empty() || p.len() > 4096 { return false }
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b < 32u8 || b == 127u8 || b == '\\' { return false }
+    }
+    for seg in p.split("/") {
+        if seg == ".." { return false }
+    }
+    true
+}
+
+/// Validates a caller-supplied snapshot basename: `[A-Za-z0-9._-]+.png`, no `/`, `\`, `..`, or leading `.`.
+pub fn validate_snapshot_name(raw: str) -> Option<str> {
+    let p = raw.trim()
+    if p.len() <= 4 || p.len() > 128 { return .None }
+    if p.starts_with(".") || p.contains("/") || p.contains("\\") || p.contains("..") { return .None }
+    if !p.ends_with(".png") { return .None }
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return .None }
+    }
+    .Some(p)
+}
+
+priv fn trim_trailing_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    path[0..end].clone()
+}
+
+/// Resolves the destination path for a `snapshot` PNG strictly inside `<TMPDIR or /tmp>`.
+/// Refuses any path separator, `..` traversal, non-.png name, or symlink target.
+pub fn resolve_snapshot_path(raw_opt: Option<str>, seq: u64) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tmp_base = trim_trailing_slashes(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")
+    if raw_opt is .Some(raw) && !raw.trim().is_empty() {
+        let .Some(clean) = validate_snapshot_name(raw) else {
+            return .Err("snapshot name must match [A-Za-z0-9._-]+.png with no /, \\, or ..")
+        }
+        let snap_dir = "$tmp_base/mktg-studio-snaps"
+        let dir_st = try std.sys.Fs.lstat(snap_dir)
+        match dir_st {
+            .Ok(st) => {
+                if !(st.kind is .Dir) {
+                    return .Err("snapshot directory is not a regular directory")
+                }
+            }
+            .Err(_) => {
+                std.sys.Fs.make_dir_all(snap_dir) catch {
+                    std.sys.IoError { .. } => return .Err("could not create snapshot scratch directory")
+                }
+                let check_st = std.sys.Fs.lstat(snap_dir) catch {
+                    std.sys.IoError { .. } => return .Err("could not verify snapshot scratch directory")
+                }
+                if !(check_st.kind is .Dir) {
+                    return .Err("snapshot directory is not a regular directory")
+                }
+            }
+        }
+        let full = "$snap_dir/$clean"
+        if (try std.sys.Fs.lstat(full)) is .Ok(st) && !(st.kind is .File) {
+            return .Err("refusing to write snapshot over symlink or non-regular file")
+        }
+        return .Ok(full)
+    }
+    let pid = std.sys.Process.pid().to_u64()
+    let full = "$tmp_base/mktg-studio-snap-$pid-$seq.png"
+    if (try std.sys.Fs.lstat(full)) is .Ok(st) && !(st.kind is .File) {
+        return .Err("refusing to write snapshot over symlink or non-regular file")
+    }
+    .Ok(full)
+}
+
+priv fn looks_secret_label(label: str) -> bool {
+    let low = label.lower()
+    low.contains("api key")
+        || low.contains("secret")
+        || low.contains("token")
+        || low.contains("password")
+        || low.contains("cookie")
+        || low.contains("bearer")
+        || low.contains("credential")
+        || low.contains("private key")
+        || low.contains("passphrase")
+        || low.contains("access key")
+        || low.contains("signing")
+}
+
+priv fn looks_secret_value(val: str) -> bool {
+    if val.is_empty() { return false }
+    if val.contains("sk-")
+        || val.contains("pk_")
+        || val.contains("ghp_")
+        || val.contains("gho_")
+        || val.contains("github_pat_")
+        || val.contains("xoxb-")
+        || val.contains("xoxp-")
+        || val.contains("AIza")
+        || val.contains("AKIA")
+        || val.contains("Bearer ")
+        || val.contains("-----BEGIN") {
+        return true
+    }
+    let low = val.lower()
+    low.contains("token=") || low.contains("secret=") || low.contains("password=") || low.contains("api_key=")
+}
+
+/// Scrubs any secret field values or token-like strings from `screen` a11y nodes,
+/// omits empty unnamed layout wrappers, and bounds node count for clean agent reads.
+pub fn sanitize_screen_nodes(nodes: Vec<WindowPart>, on_secret_page: bool) -> Vec<WindowPart> {
+    let out: Vec<WindowPart> = []
+    for i in 0..nodes.len() {
+        if out.len() >= MAX_SCREEN_NODES { break }
+        let n = nodes[i]
+        if (n.role is "group" | "row" | "scroll" | "list")
+            && n.name.is_empty()
+            && n.value.is_empty()
+            && !n.is_on && !n.is_open && !n.is_chosen && !n.is_off {
+            continue
+        }
+        let name = if looks_secret_value(n.name) { "[redacted]" } else { n.name.clone() }
+        let value = if n.role == "field" && (on_secret_page || looks_secret_label(n.name) || looks_secret_value(n.value)) {
+            ""
+        } else if looks_secret_value(n.value) {
+            "[redacted]"
+        } else {
+            n.value.clone()
+        }
+        out.push(WindowPart { name, value, ..n })
+    }
+    out
+}
+
+/// Produces a safe non-hidden filename keeping only `[A-Za-z0-9._-]` and a valid lowercase extension.
+pub fn sanitize_drop_filename(raw_name: str) -> Option<str> {
+    let leaf = std.path.file_name(raw_name) ?? raw_name.clone()
+    let ext = (std.path.extension(leaf) ?? "").lower()
+    if !is_allowed_drop_ext("a.$ext") { return .None }
+    let stem_raw = if leaf.len() > ext.len() + 1 { leaf[0..leaf.len() - ext.len() - 1].clone() } else { "media" }
+    let stem = ""
+    for i in 0..stem_raw.len() {
+        if stem.len() >= 96 { break }
+        let b = stem_raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+        if ok {
+            let ch = ""
+            std.text.push_scalar(mut ch, b.to_u32())
+            stem.push(ch)
+        } else {
+            stem.push("-")
+        }
+    }
+    // Strip leading dots and dashes so imported files are never hidden.
+    let start: u64 = 0
+    while start < stem.len() && (stem.byte(start) == '.' || stem.byte(start) == '-') { start += 1 }
+    let clean = if start < stem.len() { stem[start..stem.len()].clone() } else { "media" }
+    .Some("$clean.$ext")
+}
+
+priv fn is_scratch_video_rel(rel: str) -> bool {
+    if !rel.starts_with("marketing/video/") { return false }
+    if rel.contains("/.scratch/") { return true }
+    let file = (std.path.file_name(rel) ?? "").lower()
+    file.starts_with("raw.") || file.starts_with("opening-")
+}
+
+priv fn is_made_scanned_rel(rel: str) -> bool {
+    if rel.starts_with("content/") || rel.starts_with("brand/") { return true }
+    if rel.starts_with("marketing/") && !rel.starts_with("marketing/brand/") && rel != "marketing/plan.html" && !is_scratch_video_rel(rel) {
+        return true
+    }
+    false
+}
+
+/// Copies a regular file in bounded 64 KiB chunks into an atomic destination file, refusing >500 MiB.
+priv fn stream_copy_bounded(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let in_fd = std.sys.Fs.open(src, .Read) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move in_fd)
+    let st = std.sys.Fs.stat_fd(in_fd) catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is .File) || st.len == 0 || st.len > MAX_DROP_BYTES { return false }
+    let made = std.sys.AtomicFile.create(dst, 0o644) catch { std.sys.IoError { .. } => return false }
+    let buf = std.bytes.Bytes.with_capacity(DROP_COPY_CHUNK)
+    let copied: u64 = 0
+    let write_ok = loop {
+        buf.clear()
+        let got = std.sys.Fs.read_some(in_fd, mut buf) catch { std.sys.IoError { .. } => break false }
+        if got == 0 { break true }
+        copied += got
+        if copied > MAX_DROP_BYTES { break false }
+        let wrote = try made.write_all(buf.view_of())
+        if wrote is .Err(_) { break false }
+    }
+    let (tmp, out_fd) = std.sys.AtomicFile.into_parts(move made)
+    let closed = try std.sys.Fs.close(move out_fd)
+    if !write_ok || closed is .Err(_) || copied == 0 {
+        // Temp file cleanup failure is harmless after a failed copy.
+        std.sys.Fs.remove_os(tmp) ?? ()
+        return false
+    }
+    let renamed = try std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(dst))
+    if renamed is .Err(_) {
+        // Temp file cleanup failure is harmless after a failed rename.
+        std.sys.Fs.remove_os(tmp) ?? ()
+        return false
+    }
+    true
+}
+
+/// Validates one dropped/opened file and returns its project-relative path inside a `core.made` folder.
+/// Files already inside a scanned project folder are referenced in place; external files are copied
+/// atomically into `<project>/content/dropped/` so Studio's `made` store renders/plays them at once.
+pub fn import_one_drop(project_root: str, raw_path: str) -> Option<(str, str)> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    if project_root.is_empty() || !is_safe_drop_input_path(raw_path) { return .None }
+    let trimmed = raw_path.trim()
+    if !is_allowed_drop_ext(trimmed) { return .None }
+    let candidate = if trimmed.starts_with("/") { trimmed.clone() } else { std.path.join(project_root, trimmed) }
+    // Reject symlinks directly while still allowing macOS /tmp -> /private/tmp parent dirs.
+    let lst = std.sys.Fs.lstat(candidate) catch { std.sys.IoError { .. } => return .None }
+    if !(lst.kind is .File) || lst.len == 0 || lst.len > MAX_DROP_BYTES { return .None }
+    let real_src = std.sys.Fs.resolve(candidate) catch { std.sys.IoError { .. } => return .None }
+    let real_root = std.sys.Fs.resolve(project_root) catch { std.sys.IoError { .. } => return .None }
+    let prefix = "$real_root/"
+    if real_src.starts_with(prefix) {
+        let rel = real_src[prefix.len()..real_src.len()].clone()
+        if is_made_scanned_rel(rel) && core.made.locate(real_root, rel) is .Some(_) {
+            return .Some((rel.clone(), core.content.id_of(rel)))
+        }
+    }
+    let clean_name = sanitize_drop_filename(trimmed)?
+    let drop_dir = "$real_root/content/dropped"
+    std.sys.Fs.make_dir_all(drop_dir) catch { std.sys.IoError { .. } => return .None }
+    let ext = (std.path.extension(clean_name) ?? "").lower()
+    let stem = clean_name[0..clean_name.len() - ext.len() - 1].clone()
+    let picked = ""
+    for n in 1..1000 {
+        let name = if n == 1 { clean_name.clone() } else { "$stem-$n.$ext" }
+        let dest = "$drop_dir/$name"
+        if std.sys.Fs.exists(dest) ?? true { continue }
+        if !stream_copy_bounded(real_src, dest) { return .None }
+        picked = name
+        break
+    }
+    if picked.is_empty() { return .None }
+    let rel = "content/dropped/$picked"
+    .Some((rel.clone(), core.content.id_of(rel)))
+}
+
+priv fn extract_drop_paths(args: std.json.Value, is_open: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let items = core.shape.list(args, "items")
+    if !items.is_empty() {
+        if is_open {
+            let idx = opt_u64(args, "index") ?? 0
+            let pick = if idx < items.len() { idx } else { 0 }
+            let item = items[pick]
+            if item.as_str() is .Some(s) {
+                out.push(s)
+            } else {
+                let kind = core.shape.said(item, "kind")
+                if kind.is_empty() || kind == "file" {
+                    let p = core.shape.said(item, "path")
+                    if !p.is_empty() { out.push(p) }
+                }
+            }
+        } else {
+            for item in items {
+                if item.as_str() is .Some(s) {
+                    out.push(s)
+                } else {
+                    let kind = core.shape.said(item, "kind")
+                    if kind.is_empty() || kind == "file" {
+                        let p = core.shape.said(item, "path")
+                        if !p.is_empty() { out.push(p) }
+                    }
+                }
+            }
+        }
+    }
+    for p in core.shape.texts(args, "paths") {
+        if !p.is_empty() { out.push(p.clone()) }
+    }
+    let single = core.shape.said(args, "path")
+    if !single.is_empty() { out.push(single) }
+    out
+}
+
+priv fn Studio.active_media_summary(s: Studio) -> ScreenMediaJson {
+    if s.ctrl_active_post() is .Some(p) {
+        return ScreenMediaJson {
+            index: s.media_at(p)
+            count: p.media.len()
+            is_video: s.is_film(p)
+        }
+    }
+    if s.here() is .Made { at } && !at.is_empty() && s.made_seen() is .Some(m) {
+        return ScreenMediaJson { index: 0, count: 1, is_video: m.kind == "video" }
+    }
+    ScreenMediaJson { index: 0, count: 0, is_video: s.video.is_active() }
+}
+
+priv fn Studio.ensure_video_mounted_paused(mut s: Studio) {
+    if s.video.is_active() { return }
+    if s.ctrl_active_post() is .Some(p) && s.is_film(p) {
+        s.play_post_video(p.id, s.media_at(p))
+        s.video.want_playing = false
+        s.video.playing = false
+        return
+    }
+    if s.here() is .Made { at } && !at.is_empty() && s.made_seen() is .Some(m) && m.kind == "video" {
+        s.open_made_video(m, false)
+    }
+}
+
+priv fn Studio.focus_post_for_highlight(mut s: Studio, pid: u64, had_page: bool) {
+    if s.here() == .Review {
+        let in_pile = s.review_pile_ids().contains(pid)
+        let in_review = s.to_review_ids().contains(pid)
+        if in_pile && !in_review {
+            s.review.deck = .ReviewPile
+        } else if in_review {
+            s.review.deck = .ToReview
+        }
+        if in_review || in_pile || had_page {
+            s.review.active_post = .Some(pid)
+            s.pointed = .Some(pid)
+            return
+        }
+    }
+    if s.here() == .Home && s.desk.cards.contains(pid) {
+        s.pointed = .Some(pid)
+        s.turn_to_card(pid)
+        s.reveal = .Some(card_id(pid))
+        return
+    }
+    if !had_page {
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Go { to: "/posts/$pid" }, mut cmds)
+        // Navigation commands are display-only inside block RPC handling.
+        let _ = cmds.len()
+    }
+    s.pointed = .Some(pid)
+}
+
+priv fn clamp_video_sec(sec: f64, duration: f64) -> f64 {
+    let lo = std.f64.max(0.0, sec)
+    if duration > 0.0 { std.f64.min(lo, duration) } else { lo }
+}
+
+/// Shared video cueing & playback director used by both `video` and `highlight` RPCs.
+priv fn Studio.apply_video_control(
+    mut s: Studio,
+    action: str,
+    sec_opt: Option<f64>,
+    end_sec_opt: Option<f64>,
+    rate_opt: Option<f64>,
+    index_opt: Option<u64>,
+    show_stats_opt: Option<bool>,
+    play_opt: Option<bool>,
+) -> Result<(), str> {
+    if !action.is_empty() && !(action is "play" | "pause" | "toggle" | "seek" | "loop" | "clear_loop" | "stats" | "media") {
+        return .Err("video action must be play, pause, toggle, seek, loop, clear_loop, stats, or media")
+    }
+    if sec_opt is .Some(sec) && (sec < 0.0 || sec > 86_400.0) {
+        return .Err("sec must be between 0 and 86400")
+    }
+    if end_sec_opt is .Some(esec) && (esec < 0.0 || esec > 86_400.0) {
+        return .Err("end_sec must be between 0 and 86400")
+    }
+    if rate_opt is .Some(r) && (r < 0.25 || r > 2.0) {
+        return .Err("rate must be between 0.25 and 2.0")
+    }
+    if sec_opt is .Some(t0) && end_sec_opt is .Some(t1) && t1 <= t0 + 0.05 {
+        return .Err("end_sec must be greater than sec by at least 0.05s")
+    }
+
+    // 1. Switch attached media clip if requested.
+    if index_opt is .Some(idx) {
+        if s.ctrl_active_post() is .Some(p) {
+            if p.media.is_empty() || idx >= p.media.len() {
+                return .Err("media index $idx out of range (0..${p.media.len()})")
+            }
+            if s.media_at(p) != idx {
+                if s.video.owner is .Post { post: vp, .. } && vp == p.id {
+                    s.stop_video()
+                }
+                // Replaces any prior carousel index for this post.
+                let _ = s.review.media_index.insert(p.id, idx)
+            }
+        } else if idx > 0 {
+            return .Err("media index $idx out of range (no active post with media)")
+        }
+    }
+
+    // 2. Mount the active clip (paused) when playback, seeking, looping, or media switch is requested.
+    let want_mount = (action is "play" | "toggle" | "seek" | "loop" | "media")
+        || sec_opt is .Some(_)
+        || end_sec_opt is .Some(_)
+        || play_opt == .Some(true)
+    if want_mount {
+        s.ensure_video_mounted_paused()
+    }
+
+    // 3. Telemetry HUD toggle.
+    if show_stats_opt is .Some(show) {
+        s.video.show_stats = show
+    } else if action == "stats" {
+        s.video.show_stats = !s.video.show_stats
+    }
+
+    // 4. Playback speed.
+    if rate_opt is .Some(r) {
+        s.video.rate = r
+        s.video.sync_rate = true
+        s.video.sync_dirty = true
+    }
+
+    // 5. A-B loop and timestamp seek.
+    let dur = s.video.duration_sec
+    if action == "clear_loop" {
+        s.video.ab_in = .None
+        s.video.ab_out = .None
+        s.video.sync_ab = true
+        s.video.sync_dirty = true
+        if sec_opt is .Some(raw_sec) {
+            let target = clamp_video_sec(raw_sec, dur)
+            if s.video.is_active() { s.on_video(.JumpTo { sec: target }) } else { s.video.pos_sec = target }
+        }
+    } else if end_sec_opt is .Some(raw_end) {
+        let t0 = clamp_video_sec(sec_opt ?? s.video.pos_sec, dur)
+        let t1 = clamp_video_sec(raw_end, dur)
+        if t1 <= t0 + 0.05 {
+            return .Err("end_sec must be greater than sec by at least 0.05s")
+        }
+        s.video.ab_in = .Some(t0)
+        s.video.ab_out = .Some(t1)
+        s.video.sync_ab = true
+        s.video.looping = true
+        s.video.sync_loop = true
+        s.video.sync_dirty = true
+        if s.video.is_active() { s.on_video(.JumpTo { sec: t0 }) } else { s.video.pos_sec = t0 }
+    } else if action == "loop" {
+        s.video.looping = true
+        s.video.sync_loop = true
+        if sec_opt is .Some(raw_sec) {
+            let t0 = clamp_video_sec(raw_sec, dur)
+            s.video.ab_in = .Some(t0)
+            s.video.sync_ab = true
+            if s.video.is_active() { s.on_video(.JumpTo { sec: t0 }) } else { s.video.pos_sec = t0 }
+        }
+    } else if sec_opt is .Some(raw_sec) {
+        let target = clamp_video_sec(raw_sec, dur)
+        if s.video.is_active() { s.on_video(.JumpTo { sec: target }) } else { s.video.pos_sec = target }
+    }
+
+    // 6. Play / pause / toggle state.
+    match action {
+        "play" => {
+            if s.video.is_active() {
+                s.video.want_playing = true
+                s.video.playing = true
+                s.video.ended = false
+                s.video.sync_play = true
+                s.video.sync_dirty = true
+            }
+        }
+        "pause" => s.pause_video()
+        "toggle" => s.on_video(.TogglePlay)
+        _ => ()
+    }
+    match play_opt {
+        .Some(true) => {
+            if s.video.is_active() {
+                s.video.want_playing = true
+                s.video.playing = true
+                s.video.ended = false
+                s.video.sync_play = true
+                s.video.sync_dirty = true
+            }
+        }
+        .Some(false) => s.pause_video()
+        .None => ()
+    }
+    .Ok(())
+}
+
+priv fn RexBlockCtrl.handle_call(
+    mut ctrl: RexBlockCtrl,
+    id: u64,
+    method: str,
+    args: std.json.Value,
+    mut s: Studio,
+    mut scene: ui.Scene<Msg>,
+    pane_size: RexSize,
+    palette: RexPalette,
+    mut out: CtrlOutcome,
+    on_hook: |CtrlHook, mut Studio, mut ui.Scene<Msg>| -> FrameSnap,
+) needs { RexSurface, RexWire, ground.hash.CommonCrypto, ground.text.Icu, server.near.Near, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if is_forbidden_rpc(method) {
+        ctrl.send_reply_err(id, "forbidden", "Human approval, publishing, sending, spending, deleting, and disconnecting actions are not exposed over block RPC")
+        return
+    }
+    let now_ms = std.time.wall_ns().to_u64() / 1_000_000
+    let _ = s.expire_highlight(now_ms)
+    let renderer = if std.os.linux() { "cairo" } else { "metal" }
+    match method {
+        "status" => {
+            let pending = count_in(s.home.posts, .NeedsYou, s.clock.now)
+            let scheduled = [() for p in s.home.posts if p.status == .Scheduled].len()
+            let working = [() for p in s.home.posts if p.status == .Working].len()
+            let st = BlockStatusJson {
+                version: core.VERSION.clone()
+                project: ctrl.project.clone()
+                page: s.path.clone()
+                post_id: s.ctrl_post_id()
+                pending
+                scheduled
+                working
+                video_playing: s.video.playing || s.video.want_playing
+                direct_z0: s.video.direct_layer
+                theme: ctrl.theme_mode.clone()
+                sidebar: s.sidebar_visible()
+                renderer
+                width: pane_size.width
+                height: pane_size.height
+                ready: s.knows_home() || s.home.is_read()
+                stream_attached: RexSurface.is_stream_attached()
+            }
+            ctrl.send_reply_ok(id, std.json.encode(st))
+        }
+        "screen" => {
+            let include_nodes = match strict_opt_bool(args, "include_nodes") {
+                .Ok(v) => v ?? true
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            // Refresh a11y tree if prior calls in this batch changed UI state or scene has not been built yet.
+            let (focus, raw_nodes) = window_a11y_parts(mut scene)
+            if out.force_draw || raw_nodes.is_empty() {
+                // SyncScene only steps layout and accessibility; returned FrameSnap is empty.
+                let _ = on_hook(.SyncScene, mut s, mut scene)
+                let (f2, n2) = window_a11y_parts(mut scene)
+                focus = f2
+                raw_nodes = n2
+            }
+            let on_secret_page = s.here() is .Sources | .Accounts { .. } | .Settings
+            let nodes = if include_nodes { sanitize_screen_nodes(raw_nodes, on_secret_page) } else { [] }
+            let pending = count_in(s.home.posts, .NeedsYou, s.clock.now)
+            let scheduled = [() for p in s.home.posts if p.status == .Scheduled].len()
+            let working = [() for p in s.home.posts if p.status == .Working].len()
+            let post_id = s.ctrl_post_id()
+            let post_title = if post_id > 0 && s.post(post_id) is .Some(p) { p.title.clone() } else { "" }
+            let media = s.active_media_summary()
+            let video = ScreenVideoJson {
+                has_video: s.video.is_active() || media.is_video
+                playing: s.video.is_active() && (s.video.playing || s.video.want_playing)
+                sec: s.video.pos_sec
+                duration: s.video.duration_sec
+                rate: s.video.rate
+                loop_a: s.video.ab_in
+                loop_b: s.video.ab_out
+                direct_z0: s.video.direct_layer
+                show_stats: s.video.show_stats
+            }
+            let highlight: Option<ScreenHighlightJson> = if s.agent_highlight is .Some(hl) {
+                let rem = if hl.expires_at_ms > now_ms { hl.expires_at_ms - now_ms } else { 0u64 }
+                .Some(ScreenHighlightJson { post: hl.post, target: hl.target.clone(), note: hl.note.clone(), expires_in_ms: rem })
+            } else if s.pointed is .Some(pid) {
+                .Some(ScreenHighlightJson { post: .Some(pid), target: "", note: "", expires_in_ms: 0 })
+            } else {
+                .None
+            }
+            let reply = BlockScreenJson {
+                version: core.VERSION.clone()
+                project: ctrl.project.clone()
+                page: s.path.clone()
+                post_id
+                post_title
+                counts: ScreenCountsJson { pending, scheduled, working }
+                media
+                video
+                highlight
+                sidebar: s.sidebar_visible()
+                theme: ctrl.theme_mode.clone()
+                viewport: ScreenViewportJson { width: pane_size.width, height: pane_size.height, scale: pane_size.scale }
+                renderer
+                focus
+                waits: server.near.Near.open_calls()
+                why_down: if s.is_down { s.why_down.clone() } else { "" }
+                nodes
+            }
+            ctrl.send_reply_ok(id, std.json.encode(reply))
+        }
+        "navigate" => {
+            let target = if opt_u64(args, "post") is .Some(pid) && pid > 0 {
+                "/posts/$pid"
+            } else if core.shape.text(args, "page") is .Some(raw) {
+                normalize_studio_page(raw)
+            } else {
+                s.path.clone()
+            }
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Go { to: target }, mut cmds)
+            // Navigation commands are display-only inside block RPC handling.
+            let _ = cmds.len()
+            if opt_bool(args, "sidebar") is .Some(vis) {
+                s.set_sidebar(vis)
+            }
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.emit_state(s)
+            let reply = NavReplyJson { page: s.path.clone(), post_id: s.ctrl_post_id(), sidebar: s.sidebar_visible() }
+            ctrl.send_reply_ok(id, std.json.encode(reply))
+        }
+        "video" => {
+            let action = match strict_opt_str(args, "action") {
+                .Ok(v) => (v ?? "").trim().lower()
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let sec_opt = match strict_opt_f64(args, "sec") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let end_sec_opt = match strict_opt_f64(args, "end_sec") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let rate_opt = match strict_opt_f64(args, "rate") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let index_opt = match strict_opt_u64(args, "index") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let show_stats_opt = match strict_opt_bool(args, "show_stats") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let play_opt = match strict_opt_bool(args, "play") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            match s.apply_video_control(action, sec_opt, end_sec_opt, rate_opt, index_opt, show_stats_opt, play_opt) {
+                .Ok(_) => ()
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            let media = s.active_media_summary()
+            let reply = VideoReplyJson {
+                ok: true
+                playing: s.video.is_active() && (s.video.playing || s.video.want_playing)
+                sec: s.video.pos_sec
+                duration: s.video.duration_sec
+                rate: s.video.rate
+                media_index: media.index
+                media_count: media.count
+                loop_a: s.video.ab_in
+                loop_b: s.video.ab_out
+                show_stats: s.video.show_stats
+            }
+            ctrl.send_reply_ok(id, std.json.encode(reply))
+        }
+        "highlight" => {
+            let clear = match strict_opt_bool(args, "clear") {
+                .Ok(v) => v ?? false
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            if clear {
+                s.agent_highlight = .None
+                s.pointed = .None
+                s.news += 1
+                out.force_draw = true
+                out.force_emit = true
+                let reply = HighlightReplyJson {
+                    ok: true
+                    active: false
+                    page: s.path.clone()
+                    post_id: s.ctrl_post_id()
+                    target: ""
+                    note: ""
+                    duration_ms: 0
+                }
+                ctrl.send_reply_ok(id, std.json.encode(reply))
+                return
+            }
+            let page_opt = match strict_opt_str(args, "page") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let post_opt = match strict_opt_u64(args, "post") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let target_raw = match strict_opt_str(args, "target") {
+                .Ok(v) => v ?? ""
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let note_raw = match strict_opt_str(args, "note") {
+                .Ok(v) => v ?? ""
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let dur_opt = match strict_opt_u64(args, "duration_ms") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let sec_opt = match strict_opt_f64(args, "sec") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let end_sec_opt = match strict_opt_f64(args, "end_sec") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let play_opt = match strict_opt_bool(args, "play") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            // Validate video cue args upfront before mutating Studio navigation state.
+            if sec_opt is .Some(sec) && (sec < 0.0 || sec > 86_400.0) {
+                ctrl.send_reply_err(id, "invalid_input", "sec must be between 0 and 86400")
+                return
+            }
+            if end_sec_opt is .Some(esec) && (esec < 0.0 || esec > 86_400.0) {
+                ctrl.send_reply_err(id, "invalid_input", "end_sec must be between 0 and 86400")
+                return
+            }
+            if sec_opt is .Some(t0) && end_sec_opt is .Some(t1) && t1 <= t0 + 0.05 {
+                ctrl.send_reply_err(id, "invalid_input", "end_sec must be greater than sec by at least 0.05s")
+                return
+            }
+
+            let had_page = false
+            if page_opt is .Some(raw_page) && !raw_page.trim().is_empty() {
+                had_page = true
+                let dest = normalize_studio_page(raw_page)
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, .Go { to: dest }, mut cmds)
+                // Navigation commands are display-only inside block RPC handling.
+                let _ = cmds.len()
+            }
+            let spotlight_post: Option<u64> = if post_opt is .Some(pid) && pid > 0 {
+                s.focus_post_for_highlight(pid, had_page)
+                .Some(pid)
+            } else {
+                .None
+            }
+            let clean_target = sanitize_highlight_text(target_raw, MAX_HIGHLIGHT_TARGET_CHARS)
+            let clean_note = sanitize_highlight_text(note_raw, MAX_HIGHLIGHT_NOTE_CHARS)
+            let duration_ms = std.num.clamp(dur_opt ?? DEFAULT_HIGHLIGHT_MS, MIN_HIGHLIGHT_MS, MAX_HIGHLIGHT_MS)
+
+            if sec_opt is .Some(_) || end_sec_opt is .Some(_) || play_opt is .Some(_) {
+                let vaction = if end_sec_opt is .Some(_) { "loop" } else if sec_opt is .Some(_) { "seek" } else { "" }
+                match s.apply_video_control(vaction, sec_opt, end_sec_opt, .None, .None, .None, play_opt) {
+                    .Ok(_) => ()
+                    .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+                }
+            }
+
+            s.agent_highlight_seq += 1
+            s.agent_highlight = .Some(AgentHighlight {
+                id: s.agent_highlight_seq
+                post: spotlight_post
+                target: clean_target.clone()
+                note: clean_note.clone()
+                expires_at_ms: now_ms + duration_ms
+                duration_ms
+            })
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.emit_state(s)
+            let reply = HighlightReplyJson {
+                ok: true
+                active: true
+                page: s.path.clone()
+                post_id: s.ctrl_post_id()
+                target: clean_target
+                note: clean_note
+                duration_ms
+            }
+            ctrl.send_reply_ok(id, std.json.encode(reply))
+        }
+        "snapshot" => {
+            let name_opt = match strict_opt_str(args, "name") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let path_opt = match strict_opt_str(args, "path") {
+                .Ok(v) => v
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let chosen_opt: Option<str> = match (name_opt, path_opt) {
+                (.Some(a), .Some(b)) => {
+                    if !a.trim().is_empty() && !b.trim().is_empty() && a.trim() != b.trim() {
+                        ctrl.send_reply_err(id, "invalid_input", "pass either name or path, not two different values")
+                        return
+                    }
+                    if !a.trim().is_empty() { .Some(a) } else { .Some(b) }
+                }
+                (.Some(a), .None) => .Some(a)
+                (.None, .Some(b)) => .Some(b)
+                (.None, .None) => .None
+            }
+            ctrl.snap_seq += 1
+            let out_path = match resolve_snapshot_path(chosen_opt, ctrl.snap_seq) {
+                .Ok(p) => p
+                .Err(msg) => { ctrl.send_reply_err(id, "invalid_input", msg); return }
+            }
+            let snap = on_hook(.Snapshot, mut s, mut scene)
+            if snap.width == 0 || snap.height == 0 || snap.stride < snap.width || snap.pixels.len() < snap.stride * snap.height * 4 {
+                ctrl.send_reply_err(id, "internal", "could not capture live Studio framebuffer")
+                return
+            }
+            let bytes = RexWire.write_png(
+                std.bytes.of_str(out_path).view_of(),
+                snap.pixels.view_of(),
+                snap.width.to_u32(),
+                snap.height.to_u32(),
+                snap.stride.to_u32(),
+            )
+            if bytes == 0 {
+                ctrl.send_reply_err(id, "internal", "could not encode snapshot PNG")
+                return
+            }
+            let reply = SnapshotReplyJson {
+                ok: true
+                path: out_path
+                width: snap.width
+                height: snap.height
+                bytes
+                renderer
+            }
+            ctrl.send_reply_ok(id, std.json.encode(reply))
+        }
+        "jump_to" => {
+            let .Some(sec) = core.shape.number(args, "sec") else {
+                ctrl.send_reply_err(id, "invalid_input", "jump_to requires a numeric sec argument")
+                return
+            }
+            if !std.f64.is_finite(sec) || sec < 0.0 || sec > 86_400.0 {
+                ctrl.send_reply_err(id, "invalid_input", "sec must be between 0 and 86400")
+                return
+            }
+            if !s.video.is_active() {
+                match s.here() {
+                    .Review => if s.review_active_post() is .Some(p) && s.is_film(p) { s.play_post_video(p.id, s.media_at(p)) }
+                    .Posts { .. } => if s.open_post() is .Some(p) && s.is_film(p) { s.play_post_video(p.id, s.media_at(p)) }
+                    .Made { at } => if !at.is_empty() && s.made_seen() is .Some(m) && m.kind == "video" { s.open_made_video(m, false) }
+                    _ => ()
+                }
+            }
+            if !s.video.is_active() {
+                s.video.pos_sec = sec
+                ctrl.send_reply_ok(id, std.json.encode(JumpReplyJson { sec, playing: false, active: false }))
+                return
+            }
+            match opt_bool(args, "play") {
+                .Some(true) => {
+                    s.on_video(.JumpTo { sec })
+                    s.video.want_playing = true
+                    s.video.playing = true
+                    s.video.sync_play = true
+                    s.video.sync_dirty = true
+                }
+                .Some(false) => s.on_video(.JumpPause { sec })
+                .None => s.on_video(.JumpTo { sec })
+            }
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.send_reply_ok(id, std.json.encode(JumpReplyJson { sec: s.video.pos_sec, playing: s.video.want_playing, active: true }))
+        }
+        "theme" => {
+            let raw = (core.shape.text(args, "theme") ?? core.shape.text(args, "mode") ?? "").trim().lower()
+            if !(raw is "auto" | "night" | "day") {
+                ctrl.send_reply_err(id, "invalid_input", "theme must be auto, night, or day")
+                return
+            }
+            ctrl.theme_mode = raw
+            s.look = palette.studio_look(ctrl.light_override())
+            s.news += 1
+            out.theme_changed = true
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.emit_state(s)
+            ctrl.send_reply_ok(id, std.json.encode(ThemeReplyJson { theme: ctrl.theme_mode.clone() }))
+        }
+        "sidebar" => {
+            let want_toggle = opt_bool(args, "toggle")
+            let want_visible = opt_bool(args, "visible")
+            if want_toggle == .Some(true) || (want_toggle is .None && want_visible is .None) {
+                s.toggle_side()
+            } else if want_visible is .Some(vis) {
+                s.set_sidebar(vis)
+            }
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.emit_state(s)
+            ctrl.send_reply_ok(id, std.json.encode(SidebarReplyJson { sidebar: s.sidebar_visible() }))
+        }
+        "drop" | "open" => {
+            let is_open = method == "open"
+            let candidates = extract_drop_paths(args, is_open)
+            let root = if !ctrl.project.is_empty() { ctrl.project.clone() } else { s.home.project.root.clone() ?? "" }
+            let imported: Vec<str> = []
+            let first_id = ""
+            for p in candidates {
+                if import_one_drop(root, p) is .Some((rel, mid)) {
+                    if first_id.is_empty() { first_id = mid }
+                    imported.push(rel)
+                }
+            }
+            if imported.is_empty() {
+                if is_open {
+                    ctrl.send_reply_ok(id, std.json.encode(DeclinedReplyJson { declined: true, imported: [], page: s.path.clone() }))
+                } else {
+                    ctrl.send_reply_err(id, "invalid_input", "No valid local media files imported")
+                }
+                return
+            }
+            let next_page = "/made/$first_id"
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Go { to: next_page.clone() }, mut cmds)
+            // Navigation commands are display-only inside block RPC handling.
+            let _ = cmds.len()
+            s.made_now.list = .None
+            // Remove any prior tombstoned entry for the newly imported asset id.
+            let _ = s.made_now.gone.remove(first_id)
+            if !s.asks.contains(.MadeList) { s.asks.push(.MadeList) }
+            let one_ask = Ask.MadeOne { id: first_id }
+            if !s.asks.contains(one_ask) { s.asks.push(one_ask) }
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.emit_state(s)
+            ctrl.send_reply_ok(id, std.json.encode(DropReplyJson { imported, page: next_page }))
+        }
+        "redraw" => {
+            RexSurface.force_redraw()
+            s.news += 1
+            out.force_draw = true
+            out.force_emit = true
+            ctrl.send_reply_ok(id, std.json.encode(RedrawReplyJson { ok: true }))
+        }
+        _ => ctrl.send_reply_err(id, "not_found", "Unknown method: $method")
+    }
+}
+
+/// Processes one decoded JSON control line (and any attached `SCM_RIGHTS` FD).
+/// `on_hook(.Swap { after: false })` runs before swapping/closing the stream FD; `after: true` runs after.
+pub fn RexBlockCtrl.handle_line(
+    mut ctrl: RexBlockCtrl,
+    line: str,
+    attached_fd: i32,
+    mut s: Studio,
+    mut scene: ui.Scene<Msg>,
+    pane_size: RexSize,
+    palette: RexPalette,
+    on_hook: |CtrlHook, mut Studio, mut ui.Scene<Msg>| -> FrameSnap,
+) -> CtrlOutcome needs { RexSurface, RexWire, ground.hash.CommonCrypto, ground.text.Icu, server.near.Near, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out = CtrlOutcome {}
+    let msg = ground.js.or_null(line)
+    let kind = core.shape.said(msg, "type")
+    if kind != "attach" && attached_fd >= 0 {
+        RexWire.close_fd(attached_fd)
+    }
+    match kind {
+        "attach" => {
+            s.clear_block_prompts()
+            let seq = opt_u64(msg, "seq") ?? 0
+            if attached_fd < 0 {
+                if seq > 0 { ctrl.send_line("{\"type\":\"attached\",\"seq\":$seq,\"ok\":false}") }
+                return out
+            }
+            let cols = std.num.max<u64>(1, opt_u64(msg, "cols") ?? 80)
+            let rows = std.num.max<u64>(1, opt_u64(msg, "rows") ?? 24)
+            let cell_w = opt_u64(msg, "cell_w") ?? 0
+            let cell_h = opt_u64(msg, "cell_h") ?? 0
+            // Swap hooks return an empty FrameSnap.
+            let _ = on_hook(.Swap { after: false }, mut s, mut scene)
+            let ok = RexSurface.attach_stream(attached_fd, cols, rows, cell_w, cell_h)
+            if !ok {
+                RexWire.close_fd(attached_fd)
+            }
+            // Re-arm host stream FD wakes after swap.
+            let _ = on_hook(.Swap { after: true }, mut s, mut scene)
+            if ok {
+                out.resized = true
+                out.force_draw = true
+                out.force_emit = true
+                ctrl.emit_state(s, true)
+            }
+            if seq > 0 {
+                let ok_str = if ok { "true" } else { "false" }
+                ctrl.send_line("{\"type\":\"attached\",\"seq\":$seq,\"ok\":$ok_str}")
+            }
+        }
+        "detach" => {
+            s.pause_video()
+            s.clear_block_prompts()
+            // Swap hooks return an empty FrameSnap.
+            let _ = on_hook(.Swap { after: false }, mut s, mut scene)
+            RexSurface.detach_stream()
+            let _ = on_hook(.Swap { after: true }, mut s, mut scene)
+            ctrl.emit_detached()
+            out.detached = true
+        }
+        "close" => {
+            out.should_close = true
+        }
+        "call" => {
+            let id = opt_u64(msg, "id") ?? 0
+            let method = core.shape.said(msg, "method")
+            let args = core.shape.child(msg, "args")
+            ctrl.handle_call(id, method, args, mut s, mut scene, pane_size, palette, mut out, on_hook)
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Drains all pending control messages from `ctrl_fd` without blocking.
+pub fn RexBlockCtrl.pump(
+    mut ctrl: RexBlockCtrl,
+    mut s: Studio,
+    mut scene: ui.Scene<Msg>,
+    pane_size: RexSize,
+    palette: RexPalette,
+    on_hook: |CtrlHook, mut Studio, mut ui.Scene<Msg>| -> FrameSnap,
+) -> CtrlOutcome needs { RexSurface, RexWire, ground.hash.CommonCrypto, ground.text.Icu, server.near.Near, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let total = CtrlOutcome {}
+    if !ctrl.active || ctrl.fd < 0 { return total }
+    let buf = Vec.zeroed_u8(65_536)
+    let fd_box: [i32; 1] = [-1]
+    for _ in 0..32 {
+        fd_box[0] = -1
+        let n = RexWire.recv_ctrl(ctrl.fd, mut buf.slice_mut(0, 65_536), mut fd_box)
+        if n == 0 { break }
+        if n < 0 {
+            total.should_close = true
+            break
+        }
+        let line = std.text.from_utf8_lossy(buf[0..n.to_u64()])
+        let step = ctrl.handle_line(line, fd_box[0], mut s, mut scene, pane_size, palette, on_hook)
+        if step.should_close { total.should_close = true; break }
+        if step.resized { total.resized = true }
+        if step.detached { total.detached = true }
+        if step.force_draw { total.force_draw = true }
+        if step.force_emit { total.force_emit = true }
+        if step.theme_changed { total.theme_changed = true }
+    }
+    total
+}

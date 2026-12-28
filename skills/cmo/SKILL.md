@@ -5,6 +5,7 @@ allowed-tools:
   - Bash(mktg *)
   - Bash(curl *)
   - Bash(jq *)
+  - Bash(rex block *)
 ---
 
 # /cmo: run the marketing
@@ -31,6 +32,21 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 **They write to you there.** `mktg cmo listen --as <you> --json` hears and answers them. **An answer to them comes before any other work.** Go on waiting, or follow the whole time: `rules/talk.md`.
 
 **They see there what you made.** `mktg show <file> --as <you> --json` for each page, picture and video, and again after every change. When faults come back, they have not seen it: put those right first. What a page needs stands in its file or beside it: scripts from other sites do not run there, pictures and fonts from an https address do.
+
+## Live Studio block in Rex
+
+When Marketing Studio is open as a native Rex custom block (`com.moiz.mktg.studio`), you can read, direct, play, spotlight, and visually verify what is on screen directly:
+
+1. Find the block ID: `rex block list --json` and pick the entry whose flavor is `com.moiz.mktg.studio`.
+2. Drive it with `rex block call -b <id> <verb> '<json>'`:
+   - `screen '{}'` reads the live UI tree, active post, queue counts, video state, highlight, and viewport (read-only, zero secrets).
+   - `navigate '{"page":"review"}'` or `'{"post":21,"sidebar":false}'` switches pages or posts live.
+   - `video '{"action":"loop","index":1,"sec":4,"end_sec":8,"rate":1.0,"play":true}'` controls inline video (`play`, `pause`, `toggle`, `seek`, `loop`, `clear_loop`, `stats`, `media`, `show_stats`).
+   - `highlight '{"post":21,"target":"hook","note":"CMO: Check the 0:04-0:08 hook on the 9:16 Reel","sec":4,"end_sec":8,"duration_ms":10000}'` spotlights a post and draws a temporary presenter callout pill (`'{"clear":true}'` dismisses it).
+   - `drop '{"items":[{"path":"/abs/path/clip.mp4"}]}'` imports local media into the project and opens it.
+   - `snapshot '{"name":"review-check.png"}'` writes the live framebuffer to a PNG under `/tmp` so you can visually verify rendered frames, copy, and layout.
+   - `sidebar '{"visible":false}'` and `theme '{"theme":"night"}'` adjust chrome and theme (`auto`, `night`, `day`).
+3. **Human-only gate:** Approvals, publishing, sending, spending, deleting, and disconnecting are never exposed over block RPC. Use `highlight`, `video`, and `snapshot` to present and verify work; only the person clicks Yes.
 
 ## The loop
 
