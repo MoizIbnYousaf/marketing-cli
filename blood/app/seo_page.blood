@@ -2,8 +2,10 @@
 /// site, the links and the others.
 namespace studio
 
-const SEO_PARTS: [(str, str); 5] = [("", "Searches"), ("site", "Site"), ("links", "Links"), ("others", "Others"), ("setup", "Setup")]
+const SEO_PARTS: [(str, str); 6] = [("", "Searches"), ("site", "Site"), ("local", "Local"), ("links", "Links"), ("others", "Others"), ("setup", "Setup")]
 const EXPORT_PAGE: str = "https://search.google.com/search-console/performance/search-analytics"
+/// Fixed row height for virtualized keyword cannibalization rows.
+pub const CANNIBAL_ROW: f32 = 76.0
 
 /// The section an address names, or the first.
 priv fn seo_part(at: str) -> str { if SEO_PARTS.any({ p => p.0 == at }) { at.clone() } else { "" } }
@@ -14,8 +16,15 @@ pub fn search_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side:
     v.col("seo", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if has_sections {
             bar(s, mut v, has_side) { mut v =>
-                let stops = if s.seo is .Some(now) { now.stops() } else { 0 }
-                sections(mut v, s.look, [Section { name: name.clone(), to: if to.is_empty() { "/seo" } else { "/seo/$to" }, is_here: here == to, count: if to == "site" && stops > 0 { "$stops" } else { "" }, is_wrong: true } for (to, name) in SEO_PARTS])
+                let stops = if s.seo is .Some(now) { now.stops() + now.regressions.len() } else { 0 }
+                let local_badge = if s.seo is .Some(now) && now.local is .Some(g) { local_solv_text(g.top3_percent) } else { "" }
+                sections(mut v, s.look, [Section {
+                    name: name.clone()
+                    to: if to.is_empty() { "/seo" } else { "/seo/$to" }
+                    is_here: here == to
+                    count: if to == "site" && stops > 0 { "$stops" } else if to == "local" { local_badge.clone() } else { "" }
+                    is_wrong: to == "site"
+                } for (to, name) in SEO_PARTS])
                 v.space()
             }
         }
@@ -25,6 +34,7 @@ pub fn search_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side:
                 if now.site is .None { seo_welcome(s, mut v, column) } else {
                     match here {
                         "site" => site_part(s, mut v, now, column)
+                        "local" => local_part(s, mut v, now, column)
                         "links" => links_part(s, mut v, now, column)
                         "others" => others_part(s, mut v, now, column)
                         "setup" => seo_setup(s, mut v, now, column)
@@ -50,12 +60,22 @@ pub fn Studio.seo_lists(s: Studio, at: str) -> Vec<Tall> {
     let here = seo_part(at)
     let way = ["seo", "search-$here", "middle", "column"]
     match here {
-        "" => [tall(way, ["places"], "seo-places", TWO_LINES), tall(way, ["places"], "seo-waiting", TWO_LINES), tall(way, ["near"], "seo-near", TWO_LINES), tall(way, ["found"], "seo-found", TWO_LINES), tall(way, ["ideas"], "seo-ideas-list", TWO_LINES)]
+        "" => [
+            tall(way, ["places"], "seo-places", TWO_LINES)
+            tall(way, ["places"], "seo-waiting", TWO_LINES)
+            tall(way, ["near"], "seo-near", TWO_LINES)
+            tall(way, ["opportunities"], "seo-opportunities", TWO_LINES)
+            tall(way, ["cannibal"], "seo-cannibal", CANNIBAL_ROW)
+            tall(way, ["found"], "seo-found", TWO_LINES)
+            tall(way, ["ideas"], "seo-ideas-list", TWO_LINES)
+        ]
         "site" => {
             let .Some(now) = s.seo else { return [] }
-            let .Some(health) = now.health else { return [] }
             let out: Vec<Tall> = []
-            for f in health.faults { if f.pages.len() > MANY && s.opened.contains("fault-${f.id}") { out.push(tall(way, ["faults", f.level.clone(), "fault-${f.id}", "in"], "pages-${f.id}", PAGE_LINE)) } }
+            if now.health is .Some(health) {
+                for f in health.faults { if f.pages.len() > MANY && s.opened.contains("fault-${f.id}") { out.push(tall(way, ["faults", f.level.clone(), "fault-${f.id}", "in"], "pages-${f.id}", PAGE_LINE)) } }
+            }
+            if now.pages.len() > 0 { out.push(tall(way, ["pages"], "seo-pages", PAGE_ROW)) }
             out
         }
         "links" => [tall(way, ["from"], "seo-links", TWO_LINES)]
@@ -92,12 +112,123 @@ priv fn searches_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let look = s.look
     top_with(mut v, look, [quiet(look, now.about())], now.better.say, if now.better.why.is_empty() { [] } else { [quiet(look, ended(now.better.why))] }, .Nothing, room)
     clicks(s, mut v, now, room)
+    if now.alerts.len() > 0 { search_alerts_strip(mut v, look, now.alerts, room) }
     seo_goes_on(s, mut v, now, room)
     if now.checking is .None { seo_next(s, mut v, now, room - 38.0) }
     where_you_come_up(s, mut v, now, room)
     if now.near.len() > 0 { almost_there(s, mut v, now, room) }
+    if now.opportunities.len() > 0 { search_opportunities(s, mut v, now, room) }
+    if now.cannibal.len() > 0 { keyword_cannibal(s, mut v, now, room) }
     found_for(s, mut v, now, room)
     worth_going_after(s, mut v, now, room)
+}
+
+/// 2-day hysteresis search change badge strip (Decline / Win / Recovered).
+priv fn search_alerts_strip(mut v: ui.View<Msg>, look: Look, alerts: Vec<SeoAlertRow>, room: f32) {
+    let is_day = look.light == .Day
+    in_column(mut v, "search-alerts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..std.num.min(alerts.len(), 6) {
+            let a = alerts[i]
+            let is_decline = a.kind == "decline"
+            let is_win = a.kind == "win" || a.kind == "recovered"
+            let pill_bg = if is_decline {
+                hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D })
+            } else if is_win {
+                hex(if is_day { 0xDCFCE7 } else { 0x133022 })
+            } else { look.softer }
+            let pill_ink = if is_decline { look.bad } else if is_win { look.up } else { look.ink_2 }
+            let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
+            let badge_text = "${a.kind_label()} ${a.delta_label()}"
+            let state_text = if a.state.is_empty() { "" } else { capital(a.state) }
+            in_column(mut v, "alert-$i", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                v.describe(0u8, "$badge_text${if state_text.is_empty() { "" } else { ", $state_text" }}: ${a.summary}")
+                in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    in_row(mut v, "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                        words(mut v, "is", badge_text, STRONG, 12.0, pill_ink)
+                    }
+                    if !state_text.is_empty() { words(mut v, "state", state_text, TEXT, 12.0, look.ink_3) }
+                }
+                if !a.summary.trim().is_empty() { flow(mut v, "summary", [quiet(look, a.summary.trim())], std.f32.max(60.0, room - 28.0), 13.0, LINE) }
+            }
+        }
+    }
+}
+
+/// Prioritized Search Opportunities card with 0..100 score bar, position, impressions, business value, and URL.
+priv fn search_opportunities(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    part(mut v, look, "opportunities", "Search opportunities", [quiet(look, "Striking-distance pages ranked by demand, business value, and reachability.")], .Nothing, room) { mut v =>
+        many_rows(s, mut v, "seo-opportunities", now.opportunities.len(), FIRST, TWO_LINES) { mut v, i =>
+            an_opportunity(mut v, look, now.opportunities[i], i, room)
+        }
+    }
+}
+
+priv fn an_opportunity(mut v: ui.View<Msg>, look: Look, one: SeoOpportunityRow, idx: u64, room: f32) {
+    let score = std.num.min(one.score, 100)
+    let is_small = v.vp().w <= SMALL
+    let score_col_w: f32 = if is_small { 72.0 } else { 96.0 }
+    let track_w: f32 = score_col_w
+    let left_w = std.f32.max(60.0, room - score_col_w - row_gap(v))
+    let label = if !one.query.trim().is_empty() { one.query.trim().clone() } else { path_of(one.url) }
+    let pos_text = if std.f64.is_finite(one.position) && one.position > 0.0 { "Pos ${std.text.fmt_f64_fixed(std.f64.min(one.position, 999.9), 1)}" } else { "Pos --" }
+    let meta: Vec<str> = [pos_text, "${much(one.impressions)} impr"]
+    if std.f64.is_finite(one.business_value) && one.business_value > 0.0 { meta.push("Value ${much(one.business_value)}") }
+    let path = path_of(one.url)
+    if !path.is_empty() && path != label { meta.push(path) }
+    let note = std.text.join(meta, " · ")
+    let bar_ink = if score >= 75 { look.up } else if score >= 45 { look.ink } else { look.off_ink }
+
+    row(mut v, look, "opp-$idx") { mut v =>
+        v.describe(0u8, "$label, score $score of 100, $note")
+        named_away(mut v, look, LeadsTo { name: label.clone(), to: one.url.clone() }, LeadsTo { name: note.clone() }, left_w)
+        in_column(mut v, "score", ui.Box { w: .Fixed(score_col_w), h: .Hug, gap: 4.0, align: .End }) { mut v =>
+            in_row(mut v, "num", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
+                words(mut v, "val", "$score", STRONG, 13.5, bar_ink)
+                words(mut v, "of", "/100", TEXT, 11.0, look.ink_3)
+            }
+            in_row(mut v, "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 3.0, clip_children: true }), w: .Fixed(track_w), h: .Fixed(6.0) }) { mut v =>
+                v.decorative()
+                let fill_w = track_w * (score.to_f32() / 100.0)
+                if fill_w > 0.0 { v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(bar_ink), radius: 3.0 }), w: .Fixed(std.f32.max(3.0, fill_w)), h: .Fill }) }
+            }
+        }
+    }
+}
+
+/// Keyword Cannibalization card showing query, primary URL vs competing count, split impressions, and consolidation action.
+priv fn keyword_cannibal(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    part(mut v, look, "cannibal", "Keyword cannibalization", [quiet(look, "Queries where multiple URLs on your site split impressions and ranking signals.")], .Nothing, room) { mut v =>
+        many_rows(s, mut v, "seo-cannibal", now.cannibal.len(), FIRST, CANNIBAL_ROW) { mut v, i =>
+            a_cannibal(mut v, look, now.cannibal[i], i, room)
+        }
+    }
+}
+
+priv fn a_cannibal(mut v: ui.View<Msg>, look: Look, one: SeoCannibalRow, idx: u64, room: f32) {
+    let split = "${much(one.split_impressions)} split impr"
+    let badge_w = std.f32.min(room * 0.48, v.measure_text(split, ui.Font.sized(12.0, STRONG)) + 18.0)
+    let title_w = std.f32.max(60.0, room - badge_w - 10.0)
+    let urls_line = "${path_of(one.primary_url)} vs ${many(one.competing_count, "competing URL")}"
+    let action_line = if one.action.trim().is_empty() { "Consolidate competing URLs into the primary page." } else { one.action.trim().clone() }
+    let pill_bg = hex(if look.light == .Day { 0xFEF3C7 } else { 0x332712 })
+    let pill_ink = hex(if look.light == .Day { 0x92400E } else { 0xFBBF24 })
+
+    in_column(mut v, "cannibal-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.describe(0u8, "${one.query}, $split, $urls_line. $action_line")
+        in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: CANNIBAL_ROW - 1.0, gap: 2.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                cut(mut v, "query", one.query, title_w, STRONG, 14.0, look.ink)
+                in_row(mut v, "split", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    words(mut v, "is", fitted(mut v, split, std.f32.max(20.0, badge_w - 16.0), STRONG, 12.0), STRONG, 12.0, pill_ink)
+                }
+            }
+            one_line(mut v, "urls") { mut v => away(mut v, "primary", urls_line, one.primary_url, room, TEXT, 13.0, look.ink_2) }
+            one_line(mut v, "action") { mut v => cut(mut v, "is", action_line, room, TEXT, 12.5, look.ink_3) }
+        }
+        line(mut v, "under", look)
+    }
 }
 
 /// The days it compares: grey before, black now.

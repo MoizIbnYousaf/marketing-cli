@@ -3,8 +3,11 @@
 namespace studio
 
 const LEVELS: [(str, str); 3] = [("stops", "Fix first"), ("hurts", "Costs you visitors"), ("tidy", "Later")]
+const PAGE_FILTERS: [(str, str); 5] = [("all", "All"), ("errors", "Errors"), ("slow", "Slow"), ("js", "JS Gaps"), ("noindex", "Noindex")]
 /// A page under a fault.
 pub const PAGE_LINE: f32 = 32.6
+/// Fixed row height for virtualized Per-Page Inspector rows.
+pub const PAGE_ROW: f32 = 58.0
 
 pub fn site_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let look = s.look
@@ -12,11 +15,14 @@ pub fn site_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let again: Side = if now.checking is .Some(_) { .Nothing } else { .Do { act: s.check_site(if now.health is .Some(_) { "Check again" } else { "Check your site" }, false) } }
     let Option.Some(health) = now.health else {
         top_with(mut v, look, about, "Not checked yet", [quiet(look, "Studio reads your pages the way Google does and says what is wrong with each. It is free.")], again, room)
+        if now.regressions.len() > 0 { regression_banner(mut v, look, now.regressions, room) }
         seo_goes_on(s, mut v, now, room)
+        if now.pages.len() > 0 { crawled_pages_part(s, mut v, now, room) }
         return
     }
     let n = health.faults.len()
     top_with(mut v, look, about, if n == 0 { "Nothing is wrong" } else { "${many(n, "thing")} to fix" }, [quiet(look, health.said(s.clock))], again, room)
+    if now.regressions.len() > 0 { regression_banner(mut v, look, now.regressions, room) }
     seo_goes_on(s, mut v, now, room)
     part(mut v, look, "faults", "", [], .Nothing, room) { mut v =>
         for (id, name) in LEVELS {
@@ -27,6 +33,200 @@ pub fn site_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
                 up_to_many(s, mut v, "faults-$id", here.len()) { mut v, i => a_fault(s, mut v, now, health.faults[here[i]], room) }
             }
         }
+    }
+    crawled_pages_part(s, mut v, now, room)
+}
+
+/// Crisp accent warning bar at the top of the Site tab when scope-matched regressions are detected.
+priv fn regression_banner(mut v: ui.View<Msg>, look: Look, regressions: Vec<SeoRegressionRow>, room: f32) {
+    let is_day = look.light == .Day
+    let has_stops = regressions.any({ r => r.severity == "stops" })
+    let accent = if has_stops { look.bad } else { hex(WAIT) }
+    let bg = if has_stops {
+        hex(if is_day { 0xFEF2F2 } else { 0x291517 })
+    } else {
+        hex(if is_day { 0xFFFBEB } else { 0x292011 })
+    }
+    let border = if has_stops {
+        hex(if is_day { 0xFECACA } else { 0x5B2428 })
+    } else {
+        hex(if is_day { 0xFDE68A } else { 0x5A4318 })
+    }
+    let inner = std.f32.max(80.0, room - 36.0)
+    let heading = "${many(regressions.len(), "audit regression")} since last check"
+
+    v.spacer("before-regressions", .Fill, .Fixed(16.0))
+    in_row(mut v, "regressions", ui.Box { style: v.style(ui.Style { bg: .Some(bg), border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true }), w: .Fill, h: .Hug }) { mut v =>
+        v.describe(0u8, heading)
+        v.rect("stripe", ui.Box { style: v.style(ui.Style { bg: .Some(accent) }), w: .Fixed(4.0), h: .Fill })
+        in_column(mut v, "body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+            in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                words(mut v, "title", heading, STRONG, 14.0, accent)
+            }
+            for i in 0..regressions.len() {
+                let r = regressions[i]
+                let is_stop = r.severity == "stops"
+                let pill_ink = if is_stop { look.bad } else { hex(if is_day { 0x92400E } else { 0xFBBF24 }) }
+                let pill_bg = if is_stop {
+                    hex(if is_day { 0xFEE2E2 } else { 0x3E1B1F })
+                } else {
+                    hex(if is_day { 0xFEF3C7 } else { 0x3A2C13 })
+                }
+                let kind_tag = "${r.kind_label()} (${count(r.count)})"
+                in_column(mut v, "reg-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    in_row(mut v, "tag", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        words(mut v, "is", kind_tag, STRONG, 11.5, pill_ink)
+                    }
+                    if !r.summary.trim().is_empty() { flow(mut v, "sum", [Bit { text: r.summary.trim(), ink: look.ink }], inner, 13.0, LINE) }
+                }
+            }
+        }
+    }
+}
+
+priv fn page_filter_counts(pages: [SeoPageRow]) -> Vec<(str, str, u64)> {
+    let out: Vec<(str, str, u64)> = []
+    for (key, label) in PAGE_FILTERS {
+        let cnt: u64 = if key == "all" { pages.len() } else {
+            let n: u64 = 0
+            for p in pages { if p.matches_filter(key) { n += 1 } }
+            n
+        }
+        out.push((key.clone(), label.clone(), cnt))
+    }
+    out
+}
+
+/// Virtualized Per-Page Inspector table with toggleable filters and rendered CWV audit trigger.
+priv fn crawled_pages_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let cwv_count = now.pages.count({ p => !p.cwv_label().is_empty() })
+    let js_count = now.pages.count({ p => p.js_gap })
+    let note_text = if now.pages.len() > 0 {
+        let out = "${many(now.pages.len(), "page")} crawled"
+        if cwv_count > 0 { out.push(" · ${many(cwv_count, "page")} with CWV") }
+        if js_count > 0 { out.push(" · ${many(js_count, "JS gap")}") }
+        "$out."
+    } else {
+        "Run a rendered CWV audit to inspect per-page LCP, CLS, schema types, and JavaScript rendering gaps."
+    }
+    let audit_side: Side = if now.checking is .Some(_) { .Nothing } else {
+        .Do { act: s.do_act("cwv-audit", "Run rendered CWV audit", false, seo_action(ACTION_CWV_AUDIT, "seo.health", "{\"render\":true}")) }
+    }
+    let active = s.seo_page_filter()
+    let filter_counts = if now.pages.len() > 0 { page_filter_counts(now.pages) } else { [] }
+    let matched = if now.pages.len() > 0 { now.filtered_page_indices(active) } else { [] }
+
+    part(mut v, look, "pages", "Crawled pages", [quiet(look, note_text)], audit_side, room) { mut v =>
+        if now.pages.len() == 0 { return }
+        let wides: Vec<f32> = []
+        for (_, label, cnt) in filter_counts {
+            let text = if cnt > 0 { "$label ($cnt)" } else { label.clone() }
+            wides.push(20.0 + v.measure_text(text, ui.Font.sized(12.5, STRONG)))
+        }
+        wrapped(mut v, "page-filters", wides, 6.0, 6.0, room) { mut v, i =>
+            let (key, label, cnt) = filter_counts[i]
+            let is_on = key == active
+            let text = if cnt > 0 { "$label ($cnt)" } else { label.clone() }
+            let pill = v.style(ui.Style {
+                radius: 8.0
+                bg: if is_on { .Some(look.softer) } else { .None }
+                hover_bg: .Some(if is_on { look.softer } else { look.soft })
+                border: .Some(if is_on { look.line_strong } else { look.line })
+                border_w: 1.0
+            })
+            in_row(mut v, "filter-$key", ui.Box { style: pill, w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.Choose { what: PAGE_FILTER_KEY, text: key.clone() })
+                v.describe(if is_on { ui.SELECTED } else { 0u8 }, "Filter pages: $text")
+                words(mut v, "is", text, if is_on { STRONG } else { TEXT }, 12.5, if is_on { look.ink } else { look.ink_2 })
+            }
+        }
+
+        if matched.is_empty() {
+            paragraph(mut v, "none-matched", "No crawled pages match this filter.", look.ink_3)
+            return
+        }
+        many_rows(s, mut v, "seo-pages", matched.len(), FIRST, PAGE_ROW) { mut v, i =>
+            a_crawled_page(mut v, look, now.pages[matched[i]], i, room)
+        }
+    }
+}
+
+priv fn a_crawled_page(mut v: ui.View<Msg>, look: Look, p: SeoPageRow, idx: u64, room: f32) {
+    let is_day = look.light == .Day
+    let status_text = if p.status == 0 { "ERR" } else { "${p.status}" }
+    let (st_bg, st_ink) = if p.is_error() {
+        (hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D }), look.bad)
+    } else if p.status >= 200 && p.status < 300 {
+        (hex(if is_day { 0xDCFCE7 } else { 0x133022 }), look.up)
+    } else {
+        (look.softer, look.ink_2)
+    }
+    let cwv = p.cwv_label()
+    let cwv_rate = p.cwv_rating()
+    let (cwv_bg, cwv_ink) = match cwv_rate {
+        "good" => (hex(if is_day { 0xDCFCE7 } else { 0x133022 }), look.up)
+        "warn" => (hex(if is_day { 0xFEF3C7 } else { 0x332712 }), hex(if is_day { 0x92400E } else { 0xFBBF24 }))
+        "bad" => (hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D }), look.bad)
+        _ => (look.softer, look.ink_3)
+    }
+    let show_pills = room >= 380.0
+    let pills_w: f32 = 0.0
+    if show_pills {
+        if !cwv.is_empty() { pills_w += v.measure_text(cwv, ui.Font.sized(11.0, STRONG)) + 20.0 }
+        if p.js_gap { pills_w += v.measure_text("JS gap", ui.Font.sized(11.0, STRONG)) + 20.0 }
+        if !p.indexable { pills_w += v.measure_text("Noindex", ui.Font.sized(11.0, STRONG)) + 20.0 }
+    }
+    let path_w = std.f32.max(60.0, room - 46.0 - pills_w)
+    let path = path_of(p.url)
+
+    let meta: Vec<str> = []
+    if !p.title.trim().is_empty() { meta.push(short_line(p.title.trim(), 46)) }
+    meta.push("${count(p.words)} words")
+    let ttfb = p.ttfb_label()
+    if !ttfb.is_empty() { meta.push("TTFB $ttfb") }
+    if p.schema_types.len() > 0 { meta.push("${p.schema_types.len()} schema") }
+    if p.missing_alt > 0 { meta.push("${p.missing_alt} no alt") }
+    if p.out_links > 0 { meta.push("${p.out_links} links") }
+    if !show_pills {
+        if !cwv.is_empty() { meta.push(cwv.clone()) }
+        if p.js_gap { meta.push("JS gap") }
+        if !p.indexable { meta.push("Noindex") }
+    }
+    let meta_line = std.text.join(meta, " · ")
+
+    in_column(mut v, "crawled-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.describe(0u8, "HTTP $status_text $path, $meta_line${if p.js_gap { ", JS gap" } else { "" }}${if !p.indexable { ", noindex" } else { "" }}${if !cwv.is_empty() { ", $cwv" } else { "" }}")
+        in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: PAGE_ROW - 1.0, gap: 3.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                in_row(mut v, "st", ui.Box { style: v.style(ui.Style { bg: .Some(st_bg), radius: 6.0 }), w: .Fixed(38.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+                    words(mut v, "is", status_text, STRONG, 11.5, st_ink)
+                }
+                away(mut v, "path", path, p.url, path_w, STRONG, 13.5, look.ink)
+                v.space()
+                if show_pills {
+                    if !cwv.is_empty() {
+                        in_row(mut v, "cwv", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(cwv_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            words(mut v, "is", cwv, STRONG, 11.0, cwv_ink)
+                        }
+                    }
+                    if p.js_gap {
+                        let js_bg = hex(if is_day { 0xFEF3C7 } else { 0x332712 })
+                        let js_ink = hex(if is_day { 0x92400E } else { 0xFBBF24 })
+                        in_row(mut v, "js-gap", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(js_bg) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            words(mut v, "is", "JS gap", STRONG, 11.0, js_ink)
+                        }
+                    }
+                    if !p.indexable {
+                        in_row(mut v, "noindex", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            words(mut v, "is", "Noindex", STRONG, 11.0, look.ink_3)
+                        }
+                    }
+                }
+            }
+            one_line(mut v, "meta") { mut v => cut(mut v, "is", meta_line, room, TEXT, 12.5, look.ink_3) }
+        }
+        line(mut v, "under", look)
     }
 }
 
@@ -190,4 +390,50 @@ pub fn seo_setup(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let places = if now.searches.len() == 0 { "" } else if now.prices.places.can { " Looking up your places costs money each time. ${ended(now.prices.places.say)}" } else { " Your places wait for a source." }
     part(mut v, look, "weekly", "Look again each week", [quiet(look, "While Studio is open. Your site is read for free.$places")], .Turn { name: "Look again each week", is_on: now.weekly, msg: .Seo { what: .Weekly { is_on: !now.weekly } } }, room) { _ => }
     part(mut v, look, "sources", "Sources", [quiet(look, "Where the numbers come from, and what they may cost in a month. "), link_to(look, "Open Sources", "/sources")], .Nothing, room) { _ => }
+    indexnow_setup_card(s, mut v, now, room)
+    if now.research_count > 0 {
+        part(mut v, look, "research", "Research log", [quiet(look, "${many(now.research_count, "SEO research note")} recorded in your project workspace.")], .Nothing, room) { _ => }
+    }
+}
+
+/// IndexNow host verification and submission status card on the Setup tab.
+priv fn indexnow_setup_card(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let ix = now.indexnow.clone() ?? SeoIndexNowView { host: host(now.site ?? "") }
+    let display_host = if !ix.host.trim().is_empty() { ix.host.trim().clone() } else { host(now.site ?? "") }
+    let (status_label, sig) = if ix.verified { ("Verified", Signal.Good) }
+        else if ix.configured { ("Pending verification", Signal.Wait) }
+        else { ("Pending setup", Signal.Off) }
+    let submitted = "${many(ix.submitted_count, "URL")} submitted"
+    let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
+    let check_act = seo_action(ACTION_INDEXNOW_CHECK, "seo.indexnow", "{\"action\":\"check\"}")
+    let note = "Notify Bing, Yandex, and Yep immediately when your pages change. Free with a host-verified key file."
+
+    part(mut v, look, "indexnow", "IndexNow", [quiet(look, note)], .Nothing, room) { mut v =>
+        in_column(mut v, "card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+            v.describe(0u8, "IndexNow $status_label for $display_host, $submitted")
+            if room >= 380.0 {
+                in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    in_row(mut v, "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                        dot(mut v, look, sig)
+                        words(mut v, "lbl", status_label, STRONG, 14.0, look.ink)
+                    }
+                    v.space()
+                    words(mut v, "submitted", submitted, TEXT, 13.0, look.ink_3)
+                }
+            } else {
+                in_row(mut v, "status", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    dot(mut v, look, sig)
+                    words(mut v, "lbl", status_label, STRONG, 14.0, look.ink)
+                }
+                words(mut v, "submitted", submitted, TEXT, 13.0, look.ink_3)
+            }
+            if !display_host.is_empty() {
+                one_line(mut v, "host") { mut v => cut(mut v, "is", "Host: $display_host", std.f32.max(60.0, room - 32.0), TEXT, 13.0, look.ink_3) }
+            }
+            in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                do_button(s, mut v, "indexnow-check", "Check IndexNow", false, check_act)
+            }
+        }
+    }
 }
