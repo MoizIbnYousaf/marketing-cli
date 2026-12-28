@@ -55,7 +55,7 @@ priv fn spoken(s: Studio, wide: f32, high: f32) -> Vec<str> {
 }
 
 /// What the person decided about Search and the questions for AI, as a Studio keeps it.
-pub struct OnShelf { searches: Vec<str> = [], others: Vec<str> = [], site: str = "", country: str = "US", weekly: bool = false, dropped: Vec<str> = [], checks: u64 = 0, asked: Vec<ToAsk> = [], agreed: Option<Vec<str>> = .None, rivals: Vec<(str, str)> = [], saved: Vec<(str, str, str)> = [], paid: Vec<str> = [], looks: u64 = 0, refusing: Option<str> = .None }
+pub struct OnShelf { searches: Vec<str> = [], others: Vec<str> = [], site: str = "", country: str = "US", weekly: bool = false, dropped: Vec<str> = [], checks: u64 = 0, asked: Vec<ToAsk> = [], agreed: Option<Vec<str>> = .None, rivals: Vec<(str, str)> = [], saved: Vec<(str, str, str)> = [], paid: Vec<str> = [], looks: u64 = 0, actions: Vec<(str, str)> = [], refusing: Option<str> = .None }
 
 pub service Shelf {
     fn has() -> OnShelf
@@ -93,6 +93,7 @@ pub layer OnTheShelf: Shelf, Hand {
                     .Weekly { is_on } => k.weekly = is_on
                     .Follow { name, domain } => k.rivals.push((name.clone(), domain.clone()))
                 }
+                .TakeBack { action, input, .. } => k.actions.push((action.clone(), input.clone()))
                 _ => return .Some(.No { why: "That is not for this page" })
             }
             .Some(.Kept { problem: .None })
@@ -316,7 +317,8 @@ test "ten thousand rows in every list cost no more than those in sight, and each
 
 test "Search draws for any answer, section and width" {
     verify.property(seed: 53, trials: 160) { mut t =>
-        let s = search(["/seo", "/seo/site", "/seo/links", "/seo/others", "/seo/setup", "/seo/x"][t.pick(6)])
+        let s = search(["/seo", "/seo/site", "/seo/local", "/seo/links", "/seo/others", "/seo/setup", "/seo/x"][t.pick(7)])
+        s.look = look(if t.pick(2) == 0 { .Day } else { .Night })
         let odd = ODD[t.pick(16)].clone()
         let much = [0.0f64, -4.0, 0.5, 41.0, 1e18, 1e300, 1.0 / 0.0, 0.0 / 0.0][t.pick(8)]
         let when = MOMENTS[t.pick(6)].clone()
@@ -344,6 +346,19 @@ test "Search draws for any answer, section and width" {
             all.countries = [odd.clone(), "US"]
             let _ = all.in_plan.insert("near/$odd", odd.clone())
             all.prices = Prices { places: Price { can: t.pick(2) == 0, say: odd.clone() }, ..now.prices.clone() }
+            let reg_kind = ["newly-broken-internal-link", "new-server-error", "mass-accidental-noindex", odd.clone()][t.pick(4)].clone()
+            let reg_sev = ["stops", "hurts"][t.pick(2)].clone()
+            let alert_kind = ["decline", "win", "recovered", odd.clone()][t.pick(4)].clone()
+            let alert_state = ["watching", "pending", "active", "recovering"][t.pick(4)].clone()
+            let pin_band = ["1-3", "4-5", "6-7", "8-10", "11-15", "16-20", "21+", odd.clone()][t.pick(8)].clone()
+            all.pages = [SeoPageRow { url: odd.clone(), status: [0u16, 200, 301, 404, 500][t.pick(5)], title: odd.clone(), words: t.pick(2000), ttfb_ms: t.pick(4000), depth: if t.pick(2) == 0 { .None } else { .Some(t.pick(8)) }, indexable: t.pick(2) == 0, schema_types: [odd.clone()], missing_alt: t.pick(5), out_links: t.pick(20), lcp_ms: some, cls: some, js_gap: t.pick(2) == 0 } for _ in 0..t.pick(4)]
+            all.regressions = [SeoRegressionRow { kind: reg_kind.clone(), severity: reg_sev.clone(), summary: odd.clone(), count: t.pick(50) } for _ in 0..t.pick(3)]
+            all.opportunities = [SeoOpportunityRow { url: odd.clone(), query: odd.clone(), position: much, impressions: much, business_value: much, score: t.pick(120) } for _ in 0..t.pick(4)]
+            all.cannibal = [SeoCannibalRow { query: odd.clone(), primary_url: odd.clone(), competing_count: t.pick(10), split_impressions: much, action: odd.clone() } for _ in 0..t.pick(4)]
+            all.alerts = [SeoAlertRow { kind: alert_kind.clone(), state: alert_state.clone(), delta_pct: much, summary: odd.clone() } for _ in 0..t.pick(3)]
+            all.local = if t.pick(3) == 0 { .None } else { .Some(SeoLocalGridView { keyword: odd.clone(), grid_size: [0u64, 3, 5, 7, 12][t.pick(5)], top3_percent: much, average_rank: some, found: t.pick(30), total: t.pick(49), points: [SeoLocalPointView { row: t.pick(7), col: t.pick(7), rank: if t.pick(2) == 0 { .None } else { .Some(t.pick(25)) }, band: pin_band.clone(), top_competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } } for _ in 0..t.pick(6)] }) }
+            all.indexnow = if t.pick(3) == 0 { .None } else { .Some(SeoIndexNowView { configured: t.pick(2) == 0, verified: t.pick(2) == 0, host: odd.clone(), submitted_count: t.pick(500) }) }
+            all.research_count = t.pick(20)
             s.seo = .Some(all)
         }
         s.opened.insert("fault-$odd")
@@ -352,4 +367,167 @@ test "Search draws for any answer, section and width" {
         if t.pick(3) == 0 { on(mut s, .More { of: "country", at: ui.Id.none() }, mut ui.Cmds.new<Msg>()) }
         drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
     }
+}
+
+const SEO_V013_RICH: str = """
+{"ok":true,"data":{"site":"https://www.harbor.example/","country":"US","searches":["coffee beans"],"others":["bigroaster.example"],"weekly":false,
+"health":{"at":"2026-12-22T10:43:32.265Z","read":24,"fine":20,"faults":[
+{"id":"dead-link","level":"stops","what":"Links that lead nowhere","why":"Somebody gets an error.","fix":"Point each link to the right address.","pages":[{"address":"https://harbor.example/blog/old-menu","more":"from /blog"}]}],
+"before":{"at":"2026-12-15T10:43:32.265Z","fixed":2,"fresh":1},"stopped":null,"closed":1},
+"found":{"at":"2026-12-22T10:43:32.264Z","source":"Search Console","counted":true,"total":42,"days":[{"on":"2026-10-27","clicks":6},{"on":"2026-10-28","clicks":9}],
+"rows":[{"words":"harbor coffee","place":1.2,"shown":480,"clicks":210,"volume":null}]},
+"near":[],"ideas":[],"planned":null,"places":[],"links":null,"linksBefore":null,"sides":null,"inPlan":{},
+"better":{"say":"Better than before","why":"404 clicks","days":1},"next":null,
+"prices":{"found":{"can":true,"say":"Up to 2 cents"},"ideas":{"can":true,"say":"Up to 2 cents"},"places":{"can":true,"say":"Up to 3 cents"},"links":{"can":false,"say":"Connect treg"},"others":{"can":true,"say":"Up to 14 cents"}},
+"checking":null,"trouble":null,"countries":["US","DE"],
+"pages":[
+  {"url":"https://harbor.example/","status":200,"title":"Harbor Coffee Home","words":640,"ttfb_ms":180,"depth":0,"indexable":true,"schema_types":["Organization","WebSite"],"missing_alt":0,"out_links":12,"lcp_ms":1420.0,"cls":0.03,"js_gap":false},
+  {"url":"https://harbor.example/shop","status":200,"title":"Single Origin Shop","words":420,"ttfb_ms":2100,"depth":1,"indexable":true,"schema_types":["Product"],"missing_alt":2,"out_links":8,"lcp_ms":3850.0,"cls":0.18,"js_gap":true},
+  {"url":"https://harbor.example/checkout-old","status":500,"title":"Server Error","words":12,"ttfb_ms":950,"depth":2,"indexable":true,"schema_types":[],"missing_alt":0,"out_links":0,"lcp_ms":null,"cls":null,"js_gap":false},
+  {"url":"https://harbor.example/staging","status":200,"title":"Staging Preview","words":300,"ttfb_ms":210,"depth":null,"indexable":false,"schema_types":[],"missing_alt":0,"out_links":1,"lcp_ms":null,"cls":null,"js_gap":false}
+],
+"regressions":[
+  {"kind":"newly-broken-internal-link","severity":"stops","summary":"2 internal links broke since last crawl","count":2},
+  {"kind":"new-server-error","severity":"stops","summary":"/checkout-old now returns HTTP 500","count":1},
+  {"kind":"mass-accidental-noindex","severity":"stops","summary":"12% of pages flipped to noindex","count":6}
+],
+"opportunities":[
+  {"url":"https://harbor.example/beans","query":"single origin coffee beans","position":6.4,"impressions":4200,"business_value":850.0,"score":88},
+  {"url":"https://harbor.example/cold-brew","query":"cold brew concentrate","position":11.2,"impressions":1900,"business_value":320.0,"score":62}
+],
+"cannibal":[
+  {"query":"coffee subscription","primary_url":"https://harbor.example/subscribe","competing_count":2,"split_impressions":1450,"action":"Consolidate /blog/coffee-sub into /subscribe with a 301 redirect"}
+],
+"alerts":[
+  {"kind":"decline","state":"active","delta_pct":-32.5,"summary":"Rolling 7-day clicks fell 32.5% for 2 consecutive days"},
+  {"kind":"win","state":"watching","delta_pct":41.0,"summary":"Beat all 3 prior rolling weeks"}
+],
+"local":{"keyword":"coffee roaster portland","grid_size":3,"top3_percent":66.7,"average_rank":2.8,"found":8,"total":9,"points":[
+  {"row":0,"col":0,"rank":2,"band":"1-3","top_competitor":"Bigroaster"},
+  {"row":1,"col":1,"rank":1,"band":"1-3","top_competitor":"Bigroaster"},
+  {"row":2,"col":2,"rank":null,"band":"21+","top_competitor":"Mill & Moon"}
+]},
+"indexnow":{"configured":true,"verified":true,"host":"harbor.example","submitted_count":18},
+"research_count":7}}
+"""
+
+test "GET /api/seo decodes both legacy omitted payloads and full v0.13 additive payloads" {
+    // Legacy payload without any v0.13 fields defaults cleanly.
+    let legacy = search("/seo")
+    let .Some(old) = legacy.seo else { assert false; return }
+    assert old.pages.is_empty() && old.regressions.is_empty() && old.opportunities.is_empty() && old.cannibal.is_empty() && old.alerts.is_empty()
+    assert old.local is .None && old.indexnow is .None && old.research_count == 0
+
+    // Full v0.13 payload decodes every additive field accurately.
+    let rich = read_of("/seo", .Seo, 200, SEO_V013_RICH)
+    let .Some(now) = rich.seo else { assert false; return }
+    assert now.pages.len() == 4 && now.pages[0].status == 200 && now.pages[0].schema_types == ["Organization", "WebSite"] && now.pages[0].lcp_ms == .Some(1420.0) && now.pages[0].cls == .Some(0.03)
+    assert now.pages[1].js_gap && now.pages[2].is_error() && !now.pages[3].indexable && now.pages[3].depth is .None
+    assert now.regressions.len() == 3 && now.regressions[0].kind_label() == "Broken internal links" && now.regressions[2].kind_label() == "Mass noindex"
+    assert now.opportunities.len() == 2 && now.opportunities[0].score == 88 && now.opportunities[0].query == "single origin coffee beans"
+    assert now.cannibal.len() == 1 && now.cannibal[0].competing_count == 2 && now.cannibal[0].split_impressions == 1450.0
+    assert now.alerts.len() == 2 && now.alerts[0].delta_label() == "-32.5%" && now.alerts[1].delta_label() == "+41%"
+    let .Some(loc) = now.local else { assert false; return }
+    assert loc.grid_size == 3 && loc.found == 8 && loc.total == 9 && loc.points.len() == 3
+    let .Some(ix) = now.indexnow else { assert false; return }
+    assert ix.configured && ix.verified && ix.host == "harbor.example" && ix.submitted_count == 18 && now.research_count == 7
+}
+
+test "Site tab renders regression banner, filters crawled pages, and dispatches rendered CWV audit" {
+    provide { OnTheShelf } {
+        for theme in [Light.Day, Light.Night] {
+            let s = read_of("/seo/site", .Seo, 200, SEO_V013_RICH)
+            s.look = look(theme)
+            s.home.has_posts = true
+            for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
+            let said = all_said(s, 1280.0)
+            assert said.contains("3 audit regressions since last check")
+            assert said.contains("Broken internal links (2)") && said.contains("New 5xx errors (1)") && said.contains("Mass noindex (6)")
+            assert said.contains("Crawled pages") && said.contains("LCP 1.4s · CLS 0.03") && said.contains("JS gap") && said.contains("2 schema")
+        }
+
+        let s = read_of("/seo/site", .Seo, 200, SEO_V013_RICH)
+        s.home.has_posts = true
+        let t = opened(s, 1280.0, 2_400.0)
+        let filter_row = under(seo_column("site"), ["pages", "page-filters"]).index(0)
+        // Filter to Errors only -> shows Server Error row, hides Single Origin Shop row.
+        press_on(mut t, mut s, filter_row.child("filter-errors"))?
+        assert s.seo_page_filter() == "errors"
+        let err_said = all_said(s, 1280.0)
+        assert err_said.contains("Server Error") && !err_said.contains("Single Origin Shop")
+        // Filter to JS Gaps -> shows Single Origin Shop row, hides Server Error row.
+        shows(mut t, s)
+        press_on(mut t, mut s, filter_row.child("filter-js"))?
+        assert s.seo_page_filter() == "js"
+        let js_said = all_said(s, 1280.0)
+        assert js_said.contains("Single Origin Shop") && !js_said.contains("Server Error")
+        // Filter to Noindex -> shows Staging Preview row, hides Single Origin Shop row.
+        shows(mut t, s)
+        press_on(mut t, mut s, filter_row.child("filter-noindex"))?
+        let noindex_said = all_said(s, 1280.0)
+        assert noindex_said.contains("Staging Preview") && !noindex_said.contains("Single Origin Shop")
+
+        // Trigger "Run rendered CWV audit" -> dispatches seo.health with {"render":true}.
+        shows(mut t, s)
+        press_on(mut t, mut s, under(seo_column("site"), ["pages", "head", "line", "cwv-audit"]))?
+        s.hand_over()
+        assert Shelf.has().actions.contains(("seo.health", "{\"render\":true}"))
+    }
+}
+
+test "Searches tab renders hysteresis alerts, search opportunities, and keyword cannibalization cleanly" {
+    for theme in [Light.Day, Light.Night] {
+        let s = read_of("/seo", .Seo, 200, SEO_V013_RICH)
+        s.look = look(theme)
+        s.home.has_posts = true
+        s.set_sidebar(false)
+        for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
+        let said = all_said(s, 1280.0)
+        assert said.contains("Decline -32.5%") && said.contains("Win +41%")
+        assert said.contains("Search opportunities") && said.contains("single origin coffee beans") && said.contains("88") && said.contains("Value 850")
+        assert said.contains("Keyword cannibalization") && said.contains("coffee subscription") && said.contains("2 competing URLs") && said.contains("1,450 split impr")
+    }
+}
+
+test "Setup tab shows IndexNow verification status and triggers seo.indexnow check" {
+    provide { OnTheShelf } {
+        for theme in [Light.Day, Light.Night] {
+            let s = read_of("/seo/setup", .Seo, 200, SEO_V013_RICH)
+            s.look = look(theme)
+            s.home.has_posts = true
+            for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
+            let said = all_said(s, 1280.0)
+            assert said.contains("IndexNow") && said.contains("Verified") && said.contains("18 URLs submitted") && said.contains("harbor.example") && said.contains("7 SEO research notes")
+        }
+
+        // Pending verification state.
+        let pending = read_of("/seo/setup", .Seo, 200, SEO_V013_RICH.replace("\"verified\":true", "\"verified\":false"))
+        assert all_said(pending, 1280.0).contains("Pending verification")
+
+        // Clicking "Check IndexNow" dispatches seo.indexnow check cleanly.
+        let s = read_of("/seo/setup", .Seo, 200, SEO_V013_RICH)
+        s.home.has_posts = true
+        let t = opened(s, 1280.0, 1_600.0)
+        press_on(mut t, mut s, under(seo_column("setup"), ["indexnow", "card", "do", "indexnow-check"]))?
+        s.hand_over()
+        assert Shelf.has().actions.contains(("seo.indexnow", "{\"action\":\"check\"}"))
+    }
+}
+
+test "ten thousand crawled pages virtualize smoothly on the Site tab" {
+    let s = read_of("/seo/site", .Seo, 200, SEO_V013_RICH)
+    s.home.has_posts = true
+    let .Some(now) = s.seo else { assert false; return }
+    let all = now.clone()
+    all.pages = [SeoPageRow { url: "https://harbor.example/page-$i", status: 200, title: "Page $i", words: 400, ttfb_ms: 150, indexable: true } for i in 0..10_000]
+    s.seo = .Some(all)
+    s.opened.insert("seo-pages")
+    let t = opened(s, 1280.0, 860.0)
+    assert t.node_count() < 6_000
+    let rows = under(seo_column("site"), ["pages", "seo-pages", "rows"])
+    assert t.rect_of(under(rows, ["at-5000"])) is .None
+    hand_to(mut t, mut s, .Wheel { x: 700.0, y: 500.0, dy: 5_000.0 * PAGE_ROW })
+    s.look_along(t)
+    shows(mut t, s)
+    assert t.rect_of(under(rows, ["at-5000"])) is .Some(_) && t.node_count() < 6_000
 }

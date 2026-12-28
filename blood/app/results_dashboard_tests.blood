@@ -200,3 +200,13 @@ test "an observed zero is shown even when there has been no engagement" {
     assert t.contains("Engagement") && t.contains("Search clicks: 0")
     assert !t.contains("No click data yet") && !t.contains("No readings")
 }
+
+test "results dashboard renders optional Open-SEO discovery signals cleanly in Day and Night" {
+    let body = DASH_EMPTY.replace("\"followerSeries\":[]", "\"discovery\":{\"regressions\":2,\"opportunities\":5,\"localSolv\":72.5},\"followerSeries\":[]")
+    for theme in [Light.Day, Light.Night] {
+        let s = dash_studio(body, theme, "Harbor Coffee")
+        for w in [320.0f32, 740.0, 1280.0] { assert drawn(s, w) == 1 }
+        let said = all_said(s, 1280.0)
+        assert said.contains("2 regressions") && said.contains("Local SoLV 72.5%") && said.contains("5 opportunities")
+    }
+}

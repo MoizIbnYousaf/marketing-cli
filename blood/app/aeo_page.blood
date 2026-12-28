@@ -53,7 +53,11 @@ pub fn Studio.aeo_lists(s: Studio, at: str) -> Vec<Tall> {
         "" => [tall(way, ["strangers"], "aeo-strangers", TWO_LINES)]
         "pages" => [tall(way, ["readers"], "aeo-readers", TWO_LINES), tall(way, ["cited"], "aeo-cited", TWO_LINES)]
         "setup" => [tall(way, ["rivals"], "aeo-rivals", TWO_LINES)]
-        "questions" => [tall(way, [id.clone()], "aeo-$id", TWO_LINES) for (id, _) in STAGES]
+        "questions" => {
+            let out = [tall(way, [id.clone()], "aeo-$id", TWO_LINES) for (id, _) in STAGES]
+            out.push(tall(way, ["fanout"], "aeo-fanout", TWO_LINES))
+            out
+        }
         "fixes" => []
         _ => if s.answers is .Some(all) { [tall(way, [answer_key(a)], said_key(a), OPEN_LINE) for a in all.answers if s.opened.contains(said_key(a))] } else { [] }
     }
@@ -102,9 +106,58 @@ priv fn who_they_pick(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, 
         if check.left > 0.0 && now.busy is .None { note[0].text.push(" "); note.push(link_to(look, "${of_many(check.left, "answer", "answers")} missing", "/aeo/questions")) }
     }
     top_with(mut v, look, [quiet(look, agreed.about())], now.headline(), note, .Nothing, room)
+    if now.trend is .Some(tr) { aeo_trend_strip(mut v, look, tr, room) }
     aeo_goes_on(s, mut v, now, room)
     if now.busy is .None { standing_out(mut v, look, "next") { mut v => aeo_next(s, mut v, now, agreed, room - 38.0) } }
     the_others(s, mut v, now, room)
+}
+
+/// Matched-cell 90% coverage trend pill. Strictly suppresses delta numbers unless `status == "comparable"`.
+priv fn aeo_trend_strip(mut v: ui.View<Msg>, look: Look, tr: AeoTrendView, room: f32) {
+    let pill = tr.pill_text()
+    if pill.is_empty() { return }
+    let is_day = look.light == .Day
+    let is_comp = tr.is_comparable()
+    let delta = tr.headline_delta()
+    let (pill_bg, pill_ink) = if is_comp {
+        if delta is .Some(d) && d > 0.0005 {
+            (hex(if is_day { 0xDCFCE7 } else { 0x133022 }), look.up)
+        } else if delta is .Some(d) && d < -0.0005 {
+            (hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D }), look.bad)
+        } else {
+            (look.softer, look.ink_2)
+        }
+    } else if tr.status == "incomplete" {
+        (hex(if is_day { 0xFEF3C7 } else { 0x332712 }), hex(if is_day { 0x92400E } else { 0xFBBF24 }))
+    } else {
+        (look.softer, look.ink_3)
+    }
+
+    let detail = if is_comp {
+        let parts: Vec<str> = []
+        if tr.recommended_delta is .Some(d) && std.f64.is_finite(d) { parts.push("Recommended ${format_trend_delta(d)}") }
+        if tr.named_delta is .Some(d) && std.f64.is_finite(d) { parts.push("Named ${format_trend_delta(d)}") }
+        if tr.cited_delta is .Some(d) && std.f64.is_finite(d) { parts.push("Cited ${format_trend_delta(d)}") }
+        let suffix = "${many(tr.matched_cells, "matched cell")} · ${tr.coverage_pct()}% coverage"
+        if parts.len() > 0 { "${std.text.join(parts, " · ")} · $suffix" } else { suffix }
+    } else if tr.status == "incomplete" {
+        "${tr.coverage_pct()}% matched (${many(tr.matched_cells, "cell")}). Deltas hidden below 90% coverage."
+    } else if tr.status == "scope_changed" {
+        "Questions, engines, or country changed since the prior check."
+    } else {
+        "Baseline recorded for matched-cell trends."
+    }
+
+    in_column(mut v, "aeo-trend", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, "Trend: $pill. $detail")
+        in_row(mut v, "pill-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            in_row(mut v, "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                words(mut v, "is", pill, STRONG, 12.5, pill_ink)
+            }
+            if is_comp { words(mut v, "lbl", "Matched-cell trend", TEXT, 12.5, look.ink_3) }
+        }
+        flow(mut v, "detail", [quiet(look, detail)], room, 13.0, LINE)
+    }
 }
 
 /// The one next step.
@@ -251,12 +304,18 @@ priv fn the_others(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
         }
     }
     let mixed: Vec<Bit> = if score.repeated.of > 0.0 { [quiet(look, "The same question can get another answer. ${much(score.repeated.mixed)} of ${of_many(score.repeated.of, "question", "questions")} asked again named you only some of the time.")] } else { [] }
+    let has_claude = score.engines.any({ e => e.engine == "claude" }) || (if now.program.agreed is .Some(a) { a.engines.contains("claude") } else { false })
+    if now.claude_auto && has_claude {
+        if mixed.len() > 0 { mixed[0].text.push(" Claude runs automatically alongside the other engines.") }
+        else { mixed.push(quiet(look, "Claude runs automatically alongside the other engines.")) }
+    }
     part(mut v, look, "engines", "By engine", mixed, .Nothing, room) { mut v =>
         in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
             for i in 0..std.num.min(score.engines.len(), MANY) {
                 let one = score.engines[i]
                 let change: Option<Change> = if !is_read && then is .Some(c) { c.of_engine(one.engine) } else { .None }
-                part_of(mut v, look, "engine-$i", ShareOf { name: engine_name(one.engine), of: if is_read { one.recommended } else { one.named }, is_mine: true, change }, room)
+                let auto_badge = if one.engine == "claude" && now.claude_auto { "Auto" } else { "" }
+                part_of(mut v, look, "engine-$i", ShareOf { name: engine_name(one.engine), of: if is_read { one.recommended } else { one.named }, is_mine: true, change, badge: auto_badge }, room)
             }
         }
     }
@@ -289,7 +348,7 @@ priv fn a_stranger(s: Studio, mut v: ui.View<Msg>, one: Stranger, room: f32) {
 }
 
 /// One of the bars.
-priv struct ShareOf { name: str, note: str = "", of: Count, is_mine: bool, change: Option<Change> = .None }
+priv struct ShareOf { name: str, note: str = "", of: Count, is_mine: bool, change: Option<Change> = .None, badge: str = "" }
 
 priv fn Change.says(c: Change) -> str {
     let how = match c.is { "up" => "Up", "down" => "Down", "too few" => "Too few to say", _ => "No real change" }
@@ -304,12 +363,23 @@ priv fn part_of(mut v: ui.View<Msg>, look: Look, key: str, one: ShareOf, room: f
     let ink = if one.change is .Some(c) { match c.is { "up" => look.up, "down" => look.bad, _ => look.ink_3 } } else { look.ink_3 }
     let numbers = std.f32.max(v.measure_text(number, ui.Font.sized(14.0, STRONG)), v.measure_text(changed, ui.Font.sized(13.0, TEXT))) + 1.0
     let number_wide: f32 = if is_small { std.f32.min(numbers, room * 0.6) } else { 150.0 }
-    let name_wide: f32 = if is_small { room - 16.0 - number_wide } else { 200.0 }
-    let across = if is_small { room } else { room - 200.0 - 150.0 - 32.0 }
+    let name_wide: f32 = if is_small { std.f32.max(40.0, room - 16.0 - number_wide) } else { 200.0 }
+    let across = if is_small { room } else { std.f32.max(40.0, room - 200.0 - 150.0 - 32.0) }
     in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
         in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
             in_column(mut v, "name", ui.Box { w: .Fixed(name_wide), h: .Hug }) { mut v =>
-                strong(mut v, "is", one.name, look.ink)
+                if !one.badge.is_empty() {
+                    let badge_bg = hex(if look.light == .Day { 0xDCFCE7 } else { 0x133022 })
+                    let badge_w = v.measure_text(one.badge, ui.Font.sized(11.0, STRONG)) + 14.0
+                    in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        cut(mut v, "is", one.name, std.f32.max(24.0, name_wide - badge_w - 6.0), STRONG, 14.0, look.ink)
+                        in_row(mut v, "badge", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(badge_bg) }), w: .Hug, h: .Fixed(19.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                            words(mut v, "is", one.badge, STRONG, 11.0, look.up)
+                        }
+                    }
+                } else {
+                    strong(mut v, "is", one.name, look.ink)
+                }
                 if !one.note.is_empty() { flow(mut v, "note", [quiet(look, one.note)], name_wide, 13.0, LINE) }
             }
             if !is_small { track_between(mut v, look, one.of, across, one.is_mine) }

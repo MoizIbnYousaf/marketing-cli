@@ -33,6 +33,95 @@ pub struct Seo {
     countries: Vec<str> = []
     /// The searches that nobody has looked up yet. Counted once, when it comes.
     waiting: Vec<str> = []
+    /// Open-SEO + rendered crawl additive payload fields (all default cleanly when omitted).
+    pages: Vec<SeoPageRow> = []
+    regressions: Vec<SeoRegressionRow> = []
+    opportunities: Vec<SeoOpportunityRow> = []
+    cannibal: Vec<SeoCannibalRow> = []
+    alerts: Vec<SeoAlertRow> = []
+    local: Option<SeoLocalGridView> = .None
+    indexnow: Option<SeoIndexNowView> = .None
+    @std.Json(rename: "research_count") research_count: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SeoPageRow {
+    url: str = ""
+    status: u16 = 0
+    title: str = ""
+    words: u64 = 0
+    ttfb_ms: u64 = 0
+    depth: Option<u64> = .None
+    indexable: bool = true
+    schema_types: Vec<str> = []
+    missing_alt: u64 = 0
+    out_links: u64 = 0
+    lcp_ms: Option<f64> = .None
+    cls: Option<f64> = .None
+    js_gap: bool = false
+}
+
+@derive(std.Json)
+pub struct SeoRegressionRow {
+    kind: str = ""
+    severity: str = ""
+    summary: str = ""
+    count: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SeoOpportunityRow {
+    url: str = ""
+    query: str = ""
+    position: f64 = 0.0
+    impressions: f64 = 0.0
+    business_value: f64 = 0.0
+    score: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SeoCannibalRow {
+    query: str = ""
+    primary_url: str = ""
+    competing_count: u64 = 0
+    split_impressions: f64 = 0.0
+    action: str = ""
+}
+
+@derive(std.Json)
+pub struct SeoAlertRow {
+    kind: str = ""
+    state: str = ""
+    delta_pct: f64 = 0.0
+    summary: str = ""
+}
+
+@derive(std.Json)
+pub struct SeoLocalGridView {
+    keyword: str = ""
+    grid_size: u64 = 0
+    top3_percent: f64 = 0.0
+    average_rank: Option<f64> = .None
+    found: u64 = 0
+    total: u64 = 0
+    points: Vec<SeoLocalPointView> = []
+}
+
+@derive(std.Json)
+pub struct SeoLocalPointView {
+    row: u64 = 0
+    col: u64 = 0
+    rank: Option<u64> = .None
+    band: str = "21+"
+    top_competitor: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SeoIndexNowView {
+    configured: bool = false
+    verified: bool = false
+    host: str = ""
+    submitted_count: u64 = 0
 }
 
 @derive(std.Json)
@@ -174,6 +263,110 @@ pub const SITE_FIELD: str = "seo-site"
 pub const FOLLOW_FIELD: str = "seo-follow"
 pub const BESIDE_FIELD: str = "seo-beside"
 pub const IDEAS_FIELD: str = "seo-ideas"
+pub const PAGE_FILTER_KEY: str = "seo-page-filter"
+pub const LOCAL_PIN_KEY: str = "seo-local-pin"
+pub const ACTION_CWV_AUDIT: i64 = -101
+pub const ACTION_INDEXNOW_CHECK: i64 = -102
+
+/// Dispatches an Open-SEO server action through Studio's existing action transport without colliding with activity row IDs.
+pub fn seo_action(line: i64, action: str, input: str) -> Decision { .TakeBack { line, action: action.clone(), input: input.clone() } }
+
+/// True when a crawled page returned an HTTP error or failed to connect.
+pub fn SeoPageRow.is_error(p: SeoPageRow) -> bool { p.status == 0 || p.status >= 400 }
+
+/// True when raw TTFB exceeds 1.5s or rendered LCP exceeds 2.5s.
+pub fn SeoPageRow.is_slow(p: SeoPageRow) -> bool {
+    p.ttfb_ms > 1_500 || (if p.lcp_ms is .Some(lcp) { std.f64.is_finite(lcp) && lcp > 2_500.0 } else { false })
+}
+
+/// Filter predicates for the Per-Page Inspector table: "all", "errors", "slow", "js", "noindex".
+pub fn SeoPageRow.matches_filter(p: SeoPageRow, filter: str) -> bool {
+    match filter {
+        "errors" => p.is_error()
+        "slow" => p.is_slow()
+        "js" => p.js_gap
+        "noindex" => !p.indexable
+        _ => true
+    }
+}
+
+/// Active Per-Page Inspector filter stored in Studio UI state.
+pub fn Studio.seo_page_filter(s: Studio) -> str {
+    let f = s.typed.lookup(PAGE_FILTER_KEY) ?? "all"
+    if f is "all" | "errors" | "slow" | "js" | "noindex" { f } else { "all" }
+}
+
+/// Indices into `now.pages` matching `filter`.
+pub fn Seo.filtered_page_indices(now: Seo, filter: str) -> Vec<u64> {
+    [i for i in 0..now.pages.len() if now.pages[i].matches_filter(filter)]
+}
+
+/// Compact TTFB string such as "180ms" or "2.1s". Empty when zero.
+pub fn SeoPageRow.ttfb_label(p: SeoPageRow) -> str {
+    if p.ttfb_ms == 0 { "" }
+    else if p.ttfb_ms < 1_000 { "${p.ttfb_ms}ms" }
+    else { "${std.text.fmt_f64_fixed(p.ttfb_ms.to_f64() / 1_000.0, 1)}s" }
+}
+
+/// Compact CWV pill text when rendered LCP or CLS measurements are present.
+pub fn SeoPageRow.cwv_label(p: SeoPageRow) -> str {
+    let parts: Vec<str> = []
+    if p.lcp_ms is .Some(lcp) && std.f64.is_finite(lcp) && lcp >= 0.0 {
+        let clamped = std.f64.min(lcp, 1e9)
+        if clamped >= 1_000.0 { parts.push("LCP ${std.text.fmt_f64_fixed(clamped / 1_000.0, 1)}s") }
+        else { parts.push("LCP ${rounded(clamped)}ms") }
+    }
+    if p.cls is .Some(cls) && std.f64.is_finite(cls) && cls >= 0.0 {
+        parts.push("CLS ${std.text.fmt_f64_fixed(std.f64.min(cls, 99.99), 2)}")
+    }
+    std.text.join(parts, " · ")
+}
+
+/// CWV health rating: "good", "warn", "bad", or "" when no CWV data exists.
+pub fn SeoPageRow.cwv_rating(p: SeoPageRow) -> str {
+    let has = false
+    let bad = false
+    let warn = false
+    if p.lcp_ms is .Some(lcp) && std.f64.is_finite(lcp) && lcp >= 0.0 {
+        has = true
+        if lcp > 4_000.0 { bad = true } else if lcp > 2_500.0 { warn = true }
+    }
+    if p.cls is .Some(cls) && std.f64.is_finite(cls) && cls >= 0.0 {
+        has = true
+        if cls > 0.25 { bad = true } else if cls > 0.10 { warn = true }
+    }
+    if !has { "" } else if bad { "bad" } else if warn { "warn" } else { "good" }
+}
+
+/// Plain-English label for an audit regression kind.
+pub fn SeoRegressionRow.kind_label(r: SeoRegressionRow) -> str {
+    match r.kind {
+        "newly-broken-internal-link" => "Broken internal links"
+        "new-server-error" => "New 5xx errors"
+        "new-missing-title" => "Missing titles"
+        "mass-accidental-noindex" => "Mass noindex"
+        _ => if r.kind.is_empty() { "Audit regression" } else { capital(r.kind.replace("-", " ")) }
+    }
+}
+
+/// Plain-English badge label for a hysteresis search change alert.
+pub fn SeoAlertRow.kind_label(a: SeoAlertRow) -> str {
+    match a.kind {
+        "decline" => "Decline"
+        "win" => "Win"
+        "recovered" => "Recovered"
+        _ => if a.kind.is_empty() { "Alert" } else { capital(a.kind) }
+    }
+}
+
+/// Signed percentage point delta for a hysteresis alert, such as "-32.5%" or "+41%".
+pub fn SeoAlertRow.delta_label(a: SeoAlertRow) -> str {
+    let raw = if std.f64.is_finite(a.delta_pct) { std.f64.clamp(a.delta_pct, -10_000.0, 10_000.0) } else { 0.0 }
+    let rounded_tenth = std.f64.round(raw * 10.0) / 10.0
+    if rounded_tenth > 0.0 { "+${number(rounded_tenth)}%" }
+    else if rounded_tenth < 0.0 { "${number(rounded_tenth)}%" }
+    else { "0%" }
+}
 
 /// What a line that is typed here asks for.
 pub fn seo_line(what: str, text: str) -> Option<SeoDo> {
