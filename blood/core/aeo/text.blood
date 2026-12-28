@@ -33,7 +33,7 @@ pub fn site_of(value: str) -> str needs { ground.text.Icu } {
     out
 }
 
-/// The site itself or anything under it.
+/// The site itself or anything under it (subdomain-aware for regular hosts, path-aware for shared platforms).
 pub fn is_on(url: str, domain: str) -> bool needs { ground.text.Icu } {
     let own = site_of(domain)
     if own.contains("/") { return "${site_of(url)}/".starts_with("$own/") }
@@ -43,14 +43,25 @@ pub fn is_on(url: str, domain: str) -> bool needs { ground.text.Icu } {
 
 // --- Names
 
-/// Links, addresses and "(site.com)" labels are sources, not names.
-const NOT_PROSE: str = r"(?:https?:\/\/|www\.)[^\s<>()[\]]+|(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}|[([]\s*(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s)\]]*)?\s*[)\]]"
+/// Links, email addresses, domain labels, and numeric citation pills are sources, not prose mentions.
+const NOT_PROSE: str = r"(?:https?:\/\/|www\.)[^\s<>()[\]]+|(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}|[([]\s*(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s)\]]*)?\s*[)\]]|\[\s*\d+(?:\s*[-,]\s*\d+)*\s*\]"
 const SENTENCE: str = r"[^.!?\n]+(?:[.!?](?!\s)[^.!?\n]*)*"
 /// A letter with the marks that stand on it, or the parts of one Korean letter.
 const LETTER: str = r"[^\p{M}\u1160-\u11FF][\p{M}\u1160-\u11FF]*|[\p{M}\u1160-\u11FF]+"
 
-/// Blanked at the same length, so places in the text stay true.
+/// Blanked at the same byte length, so byte and UTF-16 character offsets in the original text stay exact.
 priv fn blank(n: u64) -> str { " ".repeat(n) }
+
+/// Masks URLs, emails, and citation pills with equal-length ASCII spaces so `first_mention` offsets remain exact.
+pub fn mask_non_prose(text: str) -> str needs { ground.text.Icu } {
+    let pat = ground.rx.of(NOT_PROSE, "giu")
+    pat.replace_all(text, { m => blank(m.text(text, 0).len()) })
+}
+
+/// Extracts Google AI Mode / AI Overview shopping product cards (`ai_overview_shopping`) into searchable text lines.
+pub fn shopping_cards_text(data: std.json.Value) -> str needs { ground.text.Icu } {
+    core.ai_answers.extract_shopping_cards(data).0
+}
 
 /// Every spelling folded the same way, and each letter still knows where it stood.
 struct Folded { text: str, at: Option<Vec<u64>> }
@@ -166,15 +177,33 @@ priv fn is_mark(words: str, url: str, in_sentence: bool) -> bool needs { ground.
     ground.text.is_digits(label) || (!in_sentence && host_of(label) == host_of(url))
 }
 
-/// The words of an answer without the signs of markdown.
+/// True when Google's AI output repeats the anchor right after the same words, e.g. `Acme[Acme](url)` or
+/// `**Acme**[Acme](url)`.
+priv fn is_repeated_anchor(text: str, link_start: u64, words: str) -> bool needs { ground.text.Icu } {
+    let trimmed = ground.text.trim(words)
+    if trimmed == "" || link_start == 0 { return false }
+    let prefix = ground.rx.of(r"(?:\*\*|__|\*|_|[ \t])+$", "").replace_all(text[0..link_start], { _ => "" })
+    if prefix == "" { return false }
+    ground.rx.of("(?<![\\p{L}\\p{N}])${core.edges.literally(trimmed)}$", "iu").test(prefix)
+}
+
+const BARE_NUMERIC_PILL: str = r"\[\s*\d+(?:\s*[-,]\s*\d+)*\s*\]"
+const BARE_DOMAIN_PILL: str = r"\[\s*(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s\]]*)?\s*\]"
+
+/// The words of an answer without markdown noise, citation pills (`[1]`, `[example.com]`), or repeated link anchors
+/// (`Acme[Acme](url) -> Acme`).
 pub fn plain_text(markdown: str) -> str needs { ground.text.Icu } {
     let a = ground.rx.of(r"!\[[^[\]]*\]\([^)\s]*\)", "g").replace_all(markdown, { _ => "" })
     let b = ground.rx.of(LINK, "g").replace_all(a, { f =>
-        let words = f.text(a, 1)
-        if is_mark(words, f.text(a, 2), core.ai_answers.is_in_sentence(a, if f.at(0) is .Some(span) { span.lo } else { 0 })) { "" } else { words }
+        let (words, start) = (f.text(a, 1), if f.at(0) is .Some(span) { span.lo } else { 0 })
+        if is_mark(words, f.text(a, 2), core.ai_answers.is_in_sentence(a, start)) || is_repeated_anchor(a, start, words) { "" } else { words }
     })
-    let c = ground.rx.of(r"^#{1,6}\s+", "gm").replace_all(ground.rx.of(r"\*\*|__|`", "g").replace_all(b, { _ => "" }), { _ => "" })
+    let b1 = ground.rx.of(BARE_NUMERIC_PILL, "g").replace_all(b, { _ => "" })
+    let b2 = ground.rx.of(BARE_DOMAIN_PILL, "gi").replace_all(b1, { _ => "" })
+    let c = ground.rx.of(r"^#{1,6}\s+", "gm").replace_all(ground.rx.of(r"\*\*|__|`", "g").replace_all(b2, { _ => "" }), { _ => "" })
     let d = ground.rx.of(r"^([^\S\n]*)[*+-]\s+", "gm").replace_all(c, { f => f.text(c, 1) })
     let e = ground.rx.of(r"\\([\\`*_{}[\]()#+\-.!|>~])", "g").replace_all(d, { f => f.text(d, 1) })
-    ground.rx.of(r"(?<![ \t])(?:[ \t]*\n){3,}", "g").replace_all(e, { _ => "\n\n" })
+    let f = ground.rx.of(r"[ \t]{2,}", "g").replace_all(e, { _ => " " })
+    let g = ground.rx.of(r"[ \t]+([.,;:!?])", "g").replace_all(f, { m => m.text(f, 1) })
+    ground.rx.of(r"(?<![ \t])(?:[ \t]*\n){3,}", "g").replace_all(g, { _ => "\n\n" })
 }

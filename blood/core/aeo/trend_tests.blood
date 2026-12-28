@@ -1,0 +1,103 @@
+namespace core.aeo
+
+layer TrendComputer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+priv fn trend_setup() -> Setup {
+    let qs: Vec<Question> = []
+    for i in 1..=10u64 {
+        qs.push(Question { id: "q$i", text: "What is the best specialty coffee roaster option number $i?", stage: .Find, buyer: "buyer" })
+    }
+    // Branded question that must be excluded from matched-cell trend calculations.
+    qs.push(Question { id: "q11", text: "Is Harbor Coffee worth trying?", stage: .Check, buyer: "buyer" })
+    Setup {
+        brand: Brand { name: "Harbor Coffee", domain: "harbor.example" }
+        competitors: [Brand { name: "Roast Lane", domain: "roast.example" }]
+        country: "US"
+        engines: [.ChatGpt]
+        questions: qs
+    }
+}
+
+priv fn ans_ok(named_us: bool, cited_us: bool) -> Answer {
+    Answer {
+        at: "2026-12-01T10:00:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+        sources: if cited_us { [core.ai_answers.Page { url: "https://harbor.example/guide", title: .Some("Harbor") }] } else { [] }
+        names: if named_us { [Seen { name: "Harbor Coffee", at: 0 }] } else { [] }
+        judged: .None
+    }
+}
+
+priv fn ans_state(state: AnswerState) -> Answer {
+    Answer { at: "2026-12-01T10:00:00Z", way: "treg", state, say: .Some("gap"), searched: .None, sources: [], names: [], judged: .None }
+}
+
+priv fn make_run(id: str, country: str, s: Setup, engine: core.sources.Engine, ok_count: u64, named_count: u64, cited_count: u64, include_branded_hit: bool) -> Run {
+    let r = Run { id: id.clone(), country: country.clone(), version: 1, questions: Map.new(), asks: [], answers: Map.new() }
+    for q in s.questions {
+        r.questions.insert(q.id.clone(), q.text.clone())
+        r.asks.push(Key { engine, question: q.id.clone(), sample: 1 }.text())
+    }
+    for i in 1..=10u64 {
+        let key = "${id_of(engine)}/q$i-1"
+        if i <= ok_count {
+            r.answers.insert(key, ans_ok(i <= named_count, i <= cited_count))
+        } else {
+            r.answers.insert(key, ans_state(if i % 2 == 0 { .Failed } else { .None }))
+        }
+    }
+    if include_branded_hit {
+        r.answers.insert("${id_of(engine)}/q11-1", ans_ok(true, true))
+    }
+    r
+}
+
+test "matched-cell trend classifies NoData, NoPrevious, ScopeChanged, Comparable (>=90%), and Incomplete (<90%)" {
+    provide { TrendComputer } {
+        let s = trend_setup()
+
+        // 1. NoData: empty runs list or current run with only branded / failed answers.
+        assert trend_of([], s).status == .NoData
+        let only_failed = make_run("2026-12-01", "US", s, .ChatGpt, 0, 0, 0, true)
+        let no_data = trend_of([only_failed], s)
+        assert no_data.status == .NoData && no_data.named is .None && no_data.cited is .None
+
+        // 2. NoPrevious: single valid run.
+        let r1 = make_run("2026-12-01", "US", s, .ChatGpt, 10, 3, 2, true)
+        let no_prev = trend_of([r1.clone()], s)
+        assert no_prev.status == .NoPrevious && no_prev.current_cells == 10 && no_prev.expected_cells == 10 && no_prev.named is .None
+
+        // 3. Comparable at 100% coverage (10/10 matched non-branded cells; branded q11 excluded!).
+        let r2_full = make_run("2026-12-08", "US", s, .ChatGpt, 10, 7, 5, false)
+        let full = trend_of([r1.clone(), r2_full], s)
+        assert full.status == .Comparable && full.matched_cells == 10 && full.expected_cells == 10 && full.coverage == 1.0
+        assert full.named is .Some(dn) && dn.before == 0.3 && dn.now == 0.7 && dn.delta == 0.4
+        assert full.cited is .Some(dc) && dc.before == 0.2 && dc.now == 0.5 && dc.delta == 0.3
+        assert full.engines.len() == 1 && full.engines[0].engine == .ChatGpt && full.engines[0].named is .Some(en) && en.delta == 0.4
+
+        // 4. Comparable at exact 90% boundary (9/10 cells answered in run 2, 1 failed -> delta ONLY over the 9 matched cells).
+        // In r1, q1..q3 are named (3/9 on matched q1..q9 = 0.3333). In r2_90, q1..q6 are named (6/9 = 0.6667).
+        let r2_90 = make_run("2026-12-08", "US", s, .ChatGpt, 9, 6, 3, false)
+        let boundary = trend_of([r1.clone(), r2_90], s)
+        assert boundary.status == .Comparable && boundary.matched_cells == 9 && boundary.expected_cells == 10 && boundary.coverage == 0.9
+        assert boundary.named is .Some(dn9) && dn9.before == 0.3333 && dn9.now == 0.6667 && dn9.delta == 0.3334
+
+        // 5. Incomplete below 90% (8/10 cells = 80% < 90% -> headline AND per-engine deltas STRICTLY suppressed!).
+        let r2_80 = make_run("2026-12-08", "US", s, .ChatGpt, 8, 8, 8, false)
+        let incomplete = trend_of([r1.clone(), r2_80.clone()], s)
+        assert incomplete.status == .Incomplete && incomplete.matched_cells == 8 && incomplete.expected_cells == 10 && incomplete.coverage == 0.8
+        assert incomplete.named is .None && incomplete.cited is .None && incomplete.recommended is .None
+        assert incomplete.engines.len() == 1 && incomplete.engines[0].named is .None && incomplete.engines[0].cited is .None
+        // compare_runs also carries the Incomplete trend and warns honestly in `say`.
+        let .Some(cmp) = compare_runs([r1.clone(), r2_80], s, []) else { assert false; return }
+        assert cmp.trend is .Some(t) && t.status == .Incomplete && cmp.say.contains("< 90%")
+
+        // 6. ScopeChanged on country mismatch AND on disjoint engines.
+        let r2_gb = make_run("2026-12-08", "GB", s, .ChatGpt, 10, 8, 8, false)
+        let sc_country = trend_of([r1.clone(), r2_gb], s)
+        assert sc_country.status == .ScopeChanged && sc_country.named is .None && sc_country.cited is .None
+
+        let r2_claude = make_run("2026-12-08", "US", s, .Claude, 10, 8, 8, false)
+        let sc_engine = trend_of([r1, r2_claude], s)
+        assert sc_engine.status == .ScopeChanged && sc_engine.named is .None && sc_engine.cited is .None
+    }
+}

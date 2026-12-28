@@ -1,0 +1,96 @@
+namespace core.aeo
+
+layer FanoutComputer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+fn fanout_setup() -> Setup {
+    Setup {
+        brand: Brand { name: "Harbor Coffee", domain: "harbor.example" }
+        competitors: [Brand { name: "Roast Lane", domain: "roast.example" }]
+        country: "US"
+        engines: [.ChatGpt, .Claude]
+        questions: [
+            Question { id: "q1", text: "Best whole bean espresso subscriptions?", stage: .Find, buyer: "home barista" }
+            Question { id: "q2", text: "Top specialty coffee roasters that ship weekly?", stage: .Find, buyer: "home barista" }
+        ]
+    }
+}
+
+test "fan_out_queries persist in run.json, stay backward compatible with legacy runs, and aggregate cleanly" {
+    provide { FanoutComputer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-fanout")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let setup = fanout_setup()
+
+        // 1. Legacy run.json without fan_out_queries decodes cleanly with empty lists.
+        let legacy_json = "{\"schemaVersion\":2,\"id\":\"2026-12-01\",\"country\":\"US\",\"version\":1,\"questions\":{\"q1\":\"Best whole bean espresso subscriptions?\"},\"asks\":[\"chatgpt/q1-1\"],\"answers\":{\"chatgpt/q1-1\":{\"at\":\"2026-12-01T10:00:00Z\",\"way\":\"treg\",\"state\":\"answered\",\"say\":null,\"searched\":true,\"sources\":[],\"names\":[],\"judged\":null}}}"
+        core.project.write_json(root, ".aeo/runs/2026-12-01/run.json", legacy_json)?
+        let loaded_runs = runs_in(root, setup)?
+        assert loaded_runs.len() == 1
+        let .Some(legacy_ans) = loaded_runs[0].answers.lookup("chatgpt/q1-1") else { assert false; return }
+        assert legacy_ans.fan_out_queries.is_empty()
+        let legacy_sum = fanout_summary(loaded_runs[0])
+        assert legacy_sum.answers_with_fanout == 0 && legacy_sum.unique_queries == 0 && legacy_sum.top_queries.is_empty()
+
+        // 2. New run saves fan_out_queries through keep() and persists them into run.json.
+        let run = new_run(setup, 1, loaded_runs, "2026-12-10")
+        let saved = keep(root, run, setup, false, { _ => [
+            Placed {
+                key: "chatgpt/q1-1"
+                answer: NewAnswer {
+                    at: "2026-12-10T10:00:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+                    sources: [], text: "Try Harbor Coffee."
+                    fan_out_queries: ["best espresso subscription 2026", "BEST  espresso subscription 2026", "whole bean coffee delivery"]
+                }
+            }
+            Placed {
+                key: "claude/q1-1"
+                answer: NewAnswer {
+                    at: "2026-12-10T10:01:00Z", way: "dataforseo", state: .Answered, say: .None, searched: .Some(true)
+                    sources: [], text: "Harbor Coffee and Roast Lane."
+                    fan_out_queries: ["Best Espresso Subscription 2026", "specialty coffee roaster reviews"]
+                }
+            }
+            Placed {
+                key: "chatgpt/q2-1"
+                answer: NewAnswer {
+                    at: "2026-12-10T10:02:00Z", way: "treg", state: .Answered, say: .None, searched: .Some(true)
+                    sources: [], text: "Roast Lane ships weekly."
+                    fan_out_queries: ["best espresso subscription 2026", "weekly coffee bean delivery"]
+                }
+            }
+            Placed {
+                key: "claude/q2-1"
+                answer: NewAnswer {
+                    at: "2026-12-10T10:03:00Z", way: "dataforseo", state: .Failed, say: .Some("timeout"), searched: .None
+                    sources: [], text: ""
+                    fan_out_queries: ["ignored failed query"]
+                }
+            }
+        ] })?
+
+        // Reload from disk to verify persistence in run.json.
+        let all_runs = runs_in(root, setup)?
+        assert all_runs.len() == 2
+        let reloaded = all_runs[1]
+        let .Some(a1) = reloaded.answers.lookup("chatgpt/q1-1") else { assert false; return }
+        assert a1.fan_out_queries == ["best espresso subscription 2026", "whole bean coffee delivery"]
+
+        // Aggregate summary: top query appears in 3 answers across q1 and q2 and both engines; failed row ignored.
+        let summary = fanout_summary(reloaded)
+        assert summary.run_id == saved.id && summary.answers_with_fanout == 3 && summary.unique_queries == 4
+        assert summary.top_queries[0].query == "best espresso subscription 2026"
+        assert summary.top_queries[0].count == 3
+        assert summary.top_queries[0].questions == ["q1", "q2"]
+        assert summary.top_queries[0].engines.contains(.ChatGpt) && summary.top_queries[0].engines.contains(.Claude)
+        assert !summary.top_queries.any({ q => q.query == "ignored failed query" })
+
+        // Grouped by question in natural ID order.
+        assert summary.by_question.len() == 2 && summary.by_question[0].question_id == "q1" && summary.by_question[1].question_id == "q2"
+        assert summary.by_question[0].queries[0].query == "best espresso subscription 2026" && summary.by_question[0].queries[0].count == 2
+
+        // Seed keywords helper caps cleanly.
+        let seeds = fanout_seed_keywords(reloaded, 2)
+        assert seeds.len() == 2 && seeds[0] == "best espresso subscription 2026"
+    }
+}

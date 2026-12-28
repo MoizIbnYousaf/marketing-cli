@@ -211,9 +211,9 @@ priv fn ask_one(root: str, run: Run, s: Setup, key: Key, from: Vec<core.sources.
         let is_silent = got.value.text == ""
         .{
             at: got.at.clone(), way: got.source.id(), state: if is_silent { .None } else { .Answered }, say: if is_silent { .Some("${name_of(engine)} showed no answer") } else { .None }
-            searched: got.value.searched, sources: got.value.sources.clone(), text: got.value.text.clone()
+            searched: got.value.searched, sources: got.value.sources.clone(), text: got.value.text.clone(), fan_out_queries: got.value.fan_out_queries.clone()
         }
-    } else if reached is .Some(t) { .{ at: core.now(), way: t.source.id(), state: .Failed, say: .Some(t.say.clone()), searched: .None, sources: [], text: "" } } else {
+    } else if reached is .Some(t) { .{ at: core.now(), way: t.source.id(), state: .Failed, say: .Some(t.say.clone()), searched: .None, sources: [], text: "", fan_out_queries: [] } } else {
         let t = first ?? asked.tried.get_cloned(0) ?? return
         std.sync.Mutex.with(shared, { mut g => g.stop(engine, .{ kind: "${t.source.id()}/${t.state.words()}", say: t.say.clone(), fix: t.fix.clone(), link: t.link.clone() }) })
         return

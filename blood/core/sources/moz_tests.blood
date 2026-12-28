@@ -1,0 +1,86 @@
+namespace core.moz
+
+struct MozStub {
+    bodies: Vec<str> = []
+    headers: Vec<Vec<str>> = []
+    status: u16 = 200
+    response: str = "{}"
+}
+shareable service MozGate {
+    fn see() -> MozStub
+    fn set(s: MozStub)
+}
+layer MozGate.Made: MozGate {
+    let cell: std.sync.Mutex<MozStub> = std.sync.Mutex.new<MozStub>(MozStub {})
+    fn see() -> MozStub { std.sync.Mutex.with(cell, { s => s.clone() }) }
+    fn set(s: MozStub) { std.sync.Mutex.with(cell, { mut now => { now = s.clone() } }) }
+}
+layer Line.MozStub: core.calls.Line needs { MozGate } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let st = MozGate.see()
+        st.bodies.push(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" })
+        st.headers.push(r.headers.clone())
+        MozGate.set(st)
+        ground.web.Answer { status: st.status, headers: [], body: std.bytes.of_str(st.response) }
+    }
+}
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Kept }
+
+test "moz client stays cleanly inactive when MOZ_API_TOKEN is unset" {
+    provide { Computer, MozGate.Made, core.sources.Settings.Of([]) } { provide { Line.MozStub } {
+        assert !configured()?
+        assert ready()? is .No { .. }
+        assert fetch_metrics("harbor.example")? is .NotConfigured { .. }
+        assert list_links("harbor.example")? is .NotConfigured { .. }
+        assert list_linking_domains("harbor.example")? is .NotConfigured { .. }
+        assert MozGate.see().bodies.is_empty()
+    } }
+}
+
+test "moz fetches site metrics, links, and linking domains via JSON-RPC v3 with x-moz-token auth" {
+    let secret = "moz-secret-token-987654321"
+    provide { Computer, MozGate.Made, core.sources.Settings.Of(["MOZ_API_TOKEN=$secret"]) } { provide { Line.MozStub } {
+        assert configured()?
+        assert ready()? is .Yes { .. }
+
+        // 1. data.site.metrics.fetch (spam_score -1 is mapped to .None)
+        let st = MozGate.see()
+        st.status = 200
+        st.response = "{\"jsonrpc\":\"2.0\",\"id\":\"site-metrics\",\"result\":{\"site_metrics\":{\"page\":\"harbor.example\",\"domain_authority\":48,\"page_authority\":39,\"spam_score\":-1,\"root_domains_to_root_domain\":215,\"external_pages_to_root_domain\":1420,\"brand_authority\":52,\"last_crawled\":\"2026-12-20\"}}}"
+        MozGate.set(st)
+        let .Ok(m) = fetch_metrics("harbor.example")? else { assert false; return }
+        assert m.page == "harbor.example" && m.domain_authority == .Some(48.0) && m.page_authority == .Some(39.0)
+        assert m.spam_score is .None && m.root_domains_to_root_domain == .Some(215.0) && m.external_pages_to_root_domain == .Some(1420.0)
+        assert m.brand_authority == .Some(52.0) && m.last_crawled == .Some("2026-12-20")
+        let sent_body = MozGate.see().bodies[0]
+        assert sent_body.contains("\"jsonrpc\":\"2.0\"") && sent_body.contains("\"method\":\"data.site.metrics.fetch\"") && sent_body.contains("\"query\":\"harbor.example\"") && sent_body.contains("\"scope\":\"domain\"")
+        assert MozGate.see().headers[0].any({ h => h == "x-moz-token: $secret" })
+
+        // 2. data.site.link.list
+        let st2 = MozGate.see()
+        st2.response = "{\"jsonrpc\":\"2.0\",\"id\":\"link-list\",\"result\":{\"results\":[{\"source\":{\"page\":\"https://press.example/coffee\",\"domain_authority\":64,\"page_authority\":41,\"spam_score\":3},\"target\":{\"page\":\"https://harbor.example/beans\"},\"anchor_text\":\"Harbor Coffee\",\"nofollow\":false,\"date_first_seen\":\"2026-06-01\"}]}}"
+        MozGate.set(st2)
+        let .Ok(links) = list_links("harbor.example", .Domain, 25)? else { assert false; return }
+        assert links.len() == 1 && links[0].source_url == "https://press.example/coffee" && links[0].target_url == "https://harbor.example/beans"
+        assert links[0].anchor_text == "Harbor Coffee" && links[0].nofollow == .Some(false) && links[0].source_domain_authority == .Some(64.0) && links[0].source_spam_score == .Some(3.0)
+        let shared = links[0].as_search_link()
+        assert shared.from == "https://press.example/coffee" && shared.follow == .Some(true) && shared.since == .Some("2026-06-01")
+        assert MozGate.see().bodies[1].contains("\"method\":\"data.site.link.list\"") && MozGate.see().bodies[1].contains("\"limit\":25")
+
+        // 3. data.site.linking-domain.list
+        let st3 = MozGate.see()
+        st3.response = "{\"jsonrpc\":\"2.0\",\"id\":\"linking-domain-list\",\"result\":{\"results\":[{\"root_domain\":\"press.example\",\"domain_authority\":64,\"spam_score\":2,\"links_to_target\":5,\"root_domains_to_root_domain\":900}]}}"
+        MozGate.set(st3)
+        let .Ok(doms) = list_linking_domains("harbor.example", .Subdomain, 10)? else { assert false; return }
+        assert doms.len() == 1 && doms[0].root_domain == "press.example" && doms[0].domain_authority == .Some(64.0) && doms[0].links_to_target == .Some(5.0)
+        assert MozGate.see().bodies[2].contains("\"method\":\"data.site.linking-domain.list\"") && MozGate.see().bodies[2].contains("\"scope\":\"subdomain\"")
+
+        // 4. JSON-RPC error redacts any echoed secret token via std.Redacted + core.calls.Keys
+        let st4 = MozGate.see()
+        st4.response = "{\"jsonrpc\":\"2.0\",\"id\":\"site-metrics\",\"error\":{\"code\":-32001,\"message\":\"bad token $secret\"}}"
+        MozGate.set(st4)
+        let .Error { code, say } = fetch_metrics("harbor.example")? else { assert false; return }
+        assert code == .Some(-32001) && !say.contains(secret) && say.contains("[hidden]")
+    } }
+}

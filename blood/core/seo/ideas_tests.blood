@@ -1,0 +1,181 @@
+namespace core.seo
+
+struct IdeaCall { url: str, body: str }
+struct IdeaResp { match_url: str, body: str }
+struct IdeaState { queued: Vec<IdeaResp> = [], calls: Vec<IdeaCall> = [] }
+
+shareable service IdeaGate {
+    fn push(match_url: str, body: str)
+    fn next(url: str, body: str) -> str
+    fn calls() -> Vec<IdeaCall>
+}
+layer IdeaGate.Live: IdeaGate {
+    let cell: std.sync.Mutex<IdeaState> = std.sync.Mutex.new<IdeaState>(IdeaState {})
+    fn push(match_url: str, body: str) {
+        std.sync.Mutex.with(cell, { mut st => st.queued.push(IdeaResp { match_url: match_url.clone(), body: body.clone() }) })
+    }
+    fn next(url: str, body: str) -> str {
+        let out = "{\"status_code\":20000,\"tasks\":[{\"status_code\":40501,\"status_message\":\"No Search Results.\",\"cost\":0.01}]}"
+        std.sync.Mutex.with(cell, { mut st =>
+            st.calls.push(IdeaCall { url: url.clone(), body: body.clone() })
+            let hit: Option<u64> = .None
+            for i in 0..st.queued.len() {
+                if hit is .None && url.contains(st.queued[i].match_url) { hit = .Some(i) }
+            }
+            if hit is .Some(idx) {
+                out = st.queued[idx].body.clone()
+                st.queued = [st.queued[j].clone() for j in 0..st.queued.len() if j != idx]
+            }
+        })
+        out
+    }
+    fn calls() -> Vec<IdeaCall> { std.sync.Mutex.with(cell, { st => st.calls.clone() }) }
+}
+layer Line.IdeaStub: core.calls.Line needs { IdeaGate } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(IdeaGate.next(r.url, body)) }
+    }
+}
+
+layer IdeaComputer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Kept, core.sources.Known.Here }
+const DFS_KEY: str = "DATAFORSEO_API_KEY=me@harbor.example:made-up"
+
+fn labs_ok(items_json: str) -> str {
+    "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.012,\"result\":[{\"items\":[$items_json]}]}]}"
+}
+fn kw_item(word: str, vol: u64, kd: u64, intent: str, cpc: str) -> str {
+    "{\"keyword\":\"$word\",\"keyword_info\":{\"search_volume\":$vol,\"cpc\":$cpc},\"keyword_properties\":{\"keyword_difficulty\":$kd},\"search_intent_info\":{\"main_intent\":\"$intent\"}}"
+}
+
+test "auto 50/50 blend interleaves keyword_suggestions and keyword_ideas, falling back to related_keywords only for sparse seeds" {
+    provide { IdeaComputer } {
+        // 1. Pure 50/50 interleaving + dedup + metric enrichment.
+        let s: Vec<core.searches.Search> = [
+            .{ words: "coffee beans", volume: .Some(1000.0), difficulty: .None, intent: .Some("commercial") }
+            .{ words: "coffee beans online", volume: .Some(400.0), difficulty: .Some(25.0) }
+            .{ words: "coffee beans bulk", volume: .Some(300.0), difficulty: .Some(20.0) }
+        ]
+        let i: Vec<core.searches.Search> = [
+            .{ words: "espresso roast", volume: .Some(800.0), difficulty: .Some(30.0) }
+            .{ words: "coffee beans", volume: .Some(1000.0), difficulty: .Some(40.0), cpc: .Some(1.5) }
+            .{ words: "pour over blend", volume: .Some(500.0), difficulty: .Some(15.0) }
+        ]
+        let blended = interleave_keywords(s, i, 10)
+        assert blended.len() == 5
+        assert blended[0].words == "coffee beans" && blended[0].difficulty == .Some(40.0) && blended[0].cpc == .Some(1.5)
+        assert blended[1].words == "espresso roast"
+        assert blended[2].words == "coffee beans online"
+        assert blended[3].words == "coffee beans bulk"
+        assert blended[4].words == "pour over blend"
+
+        // 2. End-to-end rich seed (>= 5 blended): calls keyword_suggestions + keyword_ideas and does NOT call related_keywords.
+        provide { IdeaGate.Live } {
+            let tmp = std.r#test.TempDir.with_prefix("ideas-blend")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = "${tmp.path()}/shop"
+            provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([DFS_KEY]), Line.IdeaStub } {
+                core.sources.set_limit("dataforseo", .Some(2.0), .{ by_person: true })?
+                let _ = change(root, .{ site: .Some("harbor.example"), country: .Some("US") }, false)?
+                IdeaGate.push("keyword_suggestions/live", labs_ok("${kw_item("coffee beans fresh", 900, 20, "commercial", "1.2")},${kw_item("coffee beans organic", 700, 25, "commercial", "1.4")},${kw_item("coffee beans light roast", 500, 15, "commercial", "1.1")}"))
+                IdeaGate.push("keyword_ideas/live", labs_ok("${kw_item("specialty espresso", 800, 30, "commercial", "1.8")},${kw_item("single origin roast", 600, 22, "informational", "0.9")}"))
+                let .Got(found) = find_ideas(root, "coffee beans")? else { assert false; return }
+                assert found.len() == 5
+                let calls = IdeaGate.calls()
+                assert calls.len() == 2
+                assert calls[0].url.contains("keyword_suggestions/live") && calls[1].url.contains("keyword_ideas/live")
+                assert !calls.any({ c => c.url.contains("related_keywords/live") })
+
+                // 3. Sparse seed (< 5 blended): falls back to related_keywords/live.
+                IdeaGate.push("keyword_suggestions/live", labs_ok(kw_item("rare civet brew", 40, 10, "informational", "0.5")))
+                IdeaGate.push("keyword_ideas/live", labs_ok(kw_item("kopi luwak pods", 30, 12, "commercial", "0.7")))
+                IdeaGate.push("related_keywords/live", "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.012,\"result\":[{\"items\":[{\"keyword_data\":${kw_item("artisan rare coffee", 120, 18, "commercial", "0.9")}}]}]}]}")
+                let .Got(sparse) = find_ideas(root, "rare civet")? else { assert false; return }
+                assert sparse.len() == 3 && sparse.any({ x => x.words == "artisan rare coffee" })
+                assert IdeaGate.calls().any({ c => c.url.contains("related_keywords/live") })
+            }
+        }
+    }
+}
+
+test "wildcard search anchors on longest concrete phrase and pushes 4 word-boundary like filters to DataForSEO" {
+    provide { IdeaComputer } {
+        let .Some(wq) = parse_wildcard("best * for dogs") else { assert false; return }
+        assert wq.anchor == "for dogs" && wq.phrases == ["best", "for dogs"] && wq.filter_phrases == ["best"]
+        assert !wq.leading_star && !wq.trailing_star
+        let filters_str = ground.js.compact(wildcard_filters(wq))
+        assert filters_str == "[[\"keyword\",\"like\",\"best\"],\"or\",[\"keyword\",\"like\",\"best %\"],\"or\",[\"keyword\",\"like\",\"% best\"],\"or\",[\"keyword\",\"like\",\"% best %\"]]"
+
+        // Word-boundary + order matching.
+        assert matches_wildcard(wq, "best food for dogs")
+        assert matches_wildcard(wq, "best organic dry food for dogs")
+        assert !matches_wildcard(wq, "bestest food for dogs")
+        assert !matches_wildcard(wq, "for dogs best food")
+        assert !matches_wildcard(wq, "best for dogs")
+
+        // End-to-end wildcard search pushes anchor + 4 like filters before limit truncation and post-filters results.
+        provide { IdeaGate.Live } {
+            let tmp = std.r#test.TempDir.with_prefix("ideas-wild")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = "${tmp.path()}/shop"
+            provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([DFS_KEY]), Line.IdeaStub } {
+                core.sources.set_limit("dataforseo", .Some(2.0), .{ by_person: true })?
+                let _ = change(root, .{ site: .Some("harbor.example"), country: .Some("US") }, false)?
+                IdeaGate.push("keyword_suggestions/live", labs_ok("${kw_item("best food for dogs", 14000, 45, "commercial", "2.1")},${kw_item("best treats for dogs", 6000, 30, "commercial", "1.5")},${kw_item("for dogs best collar", 900, 20, "commercial", "1.0")}"))
+                let .Got(rows) = find_ideas(root, "best * for dogs")? else { assert false; return }
+                assert rows.len() == 2 && rows.any({ r => r.words == "best food for dogs" }) && rows.any({ r => r.words == "best treats for dogs" })
+                assert !rows.any({ r => r.words == "for dogs best collar" })
+                let req = IdeaGate.calls()[0]
+                assert req.url.contains("keyword_suggestions/live")
+                assert req.body.contains("\"keyword\":\"for dogs\"")
+                assert req.body.contains("\"filters\":[[\"keyword\",\"like\",\"best\"],\"or\",[\"keyword\",\"like\",\"best %\"],\"or\",[\"keyword\",\"like\",\"% best\"],\"or\",[\"keyword\",\"like\",\"% best %\"]]")
+            }
+        }
+    }
+}
+
+test "city/region localization preserves national KD/intent, overlays local Ads volume, and explicitly nulls collapsed variants" {
+    provide { IdeaComputer } {
+        let austin = LocalLocation { location_code: 1026201, name: "Austin, Texas", country: "US" }
+        assert validate_local_location(austin)? == "en"
+        assert (try validate_local_location(LocalLocation { location_code: 1026201, name: "Nowhere", country: "ZZ" })) is .Err(_)
+        assert (try validate_local_location(LocalLocation { location_code: 0, name: "Austin", country: "US" })) is .Err(_)
+
+        let national: Vec<core.searches.Search> = [
+            .{ words: "coffee roaster", volume: .Some(22000.0), difficulty: .Some(48.0), intent: .Some("commercial"), cpc: .Some(3.25) }
+            .{ words: "coffee roasters", volume: .Some(18000.0), difficulty: .Some(44.0), intent: .Some("commercial"), cpc: .Some(2.90) }
+            .{ words: "espresso beans", volume: .Some(33000.0), difficulty: .Some(52.0), intent: .Some("transactional"), cpc: .Some(1.85) }
+        ]
+
+        provide { IdeaGate.Live } {
+            let tmp = std.r#test.TempDir.with_prefix("ideas-local")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = "${tmp.path()}/shop"
+            provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of([DFS_KEY]), Line.IdeaStub } {
+                core.sources.set_limit("dataforseo", .Some(2.0), .{ by_person: true })?
+                // Google Ads returns local volume for "coffee roaster" and null volume for "espresso beans",
+                // and COLLAPSES/OMITS "coffee roasters" completely!
+                IdeaGate.push("google_ads/search_volume/live", "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.05,\"result\":[{\"keyword\":\"coffee roaster\",\"search_volume\":720,\"cpc\":4.10,\"competition\":\"MEDIUM\",\"competition_index\":55,\"monthly_searches\":[{\"year\":2026,\"month\":11,\"search_volume\":720}]},{\"keyword\":\"espresso beans\",\"search_volume\":null,\"cpc\":null}]}]}")
+                let .Got(local) = localize_ideas(root, national, austin)? else { assert false; return }
+                assert local.len() == 3
+
+                // 1. Matched keyword gets local volume/cpc/monthly + keeps national KD/intent.
+                assert local[0].words == "coffee roaster" && local[0].volume == .Some(720.0) && local[0].cpc == .Some(4.10)
+                assert local[0].difficulty == .Some(48.0) && local[0].intent == .Some("commercial") && !local[0].collapsed && local[0].monthly.len() == 1
+
+                // 2. Collapsed variant ("coffee roasters") keeps national KD/intent but EXPLICITLY NULLS volume & cpc (NEVER leaks 18000.0 or 2.90!).
+                assert local[1].words == "coffee roasters" && local[1].collapsed
+                assert local[1].volume is .None && local[1].cpc is .None
+                assert local[1].difficulty == .Some(44.0) && local[1].intent == .Some("commercial")
+
+                // 3. Present in Ads with null local volume -> volume is .None (NEVER leaks 33000.0!), not marked collapsed.
+                assert local[2].words == "espresso beans" && !local[2].collapsed
+                assert local[2].volume is .None && local[2].cpc is .None && local[2].difficulty == .Some(52.0)
+
+                // Verify request sent city location_code 1026201 (not country 2840).
+                assert IdeaGate.calls()[0].url.contains("google_ads/search_volume/live")
+                assert IdeaGate.calls()[0].body.contains("\"location_code\":1026201")
+            }
+        }
+    }
+}

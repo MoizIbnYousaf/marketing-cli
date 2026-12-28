@@ -87,3 +87,19 @@ pub fn find_competitors(root: str, raw: [str]) -> Bought<Vec<core.searches.SerpC
         }
     }
 }
+
+/// Optional Moz Data API v3 authority and backlink summary for a site (returns `NotConfigured` cleanly when
+/// `MOZ_API_TOKEN` is unset).
+pub fn check_moz_metrics(site: str, scope: core.moz.Scope = .Domain) -> core.moz.Outcome<core.moz.SiteMetrics> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    core.moz.fetch_metrics(site, scope)?
+}
+
+/// Optional Moz Data API v3 inbound backlink list for a site.
+pub fn check_moz_links(site: str, scope: core.moz.Scope = .Domain, limit: u64 = 50) -> core.moz.Outcome<Vec<core.moz.MozLink>> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    core.moz.list_links(site, scope, limit)?
+}
+
+/// Optional Moz Data API v3 linking root domains for a site.
+pub fn check_moz_linking_domains(site: str, scope: core.moz.Scope = .Domain, limit: u64 = 50) -> core.moz.Outcome<Vec<core.moz.MozLinkingDomain>> needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    core.moz.list_linking_domains(site, scope, limit)?
+}

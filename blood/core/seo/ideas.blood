@@ -1,10 +1,15 @@
-/// Searches worth going after. The person or the CMO starts with a few words, a source says what else people search
-/// for, and the list stays until it is used. In `.seo/ideas.json`.
+/// Searches worth going after. Supports auto 50/50 interleaved phrase-match suggestions + category-sibling ideas
+/// (with sparse-seed fallback to related keywords), word-boundary wildcard queries (`best * for dogs`), and
+/// city/region Google Ads localization that preserves national KD/intent while explicitly nulling collapsed variants.
+///
+/// Algorithms ported from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu). See THIRD_PARTY_NOTICES.md.
 namespace core.seo
 
 const IDEAS: str = ".seo/ideas.json"
 /// As many as the list holds.
 const MOST_KEPT: u64 = 200
+/// Minimum blended unique keywords before falling back to `related_keywords` for obscure/sparse seeds.
+pub const SPARSE_SEED_MIN: u64 = 5
 
 @derive(std.Json)
 struct List { priv ideas: Vec<Idea>, priv dropped: Vec<str> }
@@ -49,18 +54,330 @@ priv fn add_ideas(root: str, fresh: Vec<Idea>) needs { ground.files.Turns } fail
     })?
 }
 
-/// What else people search for who search for this. The answer goes on the list.
-pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
-    let s = read(root)?
-    let words = as_search(typed)
-    match bought(core.sources.ask(ideas_for(words, s.country), FROM, 30, { v => core.searches.read_ideas(v) })?) {
+// --- Wildcard query parsing and 4-way word-boundary `like` filters
+
+/// Parsed wildcard keyword query such as `best * for dogs`.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct WildcardQuery {
+    pub raw: str
+    /// Longest concrete phrase used as the DataForSEO Labs `keyword_suggestions` seed.
+    pub anchor: str
+    /// Ordered concrete phrases separated by `*`.
+    pub phrases: Vec<str>
+    /// Concrete phrases requiring server-side 4-way word-boundary `like` filters.
+    pub filter_phrases: Vec<str>
+    pub leading_star: bool
+    pub trailing_star: bool
+}
+
+/// Parses a wildcard query containing `*` into its longest concrete anchor phrase and filter phrases.
+/// Returns `.None` when the input has no `*` or contains no concrete phrase.
+pub fn parse_wildcard(typed: str) -> Option<WildcardQuery> needs { ground.text.Icu } {
+    let raw = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.text.lower(ground.text.normal(typed, .Nfc)), { _ => " " }))
+    if !raw.contains("*") { return .None }
+    let leading_star = raw.starts_with("*")
+    let trailing_star = raw.ends_with("*")
+    let phrases: Vec<str> = []
+    for part in raw.split("*") {
+        let p = ground.text.trim(part)
+        if p != "" { phrases.push(p) }
+    }
+    if phrases.is_empty() { return .None }
+    let anchor_i: u64 = 0
+    let best_len: u64 = ground.text.units(phrases[0])
+    for i in 1..phrases.len() {
+        let n = ground.text.units(phrases[i])
+        if n > best_len { best_len = n; anchor_i = i }
+    }
+    let anchor = phrases[anchor_i].clone()
+    let filter_phrases: Vec<str> = []
+    for i in 0..phrases.len() {
+        if i != anchor_i { filter_phrases.push(phrases[i].clone()) }
+    }
+    if filter_phrases.is_empty() { filter_phrases.push(anchor.clone()) }
+    .Some(WildcardQuery { raw, anchor, phrases, filter_phrases, leading_star, trailing_star })
+}
+
+/// Builds DataForSEO's 4 word-boundary `like` filters (`p`, `p %`, `% p`, `% p %`) joined with `"or"`.
+pub fn word_boundary_like_filters(phrase: str) -> std.json.Value {
+    let patterns: [str; 4] = [phrase.clone(), "$phrase %", "% $phrase", "% $phrase %"]
+    let items: Vec<std.json.Value> = []
+    for i in 0..4u64 {
+        if i > 0 { items.push(ground.js.of("or")) }
+        items.push(ground.js.list([ground.js.of("keyword"), ground.js.of("like"), ground.js.of(patterns[i].clone())]))
+    }
+    ground.js.list(items)
+}
+
+/// Builds the full server-side DataForSEO `filters` array pushed to `keyword_suggestions/live` before limit truncation.
+pub fn wildcard_filters(wq: WildcardQuery) -> std.json.Value {
+    if wq.filter_phrases.len() == 1 { return word_boundary_like_filters(wq.filter_phrases[0]) }
+    let items: Vec<std.json.Value> = []
+    for i in 0..wq.filter_phrases.len() {
+        if i > 0 { items.push(ground.js.of("and")) }
+        items.push(word_boundary_like_filters(wq.filter_phrases[i]))
+    }
+    ground.js.list(items)
+}
+
+/// Verifies a returned keyword matches the wildcard query's phrase order and word boundaries.
+pub fn matches_wildcard(wq: WildcardQuery, candidate: str) -> bool needs { ground.text.Icu } {
+    let words = as_search(candidate)
+    if words == "" { return false }
+    let gap = ground.rx.of(r"\s+", "g")
+    let parts: Vec<str> = [gap.replace_all(core.edges.literally(p), { _ => r"\s+" }) for p in wq.phrases]
+    let body = std.text.join(parts, r"\s+.+\s+")
+    let prefix = if wq.leading_star { r"^.+\s+" } else { "^" }
+    let suffix = if wq.trailing_star { r"\s+.+$" } else { "$" }
+    ground.rx.of("$prefix$body$suffix", "iu").test(words)
+}
+
+// --- Auto 50/50 blend (phrase-match suggestions + category siblings)
+
+priv fn merge_search(existing: core.searches.Search, extra: core.searches.Search) -> core.searches.Search {
+    core.searches.Search {
+        words: existing.words.clone()
+        volume: if existing.volume is .Some(v) { .Some(v) } else { extra.volume }
+        difficulty: if existing.difficulty is .Some(d) { .Some(d) } else { extra.difficulty }
+        intent: if existing.intent is .Some(i) { .Some(i.clone()) } else { extra.intent.clone() }
+        cpc: if existing.cpc is .Some(c) { .Some(c) } else { extra.cpc }
+    }
+}
+
+/// Strictly interleaves 50/50 phrase-match `suggestions` and category-sibling `ideas`, deduplicating by normalized
+/// keyword while draining any remaining tail up to `limit`.
+pub fn interleave_keywords(suggestions: [core.searches.Search], ideas: [core.searches.Search], limit: u64) -> Vec<core.searches.Search> needs { ground.text.Icu } {
+    let (out, at): (Vec<core.searches.Search>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
+    let (si, ii): (u64, u64) = (0, 0)
+    let pick_suggestion = true
+    while out.len() < limit && (si < suggestions.len() || ii < ideas.len()) {
+        let take_s = if pick_suggestion { si < suggestions.len() } else { ii >= ideas.len() }
+        pick_suggestion = !pick_suggestion
+        let item = if take_s { let x = suggestions[si].clone(); si += 1; x } else { let x = ideas[ii].clone(); ii += 1; x }
+        let key = as_search(item.words)
+        if key == "" { continue }
+        if at.get_cloned(key) is .Some(pos) {
+            out[pos] = merge_search(out[pos], item)
+        } else {
+            at.insert(key.clone(), out.len())
+            out.push(core.searches.Search { words: key, volume: item.volume, difficulty: item.difficulty, intent: item.intent, cpc: item.cpc })
+        }
+    }
+    out
+}
+
+priv fn append_unique(mut base: Vec<core.searches.Search>, extra: [core.searches.Search], limit: u64) needs { ground.text.Icu } {
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for s in base { let _ = seen.insert(as_search(s.words)) }
+    for item in extra {
+        if base.len() >= limit { break }
+        let key = as_search(item.words)
+        if key == "" || !seen.insert(key.clone()) { continue }
+        base.push(core.searches.Search { words: key, volume: item.volume, difficulty: item.difficulty, intent: item.intent.clone(), cpc: item.cpc })
+    }
+}
+
+priv fn ask_tool_keywords(plan: core.sources.Plan) -> Bought<core.sources.Got<Vec<core.searches.Search>>> needs { Buying } fails { core.Refusal } {
+    bought(core.sources.ask(.Tool { tool: plan.call.tool.clone(), input: plan.call.input.clone() }, FROM, 30, { v => core.searches.read_labs_keywords(v) })?)
+}
+
+priv fn find_wildcard_ideas(root: str, country: str, wq: WildcardQuery, limit: u64) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
+    let plan = core.searches.keyword_suggestions(wq.anchor, country, limit, .Some(wildcard_filters(wq)))
+    match ask_tool_keywords(plan)? {
         .No(no) => .No(no)
         .Got(got) => {
-            let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: words.clone(), at: got.at.clone(), source: got.source.id() } for i in got.value]
+            let matched = [i.clone() for i in got.value if matches_wildcard(wq, i.words)]
+            let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: wq.raw.clone(), at: got.at.clone(), source: got.source.id() } for i in matched]
             add_ideas(root, out)?
             best_first(mut out)
             .Got(out)
         }
+    }
+}
+
+/// Fetches keyword ideas via auto 50/50 blend (`keyword_suggestions` + `keyword_ideas`), falling back to
+/// `related_keywords` only for sparse seeds (`< SPARSE_SEED_MIN`). Wildcard inputs (`best * for dogs`) anchor on the
+/// longest concrete phrase and push 4 word-boundary `like` filters to DataForSEO before limit truncation.
+pub fn find_ideas(root: str, typed: str) -> Bought<Vec<Idea>> needs { Buying } fails { core.Refusal } {
+    let s = read(root)?
+    if typed.contains("*") {
+        let .Some(wq) = parse_wildcard(typed) else {
+            fail core.invalid("Wildcard search needs at least one concrete word around *", ["mktg seo ideas \"best * for dogs\" --dry-run --json"])
+        }
+        return find_wildcard_ideas(root, s.country, wq, MOST_IDEAS)?
+    }
+    let words = as_search(typed)
+    if words == "" { fail core.invalid("Give seed words to research", ["mktg seo ideas \"coffee beans\" --dry-run --json"]) }
+
+    let (sugg_rows, idea_rows): (Vec<core.searches.Search>, Vec<core.searches.Search>) = ([], [])
+    let meta_at = ""
+    let meta_source = ""
+    let first_no: Option<No> = .None
+
+    match ask_tool_keywords(core.searches.keyword_suggestions(words, s.country, MOST_IDEAS))? {
+        .Got(got) => { sugg_rows = got.value; meta_at = got.at.clone(); meta_source = got.source.id() }
+        .No(no) => {
+            if !(no.why is .Nothing) { return .No(no) }
+            first_no = .Some(no)
+        }
+    }
+
+    match ask_tool_keywords(core.searches.keyword_ideas(words, s.country, MOST_IDEAS))? {
+        .Got(got) => {
+            idea_rows = got.value
+            if meta_at == "" { meta_at = got.at.clone(); meta_source = got.source.id() }
+        }
+        .No(no) => {
+            if !(no.why is .Nothing) && sugg_rows.is_empty() { return .No(no) }
+            if first_no is .None { first_no = .Some(no) }
+        }
+    }
+
+    let blended = interleave_keywords(sugg_rows, idea_rows, MOST_IDEAS)
+
+    // Fallback to `related_keywords` only when the seed is sparse (< SPARSE_SEED_MIN).
+    if blended.len() < SPARSE_SEED_MIN {
+        match bought(core.sources.ask(ideas_for(words, s.country), FROM, 30, { v => core.searches.read_ideas(v) })?) {
+            .Got(got) => {
+                if meta_at == "" { meta_at = got.at.clone(); meta_source = got.source.id() }
+                append_unique(mut blended, got.value, MOST_IDEAS)
+            }
+            .No(no) => {
+                if blended.is_empty() { return .No(no) }
+            }
+        }
+    }
+
+    if blended.is_empty() {
+        return .No(first_no ?? No { why: .Nothing, say: "No keyword ideas found for \"$words\"", fix: .None })
+    }
+
+    let out = [Idea { words: as_search(i.words), volume: i.volume, difficulty: i.difficulty, intent: i.intent.clone(), cpc: i.cpc, from: words.clone(), at: meta_at.clone(), source: meta_source.clone() } for i in blended]
+    add_ideas(root, out)?
+    best_first(mut out)
+    .Got(out)
+}
+
+// --- City/Region Localization Helper (national KD/intent + local Google Ads Search Volume)
+
+/// Target city, county, or region for Google Ads local search volume overlay.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct LocalLocation {
+    /// DataForSEO / Google Ads geographic location_code (e.g. 1026201 for Austin, TX).
+    pub location_code: u64
+    pub name: str
+    /// Two-letter ISO country code validated against the country registry (e.g. US, GB).
+    pub country: str
+    @std.Json(omit_empty) pub language_code: Option<str> = .None
+}
+
+/// Keyword idea with national Labs KD/intent preserved and local Google Ads Search Volume overlaid.
+/// Variants collapsed or omitted by Google Ads have `volume` and `cpc` explicitly set to `.None` (`collapsed: true`)
+/// so national volumes NEVER leak into localized results.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalizedIdea {
+    pub words: str
+    pub volume: Option<f64>
+    pub difficulty: Option<f64>
+    pub intent: Option<str>
+    @std.Json(omit_empty) pub cpc: Option<f64> = .None
+    @std.Json(omit_empty) pub competition: Option<str> = .None
+    @std.Json(omit_empty) pub competition_index: Option<f64> = .None
+    @std.Json(omit_empty) pub monthly: Vec<core.searches.MonthlyVolume> = []
+    pub location_code: u64
+    pub location_name: str
+    pub collapsed: bool = false
+}
+
+pub fn LocalizedIdea.as_idea(l: LocalizedIdea, from: str, at: str, source: str) -> Idea {
+    Idea { words: l.words.clone(), volume: l.volume, difficulty: l.difficulty, intent: l.intent.clone(), cpc: l.cpc, from: from.clone(), at: at.clone(), source: source.clone() }
+}
+
+/// Validates a city/region `LocalLocation` against the country registry and returns the resolved language code.
+pub fn validate_local_location(loc: LocalLocation) -> str fails { core.Refusal } {
+    let country = std.text.ascii_upper_str(ground.text.trim(loc.country))
+    let .Some(default_lang) = core.searches.language_of(country) else {
+        fail core.invalid("Local location country \"$country\" is not in the supported country registry", [])
+    }
+    if loc.location_code == 0 {
+        fail core.invalid("Local location requires a positive Google Ads location_code", [])
+    }
+    if ground.text.trim(loc.name) == "" {
+        fail core.invalid("Local location requires a non-empty city or region name", [])
+    }
+    let lang = ground.text.trim(loc.language_code ?? "")
+    if lang == "" { default_lang } else { lang }
+}
+
+/// Pure localization overlay: keeps national `difficulty` and `intent` from Labs, overlays local Google Ads
+/// `volume`/`cpc`/`competition`/`monthly`, and explicitly nulls `volume` and `cpc` (`collapsed: true`) for any
+/// keyword collapsed or omitted by Google Ads instead of leaking national values.
+pub fn apply_local_volume(
+    national: [core.searches.Search],
+    local_rows: [core.searches.LocalVolumeRow],
+    loc: LocalLocation
+) -> Vec<LocalizedIdea> needs { ground.text.Icu } {
+    let by_kw: std.BTreeMap<str, core.searches.LocalVolumeRow> = std.BTreeMap.new()
+    for r in local_rows {
+        let key = as_search(r.words)
+        if key != "" && !by_kw.contains(key) { by_kw.insert(key, r.clone()) }
+    }
+    let out: Vec<LocalizedIdea> = []
+    for n in national {
+        let key = as_search(n.words)
+        if key == "" { continue }
+        if by_kw.get_cloned(key) is .Some(local) {
+            out.push(LocalizedIdea {
+                words: key
+                volume: local.volume
+                difficulty: n.difficulty
+                intent: n.intent.clone()
+                cpc: local.cpc
+                competition: local.competition
+                competition_index: local.competition_index
+                monthly: local.monthly
+                location_code: loc.location_code
+                location_name: loc.name.clone()
+                collapsed: false
+            })
+        } else {
+            // Explicitly null volume and CPC for collapsed/omitted variants: NEVER leak national numbers.
+            out.push(LocalizedIdea {
+                words: key
+                volume: .None
+                difficulty: n.difficulty
+                intent: n.intent.clone()
+                cpc: .None
+                competition: .None
+                competition_index: .None
+                monthly: []
+                location_code: loc.location_code
+                location_name: loc.name.clone()
+                collapsed: true
+            })
+        }
+    }
+    out
+}
+
+/// Fetches city/region Google Ads Search Volume for Labs keywords and overlays local volume without national leakage.
+pub fn localize_ideas(root: str, national: [core.searches.Search], loc: LocalLocation) -> Bought<Vec<LocalizedIdea>> needs { Buying } fails { core.Refusal } {
+    let _ = root
+    let lang = validate_local_location(loc)?
+    let words: Vec<str> = []
+    for n in national {
+        let w = as_search(n.words)
+        if w != "" && !words.contains(w) { words.push(w) }
+    }
+    if words.is_empty() { return .Got([]) }
+    words.truncate(1000)
+    let plan = core.searches.local_search_volume(words, loc.location_code, lang)
+    match bought(core.sources.ask(.Tool { tool: plan.call.tool, input: plan.call.input }, FROM, 30, { v => core.searches.read_local_search_volume(v) })?) {
+        .Got(got) => .Got(apply_local_volume(national, got.value, loc))
+        .No(no) => if no.why is .Nothing { .Got(apply_local_volume(national, [], loc)) } else { .No(no) }
     }
 }
 

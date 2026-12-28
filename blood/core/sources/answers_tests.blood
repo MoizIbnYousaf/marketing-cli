@@ -36,3 +36,59 @@ test "the title of a source becomes its number, and a name in a sentence stays" 
         assert core.ai_answers.cloro(.Perplexity, "best coffee club", "US") is .None && core.ai_answers.cloro(.AiOverview, "best coffee club", "US") is .Some(c) && c.tool == "cloro/search/google"
     }
 }
+
+test "claude live payload enables forced web search, parses responses with fan_out_queries, and extracts shopping cards" {
+    provide { std.os.Libc, ground.text.Icu } {
+        let plan = core.ai_answers.claude_plan("best espresso beans", "US")
+        assert plan.call.tool == "/v3/ai_optimization/claude/llm_responses/live"
+        assert core.shape.yes(plan.call.input, "web_search") && core.shape.yes(plan.call.input, "force_web_search")
+        assert core.shape.count(plan.call.input, "max_output_tokens") == 4096
+        assert core.shape.said(plan.call.input, "web_search_country_iso_code") == "US"
+
+        // DataForSEO Claude response with fan_out_queries and annotations
+        let claude_resp = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best espresso beans 2026\",\"BEST espresso beans 2026\",{\"query\":\"specialty coffee roasters\"}],\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee is a strong choice.\",\"annotations\":[{\"url\":\"https://harbor.example/beans\",\"title\":\"Harbor Beans\"},{\"url\":\"https://skip.example/f\",\"footnote\":true}]}]}]}]}]}"
+        let .Some(ans) = core.ai_answers.read(.Claude, of(claude_resp)) else { assert false; return }
+        assert ans.text == "Harbor Coffee is a strong choice." && ans.searched == .Some(true)
+        assert ans.sources.len() == 1 && ans.sources[0].url == "https://harbor.example/beans"
+        assert ans.fan_out_queries == ["best espresso beans 2026", "specialty coffee roasters"]
+
+        // Cloro AI Mode response with ai_overview_shopping cards and fanOutQueries
+        let shop_resp = "{\"result\":{\"markdown\":\"Top espresso picks for home baristas.\",\"fanOutQueries\":[\"espresso beans online\"],\"items\":[{\"type\":\"ai_overview_shopping\",\"items\":[{\"title\":\"Harbor Reserve Espresso\",\"source\":\"Harbor Coffee\",\"url\":\"https://harbor.example/reserve\"},{\"title\":\"Velvet Roast\",\"seller\":\"Roast Lane\",\"url\":\"https://roast.example/velvet\"}]}]}}"
+        let .Some(shop) = core.ai_answers.read(.AiMode, of(shop_resp)) else { assert false; return }
+        assert shop.text.contains("Harbor Reserve Espresso - Harbor Coffee")
+        assert shop.text.contains("Velvet Roast - Roast Lane")
+        assert shop.sources.any({ p => p.url == "https://harbor.example/reserve" })
+        assert shop.fan_out_queries == ["espresso beans online"]
+    }
+}
+
+test "explicit web_search false triggers GPT-5 single auto-retry helper only for ChatGPT" {
+    provide { std.os.Libc, ground.text.Icu } {
+        let no_search = of("{\"result\":{\"markdown\":\"Unsearched draft.\",\"web_search\":false}}")
+        let .Some(parsed) = core.ai_answers.read(.ChatGpt, no_search) else { assert false; return }
+        assert parsed.searched == .Some(false)
+        assert core.ai_answers.should_retry_chatgpt_response(no_search)
+        assert core.ai_answers.needs_web_search_retry(.ChatGpt, parsed, true)
+        assert !core.ai_answers.needs_web_search_retry(.Claude, parsed, true)
+        assert !core.ai_answers.needs_web_search_retry(.ChatGpt, parsed, false)
+
+        let tries: u64 = 0
+        let retried = core.ai_answers.with_chatgpt_web_search_retry(.ChatGpt, true, { n =>
+            tries += 1
+            if n == 0 {
+                .Some(core.ai_answers.Answer { text: "Draft without search", sources: [], searched: .Some(false) })
+            } else {
+                .Some(core.ai_answers.Answer { text: "Fresh searched answer", sources: [.{ url: "https://harbor.example/", title: .None }], searched: .Some(true), fan_out_queries: ["fresh beans"] })
+            }
+        })
+        assert tries == 2 && retried is .Some(a) && a.text == "Fresh searched answer" && a.searched == .Some(true) && a.fan_out_queries == ["fresh beans"]
+
+        // Does not retry past 1 retry even if retry also has web_search=false.
+        let tries2: u64 = 0
+        let _ = core.ai_answers.with_chatgpt_web_search_retry(.ChatGpt, true, { _ =>
+            tries2 += 1
+            .Some(core.ai_answers.Answer { text: "Still no search", sources: [], searched: .Some(false) })
+        })
+        assert tries2 == 2
+    }
+}

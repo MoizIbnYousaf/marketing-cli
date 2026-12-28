@@ -78,7 +78,7 @@ pub fn runs_in(root: str, setup: Setup) -> Vec<Run> needs { std.sys.Fs } fails {
 pub struct Row { pub key: Key, pub answer: Answer }
 /// Always in the same order, however they came in.
 pub fn Run.answered(r: Run) -> Vec<Row> { [row.clone() for row in r.rows() if row.answer.state == .Answered] }
-priv fn Run.rows(r: Run) -> Vec<Row> {
+fn Run.rows(r: Run) -> Vec<Row> {
     let names = r.answers.keys()
     names.sort_by({ a, b => by_name(a, b) })
     let out: Vec<Row> = []
@@ -120,8 +120,19 @@ priv fn change_run(root: str, start: Run, dry: bool, change: |mut Run| -> () fro
 }
 
 /// An answer as it came, before anybody looked for names in it.
-pub struct NewAnswer { pub at: str, pub way: str, pub state: AnswerState, pub say: Option<str>, pub searched: Option<bool>, pub sources: Vec<core.ai_answers.Page>, pub text: str }
+pub struct NewAnswer { pub at: str, pub way: str, pub state: AnswerState, pub say: Option<str>, pub searched: Option<bool>, pub sources: Vec<core.ai_answers.Page>, pub text: str, pub fan_out_queries: Vec<str> = [] }
 pub struct Placed { pub key: str, pub answer: NewAnswer }
+
+priv fn clean_fan_out_queries(queries: [str]) -> Vec<str> needs { ground.text.Icu } {
+    let space = ground.rx.of(r"\s+", "g")
+    let (out, seen): (Vec<str>, std.BTreeSet<str>) = ([], std.BTreeSet.new())
+    for raw in queries {
+        let clean = ground.text.trim(space.replace_all(raw.replace("\0", ""), { _ => " " }))
+        if clean == "" { continue }
+        if seen.insert(ground.text.lower(clean)) { out.push(clean) }
+    }
+    out
+}
 
 /// Keeps answers: their words on this computer, and what they name and cite in the check. `place` finds a free place for
 /// each, while nobody else can take it. A page linked in the words is cited too.
@@ -139,6 +150,7 @@ pub fn keep(root: str, run: Run, setup: Setup, dry: bool, place: |Run| -> Vec<Pl
             now.answers.insert(p.key.clone(), .{
                 at: a.at.clone(), way: a.way.clone(), state: a.state, say: a.say.clone(), searched: a.searched, sources: clean_sources(sources)
                 names: if is_there { find.within(plain_text(a.text)) } else { [] }, judged: .None
+                fan_out_queries: clean_fan_out_queries(a.fan_out_queries)
             })
         }
         if !dry && !texts.is_empty() { keep_out_of_git(root)?; core.project.write_all(root, texts)? }
@@ -162,11 +174,13 @@ pub struct Said {
     pub names: Vec<Seen>
     pub judged: Option<Judged>
     pub text: Option<str>
+    @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
 }
 pub fn said_about(root: str, run: Run, question: str) -> Vec<Said> needs { std.sys.Fs } {
     [.{
         key: r.key.text(), engine: r.key.engine, at: r.answer.at.clone(), way: r.answer.way.clone(), state: r.answer.state, say: r.answer.say.clone(), searched: r.answer.searched
         sources: r.answer.sources.clone(), names: r.answer.names.clone(), judged: r.answer.judged.clone(), text: words_of(root, run.id, r.key.text())
+        fan_out_queries: r.answer.fan_out_queries.clone()
     } for r in run.rows() if r.key.question == question]
 }
 

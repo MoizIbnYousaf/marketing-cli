@@ -41,7 +41,7 @@ pub struct Untracked { pub name: str, pub answers: u64, pub questions: u64 }
 @derive(std.Json)
 pub struct Wrong { pub key: str, pub engine: core.sources.Engine, pub question: str, pub says: str, pub truth: str, pub from: Option<str> }
 @derive(std.Json)
-pub struct Page { pub url: str, pub title: Option<str>, pub answers: u64, pub questions: Vec<str>, pub yours: bool, pub competitor: Option<str> }
+pub struct Page { pub url: str, pub title: Option<str>, pub answers: u64, pub questions: Vec<str>, pub yours: bool, pub competitor: Option<str>, pub owner: CitationOwner = .Other }
 /// Questions asked more than once on one engine, and how many of them named the business only some of the time.
 @derive(std.Json, Copy)
 pub struct Repeated { pub of: u64, pub mixed: u64 }
@@ -153,9 +153,9 @@ priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
             let i = at.get_cloned(p.url) ?? out.len()
             if i == out.len() {
                 at.insert(p.url.clone(), i)
-                let theirs: Option<str> = .None
-                for c in s.competitors { if theirs is .None && is_on(p.url, c.domain) { theirs = .Some(c.name.clone()) } }
-                out.push(.{ url: p.url.clone(), title: p.title.clone(), answers: 0, questions: [], yours: is_on(p.url, s.brand.domain), competitor: theirs })
+                let (owner, who) = citation_owner(p.url, s)
+                let theirs: Option<str> = if owner == .Competitor { who } else { .None }
+                out.push(.{ url: p.url.clone(), title: p.title.clone(), answers: 0, questions: [], yours: owner == .Own, competitor: theirs, owner })
             }
             out[i].answers += 1
             if !out[i].questions.contains(r.key.question) { out[i].questions.push(r.key.question.clone()) }

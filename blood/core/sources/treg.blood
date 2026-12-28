@@ -85,7 +85,7 @@ priv fn tool_named(id: str) -> Tool needs { core.sources.Asks } fails { Cannot, 
 /// Our question, the job to look for in words, what the tool has to be for so that a near miss in the search is not
 /// taken, and the one provider where the numbers of two months are compared. One more job, for any part of the
 /// marketing, is one line here and one in [[given]].
-const JOBS: [(str, str, str, str); 20] = [
+const JOBS: [(str, str, str, str); 23] = [
     ("company/facts", "company profile from its website domain", r"companies\.enrich", "")
     ("company/tools", "company tech stack by domain", "tech_stack$$", "")
     ("company/roles", "open jobs at one company", r"companies\.jobs$", "")
@@ -96,6 +96,8 @@ const JOBS: [(str, str, str, str); 20] = [
     ("companies/find", "search companies by industry and country", r"companies\.search$", "")
     ("search/found-for", "keywords a domain ranks for in google", r"domain\.ranked_keywords$", "DataForSEO")
     ("search/ideas", "keyword ideas with monthly search volume", r"keywords\.ideas$", "DataForSEO")
+    ("search/metrics", "keyword overview search volume difficulty and intent", r"keywords\.(?:overview|metrics)$", "DataForSEO")
+    ("search/competitors", "domains competing in google organic results", r"serp\.competitors$", "DataForSEO")
     ("search/results", "google organic search results for a keyword", r"serp\.organic$", "DataForSEO")
     ("links/count", "backlinks summary for a domain", r"backlinks\.summary$", "DataForSEO")
     ("links/list", "list backlinks to a domain", r"backlinks\.list$", "DataForSEO")
@@ -104,9 +106,20 @@ const JOBS: [(str, str, str, str); 20] = [
     ("ai/copilot", "Bing AI Mode answer Copilot", r"bing\.serp\.ai_mode$", "cloro")
     ("ai/google-ai-mode", "Google AI Mode answer to a prompt", r"google\.serp\.ai_mode$", "cloro")
     ("ai/google-ai-overview", "google organic results with the ai overview", r"google\.serp\.organic$", "cloro")
+    ("ai/claude", "ask Claude a prompt", r"claude\.(?:answer|llm_responses)$", "DataForSEO")
     ("ai/perplexity", "ask Perplexity a prompt", r"perplexity\.answer$", "DataForSEO")
     ("news/find", "search news articles on a topic", "news$$", "")
 ]
+
+/// Direct DataForSEO Labs / Google Ads `.Tool` paths mapped to Treg catalog queries so Treg users also get keyword
+/// suggestions, category sibling ideas, and city/region Google Ads search volume.
+const TOOL_JOBS: [(str, str, str, str); 3] = [
+    (core.searches.SUGGESTIONS_PATH, "keyword suggestions phrase match with search volume", r"keywords\.suggestions$", "DataForSEO")
+    (core.searches.CATEGORY_IDEAS_PATH, "keyword ideas category siblings with search volume", r"keywords\.ideas$", "DataForSEO")
+    (core.searches.LOCAL_VOLUME_PATH, "google ads local search volume for keywords", r"(?:google_ads|ads)\.search_volume$", "DataForSEO")
+]
+
+const CHATGPT_JOB: str = "ask ChatGPT a prompt from a country"
 const ROWS: u64 = 10
 const CENTS: f64 = 0.02
 /// Most of its providers ask a price for each row.
@@ -145,8 +158,8 @@ priv fn given(q: core.sources.Question) -> Option<(std.json.Value, f64)> {
         }
         // An answer costs $0.0016 to $0.002, and a page of results is held at a higher price until it is there.
         .Ai { engine, words, country } => match engine {
-            .Claude => .None
-            .Perplexity => .Some((core.ai_answers.perplexity(words, country), 0.015))
+            .Claude => .Some((core.ai_answers.claude(words, country), core.ai_answers.CLAUDE_MOST))
+            .Perplexity => .Some((core.ai_answers.perplexity(words, country), core.ai_answers.PERPLEXITY_MOST))
             _ => if core.ai_answers.cloro(engine, words, country) is .Some(c) { .Some((c.input.clone(), if engine == .AiOverview { 0.01 } else { 0.005 })) } else { .None }
         }
         _ => if core.dataforseo.plan(q) is .Some(p) { .Some((p.call.input.clone(), p.most ?? 0.0)) } else { .None }
@@ -154,7 +167,16 @@ priv fn given(q: core.sources.Question) -> Option<(std.json.Value, f64)> {
 }
 
 pub fn plan(q: core.sources.Question) -> Option<core.sources.Plan> {
-    if q is .Tool { tool, input } { return .Some(core.sources.Plan { call: core.sources.Call { tool: tool.clone(), input: input.clone() }, most: .None }) }
+    if q is .Tool { tool, input } {
+        for tj in TOOL_JOBS {
+            if tj.0 == tool {
+                let up_to = core.searches.tool_plan(tool, input).most ?? 0.05
+                return .Some(core.sources.Plan { call: core.sources.Call { tool: tj.1.clone(), input: core.shape.with(input, "upTo", ground.js.number(up_to)) }, most: .Some(up_to) })
+            }
+        }
+        if tool.starts_with("/v3/") { return .None }
+        return .Some(core.sources.Plan { call: core.sources.Call { tool: tool.clone(), input: input.clone() }, most: .None })
+    }
     let .Some((input, up_to)) = given(q) else { return .None }
     let name = q.name()
     for j in JOBS { if j.0 == name { return .Some(core.sources.Plan { call: core.sources.Call { tool: j.1.clone(), input: core.shape.with(input, "upTo", ground.js.number(up_to)) }, most: .Some(up_to) }) } }
@@ -171,6 +193,8 @@ priv fn called(key: str) -> Vec<str> {
         "role" => ["title", "job_title", "role"]
         "words" => ["q", "query", "keywords", "search"]
         "place" => ["country", "location"]
+        "user_prompt" => ["user_prompt", "prompt"]
+        "web_search_country_iso_code" => ["web_search_country_iso_code", "country"]
         _ => [key.clone()]
     }
 }
@@ -198,23 +222,26 @@ priv fn price_for(t: Tool, input: std.json.Value) -> f64 {
 priv struct Chosen { tool: Tool, input: std.json.Value, up_to: f64 }
 /// Where treg picks the provider, the price in the list is the lowest one, so there is room above it.
 const ROOM: f64 = 0.05
-priv fn choose(c: core.sources.Call) -> Chosen needs { core.sources.Asks } fails { Cannot, core.Refusal } {
-    for (_, job, kind, by) in JOBS {
-        if job != c.tool { continue }
-        let up_to = core.shape.number(c.input, "upTo") ?? 0.0
-        let names: Vec<str> = [n.clone() for n in core.shape.names(c.input) if n != "upTo"]
-        let give = core.shape.picked(c.input, names)
-        let is_kind = ground.rx.of(kind, "")
-        let best: Option<Chosen> = .None
-        for t in find(job)? {
-            if !is_kind.test(t.kind) || (by != "" && t.by != by) || price_for(t, c.input) > up_to { continue }
-            let .Some(input) = filled(t, give) else { continue }
-            // One that treg picks a provider for goes before the first of the others.
-            if t.picks { return Chosen { tool: t.clone(), input, up_to } }
-            if best is .None { best = .Some(Chosen { tool: t.clone(), input, up_to }) }
-        }
-        return best ?? fail Cannot { say: "treg has no tool for this at up to ${core.money.amount(up_to, .Usd)} today: $job" }
+
+priv fn choose_from_job(c: core.sources.Call, job: str, kind: str, by: str) -> Chosen needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    let up_to = core.shape.number(c.input, "upTo") ?? 0.0
+    let names: Vec<str> = [n.clone() for n in core.shape.names(c.input) if n != "upTo"]
+    let give = core.shape.picked(c.input, names)
+    let is_kind = ground.rx.of(kind, "")
+    let best: Option<Chosen> = .None
+    for t in find(job)? {
+        if !is_kind.test(t.kind) || (by != "" && t.by != by) || price_for(t, c.input) > up_to { continue }
+        let .Some(input) = filled(t, give) else { continue }
+        // One that treg picks a provider for goes before the first of the others.
+        if t.picks { return Chosen { tool: t.clone(), input, up_to } }
+        if best is .None { best = .Some(Chosen { tool: t.clone(), input, up_to }) }
     }
+    best ?? fail Cannot { say: "treg has no tool for this at up to ${core.money.amount(up_to, .Usd)} today: $job" }
+}
+
+priv fn choose(c: core.sources.Call) -> Chosen needs { core.sources.Asks } fails { Cannot, core.Refusal } {
+    for (_, job, kind, by) in JOBS { if job == c.tool { return choose_from_job(c, job, kind, by)? } }
+    for (_, job, kind, by) in TOOL_JOBS { if job == c.tool { return choose_from_job(c, job, kind, by)? } }
     let t = tool_named(c.tool)?
     let price = price_for(t, c.input)
     Chosen { tool: t.clone(), input: c.input.clone(), up_to: if t.picks { std.f64.max(price, ROOM) } else { price } }
@@ -222,7 +249,7 @@ priv fn choose(c: core.sources.Call) -> Chosen needs { core.sources.Asks } fails
 
 /// `.None` for a job, whose price is the most we give for it, and for a tool that treg does not have.
 pub fn price_now(c: core.sources.Call) -> Option<f64> needs { core.sources.Asks } fails { core.Refusal } {
-    if JOBS.any({ j => j.1 == c.tool }) { return .None }
+    if JOBS.any({ j => j.1 == c.tool }) || TOOL_JOBS.any({ j => j.1 == c.tool }) { return .None }
     .Some((choose(c) catch { Cannot { .. } => return .None, _ => ? }).up_to)
 }
 
@@ -249,11 +276,9 @@ const LONGEST_MS: u64 = 150_000
 /// Busy for a moment is no answer yet: it is asked again after these.
 const WAITS_MS: [i64; 2] = [1_000, 4_000]
 
-/// `id` is the same when a call is tried again after no answer came back, and treg then charges once.
-pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
-    let chosen = choose(c) catch { Cannot { say } => return core.sources.no(say), _ => ? }
+priv fn send_once(chosen: Chosen, tok: str, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
     let address = at("/call/${in_path(chosen.tool.id)}")?
-    let headers: Vec<(str, str)> = [("X-Treg-Token", token()?), ("X-Treg-Route-Max-Cost", ground.js.float_text(chosen.up_to)), ("Idempotency-Key", id.clone())]
+    let headers: Vec<(str, str)> = [("X-Treg-Token", tok.clone()), ("X-Treg-Route-Max-Cost", ground.js.float_text(chosen.up_to)), ("Idempotency-Key", id.clone())]
     let ask = if chosen.tool.is_get {
         let fields: Vec<(str, str)> = [(n.clone(), in_address(core.shape.child(chosen.input, n))) for n in core.shape.names(chosen.input)]
         core.calls.Ask { method: "GET", url: "$address?${core.calls.form(fields)}", headers, timeout_ms: LONGEST_MS }
@@ -266,6 +291,30 @@ pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sou
     }
     read(ask.go(), chosen)
 }
+
+priv fn sum_costs(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(core.money.clean(x + y))
+        (.Some(x), .None) => .Some(x)
+        (.None, .Some(y)) => .Some(y)
+        (.None, .None) => .None
+    }
+}
+
+/// `id` is the same when a call is tried again after no answer came back, and treg then charges once.
+pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+    let chosen = choose(c) catch { Cannot { say } => return core.sources.no(say), _ => ? }
+    let tok = token()?
+    let first = send_once(chosen, tok, id)?
+    // Empirical GPT-5 fix: retry once with a distinct Idempotency-Key when ChatGPT returns web_search=false.
+    let is_chatgpt = c.tool == CHATGPT_JOB || chosen.tool.kind.contains("chatgpt")
+    if is_chatgpt && first is .Done { data, cost } && core.ai_answers.should_retry_chatgpt_response(data) {
+        let second = send_once(chosen, tok, "$id-retry1")?
+        if second is .Done { data: data2, cost: cost2 } { return .Done { data: data2, cost: sum_costs(cost, cost2) } }
+    }
+    first
+}
+
 priv fn in_address(v: std.json.Value) -> str {
     match v {
         .Str { value } => value.clone()

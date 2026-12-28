@@ -33,6 +33,8 @@ pub struct Comparison {
     /// What went out in between. It stands beside the change. It does not prove a cause.
     pub moves: Vec<WentOut>
     pub say: str
+    /// Matched-cell period-over-period trend with 90% coverage gate.
+    @std.Json(omit_empty) pub trend: Option<TrendReport> = .None
 }
 const MOST_FRESH: u64 = 8
 
@@ -65,6 +67,7 @@ priv fn in_words(what: str, c: Change) -> Vec<str> {
     if c.moved() { ["You are $what ${if c.way == .Up { "more" } else { "less" }} often: ${c.now.n} of ${c.now.of} answers, ${c.before.n} of ${c.before.of} before"] } else { [] }
 }
 priv fn Comparison.words(c: Comparison) -> str {
+    if c.trend is .Some(t) && t.status == .Incomplete { return t.say.clone() }
     if c.named.way == .TooFew { return "Only ${core.say.count(c.answers, "answer", "answers")} can be put side by side, which is too few to say anything" }
     let out = in_words("named", c.named)
     out.append_move(in_words("recommended", c.recommended))
@@ -103,12 +106,16 @@ priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comp
     let went_out: Vec<WentOut> = []
     for m in moves { if m.live is .Some(live) && !core.days.is_after(from, live.on) && !core.days.is_after(live.on, to) { went_out.push(.{ name: m.name.clone(), on: live.on.clone() }) } }
 
+    let trend = compare_runs_trend(.Some(before.clone()), now, s)
     let out = Comparison {
         before: before.id.clone(), days: core.days.between(from, to), answers: all.len(), named: named_in(all, us)
         cited: change([(p.before.cites(s.brand.domain), p.now.cites(s.brand.domain)) for p in all])
         recommended: change([(p.before.recommends(us), p.now.recommends(us)) for p in all if p.before.judged is .Some(_) && p.now.judged is .Some(_)])
-        engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: ""
+        engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: "", trend: .Some(trend)
     }
     out.say = out.words()
     .Some(out)
 }
+
+/// Public entry point for comparing the latest run against the most recent compatible prior run.
+pub fn compare_runs(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comparison> needs { ground.text.Icu } { compare(runs, s, moves) }
