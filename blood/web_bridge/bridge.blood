@@ -309,14 +309,22 @@ priv fn write_frame_out(mut s: BridgeState, move frame: Vec<u8>, mut out: [u8]) 
     n.to_u32()
 }
 
-priv fn parse_bwop_reply(body: str) -> Option<(u64, Vec<u8>)> {
+/// Parses `BWOP:<seq>[:<path>]\n<base64>` from server responses, preserving optional active route path.
+pub fn parse_bwop_reply(body: str) -> Option<(u64, Option<str>, Vec<u8>)> {
     if !body.starts_with("BWOP:") { return .None }
     let rest = body[5u64..body.len()].clone()
     let nl = rest.find("\n") catch { NotFound { .. } => return .None }
-    let seq_str = rest[0u64..nl].clone()
+    let header = rest[0u64..nl].clone()
     let b64 = rest[(nl + 1u64)..rest.len()].clone()
+    let colon = header.find(":") catch { NotFound { .. } => header.len() }
+    let seq_str = if colon < header.len() { header[0u64..colon].clone() } else { header.clone() }
+    let path_opt: Option<str> = if colon + 1u64 < header.len() {
+        .Some(header[(colon + 1u64)..header.len()].clone())
+    } else {
+        .None
+    }
     let seq = std.num.parse_u64(seq_str) ?? 0u64
-    .Some((seq, base64_decode(b64)))
+    .Some((seq, path_opt, base64_decode(b64)))
 }
 
 priv fn build_startup_cmds(mut s: BridgeState, mut cmds: web.Cmds<web.NoMsg>) {
@@ -433,8 +441,9 @@ priv fn handle_notify(mut s: BridgeState, kind: u32, req_id: u32, payload: str) 
                 } else if reply.status >= 200u32 && reply.status < 300u32 {
                     s.retry_ms = 300u32
                     s.initialized = true
-                    if parse_bwop_reply(reply.body) is .Some((seq, bytes)) {
+                    if parse_bwop_reply(reply.body) is .Some((seq, next_path, bytes)) {
                         if seq > 0u64 { s.seq = seq }
+                        if next_path is .Some(p) && !p.is_empty() { s.path = p }
                         server_bwop = move bytes
                     }
                     start_next_event(mut s, mut cmds)
@@ -458,8 +467,9 @@ priv fn handle_notify(mut s: BridgeState, kind: u32, req_id: u32, payload: str) 
                     }
                 } else if reply.status >= 200u32 && reply.status < 300u32 {
                     s.retry_ms = 300u32
-                    if parse_bwop_reply(reply.body) is .Some((seq, bytes)) {
+                    if parse_bwop_reply(reply.body) is .Some((seq, next_path, bytes)) {
                         if seq > 0u64 { s.seq = seq }
+                        if next_path is .Some(p) && !p.is_empty() { s.path = p }
                         server_bwop = move bytes
                     }
                     start_poll(mut s, mut cmds)

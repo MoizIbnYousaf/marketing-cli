@@ -35,7 +35,16 @@ blood test --timeout=120
 [ "${1-}" = quick ] && exit
 mkdir -p bin
 # Rebuild pure-Blood wasm32 live bridge embedded into server before building binaries.
+if ! command -v wasm-ld >/dev/null 2>&1; then
+    for lld_dir in /opt/homebrew/opt/lld/bin /usr/local/opt/lld/bin; do
+        if [ -x "$lld_dir/wasm-ld" ]; then
+            export PATH="$lld_dir:$PATH"
+            break
+        fi
+    done
+fi
 blood build web_bridge.root -o server/studio-bridge.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+chmod 644 server/studio-bridge.wasm
 # Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.
 stage=$(mktemp -d bin/.install.XXXXXX)
 trap '/bin/rm -rf "$HOME" "$stage"' EXIT

@@ -46,9 +46,17 @@ priv fn row(x: server.table.Action) -> server.table.Row {
 
 /// The input without the yes that came along, when this may be asked for at all.
 priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: bool) -> server.asked.Asked needs { server.addresses.Here } fails { core.Refusal } {
-    if enforce_browser && a.from_browser && !a.dry && server.browser_policy.is_terminal_only_action(x.name) {
+    if enforce_browser && a.from_browser && !a.dry {
         let post_id: Option<u64> = if a.number("id") is .Some(n) && n > 0 { .Some(n.to_u64()) } else { .None }
-        fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
+        if server.browser_policy.is_terminal_only_action(x.name) {
+            fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
+        }
+        if x.name == "post.move" && post_id is .Some(pid) {
+            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
+            if rows.rows.len() > 0 && rows.text(0, "status") == "scheduled" {
+                fail server.browser_policy.terminal_only_refusal("post.move (scheduled)", "/posts/$pid", .Some(pid))
+            }
+        }
     }
     let line = ground.js.ours(x.line)
     let how = ground.js.ours(x.how)

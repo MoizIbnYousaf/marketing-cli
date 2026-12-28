@@ -79,6 +79,25 @@ test "browser cookie POST to /api/actions and legacy routes returns 403 TERMINAL
             }
             assert written()? == before
 
+            // Browser cookie cannot reschedule a scheduled post via post.move or POST /api/posts/:id/move.
+            core.sql.run("UPDATE posts SET status = 'scheduled', due_at = '2027-01-10T09:00:00Z' WHERE id = ?", [.Int(post.id)])?
+            let before_sched = written()?
+            for (path, body) in [
+                ("/api/actions/post.move", "{\"id\":${post.id},\"dueAt\":\"2027-01-12T10:00:00Z\"}"),
+                ("/api/posts/${post.id}/move", "{\"dueAt\":\"2027-01-12T10:00:00Z\"}"),
+            ] {
+                let req = http.TestReq.post(path)
+                    .host("127.0.0.1:4900")
+                    .header("cookie", "mktg_studio_session=$SESSION")
+                    .header("origin", "http://127.0.0.1:4900")
+                    .body_json(body)
+                let res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(req) }
+                assert res.status == 403
+                let text = res.body_text()?
+                assert text.contains("TERMINAL_ONLY")
+            }
+            assert written()? == before_sched
+
             // Embedded static web assets are served cleanly via /ui/* with exact MIME types.
             let dom_js = call(http.TestReq.get("/ui/blood-dom.min.js").host("127.0.0.1:4900"), project)
             assert dom_js.status == 200

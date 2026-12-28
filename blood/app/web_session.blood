@@ -32,7 +32,7 @@ struct BrowserSession {
     shell: WebShell
     live: web.LiveSession<u64, WebMsg>
     cmds: web.Cmds<WebMsg>
-    metrics: CairoText
+    metrics: WebText
     img_urls: Map<u32, str>
     img_by_name: Map<str, u32>
     img_next: u32
@@ -81,6 +81,7 @@ fn BrowserSession.open(
     let s = Studio.from_opening(o)
     s.reduce_motion = true
     s.opens()
+    s.arrive()
     let scene = ui.Scene.open<Msg>(2_000, w, h)
     scene.prefer(.Instant)
     let shell = WebShell.new(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
@@ -340,6 +341,22 @@ priv fn BrowserSession.build_portals(mut sess: BrowserSession, seats: Seats) -> 
     }
 }
 
+/// Runs `arrive()`, `sync_hand_over`, and `sync_asks` until all page-specific asks settle.
+priv fn BrowserSession.settle_page_data(
+    mut sess: BrowserSession,
+    env: server.browser.Env,
+    ask_fn: |server.near.Call| -> Option<http.Response>,
+) needs { Sizes } {
+    for _pass in 0..4 {
+        sess.studio.arrive()
+        sess.sync_hand_over(env, ask_fn)
+        sess.sync_asks(ask_fn)
+        sess.studio.arrive()
+        if sess.studio.asks.is_empty() && sess.studio.decided.is_empty() { break }
+    }
+    sess.sync_pictures()
+}
+
 /// Steps `Studio` + `ui.Scene` -> `WebShell` -> `blood-web` `View<WebMsg>`.
 priv fn BrowserSession.render_view(
     mut sess: BrowserSession,
@@ -348,22 +365,19 @@ priv fn BrowserSession.render_view(
     mut v: web.View<WebMsg>,
 ) needs { Sizes, std.sys.Clock } {
     sess.studio.tick(std.time.Timestamp { ns: std.time.wall_ns() })
-    sess.sync_hand_over(env, ask_fn)
-    sess.sync_asks(ask_fn)
-    sess.sync_pictures()
+    sess.settle_page_data(env, ask_fn)
 
     sess.shell.theme = if sess.studio.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     sess.scene.invalidate()
-    let _ = sess.scene.step_with(sess.studio, mut sess.shell, sess.metrics, draw)
+    let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
     let seats = sess.studio.look_around_scene(mut sess.scene)
+    sess.studio.arrive()
 
-    // Re-run once if look_around opened page-specific asks (e.g. navigating to /posts, /calendar, /leads, /brand).
+    // Re-run once if look_around or arrive opened secondary page asks (e.g. /posts/:id Story, /made/:id, /leads rows).
     if !sess.studio.asks.is_empty() || !sess.studio.decided.is_empty() {
-        sess.sync_hand_over(env, ask_fn)
-        sess.sync_asks(ask_fn)
-        sess.sync_pictures()
+        sess.settle_page_data(env, ask_fn)
         sess.scene.invalidate()
-        let _ = sess.scene.step_with(sess.studio, mut sess.shell, sess.metrics, draw)
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
         seats = sess.studio.look_around_scene(mut sess.scene)
     }
 
@@ -403,9 +417,11 @@ priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn,
             if !ev.path.is_empty() {
                 let norm = normalize_studio_page(ev.path)
                 if sess.studio.path != norm {
-                    sess.studio.path = norm.clone()
+                    let c = ui.Cmds.new<Msg>()
+                    on(mut sess.studio, .Go { to: norm.clone() }, mut c)
+                    let _ = c.len()
+                    sess.studio.arrive()
                     sess.last_path = norm
-                    sess.studio.news += 1
                 }
             }
         }
@@ -428,9 +444,11 @@ priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn,
     if ev.kind == "popstate" {
         let norm = normalize_studio_page(ev.payload)
         if sess.studio.path != norm {
-            sess.studio.path = norm.clone()
+            let c = ui.Cmds.new<Msg>()
+            on(mut sess.studio, .Go { to: norm.clone() }, mut c)
+            let _ = c.len()
+            sess.studio.arrive()
             sess.last_path = norm
-            sess.studio.news += 1
         }
         return
     }
@@ -487,7 +505,11 @@ priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn,
             if ke.key == "Enter" || ke.key == "Escape" {
                 let k: ui.KeyIn = if ke.key == "Enter" { .Enter } else { .Escape }
                 let mods = map_browser_mods(ke.mods)
-                let _ = id
+                let target = ui.Id { bits: id }
+                if sess.scene.eph.focus != target {
+                    sess.studio.do_by_hand(mut sess.scene, .Focus { id: target })
+                    let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+                }
                 sess.studio.do_by_hand(mut sess.scene, .Key { key: k, mods })
                 sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
             }
@@ -590,12 +612,14 @@ priv fn is_single_field_id(scene: ui.Scene<Msg>, id: u64) -> bool {
 
 priv fn apply_single_field_value(mut sess: BrowserSession, id: u64, val: str, now_ns: u64) {
     let target = ui.Id { bits: id }
+    if sess.scene.eph.focus != target {
+        sess.studio.do_by_hand(mut sess.scene, .Focus { id: target })
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+    }
     let old_len: u64 = 0u64
-    let basis: Option<u64> = .None
     for f in sess.scene.slab.v.fields {
         if f.id == target && !f.read_only && f.kind is .SingleLine {
             old_len = f.value_len.to_u64()
-            basis = .Some(f.text_rev)
             break
         }
     }
@@ -607,11 +631,12 @@ priv fn apply_single_field_value(mut sess: BrowserSession, id: u64, val: str, no
             selection: ui.FieldSelection { anchor: 0u64, caret: old_len },
             text: val.clone(),
             time_ns: now_ns,
-            basis,
+            basis: .None,
         },
         { s, mut v => draw(s, mut v) },
         { mut s, move msg, move sink => { on(mut s, move msg, mut sink); move sink } },
     )
+    sess.studio.news += 1
 }
 
 priv fn apply_editor_text(mut sess: BrowserSession, val: str) {
@@ -708,7 +733,7 @@ priv fn commit_bwop_response(mut sess: BrowserSession, move next: web.View<WebMs
     sess.cmds.clear()
     sess.live.seq += 1u64
     let b64 = web.base64_encode(sess.live.ops.to_vec().view_of())
-    http.Response.text(200, "BWOP:${sess.live.seq}\n$b64")
+    http.Response.text(200, "BWOP:${sess.live.seq}:${sess.last_path}\n$b64")
         .with_content_type("text/plain; charset=utf-8")
         .with_header("Cache-Control", "no-store")
 }
@@ -821,7 +846,7 @@ pub layer BrowserStudioHost: server.browser.Host needs { Sizes, std.sys.Clock, s
             sess.cmds.clear()
             sess.live.seq += 1u64
             let b64 = web.base64_encode(sess.live.ops.to_vec().view_of())
-            http.Response.text(200, "BWOP:${sess.live.seq}\n$b64")
+            http.Response.text(200, "BWOP:${sess.live.seq}:${sess.last_path}\n$b64")
                 .with_content_type("text/plain; charset=utf-8")
                 .with_header("Cache-Control", "no-store")
         } else {

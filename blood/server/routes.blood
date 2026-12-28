@@ -154,10 +154,18 @@ priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs 
         return Turn { call: server.addresses.Call { name: action.name.clone(), asked: .Some(asked) }, action: .Some(action) }
     }
     let dry_q = (server.asked.query_of(req) ?? []).any({ p => p.0 == "dryRun" && p.1 == "true" })
-    if server.browser.Host.enforces_browser_policy() && server.guard.is_browser_cookie(req) && !dry_q && server.browser_policy.is_terminal_only_route(name) {
+    if server.browser.Host.enforces_browser_policy() && server.guard.is_browser_cookie(req) && !dry_q {
         let raw_id = server.asked.named(req, 0)
         let post_id: Option<u64> = if ground.text.count(raw_id) is .Some(n) && n > 0 && name.contains("/posts/") { .Some(n) } else { .None }
-        fail server.browser_policy.terminal_only_refusal(name, "", post_id)
+        if server.browser_policy.is_terminal_only_route(name) {
+            fail server.browser_policy.terminal_only_refusal(name, "", post_id)
+        }
+        if name == "POST /api/posts/:id/move" && post_id is .Some(pid) {
+            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
+            if rows.rows.len() > 0 && rows.text(0, "status") == "scheduled" {
+                fail server.browser_policy.terminal_only_refusal("POST /api/posts/:id/move (scheduled)", "/posts/$pid", .Some(pid))
+            }
+        }
     }
     let asked = server.asked.of(req, meta.conn_id, app.table.rows[meta.route_id.to_u64() - 1], server.asked.named(req, 0))?
     Turn { call: server.addresses.Call { name, asked: .Some(asked) }, action: .None }

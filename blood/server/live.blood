@@ -59,17 +59,15 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     let since: str = core.now()
     let pages: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new<Vec<Line>>([])
     let recent: std.sync.Mutex<Vec<(u64, str)>> = std.sync.Mutex.new<Vec<(u64, str)>>([])
-    let changed: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let video: std.sync.Mutex<Option<server.audio.KeptSync>> = std.sync.Mutex.new<Option<server.audio.KeptSync>>(.None)
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     fn tell(kind: str, is_stored: bool) {
-        let _ = n.fetch_add(1, .Relaxed)
+        let _ = n.fetch_add(1, .Release)
         if server.awake.MOVES.any({ m => m == kind }) { let _ = of_rows.fetch_add(1, .Relaxed) }
         if is_stored {
             let _ = of_store.fetch_add(1, .Relaxed)
             if !std.sync.Mutex.with(lines, { l => l.is_empty() }) { server.line.ring(bell.load(.Acquire)) }
         }
-        changed.notify_all()
     }
     fn record_line(line: str) {
         let seq = n.load(.Acquire) + 1u64
@@ -90,14 +88,11 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     fn wait_change(since_seq: u64, timeout_ms: u64) -> u64 {
         let cur = n.load(.Acquire)
         if cur != since_seq || is_over.load(.Acquire) { return cur }
-        let slice_ns: u64 = 250_000_000
-        let left_ms = timeout_ms
-        while left_ms > 0u64 {
-            let wait_ns = if left_ms < 250u64 { left_ms * 1_000_000 } else { slice_ns }
-            let _ = changed.wait_timeout(wait_ns)
+        let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+        while std.sys.Clock.now() < deadline {
+            std.time.sleep(std.time.millis(15))
             let now_seq = n.load(.Acquire)
             if now_seq != since_seq || is_over.load(.Acquire) { return now_seq }
-            left_ms = if left_ms > 250u64 { left_ms - 250u64 } else { 0u64 }
         }
         n.load(.Acquire)
     }
@@ -143,7 +138,7 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
         })
     }
     fn hangs_up(conn: http.ConnId) { std.sync.Mutex.with(pages, { mut v => v = [l.clone() for l in v if l.conn != conn] }) }
-    fn ends() { is_over.store(true, .Release); changed.notify_all() }
+    fn ends() { is_over.store(true, .Release) }
 }
 
 pub layer Screens: core.Live needs { Shows } {

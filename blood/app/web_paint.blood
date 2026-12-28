@@ -214,7 +214,7 @@ priv fn push_rgba(mut out: std.bytes.Bytes, c: Rgba) {
 
 priv fn face_css_stack(face: u8) -> str {
     match face {
-        4u8 | 6u8 => "ui-monospace,SFMono-Regular,Menlo,monospace"
+        4u8 | 6u8 => "\"SFMono-Regular\",ui-monospace,Menlo,monospace"
         17u8 => "\"InterStudio-strong\",sans-serif"
         18u8 => "\"InterStudio-mark\",sans-serif"
         19u8 => "\"InterStudio-hello\",sans-serif"
@@ -458,9 +458,9 @@ priv fn emit_quad(mut v: web.View<WebMsg>, q: ui.engine.QuadInst, clips: [ui.eng
             if sa > 0.002 && (blur > 0.05 || std.f32.abs(dy) > 0.05 || spread > 0.05) {
                 style.push_str("box-shadow:0 ")
                 push_px(mut style, dy); style.push_str("px ")
-                push_px(mut style, blur * 1.4); style.push_str("px ")
+                push_px(mut style, blur * 0.95); style.push_str("px ")
                 push_px(mut style, spread); style.push_str("px ")
-                push_rgba(mut style, Rgba { r: 0u8, g: 0u8, b: 0u8, a: sa })
+                push_rgba(mut style, Rgba { r: 0u8, g: 0u8, b: 0u8, a: sa * 0.52 })
                 style.push_byte(';')
                 has_paint = true
             }
@@ -500,14 +500,60 @@ priv fn emit_vector_svg(
     sz.push_str("width:"); push_px(mut sz, vp_w); sz.push_str("px;height:"); push_px(mut sz, vp_h); sz.push_str("px;")
     let sz_str = std.text.from_utf8_lossy(sz.view_of())
 
+    // Collect distinct active clip indices referenced by tris/strokes in this band.
+    let used_clips: Vec<u32> = []
+    for t in tris {
+        if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) != overlay || tri_band(t) != band { continue }
+        let ci = std.simd.u32x4.lane(t.meta, 0u64)
+        if ci != NO_CLIP && ci.to_u64() < clips.len() && !used_clips.contains(ci) {
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.active && !cl.hidden { used_clips.push(ci) }
+        }
+    }
+    for s in strokes {
+        if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) != overlay || stroke_band(s) != band { continue }
+        let ci = std.simd.u32x4.lane(s.meta, 0u64)
+        if ci != NO_CLIP && ci.to_u64() < clips.len() && !used_clips.contains(ci) {
+            let cl = resolve_meta_clip(ci, clips)
+            if cl.active && !cl.hidden { used_clips.push(ci) }
+        }
+    }
+
     v.svg(vb_str) { v =>
         v.key(key)
         v.class("bw-s")
         v.style_attr(sz_str)
         v.aria_hidden()
+        if !used_clips.is_empty() {
+            v.svg_defs { v =>
+                for ci in used_clips {
+                    let cl = resolve_meta_clip(ci, clips)
+                    let rx = std.f32.max(std.f32.max(cl.tl, cl.tr), std.f32.max(cl.br, cl.bl))
+                    let xs = std.bytes.Bytes.with_capacity(16u64); push_px(mut xs, cl.x)
+                    let ys = std.bytes.Bytes.with_capacity(16u64); push_px(mut ys, cl.y)
+                    let ws = std.bytes.Bytes.with_capacity(16u64); push_px(mut ws, cl.w)
+                    let hs = std.bytes.Bytes.with_capacity(16u64); push_px(mut hs, cl.h)
+                    let rxs = std.bytes.Bytes.with_capacity(16u64); push_px(mut rxs, rx)
+                    v.svg_clip_path { v =>
+                        v.id("cp-$key-$ci")
+                        v.svg_rect { v =>
+                            v.attr("x", std.text.from_utf8_lossy(xs.view_of()))
+                            v.attr("y", std.text.from_utf8_lossy(ys.view_of()))
+                            v.attr("width", std.text.from_utf8_lossy(ws.view_of()))
+                            v.attr("height", std.text.from_utf8_lossy(hs.view_of()))
+                            if rx > 0.05 {
+                                v.attr("rx", std.text.from_utf8_lossy(rxs.view_of()))
+                                v.attr("ry", std.text.from_utf8_lossy(rxs.view_of()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for t in tris {
             if ((std.simd.u32x4.lane(t.meta, 1u64) & FLAG_OVERLAY) != 0u32) != overlay || tri_band(t) != band { continue }
-            let cl = resolve_meta_clip(std.simd.u32x4.lane(t.meta, 0u64), clips)
+            let ci = std.simd.u32x4.lane(t.meta, 0u64)
+            let cl = resolve_meta_clip(ci, clips)
             if cl.hidden { continue }
             let c0 = unpack_premul(t.ink_a)
             let c1 = unpack_premul(t.ink_b)
@@ -532,11 +578,13 @@ priv fn emit_vector_svg(
             v.svg_polygon { v =>
                 v.attr("points", std.text.from_utf8_lossy(pts.view_of()))
                 v.attr("fill", std.text.from_utf8_lossy(fill_s.view_of()))
+                if cl.active && used_clips.contains(ci) { v.attr("clip-path", "url(#cp-$key-$ci)") }
             }
         }
         for s in strokes {
             if ((std.simd.u32x4.lane(s.meta, 2u64) & STROKE_OVERLAY) != 0u32) != overlay || stroke_band(s) != band { continue }
-            let cl = resolve_meta_clip(std.simd.u32x4.lane(s.meta, 0u64), clips)
+            let ci = std.simd.u32x4.lane(s.meta, 0u64)
+            let cl = resolve_meta_clip(ci, clips)
             if cl.hidden { continue }
             let end_w = std.simd.f32x4.to_array(s.end_w)
             let hw = end_w[2]
@@ -582,6 +630,7 @@ priv fn emit_vector_svg(
                 v.attr("stroke-width", std.text.from_utf8_lossy(sw.view_of()))
                 v.attr("stroke-linecap", if (cap_bits & CAP_ROUND) != 0u32 { "round" } else { "butt" })
                 v.attr("stroke-linejoin", if (cap_bits & CAP_ROUND) != 0u32 { "round" } else { "miter" })
+                if cl.active && used_clips.contains(ci) { v.attr("clip-path", "url(#cp-$key-$ci)") }
                 if (cap_bits & CAP_DASH) != 0u32 {
                     let arc = std.simd.f32x4.to_array(std.simd.f16x4.to_f32(s.arc))
                     let period = arc[3]
@@ -802,6 +851,12 @@ priv fn emit_controls(
     let decl_len = scene.slab.v.decl.text_len.view_of()
     let z_idx = if overlay_pass { "z-index:400;" } else { "z-index:200;" }
     let ink_css = if look.light == .Night { "#f3f4f6" } else { "#0c0e12" }
+    let emitted_ids = Set.new<u64>()
+    for hit in mirror.hits {
+        if hit.kind is .Button && hit.at.w > 0.0 && hit.at.h > 0.0 {
+            let _ = emitted_ids.insert(hit.id.bits)
+        }
+    }
 
     for hi in 0u64..mirror.hits.len() {
         let hit = mirror.hits[hi]
@@ -881,6 +936,58 @@ priv fn emit_controls(
             if !label.is_empty() { v.text(label) }
         }
     }
+
+    // Also emit disabled a11y controls omitted from `mirror.hits` (e.g. `Send to CMO` while draft is empty).
+    if !overlay_pass {
+        let vp = scene.vp()
+        let vp_w = if vp.w > 0.0 { vp.w } else { 1280.0 }
+        let vp_h = if vp.h > 0.0 { vp.h } else { 860.0 }
+        for ai in 0u64..a11y_nodes.len() {
+            let node = a11y_nodes[ai]
+            if (node.flags & DISABLED) == 0u8 || emitted_ids.contains(node.id) { continue }
+            if !(node.w > 0.0 && node.h > 0.0) { continue }
+            let role_name = if node.role.to_u64() < ROLES.len() { ROLES[node.role.to_u64()] } else { "group" }
+            if role_name != "button" && role_name != "switch" && role_name != "group" { continue }
+            let label = slice_utf8(name_bytes, node.label_at, node.label_len)
+            let val = slice_utf8(name_bytes, node.value_at, node.value_len)
+            let accessible = if !label.is_empty() { label.clone() } else { val.clone() }
+            if accessible.is_empty() { continue }
+            let (gx, gy) = a11y_global_xy(a11y_nodes.view_of(), a11y_map, ai)
+            if gx + node.w <= 0.0 || gy + node.h <= 0.0 || gx >= vp_w || gy >= vp_h { continue }
+            let style = std.bytes.Bytes.with_capacity(96u64)
+            push_pos(mut style, gx, gy, node.w, node.h)
+            style.push_str(z_idx)
+            v.button { v =>
+                v.key("dis-${node.id}")
+                v.type_attr("button")
+                v.class("bw-c")
+                v.style_attr(std.text.from_utf8_lossy(style.view_of()))
+                if role_name == "switch" {
+                    v.role("switch")
+                    v.aria("checked", if (node.flags & CHECKED) != 0u8 { "true" } else { "false" })
+                }
+                v.aria_label(accessible)
+                v.disabled(true)
+                v.text(accessible)
+            }
+        }
+    }
+}
+
+priv fn a11y_global_xy(nodes: [ui.engine.A11yNode], by_id: Map<u64, u64>, start_idx: u64) -> (f32, f32) {
+    let gx: f32 = 0.0
+    let gy: f32 = 0.0
+    let cur = start_idx
+    for _depth in 0u64..48u64 {
+        let n = nodes[cur]
+        gx += n.x
+        gy += n.y
+        if n.parent == 0u64 { break }
+        let .Some(pi) = by_id.lookup(n.parent) else { break }
+        if pi == cur { break }
+        cur = pi
+    }
+    (gx, gy)
 }
 
 priv fn slice_utf8(bytes: [u8], at: u32, len: u32) -> str {
@@ -1042,7 +1149,7 @@ priv fn emit_portals(mut v: web.View<WebMsg>, p: WebPortals) {
 pub fn paint_frame_to_view(
     mut sh: WebShell,
     mut scene: ui.Scene<Msg>,
-    metrics: CairoText,
+    metrics: WebText,
     look: Look,
     img_urls: Map<u32, str>,
     portals: WebPortals,

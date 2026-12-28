@@ -23,7 +23,7 @@ esac
 
 check_deps() {
     missing=""
-    for tool in clang clang++ ar ld.lld curl pkg-config meson ninja xz sha256sum; do
+    for tool in clang clang++ ar ld.lld wasm-ld curl pkg-config meson ninja xz sha256sum; do
         command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
     done
     [ -f /usr/include/litehtml/litehtml.h ] || missing="$missing liblitehtml-dev"

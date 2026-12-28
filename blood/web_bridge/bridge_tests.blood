@@ -45,3 +45,15 @@ test "BridgeState FIFO queue coalesces resize and pointermove but preserves clic
     assert s.queue.len() == 4u64
     assert s.queue[3].payload == "9,8,7,6,5,4,3,2,0"
 }
+
+test "parse_bwop_reply parses sequence, optional route path, and base64 payload" {
+    let ops = web.OpBuf.new()
+    ops.create_el(1u32, "div")
+    let b64 = web.base64_encode(ops.to_vec().view_of())
+
+    let with_path = parse_bwop_reply("BWOP:7:/calendar\n$b64")
+    assert with_path is .Some((7u64, .Some("/calendar"), _))
+
+    let legacy = parse_bwop_reply("BWOP:3\n$b64")
+    assert legacy is .Some((3u64, .None, _))
+}

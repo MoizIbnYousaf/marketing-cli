@@ -116,6 +116,12 @@ jobs:
             libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev \
             libwebp-dev libjpeg-dev fonts-dejavu-core
 
+      - name: Install macOS WASM linker (lld)
+        if: matrix.platform == 'darwin'
+        run: |
+          brew install lld
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+
       - name: Install Blood 0.0.25 toolchain
         env:
           BLOOD_VER: "0.0.25"

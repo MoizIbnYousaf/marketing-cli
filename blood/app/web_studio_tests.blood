@@ -40,7 +40,7 @@ test "WebShell and paint_frame_to_view render Home display list and semantic HTM
         scene.prefer(.Instant)
         let sh = WebShell.new(ui.tokens.Theme.Light)
         let metrics = web_font_metrics()
-        let _ = scene.step_with(s, mut sh, metrics, draw)
+        let _ = step_web_frame(mut scene, s, mut sh, metrics)
         assert sh.presented == 1u64
         assert !sh.fb.quads.is_empty()
         assert !sh.fb.runs.is_empty()
@@ -94,7 +94,7 @@ test "BrowserSession refuses terminal-only Decision before execution and opens T
 
         // Painting with handoff active renders the accessible modal dialog + Tier 1 copy button.
         let v = web.View.new<WebMsg>()
-        let _ = sess.scene.step_with(sess.studio, mut sess.shell, sess.metrics, draw)
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
         paint_frame_to_view(
             mut sess.shell,
             mut sess.scene,
@@ -126,5 +126,64 @@ test "BrowserSession refuses terminal-only Decision before execution and opens T
         assert saw_open
         assert !saw_approve
         assert sess.handoff is .Some(_)
+    }
+}
+
+test "BrowserSession Review emits disabled Send to CMO, enables on FieldInput, and submits post.reply on Enter" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = BrowserSession.open("s-rev", env, "/review", 1200.0, 800.0, .LockedDay, 1_000u64)
+        sess.studio.home.project = Project { name: "Acme Studio", root: .None, awake: [] }
+        sess.studio.home.has_posts = true
+        sess.studio.home.has_rules = true
+        sess.studio.home.posts = [sample_post(7u64, "Review me", "Tighten this draft.")]
+        sess.studio.lay_out()
+
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        let v1 = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, WebPortals {}, mut v1)
+        let html1 = v1.render_html(.Static)
+        // Disabled Send to CMO button is present in semantic HTML before typing.
+        assert html1.contains("aria-label=\"Send to CMO\"")
+        assert html1.contains("disabled")
+
+        // Type feedback into the Review composer single-line field.
+        let fid = review_input_id().bits
+        apply_single_field_value(mut sess, fid, "Make the opening hook punchier.", 2_000u64)
+        assert sess.studio.typed.lookup(REVIEW_FIELD) == .Some("Make the opening hook punchier.")
+
+        // Re-render: Send to CMO is now enabled (not disabled) and Enter dispatches post.reply.
+        sess.scene.invalidate()
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        let v2 = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, WebPortals {}, mut v2)
+        let html2 = v2.render_html(.Static)
+        assert html2.contains("aria-label=\"Send to CMO\"")
+        assert !html2.contains("key=\"dis-")
+
+        // Press Enter in the field -> queues Decision.Reply -> sync_hand_over executes post.reply.
+        sess.studio.do_by_hand(mut sess.scene, .Key { key: .Enter, mods: ui.Mods {} })
+        let saw_reply = false
+        sess.sync_hand_over(env, { c =>
+            if c.wish is .Do { action, input, .. } && action == "post.reply" && input.contains("Make the opening hook punchier.") {
+                saw_reply = true
+            }
+            .Some(http.Response.text(200, "{\"ok\":true,\"data\":{}}"))
+        })
+        assert saw_reply
+    }
+}
+
+test "BrowserSession.open on non-Home routes calls arrive() and queues page asks immediately" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let brand_sess = BrowserSession.open("s-b", env, "/brand", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert brand_sess.studio.asks.contains(Ask.Brand)
+
+        let seo_sess = BrowserSession.open("s-s", env, "/seo", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert seo_sess.studio.asks.contains(Ask.Seo)
+
+        let acc_sess = BrowserSession.open("s-a", env, "/accounts", 1200.0, 800.0, .LockedDay, 1_000u64)
+        assert acc_sess.studio.asks.contains(Ask.Accounts)
     }
 }
