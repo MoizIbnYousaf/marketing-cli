@@ -1,0 +1,50 @@
+namespace core.site.template
+
+test "detect_url_template collapses numeric ids, uuids, iso dates, and 3+ word slugs while preserving static routes" {
+    for (given, want) in [
+        ("/", "/")
+        ("", "/")
+        ("/pricing", "/pricing")
+        ("/pricing/", "/pricing")
+        ("/about-us", "/about-us")
+        ("/docs/getting-started", "/docs/getting-started")
+        ("/products/12345", "/products/:id")
+        ("/products/12345/", "/products/:id")
+        ("/orders/550e8400-e29b-41d4-a716-446655440000", "/orders/:uuid")
+        ("/orders/550E8400-E29B-41D4-A716-446655440000/items/9", "/orders/:uuid/items/:id")
+        ("/news/2026-03-14/new-coffee-roast-launch", "/news/:date/:slug")
+        ("/archive/2026-03/best-pour-over-kettle", "/archive/:date/:slug")
+        ("/blog/how-to-brew-pour-over-coffee", "/blog/:slug")
+        ("https://harbor.example/blog/best-espresso-beans-2026?utm_source=x#top", "/blog/:slug")
+        ("https://harbor.example/", "/")
+    ] {
+        std.test.assert_eq(given, detect_url_template(given), want)
+    }
+}
+
+test "select_template_sample picks homepage first plus one representative per template capped at max_pages" {
+    let candidates: Vec<SampleCandidate> = [
+        SampleCandidate { url: "https://harbor.example/pricing", depth: .Some(1), words: 200 }
+        SampleCandidate { url: "https://harbor.example/blog/how-to-roast-coffee", depth: .Some(2), words: 900 }
+        SampleCandidate { url: "https://harbor.example/blog/best-pour-over-beans", depth: .Some(1), words: 800 }
+        SampleCandidate { url: "https://harbor.example/blog/cold-brew-ratio-guide", depth: .Some(3), words: 750 }
+        SampleCandidate { url: "https://harbor.example/products/101", depth: .Some(2), words: 300 }
+        SampleCandidate { url: "https://harbor.example/products/102", depth: .Some(1), words: 250, js_shell: true }
+        SampleCandidate { url: "https://harbor.example/", depth: .Some(0), words: 450 }
+    ]
+    let picked = select_template_sample(candidates, 10)
+    assert picked.len() == 4
+    // Homepage always first.
+    assert picked[0].is_homepage && picked[0].url == "https://harbor.example/" && picked[0].template == "/" && picked[0].cluster_size == 1
+    // Largest cluster (/blog/:slug, 3 pages) next, picking shallowest representative (depth 1).
+    assert picked[1].template == "/blog/:slug" && picked[1].cluster_size == 3 && picked[1].url == "https://harbor.example/blog/best-pour-over-beans"
+    // Next largest cluster (/products/:id, 2 pages), preferring JS shell representative.
+    assert picked[2].template == "/products/:id" && picked[2].cluster_size == 2 && picked[2].url == "https://harbor.example/products/102"
+    // Single static page last.
+    assert picked[3].template == "/pricing" && picked[3].cluster_size == 1
+
+    // Cap at 2 returns homepage + top cluster only.
+    let capped = select_template_sample(candidates, 2)
+    assert capped.len() == 2 && capped[0].is_homepage && capped[1].template == "/blog/:slug"
+    assert select_template_sample(candidates, 0).is_empty()
+}

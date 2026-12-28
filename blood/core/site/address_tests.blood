@@ -17,6 +17,19 @@ test "one site is one site with and without www and https, and another port is a
     assert same_page("https://www.harbor.example/menu/", "http://harbor.example/menu") && !same_page("https://harbor.example/menu?a=1", "https://harbor.example/menu")
     assert site_of("https://www.harbor.example/menu") == "harbor.example"
     assert is_page("https://harbor.example/v1.2/menu") && is_page("https://harbor.example/") && !is_page("https://harbor.example/a/Photo.JPG") && !is_page("https://harbor.example/cdn-cgi/trace")
+    // Cloudflare and Shopify utility routes are never content pages.
+    for utility in [
+        "https://harbor.example/cdn-cgi/l/email-protection"
+        "https://harbor.example/customer_authentication/login"
+        "https://harbor.example/customer_authentication"
+        "https://harbor.example/discount/SAVE20"
+        "https://harbor.example/discount"
+        "https://harbor.example/password"
+        "https://harbor.example/password/"
+    ] { assert !is_page(utility) }
+    // Case-insensitive tracking params stripped while trailing slashes stay intact and whole() preserves params.
+    assert one("https://harbor.example/blog/?UTM_SOURCE=x&FbClid=1&_pos=2&_sid=a&_ss=r&_kx=9&srsltid=7&gbraid=1&wbraid=2&dclid=3&msclkid=4&mc_cid=5&mc_eid=6&keep=yes") == .Some("https://harbor.example/blog/?keep=yes")
+    assert whole("https://harbor.example/blog/?utm_source=x&fbclid=1") == .Some("https://harbor.example/blog/?fbclid=1&utm_source=x")
 }
 
 test "what somebody types becomes an address, and what is none is told from it" {

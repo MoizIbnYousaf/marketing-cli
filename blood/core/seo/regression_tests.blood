@@ -1,0 +1,163 @@
+namespace core.seo
+
+priv fn make_page(url: str) -> Page {
+    Page { address: url.clone(), title: "Title for $url", description: "Description for $url", words: 250, schema: [] }
+}
+
+priv fn make_fault(id: str, pages: Vec<At>) -> Fault {
+    let k = known(id)
+    Fault { id: k.id, level: k.level.name(), what: k.what, why: k.why, fix: k.fix, pages: pages.clone() }
+}
+
+priv fn base_scope() -> AuditScope {
+    AuditScope { start_url: "https://harbor.example/", max_pages: 50, strict: true, rendered: false }
+}
+
+priv fn ten_pages() -> Vec<Page> {
+    [make_page("https://harbor.example/p$i") for i in 0..10u64]
+}
+
+test "scope matching ignores incomplete runs and mismatched scopes before finding the prior baseline" {
+    let scope = base_scope()
+    let prior = ScopedAudit {
+        scope: scope.clone()
+        health: Health { site: "https://harbor.example/", at: "2026-12-01T10:00:00.000Z", read: 10, fine: 10, faults: [], stopped: .None, closed: 0, pages: ten_pages(), before: .None }
+        statuses: [UrlStatus { url: "https://harbor.example/p$i", status: 200u16 } for i in 0..10u64]
+    }
+    let wrong_max = ScopedAudit {
+        scope: AuditScope { max_pages: 20, ..scope.clone() }
+        health: Health { at: "2026-12-02T10:00:00.000Z", ..prior.health.clone() }
+    }
+    let wrong_strict = ScopedAudit {
+        scope: AuditScope { strict: false, ..scope.clone() }
+        health: Health { at: "2026-12-03T10:00:00.000Z", ..prior.health.clone() }
+    }
+    let wrong_rendered = ScopedAudit {
+        scope: AuditScope { rendered: true, ..scope.clone() }
+        health: Health { at: "2026-12-04T10:00:00.000Z", ..prior.health.clone() }
+    }
+    let incomplete = ScopedAudit {
+        scope: scope.clone()
+        health: Health { at: "2026-12-05T10:00:00.000Z", stopped: .Some("It read 5 addresses"), ..prior.health.clone() }
+    }
+    let current = ScopedAudit {
+        scope: scope.clone()
+        health: Health {
+            site: "https://harbor.example/", at: "2026-12-06T10:00:00.000Z", read: 10, fine: 9
+            faults: [make_fault("no-title", [At { address: "https://harbor.example/p1", more: .None }])]
+            stopped: .None, closed: 0, pages: ten_pages(), before: .None
+        }
+    }
+    let report = compare_scoped_audits(current, [incomplete, wrong_rendered.clone(), wrong_strict.clone(), wrong_max.clone(), prior.clone()])
+    assert report.status == "compared"
+    assert report.prior_at == .Some("2026-12-01T10:00:00.000Z")
+    assert report.regressions.len() == 1 && report.regressions[0].kind == "new-missing-title"
+
+    // Incomplete current audit never emits alerts.
+    let cur_incomplete = ScopedAudit { scope: scope.clone(), health: Health { stopped: .Some("rate limited"), ..current.health.clone() } }
+    assert compare_scoped_audits(cur_incomplete, [prior]).status == "incomplete-audit"
+
+    // No matching scope in history yields no-prior-match.
+    assert compare_scoped_audits(current, [wrong_max, wrong_strict, wrong_rendered]).status == "no-prior-match"
+}
+
+test "regression alerts detect newly broken internal links, new 5xx, new missing-title, and mass accidental noindex thresholds" {
+    let scope = base_scope()
+    let prior = ScopedAudit {
+        scope: scope.clone()
+        health: Health {
+            site: "https://harbor.example/", at: "2026-12-01T10:00:00.000Z", read: 10, fine: 9
+            faults: [
+                // Already broken in prior run: must NOT trigger a new alert.
+                make_fault("dead-link", [At { address: "https://harbor.example/p0", more: .Some("leads to /ancient"), leads_to: .Some("https://harbor.example/ancient") }])
+                // Already noindex in prior run: must NOT count toward flipped noindex.
+                make_fault("hidden", [At { address: "https://harbor.example/p9", more: .None }])
+            ]
+            stopped: .None, closed: 0, pages: ten_pages(), before: .None
+        }
+        statuses: [UrlStatus { url: "https://harbor.example/p$i", status: 200u16 } for i in 0..10u64]
+    }
+
+    // 5 of 9 previously indexable pages (55.6% >= 10% AND >= 5) flipped to noindex + newly broken p2 + new 500 on p3 + new missing-title on p4.
+    // Also a dead link to /never-existed (was NOT 2xx in prior run) must NOT fire newly-broken-internal-link.
+    let current = ScopedAudit {
+        scope: scope.clone()
+        health: Health {
+            site: "https://harbor.example/", at: "2026-12-02T10:00:00.000Z", read: 10, fine: 2
+            faults: [
+                make_fault("dead-link", [
+                    At { address: "https://harbor.example/p0", more: .Some("leads to /p2"), leads_to: .Some("https://harbor.example/p2") }
+                    At { address: "https://harbor.example/p0", more: .Some("leads to /never-existed"), leads_to: .Some("https://harbor.example/never-existed") }
+                    At { address: "https://harbor.example/p0", more: .Some("leads to /ancient"), leads_to: .Some("https://harbor.example/ancient") }
+                ])
+                make_fault("down", [At { address: "https://harbor.example/p3", more: .Some("it answered 500") }])
+                make_fault("no-title", [At { address: "https://harbor.example/p4", more: .None }])
+                make_fault("hidden", [
+                    At { address: "https://harbor.example/p0", more: .None }
+                    At { address: "https://harbor.example/p1", more: .None }
+                    At { address: "https://harbor.example/p5", more: .None }
+                    At { address: "https://harbor.example/p6", more: .None }
+                    At { address: "https://harbor.example/p7", more: .None }
+                    At { address: "https://harbor.example/p9", more: .None }
+                ])
+            ]
+            stopped: .None, closed: 0, pages: ten_pages(), before: .None
+        }
+        statuses: [
+            UrlStatus { url: "https://harbor.example/p0", status: 200u16 }, UrlStatus { url: "https://harbor.example/p1", status: 200 }
+            UrlStatus { url: "https://harbor.example/p2", status: 404 }, UrlStatus { url: "https://harbor.example/p3", status: 500 }
+            UrlStatus { url: "https://harbor.example/p4", status: 200 }, UrlStatus { url: "https://harbor.example/p5", status: 200 }
+            UrlStatus { url: "https://harbor.example/p6", status: 200 }, UrlStatus { url: "https://harbor.example/p7", status: 200 }
+            UrlStatus { url: "https://harbor.example/p8", status: 200 }, UrlStatus { url: "https://harbor.example/p9", status: 200 }
+        ]
+    }
+    let rep = diff_completed_audits(prior, current)
+    assert rep.status == "compared" && rep.regressions.len() == 4
+    assert rep.regressions[0].kind == "newly-broken-internal-link" && rep.regressions[0].urls == ["https://harbor.example/p2"].to_vec()
+    assert rep.regressions[1].kind == "new-server-error" && rep.regressions[1].urls == ["https://harbor.example/p3"].to_vec()
+    assert rep.regressions[2].kind == "new-missing-title" && rep.regressions[2].urls == ["https://harbor.example/p4"].to_vec()
+    assert rep.regressions[3].kind == "mass-accidental-noindex" && rep.regressions[3].count == 5 && rep.regressions[3].percent is .Some(pct) && pct > 55.0
+
+    // Below count threshold (4 of 9 = 44.4%, but < 5 pages): NO mass-accidental-noindex.
+    let four_flipped = ScopedAudit {
+        scope: scope.clone()
+        health: Health {
+            faults: [make_fault("hidden", [At { address: "https://harbor.example/p$i", more: .None } for i in 0..4u64])]
+            ..current.health.clone()
+        }
+    }
+    assert !diff_completed_audits(prior, four_flipped).regressions.any({ r => r.kind == "mass-accidental-noindex" })
+
+    // Below percentage threshold (5 of 100 = 5% < 10%): NO mass-accidental-noindex.
+    let hundred_pages = [make_page("https://harbor.example/item-$i") for i in 0..100u64]
+    let big_prior = ScopedAudit {
+        scope: AuditScope { max_pages: 100, ..scope.clone() }
+        health: Health { site: "https://harbor.example/", at: "2026-12-01T10:00:00.000Z", read: 100, fine: 100, faults: [], stopped: .None, closed: 0, pages: hundred_pages.clone(), before: .None }
+    }
+    let five_of_hundred = ScopedAudit {
+        scope: AuditScope { max_pages: 100, ..scope.clone() }
+        health: Health {
+            site: "https://harbor.example/", at: "2026-12-02T10:00:00.000Z", read: 100, fine: 100
+            faults: [make_fault("hidden", [At { address: "https://harbor.example/item-$i", more: .None } for i in 0..5u64])]
+            stopped: .None, closed: 0, pages: hundred_pages, before: .None
+        }
+    }
+    assert !diff_completed_audits(big_prior, five_of_hundred).regressions.any({ r => r.kind == "mass-accidental-noindex" })
+
+    // Exact boundary: 5 of 50 (10.0%) triggers mass-accidental-noindex.
+    let fifty_pages = [make_page("https://harbor.example/item-$i") for i in 0..50u64]
+    let mid_prior = ScopedAudit {
+        scope: scope.clone()
+        health: Health { site: "https://harbor.example/", at: "2026-12-01T10:00:00.000Z", read: 50, fine: 50, faults: [], stopped: .None, closed: 0, pages: fifty_pages.clone(), before: .None }
+    }
+    let five_of_fifty = ScopedAudit {
+        scope: scope.clone()
+        health: Health {
+            site: "https://harbor.example/", at: "2026-12-02T10:00:00.000Z", read: 50, fine: 50
+            faults: [make_fault("hidden", [At { address: "https://harbor.example/item-$i", more: .None } for i in 0..5u64])]
+            stopped: .None, closed: 0, pages: fifty_pages, before: .None
+        }
+    }
+    let exact = diff_completed_audits(mid_prior, five_of_fifty)
+    assert exact.regressions.len() == 1 && exact.regressions[0].kind == "mass-accidental-noindex" && exact.regressions[0].percent == .Some(10.0)
+}

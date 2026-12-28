@@ -12,7 +12,7 @@ pub fn Level.rank(l: Level) -> u64 { match l { .Stops => 0, .Hurts => 1, .Tidy =
 
 pub struct Known { pub id: str, pub level: Level, pub what: str, pub why: str, pub fix: str }
 
-pub const FAULTS: [Known; 34] = [
+pub const FAULTS: [Known; 38] = [
     .{
         id: "site-closed", level: .Stops, what: "robots.txt tells search engines to stay away"
         why: "Google does not read a site that is closed, so nobody can find it there."
@@ -144,6 +144,16 @@ pub const FAULTS: [Known; 34] = [
         fix: "List only pages that load and may be found."
     }
     .{
+        id: "invalid-json-ld", level: .Hurts, what: "Pages with malformed JSON-LD structured data"
+        why: "Invalid JSON inside an application/ld+json script cannot be parsed by search engines or AI answers."
+        fix: "Fix the JSON syntax inside the <script type=\"application/ld+json\"> block so it parses as a JSON object or array."
+    }
+    .{
+        id: "hreflang-no-return", level: .Hurts, what: "Pages with non-reciprocal hreflang links"
+        why: "Search engines ignore hreflang annotations unless the linked language version points back to this page."
+        fix: "Add a matching return <link rel=\"alternate\" hreflang=\"...\"> pointing back to this page on each linked target."
+    }
+    .{
         id: "title-length", level: .Tidy, what: "Titles that are too long or too short"
         why: "Search cuts a title after about 60 letters, and a very short one says too little."
         fix: "Aim for 30 to 60 letters, the most important words first."
@@ -177,6 +187,16 @@ pub const FAULTS: [Known; 34] = [
         id: "no-sitemap", level: .Tidy, what: "There is no sitemap"
         why: "Google finds new pages sooner with a list of them."
         fix: "Let your framework or hosting make sitemap.xml, and name it in robots.txt."
+    }
+    .{
+        id: "no-llms-txt", level: .Tidy, what: "There is no /llms.txt file"
+        why: "An /llms.txt file gives AI assistants a concise, plain-text map of your key pages and documentation."
+        fix: "Publish a concise Markdown summary at /llms.txt served as HTTP 200 text/plain or text/markdown."
+    }
+    .{
+        id: "invalid-llms-txt", level: .Tidy, what: "/llms.txt did not return plain text or markdown"
+        why: "/llms.txt returned HTTP 200 with HTML, empty text, or an unsupported content type instead of plain text or markdown."
+        fix: "Serve a non-empty plain-text or Markdown document at /llms.txt with Content-Type: text/plain or text/markdown."
     }
     .{
         id: "hidden", level: .Tidy, what: "Pages that ask not to be in search"

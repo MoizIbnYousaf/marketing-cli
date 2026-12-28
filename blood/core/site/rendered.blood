@@ -1,0 +1,561 @@
+/// Template-sampled native Chromium CDP rendered-DOM and Core Web Vitals auditor ($0 API cost).
+///
+/// Drives [[core.browser]] over a private pipe (no open debugging port), intercepts every network request with
+/// strict SSRF protection, captures rendered SEO metadata plus real CWV (LCP, CLS, TTFB, transfer bytes) and
+/// console errors, and compares rendered DOM against raw HTML to prove JS-only content gaps.
+/// Fails gracefully (status `"unavailable"`, never crashes) when Chromium is absent, offline, or unresponsive.
+namespace core.site.rendered
+
+pub bundle RenderNeeds = { ground.hash.CommonCrypto, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Process }
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000
+const VIEWPORT_WIDTH: u64 = 1440
+const VIEWPORT_HEIGHT: u64 = 900
+const WORLD_NAME: str = "mktg-cwv"
+const MAX_CONSOLE_ERRORS: u64 = 50
+
+/// Real Core Web Vitals and transfer metrics captured from headless Chromium.
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CwvMetrics {
+    pub lcp_ms: Option<f64> = .None
+    pub cls: Option<f64> = .None
+    pub ttfb_ms: Option<f64> = .None
+    pub transfer_bytes: u64 = 0
+}
+
+/// Rendered DOM metadata and vitals for one sampled page.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RenderedDom {
+    pub url: str
+    pub template: str
+    pub title: str = ""
+    pub h1: str = ""
+    pub canonical: Option<str> = .None
+    pub meta_description: str = ""
+    pub json_ld_types: Vec<str> = []
+    pub word_count: u64 = 0
+    pub cwv: CwvMetrics = CwvMetrics {}
+    pub console_errors: Vec<str> = []
+}
+
+/// A concrete SEO signal that exists only after JavaScript executes or materially differs from raw HTML.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct JsGap {
+    /// `"title"`, `"h1"`, `"canonical"`, `"meta_description"`, `"json_ld"`, or `"words"`.
+    pub kind: str
+    pub raw_value: str
+    pub rendered_value: str
+    pub summary: str
+}
+
+/// Rendered audit record for a single template-sampled page, including raw-vs-rendered comparison.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RenderedPageAudit {
+    pub url: str
+    pub template: str
+    pub cluster_size: u64
+    pub rendered: RenderedDom
+    pub gaps: Vec<JsGap> = []
+    pub js_dependent: bool = false
+}
+
+/// Aggregate result for a rendered audit run. Never panics or aborts the parent crawl when Chromium is absent.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RenderedAudit {
+    /// `"ok"`, `"unavailable"`, or `"error"`.
+    pub status: str
+    pub reason: Option<str> = .None
+    pub pages: Vec<RenderedPageAudit> = []
+}
+
+// --- SSRF protection
+
+priv fn is_metadata_host(host: str) -> bool {
+    let h = std.text.ascii_lower_str(host.replace("[", "").replace("]", ""))
+    h.starts_with("169.254.") || h.starts_with("metadata.goog") || h.starts_with("::ffff:169.254.") || h.starts_with("::ffff:a9fe:")
+}
+
+priv fn is_ip_literal(host: str) -> bool {
+    let clean = host.replace("[", "").replace("]", "")
+    clean.contains(":") || ground.rx.of(r"^\d+(?:\.\d+){3}$", "").test(clean)
+}
+
+/// Verifies a target URL is safe for Chromium to load: blocks non-HTTP(S) schemes, cloud metadata endpoints,
+/// and private/loopback/reserved IPs unless `own` explicitly names that local `host:port`.
+pub fn check_render_target(url: str, own: Option<str>) -> Result<(), str> needs { std.sys.Dns } {
+    let .Some(u) = core.site.address.read(url) else { return .Err("Only http and https URLs are permitted") }
+    let place = core.site.address.place(u)
+    let host = u.host.replace("[", "").replace("]", "")
+    if is_metadata_host(u.host) { return .Err("$place is a cloud metadata address") }
+    if own is .Some(local_place) && local_place == place {
+        if !is_ip_literal(host) {
+            // Own local host may fail DNS on loopback aliases, but resolved metadata IPs remain blocked.
+            let resolved: Vec<str> = (try std.sys.Dns.resolve(host)).ok() ?? []
+            if resolved.any({ ip => is_metadata_host(ip) }) { return .Err("$place resolves to a cloud metadata address") }
+        }
+        return .Ok(())
+    }
+    if (try core.public.url(url)).is_err() { return .Err("$place is a private or local address") }
+    if is_ip_literal(host) { return .Ok(()) }
+    let resolved = std.sys.Dns.resolve(host) catch { _ => return .Err("DNS lookup failed for $host") }
+    if resolved.is_empty() { return .Err("DNS returned no addresses for $host") }
+    if resolved.any({ ip => is_metadata_host(ip) }) { return .Err("$place resolves to a cloud metadata address") }
+    if resolved.any({ ip => core.public.is_private(ip) }) { return .Err("$place resolves to a private or local address") }
+    .Ok(())
+}
+
+/// Checks whether a browser subrequest (document, script, XHR, image, redirect) may proceed under SSRF policy.
+pub fn is_allowed_subrequest(url: str, own: Option<str>, mut cache: std.BTreeMap<str, bool>) -> bool needs { std.sys.Dns } {
+    if url.starts_with("data:") || url.starts_with("blob:") || url == "about:blank" || url == "about:srcdoc" { return true }
+    let .Some(u) = core.site.address.read(url) else { return false }
+    let place = core.site.address.place(u)
+    if cache.get_cloned(place) is .Some(allowed) { return allowed }
+    let ok = check_render_target(url, own) is .Ok(_)
+    cache.insert(place, ok)
+    ok
+}
+
+// --- Raw HTML vs Rendered DOM comparison
+
+/// Compares raw crawled HTML signals against the headless Chromium rendered DOM to expose JS-only content gaps.
+pub fn compare_raw_and_rendered(raw: core.site.page.Page, rendered: RenderedDom) -> Vec<JsGap> {
+    let gaps: Vec<JsGap> = []
+    if raw.title == "" && rendered.title != "" {
+        gaps.push(JsGap { kind: "title", raw_value: "", rendered_value: rendered.title.clone(), summary: "Title is missing in raw HTML and only injected by JavaScript" })
+    } else if raw.title != "" && rendered.title != "" && raw.title != rendered.title {
+        gaps.push(JsGap { kind: "title", raw_value: raw.title.clone(), rendered_value: rendered.title.clone(), summary: "JavaScript rewrites the document title after load" })
+    }
+    let raw_has_h1 = raw.headings.contains(1)
+    if !raw_has_h1 && rendered.h1 != "" {
+        gaps.push(JsGap { kind: "h1", raw_value: "", rendered_value: rendered.h1.clone(), summary: "Primary H1 heading is rendered only by JavaScript" })
+    }
+    if raw.description == "" && rendered.meta_description != "" {
+        gaps.push(JsGap { kind: "meta_description", raw_value: "", rendered_value: rendered.meta_description.clone(), summary: "Meta description is injected only by JavaScript" })
+    } else if raw.description != "" && rendered.meta_description != "" && raw.description != rendered.meta_description {
+        gaps.push(JsGap { kind: "meta_description", raw_value: raw.description.clone(), rendered_value: rendered.meta_description.clone(), summary: "JavaScript modifies the meta description after load" })
+    }
+    match (raw.canonical.clone(), rendered.canonical.clone()) {
+        (.None, .Some(rc)) => {
+            gaps.push(JsGap { kind: "canonical", raw_value: "", rendered_value: rc, summary: "Canonical link tag is injected only by JavaScript" })
+        }
+        (.Some(raw_c), .Some(rend_c)) => {
+            if !core.site.address.same_page(raw_c, rend_c) {
+                gaps.push(JsGap { kind: "canonical", raw_value: raw_c, rendered_value: rend_c, summary: "JavaScript changes the canonical URL after load" })
+            }
+        }
+        _ => {}
+    }
+    let js_only_schema: Vec<str> = [t.clone() for t in rendered.json_ld_types if !raw.schema.contains(t)]
+    if !js_only_schema.is_empty() {
+        gaps.push(JsGap {
+            kind: "json_ld"
+            raw_value: std.text.join(raw.schema, ", ")
+            rendered_value: std.text.join(js_only_schema, ", ")
+            summary: "JSON-LD structured data (${std.text.join(js_only_schema, ", ")}) is injected only by JavaScript"
+        })
+    }
+    let huge_word_jump = rendered.word_count >= raw.words + 50 && rendered.word_count >= raw.words * 2
+    if (raw.empty && rendered.word_count >= 20) || huge_word_jump {
+        gaps.push(JsGap {
+            kind: "words"
+            raw_value: "${raw.words}"
+            rendered_value: "${rendered.word_count}"
+            summary: "Visible body text expands from ${raw.words} words in raw HTML to ${rendered.word_count} words after JS execution"
+        })
+    }
+    gaps
+}
+
+priv fn is_js_dependent(raw: Option<core.site.page.Page>, rendered: RenderedDom, gaps: [JsGap]) -> bool {
+    if raw is .Some(r) && r.empty && rendered.word_count >= 20 { return true }
+    gaps.any({ g => g.kind is "title" | "h1" | "canonical" | "words" | "json_ld" })
+}
+
+// --- Public audit entry points
+
+/// Audits a list of template-sampled pages using native Chromium CDP.
+/// Gracefully returns `status: "unavailable"` when Chromium is missing, fails to launch, or cannot render.
+pub fn audit_sample(
+    sample: [core.site.template.SelectedPage]
+    raw_pages: std.BTreeMap<str, core.site.page.Page>
+    own: Option<str>
+    timeout_ms: u64
+) -> RenderedAudit needs { RenderNeeds } {
+    if sample.is_empty() { return RenderedAudit { status: "ok", pages: [] } }
+    let .Some(bin) = core.browser.find() else {
+        return RenderedAudit { status: "unavailable", reason: .Some("No Chromium browser found on this computer"), pages: [] }
+    }
+    // Validate every sampled URL before even spawning Chromium.
+    let safe_sample: Vec<core.site.template.SelectedPage> = []
+    let blocked_reason: Option<str> = .None
+    for s in sample {
+        match check_render_target(s.url, own) {
+            .Ok(_) => safe_sample.push(s.clone())
+            .Err(why) => { if blocked_reason is .None { blocked_reason = .Some(why) } }
+        }
+    }
+    if safe_sample.is_empty() {
+        return RenderedAudit { status: "unavailable", reason: .Some(blocked_reason ?? "No permitted URLs to render"), pages: [] }
+    }
+    let ms = if timeout_ms == 0 { DEFAULT_TIMEOUT_MS } else { timeout_ms }
+    let .Ok(b) = (try core.browser.open(bin, ms)) else {
+        return RenderedAudit { status: "unavailable", reason: .Some("Headless Chromium could not be started"), pages: [] }
+    }
+    let res = try run_session(mut b, safe_sample, raw_pages, own)
+    b.close()
+    match res {
+        .Ok(pages) => RenderedAudit { status: "ok", pages }
+        .Err(core.browser.Broken { why }) => RenderedAudit { status: "unavailable", reason: .Some(why), pages: [] }
+    }
+}
+
+/// Samples up to `max_pages` (default 10) representative template URLs from a [[core.site.walk.Walk]] and audits them.
+pub fn audit_walk(w: core.site.walk.Walk, max_pages: u64, own: Option<str>, timeout_ms: u64) -> RenderedAudit needs { RenderNeeds } {
+    let cap = if max_pages == 0 { core.site.template.DEFAULT_SAMPLE_MAX } else { max_pages }
+    let sample = core.site.template.select_from_walk(w, cap)
+    let raw_map: std.BTreeMap<str, core.site.page.Page> = std.BTreeMap.new()
+    for s in w.seen {
+        if s.page is .Some(p) { raw_map.insert(s.address.clone(), p.clone()) }
+    }
+    audit_sample(sample, raw_map, own, timeout_ms)
+}
+
+/// Audits a single URL in headless Chromium, returning `.None` whenever Chromium is absent or the page cannot be audited.
+pub fn audit_one(url: str, raw: Option<core.site.page.Page>, own: Option<str>, timeout_ms: u64) -> Option<RenderedPageAudit> needs { RenderNeeds } {
+    let tpl = core.site.template.detect_url_template(url)
+    let sample = [core.site.template.SelectedPage { url: url.clone(), template: tpl.clone(), cluster_size: 1, is_homepage: tpl == "/" }]
+    let raw_map: std.BTreeMap<str, core.site.page.Page> = std.BTreeMap.new()
+    if raw is .Some(p) { raw_map.insert(url.clone(), p.clone()) }
+    let out = audit_sample(sample, raw_map, own, timeout_ms)
+    if out.status == "ok" && !out.pages.is_empty() { .Some(out.pages[0].clone()) } else { .None }
+}
+
+// --- CDP wire types and scripts
+
+@derive(std.Copy, std.Json)
+struct Plain {}
+@derive(std.Json)
+struct Behavior { behavior: str }
+@derive(std.Json)
+struct Pattern { @std.Json(rename: "urlPattern") url: str }
+@derive(std.Json)
+struct Patterns { patterns: Vec<Pattern> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct NewTab { url: str, browser_context_id: str, new_window: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DisposeCtx { browser_context_id: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Attach { target_id: str, flatten: bool }
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Metrics { width: u64, height: u64, device_scale_factor: u64, mobile: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct InitScript { source: str, world_name: str }
+@derive(std.Json)
+struct Go { url: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct World { frame_id: str, world_name: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Eval { expression: str, context_id: f64, await_promise: bool, return_by_value: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Paused { request_id: str, request: PausedReq }
+@derive(std.Json)
+struct PausedReq { url: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ContinueReq { request_id: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct FailReq { request_id: str, error_reason: str }
+@derive(std.Copy, std.Json)
+struct Dialog { accept: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ExtractedDom {
+    title: str = ""
+    h1: str = ""
+    canonical: Option<str> = .None
+    meta_description: str = ""
+    json_ld_types: Vec<str> = []
+    word_count: u64 = 0
+    lcp_ms: Option<f64> = .None
+    cls: Option<f64> = .None
+    ttfb_ms: Option<f64> = .None
+    transfer_bytes: u64 = 0
+}
+
+/// Runs before page scripts to observe W3C Largest Contentful Paint and max-session-window CLS.
+const INIT_CWV_JS: str = r"(() => {
+  const m = { lcp: null, cls: 0 };
+  globalThis.__mktgCwv = m;
+  try {
+    new PerformanceObserver((list) => {
+      const entries = list.getEntries();
+      if (entries.length > 0) m.lcp = entries[entries.length - 1].startTime;
+    }).observe({ type: 'largest-contentful-paint', buffered: true });
+  } catch (_) {}
+  try {
+    let sessVal = 0;
+    let sess = [];
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.hadRecentInput) continue;
+        const first = sess[0];
+        const prev = sess[sess.length - 1];
+        if (sess.length > 0 && e.startTime - prev.startTime < 1000 && e.startTime - first.startTime < 5000) {
+          sessVal += e.value;
+          sess.push(e);
+        } else {
+          sessVal = e.value;
+          sess = [e];
+        }
+        if (sessVal > m.cls) m.cls = sessVal;
+      }
+    }).observe({ type: 'layout-shift', buffered: true });
+  } catch (_) {}
+})()"
+
+/// Waits briefly for framework hydration/paint, then extracts rendered SEO signals and real CWV metrics.
+const EXTRACT_DOM_CWV_JS: str = r"(async () => {
+  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const title = norm(document.title);
+  const h1El = document.querySelector('h1');
+  const h1 = h1El ? norm(h1El.innerText || h1El.textContent) : '';
+  const canonEl = document.querySelector('link[rel=canonical]');
+  const canonical = canonEl && canonEl.href ? canonEl.href : null;
+  const descEl = document.querySelector('meta[name=description i]');
+  const metaDescription = descEl ? norm(descEl.getAttribute('content')) : '';
+  const types = [];
+  const collect = (node, depth) => {
+    if (!node || depth > 16) return;
+    if (Array.isArray(node)) { for (const x of node) collect(x, depth + 1); return; }
+    if (typeof node !== 'object') return;
+    const t = node['@type'];
+    if (typeof t === 'string' && !types.includes(t)) types.push(t);
+    else if (Array.isArray(t)) { for (const x of t) { if (typeof x === 'string' && !types.includes(x)) types.push(x); } }
+    if (node['@graph']) collect(node['@graph'], depth + 1);
+  };
+  for (const sc of document.querySelectorAll('script[type=\'application/ld+json\']')) {
+    try { collect(JSON.parse(sc.textContent || ''), 0); } catch (_) {}
+  }
+  const bodyText = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
+  const wordCount = bodyText ? bodyText.split(/\s+/).filter(Boolean).length : 0;
+  const m = globalThis.__mktgCwv || { lcp: null, cls: 0 };
+  let lcpMs = typeof m.lcp === 'number' ? Math.round(m.lcp * 10) / 10 : null;
+  if (lcpMs === null) {
+    try {
+      const lcpEntries = performance.getEntriesByType('largest-contentful-paint');
+      if (lcpEntries.length > 0) lcpMs = Math.round(lcpEntries[lcpEntries.length - 1].startTime * 10) / 10;
+    } catch (_) {}
+  }
+  const cls = Math.round((typeof m.cls === 'number' ? m.cls : 0) * 10000) / 10000;
+  let ttfbMs = null;
+  let transferBytes = 0;
+  try {
+    const navs = performance.getEntriesByType('navigation');
+    if (navs.length > 0) {
+      const nav = navs[0];
+      if (nav.responseStart >= nav.requestStart) ttfbMs = Math.round((nav.responseStart - nav.requestStart) * 10) / 10;
+      if (nav.transferSize > 0) transferBytes += nav.transferSize;
+    }
+    for (const r of performance.getEntriesByType('resource')) {
+      if (r.transferSize > 0) transferBytes += r.transferSize;
+    }
+  } catch (_) {}
+  return { title, h1, canonical, metaDescription, jsonLdTypes: types, wordCount, lcpMs, cls, ttfbMs, transferBytes };
+})()"
+
+struct PageCapture {
+    console_errors: Vec<str> = []
+    transfer_bytes: u64 = 0
+}
+
+priv fn push_console(mut cap: PageCapture, msg: str) {
+    let clean = ground.text.trim(msg)
+    if clean != "" && cap.console_errors.len() < MAX_CONSOLE_ERRORS && !cap.console_errors.contains(clean) {
+        cap.console_errors.push(clean)
+    }
+}
+
+priv fn handle_event(
+    mut b: core.browser.Browser
+    s: core.browser.Said
+    session: str
+    own: Option<str>
+    mut dns_cache: std.BTreeMap<str, bool>
+    mut cap: PageCapture
+) needs { std.sys.Dns } fails { core.browser.Broken } {
+    let method = s.method ?? ""
+    if method == "Fetch.requestPaused" {
+        let raw = ground.js.compact(s.params)
+        let target_session = s.session_id ?? session
+        if ground.js.decoded<Paused>(raw) is .Some(p) {
+            if is_allowed_subrequest(p.request.url, own, mut dns_cache) {
+                let _sent = b.send("Fetch.continueRequest", ContinueReq { request_id: p.request_id }, target_session)?
+            } else {
+                let _sent = b.send("Fetch.failRequest", FailReq { request_id: p.request_id, error_reason: "BlockedByClient" }, target_session)?
+            }
+        }
+        return
+    }
+    if method == "Page.javascriptDialogOpening" {
+        let _sent = b.send("Page.handleJavaScriptDialog", Dialog { accept: false }, s.session_id ?? session)?
+        return
+    }
+    if s.session_id is .Some(sid) && sid != session { return }
+    if method == "Network.loadingFinished" {
+        if core.shape.number(s.params, "encodedDataLength") is .Some(n) && n > 0.0 {
+            cap.transfer_bytes += n.to_u64()
+        }
+        return
+    }
+    if method == "Runtime.consoleAPICalled" && core.shape.said(s.params, "type") == "error" {
+        let parts: Vec<str> = []
+        for arg in core.shape.list(s.params, "args") {
+            let v = core.shape.said(arg, "value")
+            let d = core.shape.said(arg, "description")
+            if v != "" { parts.push(v) } else if d != "" { parts.push(d) }
+        }
+        push_console(mut cap, if parts.is_empty() { "console.error" } else { std.text.join(parts, " ") })
+        return
+    }
+    if method == "Runtime.exceptionThrown" {
+        let details = core.shape.child(s.params, "exceptionDetails")
+        let desc = core.shape.said(core.shape.child(details, "exception"), "description")
+        let text = core.shape.said(details, "text")
+        push_console(mut cap, if desc != "" { desc.split("\n")[0].clone() } else { text })
+    }
+}
+
+priv fn wait_reply(
+    mut b: core.browser.Browser
+    id: u64
+    session: str
+    own: Option<str>
+    mut dns_cache: std.BTreeMap<str, bool>
+    mut cap: PageCapture
+) -> std.json.Value needs { std.sys.Dns } fails { core.browser.Broken } {
+    loop {
+        let s = b.next()?
+        if s.id == .Some(id) {
+            if s.error is .Some(e) { fail core.browser.Broken { why: e.message.clone() } }
+            return s.result.clone()
+        }
+        handle_event(mut b, s, session, own, mut dns_cache, mut cap)?
+    }
+}
+
+priv fn navigate_and_wait_load(
+    mut b: core.browser.Browser
+    nav_id: u64
+    session: str
+    own: Option<str>
+    mut dns_cache: std.BTreeMap<str, bool>
+    mut cap: PageCapture
+) -> str needs { std.sys.Dns } fails { core.browser.Broken } {
+    let nav_done = false
+    let load_done = false
+    let frame_id = ""
+    while !nav_done || !load_done {
+        let s = b.next()?
+        if s.id == .Some(nav_id) {
+            if s.error is .Some(e) { fail core.browser.Broken { why: e.message.clone() } }
+            if core.shape.text(s.result, "errorText") is .Some(err) { fail core.browser.Broken { why: "navigation failed: $err" } }
+            frame_id = core.shape.said(s.result, "frameId")
+            nav_done = true
+            continue
+        }
+        if s.method == .Some("Page.loadEventFired") && !(s.session_id is .Some(sid) && sid != session) {
+            load_done = true
+            continue
+        }
+        handle_event(mut b, s, session, own, mut dns_cache, mut cap)?
+    }
+    frame_id
+}
+
+priv fn run_session(
+    mut b: core.browser.Browser
+    sample: [core.site.template.SelectedPage]
+    raw_pages: std.BTreeMap<str, core.site.page.Page>
+    own: Option<str>
+) -> Vec<RenderedPageAudit> needs { std.sys.Dns } fails { core.browser.Broken } {
+    // Protocol errors abort the session; return values are empty acknowledgements.
+    let _dl = b.ask("Browser.setDownloadBehavior", Behavior { behavior: "deny" }, "")?
+    let dns_cache: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let out: Vec<RenderedPageAudit> = []
+    for item in sample {
+        let cap = PageCapture {}
+        let ctx_id = core.shape.said(b.ask("Target.createBrowserContext", Plain {}, "")?, "browserContextId")
+        let target_id = core.shape.said(b.ask("Target.createTarget", NewTab { url: "about:blank", browser_context_id: ctx_id.clone(), new_window: true }, "")?, "targetId")
+        let session = core.shape.said(b.ask("Target.attachToTarget", Attach { target_id, flatten: true }, "")?, "sessionId")
+        // Enable Fetch per tab session so both Chromium and blood-browser intercept every subrequest cleanly.
+        let _fe = b.ask("Fetch.enable", Patterns { patterns: [Pattern { url: "*" }] }, session)?
+        let _p = b.ask("Page.enable", Plain {}, session)?
+        let _r = b.ask("Runtime.enable", Plain {}, session)?
+        let _n = b.ask("Network.enable", Plain {}, session)?
+        let _m = b.ask("Emulation.setDeviceMetricsOverride", Metrics { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT, device_scale_factor: 1, mobile: false }, session)?
+        let _i = b.ask("Page.addScriptToEvaluateOnNewDocument", InitScript { source: INIT_CWV_JS.clone(), world_name: WORLD_NAME.clone() }, session)?
+
+        let nav_id = b.send("Page.navigate", Go { url: item.url.clone() }, session)?
+        let frame_id = navigate_and_wait_load(mut b, nav_id, session, own, mut dns_cache, mut cap)?
+
+        let world_req = b.send("Page.createIsolatedWorld", World { frame_id, world_name: WORLD_NAME.clone() }, session)?
+        let world_res = wait_reply(mut b, world_req, session, own, mut dns_cache, mut cap)?
+        let ctx_num = core.shape.number(world_res, "executionContextId") ?? 0.0
+
+        let eval_req = b.send("Runtime.evaluate", Eval { expression: EXTRACT_DOM_CWV_JS.clone(), context_id: ctx_num, await_promise: true, return_by_value: true }, session)?
+        let eval_res = wait_reply(mut b, eval_req, session, own, mut dns_cache, mut cap)?
+
+        let val = core.shape.child(core.shape.child(eval_res, "result"), "value")
+        let extracted = ground.js.decoded<ExtractedDom>(ground.js.compact(val)) ?? ExtractedDom {}
+        let dom = RenderedDom {
+            url: item.url.clone()
+            template: item.template.clone()
+            title: extracted.title
+            h1: extracted.h1
+            canonical: extracted.canonical
+            meta_description: extracted.meta_description
+            json_ld_types: extracted.json_ld_types
+            word_count: extracted.word_count
+            cwv: CwvMetrics {
+                lcp_ms: extracted.lcp_ms
+                cls: extracted.cls
+                ttfb_ms: extracted.ttfb_ms
+                transfer_bytes: std.num.max(extracted.transfer_bytes, cap.transfer_bytes)
+            }
+            console_errors: cap.console_errors
+        }
+        let raw = raw_pages.get_cloned(item.url)
+        let gaps: Vec<JsGap> = if raw is .Some(r) { compare_raw_and_rendered(r, dom) } else { [] }
+        let js_dep = is_js_dependent(raw, dom, gaps)
+        out.push(RenderedPageAudit {
+            url: item.url.clone()
+            template: item.template.clone()
+            cluster_size: item.cluster_size
+            rendered: dom
+            gaps
+            js_dependent: js_dep
+        })
+        if ctx_id != "" {
+            // Best-effort browser context disposal; whole browser is closed when the session finishes.
+            let _disposed = (try b.ask("Target.disposeBrowserContext", DisposeCtx { browser_context_id: ctx_id }, "")).is_ok()
+        }
+    }
+    out
+}

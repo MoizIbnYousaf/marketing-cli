@@ -1,0 +1,255 @@
+/// Scope-matched site audit regression alerts.
+///
+/// Compares the latest completed audit against the most recent prior completed audit with matching scope
+/// `(start_url, max_pages, strict, rendered)` following OpenSEO (MIT, Copyright (c) 2026 Ben Senescu),
+/// `notifications/auditNotifications.ts`. See THIRD_PARTY_NOTICES.md.
+namespace core.seo
+
+/// Minimum count and percentage of previously indexable pages flipped to `noindex` required to fire a mass-noindex alert.
+pub const MASS_NOINDEX_MIN_PAGES: u64 = 5
+pub const MASS_NOINDEX_MIN_PERCENT: u64 = 10
+
+/// Scope parameters that must match before comparing two completed audits for regressions.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AuditScope {
+    pub start_url: str
+    pub max_pages: u64
+    pub strict: bool = false
+    pub rendered: bool = false
+}
+
+/// One crawled URL and its observed HTTP status code.
+@derive(std.Json)
+pub struct UrlStatus { pub url: str, pub status: u16 }
+
+/// A site audit snapshot paired with its crawl scope and optional per-URL HTTP status table.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ScopedAudit {
+    pub scope: AuditScope
+    pub health: Health
+    /// Optional explicit per-URL HTTP status codes from the crawl. When absent, 2xx and 5xx URLs are inferred from
+    /// `health.pages` and `health.faults`.
+    pub statuses: Vec<UrlStatus> = []
+}
+
+/// One structured regression detected between two scope-matched completed audits.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AuditRegression {
+    /// `"newly-broken-internal-link"`, `"new-server-error"`, `"new-missing-title"`, or `"mass-accidental-noindex"`.
+    pub kind: str
+    /// `"stops"` or `"hurts"`.
+    pub level: str
+    pub summary: str
+    pub urls: Vec<str>
+    pub count: u64
+    /// Percentage (`0.0..=100.0`) of previously indexable pages flipped to `noindex` (set for `mass-accidental-noindex`).
+    @std.Json(omit_empty) pub percent: Option<f64> = .None
+}
+
+/// Result of comparing an audit against prior scope-matched completed audits.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RegressionReport {
+    /// `"compared"`, `"no-prior-match"`, or `"incomplete-audit"`.
+    pub status: str
+    pub prior_at: Option<str> = .None
+    pub current_at: str
+    pub regressions: Vec<AuditRegression> = []
+}
+
+/// True when two audit scopes match on `(start_url, max_pages, strict, rendered)`.
+pub fn same_scope(a: AuditScope, b: AuditScope) -> bool {
+    core.site.address.same_page(a.start_url, b.start_url)
+        && a.max_pages == b.max_pages
+        && a.strict == b.strict
+        && a.rendered == b.rendered
+}
+
+/// Compares `current` against the most recent completed audit in `history` (newest first) that shares the exact same
+/// `AuditScope`. Incomplete audits (`stopped` is `.Some`) are never used as either baseline or current target.
+pub fn compare_scoped_audits(current: ScopedAudit, history: [ScopedAudit]) -> RegressionReport {
+    if current.health.stopped is .Some(_) {
+        return RegressionReport { status: "incomplete-audit", current_at: current.health.at.clone(), regressions: [] }
+    }
+    for prior in history {
+        if prior.health.stopped is .Some(_) { continue }
+        if prior.health.at == current.health.at { continue }
+        if !same_scope(prior.scope, current.scope) { continue }
+        return diff_completed_audits(prior, current)
+    }
+    RegressionReport { status: "no-prior-match", current_at: current.health.at.clone(), regressions: [] }
+}
+
+/// Directly diffs two completed, scope-matched audits and emits structured `AuditRegression` items.
+pub fn diff_completed_audits(prior: ScopedAudit, current: ScopedAudit) -> RegressionReport {
+    if current.health.stopped is .Some(_) || prior.health.stopped is .Some(_) {
+        return RegressionReport { status: "incomplete-audit", prior_at: .Some(prior.health.at.clone()), current_at: current.health.at.clone(), regressions: [] }
+    }
+    if !same_scope(prior.scope, current.scope) {
+        return RegressionReport { status: "no-prior-match", current_at: current.health.at.clone(), regressions: [] }
+    }
+    let regressions: Vec<AuditRegression> = []
+
+    let prior_ok = ok_url_keys(prior)
+    let prior_dead_targets = dead_link_target_keys(prior.health)
+    let prior_5xx = server_error_keys(prior)
+    let prior_no_title = fault_url_keys(prior.health, "no-title")
+    let prior_hidden = hidden_url_keys(prior.health)
+    let current_hidden = hidden_url_keys(current.health)
+
+    // 1. Newly broken internal links whose target was 2xx OK in the prior run.
+    let broken_targets: Vec<str> = []
+    let broken_seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in current.health.faults {
+        if f.id != "dead-link" { continue }
+        for at in f.pages {
+            let target = at.leads_to ?? at.address
+            let k = core.site.address.key(target)
+            if prior_ok.contains(k) && !prior_dead_targets.contains(k) && broken_seen.insert(k) {
+                broken_targets.push(target.clone())
+            }
+        }
+    }
+    broken_targets.sort()
+    if !broken_targets.is_empty() {
+        let n = broken_targets.len()
+        regressions.push(AuditRegression {
+            kind: "newly-broken-internal-link"
+            level: "stops"
+            summary: "$n internal link ${if n == 1 { "target" } else { "targets" }} that returned 2xx in the prior audit now return 4xx"
+            urls: broken_targets
+            count: n
+        })
+    }
+
+    // 2. Newly introduced 5xx server error pages.
+    let new_5xx: Vec<str> = []
+    let seen_5xx: std.BTreeSet<str> = std.BTreeSet.new()
+    for url in server_error_urls(current) {
+        let k = core.site.address.key(url)
+        if !prior_5xx.contains(k) && seen_5xx.insert(k) { new_5xx.push(url.clone()) }
+    }
+    new_5xx.sort()
+    if !new_5xx.is_empty() {
+        let n = new_5xx.len()
+        regressions.push(AuditRegression {
+            kind: "new-server-error"
+            level: "stops"
+            summary: "$n ${if n == 1 { "page" } else { "pages" }} newly returned a 5xx server error"
+            urls: new_5xx
+            count: n
+        })
+    }
+
+    // 3. Newly introduced missing-title pages.
+    let new_no_title: Vec<str> = []
+    let seen_nt: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in current.health.faults {
+        if f.id != "no-title" { continue }
+        for at in f.pages {
+            let k = core.site.address.key(at.address)
+            if !prior_no_title.contains(k) && seen_nt.insert(k) { new_no_title.push(at.address.clone()) }
+        }
+    }
+    new_no_title.sort()
+    if !new_no_title.is_empty() {
+        let n = new_no_title.len()
+        regressions.push(AuditRegression {
+            kind: "new-missing-title"
+            level: "stops"
+            summary: "$n ${if n == 1 { "page" } else { "pages" }} newly lost a valid document title"
+            urls: new_no_title
+            count: n
+        })
+    }
+
+    // 4. Mass accidental noindex: >= 5 previously indexable pages AND >= 10% of previously indexable pages flipped to noindex.
+    let prior_indexable: Vec<(str, str)> = []
+    let idx_seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for p in prior.health.pages {
+        let k = core.site.address.key(p.address)
+        if !prior_hidden.contains(k) && idx_seen.insert(k.clone()) {
+            prior_indexable.push((k, p.address.clone()))
+        }
+    }
+    let flipped: Vec<str> = []
+    for (k, url) in prior_indexable {
+        if current_hidden.contains(k) { flipped.push(url.clone()) }
+    }
+    flipped.sort()
+    let total_indexable = prior_indexable.len()
+    if flipped.len() >= MASS_NOINDEX_MIN_PAGES && total_indexable > 0 && flipped.len() * 100 >= total_indexable * MASS_NOINDEX_MIN_PERCENT {
+        let pct = (flipped.len().to_f64() * 100.0) / total_indexable.to_f64()
+        regressions.push(AuditRegression {
+            kind: "mass-accidental-noindex"
+            level: "stops"
+            summary: "${flipped.len()} previously indexable pages (${std.text.fmt_f64_fixed(pct, 1)}%) flipped to noindex"
+            urls: flipped
+            count: flipped.len()
+            percent: .Some(pct)
+        })
+    }
+
+    RegressionReport { status: "compared", prior_at: .Some(prior.health.at.clone()), current_at: current.health.at.clone(), regressions }
+}
+
+priv fn ok_url_keys(a: ScopedAudit) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for p in a.health.pages { let _ok = out.insert(core.site.address.key(p.address)) }
+    for s in a.statuses {
+        if s.status >= 200 && s.status < 300 { let _ok = out.insert(core.site.address.key(s.url)) }
+    }
+    out
+}
+
+priv fn dead_link_target_keys(h: Health) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in h.faults {
+        if f.id != "dead-link" { continue }
+        for at in f.pages { let _ok = out.insert(core.site.address.key(at.leads_to ?? at.address)) }
+    }
+    out
+}
+
+priv fn fault_url_keys(h: Health, id: str) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in h.faults {
+        if f.id != id { continue }
+        for at in f.pages { let _ok = out.insert(core.site.address.key(at.address)) }
+    }
+    out
+}
+
+priv fn hidden_url_keys(h: Health) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for f in h.faults {
+        if f.id != "hidden" && f.id != "home-hidden" { continue }
+        for at in f.pages { let _ok = out.insert(core.site.address.key(at.address)) }
+    }
+    out
+}
+
+priv fn server_error_urls(a: ScopedAudit) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for s in a.statuses {
+        if s.status >= 500 && seen.insert(core.site.address.key(s.url)) { out.push(s.url.clone()) }
+    }
+    let has_5xx = ground.rx.of(r"\b5\d\d\b", "")
+    for f in a.health.faults {
+        if f.id != "down" { continue }
+        for at in f.pages {
+            if has_5xx.test(at.more ?? "") && seen.insert(core.site.address.key(at.address)) { out.push(at.address.clone()) }
+        }
+    }
+    out
+}
+
+priv fn server_error_keys(a: ScopedAudit) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for url in server_error_urls(a) { let _ok = out.insert(core.site.address.key(url)) }
+    out
+}
