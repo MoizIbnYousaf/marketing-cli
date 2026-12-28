@@ -118,7 +118,7 @@ pub fn notebook_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
 priv fn read(s: Studio, mut v: ui.View<Msg>, of: Notebook, is_looking: bool, on: Sheet) {
     let look = s.look
     rested(look, mut v, "head", of.headline.proof, on, 10.0, 34.0) { mut v =>
-        in_column(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.col( "top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             let day = s.clock.plain_day(of.saved_at)
             paragraph(mut v, "about", if is_looking { "Your CMO, $day. $LOOKING" } else { "Your CMO, $day" }, look.ink_3)
             headline(mut v, "name", of.headline.text, look.ink, on)

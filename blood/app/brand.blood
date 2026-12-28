@@ -233,7 +233,7 @@ priv fn brand_pictures(s: Studio, mut v: ui.View<Msg>, all: Vec<BrandPicture>, r
     wrapped(mut v, "pictures", [size.0 for size in sizes], 9.0, 9.0, room) { mut v, i =>
         let (one, p) = held[i]
         let (wide, high) = (sizes[i].0, std.f32.min(SHOWN_HIGH, sizes[i].0 * p.h / p.w))
-        in_column(mut v, one.alt, ui.Box { w: .Fixed(wide), h: .Fixed(SHOWN_HIGH), justify: .Center }) { mut v =>
+        v.col( one.alt, ui.Box { w: .Fixed(wide), h: .Fixed(SHOWN_HIGH), justify: .Center }) { mut v =>
             round_picture(mut v, s.look, one.alt, p, ui.Size { w: wide, h: high }, 6.0)
         }
     }
@@ -270,7 +270,7 @@ priv fn reader(s: Studio, mut v: ui.View<Msg>, file: str, room: f32) {
     let n = s.brand.files[at].lines.len()
     let (from, to) = s.part_of(list, n, FILE_LINES)
     let lines = s.brand.files[at].lines[from..to].to_vec()
-    in_column(mut v, "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col( "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         for i in 0..lines.len() {
             let (text, face) = if heading_in(lines[i]) is .Some(name) { (name, STRONG) } else { (lines[i].clone(), TEXT) }
             if text.is_empty() { v.spacer("gap-$i", .Fill, .Fixed(OPEN_LINE)) } else { flow(mut v, "line-$i", [Bit { text, ink: s.look.ink, face }], room, 14.0, OPEN_LINE) }

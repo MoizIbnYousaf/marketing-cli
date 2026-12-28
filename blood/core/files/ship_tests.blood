@@ -8,8 +8,7 @@ fn repository(at: str, tool_says: str, with_blood: bool = true) needs { Machine 
     ground.files.write_whole("$at/shop/package.json", "{\"name\":\"small\",\"version\":\"1.2.3\"}")?
     if with_blood {
         ground.files.write_whole("$at/shop/blood/lint.sh", "#!/bin/sh\n$tool_says\n")?
-        ground.files.write_whole("$at/shop/blood/pack-stamps.sh", "#!/bin/sh\nexit 0\n")?
-        let _ = ground.programs.run("/bin/chmod", ["+x", "$at/shop/blood/lint.sh", "$at/shop/blood/pack-stamps.sh"], 5_000, .None)
+        let _ = ground.programs.run("/bin/chmod", ["+x", "$at/shop/blood/lint.sh"], 5_000, .None)
     }
     ground.files.write_whole("$at/bin/blood", "#!/bin/sh\n$tool_says\n")?
     ground.files.write_whole("$at/bin/node", "#!/bin/sh\n$tool_says\n")?

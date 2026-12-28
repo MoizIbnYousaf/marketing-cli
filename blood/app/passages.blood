@@ -202,9 +202,9 @@ priv fn as_list(look: Look, mut v: ui.View<Msg>, key: str, who: Vec<str>, row: C
 
 priv fn heard_said(look: Look, mut v: ui.View<Msg>, nth: u64, quote: Proof, on: Sheet) {
     rested(look, mut v, "quote-$nth", [Proof { text: "", ..quote.clone() }], on, 4.0, 0.0) { mut v =>
-        in_stack(mut v, "says", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => lead(mut v, "is", quote.text, on.room - 18.0, look.ink) }
-            in_column(mut v, "line", ui.Box { w: .Fill, h: .Fill }) { mut v => v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fixed(2.0), h: .Fill }) }
+        v.stack( "says", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.col( "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => lead(mut v, "is", quote.text, on.room - 18.0, look.ink) }
+            v.col( "line", ui.Box { w: .Fill, h: .Fill }) { mut v => v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fixed(2.0), h: .Fill }) }
         }
     }
 }

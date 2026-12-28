@@ -37,11 +37,11 @@ pub struct Suite {
 priv fn suites(l: Layout) -> Vec<Suite> {
     let all: [(str, Kind, [str], u64, str, bool); 6] = [
         ("blood-check", .Typecheck, ["blood", "check"], 30_000, "Blood workspace type, borrow, and effect check", true)
-        ("blood-lint", .Typecheck, ["sh", "./lint.sh"], 30_000, "Blood workspace lint and embedded pack stamp check", true)
+        ("blood-lint", .Typecheck, ["sh", "./lint.sh"], 30_000, "Blood workspace lint check", true)
         ("blood-test", .Unit, ["blood", "test", "--all-reaching", "--timeout=120"], 180_000, "Blood workspace full test suite", true)
         ("repo-versions", .Dx, ["node", "scripts/check-versions.mjs"], 10_000, "Skill description budgets, manifest parity, and relative links", false)
         ("repo-em-dash", .Dx, ["node", "scripts/check-em-dash.mjs"], 10_000, "Zero em-dash check across skills", false)
-        ("repo-guards", .Integration, ["sh", "-c", "node scripts/check-json-duplicates.mjs && node scripts/check-hidden-content.mjs && node scripts/derive-counts.cjs --check && node scripts/verify-bundle.mjs --source-only && sh blood/pack-stamps.sh"], 15_000, "Repository JSON, hidden content, manifest counts, bundle, and pack stamp guards", false)
+        ("repo-guards", .Integration, ["sh", "-c", "node scripts/check-json-duplicates.mjs && node scripts/check-hidden-content.mjs && node scripts/derive-counts.cjs --check && node scripts/verify-bundle.mjs --source-only"], 15_000, "Repository JSON, hidden content, manifest counts, and bundle guards", false)
     ]
     let out: Vec<Suite> = []
     for (name, kind, cmd, estimated_ms, description, in_blood) in all {

@@ -37,7 +37,7 @@ pub fn stage_badge(mut v: ui.View<Msg>, look: Look, key: str, state: str, room: 
     let is_won = tone == .Won
     let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(if is_won { hex(GO) } else { look.soft }) })
     let name = fitted(mut v, state_name(state), std.f32.max(room - 29.0, 0.0), STRONG, 12.0)
-    in_row(mut v, key, ui.Box { style: shape, w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+    v.row( key, ui.Box { style: shape, w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
         v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(if is_won { hex(DAY_2) } else { tone.ink(look) }), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) })
         words(mut v, "name", name, STRONG, 12.0, if is_won { hex(DAY) } else { look.ink_2 })
     }
@@ -64,13 +64,13 @@ pub fn pipeline_strip(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32, 
     let shown = s.leads.look.state.clone()
     let all = now.pipeline(shown)
     let wides = [stage_wide(mut v, one) for one in all]
-    in_column(mut v, "pipeline", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 10.0 } }) { mut v =>
+    v.col( "pipeline", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 10.0 } }) { mut v =>
         v.describe(0u8, SHOW_ONLY)
         wrapped(mut v, "stages", wides, STAGE_GAP, STAGE_GAP, room - 2.0 * side) { mut v, i =>
             let one = all[i]
             let is_on = one.state == shown
             let shape = v.style(ui.Style { radius: 8.0, bg: if is_on { .Some(look.row_on) } else { .None }, hover_bg: .Some(if is_on { look.row_on } else { look.soft }), border: .Some(if is_on { look.line_strong } else { look.line }), border_w: 1.0 })
-            in_row(mut v, if one.state.is_empty() { "all" } else { one.state.clone() }, ui.Box { style: shape, w: .Hug, h: .Fixed(STAGE_HIGH), gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.row( if one.state.is_empty() { "all" } else { one.state.clone() }, ui.Box { style: shape, w: .Hug, h: .Fixed(STAGE_HIGH), gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
                 v.on_click(.Leads { what: .Only { state: one.state.clone() } })
                 v.describe(if is_on { ui.SELECTED } else { 0u8 }, "${one.name}, ${count(one.n)}")
                 if !one.state.is_empty() { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(tone_of(one.state).ink(look)), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) }) }
@@ -92,9 +92,9 @@ pub fn pipeline_bar(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
     let gaps = (stages.len() - 1).to_f32() * 2.0
     let legend = [28.0 + v.measure_text(one.name, ui.Font.sized(13.0, TEXT)) + 6.0 + v.measure_text(count(one.n), ui.Font.sized(13.0, STRONG)) for one in stages]
     v.spacer("over-pipeline", .Fill, .Fixed(20.0))
-    in_column(mut v, "pipeline", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+    v.col( "pipeline", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
         v.describe(0u8, "Where they stand")
-        in_row(mut v, "bar", ui.Box { w: .Fill, h: .Fixed(8.0), gap: 2.0 }) { mut v =>
+        v.row( "bar", ui.Box { w: .Fill, h: .Fixed(8.0), gap: 2.0 }) { mut v =>
             for i in 0..stages.len() {
                 let wide = std.f32.max((room - gaps) * stages[i].n.to_f32() / all.to_f32(), 4.0)
                 let corners = ui.CornerRadii.new(if i == 0 { 4.0 } else { 1.0 }, if i + 1 == stages.len() { 4.0 } else { 1.0 }, if i + 1 == stages.len() { 4.0 } else { 1.0 }, if i == 0 { 4.0 } else { 1.0 })
@@ -105,7 +105,7 @@ pub fn pipeline_bar(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
         wrapped(mut v, "legend", legend, 4.0, 2.0, room) { mut v, i =>
             let one = stages[i]
             let shape = v.style(ui.Style { radius: 7.0, hover_bg: .Some(look.soft) })
-            in_row(mut v, one.state, ui.Box { style: shape, w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.row( one.state, ui.Box { style: shape, w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                 v.on_click(.Leads { what: .Slice { state: one.state.clone() } })
                 v.describe(0u8, "${one.name}, ${count(one.n)}")
                 v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(tone_of(one.state).ink(look)), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) })
@@ -118,7 +118,7 @@ pub fn pipeline_bar(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
 
 /// A small round label of words.
 pub fn tag(mut v: ui.View<Msg>, look: Look, key: str, text: str, ink: ui.Color, dot: Option<ui.Color> = .None) {
-    in_row(mut v, key, ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    v.row( key, ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         if dot is .Some(ink_of) { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink_of), corners: .Circle }), w: .Fixed(6.0), h: .Fixed(6.0) }) }
         words(mut v, "is", text, TEXT, 12.0, ink)
     }

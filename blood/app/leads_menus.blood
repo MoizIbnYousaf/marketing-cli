@@ -82,7 +82,7 @@ priv fn choice(mut v: ui.View<Msg>, look: Look, name: str, n: str, is_on: bool, 
 priv fn head_choice(mut v: ui.View<Msg>, look: Look, name: str, move msg: Msg) { item(look, mut v, name, move msg) { mut v => words(mut v, "name", name, STRONG, 13.0, look.ink_3) } }
 
 priv fn one_field(s: Studio, mut v: ui.View<Msg>, line: Typing, name: str, is_busy: bool, move enter: Msg, below: |mut ui.View<Msg>| -> ()) {
-    in_column(mut v, "in", ui.Box { w: .Fixed(276.0), h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
+    v.col( "in", ui.Box { w: .Fixed(276.0), h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
         entry_with(s, mut v, line, while_busy(is_busy, name), false, enter.clone())
         below(mut v)
     }
@@ -100,7 +100,7 @@ priv fn head_choices(s: Studio, mut v: ui.View<Msg>, now: Overview, column: str)
     if has_check {
         v.spacer("over-note", .Fill, .Fixed(4.0))
         line(mut v, "line", look)
-        in_column(mut v, "note", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 } }) { mut v => small_lines(mut v, "is", "A check stands on this one.", 280.0, look.ink_3) }
+        v.col( "note", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 } }) { mut v => small_lines(mut v, "is", "A check stands on this one.", 280.0, look.ink_3) }
         return
     }
     let what = Decision.Leads { what: .TakeOut { column: now.columns[at].id.clone() } }
@@ -135,18 +135,18 @@ priv fn fill_in(s: Studio, mut v: ui.View<Msg>, of: ToFill) {
     let look = s.look
     let plain = ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0) }
     let .Some(said) = s.leads.price else {
-        in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", "One moment", 280.0, look.ink_3) }
+        v.col( "price", plain) { mut v => small_lines(mut v, "is", "One moment", 280.0, look.ink_3) }
         return
     }
     match said {
-        .No { why } => in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", ended(why), 280.0, look.ink_3) }
-        .OnPage => in_column(mut v, "price", plain) { mut v =>
+        .No { why } => v.col( "price", plain) { mut v => small_lines(mut v, "is", ended(why), 280.0, look.ink_3) }
+        .OnPage => v.col( "price", plain) { mut v =>
             small_lines(mut v, "is", ON_PAGE, 280.0, look.ink_3)
             link_of(mut v, "there", "Open its page", TEXT, 13.0, look.ink_2, .Web { to: s.path.clone() })
         }
         .Plan { plan } => {
-            if plan.rows == 0 { in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", "Nothing is missing here.", 280.0, look.ink_3) }; return }
-            in_column(mut v, "price", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            if plan.rows == 0 { v.col( "price", plain) { mut v => small_lines(mut v, "is", "Nothing is missing here.", 280.0, look.ink_3) }; return }
+            v.col( "price", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
                 for p in plan.price { flow(mut v, "of-${p.source}", p.sentence(look), 280.0, 13.0, LINE) }
                 if plan.more > 0 { small_lines(mut v, "more", "${companies(plan.more)} more after that.", 280.0, look.ink_3) }
                 do_button(s, mut v, "fill", "Ask about ${companies(plan.rows)}", true, .Leads { what: .Fill { of: of.clone() } })

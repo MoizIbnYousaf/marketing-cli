@@ -77,7 +77,7 @@ priv fn money(s: Studio, mut v: ui.View<Msg>, paid: Vec<Source>, room: f32) {
         flow(mut v, "none", [Bit { text: "Nothing that costs money is connected. ", ink: look.ink_3 }, Bit { text: "See the sources", ink: look.ink_2, msg: .Some(.Go { to: "/sources" }) }], room, 14.0, LINE)
         return
     }
-    in_column(mut v, "sources", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+    v.col( "sources", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         for source in paid {
             fold(s, mut v, "source-${source.id}", source.name, if source.limit is .Some(_) { source.spent() } else { "No limit yet" }, room) { mut v =>
                 limit_entry(s, mut v, source)

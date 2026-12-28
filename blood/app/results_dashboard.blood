@@ -175,19 +175,19 @@ pub fn command_center(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Dashbo
     v.spacer("after-strip", .Fill, .Fixed(18.0))
     if room >= BENTO_MIN_TWO_COL {
         let card_w = (room - BENTO_GAP) / 2.0
-        in_row(mut v, "bento-top", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
-            in_column(mut v, "slot-audience", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => audience_card(s, mut v, dash, card_w) }
-            in_column(mut v, "slot-platforms", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => platforms_card(s, mut v, dash, card_w) }
+        v.row( "bento-top", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
+            v.col( "slot-audience", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => audience_card(s, mut v, dash, card_w) }
+            v.col( "slot-platforms", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => platforms_card(s, mut v, dash, card_w) }
         }
         v.spacer("bento-gap", .Fill, .Fixed(BENTO_GAP))
         discovery_strip(s, mut v, dash, room)
         v.spacer("before-activity", .Fill, .Fixed(BENTO_GAP))
-        in_row(mut v, "bento-bottom", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
-            in_column(mut v, "slot-velocity", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_velocity_card(s, mut v, dash, card_w) }
-            in_column(mut v, "slot-breakdown", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_breakdown_card(s, mut v, dash, card_w) }
+        v.row( "bento-bottom", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
+            v.col( "slot-velocity", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_velocity_card(s, mut v, dash, card_w) }
+            v.col( "slot-breakdown", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_breakdown_card(s, mut v, dash, card_w) }
         }
     } else {
-        in_column(mut v, "bento-stack", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP }) { mut v =>
+        v.col( "bento-stack", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP }) { mut v =>
             audience_card(s, mut v, dash, room)
             platforms_card(s, mut v, dash, room)
             discovery_strip(s, mut v, dash, room)
@@ -205,21 +205,21 @@ priv fn dash_header(s: Studio, mut v: ui.View<Msg>, now: Results, room: f32) {
         else { ToAsk { text: "Review our Command Center and recommend what to do next based on the recorded results." } }
     let right_w = button_width(mut v, act_btn) + 10.0 + v.measure_text("Ask your CMO", ui.Font.sized(13.0, STRONG)) + 28.0
     if room >= 640.0 {
-        in_row(mut v, "dash-head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-            in_column(mut v, "title-col", ui.Box { w: .Fixed(room - right_w - 16.0), h: .Hug, gap: 2.0 }) { mut v =>
+        v.row( "dash-head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.col( "title-col", ui.Box { w: .Fixed(room - right_w - 16.0), h: .Hug, gap: 2.0 }) { mut v =>
                 title(mut v, "name", heading, look.ink)
                 if !now.say.is_empty() { small(mut v, "sub", now.say, look.ink_3) }
             }
-            in_row(mut v, "actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row( "actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 button(mut v, look, act_btn)
                 dash_ask_btn(s, mut v, ask_what)
             }
         }
     } else {
-        in_column(mut v, "dash-head", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.col( "dash-head", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             title(mut v, "name", heading, look.ink)
             if !now.say.is_empty() { small(mut v, "sub", now.say, look.ink_3) }
-            in_row(mut v, "actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.row( "actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 button(mut v, look, act_btn)
                 dash_ask_btn(s, mut v, ask_what)
             }
@@ -254,14 +254,14 @@ priv fn dash_notice_strip(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Da
     let look = s.look
     let (msg, to) = notice_summary(now, dash)
     let shape = v.style(ui.Style { bg: .Some(look.paper), hover_bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
-    in_row(mut v, "dash-notice", ui.Box { style: shape, w: .Fill, h: .Fixed(46.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+    v.row( "dash-notice", ui.Box { style: shape, w: .Fill, h: .Fixed(46.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         v.on_click(.Go { to: to.clone() })
         v.describe(0u8, msg)
-        in_row(mut v, "badge", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink), radius: 6.0 }), w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+        v.row( "badge", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink), radius: 6.0 }), w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
             sign(mut v, "glyph", studio.signs.RESULTS, 12.0, look.paper)
         }
         let text_room = std.f32.max(80.0, room - 112.0)
-        in_row(mut v, "text-wrap", ui.Box { w: .Fixed(text_room), h: .Hug, align: .Center }) { mut v =>
+        v.row( "text-wrap", ui.Box { w: .Fixed(text_room), h: .Hug, align: .Center }) { mut v =>
             cut(mut v, "text", msg, text_room, TEXT, 14.0, look.ink_2)
         }
         v.space()
@@ -298,21 +298,21 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
     let show_eng = if has_followers || !has_eng { toggled_eng } else { !toggled_eng }
     let pill_label = if show_eng { "Engagement" } else { "Followers" }
 
-    in_column(mut v, "card-audience", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
+    v.col( "card-audience", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
         v.describe(0u8, "Audience and followers")
-        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
-            in_column(mut v, "kpi", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
+            v.col( "kpi", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                 if show_eng && !has_eng {
                     small(mut v, "no-count", "No readings", look.ink)
                     small(mut v, "sub", "Studio post results", look.ink_3)
                 } else if show_eng {
-                    in_row(mut v, "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+                    v.row( "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
                         words(mut v, "num", count(total_eng.to_u64()), TITLE, 30.0, look.ink)
                         if sn.total_views > 0 { words(mut v, "views", "${compact_num(sn.total_views)} views", TEXT, 12.0, look.ink_3) }
                     }
                     small(mut v, "sub", "Recorded likes, replies and reposts", look.ink_3)
                 } else if sn.total_followers is .Some(total) {
-                    in_row(mut v, "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+                    v.row( "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
                         words(mut v, "num", count(total.to_u64()), TITLE, 30.0, look.ink)
                         if sn.total_followers_before is .Some(was) { delta_chip(mut v, look, "delta", total - was) }
                     }
@@ -335,7 +335,7 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
         } else if !show_eng && series.len() == 1 {
             first_audience(mut v, look, dash, series[0], inner)
         } else {
-            in_column(mut v, "no-data", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.col( "no-data", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
                 words(mut v, "title", if show_eng && has_eng { "No recent activity" } else if show_eng { "No post readings yet" } else { "No audience counts yet" }, STRONG, 13.0, look.ink_2)
                 small(mut v, "note", if show_eng { "Only posts measured in Studio appear in this chart." } else { "Ask your CMO to record the current follower or subscriber count for each profile." }, look.ink_3)
             }
@@ -344,7 +344,7 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
         // Engagement KPI mini-strip inside Followers card (real SQLite post_results sums; balances bento row height).
         line(mut v, "eng-rule", look)
         let stat_w = (inner - 18.0) / 4.0
-        in_row(mut v, "eng-stats", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.row( "eng-stats", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             mini_stat(mut v, look, "st-likes", "Likes", dash.metric("likes", sn.total_likes), stat_w)
             mini_stat(mut v, look, "st-replies", "Replies", dash.metric("replies", sn.total_replies), stat_w)
             mini_stat(mut v, look, "st-reposts", "Reposts", dash.metric("reposts", sn.total_reposts), stat_w)
@@ -352,8 +352,8 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
         }
 
         line(mut v, "foot-rule", look)
-        in_row(mut v, "foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            in_row(mut v, "legend", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.row( "foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row( "legend", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 mini_bars(mut v, look, "glyph")
                 words(mut v, "is", if show_eng { "Daily engagement" } else { "Total audience" }, TEXT, 12.0, look.ink_3)
             }
@@ -372,15 +372,15 @@ fn Dashboard.metric(d: Dashboard, key: str, value: i64) -> str {
 priv fn first_audience(mut v: ui.View<Msg>, look: Look, dash: Dashboard, first: SeriesPoint, inner: f32) {
     let profiles = [p.clone() for p in dash.platforms if p.followers is .Some(_)]
     let width = std.f32.max(24.0, inner - 156.0)
-    in_column(mut v, "single-baseline", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), justify: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+    v.col( "single-baseline", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), justify: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         small(mut v, "date", "First count · ${first.day}", look.ink_3)
         for i in 0..std.num.min(profiles.len(), 4) {
             let p = profiles[i]
             let n = p.followers ?? 0
             let share = if first.value > 0.0 { std.f32.clamp((n.to_f64() / first.value).to_f32(), 0.0, 1.0) } else { 0.0 }
-            in_row(mut v, "audience-$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                in_row(mut v, "label", ui.Box { w: .Fixed(70.0), h: .Hug }) { mut v => cut(mut v, "name", p.name, 70.0, TEXT, 12.0, look.ink_2) }
-                in_row(mut v, "rail", ui.Box { w: .Fixed(width), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(look.line), radius: 4.0 }) }) { mut v =>
+            v.row( "audience-$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.row( "label", ui.Box { w: .Fixed(70.0), h: .Hug }) { mut v => cut(mut v, "name", p.name, 70.0, TEXT, 12.0, look.ink_2) }
+                v.row( "rail", ui.Box { w: .Fixed(width), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(look.line), radius: 4.0 }) }) { mut v =>
                     if share > 0.0 { v.rect("share", ui.Box { w: .Fixed(width * share), h: .Fill, style: v.style(ui.Style { bg: .Some(bar_primary(look)), radius: 4.0 }) }) }
                 }
                 v.space()
@@ -392,7 +392,7 @@ priv fn first_audience(mut v: ui.View<Msg>, look: Look, dash: Dashboard, first: 
 }
 
 priv fn mini_stat(mut v: ui.View<Msg>, look: Look, key: str, label: str, val: str, wide: f32) {
-    in_column(mut v, key, ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 8.0 }), w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(10.0, 9.0) }) { mut v =>
+    v.col( key, ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 8.0 }), w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(10.0, 9.0) }) { mut v =>
         words(mut v, "lbl", label, TEXT, 11.0, look.ink_3)
         words(mut v, "val", val, STRONG, 15.0, look.ink)
     }
@@ -466,7 +466,7 @@ priv fn density_chart(mut v: ui.View<Msg>, look: Look, key: str, points: Vec<Ser
                 }
             }
         }
-        in_row(mut v, "axis", ui.Box { w: .Fill, h: .Fixed(16.0), align: .Center }) { mut v =>
+        v.row( "axis", ui.Box { w: .Fill, h: .Fixed(16.0), align: .Center }) { mut v =>
             words(mut v, "first", points[0].label, TEXT, 11.0, look.ink_3)
             v.space()
             if n >= 3 { words(mut v, "mid", points[n / 2].label, TEXT, 11.0, look.ink_3); v.space() }
@@ -482,10 +482,10 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
     let inner = card_w - 2.0 * CARD_PAD
     let chart_count = std.num.min(dash.platforms.len(), 6)
 
-    in_column(mut v, "card-platforms", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 12.0 }) { mut v =>
+    v.col( "card-platforms", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 12.0 }) { mut v =>
         v.describe(0u8, "Platforms breakdown")
-        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
-            in_column(mut v, "titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
+            v.col( "titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 words(mut v, "name", "Platforms", STRONG, 16.0, look.ink)
                 small(mut v, "sub", "Publishing and audience", look.ink_3)
             }
@@ -497,14 +497,14 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
             let has_posts = dash.platforms.any({ p => p.posted + p.scheduled + p.needs_you + p.failed > 0 })
             if has_posts { grouped_platform_bars(mut v, look, dash.platforms, chart_count, inner, 122.0) }
             else {
-                in_column(mut v, "no-posts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), justify: .Center, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+                v.col( "no-posts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), justify: .Center, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
                     words(mut v, "heading", "No posts in Studio yet", STRONG, 13.0, look.ink_2)
                     small(mut v, "explain", "Earlier posts outside Studio are excluded.", look.ink_3)
                     link_of(mut v, "calendar", "View calendar", TEXT, 12.0, look.ink, .Go { to: "/calendar" })
                 }
             }
             let any_failed = dash.platforms.any({ p => p.failed > 0 })
-            in_row(mut v, "legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row( "legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 if has_posts {
                     legend_dot(mut v, look, "leg-out", "Posted", bar_primary(look))
                     legend_dot(mut v, look, "leg-sched", "Scheduled", bar_secondary(look))
@@ -515,13 +515,13 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
                 link_of(mut v, "manage", "Accounts", TEXT, 12.0, look.ink_2, .Go { to: "/accounts" })
             }
             line(mut v, "plat-rule", look)
-            in_column(mut v, "plat-rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.col( "plat-rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 for i in 0..dash.platforms.len() {
                     platform_compact_row(mut v, look, dash.platforms[i], inner)
                 }
             }
         } else {
-            in_column(mut v, "empty-plat", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(140.0), align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.col( "empty-plat", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(140.0), align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
                 words(mut v, "title", "No active platforms yet", STRONG, 13.0, look.ink_2)
                 small(mut v, "note", "Connect an account or create a post to track each platform here.", look.ink_3)
                 link_of(mut v, "connect", "Connect accounts", STRONG, 13.0, look.ink, .Go { to: "/accounts" })
@@ -531,7 +531,7 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
 }
 
 priv fn legend_dot(mut v: ui.View<Msg>, look: Look, key: str, label: str, color: ui.Color) {
-    in_row(mut v, key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+    v.row( key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
         v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(color), corners: .Circle }), w: .Fixed(7.0), h: .Fixed(7.0) })
         words(mut v, "is", label, TEXT, 11.5, look.ink_3)
     }
@@ -561,7 +561,7 @@ priv fn grouped_platform_bars(mut v: ui.View<Msg>, look: Look, all: Vec<Platform
 
     v.col("plat-chart", ui.Box { w: .Fill, h: .Fixed(high), gap: 4.0 }) { mut v =>
         v.row("area", ui.Box { w: .Fill, h: .Fixed(plot_h), gap: 6.0 }) { mut v =>
-            in_column(mut v, "y-axis", ui.Box { w: .Fixed(label_col), h: .Fill, align: .End }) { mut v =>
+            v.col( "y-axis", ui.Box { w: .Fixed(label_col), h: .Fill, align: .End }) { mut v =>
                 words(mut v, "top", "$max_posts", TEXT, 10.0, look.ink_3)
                 v.space()
                 words(mut v, "mid", "${(max_posts + 1) / 2}", TEXT, 10.0, look.ink_3)
@@ -578,13 +578,13 @@ priv fn grouped_platform_bars(mut v: ui.View<Msg>, look: Look, all: Vec<Platform
                 }
                 let usable = plot_h - 8.0
                 let top_round = ui.CornerRadii.new(3.0, 3.0, 0.0, 0.0)
-                in_row(mut v, "groups", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 1.0 } }) { mut v =>
+                v.row( "groups", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 1.0 } }) { mut v =>
                     for i in 0..n {
                         let p = all[i]
                         let attn = p.needs_you + p.failed
                         let h1 = if p.posted > 0 { std.f32.max(5.0, (p.posted.to_f32() / max_posts.to_f32()) * usable) } else { 2.0 }
                         let h2 = if p.scheduled > 0 { std.f32.max(5.0, (p.scheduled.to_f32() / max_posts.to_f32()) * usable) } else { 2.0 }
-                        in_row(mut v, "g-$i", ui.Box { w: .Fixed(slot_w), h: .Fill, gap: gap_w, justify: .Center, align: .End }) { mut v =>
+                        v.row( "g-$i", ui.Box { w: .Fixed(slot_w), h: .Fill, gap: gap_w, justify: .Center, align: .End }) { mut v =>
                             v.rect("b1", ui.Box { style: v.style(ui.Style { bg: .Some(primary), radii: .Some(top_round) }), w: .Fixed(bar_w), h: .Fixed(h1) })
                             v.rect("b2", ui.Box { style: v.style(ui.Style { bg: .Some(secondary), radii: .Some(top_round) }), w: .Fixed(bar_w), h: .Fixed(h2) })
                             if attn > 0 {
@@ -596,9 +596,9 @@ priv fn grouped_platform_bars(mut v: ui.View<Msg>, look: Look, all: Vec<Platform
                 }
             }
         }
-        in_row(mut v, "x-axis", ui.Box { w: .Fill, h: .Fixed(16.0), pad: ui.Insets { left: label_col + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row( "x-axis", ui.Box { w: .Fill, h: .Fixed(16.0), pad: ui.Insets { left: label_col + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             for i in 0..n {
-                in_row(mut v, "xl-$i", ui.Box { w: .Fixed(slot_w), h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.row( "xl-$i", ui.Box { w: .Fixed(slot_w), h: .Fill, justify: .Center, align: .Center }) { mut v =>
                     let short_name = fitted(mut v, all[i].name, slot_w - 4.0, TEXT, 11.0)
                     words(mut v, "is", short_name, TEXT, 11.0, look.ink_3)
                 }
@@ -648,10 +648,10 @@ priv fn platform_compact_row(mut v: ui.View<Msg>, look: Look, p: PlatformSummary
     let unit = if p.platform == "youtube" { "subscribers" } else { "followers" }
     let right = v.measure_text(value, ui.Font.sized(13.0, STRONG)) + v.measure_text(delta, ui.Font.sized(11.0, TEXT))
     let title_room = std.f32.max(40.0, room - 62.0 - right)
-    in_column(mut v, "plat-${p.platform}", ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 8.0 }), w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+    v.col( "plat-${p.platform}", ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 8.0 }), w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
         v.on_click(.Go { to: dest.clone() })
         v.describe(0u8, "$title, $value $unit, $road, $rule, $proof")
-        in_row(mut v, "who", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.row( "who", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             platform(mut v, "icon", p.platform, 16.0, look)
             let name_w = v.measure_text(p.name, ui.Font.sized(13.0, STRONG))
             if name_w <= title_room { words(mut v, "name", p.name, STRONG, 13.0, look.ink) }
@@ -680,11 +680,11 @@ priv fn activity_velocity_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, 
     let shown_total = if only_7 { act.last_7_days } else { act.last_14_days }
     let points = [SeriesPoint { day: d.day.clone(), label: d.label.clone(), value: d.count.to_f64() } for d in window_days]
 
-    in_column(mut v, "card-velocity", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
+    v.col( "card-velocity", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
         v.describe(0u8, "Activity velocity")
-        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
-            in_column(mut v, "kpi", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                in_row(mut v, "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
+            v.col( "kpi", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                v.row( "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
                     words(mut v, "num", count(shown_total), TITLE, 30.0, look.ink)
                     if act.prev_7_days > 0 && only_7 {
                         delta_chip(mut v, look, "delta", act.last_7_days.to_i64() - act.prev_7_days.to_i64())
@@ -700,15 +700,15 @@ priv fn activity_velocity_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, 
         if points.len() >= 2 && points.any({ p => p.value > 0.0 }) {
             density_chart(mut v, look, "velocity-chart", points, inner, 152.0, false)
         } else {
-            in_column(mut v, "no-act", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(152.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.col( "no-act", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(152.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
                 words(mut v, "title", "No activity yet", STRONG, 13.0, look.ink_2)
                 small(mut v, "note", "Logged work, drafts, approvals and published posts appear here.", look.ink_3)
             }
         }
 
         line(mut v, "foot-rule", look)
-        in_row(mut v, "foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            in_row(mut v, "legend", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.row( "foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row( "legend", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 mini_bars(mut v, look, "glyph")
                 words(mut v, "is", "Daily events (${count(act.total)} all time)", TEXT, 12.0, look.ink_3)
             }
@@ -732,10 +732,10 @@ priv fn activity_breakdown_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard,
     let count_w: f32 = 72.0
     let track_w = std.f32.max(60.0, inner - label_w - count_w - 20.0)
 
-    in_column(mut v, "card-breakdown", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
+    v.col( "card-breakdown", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
         v.describe(0u8, "Activity breakdown")
-        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
-            in_column(mut v, "titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
+            v.col( "titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 words(mut v, "name", "Activity breakdown", STRONG, 16.0, look.ink)
                 small(mut v, "sub", "Studio actions by category", look.ink_3)
             }
@@ -743,7 +743,7 @@ priv fn activity_breakdown_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard,
         }
 
         if shown > 0 {
-            in_column(mut v, "rank-bars", ui.Box { w: .Fill, h: .Hug, gap: 11.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.col( "rank-bars", ui.Box { w: .Fill, h: .Hug, gap: 11.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                 for i in 0..shown {
                     let k = kinds[i]
                     let frac = std.f32.clamp(k.count.to_f32() / most.to_f32(), 0.06, 1.0)
@@ -752,21 +752,21 @@ priv fn activity_breakdown_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard,
                     } else {
                         if i == 0 { hex(0xD1D8E2) } else if i == 1 { hex(0xA8B2C1) } else if i == 2 { hex(0x7E899B) } else { hex(0x586272) }
                     }
-                    in_row(mut v, "cat-${k.kind}", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 10.0, align: .Center }) { mut v =>
-                        in_row(mut v, "lbl", ui.Box { w: .Fixed(label_w), h: .Fill, align: .Center }) { mut v =>
+                    v.row( "cat-${k.kind}", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 10.0, align: .Center }) { mut v =>
+                        v.row( "lbl", ui.Box { w: .Fixed(label_w), h: .Fill, align: .Center }) { mut v =>
                             cut(mut v, "is", k.label, label_w, TEXT, 13.0, look.ink_2)
                         }
-                        in_row(mut v, "track", ui.Box { w: .Fixed(track_w), h: .Fixed(11.0), align: .Center }) { mut v =>
+                        v.row( "track", ui.Box { w: .Fixed(track_w), h: .Fixed(11.0), align: .Center }) { mut v =>
                             v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(shade), radius: 3.5 }), w: .Fixed(track_w * frac), h: .Fill })
                         }
-                        in_row(mut v, "cnt", ui.Box { w: .Fixed(count_w), h: .Fill, justify: .End, align: .Center }) { mut v =>
+                        v.row( "cnt", ui.Box { w: .Fixed(count_w), h: .Fill, justify: .End, align: .Center }) { mut v =>
                             words(mut v, "is", "${count(k.count)} ${if k.count == 1 { "action" } else { "actions" }}", TEXT, 12.0, look.ink_3)
                         }
                     }
                 }
             }
         } else {
-            in_column(mut v, "empty-brk", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(152.0), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.col( "empty-brk", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(152.0), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
                 words(mut v, "title", "Nothing logged yet", STRONG, 13.0, look.ink_2)
                 small(mut v, "note", "Categories appear as work happens.", look.ink_3)
             }
@@ -779,7 +779,7 @@ priv fn activity_breakdown_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard,
             wrapped(mut v, "actors", wides, 12.0, 4.0, inner) { mut v, i =>
                 let a = act.by_actor[i]
                 let dot_ink = if a.actor == "you" { hex(GO_PRESS) } else if a.actor == "system" { look.off_ink } else { bar_primary(look) }
-                in_row(mut v, "actor-${a.actor}", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 6.0, align: .Center }) { mut v =>
+                v.row( "actor-${a.actor}", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 6.0, align: .Center }) { mut v =>
                     v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(dot_ink), corners: .Circle }), w: .Fixed(7.0), h: .Fixed(7.0) })
                     words(mut v, "is", "${a.label} ${count(a.count)}", TEXT, 12.0, look.ink_3)
                 }
@@ -806,17 +806,17 @@ priv fn console_caption(c: SearchWindow) -> str {
 priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f32) {
     let look = s.look
     let d = dash.discovery
-    in_column(mut v, "discovery", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+    v.col( "discovery", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         if d.website is .Some(_) || d.searches > 0 || d.tracker is .Some(_) || d.console is .Some(_) || d.regressions > 0 || d.opportunities > 0 || d.local_solv is .Some(_) {
-            in_column(mut v, "website", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
+            v.col( "website", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
                 let inner = room - 36.0
                 if d.website is .Some(w) {
                     let title = if w.host == "" { "Website" } else { w.host.clone() }
                     let summary = if w.read == 0 { "No URLs checked" } else { "${w.fine} of ${w.read} URLs clear of major issues" }
                     let minor = if w.tidy > 0 { " · ${many(w.tidy, "minor finding")}" } else { "" }
                     let scope = if w.limited { " · Partial check" } else { "" }
-                    in_column(mut v, "site", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0), gap: 5.0 }) { mut v =>
-                        in_row(mut v, "link", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.col( "site", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0), gap: 5.0 }) { mut v =>
+                        v.row( "link", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                             cut(mut v, "host", title, std.f32.max(40.0, inner - 92.0), STRONG, 16.0, look.ink)
                             v.space()
                             link_of(mut v, "audit", "Site audit", STRONG, 13.0, look.ink_2, .Go { to: "/seo/site" })
@@ -831,10 +831,10 @@ priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f
                     if d.local_solv is .Some(solv) { signals.push(("local", "Local SoLV ${local_solv_text(solv)}", look.ink_2, "/seo/local")) }
                     if d.opportunities > 0 { signals.push(("opp", of_many(d.opportunities.to_f64(), "opportunity", "opportunities"), look.ink_2, "/seo")) }
                     let wides = [20.0 + v.measure_text(one.1, ui.Font.sized(12.0, STRONG)) for one in signals]
-                    in_column(mut v, "seo-signals", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                    v.col( "seo-signals", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
                         wrapped(mut v, "list", wides, 8.0, 6.0, inner) { mut v, i =>
                             let (key, text, ink, to) = signals[i]
-                            in_row(mut v, "sig-$key", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), hover_bg: .Some(look.softer) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                            v.row( "sig-$key", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), hover_bg: .Some(look.softer) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                                 v.on_click(.Go { to: to.clone() })
                                 words(mut v, "is", text, STRONG, 12.0, ink)
                             }
@@ -845,7 +845,7 @@ priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f
                     small(mut v, "gsc", console_caption(c), look.ink_2)
                 }
                 if d.tracker is .Some(r) {
-                    in_column(mut v, "tracker", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                    v.col( "tracker", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v =>
                         small(mut v, "market", tracker_caption(r, d.country), look.ink_2)
                     }
                 }
@@ -867,12 +867,12 @@ priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f
                                 if r.place is .Some(n) { "#${number(n)} · $day" } else { "Outside results · $day" }
                             } else { "Planned" }
                             if v.measure_text(label, ui.Font.sized(12.0, TEXT)) > inner * 0.42 {
-                                in_column(mut v, "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                                v.col( "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                                     small(mut v, "term", r.words, look.ink)
                                     small(mut v, "rank", label, look.ink_3)
                                 }
                             } else {
-                                in_row(mut v, "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                                v.row( "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
                                     small(mut v, "term", r.words, look.ink)
                                     words(mut v, "rank", label, TEXT, 12.0, look.ink_3)
                                 }
@@ -908,7 +908,7 @@ priv fn pulse_strip(s: Studio, mut v: ui.View<Msg>, sn: DashSnapshot, d: Discove
 
     if room >= 620.0 {
         let cell_w = (room - 2.0) / 3.0
-        in_row(mut v, "pulse-strip", ui.Box { style: shape, w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.row( "pulse-strip", ui.Box { style: shape, w: .Fill, h: .Hug, align: .Center }) { mut v =>
             pulse_cell(mut v, look, search, cell_w)
             v.rect("div-1", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fixed(1.0), h: .Fixed(46.0) })
             pulse_cell(mut v, look, ai, cell_w)
@@ -916,7 +916,7 @@ priv fn pulse_strip(s: Studio, mut v: ui.View<Msg>, sn: DashSnapshot, d: Discove
             pulse_cell(mut v, look, leads, cell_w)
         }
     } else {
-        in_column(mut v, "pulse-strip", ui.Box { style: shape, w: .Fill, h: .Hug }) { mut v =>
+        v.col( "pulse-strip", ui.Box { style: shape, w: .Fill, h: .Hug }) { mut v =>
             pulse_cell(mut v, look, search, room)
             line(mut v, "div-1", look)
             pulse_cell(mut v, look, ai, room)
@@ -927,7 +927,7 @@ priv fn pulse_strip(s: Studio, mut v: ui.View<Msg>, sn: DashSnapshot, d: Discove
 }
 
 priv fn pulse_cell(mut v: ui.View<Msg>, look: Look, m: PulseMetric, cell_w: f32) {
-    in_column(mut v, m.key, ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 12.0 }), w: .Fixed(cell_w), h: .Hug, gap: 2.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+    v.col( m.key, ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 12.0 }), w: .Fixed(cell_w), h: .Hug, gap: 2.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
         v.on_click(.Go { to: m.to.clone() })
         v.describe(0u8, "${m.label}: ${m.val}, ${m.sub}")
         words(mut v, "lbl", m.label, TEXT, 12.0, look.ink_3)

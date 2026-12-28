@@ -87,7 +87,7 @@ pub fn Studio.seo_lists(s: Studio, at: str) -> Vec<Tall> {
 /// Before the first site: the one line that starts it all.
 priv fn seo_welcome(s: Studio, mut v: ui.View<Msg>, room: f32) {
     let look = s.look
-    in_column(mut v, "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         title(mut v, "name", "Can people find you?", look.ink)
         paragraph(mut v, "says", "Type your site. Studio reads it the way Google does, and says what to fix first. It is free and takes about a minute.", look.ink_3)
         v.spacer("before-line", .Fill, .Fixed(4.0))
@@ -126,7 +126,7 @@ priv fn searches_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
 /// 2-day hysteresis search change badge strip (Decline / Win / Recovered).
 priv fn search_alerts_strip(mut v: ui.View<Msg>, look: Look, alerts: Vec<SeoAlertRow>, room: f32) {
     let is_day = look.light == .Day
-    in_column(mut v, "search-alerts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "search-alerts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         for i in 0..std.num.min(alerts.len(), 6) {
             let a = alerts[i]
             let is_decline = a.kind == "decline"
@@ -140,10 +140,10 @@ priv fn search_alerts_strip(mut v: ui.View<Msg>, look: Look, alerts: Vec<SeoAler
             let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
             let badge_text = "${a.kind_label()} ${a.delta_label()}"
             let state_text = if a.state.is_empty() { "" } else { capital(a.state) }
-            in_column(mut v, "alert-$i", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            v.col( "alert-$i", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 v.describe(0u8, "$badge_text${if state_text.is_empty() { "" } else { ", $state_text" }}: ${a.summary}")
-                in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    in_row(mut v, "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.row( "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                         words(mut v, "is", badge_text, STRONG, 12.0, pill_ink)
                     }
                     if !state_text.is_empty() { words(mut v, "state", state_text, TEXT, 12.0, look.ink_3) }
@@ -182,12 +182,12 @@ priv fn an_opportunity(mut v: ui.View<Msg>, look: Look, one: SeoOpportunityRow, 
     row(mut v, look, "opp-$idx") { mut v =>
         v.describe(0u8, "$label, score $score of 100, $note")
         named_away(mut v, look, LeadsTo { name: label.clone(), to: one.url.clone() }, LeadsTo { name: note.clone() }, left_w)
-        in_column(mut v, "score", ui.Box { w: .Fixed(score_col_w), h: .Hug, gap: 4.0, align: .End }) { mut v =>
-            in_row(mut v, "num", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
+        v.col( "score", ui.Box { w: .Fixed(score_col_w), h: .Hug, gap: 4.0, align: .End }) { mut v =>
+            v.row( "num", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
                 words(mut v, "val", "$score", STRONG, 13.5, bar_ink)
                 words(mut v, "of", "/100", TEXT, 11.0, look.ink_3)
             }
-            in_row(mut v, "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 3.0, clip_children: true }), w: .Fixed(track_w), h: .Fixed(6.0) }) { mut v =>
+            v.row( "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 3.0, clip_children: true }), w: .Fixed(track_w), h: .Fixed(6.0) }) { mut v =>
                 v.decorative()
                 let fill_w = track_w * (score.to_f32() / 100.0)
                 if fill_w > 0.0 { v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(bar_ink), radius: 3.0 }), w: .Fixed(std.f32.max(3.0, fill_w)), h: .Fill }) }
@@ -215,12 +215,12 @@ priv fn a_cannibal(mut v: ui.View<Msg>, look: Look, one: SeoCannibalRow, idx: u6
     let pill_bg = hex(if look.light == .Day { 0xFEF3C7 } else { 0x332712 })
     let pill_ink = hex(if look.light == .Day { 0x92400E } else { 0xFBBF24 })
 
-    in_column(mut v, "cannibal-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col( "cannibal-$idx", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.describe(0u8, "${one.query}, $split, $urls_line. $action_line")
-        in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, min_h: CANNIBAL_ROW - 1.0, gap: 2.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
-            in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.col( "in", ui.Box { w: .Fill, h: .Hug, min_h: CANNIBAL_ROW - 1.0, gap: 2.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 cut(mut v, "query", one.query, title_w, STRONG, 14.0, look.ink)
-                in_row(mut v, "split", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.row( "split", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                     words(mut v, "is", fitted(mut v, split, std.f32.max(20.0, badge_w - 16.0), STRONG, 12.0), STRONG, 12.0, pill_ink)
                 }
             }
@@ -240,12 +240,12 @@ priv fn clicks(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     let n = std.f64.clamp(far, 0.0, 10_000.0).to_u64()
     let days = found.days.slice(found.days.len() - std.num.min(2 * n, found.days.len()), found.days.len())
     if days.len() == 0 { return }
-    in_column(mut v, "clicks", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "clicks", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         let says = "Clicks from Google each day, from ${days[0].on} to ${days[days.len() - 1].on}"
         line_of(mut v, look, "days", Graph { values: [Option.Some(d.clicks) for d in days], from: n, says }, room, 72.0)
-        in_row(mut v, "names", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            in_row(mut v, "before", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "$n days before", TEXT, 13.0, look.ink_3) }
-            in_row(mut v, "now", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "Last $n days", TEXT, 13.0, look.ink_3) }
+        v.row( "names", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row( "before", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "$n days before", TEXT, 13.0, look.ink_3) }
+            v.row( "now", ui.Box { w: .Fixed(room / 2.0), h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", "Last $n days", TEXT, 13.0, look.ink_3) }
         }
     }
 }
@@ -361,9 +361,9 @@ priv fn a_place(s: Studio, mut v: ui.View<Msg>, p: Followed, room: f32) {
             let says = "Places so far: ${std.text.join([if l.place is .Some(n) { much(n) } else { "none" } for l in p.line], ", ")}"
             line_of(mut v, look, "line", Graph { values: [l.place for l in p.line], is_low: true, says }, line_wide, 20.0)
         }
-        in_column(mut v, "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
+        v.col( "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
             words(mut v, "is", place, STRONG, 14.0, look.ink)
-            in_row(mut v, "moved", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", moved, TEXT, 13.0, match p.change { "up" | "in" => look.up, "down" | "out" => look.bad, _ => look.ink_3 }) }
+            v.row( "moved", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => words(mut v, "is", moved, TEXT, 13.0, match p.change { "up" | "in" => look.up, "down" | "out" => look.bad, _ => look.ink_3 }) }
         }
         more_button(mut v, look, "place", p.words)
     }

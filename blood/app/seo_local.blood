@@ -193,11 +193,11 @@ priv fn local_kpi_strip(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
     v.spacer("before-kpi", .Fill, .Fixed(18.0))
     if room >= 380.0 {
         let tile_w = (room - 20.0) / 3.0
-        in_row(mut v, "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row( "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             for tile in tiles { local_kpi_tile(mut v, look, tile, tile_w) }
         }
     } else {
-        in_column(mut v, "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.col( "local-kpis", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             for tile in tiles { local_kpi_tile(mut v, look, tile, room) }
         }
     }
@@ -205,7 +205,7 @@ priv fn local_kpi_strip(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
 
 priv fn local_kpi_tile(mut v: ui.View<Msg>, look: Look, kpi: LocalKpi, wide: f32) {
     let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
-    in_column(mut v, kpi.key, ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+    v.col( kpi.key, ui.Box { style: shape, w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
         v.describe(0u8, "${kpi.label}: ${kpi.val}, ${kpi.sub}")
         words(mut v, "lbl", kpi.label, TEXT, 12.0, look.ink_3)
         cut(mut v, "val", kpi.val, std.f32.max(24.0, wide - 28.0), TITLE, 22.0, kpi.ink)
@@ -224,17 +224,17 @@ priv fn local_map_card(s: Studio, mut v: ui.View<Msg>, grid: SeoLocalGridView, n
     let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 16.0 })
 
     v.spacer("before-map", .Fill, .Fixed(14.0))
-    in_column(mut v, "local-grid-card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.all(pad) }) { mut v =>
-        in_row(mut v, "map-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+    v.col( "local-grid-card", ui.Box { style: card_shape, w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.all(pad) }) { mut v =>
+        v.row( "map-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             words(mut v, "title", "Neighborhood rank map", STRONG, 15.0, look.ink)
             v.space()
             words(mut v, "hint", "Click a pin to inspect", TEXT, 12.0, look.ink_3)
         }
 
         // Vector map stage with N/S/E/W compass labels, concentric radar rings, and clickable 7-band pins.
-        in_column(mut v, "compass-col", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        v.col( "compass-col", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
             words(mut v, "north", "N", STRONG, 10.5, look.ink_3)
-            in_row(mut v, "compass-mid", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.row( "compass-mid", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 if show_ew { words(mut v, "west", "W", STRONG, 10.5, look.ink_3) }
                 local_map_stage(mut v, look, grid, n, map_side, sel_r, sel_c)
                 if show_ew { words(mut v, "east", "E", STRONG, 10.5, look.ink_3) }
@@ -280,19 +280,19 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
     let outer_ring = map_side * 0.80
     let map_shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 14.0, clip_children: true })
 
-    in_stack(mut v, "map-stage", ui.Box { style: map_shape, w: .Fixed(map_side), h: .Fixed(map_side) }) { mut v =>
+    v.stack( "map-stage", ui.Box { style: map_shape, w: .Fixed(map_side), h: .Fixed(map_side) }) { mut v =>
         local_map_mesh(mut v, look, n, map_side, cell, center)
-        in_row(mut v, "radar-outer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row( "radar-outer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.rect("ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.line_strong.with_alpha(0.45)), border_w: 1.0 }), w: .Fixed(outer_ring), h: .Fixed(outer_ring) })
         }
-        in_row(mut v, "radar-inner", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row( "radar-inner", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.rect("ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.line_strong.with_alpha(0.55)), border_w: 1.0 }), w: .Fixed(inner_ring), h: .Fixed(inner_ring) })
         }
-        in_column(mut v, "pins", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col( "pins", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for r in 0..n {
-                in_row(mut v, "row-$r", ui.Box { w: .Fill, h: .Fixed(cell) }) { mut v =>
+                v.row( "row-$r", ui.Box { w: .Fill, h: .Fixed(cell) }) { mut v =>
                     for c in 0..n {
                         let pt = pin_at(grid, r, c)
                         let rank: Option<u64> = if pt is .Some(p) { p.rank } else { .None }
@@ -301,25 +301,25 @@ priv fn local_map_stage(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridView,
                         let bl = local_band_look(look, band)
                         let is_center = r == center && c == center
                         let is_selected = r == sel_r && c == sel_c
-                        in_stack(mut v, "pin-$r-$c", ui.Box { w: .Fixed(cell), h: .Fixed(cell) }) { mut v =>
+                        v.stack( "pin-$r-$c", ui.Box { w: .Fixed(cell), h: .Fixed(cell) }) { mut v =>
                             v.on_click(.Choose { what: LOCAL_PIN_KEY, text: pin_coord_key(r, c) })
                             v.describe(if is_selected { ui.SELECTED } else { 0u8 }, pin_spoken(r, c, is_center, rank, band, comp))
                             if is_center {
                                 let store_ring = if look.light == .Day { hex(DAY) } else { hex(GO) }
-                                in_row(mut v, "storefront-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.row( "storefront-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                     v.decorative()
                                     v.rect("storefront-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(store_ring), border_w: 2.0 }), w: .Fixed(halo_d), h: .Fixed(halo_d) })
                                 }
                             }
                             if is_selected {
-                                in_row(mut v, "selected-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.row( "selected-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                     v.decorative()
                                     v.rect("selected-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, border: .Some(look.ink), border_w: 2.0 }), w: .Fixed(ring_d), h: .Fixed(ring_d) })
                                 }
                             }
                             let disc = v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 })
-                            in_row(mut v, "disc-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                                in_row(mut v, "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
+                            v.row( "disc-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.row( "disc", ui.Box { style: disc, w: .Fixed(pin_d), h: .Fixed(pin_d), align: .Center, justify: .Center }) { mut v =>
                                     words(mut v, "rank", local_pin_label(rank), STRONG, pin_pt, bl.ink)
                                 }
                             }
@@ -345,18 +345,18 @@ priv fn local_pin_inspector(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridV
     }
     let comp_line = if comp is .Some(name) && !name.trim().is_empty() { "Top competitor: ${name.trim()}" } else { "No competitor recorded for this pin." }
 
-    in_column(mut v, "pin-inspector", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 }), w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+    v.col( "pin-inspector", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 }), w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
         if inner >= 340.0 {
-            in_row(mut v, "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row( "top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 words(mut v, "coord", coord_label, STRONG, 13.5, look.ink)
                 v.space()
-                in_row(mut v, "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.row( "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                     words(mut v, "is", rank_pill, STRONG, 11.5, bl.ink)
                 }
             }
         } else {
             words(mut v, "coord", coord_label, STRONG, 13.5, look.ink)
-            in_row(mut v, "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.row( "band-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bl.fill) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                 words(mut v, "is", rank_pill, STRONG, 11.5, bl.ink)
             }
         }
@@ -375,7 +375,7 @@ priv fn local_band_legend(mut v: ui.View<Msg>, look: Look, grid: SeoLocalGridVie
         let (b, n) = counts[i]
         let bl = local_band_look(look, b)
         let label = if n > 0 { "$b ($n)" } else { b.clone() }
-        in_row(mut v, "band-$b", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
+        v.row( "band-$b", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
             v.rect("swatch", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(bl.fill), border: .Some(bl.ring), border_w: 1.0 }), w: .Fixed(10.0), h: .Fixed(10.0) })
             words(mut v, "lbl", label, TEXT, 12.0, look.ink_3)
         }

@@ -30,7 +30,7 @@ pub fn posts_page(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
             let beside = if is_one { room } else { room - list }
             if is_new { new_post_view(s, mut v, beside) }
             else if post is .Some(p) { if !is_one || is_picked { story(s, mut v, p, beside) } } else if s.home.has_posts { nothing(s, mut v, beside, is_one) } else {
-                in_column(mut v, "later", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(if is_one { 16.0 } else { 32.0 }, 26.0) }) { mut v => unread(s, mut v) }
+                v.col( "later", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(if is_one { 16.0 } else { 32.0 }, 26.0) }) { mut v => unread(s, mut v) }
             }
         }
     }

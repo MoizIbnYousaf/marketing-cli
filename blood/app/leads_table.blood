@@ -115,7 +115,7 @@ priv fn lead_rows(s: Studio, mut v: ui.View<Msg>, now: Overview, shown: Vec<Lead
             slid(mut v, clip, g.high, off) { mut v => for i in 0..rows.len() { lead_small(mut v, s.look, one, rows[i], first + i + 1) } }
             return
         }
-        in_column(mut v, "names", ui.Box { w: .Fixed(g.first()), h: .Fill }) { mut v =>
+        v.col( "names", ui.Box { w: .Fixed(g.first()), h: .Fill }) { mut v =>
             lead_heads(mut v, s.look, one, 0, 1)
             slid(mut v, clip, g.high, off) { mut v => for i in 0..rows.len() { lead_line(mut v, s.look, one, rows[i], first + i + 1, 0, 1) } }
         }
@@ -127,7 +127,7 @@ priv fn lead_rows(s: Studio, mut v: ui.View<Msg>, now: Overview, shown: Vec<Lead
         v.row("rest", ui.Box { style: clip, w: .Fixed(rest), h: .Fill, justify: .End }) { mut v =>
             v.row("in", ui.Box { w: .Fixed(rest + x), h: .Fill }) { mut v =>
                 v.spacer("before", .Fixed(if from < g.columns.len() { g.columns[from].0 - g.first() } else { 0.0 }), .Fill)
-                in_column(mut v, "cells", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.col( "cells", ui.Box { w: .Hug, h: .Fill }) { mut v =>
                     lead_heads(mut v, s.look, one, from, to)
                     slid(mut v, clip, g.high, off) { mut v => for i in 0..rows.len() { lead_line(mut v, s.look, one, rows[i], first + i + 1, from, to) } }
                 }
@@ -197,8 +197,8 @@ priv struct RowLook { run: Option<Filling>, shown: Vec<LeadColumn>, grid: Grid, 
 
 /// The rows in their room, moved up by `off`.
 priv fn slid(mut v: ui.View<Msg>, clip: ui.StyleId, high: f32, off: f32, body: |mut ui.View<Msg>| -> ()) {
-    in_column(mut v, "rows", ui.Box { style: clip, w: .Hug, h: .Fixed(high), justify: .End }) { mut v =>
-        in_column(mut v, "in", ui.Box { w: .Hug, h: .Fixed(high + off) }) { mut v => body(mut v) }
+    v.col( "rows", ui.Box { style: clip, w: .Hug, h: .Fixed(high), justify: .End }) { mut v =>
+        v.col( "in", ui.Box { w: .Hug, h: .Fixed(high + off) }) { mut v => body(mut v) }
     }
 }
 
@@ -218,13 +218,13 @@ priv fn a_cell(mut v: ui.View<Msg>, look: Look, one: RowLook, row: u64, col: u64
 }
 
 priv fn lead_heads(mut v: ui.View<Msg>, look: Look, one: RowLook, from: u64, to: u64) {
-    in_row(mut v, "head", ui.Box { w: .Hug, h: .Fixed(37.0) }) { mut v =>
+    v.row( "head", ui.Box { w: .Hug, h: .Fixed(37.0) }) { mut v =>
         for col in from..to {
             a_cell(mut v, look, one, 0, col) { mut v =>
                 // The line at the right of the names has its room too.
                 let room = one.grid.columns[col].1 - (if col == 0 { EDGE + 19.0 } else { 24.0 })
                 let sorted: Option<bool> = if one.sort is .Some(by) && by.column == one.shown[col].id { .Some(by.is_down) } else { .None }
-                in_row(mut v, "in", ui.Box { w: .Fixed(room), h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                v.row( "in", ui.Box { w: .Fixed(room), h: .Fill, gap: 4.0, align: .Center }) { mut v =>
                     words(mut v, "name", fitted(mut v, one.shown[col].name, room - (if sorted is .Some(_) { 17.0 } else { 0.0 }), TEXT, 13.0), TEXT, 13.0, look.ink_3)
                     if sorted is .Some(is_down) { sign(mut v, "way", if is_down { studio.signs.DOWN } else { studio.signs.UP }, 13.0, look.ink_3) }
                 }
@@ -239,7 +239,7 @@ priv fn lead_line(mut v: ui.View<Msg>, look: Look, one: RowLook, r: LeadRow, row
     let is_open = one.open == .Some(r.id.clone())
     let high = one.grid.row
     v.col_ix(row, ui.Box { style: v.style(ui.Style { bg: if is_open { .Some(look.row_on) } else if is_under { .Some(look.soft) } else { .None } }), w: .Hug, h: .Fixed(high) }) { mut v =>
-        in_row(mut v, "in", ui.Box { w: .Hug, h: .Fixed(high - 1.0) }) { mut v =>
+        v.row( "in", ui.Box { w: .Hug, h: .Fixed(high - 1.0) }) { mut v =>
             for col in from..to {
                 a_cell(mut v, look, one, row, col) { mut v =>
                     let room = one.grid.columns[col].1 - (if col == 0 { EDGE + 12.0 } else { 24.0 })
@@ -256,11 +256,11 @@ priv fn lead_name(mut v: ui.View<Msg>, look: Look, r: LeadRow, room: f32, is_und
     let sign_wide: f32 = match r.checked { "checked" => 19.0, "not the same" => 13.0, _ => 0.0 }
     let name = fitted(mut v, r.name, room - sign_wide, STRONG, 14.0)
     let site = fitted(mut v, r.site.clone() ?? "No site", room, TEXT, 12.0)
-    in_column(mut v, "who", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
-        in_row(mut v, "line", ui.Box { w: .Hug, h: .Fixed(19.0), gap: 6.0, align: .Center }) { mut v =>
-            in_stack(mut v, "name", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+    v.col( "who", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+        v.row( "line", ui.Box { w: .Hug, h: .Fixed(19.0), gap: 6.0, align: .Center }) { mut v =>
+            v.stack( "name", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                 words(mut v, "is", name, STRONG, 14.0, look.ink)
-                if is_under { in_column(mut v, "under", ui.Box { w: .Fill, h: .Fixed(17.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fill, h: .Fixed(1.0) }) } }
+                if is_under { v.col( "under", ui.Box { w: .Fill, h: .Fixed(17.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.ink) }), w: .Fill, h: .Fixed(1.0) }) } }
             }
             agrees(mut v, look, r.checked)
         }
@@ -305,14 +305,14 @@ priv fn lead_cell(mut v: ui.View<Msg>, look: Look, one: RowLook, r: LeadRow, col
             "contact" => {
                 let .Some(who) = r.contact else { words(mut v, "nobody", "Nobody yet", TEXT, 13.0, look.ink_3); return }
                 let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft) })
-                in_row(mut v, "who", ui.Box { style: shape, w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                v.row( "who", ui.Box { style: shape, w: .Hug, h: .Fixed(24.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
                     sign(mut v, "sign", studio.signs.PERSON, 13.0, look.ink_2)
                     words(mut v, "is", fitted(mut v, who, room - 36.0, TEXT, 13.0), TEXT, 13.0, look.ink)
                 }
                 return
             }
             "signal" => if r.signal is .Some(what) {
-                in_row(mut v, "said", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.row( "said", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     dot(mut v, look, .New)
                     words(mut v, "is", fitted(mut v, what, room - 15.0, TEXT, 14.0), TEXT, 14.0, look.ink)
                 }
@@ -335,7 +335,7 @@ priv fn lead_cell(mut v: ui.View<Msg>, look: Look, one: RowLook, r: LeadRow, col
     let note = said_of(MARKS, cell.mark)
     let is_two = cell.mark == .Some("differs")
     let taken = if note.is_empty() { 0.0 } else { 7.0 + tag_wide(mut v, note, is_two) }
-    in_row(mut v, "answer", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+    v.row( "answer", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
         words(mut v, "is", fitted(mut v, said_value(cell.value), room - taken, TEXT, 14.0), TEXT, 14.0, look.ink)
         if !note.is_empty() { tag(mut v, look, "mark", note, if is_two { look.ink } else { look.ink_2 }, if is_two { .Some(hex(WAIT)) } else { .None }) }
     }
@@ -346,9 +346,9 @@ priv fn fits_meter(mut v: ui.View<Msg>, look: Look, score: f64, room: f32) {
     let much = std.f32.min(std.f32.max(score.to_f32() / 100.0, 0.0), 1.0)
     let said = "${number(score)}%"
     let track: f32 = std.f32.min(32.0, std.f32.max(room - 8.0 - v.measure_text(said, ui.Font.sized(14.0, TEXT)), 0.0))
-    in_row(mut v, "fits", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+    v.row( "fits", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         if track > 0.0 {
-            in_row(mut v, "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 2.0, clip_children: true }), w: .Fixed(track), h: .Fixed(4.0) }) { mut v =>
+            v.row( "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 2.0, clip_children: true }), w: .Fixed(track), h: .Fixed(4.0) }) { mut v =>
                 v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(if much >= 0.75 { look.good } else { look.ink_3 }), radius: 2.0 }), w: .Fixed(track * much), h: .Fill })
             }
         }
@@ -367,17 +367,17 @@ priv fn lead_small(mut v: ui.View<Msg>, look: Look, one: RowLook, r: LeadRow, ro
         if r.cells.lookup(column.id) is .Some(cell) && !(cell.value is .Null) { facts.push("${said_value(cell.value)}${if cell.mark == .Some("differs") { " (2 answers)" } else { "" }}") }
     }
     v.col_ix(row, ui.Box { style, w: .Fixed(one.grid.wide), h: .Fixed(104.0) }) { mut v =>
-        in_column(mut v, "in", ui.Box { w: .Fill, h: .Fixed(103.0), gap: 3.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-            in_row(mut v, "line", ui.Box { w: .Fill, h: .Fixed(LINE), gap: 7.0, align: .Center }) { mut v =>
+        v.col( "in", ui.Box { w: .Fill, h: .Fixed(103.0), gap: 3.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.row( "line", ui.Box { w: .Fill, h: .Fixed(LINE), gap: 7.0, align: .Center }) { mut v =>
                 let side = r.standing()
                 words(mut v, "name", fitted(mut v, r.name, room - v.measure_text(side, ui.Font.sized(14.0, TEXT)) - 34.0, STRONG, 14.0), STRONG, 14.0, look.ink)
                 agrees(mut v, look, r.checked)
                 v.space()
                 words(mut v, "side", side, TEXT, 14.0, look.ink_3)
             }
-            in_row(mut v, "facts", ui.Box { w: .Fill, h: .Fixed(if facts.len() > 0 { LINE } else { 0.0 }), align: .Center }) { mut v => if facts.len() > 0 { cut(mut v, "is", std.text.join(facts, ". "), room, TEXT, 14.0, look.ink) } }
+            v.row( "facts", ui.Box { w: .Fill, h: .Fixed(if facts.len() > 0 { LINE } else { 0.0 }), align: .Center }) { mut v => if facts.len() > 0 { cut(mut v, "is", std.text.join(facts, ". "), room, TEXT, 14.0, look.ink) } }
             let last = r.signal.clone() ?? (if r.contact is .Some(who) { "Write to $who" } else { state_name(r.state) })
-            in_row(mut v, "last", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => cut(mut v, "is", last, room, TEXT, 13.0, look.ink_3) }
+            v.row( "last", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => cut(mut v, "is", last, room, TEXT, 13.0, look.ink_3) }
         }
         line(mut v, "under", look)
     }

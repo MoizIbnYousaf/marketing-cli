@@ -300,7 +300,7 @@ pub fn Post.beside_time(p: Post, clock: Clock) -> str {
 priv fn without_day(s: Studio, mut v: ui.View<Msg>, of: Vec<u64>, column: f32) {
     if of.len() == 0 { return }
     block(mut v, s.look, "adrift", "Without a day", "They have no date, or it went by before they were out.") { mut v =>
-        in_column(mut v, "rows", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.col( "rows", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             up_to_many(s, mut v, "adrift", of.len(), column) { mut v, i =>
                 let post = s.home.posts[of[i]].clone()
                 due_row(s, mut v, post, true, column)

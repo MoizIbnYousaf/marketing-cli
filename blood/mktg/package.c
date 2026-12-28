@@ -1,4 +1,3 @@
-// Embedded inputs mktg/package.pack 1815351230-2050395
 #include <stdint.h>
 
 // Embedded skills, manifests, and catalog metadata from package.pack.

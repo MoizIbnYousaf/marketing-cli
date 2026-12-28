@@ -20,7 +20,7 @@ pub fn settings_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
         block_with_switch(mut v, look, "timer", TIMER, "Once a minute this computer sends what is due. It has to be on and awake.", if has_switch { .Some(is_on) } else { .None }, .Decide { what: .Timer { is_on: !is_on } }) { mut v =>
             if timer is .Some(t) {
                 if t.problem is .Some(_) {
-                    in_column(mut v, "problem", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.col( "problem", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                         paragraph(mut v, "says", "It is on, but it has not run for ten minutes.", look.bad)
                         do_button(s, mut v, "again", "Turn it on again", false, .Timer { is_on: true })
                     }
@@ -31,7 +31,7 @@ pub fn settings_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
         unread(s, mut v)
         block(mut v, look, "services", "Services you already have", "You need none of them. With a key, your CMO can work with them too.") { mut v =>
             unread_of(s, mut v, .Keys, false)
-            in_column(mut v, "all", ui.Box { w: .Fill, h: .Hug }) { mut v => for service in SERVICES { a_service(s, mut v, service, column) } }
+            v.col( "all", ui.Box { w: .Fill, h: .Hug }) { mut v => for service in SERVICES { a_service(s, mut v, service, column) } }
         }
         let open = Act { key: "sources", name: "Open Sources", msg: .Go { to: "/sources" } }
         block_beside(mut v, look, "money", "Search numbers and leads", "Where they come from, and what they may cost in a month.", .Some(6.0), { mut v => button(mut v, look, open) }) { mut _v => () }
@@ -40,10 +40,10 @@ pub fn settings_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
 
 /// A part of a page that is on or off. Its switch stands beside its name and its note.
 priv fn block_with_switch(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, is_on: Option<bool>, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.describe(0u8, name)
-        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-            in_column(mut v, "said", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.col( "said", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                 one_line(mut v, "name") { mut v => words(mut v, "is", name, STRONG, 16.0, look.ink) }
                 paragraph(mut v, "note", note, look.ink_3)
             }

@@ -66,12 +66,12 @@ pub fn Studio.aeo_lists(s: Studio, at: str) -> Vec<Tall> {
 /// Before the first check: what this is.
 priv fn aeo_welcome(s: Studio, mut v: ui.View<Msg>, older: f64, room: f32) {
     let look = s.look
-    in_column(mut v, "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         title(mut v, "name", "Does AI recommend you?", look.ink)
         paragraph(mut v, "says", "People ask ChatGPT, Gemini and Google what to buy. Studio asks them your buyers' questions, and shows whom they pick, what they get wrong about you, and what to do about it.", look.ink_3)
         paragraph(mut v, "who", if older > 0.0 { "An earlier check is here with ${of_many(older, "question", "questions")}. Your CMO can go on with it." } else { "Your CMO writes the questions from what it knows about your business. You check them once." }, look.ink_3)
         ask_cmo(s, mut v, "Ask your CMO for the questions", ToAsk { text: START }, true)
-        in_column(mut v, "or", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => ask_with(s, mut v, "Or say this to any agent.", look.ink_3, START, room) }
+        v.col( "or", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => ask_with(s, mut v, "Or say this to any agent.", look.ink_3, START, room) }
     }
 }
 
@@ -148,10 +148,10 @@ priv fn aeo_trend_strip(mut v: ui.View<Msg>, look: Look, tr: AeoTrendView, room:
         "Baseline recorded for matched-cell trends."
     }
 
-    in_column(mut v, "aeo-trend", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "aeo-trend", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.describe(0u8, "Trend: $pill. $detail")
-        in_row(mut v, "pill-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            in_row(mut v, "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.row( "pill-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.row( "pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg) }), w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 words(mut v, "is", pill, STRONG, 12.5, pill_ink)
             }
             if is_comp { words(mut v, "lbl", "Matched-cell trend", TEXT, 12.5, look.ink_3) }
@@ -223,7 +223,7 @@ priv fn ask_engines(s: Studio, mut v: ui.View<Msg>, say: str, is_next: bool, roo
     }
     let can = list.engines.any({ e => e.can })
     let has_shut = list.engines.any({ e => !e.can })
-    in_column(mut v, "prices", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+    v.col( "prices", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         for is_able in [true, false] {
             for i in 0..list.engines.len() {
                 let one = list.engines[i]
@@ -247,15 +247,15 @@ priv fn ask_engines(s: Studio, mut v: ui.View<Msg>, say: str, is_next: bool, roo
 /// A name and what is so, at the other end of the line or under it.
 priv fn price_line(mut v: ui.View<Msg>, look: Look, key: str, name: str, says: str, room: f32) {
     let fits = v.measure_text(name, ui.Font.sized(14.0, TEXT)) + 16.0 + v.measure_text(says, ui.Font.sized(13.0, TEXT)) <= room
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col( key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if fits {
-            in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
+            v.row( "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
                 words(mut v, "name", name, TEXT, 14.0, look.ink)
                 v.space()
                 words(mut v, "says", says, TEXT, 13.0, look.ink_3)
             }
         } else {
-            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            v.col( "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
                 paragraph(mut v, "name", name, look.ink)
                 flow(mut v, "says", [quiet(look, says)], room, 13.0, LINE)
             }
@@ -273,19 +273,19 @@ priv fn the_others(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
     if !is_counted { return }
     let then = now.comparison
     let has_site = if now.program.agreed is .Some(a) { !a.brand.domain.is_empty() } else { true }
-    in_column(mut v, "three", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col( "three", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         part_of(mut v, look, "recommended", ShareOf { name: "Recommended", note: "It tells the buyer to pick you", of: score.you.recommended, is_mine: true, change: if then is .Some(c) { .Some(c.recommended.clone()) } else { .None } }, room)
         part_of(mut v, look, "named", ShareOf { name: "Named", note: "Your name is in the answer", of: score.you.named, is_mine: true, change: if then is .Some(c) { .Some(c.named.clone()) } else { .None } }, room)
         // Nobody can link to a site that is not there.
         if has_site { part_of(mut v, look, "cited", ShareOf { name: "Links to you", note: "Your site is among its sources", of: score.you.cited, is_mine: true, change: if then is .Some(c) { .Some(c.cited.clone()) } else { .None } }, room) }
     }
     if score.you.named.low is .Some(_) {
-        in_column(mut v, "pale", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => flow(mut v, "is", [quiet(look, "The pale part is where the true number can be. More answers make it smaller.")], room, 13.0, LINE) }
+        v.col( "pale", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => flow(mut v, "is", [quiet(look, "The pale part is where the true number can be. More answers make it smaller.")], room, 13.0, LINE) }
     }
     // Until somebody has read the answers, only names can be counted.
     let is_read = score.read > 0.0
     part(mut v, look, "others", if is_read { "Whom AI recommends" } else { "Whom AI names" }, [quiet(look, if is_read { "In answers to questions that name nobody." } else { "Whom it tells people to pick is known when your CMO has read the answers." })], .Nothing, room) { mut v =>
-        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.col( "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
             // The person first where two are named as often.
             let order: Vec<(f64, u64)> = [(score.you.by(is_read).n, 0)]
             for i in 0..score.competitors.len() { order.push((score.competitors[i].by(is_read).n, i + 1)) }
@@ -310,7 +310,7 @@ priv fn the_others(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
         else { mixed.push(quiet(look, "Claude runs automatically alongside the other engines.")) }
     }
     part(mut v, look, "engines", "By engine", mixed, .Nothing, room) { mut v =>
-        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.col( "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
             for i in 0..std.num.min(score.engines.len(), MANY) {
                 let one = score.engines[i]
                 let change: Option<Change> = if !is_read && then is .Some(c) { c.of_engine(one.engine) } else { .None }
@@ -339,7 +339,7 @@ priv fn a_stranger(s: Studio, mut v: ui.View<Msg>, one: Stranger, room: f32) {
     row(mut v, s.look, one.name) { mut v =>
         let follow = Act { key: "follow", name: "Follow", msg: .Toggle { what: field.clone() } }
         if s.opened.contains(field) {
-            in_row(mut v, "short", ui.Box { w: .Fixed(std.f32.min(SHORT_FIELD + 8.0 + button_width(mut v, follow), room)), h: .Hug }) { mut v => line_to_send(s, mut v, Typing { what: field.clone(), hint: "The site of ${one.name}, such as other.com" }, "Follow", false) }
+            v.row( "short", ui.Box { w: .Fixed(std.f32.min(SHORT_FIELD + 8.0 + button_width(mut v, follow), room)), h: .Hug }) { mut v => line_to_send(s, mut v, Typing { what: field.clone(), hint: "The site of ${one.name}, such as other.com" }, "Follow", false) }
             return
         }
         named(mut v, s.look, one.name, "${of_many(one.answers, "answer", "answers")}, ${of_many(one.questions, "question", "questions")}", room - row_gap(v) - button_width(mut v, follow))
@@ -365,15 +365,15 @@ priv fn part_of(mut v: ui.View<Msg>, look: Look, key: str, one: ShareOf, room: f
     let number_wide: f32 = if is_small { std.f32.min(numbers, room * 0.6) } else { 150.0 }
     let name_wide: f32 = if is_small { std.f32.max(40.0, room - 16.0 - number_wide) } else { 200.0 }
     let across = if is_small { room } else { std.f32.max(40.0, room - 200.0 - 150.0 - 32.0) }
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-            in_column(mut v, "name", ui.Box { w: .Fixed(name_wide), h: .Hug }) { mut v =>
+    v.col( key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.row( "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.col( "name", ui.Box { w: .Fixed(name_wide), h: .Hug }) { mut v =>
                 if !one.badge.is_empty() {
                     let badge_bg = hex(if look.light == .Day { 0xDCFCE7 } else { 0x133022 })
                     let badge_w = v.measure_text(one.badge, ui.Font.sized(11.0, STRONG)) + 14.0
-                    in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.row( "head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                         cut(mut v, "is", one.name, std.f32.max(24.0, name_wide - badge_w - 6.0), STRONG, 14.0, look.ink)
-                        in_row(mut v, "badge", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(badge_bg) }), w: .Hug, h: .Fixed(19.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                        v.row( "badge", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(badge_bg) }), w: .Hug, h: .Fixed(19.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
                             words(mut v, "is", one.badge, STRONG, 11.0, look.up)
                         }
                     }
@@ -383,7 +383,7 @@ priv fn part_of(mut v: ui.View<Msg>, look: Look, key: str, one: ShareOf, room: f
                 if !one.note.is_empty() { flow(mut v, "note", [quiet(look, one.note)], name_wide, 13.0, LINE) }
             }
             if !is_small { track_between(mut v, look, one.of, across, one.is_mine) }
-            in_column(mut v, "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
+            v.col( "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
                 words(mut v, "is", number, STRONG, 14.0, look.ink)
                 if !changed.is_empty() { right_words(mut v, "changed", changed, number_wide, ink) }
             }
@@ -400,24 +400,24 @@ priv fn right_words(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui
         let longer = if lines[n].is_empty() { word.clone() } else { "${lines[n]} $word" }
         if !lines[n].is_empty() && v.measure_text(longer, ui.Font.sized(13.0, TEXT)) > room { lines.push(word.clone()) } else { lines[n] = longer }
     }
-    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        for i in 0..lines.len() { in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => words(mut v, "is", lines[i], TEXT, 13.0, ink) } }
+    v.col( key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..lines.len() { v.row( "line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => words(mut v, "is", lines[i], TEXT, 13.0, ink) } }
     }
 }
 
 priv fn track_between(mut v: ui.View<Msg>, look: Look, of: Count, across: f32, is_mine: bool) {
     let share = part_under(if of.of > 0.0 { of.n / of.of } else { 0.0 })
-    in_column(mut v, "bar", ui.Box { w: .Fixed(across), h: .Fixed(8.0) }) { mut v =>
+    v.col( "bar", ui.Box { w: .Fixed(across), h: .Fixed(8.0) }) { mut v =>
         v.decorative()
-        in_stack(mut v, "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 4.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.stack( "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 4.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
             if of.low is .Some(low) && of.high is .Some(high) {
                 let (from, to) = (part_under(low), part_under(high))
-                in_row(mut v, "can-be", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row( "can-be", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.spacer("before", .Fixed(across * from), .Fill)
                     v.rect("range", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(across * std.f32.max(to - from, 0.0)), h: .Fill })
                 }
             }
-            in_row(mut v, "so-far", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row( "so-far", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(if is_mine { look.ink } else { look.off_ink }), radii: .Some(ui.CornerRadii.new(0.0, 4.0, 4.0, 0.0)) }), w: .Fixed(across * share), h: .Fill })
             }
         }

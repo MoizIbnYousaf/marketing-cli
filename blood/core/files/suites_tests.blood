@@ -9,11 +9,10 @@ fn repository(at: str, blood_says: str, repo_says: str) needs { Machine } fails 
         ("shop/says", repo_says.clone())
         ("shop/blood/says", blood_says.clone())
         ("shop/blood/lint.sh", "#!/bin/sh\necho \"lint\" >> \"$at/asked\"\n. ./says\n")
-        ("shop/blood/pack-stamps.sh", "#!/bin/sh\nexit 0\n")
         ("bin/blood", "#!/bin/sh\necho \"blood $$*\" >> \"$at/asked\"\n. ./says\n")
         ("bin/node", "#!/bin/sh\necho \"node $$*\" >> \"$at/asked\"\n. ./says\n")
     ] { ground.files.write_whole("$at/$file", text)? }
-    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/blood", "$at/bin/node", "$at/shop/blood/lint.sh", "$at/shop/blood/pack-stamps.sh"], 5_000, .None)
+    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/blood", "$at/bin/node", "$at/shop/blood/lint.sh"], 5_000, .None)
 }
 fn settings(at: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "$at/bin:/usr/bin:/bin"), ("MKTG_CLI_PATH", "$at/shop")])? }
 fn one(r: Report, name: str) -> Outcome { (r.results ?? []).find({ o => o.name == name }) ?? Outcome { name: "nobody", kind: .Unit, status: .Error, started_at: "" } }
