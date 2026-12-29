@@ -50,13 +50,13 @@ A theme needs at least five low reviews, from more than one month, to count. One
 
 | Weak spot | Play | Skill |
 |---|---|---|
-| A complaint theme the user solves | "Alternative to X for [the complaining segment]" page with the specific difference | **competitor-alternatives** |
+| A complaint theme the user solves | "Alternative to X for [the complaining segment]" page with the specific difference | **seo-content** (Comparison Mode) |
 | Price pain after a price rise | A switching offer or migration help for their plan tier | **pricing-strategy** |
 | Customers leaving over a missing feature | Positioning that leads with that feature | **positioning-angles**, **direct-response-copy** |
-| Searches on "[their brand] alternative" and "[their brand] [problem]" | Search ads and comparison pages on those queries, within trademark rules | **ads**, **competitor-alternatives** |
+| Searches on "[their brand] alternative" and "[their brand] [problem]" | Search ads and comparison pages on those queries, within trademark rules | **ads**, **seo-content** (Comparison Mode) |
 | Support or onboarding complaints | Onboarding and support promises in the funnel, then proof in reviews | **conversion-flow-cro**, **page-cro** |
-| Search families they abandoned | Build the page family they dropped, if search demand is still there | **seo-content**, **keyword-research** |
-| Markets they left | Localized pages or campaigns for that market | **seo-audit** (page structure), **launch-strategy** |
+| Search families they abandoned | Build the page family they dropped, if search demand is still there | **seo-content** |
+| Markets they left | Localized pages or campaigns for that market | **seo-audit** (page structure), **startup-launcher** |
 | Weak or wrong AI answers about them | Content that answers those prompts with the user's evidence | **ai-seo** |
 | Sales objections the target can't answer | A battle card for the user's sales team | **competitive-intel** |
 | Voice of customer from their reviews | Interview and survey prompts using the complainers' own words | **audience-research** |

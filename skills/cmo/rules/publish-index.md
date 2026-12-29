@@ -77,7 +77,7 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 ## Safe Publish Sequence
 
-1. Generate platform-native copy (`content-atomizer` for long-form sources).
+1. Generate platform-native copy (`social-campaign` Atomize Long-Form Content for long-form sources).
 2. Inspect adapters/integrations (above). Run `--diagnose` for Postiz before live drafting.
 3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
 4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.

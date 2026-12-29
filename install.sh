@@ -20,7 +20,7 @@ Usage: install.sh [options]
 Install marketing-cli (native CLI + Marketing Studio) without Node.js.
 
 Options:
-  --version <ver>   Install a specific release version (e.g. 0.14.0 or v0.14.0)
+  --version <ver>   Install a specific release version (e.g. 0.15.0 or v0.15.0)
   --dir <path>      Install directory (default: ~/.local/share/marketing-cli)
   --bin-dir <path>  Symlink directory (default: ~/.local/bin)
   --no-plugins      Skip running `mktg update --plugins` after install

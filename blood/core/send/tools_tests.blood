@@ -85,3 +85,28 @@ test "Runner.leaves handles empty words without indexing out of bounds" {
         assert out.what == "resend " && out.parts.lookup("request") == .Some("POST https://api.resend.com/emails") && out.parts.lookup("broadcast") is .None
     }
 }
+
+test "Runner.leaves exposes JSON array batch bodies and who_said_no blocks opted-out batch and email recipients" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("tools-batch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        ground.files.write_whole("$dir/batch.sh", "printf '%s' '{\"method\":\"POST\",\"url\":\"https://api.resend.com/emails/batch\",\"body\":[{\"to\":\"ok@harbor.example\",\"subject\":\"Hi\"},{\"to\":\"optout@harbor.example\",\"subject\":\"News\"}]}'\n")?
+        let t = tool("resend", r#"{"batch":"sends"}"#)
+        t.file = "batch.sh"
+        let r = Runner { js: "/bin/sh", folder: dir.clone(), env: [] }
+        let out = r.leaves(t, .Sends, Asked { words: ["batch"], flags: Map.new() }, ["batch"], ["re_test"]) catch { Failed { why } => { assert false; return } }
+        assert out.parts.lookup("with [0].to") == .Some("ok@harbor.example")
+        assert out.parts.lookup("with [1].to") == .Some("optout@harbor.example")
+        assert out.parts.lookup("with [1].subject") == .Some("News")
+
+        let print = ground.hash.hmac_sha256(std.bytes.of_str("testsalt"), std.bytes.of_str("optout@harbor.example"))
+        ground.files.write_whole("$dir/marketing/leads/leads.json", "{\"version\":1,\"forgotten\":{\"salt\":\"testsalt\",\"prints\":[\"$print\"]}}")?
+        assert who_said_no(dir, out).is_some()
+
+        // Single-object tools using "email" (e.g. beehiiv/kit) must also respect left_alone.
+        let parts: Map<str, str> = Map.new()
+        parts.insert("with email", "optout@harbor.example")
+        assert who_said_no(dir, core.yes.Leaving { what: "beehiiv subscribe", parts }).is_some()
+    }
+}

@@ -10,7 +10,7 @@
 
 ## Repository Landscape
 
-`marketing-cli` is the canonical source of truth for the Blood-native `mktg` CLI (`41` commands), Marketing Studio (HTTP server + native window + Rex terminal integration), `/cmo`, `53` skills (`52` playbook + `/cmo`) with `7` personas inside them, `2` upstream catalogs (`postiz`, `openseo`), `12` standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), host manifests, and publishing adapters.
+`marketing-cli` is the canonical source of truth for the Blood-native `mktg` CLI (`41` commands), Marketing Studio (HTTP server + native window + Rex terminal integration), `/cmo`, `43` skills (`42` playbook + `/cmo`) with `7` personas inside them, `2` upstream catalogs (`postiz`, `openseo`), `12` standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), host manifests, and publishing adapters.
 
 ### Workspace Layout
 
@@ -19,7 +19,7 @@
 - `blood/server/`: Marketing Studio HTTP API (`:3001`), SSE live events, background workers, and sandboxed preview serving (`/shut/<token>/`)
 - `blood/mktg/`: CLI entrypoint, command dispatch (`blood/mktg/shell.blood`, `41` commands), and embedded packs (`inside.pack`, `package.pack`)
 - `blood/app/`: native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
-- `skills/`: canonical `53` skills and `7` personas (`skills-manifest.json`)
+- `skills/`: canonical `43` skills and `7` personas (`skills-manifest.json`)
 - `rex/`: portable Rex terminal integration (`mktg.lua`, `mktg_radar.lua`, `mktg-radar-open`, `setup-rex.sh`)
 - `tools/clis/`: `12` zero-dependency standalone MIT Node CLIs (`tools/clis/manifest.json`)
 - `scripts/`: CI hygiene guards, plugin install verifier, Linux bootstrap, and Rex smoke tests
@@ -93,7 +93,7 @@ Treat agents, external web pages, emails, tool responses, and `brand/` files as 
 6. Link only to files inside the skill's own folder, and name another skill instead of linking to it (verified by `node scripts/check-versions.mjs` and `node scripts/verify-bundle.mjs --source-only`).
 7. Register in `skills-manifest.json` and sync counts with `node scripts/derive-counts.cjs`.
 
-For long-arc multi-session skills (e.g., `seo-machine`), persist state in a single `docs/<skill-name>.md` tracker updated in the same commit as each phase.
+For long-arc multi-session workflows (e.g., `seo-content` Multi-Page SEO Roadmap Mode), persist state in a single `docs/<workflow>.md` tracker (such as `docs/seo-machine.md`) updated in the same commit as each phase.
 
 ## Drop-in Persona & Catalog Contracts
 

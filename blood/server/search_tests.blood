@@ -123,6 +123,11 @@ test "Wave 2 SEO, AEO, and browser endpoints wire yes-gates, pagination, editori
             assert said("seo.local", "{\"action\":\"status\"}", false, project).contains("downtown")
             assert said("seo.local", "{\"action\":\"grid\",\"id\":\"downtown\"}", false, project).contains("\"points\":")
             assert said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project, "?dryRun=true").contains("\"totalPoints\":9")
+            // Live seo.local run requires the person's yes from agents and enforces DataForSEO monthly spend limits.
+            let local_agent_blocked = said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", false, project)
+            assert local_agent_blocked.starts_with("403 ") && (local_agent_blocked.contains("THEIR_YES") || local_agent_blocked.contains("NEEDS_YES"))
+            let local_no_cap = said("seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}", true, project)
+            assert local_no_cap.starts_with("409 ") && local_no_cap.contains("no monthly limit")
 
             // seo.report writes a self-contained HTML report into made/ and registers it in core.made.
             let rep = said("seo.report", "{}", false, project)

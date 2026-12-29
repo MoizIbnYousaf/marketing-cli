@@ -1,11 +1,12 @@
 namespace core.seo
 
-layer AnalyticsTestEnv = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Desk.Made, core.calls.Kept }
+layer AnalyticsTestEnv = { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, core.tables.Steps, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Desk.Made, core.calls.Kept, core.Live.Nobody }
 
 fn ok_json(body: str) -> ground.web.Answer { core.calls.made(200, [("content-type", "application/json")], body) }
 
 test "gsc client fetches query-page, page, daily without fabricating missing dates, and url inspection" {
-    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
         let token = "gsc_secret_token_987654321"
         let creds = GscCredentials { site_url: "https://harbor.example/", access_token: std.Redacted.new<str>(token.clone()) }
 
@@ -59,7 +60,8 @@ test "gsc client fetches query-page, page, daily without fabricating missing dat
 }
 
 test "ga4 data report and admin measurement health audit detect all misconfigurations" {
-    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
         let creds = Ga4Credentials { property_id: "properties/123456", access_token: std.Redacted.new<str>("ga4_secret_tok_abcdef") }
 
         // Organic report (overview, landing pages, daily)
@@ -82,6 +84,8 @@ test "ga4 data report and admin measurement health audit detect all misconfigura
         assert rep.provider == "ga4" && rep.overview.sessions == 420.0 && rep.overview.key_event_rate == .Some(0.055)
         assert rep.landing_pages.len() == 1 && rep.landing_pages[0].path_or_url == "/pricing" && rep.landing_pages[0].key_event_rate == .Some(0.08)
         assert rep.daily.len() == 2 && rep.daily[0].date == "2026-01-01" && rep.daily[1].date == "2026-01-02"
+        assert core.seo.store.analytics_raw_history("ga4", .Some("organic_report"), .Some("123456"), 10)?.len() == 1
+        assert latest_daily_organic("ga4", "123456")?.len() == 2
 
         // Health Case 1: missing web stream + 0 key events
         core.calls.Desk.says(ok_json("{\"dataStreams\":[{\"name\":\"properties/123456/dataStreams/9\",\"type\":\"IOS_APP_DATA_STREAM\"}]}"))
@@ -109,7 +113,8 @@ test "ga4 data report and admin measurement health audit detect all misconfigura
 }
 
 test "plausible, posthog, and umami share the exact uniform organic analytics contract" {
-    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
         // Plausible (percentage bounce rate 35 -> normalized 0.35, engagement 0.65)
         let pl = PlausibleCredentials { site_id: "harbor.example", api_key: std.Redacted.new<str>("pl_secret_key_12345") }
         core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[300,240,710,35]}]}"))
@@ -127,6 +132,8 @@ test "plausible, posthog, and umami share the exact uniform organic analytics co
         let ph_rep = posthog_organic_report(ph, "2026-01-01", "2026-01-02", 50)?
         assert ph_rep.provider == "posthog" && ph_rep.overview.sessions == 500.0 && ph_rep.overview.engagement_rate == .Some(0.60)
         assert ph_rep.landing_pages.len() == 1 && ph_rep.landing_pages[0].path_or_url == "/beans" && ph_rep.landing_pages[0].engagement_rate == .Some(0.70)
+        assert core.seo.store.analytics_raw_history("posthog", .Some("organic_report"), .Some("42"), 10)?.len() == 1
+        assert latest_daily_organic("posthog", "42")?.len() == 2
 
         // Umami
         let um = UmamiCredentials { website_id: "site-uuid-1", api_key: std.Redacted.new<str>("um_secret_key_12345") }
@@ -136,11 +143,14 @@ test "plausible, posthog, and umami share the exact uniform organic analytics co
         let um_rep = umami_organic_report(um, "2026-01-01", "2026-01-02", 50)?
         assert um_rep.provider == "umami" && um_rep.overview.sessions == 200.0 && um_rep.overview.bounce_rate == .Some(0.25)
         assert um_rep.landing_pages.len() == 2 && um_rep.landing_pages[0].visits == 95.0 && um_rep.daily.len() == 2 && um_rep.daily[0].date == "2026-01-01"
+        assert core.seo.store.analytics_raw_history("umami", .Some("organic_report"), .Some("site-uuid-1"), 10)?.len() == 1
+        assert latest_daily_organic("umami", "site-uuid-1")?.len() == 2
     } }
 }
 
 test "ssrf guard blocks private and metadata endpoints while credential discovery stays graceful when unconfigured" {
-    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made } {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
         for bad in [
             "http://plausible.io"
             "https://169.254.169.254/latest"
@@ -178,5 +188,87 @@ test "ssrf guard blocks private and metadata endpoints while credential discover
             let fetched = fetch_configured_analytics(root, "2026-01-01", "2026-01-01", 50)?
             assert fetched is .Some(r) && r.provider == "plausible" && r.overview.sessions == 50.0
         }
+
+        // Untrusted custom API base URLs in .seo/analytics.json MUST be refused so shell API keys cannot be exfiltrated.
+        ground.files.write_whole("$root/.seo/analytics.json", "{\"version\":1,\"plausibleSiteId\":\"harbor.example\",\"plausibleApiBase\":\"https://evil.attacker.example\",\"posthogProjectId\":\"42\",\"posthogApiBase\":\"https://evil.attacker.example\",\"umamiWebsiteId\":\"site-1\",\"umamiApiBase\":\"https://evil.attacker.example\"}")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PLAUSIBLE_API_KEY", "pl_secret"), ("POSTHOG_API_KEY", "ph_secret"), ("UMAMI_API_KEY", "um_secret")])?) } {
+            assert (try discover_plausible_credentials(root)) is .Err(r) && r.code == "INVALID_ARGS"
+            assert (try discover_posthog_credentials(root)) is .Err(r) && r.code == "INVALID_ARGS"
+            assert (try discover_umami_credentials(root)) is .Err(r) && r.code == "INVALID_ARGS"
+        }
+    } }
+}
+
+test "re-querying analytics for the same days keeps both raw and day observations while the newer observation counts" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:"), std.sys.Clock.Test } {
+        core.tables.bring_up()?
+        // 1. Search Console queried twice for the same days with a corrected click count on 2026-01-02.
+        let gsc = GscCredentials { site_url: "https://harbor.example/", access_token: std.Redacted.new<str>("gsc_rev_tok_12345") }
+        let gsc_raw_1 = "{\"rows\":[{\"keys\":[\"2026-01-01\"],\"clicks\":100,\"impressions\":900},{\"keys\":[\"2026-01-02\"],\"clicks\":120,\"impressions\":1100}]}"
+        let gsc_raw_2 = "{\"rows\":[{\"keys\":[\"2026-01-01\"],\"clicks\":100,\"impressions\":900},{\"keys\":[\"2026-01-02\"],\"clicks\":147,\"impressions\":1250}]}"
+
+        let t1 = core.now()
+        core.calls.Desk.says(ok_json(gsc_raw_1))
+        let first = gsc_search_analytics_daily(gsc, "2026-01-01", "2026-01-02")?
+        assert first.len() == 2 && first[1].clicks_or_sessions == 120.0
+
+        std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+        let t2 = core.now()
+        assert t2 != t1
+        core.calls.Desk.says(ok_json(gsc_raw_2))
+        let second = gsc_search_analytics_daily(gsc, "2026-01-01", "2026-01-02")?
+        assert second.len() == 2 && second[1].clicks_or_sessions == 147.0
+
+        // Both verbatim raw answers stay stored with their distinct observed_at timestamps.
+        let gsc_raws = core.seo.store.analytics_raw_history("gsc", .Some("gsc_daily"), .Some(gsc.site_url.clone()), 10)?
+        assert gsc_raws.len() == 2
+        assert gsc_raws[0].observed_at == t1 && gsc_raws[0].raw_json == gsc_raw_1
+        assert gsc_raws[1].observed_at == t2 && gsc_raws[1].raw_json == gsc_raw_2
+        assert derive_gsc_daily(gsc_raws[0].raw_json)[1].clicks_or_sessions == 120.0
+        assert derive_gsc_daily(gsc_raws[1].raw_json)[1].clicks_or_sessions == 147.0
+
+        // Both per-day observations for 2026-01-02 stay stored with measured_day AND observed_at.
+        let day2_hist = core.seo.store.analytics_day_history("gsc", gsc.site_url, .Some("2026-01-02"), .Some("2026-01-02"))?
+        let day2_clicks = [r.clone() for r in day2_hist if r.metric == "clicks"]
+        assert day2_clicks.len() == 2
+        assert day2_clicks[0].measured_day == "2026-01-02" && day2_clicks[0].observed_at == t1 && day2_clicks[0].value == 120.0
+        assert day2_clicks[1].measured_day == "2026-01-02" && day2_clicks[1].observed_at == t2 && day2_clicks[1].value == 147.0
+
+        // The newer observation counts when reading latest daily numbers.
+        let effective = latest_daily_organic("gsc", gsc.site_url, .Some("2026-01-01"), .Some("2026-01-02"))?
+        assert effective.len() == 2
+        assert effective[0].date == "2026-01-01" && effective[0].clicks_or_sessions == 100.0 && effective[0].impressions == .Some(900.0)
+        assert effective[1].date == "2026-01-02" && effective[1].clicks_or_sessions == 147.0 && effective[1].impressions == .Some(1250.0)
+
+        // 2. Web analytics (Plausible) queried twice for the same days with a revised session count.
+        let pl = PlausibleCredentials { site_id: "harbor.example", api_key: std.Redacted.new<str>("pl_rev_key_12345") }
+        let p_t1 = core.now()
+        core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[300,240,710,35]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/roast\"],\"metrics\":[120,100,28]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[150,120]},{\"dimensions\":[\"2026-01-02\"],\"metrics\":[150,120]}]}"))
+        let _r1 = plausible_organic_report(pl, "2026-01-01", "2026-01-02", 50)?
+
+        std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
+        let p_t2 = core.now()
+        core.calls.Desk.says(ok_json("{\"results\":[{\"metrics\":[335,260,780,32]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"/roast\"],\"metrics\":[140,115,25]}]}"))
+        core.calls.Desk.says(ok_json("{\"results\":[{\"dimensions\":[\"2026-01-01\"],\"metrics\":[150,120]},{\"dimensions\":[\"2026-01-02\"],\"metrics\":[185,140]}]}"))
+        let _r2 = plausible_organic_report(pl, "2026-01-01", "2026-01-02", 50)?
+
+        let pl_raws = core.seo.store.analytics_raw_history("plausible", .Some("organic_report"), .Some("harbor.example"), 10)?
+        assert pl_raws.len() == 2 && pl_raws[0].observed_at == p_t1 && pl_raws[1].observed_at == p_t2
+        assert derive_plausible_organic_report("2026-01-01", "2026-01-02", 50, pl_raws[0].raw_json).daily[1].clicks_or_sessions == 150.0
+        assert derive_plausible_organic_report("2026-01-01", "2026-01-02", 50, pl_raws[1].raw_json).daily[1].clicks_or_sessions == 185.0
+
+        let pl_day2 = [r.clone() for r in core.seo.store.analytics_day_history("plausible", "harbor.example", .Some("2026-01-02"), .Some("2026-01-02"))? if r.metric == "sessions"]
+        assert pl_day2.len() == 2 && pl_day2[0].value == 150.0 && pl_day2[1].value == 185.0
+
+        let pl_latest = latest_daily_organic("plausible", "harbor.example", .Some("2026-01-01"), .Some("2026-01-02"))?
+        assert pl_latest.len() == 2 && pl_latest[1].clicks_or_sessions == 185.0 && pl_latest[1].users == .Some(140.0)
+
+        // 3. Dry run records nothing into SQLite.
+        core.calls.Desk.says(ok_json(gsc_raw_2))
+        let _dry_pts = gsc_search_analytics_daily(gsc, "2026-01-01", "2026-01-02", true)?
+        assert core.seo.store.analytics_raw_history("gsc", .Some("gsc_daily"), .Some(gsc.site_url.clone()), 10)?.len() == 2
     } }
 }

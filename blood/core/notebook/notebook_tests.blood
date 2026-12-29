@@ -105,3 +105,32 @@ test "a quote is found in every writing, whatever the page did to its quotes and
         assert holds(thai, "ส่งเมล็ดกาแฟ") == .Some(true) && holds(thai, "ปิดวันอาทิตย์") == .Some(false)
     }
 }
+
+test "dead_links with 3 or more broken links passes Notebook Page.faults without crashing" {
+    provide { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu } {
+        let home = "https://harbor.example/"
+        let seen: Vec<core.site.walk.Seen> = [
+            core.site.walk.Seen {
+                address: home.clone(), status: 200, ms: 10, moved_to: .None, refused: false, say: .None, clicks: .Some(0)
+                page: .Some(core.site.page.read("<title>Harbor</title><h1>Harbor</h1><a href=\"/dead-a\">A</a><a href=\"/dead-b\">B</a><a href=\"/dead-c\">C</a>", home, []))
+            }
+            core.site.walk.Seen { address: "https://harbor.example/dead-a", status: 404, ms: 10, moved_to: .None, refused: false, say: .None, page: .None, clicks: .Some(1) }
+            core.site.walk.Seen { address: "https://harbor.example/dead-b", status: 404, ms: 10, moved_to: .None, refused: false, say: .None, page: .None, clicks: .Some(1) }
+            core.site.walk.Seen { address: "https://harbor.example/dead-c", status: 404, ms: 10, moved_to: .None, refused: false, say: .None, page: .None, clicks: .Some(1) }
+        ]
+        let walk = core.site.walk.Walk { start: home.clone(), seen, robots: .None, listed: .None, closed: [], stopped: .None }
+        let faults = core.seo.find_faults(walk)
+        let .Some(found) = dead_links(walk, faults, true, "2026-03-10") else { assert false; return }
+        let parts: ground.by_name.ByName<Judgement> = ground.by_name.ByName.new()
+        parts.insert(found.part.clone(), found.judged("2026-03-10"))
+        let proofs: ground.by_name.ByName<Proof> = ground.by_name.ByName.new()
+        proofs.insert(found.proof_id(), found.seen.clone())
+        let page = Page {
+            version: 1, rev: 1.0, saved_at: "2026-03-10T09:00:00Z", saved_by: "mktg"
+            headline: Line { text: "Three links on your site lead nowhere.", proof: [found.proof_id()], on: "2026-03-10" }
+            offers: [found.offer.clone()], names: ground.by_name.ByName.new(), blocks: [], parts, answers: ground.by_name.ByName.new(), moving: [], customers: .None, ended: [], proof: proofs
+        }
+        let check_faults = page.faults(Known { before: .None, today: "2026-03-10", growth: core.growth.empty(), unread: [] })
+        std.test.assert_eq("dead_links 3+ faults", check_faults, [])
+    }
+}

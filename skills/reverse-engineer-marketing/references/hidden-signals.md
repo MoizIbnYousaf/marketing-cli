@@ -75,4 +75,4 @@ Add a counter to the timeline when it has dates. A review spike, a marketplace l
 - **What their chat bot and sales team say** about competitors (from stage 3).
 - **Which partners they co-market with:** integration pages, joint webinars, partner directories.
 
-Use this in the gap stage: if they're targeting the user directly, plays should include the user's own comparison pages (see **competitor-alternatives**).
+Use this in the gap stage: if they're targeting the user directly, plays should include the user's own comparison pages (see **seo-content** Comparison Mode).

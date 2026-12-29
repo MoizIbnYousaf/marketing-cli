@@ -45,7 +45,7 @@ pub fn take(root: str, from: Around, step: Step, id: Option<str>, input: std.jso
         let before = load(root)?
         let g = before.clone()
         let done = g.applied(root, from, step, id, input, today) catch { r => fail r.with(step.command(id.clone())) }
-        if step == .Approve && !dry { g.mark(from.home)? }
+        // Never mint a host-signed publish-bypass mark from a bare approvedBy name without a verified core.gate yes.
         if !dry {
             // First what a second try finds and does not write again. The other way round, whoever is stopped between the
             // two has the result and has lost what it taught.
@@ -94,8 +94,13 @@ priv fn Growth.apply(mut g: Growth, root: str, from: Around, step: Step, id: Opt
         .Made => g.make(root, i, input)?
         .Approve => {
             let files = g.moves[i].files.clone()
+            if files.is_empty() { fail core.invalid("Move '$name' has no finished files to approve", []) }
             let claims = g.check_finished(root, files, g.moves[i].message.proof)?
-            g.approve(i, input, today, hashes(root, files), claims)?
+            let file_hashes = hashes(root, files)
+            for f in files {
+                if !file_hashes.contains(f) { fail core.invalid("Could not read '$f' to lock its approval hash", []) }
+            }
+            g.approve(i, input, today, file_hashes, claims)?
             .{ saved: "'$name' is approved" }
         }
         .Progress => {
@@ -169,14 +174,7 @@ priv fn learn_once(root: str, row: std.json.Value, blank: str) needs { ground.fi
     let _ = core.brand.learn(root, row, blank, false)?
 }
 
-/// The goal's file goes from project to project with its folder. The mark says that this yes was given on this computer.
-priv fn Growth.mark(mut g: Growth, home: str) needs { ground.files.Turns } fails { core.Refusal } {
-    let .Some(i) = g.open() else { return }
-    let .Some(yes) = g.moves[i].approved.clone() else { return }
-    yes.mark = core.yes.mark_here(home, g.moves[i].agreed_here(yes))?
-    g.moves[i].approved = .Some(yes)
-}
-/// What the mark covers: this move, who said yes, when, and these files.
+/// What an approval mark covers: this move, who said yes, when, and these files.
 pub fn Move.agreed_here(m: Move, yes: Approval) -> std.json.Value {
     ground.js.list([ground.js.of("move"), ground.js.of(m.id), ground.js.of(yes.by), ground.js.of(yes.on), ground.js.of(yes.hashes)])
 }

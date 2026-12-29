@@ -15,6 +15,8 @@ pub struct Asked {
     pub conn: http.ConnId
     /// Do all of it, and take it back.
     pub dry: bool
+    /// True when `dryRun` was repeated in the query string (rejected after browser_policy checks).
+    pub dup_dry: bool = false
     /// The part of a file that is asked for: `bytes=0-99`.
     pub range: Option<str> = .None
     /// The caller reads a list line by line.
@@ -40,6 +42,21 @@ const ANY_TAB: str = "{\"tab\":{\"type\":\"string\",\"minLength\":1,\"maxLength\
 /// What stands after the `?`, or `.None` when that cannot be read.
 pub fn query_of(req: http.Request) -> Option<Vec<(str, str)>> { (try http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))).ok() }
 
+/// True only when `dryRun` appears exactly once in the query string and equals `"true"`.
+/// Duplicate `?dryRun=false&dryRun=true` params are never treated as a dry run.
+pub fn dry_only(req: http.Request) -> bool {
+    let .Some(pairs) = query_of(req) else { return false }
+    let seen: u64 = 0
+    let is_true = false
+    for (k, v) in pairs {
+        if k == "dryRun" {
+            seen += 1
+            is_true = v == "true"
+        }
+    }
+    seen == 1 && is_true
+}
+
 /// What the path names at its first place, or its second.
 pub fn named(req: http.Request, i: u64) -> str {
     let out = ""
@@ -49,11 +66,13 @@ pub fn named(req: http.Request, i: u64) -> str {
 
 pub fn of(req: http.Request, conn: http.ConnId, row: server.table.Row, name: str) -> Asked needs { server.guard.Door } fails { core.Refusal } {
     let query = query_of(req) ?? fail core.invalid("The part of the address after ? cannot be read", ["Check it against GET /api/schema"])
+    let dry_count: u64 = 0
+    for (k, _) in query { if k == "dryRun" { dry_count += 1 } }
     let a = Asked {
-        conn, name: name.clone(), below: named(req, 1), body: .Null, is_person: server.guard.is_person(req), from_browser: server.guard.is_browser_cookie(req), dry: false
+        conn, name: name.clone(), below: named(req, 1), body: .Null, is_person: server.guard.is_person(req), from_browser: server.guard.is_browser_cookie(req), dry: false, dup_dry: dry_count > 1
         by_line: row.is_list && (req.header("accept") ?? "").contains("application/x-ndjson"), query, range: if req.header("range") is .Some(r) { .Some(r.clone()) } else { .None }
     }
-    a.dry = a.text("dryRun") == .Some("true")
+    a.dry = dry_count == 1 && a.text("dryRun") == .Some("true")
     if row.confirm && row.name != ASKS_ITSELF && a.text("confirm") != .Some("true") {
         fail core.Refusal {
             code: "CONFIRM_REQUIRED", exit: 2, message: "This route is destructive and requires explicit confirmation"

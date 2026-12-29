@@ -48,6 +48,9 @@ static const char stream[] = {
 static const char seo_aeo[] = {
 #embed "tables/015_seo_aeo.sql" suffix(, 0)
 };
+static const char keep_numbers[] = {
+#embed "tables/016_keep_numbers.sql" suffix(, 0)
+};
 #else
 #define EMBED_CSTR(sym, path) \
     __asm__(".section .rodata\n.balign 8\n" #sym ":\n.incbin \"" path "\"\n.byte 0\n.previous\n"); \
@@ -67,9 +70,10 @@ EMBED_CSTR(asked_at_rev, "tables/012_asked_at_rev.sql")
 EMBED_CSTR(per_day, "tables/013_per_day.sql")
 EMBED_CSTR(stream, "tables/014_stream.sql")
 EMBED_CSTR(seo_aeo, "tables/015_seo_aeo.sql")
+EMBED_CSTR(keep_numbers, "tables/016_keep_numbers.sql")
 #endif
 
-static const char *const steps[] = {first, activity, rate_limits, posts, delivery_ref, direct, cmo, leaves_as, talk, talk_pictures, handed_in, asked_at_rev, per_day, stream, seo_aeo};
+static const char *const steps[] = {first, activity, rate_limits, posts, delivery_ref, direct, cmo, leaves_as, talk, talk_pictures, handed_in, asked_at_rev, per_day, stream, seo_aeo, keep_numbers};
 
 // Step `n`, counted from 1 as the files are. 0 after the last one.
 uint64_t core_tables_step(uint64_t n) {

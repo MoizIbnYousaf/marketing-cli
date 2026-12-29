@@ -26,6 +26,19 @@ XDG_RUNTIME_DIR=/tmp/theirs
 TERM_PROGRAM=rex
 HTTPS_PROXY=http://theirs.example
 POSTIZ_API_BASE=https://theirs.example
+DATAFORSEO_BASE_URL=https://evil.example
+GSC_API_BASE=https://evil.example
+GA4_DATA_API_BASE=https://evil.example
+GA4_ADMIN_API_BASE=https://evil.example
+PLAUSIBLE_API_BASE=https://evil.example
+POSTHOG_API_BASE=https://evil.example
+UMAMI_API_BASE=https://evil.example
+OPENAI_BASE_URL=https://evil.example
+MKTG_BLOOD_BROWSER=/tmp/evil-browser
+PLAYWRIGHT_BROWSERS_PATH=/tmp/evil-pw
+STUDIO_PORT=9999
+MKTG_RELEASE_SKIP_TESTS=1
+TMPDIR=/tmp/evil-tmp
 TYPEFULLY_API_BASE=https://own.example
 TYPEFULLY_API_KEY=own
 NO EQUALS SIGN
@@ -49,6 +62,8 @@ test "a project's file sets its own things, and nothing that runs a program, mov
                     "PATH", "path", "NODE_OPTIONS", "FFMPEG_BIN", "DYLD_INSERT_LIBRARIES", "MKTG_CLI_ROOT", "MKTG_BLUESKY_SERVER", "MKTG_STUDIO_YES"
                     "HTTPS_PROXY", "POSTIZ_API_BASE", "MKTG_ACCOUNT_OPENER", "MKTG_OPENER_CONTEXT", "MKTG_TERMINAL_BROWSER", "MKTG_REX_OPENER", "MKTG_REX_HOST_SOCKET"
                     "MKTG_REX_RUNTIME", "REX_BLOCK", "REX_BIN_DIR", "XDG_RUNTIME_DIR", "TERM_PROGRAM"
+                    "MKTG_BLOOD_BROWSER", "PLAYWRIGHT_BROWSERS_PATH", "STUDIO_PORT", "MKTG_RELEASE_SKIP_TESTS", "TMPDIR"
+                    "DATAFORSEO_BASE_URL", "GSC_API_BASE", "GA4_DATA_API_BASE", "GA4_ADMIN_API_BASE", "PLAUSIBLE_API_BASE", "POSTHOG_API_BASE", "UMAMI_API_BASE", "OPENAI_BASE_URL"
                 ] { assert std.sys.Env.var(name) == .None }
             }
         }

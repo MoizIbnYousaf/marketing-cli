@@ -34,8 +34,6 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
 
     let keys = [std.sys.Env.var(k) ?? "" for k in tool.env]
     for k in tool.optional_env { keys.push(std.sys.Env.var(k) ?? "") }
-    let leaves = runner.leaves(tool, kind, asked, words, keys) catch { core.tools.Failed { why } => fail core.invalid(why, []) }
-    if kind == .Sends && core.tools.who_said_no(c.shared.cwd, leaves) is .Some(why) { fail core.invalid(why, []) }
     let typed = c.yes()
     typed.passed = passed(c.typed)
     let yes = core.gate.Ask {
@@ -45,7 +43,11 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
             .Changes => "Shall I make this change in $name?"
             .Spends => "Shall I do this in $name? It is about money, and the amount is above."
         }
-    }.granted(typed, { => .Ok(core.gate.Seen { leaves: [leaves.clone()] }) })?
+    }.granted(typed, { =>
+        let leaves = runner.leaves(tool, kind, asked, words, keys) catch { core.tools.Failed { why } => return .Err(core.invalid(why, [])) }
+        if kind == .Sends && core.tools.who_said_no(c.shared.cwd, leaves) is .Some(why) { return .Err(core.invalid(why, [])) }
+        .Ok(core.gate.Seen { leaves: [leaves] })
+    })?
     let done = try go(c, runner, tool, words)
     yes.came(match done { .Ok(_) => "$name took it.", .Err(r) => core.tools.without_addresses(r.message) })
     done?

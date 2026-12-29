@@ -1,6 +1,6 @@
 ---
 name: pricing-strategy
-description: "Set or change what a product costs: the price itself, how many plans, what is counted, free plan or trial, raising prices, discounts, guarantees and offers. Reads what the alternatives charge, does the sums, and gives one number to decide on. Answers: how much should we charge, are we too cheap, should we give a discount? For customers who cancel or whose card fails, see churn-prevention. For what to say about the product, see positioning-angles."
+description: "Design or revise pricing: tiers, value metrics, freemium vs trial, price increases, discounts, and guarantees using real competitor math. Answers: what should we charge? For churn/dunning, see churn-prevention."
 category: strategy
 tier: must-have
 reads:

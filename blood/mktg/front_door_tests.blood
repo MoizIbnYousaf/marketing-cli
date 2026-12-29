@@ -1,0 +1,268 @@
+/// Automated proofs for Step 2: one front door (< 1s across 3 folder states, all commands aligned on `core.areas.today`)
+/// and CLI P0 security fixes (`voice`, `seo local`, `outbox mark-sent`, `package.pack` tools/clis).
+namespace mktg.shell
+
+priv fn run_front_door(at: str, package: str, tty: bool, args: [str]) -> (mktg.output.Printed, u64) needs { Machine, std.tasks.Tasks } fails { std.Malformed } {
+    let from = std.sys.Clock.now()
+    let out = provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(tty)
+        provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1"), ("STUDIO_PORT", "9")])?)
+        } {
+            provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(args, "$at/shop") {
+                    .Say(p) => p
+                    _ => mktg.output.Printed { text: "", exit: 255 }
+                }
+            }
+        }
+    }
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    (out, ms)
+}
+
+test "bare mktg answers in under 1 second with the right first step across empty, half-set-up, and waiting-post folders" {
+    provide { Machine } {
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+
+        // 1. Empty folder -> setup / start first (< 1000 ms).
+        let t1 = std.r#test.TempDir.with_prefix("fd-empty")?
+        defer std.r#test.TempDir.close_quiet(move t1)
+        let a1 = t1.path()
+        std.sys.Fs.make_dir_all("$a1/shop")?
+        std.sys.Fs.make_dir_all("$a1/home")?
+        let (j1, ms1_j) = run_front_door(a1, package, false, ["--json"])?
+        let (h1, ms1_h) = run_front_door(a1, package, true, [])?
+        assert j1.exit == 0 && h1.exit == 0 && ms1_j < 1_000 && ms1_h < 1_000
+        let v1 = ground.js.parse(j1.text)?
+        let today1 = core.shape.list(v1, "today")
+        assert today1.len() >= 1 && today1.len() <= 3
+        assert core.shape.said(today1[0], "area") == "setup" && core.shape.said(today1[0], "do") == "mktg start --json"
+        assert core.shape.said(today1[0], "ask") == "Set up the marketing"
+        assert h1.text.contains("Set up the marketing") && !h1.text.contains("--json") && !h1.text.contains("\u{2014}")
+
+        // 2. Half-set-up folder -> finish setup naming exact next missing step (< 1000 ms).
+        let t2 = std.r#test.TempDir.with_prefix("fd-half")?
+        defer std.r#test.TempDir.close_quiet(move t2)
+        let a2 = t2.path()
+        std.sys.Fs.make_dir_all("$a2/shop")?
+        std.sys.Fs.make_dir_all("$a2/home")?
+        ground.files.write_whole("$a2/shop/README.md", "# Harbor\n\nHarbor books a berth for a small boat.\n")?
+        assert said_with(a2, package, ["start", ".", "--json"])?.exit == 0
+        let card = "{\"oneLine\":\"Harbor books a berth for a small boat (from: README.md)\",\"for\":\"Weekend sailors (guess: small boats)\",\"sounds\":\"Plain and short (from: README.md)\",\"never\":[\"seamless\"],\"goal\":{\"outcome\":\"25 boats book a berth (guess: a first number)\"},\"post\":{\"text\":\"Free berths on a map, before you sail.\",\"why\":\"Nobody likes arriving to a full harbour\"}}"
+        assert said_with(a2, package, ["start", "brand", "--input", card, "--json"])?.exit == 0
+        let (j2, ms2_j) = run_front_door(a2, package, false, ["--json"])?
+        let (h2, ms2_h) = run_front_door(a2, package, true, [])?
+        assert j2.exit == 0 && h2.exit == 0 && ms2_j < 1_000 && ms2_h < 1_000
+        let v2 = ground.js.parse(j2.text)?
+        let today2 = core.shape.list(v2, "today")
+        assert today2.len() >= 1 && today2.len() <= 3
+        assert core.shape.said(today2[0], "area") == "setup" && core.shape.said(today2[0], "do") == "mktg start --json"
+        assert core.shape.said(today2[0], "ask").contains("whether I understood you")
+        assert h2.text.contains("whether I understood you") && !h2.text.contains("\u{2014}")
+
+        // 3. Folder with a post waiting -> approve/review that waiting post first (< 1000 ms).
+        let t3 = std.r#test.TempDir.with_prefix("fd-waiting")?
+        defer std.r#test.TempDir.close_quiet(move t3)
+        let a3 = t3.path()
+        std.sys.Fs.make_dir_all("$a3/shop")?
+        std.sys.Fs.make_dir_all("$a3/home")?
+        let db = core.tables.file("$a3/shop")
+        provide { core.tables.Kept(db), core.Live.Nobody } {
+            let _ = core.sql.run("INSERT INTO posts (title, status, due_at, agent, created_at, updated_at) VALUES ('Spring roast launch', 'needs_you', '2099-06-01T12:00:00Z', 'cmo', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z')", [])?
+        }
+        let (j3, ms3_j) = run_front_door(a3, package, false, ["--json"])?
+        let (h3, ms3_h) = run_front_door(a3, package, true, [])?
+        assert j3.exit == 0 && h3.exit == 0 && ms3_j < 1_000 && ms3_h < 1_000
+        let v3 = ground.js.parse(j3.text)?
+        let today3 = core.shape.list(v3, "today")
+        assert today3.len() >= 1 && today3.len() <= 3
+        assert core.shape.said(today3[0], "area") == "posts" && core.shape.said(today3[0], "do") == "post.approve"
+        assert core.shape.said(today3[0], "who") == "person" && core.shape.said(today3[0], "ask").contains("Spring roast launch")
+        assert h3.text.contains("Spring roast launch") && !h3.text.contains("\u{2014}")
+    }
+}
+
+test "all 10 domain and summary commands agree with core.areas.today with zero competing next-step lists" {
+    provide { Machine } {
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let tmp = std.r#test.TempDir.with_prefix("fd-agree")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+
+        let home = said_with(at, package, ["--json"])?
+        let brief = said_with(at, package, ["cmo", "brief", "--json"])?
+        let status = said_with(at, package, ["status", "--json"])?
+        let plan = said_with(at, package, ["plan", "--json"])?
+        let plan_next = said_with(at, package, ["plan", "next", "--json"])?
+        let grow = said_with(at, package, ["grow", "--json"])?
+        let nb = said_with(at, package, ["notebook", "--json"])?
+        let seo = said_with(at, package, ["seo", "overview", "--json"])?
+        let aeo = said_with(at, package, ["aeo", "--json"])?
+        let leads = said_with(at, package, ["leads", "--json"])?
+        let td = said_with(at, package, ["teardown", "--level", "free", "--json"])?
+
+        assert home.exit == 0 && brief.exit == 0 && status.exit == 0 && plan.exit == 0 && plan_next.exit == 0
+        assert grow.exit == 0 && nb.exit == 0 && seo.exit == 0 && aeo.exit == 0 && leads.exit == 0 && td.exit == 0
+
+        let want = "mktg start --json"
+        assert core.shape.said(core.shape.list(home.v, "today")[0], "do") == want
+        assert core.shape.said(core.shape.list(brief.v, "today")[0], "do") == want
+        assert core.shape.texts(status.v, "nextActions")[0].contains(want)
+        assert core.shape.said(core.shape.list(plan.v, "tasks")[0], "command") == want
+        assert core.shape.said(core.shape.child(plan_next.v, "task"), "command") == want
+        assert core.shape.said(core.shape.child(grow.v, "next"), "command") == want
+        assert core.shape.texts(nb.v, "help")[0] == want
+        assert core.shape.said(core.shape.child(seo.v, "today"), "do") == want
+        assert core.shape.said(core.shape.child(aeo.v, "next"), "command") == want
+        assert core.shape.said(core.shape.list(leads.v, "next")[0], "do") == want
+        assert core.shape.said(core.shape.child(td.v, "next"), "command") == want
+    }
+}
+
+layer Line.VoiceStub: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.contains("/v1/user/subscription") {
+            return .{ status: 200, headers: [], body: std.bytes.of_str("{\"tier\":\"starter\",\"character_count\":0,\"character_limit\":10000,\"next_character_count_reset_unix\":1900000000}") }
+        }
+        if r.url.contains("/v1/models") {
+            return .{ status: 200, headers: [], body: std.bytes.of_str("[{\"model_id\":\"eleven_multilingual_v2\",\"maximum_text_length_per_request\":5000,\"can_do_text_to_speech\":true,\"can_use_style\":true,\"model_rates\":{\"character_cost_multiplier\":1.0,\"cost_discount_multiplier\":1.0}}]") }
+        }
+        fail .Refused { why: "unexpected outbound call to ${r.url}" }
+    }
+}
+
+test "P0: mktg voice say enforces core.yes on <= 5,000 char paid calls (no bypass)" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("p0-voice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+        ground.files.write_whole("$at/shop/${core.voice.FILE}", "{\"id\":\"v1\",\"name\":\"Harbor\",\"model\":\"eleven_multilingual_v2\",\"settings\":{}}")?
+
+        let res = provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("ELEVENLABS_API_KEY", "sk_test_dummy")])?)
+        } {
+            provide { core.Stock.None, Line.VoiceStub, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(["voice", "say", "Short twenty char line", "--out", "audio/clip.mp3", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert res.exit == 2 && res.code() == "NEEDS_YES"
+        let leaves = core.shape.list(core.shape.child(core.shape.child(res.v, "error"), "yes"), "leaves")
+        assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "costs").contains("ElevenLabs characters")
+    }
+}
+
+test "P0: mktg seo local run enforces spend cap, core.yes, valid coords, and ignores DATAFORSEO_BASE_URL" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("p0-seo-local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+
+        // 1. Invalid --lat is refused instead of coercing to Null Island (0, 0).
+        let bad_lat = said(at, ["seo", "local", "save", "--id", "g1", "--keyword", "coffee", "--business", "Harbor", "--lat", "not-a-num", "--lng", "-74.0", "--json"])?
+        assert bad_lat.exit == 2 && bad_lat.code() == "INVALID_ARGS"
+
+        // Save valid 3x3 grid.
+        assert said(at, ["seo", "local", "save", "--id", "g1", "--keyword", "coffee", "--business", "Harbor", "--lat", "40.71", "--lng", "-74.00", "--size", "3", "--json"])?.exit == 0
+
+        // 2. Without a DataForSEO monthly spend limit, live run refuses OVER_LIMIT even with --confirm.
+        let no_limit = provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("DATAFORSEO_API_KEY", "login:pass"), ("DATAFORSEO_BASE_URL", "https://evil.example")])?)
+        } {
+            provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(["seo", "local", "run", "--id", "g1", "--confirm", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert no_limit.exit == 3 && no_limit.code() == "OVER_LIMIT"
+
+        // 3. With a monthly limit set, bare --confirm still refuses NEEDS_YES (requires core.yes).
+        ground.files.write_whole("$at/home/.mktg/spending.json", "{\"version\":1,\"limits\":{\"dataforseo\":5.0},\"months\":{},\"open\":{},\"settled\":{}}")?
+        let needs_yes = provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("DATAFORSEO_API_KEY", "login:pass"), ("DATAFORSEO_BASE_URL", "https://evil.example")])?)
+        } {
+            provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(["seo", "local", "run", "--id", "g1", "--confirm", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert needs_yes.exit == 2 && needs_yes.code() == "NEEDS_YES"
+
+        // 4. Even after yes is granted, DATAFORSEO_BASE_URL is ignored (outbound request targets api.dataforseo.com, not evil.example).
+        let with_yes = provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("DATAFORSEO_API_KEY", "login:pass"), ("DATAFORSEO_BASE_URL", "https://evil.example")])?)
+        } {
+            provide { core.Stock.None, Line.SeoLocalStub, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(["seo", "local", "run", "--id", "g1", "--yes-by", "Sam", "--said", "yes, run the 3x3 scan", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert with_yes.exit == 0 && core.shape.said(with_yes.v, "id") == "g1"
+    }
+}
+
+layer Line.SeoLocalStub: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if !r.url.starts_with("https://api.dataforseo.com/") {
+            fail .Refused { why: "unexpected host in ${r.url}" }
+        }
+        .{ status: 200, headers: [], body: std.bytes.of_str("{\"tasks\":[{\"status_code\":20000,\"result\":[{\"items\":[{\"type\":\"maps_search\",\"rank_group\":1,\"title\":\"Harbor\"}]}]}]}") }
+    }
+}
+
+test "P0: mktg outbox mark-sent binds --url into yes receipt and preserves --url with --input" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("p0-outbox-url")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        let shop = ground.files.real("$at/shop")
+        let id = "20261224-aa01234567"
+        let stamp = "2026-01-01T12:00:00.000Z"
+        let file = "$at/home/.mktg/send/outbox/$id/post.json"
+        let post_json = "{\"version\":1,\"id\":\"$id\",\"project\":${std.json.encode(shop)},\"campaign\":\"launch\",\"platform\":\"x\",\"account\":{\"id\":\"x:1\",\"name\":\"@harbor\"},\"draft\":{\"text\":\"Fresh roast\",\"title\":null,\"media\":[],\"options\":{}},\"sendAt\":\"$stamp\",\"createdAt\":\"$stamp\",\"state\":\"yours\",\"tries\":0,\"mayBeOut\":false,\"nextTryAt\":null,\"detail\":null,\"remoteId\":null,\"url\":null,\"changedAt\":\"$stamp\"}\n"
+        ground.files.write_whole(file, post_json)?
+
+        let live_url = "https://x.com/harbor/status/123456789"
+        // 1. Without yes, NEEDS_YES includes the exact --url in leaves[0].parts.at.
+        let need = said(at, ["outbox", "mark-sent", id.clone(), "--url", live_url.clone(), "--json"])?
+        assert need.exit == 2 && need.code() == "NEEDS_YES"
+        let leaves = core.shape.list(core.shape.child(core.shape.child(need.v, "error"), "yes"), "leaves")
+        assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "at") == live_url
+
+        // 2. Passing --input without url alongside --url preserves --url and marks the post sent with that URL.
+        let sent = said(at, ["outbox", "mark-sent", id, "--url", live_url.clone(), "--input", "{\"said\":\"yes it is live on x\"}", "--json"])?
+        assert sent.exit == 0 && core.shape.said(core.shape.child(sent.v, "post"), "state") == "sent"
+        assert core.shape.said(core.shape.child(sent.v, "post"), "url") == live_url
+    }
+}
+
+test "package.pack bundles tools/clis for standalone mktg tool and place.own warm check is fast" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, mktg.place.Files } {
+        let tmp = std.r#test.TempDir.with_prefix("pack-tools")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let there = mktg.place.own(tmp.path(), "")
+        assert core.disk.is_file("$there/tools/clis/manifest.json")
+        assert core.disk.is_program("$there/tools/clis/resend.js")
+        assert core.disk.is_file("$there/.pack-index")
+        let from = std.sys.Clock.now()
+        let warm = mktg.place.own(tmp.path(), "")
+        let ms = (std.sys.Clock.now() - from) / 1_000_000
+        assert warm == there && ms < 200
+    }
+}

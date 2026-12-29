@@ -20,7 +20,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: A striking-distance keyword (positions 5–20) or a rising query has no adequate page.
 - **Purpose**: Surface new ranking opportunities before competitors take them.
-- **Skills used**: `seo-audit`, `seo-machine`, `keyword-research`
+- **Skills used**: `seo-audit`, `seo-content`
 - **Loop body**:
   1. Pull ranking + impression data (Search Console / rank tracker).
   2. Diff vs. last run: new striking-distance keywords, rising queries with no matching page.
@@ -35,7 +35,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: A priority keyword or page drops more than N positions vs. baseline.
 - **Purpose**: Catch and diagnose SEO regressions before they compound.
-- **Skills used**: `seo-audit`, `attribution`
+- **Skills used**: `seo-audit`, `conversion-tracking`
 - **Loop body**:
   1. Track positions for priority keywords/pages. `mktg seo places --dry-run --json` says what one look costs; with a connected Search Console the owner's own numbers are free.
   2. Flag material drops; diff what changed (content, links, SERP layout, algo-update timing).
@@ -67,7 +67,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly (AI answers vary run to run; daily checks mostly measure noise)
 - **Acts when**: A tracked prompt's answer omits the brand, misstates a fact about it, or cites a new source in the category.
 - **Purpose**: Keep the brand present and described accurately in AI assistants' answers to the questions buyers actually ask.
-- **Skills used**: `ai-seo`, `positioning-angles`, `launch-strategy`, `startup-launcher`
+- **Skills used**: `ai-seo`, `positioning-angles`, `startup-launcher`
 - **Loop body**:
   1. `mktg aeo ask --due --confirm --json`. It asks only when the weekly check is on (`mktg studio do aeo.weekly`, with their yes) and a week has passed, and it stops at the monthly limit. Then do what `next` says.
   2. `mktg aeo compare --json`. It names a change only when it is larger than chance.
@@ -81,7 +81,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly, plus after any pricing, packaging, or major product change
 - **Acts when**: An AI answer states something about the brand that is false, stale, or missing a qualifier, especially price, compatibility, safety, or plan limits.
 - **Purpose**: Catch wrong claims AI assistants make about the product and fix the pages they're drawn from, before buyers act on them.
-- **Skills used**: `ai-seo`, `positioning-angles`, `direct-response-copy`, `launch-strategy`
+- **Skills used**: `ai-seo`, `positioning-angles`, `direct-response-copy`, `startup-launcher`
 - **Loop body**:
   1. Ask the questions of the stage `check` again with `mktg aeo ask`: price, plans, limits, what it works with.
   2. Read each answer against `brand/` and save what is wrong with `mktg aeo read --input`, in the answer's own words.
@@ -96,7 +96,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly, plus within a week of every major model or agent release
 - **Acts when**: Your share of agent picks drops for a stack, or a run picks you and then stalls before a working result.
 - **Purpose**: Track which vendor coding agents install when users ask for a task in your category, and fix what loses or stalls those runs.
-- **Skills used**: `ai-seo` (how it asks and counts), `seo-machine`, `competitor-alternatives`
+- **Skills used**: `ai-seo` (how it asks and counts), `seo-content`
 - **Loop body**:
   1. Run the task panel (20–50 tasks across stacks, phrased without naming vendors) in clean environments on each agent tracked, 3+ runs per task.
   2. Record per run: vendor chosen, whether it reached a working result, where it stalled, which docs it fetched.
@@ -110,7 +110,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly
 - **Acts when**: A page's traffic/rankings declined materially over the trailing 90 days.
 - **Purpose**: Refresh decaying content before it slides out of rankings.
-- **Skills used**: `direct-response-copy`, `seo-audit`, `keyword-research`
+- **Skills used**: `direct-response-copy`, `seo-audit`, `seo-content`
 - **Loop body**:
   1. Find pages with declining trailing-90-day traffic/rankings.
   2. Pick the highest-value decayers.
@@ -124,7 +124,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: On new/updated content, or weekly
 - **Acts when**: A published page has fewer relevant internal links (in or out) than it should.
 - **Purpose**: Distribute link equity and help new content get discovered and rank.
-- **Skills used**: `seo-audit`, `keyword-research`
+- **Skills used**: `seo-audit`, `seo-content`
 - **Loop body**:
   1. Identify recently published/updated pages.
   2. Find relevant existing pages that should link to them (and vice versa).
@@ -138,7 +138,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly
 - **Acts when**: Template pages show indexation gaps, thin content, duplication, or cannibalization.
 - **Purpose**: Keep large templated page sets healthy so they don't drag the whole domain.
-- **Skills used**: `seo-machine`, `seo-audit`
+- **Skills used**: `seo-content`, `seo-audit`
 - **Loop body**:
   1. Sample the template page set; check indexation, word/data uniqueness, and query overlap.
   2. Flag thin, duplicate, cannibalizing, or deindexed pages.
@@ -152,7 +152,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: A long-form asset (post/video/podcast) hasn't been repurposed yet.
 - **Purpose**: Turn every long-form asset into a week of channel-native content.
-- **Skills used**: `social-campaign`, `keyword-research`, `direct-response-copy`
+- **Skills used**: `social-campaign`, `seo-content`, `direct-response-copy`
 - **Loop body**:
   1. Find the newest un-repurposed asset.
   2. Extract the 3–5 strongest ideas.
@@ -167,7 +167,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: A post in your niche reaches 2× or more its author's median for that platform and format (5× or more is the strongest signal).
 - **Purpose**: Adapt formats that already proved themselves with your audience, instead of guessing at new ones.
-- **Skills used**: `social-campaign`, `reverse-engineer-marketing`, `keyword-research`, `creative`
+- **Skills used**: `social-campaign`, `reverse-engineer-marketing`, `seo-content`, `creative`
 - **Loop body**:
   1. Search the niche on X (Grok works well here), LinkedIn, TikTok, or YouTube for outliers since the last run. Score each against its author's own median, from at least 10 recent posts (score outlier engagement against the author's 10-post median).
   2. For each, name what carried it: the hook, the format, the topic, the timing.
@@ -181,7 +181,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Daily, reading posts that are at least 48 hours old
 - **Acts when**: A format clears the view floor and moves signups or installs, or an account stalls below the floor.
 - **Purpose**: Find the short-form format that drives signups for your product, then scale volume only once posts earn it.
-- **Skills used**: `social-campaign`, `video-content`, `attribution`
+- **Skills used**: `social-campaign`, `video-content`, `conversion-tracking`
 - **Loop body**:
   1. Pull views, watch time, comments, and link clicks for each post at 48 hours from the scheduler's or platform's analytics, and signups or installs by day from analytics.
   2. Log each post against its format in the format sheet.
@@ -196,7 +196,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: The editorial pipeline has fewer than N weeks of planned content queued.
 - **Purpose**: Keep the content pipeline from running dry.
-- **Skills used**: `keyword-research`, `cmo`, `seo-audit`
+- **Skills used**: `seo-content`, `cmo`, `seo-audit`
 - **Loop body**:
   1. Count planned/drafted pieces remaining in the calendar.
   2. If below the buffer, generate new topic ideas from the keyword-gap output, customer questions, and pillar plan.
@@ -214,7 +214,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly (Monday), or daily on accounts spending enough to move in a day
 - **Acts when**: Spend, traffic, conversion, creative, landing page, or tracking metrics move past the account's thresholds outside the account's trailing 6–8 period range (weeks on a weekly run, the same weekday on a daily run, not just the prior 7 days), move the same way for three or more periods, or cross the targets in the context doc. Spend, tracking, and broken-page problems, target-based stop thresholds, and the `ads` skill's Meta fatigue bands and reach guardrail act right away, without the range check.
 - **Purpose**: Make the weekly account review end in one decision per account.
-- **Skills used**: `ads`, `attribution`, `creative`, `page-cro`
+- **Skills used**: `ads`, `conversion-tracking`, `creative`, `page-cro`
 - **Loop body**:
   1. Read `brand/positioning.md`, `brand/stack.md`, and campaign targets in `ads` for hard floors and what counts as a conversion.
   2. Check in a fixed order: spend and pacing → traffic (clicks, CPC, CTR, CPM, search terms) → conversions (CVR, CPA, ROAS, lead quality) → creative fatigue (frequency, CTR versus peak) → landing page (speed, forms, mobile CVR) → tracking (conversion counts against GA4 or the CRM).
@@ -230,7 +230,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Every 2–3 days
 - **Acts when**: An ad shows rising frequency + declining CTR/CVR past a real significance bar.
 - **Purpose**: Refresh creative before CPA drifts up as ads fatigue.
-- **Skills used**: `ads`, `creative`, `attribution`
+- **Skills used**: `ads`, `creative`, `conversion-tracking`
 - **Loop body**:
   1. Pull per-ad metrics: CTR, frequency, CPA, spend, trend vs. baseline.
   2. Flag fatiguing ads and clear winners.
@@ -261,7 +261,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly (first business day, reading the prior month)
 - **Acts when**: The account had meaningful creative activity last month: new concepts launched with enough delivery to judge (respect the impression/spend thresholds in `ads`). If nothing launched or nothing cleared thresholds, note that and skip.
 - **Purpose**: Close the creative strategy loop: turn last month's results into next month's evidence-ranked slate, so the roadmap learns instead of drifting.
-- **Skills used**: `creative` (Ad Creative), `ads` (decision thresholds), `attribution`
+- **Skills used**: `creative` (Ad Creative), `ads` (decision thresholds), `conversion-tracking`
 - **Loop body**:
   1. Pull last month's ad performance via the platform CLIs; map results to the month's roadmap concepts.
   2. Draft the retro artifact (`retros/YYYY-MM.md`): winners with the why, losers with funnel-stage diagnosis, single-metric wins, learnings, kills.
@@ -276,7 +276,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: Search-term reports reveal wasted spend or new intent.
 - **Purpose**: Continuously refine keywords, negatives, and landing-page mapping.
-- **Skills used**: `ads`, `attribution`
+- **Skills used**: `ads`, `conversion-tracking`
 - **Loop body**:
   1. Pull the search-terms report.
   2. Identify irrelevant terms (→ negatives), high-performing terms (→ new exact-match), and terms whose landing page is a poor match.
@@ -290,7 +290,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: Audiences are stale, too small, over-frequent, or missing exclusions.
 - **Purpose**: Keep retargeting efficient and non-annoying.
-- **Skills used**: `ads`, `attribution`
+- **Skills used**: `ads`, `conversion-tracking`
 - **Loop body**:
   1. Review retargeting audiences: size, recency, frequency, exclusions, creative sequencing.
   2. Flag issues (converters not excluded, audiences too small to serve, frequency too high).
@@ -304,7 +304,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly (or on deploy)
 - **Acts when**: A top acquisition page regresses on conversion, speed, tracking, or form function.
 - **Purpose**: Catch silent breakage on the pages that receive paid/organic traffic.
-- **Skills used**: `page-cro`, `attribution`
+- **Skills used**: `page-cro`, `conversion-tracking`
 - **Loop body**:
   1. Monitor top acquisition pages: conversion rate, load speed, form submits, tracking fires.
   2. Flag regressions vs. baseline; correlate with recent deploys/changes.
@@ -322,7 +322,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Daily
 - **Acts when**: A trending story matches the brand's space, clears newsworthiness + fit, **and** passes the veto list.
 - **Purpose**: Ride relevant news with a timely angle before the window closes.
-- **Skills used**: `launch-strategy`, `social-campaign`
+- **Skills used**: `startup-launcher`, `social-campaign`
 - **Loop body**:
   1. Scan news/HN/Reddit/X for stories intersecting the product's space.
   2. Score newsworthiness + fit + reach.
@@ -365,7 +365,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: A competitor makes a substantive pricing, positioning, product, or messaging change.
 - **Purpose**: Catch competitor moves early enough to respond.
-- **Skills used**: `competitive-intel`, `competitor-alternatives`, `positioning-angles`
+- **Skills used**: `competitive-intel`, `seo-content`, `positioning-angles`
 - **Loop body**:
   1. `mktg compete scan --json` reads every followed page and says which changed. Not followed yet? `mktg compete watch <url>` for the home page, the price page and the changelog of three to five competitors.
   2. `mktg compete diff <url> --json` for each one that changed. Without `mktg`, keep the text of each page and compare.
@@ -394,7 +394,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Weekly
 - **Acts when**: New relevant link/guest-post/mention targets appear (or the pipeline is thin).
 - **Purpose**: Keep a steady flow of link-building and earned-mention opportunities aimed at the pages that need authority.
-- **Skills used**: `off-page-seo`, `launch-strategy`, `seo-audit`
+- **Skills used**: `off-page-seo`, `startup-launcher`, `seo-audit`
 - **Loop body**:
   1. Find new prospects: sites linking to two or more competitors' ranking pages, unlinked brand mentions, the third-party pages AI engines cite for the target prompts, resource pages, and broken links to dead resources.
   2. Qualify by relevance, legitimacy, and value to a target page.
@@ -422,7 +422,7 @@ Loops are grouped by function. Naming follows the "The X loop" convention.
 - **Check cadence**: Monthly
 - **Acts when**: A viable co-marketing, integration, affiliate, or newsletter-swap opportunity surfaces (or the pipeline is thin).
 - **Purpose**: Keep a fresh pipeline of partnership and co-marketing opportunities.
-- **Skills used**: `launch-strategy`, `referral-program`
+- **Skills used**: `startup-launcher`, `referral-program`
 - **Loop body**:
   1. Scan for potential partners (complementary tools, aligned audiences, active newsletters, integration targets).
   2. Qualify by audience overlap + reach + fit.
@@ -534,7 +534,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly
 - **Acts when**: An onboarding step's drop exceeds benchmark or regresses vs. last period.
 - **Purpose**: Find and fix the biggest leak between signup and first value.
-- **Skills used**: `conversion-flow-cro`, `attribution`, `page-cro`
+- **Skills used**: `conversion-flow-cro`, `conversion-tracking`, `page-cro`
 - **Loop body**:
   1. Pull the activation funnel step-by-step (signup → key action → aha).
   2. Identify the worst-dropping step vs. benchmark and last period.
@@ -548,7 +548,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly
 - **Acts when**: A signup/checkout step regresses vs. baseline.
 - **Purpose**: Keep the signup/checkout path converting as the site changes.
-- **Skills used**: `conversion-flow-cro`, `page-cro`, `attribution`, `ab-testing`
+- **Skills used**: `conversion-flow-cro`, `page-cro`, `conversion-tracking`, `ab-testing`
 - **Loop body**:
   1. Pull conversion by step across the signup/checkout flow.
   2. Compare to baseline; flag regressions (a deploy or copy change may have hurt it).
@@ -576,7 +576,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly
 - **Acts when**: A sticky/valuable feature is underused by a segment that would benefit.
 - **Purpose**: Drive adoption of the features that correlate with retention.
-- **Skills used**: `conversion-flow-cro`, `email-sequences`, `attribution`
+- **Skills used**: `conversion-flow-cro`, `email-sequences`, `conversion-tracking`
 - **Loop body**:
   1. Identify high-retention-correlated features and the segments not using them.
   2. Pick the highest-leverage feature × segment.
@@ -594,7 +594,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Daily (or on-trigger)
 - **Acts when**: An account newly crosses a churn-risk threshold and isn't already in an intervention.
 - **Purpose**: Intervene inside the short window before an at-risk account leaves.
-- **Skills used**: `churn-prevention`, `attribution`, `email-sequences`
+- **Skills used**: `churn-prevention`, `conversion-tracking`, `email-sequences`
 - **Loop body**:
   1. Score accounts on churn-risk signals (usage decline, seat drop, dunning, support escalations).
   2. Segment newly at-risk accounts.
@@ -608,7 +608,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Monthly
 - **Acts when**: A sequence email underperforms on real engagement or contains stale content.
 - **Purpose**: Keep automated sequences performing as the product and audience evolve.
-- **Skills used**: `email-sequences`, `attribution`, `direct-response-copy`
+- **Skills used**: `email-sequences`, `conversion-tracking`, `direct-response-copy`
 - **Loop body**:
   1. Pull per-email performance: clicks, conversions, replies, unsubscribes, spam complaints, bounces (**not opens**: open tracking is unreliable post-privacy-changes).
   2. Flag weak performers and stale references (old features, dates, pricing).
@@ -636,7 +636,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly
 - **Acts when**: Bounce, complaint, or unsubscribe rates rise, or list-hygiene decays.
 - **Purpose**: Protect sender reputation and inbox placement.
-- **Skills used**: `email-sequences`, `attribution`
+- **Skills used**: `email-sequences`, `conversion-tracking`
 - **Loop body**:
   1. Monitor bounces, spam complaints, unsubscribes, domain/DKIM/SPF/DMARC health, and inbox-placement signals.
   2. Flag rising problem rates or authentication issues.
@@ -668,7 +668,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Daily
 - **Acts when**: A trial user reaches a conversion-relevant moment (mid-trial, near-expiry, activated-but-not-paid).
 - **Purpose**: Move more trials to paid with well-timed nudges.
-- **Skills used**: `email-sequences`, `conversion-flow-cro`, `attribution`, `pricing-strategy`
+- **Skills used**: `email-sequences`, `conversion-flow-cro`, `conversion-tracking`, `pricing-strategy`
 - **Loop body**:
   1. Segment active trials by stage and activation level.
   2. Match each to the right nudge (value recap, use-case tip, near-expiry push, offer).
@@ -682,7 +682,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Daily
 - **Acts when**: A free/trial user shows product-qualified buying intent (usage limits, key-feature use, team invites).
 - **Purpose**: Catch high-intent users and stage upgrade outreach at the right moment.
-- **Skills used**: `attribution`, `direct-response-copy`, `conversion-tracking`
+- **Skills used**: `conversion-tracking`, `direct-response-copy`
 - **Loop body**:
   1. Score free/trial users on PQL signals.
   2. Surface newly qualified users.
@@ -710,7 +710,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Monthly
 - **Acts when**: No paywall test is running and there's a hypothesis: or one has concluded.
 - **Purpose**: Improve in-app upgrade conversion without degrading revenue quality.
-- **Skills used**: `conversion-flow-cro`, `ab-testing`, `attribution`
+- **Skills used**: `conversion-flow-cro`, `ab-testing`, `conversion-tracking`
 - **Loop body**:
   1. Pull paywall view → upgrade conversion and bounce points.
   2. Form one hypothesis (trigger timing, framing, plan anchor), or read a concluded test.
@@ -817,7 +817,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly (Mon 9am)
 - **Acts when**: Always runs: this is the heartbeat. It "acts" by flagging the week's notable movers.
 - **Purpose**: One standing full-funnel pulse so nothing drifts unnoticed.
-- **Skills used**: `attribution`, `marketing-brief`, `cmo`
+- **Skills used**: `conversion-tracking`, `cmo`
 - **Loop body**:
   1. `mktg cmo brief --json`: its `today` has at most three things, in order, and `mktg grow --json` has the goal, the plan and the move that is running. Add the numbers from the connected sources vs. last week. Without `mktg`, pull them by hand.
   2. Flag the biggest mover (good and bad) per stage.
@@ -831,7 +831,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly
 - **Acts when**: New hypotheses exist to log, the backlog needs re-ranking, or a test slot is free.
 - **Purpose**: Keep the experiment pipeline full and prioritized. **Thin wrapper: defer all test design, statistical analysis, and velocity management to `ab-testing`.**
-- **Skills used**: `ab-testing` (owner), `page-cro`, `attribution`
+- **Skills used**: `ab-testing` (owner), `page-cro`, `conversion-tracking`
 - **Loop body**:
   1. Harvest new hypotheses from the week (data, research, competitors, support, other loops).
   2. Re-rank the backlog with ICE.
@@ -845,7 +845,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Daily
 - **Acts when**: A tracked metric breaks its expected band (spike or drop beyond normal variance).
 - **Purpose**: Catch anything breaking: good or bad: before it runs for days unnoticed.
-- **Skills used**: `attribution`
+- **Skills used**: `conversion-tracking`
 - **Loop body**:
   1. Check key metrics (traffic, signups, conversion, revenue, spend) against their normal range.
   2. Flag anomalies; separate "real event" from "tracking artifact."
@@ -859,7 +859,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Daily
 - **Acts when**: A meaningful brand mention appears anywhere (not just where you're listening for engagement).
 - **Purpose**: Monitor and protect reputation; respond where it matters.
-- **Skills used**: `social-campaign`, `launch-strategy`
+- **Skills used**: `social-campaign`, `startup-launcher`
 - **Loop body**:
   1. Scan the open web/social/forums for brand mentions.
   2. Classify sentiment + reach + risk.
@@ -873,7 +873,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Weekly (and on deploy / campaign launch)
 - **Acts when**: Analytics, pixels, UTMs, or conversion events are missing, misfiring, or misconfigured.
 - **Purpose**: Keep the measurement layer trustworthy: every other loop depends on it.
-- **Skills used**: `attribution`
+- **Skills used**: `conversion-tracking`
 - **Loop body**:
   1. Verify key events fire correctly, pixels are present, UTMs are consistent, and conversions attribute.
   2. Flag broken/missing/duplicate tracking, especially after deploys or new campaigns.
@@ -887,7 +887,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: On every deploy or merge to the product, or daily
 - **Acts when**: A product change (price, plan limit, feature, integration, supported platform) makes a statement on a marketing surface false.
 - **Purpose**: Stop the site, docs, comparison pages, and ads from describing a product that no longer exists.
-- **Skills used**: `positioning-angles`, `direct-response-copy`, `competitor-alternatives`, `pricing-strategy`
+- **Skills used**: `positioning-angles`, `direct-response-copy`, `seo-content`, `pricing-strategy`
 - **Loop body**:
   1. Read the product changes since the last run: merged PRs, commits, release notes, pricing config.
   2. Pick out the ones that change a customer-facing fact.
@@ -902,7 +902,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: On campaign end (event-based)
 - **Acts when**: A campaign (launch, promo, seasonal push) concludes.
 - **Purpose**: Capture results, lessons, and reusable assets so each campaign compounds.
-- **Skills used**: `attribution`, `marketing-brief`, `positioning-angles`
+- **Skills used**: `conversion-tracking`, `cmo`, `positioning-angles`
 - **Loop body**:
   1. Pull final campaign results vs. goals.
   2. Capture what worked, what didn't, and why; save reusable assets (copy, creative, workflows).
@@ -917,7 +917,7 @@ These five work on the table of `lead-generation` (`mktg leads`). None of them s
 - **Check cadence**: Hourly to every few hours for the first 24 hours after a launch (event-based)
 - **Acts when**: A launch, pricing change, or major announcement goes live.
 - **Purpose**: Hear how people actually react while there's still time to adjust messaging, answer questions, and fix confusion.
-- **Skills used**: `social-campaign`, `competitive-intel`, `launch-strategy`, `direct-response-copy`
+- **Skills used**: `social-campaign`, `competitive-intel`, `startup-launcher`, `direct-response-copy`
 - **Loop body**:
   1. Pull posts, replies, and threads about the launch across X (Grok can search it directly), LinkedIn, Reddit, Hacker News, and Product Hunt.
   2. Group reactions: praise, confusion, objections, bugs, pricing pushback.

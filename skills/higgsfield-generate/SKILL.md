@@ -1,6 +1,6 @@
 ---
 name: higgsfield-generate
-description: "Make a moving picture or an image with Higgsfield: animate a photo, a product shot, an ad with an AI presenter or avatar, the same face in many pictures (Seedance, Kling, Veo, Soul, Marketing Studio). Answers: which model fits this brief, and what will it cost? For still pictures without a Higgsfield account, see image-gen. For the ad idea and the script, see creative."
+description: "Generate AI video, product shots, animated photos, or AI-presenter ads with Higgsfield (Seedance, Kling, Veo, Soul, Marketing Studio). Answers: which model fits and what will it cost? For still images, see image-gen."
 allowed-tools:
   - Bash
   - Read

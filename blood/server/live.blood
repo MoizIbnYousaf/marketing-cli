@@ -61,8 +61,10 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
     let recent: std.sync.Mutex<Vec<(u64, str)>> = std.sync.Mutex.new<Vec<(u64, str)>>([])
     let video: std.sync.Mutex<Option<server.audio.KeptSync>> = std.sync.Mutex.new<Option<server.audio.KeptSync>>(.None)
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let changed: std.sync.WaitFlag = std.sync.WaitFlag.new()
     fn tell(kind: str, is_stored: bool) {
-        let _ = n.fetch_add(1, .Release)
+        let _ = n.fetch_add(1, .AcqRel)
+        changed.notify_all()
         if server.awake.MOVES.any({ m => m == kind }) { let _ = of_rows.fetch_add(1, .Relaxed) }
         if is_stored {
             let _ = of_store.fetch_add(1, .Relaxed)
@@ -70,8 +72,10 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
         }
     }
     fn record_line(line: str) {
-        let seq = n.load(.Acquire) + 1u64
         std.sync.Mutex.with(recent, { mut r =>
+            let last_seq = if r.is_empty() { 0u64 } else { r[r.len() - 1u64].0 }
+            let base_seq = n.load(.Acquire) + 1u64
+            let seq = if base_seq > last_seq { base_seq } else { last_seq + 1u64 }
             if r.len() >= 128u64 { let _ = (try r.remove(0u64)).ok() }
             r.push((seq, line.clone()))
         })
@@ -89,8 +93,11 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
         let cur = n.load(.Acquire)
         if cur != since_seq || is_over.load(.Acquire) { return cur }
         let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
-        while std.sys.Clock.now() < deadline {
-            std.time.sleep(std.time.millis(15))
+        while !is_over.load(.Acquire) {
+            let now_ns = std.sys.Clock.now()
+            if now_ns >= deadline { break }
+            let rem = deadline - now_ns
+            let _ = changed.wait_timeout(if rem > 250_000_000u64 { 250_000_000u64 } else { rem })
             let now_seq = n.load(.Acquire)
             if now_seq != since_seq || is_over.load(.Acquire) { return now_seq }
         }
@@ -138,7 +145,7 @@ pub layer Audience.Kept: Audience needs { ground.text.Icu, std.sys.Clock, std.sy
         })
     }
     fn hangs_up(conn: http.ConnId) { std.sync.Mutex.with(pages, { mut v => v = [l.clone() for l in v if l.conn != conn] }) }
-    fn ends() { is_over.store(true, .Release) }
+    fn ends() { is_over.store(true, .Release); changed.notify_all() }
 }
 
 pub layer Screens: core.Live needs { Shows } {

@@ -1,6 +1,6 @@
 ---
 name: creative
-description: "Turn a goal into ideas somebody can make: creative briefs, ad concepts and ad copy variants, instructions for AI images, video scripts and storyboards, for product photos, video, social graphics, talking heads and ads. Answers: which ideas are really different, and what exactly should be made? For making the picture, see image-gen or higgsfield-generate. For running ads and their budget, see ads."
+description: "Turn a goal into production-ready creative briefs, divergent ad concepts, copy variants, image prompts, and video scripts/storyboards. Answers: what exactly should we make? For image gen, see image-gen or higgsfield-generate."
 category: creative
 tier: nice-to-have
 reads:

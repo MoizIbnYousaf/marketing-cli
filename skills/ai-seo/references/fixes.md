@@ -50,7 +50,7 @@ Never ask anybody to remove a competitor. Never pay without saying so. `off-page
 
 ## missing: no page of yours answers it
 
-One page for one kind of buyer and one stage, with their questions as headings and the answer in the first line under each. `seo-content` writes pages that explain or help to choose, `competitor-alternatives` the ones that compare. Best of all is a number nobody else has: a test you ran, prices you compared. Never make one up.
+One page for one kind of buyer and one stage, with their questions as headings and the answer in the first line under each. `seo-content` writes both pages that explain or help to choose and fair competitor comparison pages. Best of all is a number nobody else has: a test you ran, prices you compared. Never make one up.
 
 ## Before it goes out
 

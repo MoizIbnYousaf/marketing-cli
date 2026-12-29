@@ -1,6 +1,6 @@
 ---
 name: marketing-teardown
-description: "Find brands like yours, take their whole marketing apart (offer, ads, search, AI answers, posts, emails), see it on one canvas, and agree a plan move by move. Use for: who markets like us, what is X doing, tear down X, find references for our ads or landing page. For how one company grew month by month, see reverse-engineer-marketing. For who we are up against and what they charge, see competitive-intel."
+description: "Find comparable brands, dissect their offer, ads, search, AI answers, posts, and emails on one canvas, and build a prioritized move plan. For longitudinal growth history, see reverse-engineer-marketing."
 ---
 
 # Marketing Teardown

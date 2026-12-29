@@ -22,7 +22,7 @@ Your own data comes before what customers made, what you licensed and what is pu
 | Templates | "invoice template" | A file that works, not a preview |
 | Best of | "best accounting app for bakers" | Who tried what, when, and by which rule |
 | Conversions | "60 ml to ounces" | A tool that answers at once |
-| Comparisons | "a vs b", "a alternative" | Prices with the day you looked, and a verdict. `competitor-alternatives` writes these |
+| Comparisons | "a vs b", "a alternative" | Prices with the day you looked, and a verdict (Comparison and Alternatives Pages Mode in `seo-content`) |
 | Examples | "coffee label examples" | Real ones, shown, with what makes them good |
 | Places | "coffee class in Halifax" | What is true only there: address, hours, prices, photos, people |
 | For whom | "payroll for cafes" | Their problem, the parts they use, a customer of that kind |
@@ -42,4 +42,4 @@ Your own data comes before what customers made, what you licensed and what is pu
 6. **Wait and look** before the rest: `mktg seo found` says which of them people find. Make more of those.
 7. Every page is linked from a list page and from its neighbours, stands in the sitemap, and has its own title and description. A page whose data is missing is not put out.
 
-A roadmap of many kinds of pages over weeks, with its own state and pace, is the job of `seo-machine`.
+A roadmap of many kinds of pages over weeks, with its own state and pace, lives in Multi-Page SEO Roadmap Mode inside `seo-content` (`docs/seo-machine.md`).

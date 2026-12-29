@@ -33,7 +33,7 @@ Postiz has a page with the fields of each platform: `https://docs.postiz.com/pub
 
 A draft needs none of this. It is asked for when a time is set.
 
-## Posts from `content-atomizer`
+## Posts from `social-campaign` (Atomize Long-Form Content)
 
 It writes `marketing/social/<source>/linkedin-posts.md`, `reddit-posts.md` and so on. Make one item for each post in them, with the words as they are and the file's platform in `metadata.platforms`. One yes can cover the whole set: the person sees every item of it.
 

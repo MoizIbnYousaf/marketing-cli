@@ -245,11 +245,12 @@ priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen
             }
         }
     }
+    let no_shortcut = places.any({ p => p == "x" || p == "resend" })
     core.gate.Seen {
         leaves: out
-        // X charges for each post, and what costs money is asked every time.
-        standing: if places.any({ p => p == "x" }) { .Never } else { .Where { places, words } }
-        before: if c.file is .Some(_) { core.growth.yes_to(c.home, c.root, files) } else { .None }
+        // Standing yes is for social posts only: never for X (paid per post) and never for Resend emails.
+        standing: if no_shortcut { .Never } else { .Where { places, words } }
+        before: if c.file is .Some(_) && !no_shortcut { core.growth.yes_to(c.home, c.root, files) } else { .None }
     }
 }
 
@@ -263,10 +264,15 @@ priv fn texts_in(v: std.json.Value) -> Vec<str> {
     }
     out
 }
-/// Every file that the settings name, wherever it lies: the person sees all of them.
+/// Every project file that the settings name: the person sees all of them. Paths outside the project are ignored here
+/// and rejected by the adapter.
 priv fn named_files(root: str, metadata: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    for name in texts_in(metadata) { if name != "" && !out.contains(name) && core.disk.is_file(core.project.resolve(root, name)) { out.push(name.clone()) } }
+    for name in texts_in(metadata) {
+        if name == "" || out.contains(name) { continue }
+        let at = ground.inside.path(root, name) catch { ground.inside.Outside { .. } => continue }
+        if core.disk.is_file(at) { out.push(name.clone()) }
+    }
     out
 }
 

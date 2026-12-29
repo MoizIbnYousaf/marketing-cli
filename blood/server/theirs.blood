@@ -19,6 +19,7 @@ pub fn needs_yes(name: str, a: server.asked.Asked) -> Option<Theirs> needs { cor
         "timer.set" if is_on => .Some(Theirs { say: core.timer.ASKS, everywhere: true })
         "seo.weekly" if is_on => .Some(Theirs { say: "Shall I look at your site and your places again each week?" })
         "seo.indexnow" if a.maybe("action") == .Some("submit") => .Some(Theirs { kind: .Sends, say: "Shall I submit these URLs to IndexNow (Bing, Yandex, Yep)?" })
+        "seo.local" if a.maybe("action") == .Some("run") && !a.dry => .Some(Theirs { kind: .Spends, say: "Shall I run this paid local geo-grid scan on DataForSEO?" })
         "aeo.weekly" if is_on => .Some(Theirs { say: "Shall I ask the AI engines the same questions again each week?" })
         "plan.answer" => .Some(Theirs { talk_counts: true, say: match a.must("answer") { "yes" => "Shall we do this?", "skip" => "Shall we leave this out?", _ => "What should be different about this?" } })
         "notebook.answer" => .Some(Theirs {
@@ -27,7 +28,13 @@ pub fn needs_yes(name: str, a: server.asked.Asked) -> Option<Theirs> needs { cor
                 match a.maybe("choice") ?? "yes" { "later" => "Shall I ask you again later?", "not-for-us" => "Shall I leave this alone?", "take-back" => "Shall this be open again?", _ => "Shall I do this?" }
             }
         })
-        _ => if name.starts_with(LEADS) && core.leads.theirs(name[LEADS.len()..]) is .Some(t) { .Some(Theirs { say: t.ask.clone() }) } else { .None }
+        _ => if name.starts_with(LEADS) {
+            let step = name[LEADS.len()..].clone()
+            if (step == "find" || step == "fill") && a.dry { return .None }
+            if core.leads.theirs(step) is .Some(t) {
+                .Some(Theirs { kind: if step == "find" || step == "fill" { .Spends } else { .Changes }, say: t.ask.clone() })
+            } else { .None }
+        } else { .None }
     }
 }
 const LEADS: str = "leads."
@@ -75,6 +82,20 @@ pub fn shows(name: str, a: server.asked.Asked) -> Vec<core.yes.Leaving> needs { 
             parts.insert("urls", std.text.join(urls, ", "))
             parts.insert("endpoints", "Bing, Yandex, Yep")
             [.{ what: "Submit URLs to IndexNow", parts }]
+        }
+        "seo.local" => {
+            let id = a.maybe("id") ?? "default"
+            let cfg: Option<core.seo.LocalGridConfig> = if a.maybe("keyword") is .None { core.seo.load_local_grid_config(root, id)? } else { .None }
+            let grid_size = if cfg is .Some(c) { c.grid_size } else { (a.number("gridSize") ?? 5).to_u64() }
+            let keyword = if cfg is .Some(c) { c.keyword.clone() } else { a.maybe("keyword") ?? "" }
+            let points = grid_size * grid_size
+            let max_usd = core.money.clean(points.to_f64() * server.seo.LOCAL_MAPS_POINT_USD)
+            let parts: Map<str, str> = Map.new()
+            parts.insert("grid", id)
+            if keyword != "" { parts.insert("keyword", keyword) }
+            parts.insert("points", "${grid_size}x${grid_size} ($points DataForSEO Maps calls)")
+            parts.insert("costs", "Up to ${core.money.amount(max_usd, .Usd)} at DataForSEO")
+            [.{ what: "Run local SEO geo-grid scan", parts }]
         }
         "aeo.weekly" => [core.aeo.weekly_leaves(root)?]
         "plan.answer" => {

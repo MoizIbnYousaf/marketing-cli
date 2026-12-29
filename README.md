@@ -1,6 +1,6 @@
 # marketing-cli
 
-Your complete AI Chief Marketing Officer for Claude Code, Codex, Antigravity, Cursor, and Pi. It replaces Hootsuite, social inboxes, content calendars, and paid SEO/AEO tools with 53 marketing skills, a full-pixel native Blood Studio (with a Rex 1.1 custom block and inline video engine), native Open-SEO, AEO, and Local 7-band rank grids, and a pinned Blood Browser (`v0.1.12` with daily upstream sync). Nothing goes public, is sent to anybody, or costs money without your explicit approval.
+Your complete AI Chief Marketing Officer for Claude Code, Codex, Antigravity, Cursor, and Pi. It replaces Hootsuite, social inboxes, content calendars, and paid SEO/AEO tools with 43 marketing skills, a full-pixel native Blood Studio (with a Rex 1.1 custom block and inline video engine), native Open-SEO, AEO, and Local 7-band rank grids, and a pinned Blood Browser (`v0.1.12` with daily upstream sync). Nothing goes public, is sent to anybody, or costs money without your explicit approval.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/home-dark.webp">
@@ -298,7 +298,7 @@ For an app without a line here, `npx skills add MoizIbnYousaf/marketing-cli` cop
 
 ## Skills
 
-The 53 skills are what the CMO knows: how to write a launch, read a search report, price a product. Your agent picks the right one. You can also ask for one thing directly: "write a landing page".
+The 43 skills are what the CMO knows: how to write a launch, read a search report, price a product. Your agent picks the right one. You can also ask for one thing directly: "write a landing page".
 
 <details>
 <summary>All of them</summary>
@@ -306,14 +306,14 @@ The 53 skills are what the CMO knows: how to write a launch, read a search repor
 <!-- skills:start -->
 | For | Skills |
 |---|---|
-| seo (6) | [`ai-seo`](skills/ai-seo/SKILL.md), [`competitor-alternatives`](skills/competitor-alternatives/SKILL.md), [`off-page-seo`](skills/off-page-seo/SKILL.md), [`openseo`](skills/openseo/SKILL.md), [`seo-audit`](skills/seo-audit/SKILL.md), [`seo-machine`](skills/seo-machine/SKILL.md) |
-| foundation (10) | [`audience-research`](skills/audience-research/SKILL.md), [`brand-voice`](skills/brand-voice/SKILL.md), [`cmo`](skills/cmo/SKILL.md), [`competitive-intel`](skills/competitive-intel/SKILL.md), [`create-skill`](skills/create-skill/SKILL.md), [`document-review`](skills/document-review/SKILL.md), [`landscape-scan`](skills/landscape-scan/SKILL.md), [`marketing-setup`](skills/marketing-setup/SKILL.md), [`mktg-setup`](skills/mktg-setup/SKILL.md), [`positioning-angles`](skills/positioning-angles/SKILL.md) |
+| seo (4) | [`ai-seo`](skills/ai-seo/SKILL.md), [`off-page-seo`](skills/off-page-seo/SKILL.md), [`openseo`](skills/openseo/SKILL.md), [`seo-audit`](skills/seo-audit/SKILL.md) |
+| foundation (9) | [`audience-research`](skills/audience-research/SKILL.md), [`brand-voice`](skills/brand-voice/SKILL.md), [`cmo`](skills/cmo/SKILL.md), [`competitive-intel`](skills/competitive-intel/SKILL.md), [`create-skill`](skills/create-skill/SKILL.md), [`document-review`](skills/document-review/SKILL.md), [`landscape-scan`](skills/landscape-scan/SKILL.md), [`marketing-setup`](skills/marketing-setup/SKILL.md), [`positioning-angles`](skills/positioning-angles/SKILL.md) |
 | creative (8) | [`brand-kit-playground`](skills/brand-kit-playground/SKILL.md), [`creative`](skills/creative/SKILL.md), [`frontend-slides`](skills/frontend-slides/SKILL.md), [`higgsfield-generate`](skills/higgsfield-generate/SKILL.md), [`image-gen`](skills/image-gen/SKILL.md), [`text-to-speech`](skills/text-to-speech/SKILL.md), [`video-content`](skills/video-content/SKILL.md), [`remotion-video`](skills/remotion-video/SKILL.md) |
 | growth (7) | [`churn-prevention`](skills/churn-prevention/SKILL.md), [`free-tool-strategy`](skills/free-tool-strategy/SKILL.md), [`lead-generation`](skills/lead-generation/SKILL.md), [`marketing-loops`](skills/marketing-loops/SKILL.md), [`referral-program`](skills/referral-program/SKILL.md), [`startup-launcher`](skills/startup-launcher/SKILL.md), [`ads`](skills/ads/SKILL.md) |
-| distribution (7) | [`content-atomizer`](skills/content-atomizer/SKILL.md), [`email-sequences`](skills/email-sequences/SKILL.md), [`newsletter`](skills/newsletter/SKILL.md), [`postiz`](skills/postiz/SKILL.md), [`send-email`](skills/send-email/SKILL.md), [`social-campaign`](skills/social-campaign/SKILL.md), [`typefully`](skills/typefully/SKILL.md) |
-| conversion (5) | [`conversion-flow-cro`](skills/conversion-flow-cro/SKILL.md), [`conversion-tracking`](skills/conversion-tracking/SKILL.md), [`page-cro`](skills/page-cro/SKILL.md), [`attribution`](skills/attribution/SKILL.md), [`ab-testing`](skills/ab-testing/SKILL.md) |
+| distribution (4) | [`email-sequences`](skills/email-sequences/SKILL.md), [`postiz`](skills/postiz/SKILL.md), [`send-email`](skills/send-email/SKILL.md), [`social-campaign`](skills/social-campaign/SKILL.md) |
+| conversion (4) | [`conversion-flow-cro`](skills/conversion-flow-cro/SKILL.md), [`conversion-tracking`](skills/conversion-tracking/SKILL.md), [`page-cro`](skills/page-cro/SKILL.md), [`ab-testing`](skills/ab-testing/SKILL.md) |
 | copy-content (3) | [`direct-response-copy`](skills/direct-response-copy/SKILL.md), [`lead-magnet`](skills/lead-magnet/SKILL.md), [`seo-content`](skills/seo-content/SKILL.md) |
-| strategy (6) | [`keyword-research`](skills/keyword-research/SKILL.md), [`launch-strategy`](skills/launch-strategy/SKILL.md), [`marketing-brief`](skills/marketing-brief/SKILL.md), [`pricing-strategy`](skills/pricing-strategy/SKILL.md), [`marketing-teardown`](skills/marketing-teardown/SKILL.md), [`reverse-engineer-marketing`](skills/reverse-engineer-marketing/SKILL.md) |
+| strategy (3) | [`pricing-strategy`](skills/pricing-strategy/SKILL.md), [`marketing-teardown`](skills/marketing-teardown/SKILL.md), [`reverse-engineer-marketing`](skills/reverse-engineer-marketing/SKILL.md) |
 | knowledge (1) | [`marketing-psychology`](skills/marketing-psychology/SKILL.md) |
 <!-- skills:end -->
 
@@ -368,7 +368,7 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.14.0` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.15.0` to pin a version).
 
 **Or via npm:**
 
@@ -436,7 +436,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.14.0`.
+The first line reports `0.15.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
@@ -518,7 +518,7 @@ marketing-cli/
 │   ├── server/             Marketing Studio HTTP API, SSE events, background workers
 │   └── app/                native macOS and Linux headless/Rex pixel Studio window
 ├── rex/                    Rex 1.1 full-pixel custom block integration (com.moiz.mktg.studio) and 1.0.1 fallback
-├── skills/                 one folder for each of the 53 skills
+├── skills/                 one folder for each of the 43 skills
 ├── skills-manifest.json    each skill's category, what it reads and writes, and when to use it
 ├── catalogs-manifest.json  Postiz and OpenSEO, with the version they were checked at
 ├── tools/clis/             the 12 standalone MIT commands behind `mktg tool`

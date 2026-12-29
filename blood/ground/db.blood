@@ -107,16 +107,31 @@ pub fn open(path: str) -> Connection needs { ground.cmem.CMemory, Sqlite } fails
     c
 }
 
-/// Without a `-wal` file nobody has it open, and it can be read as it stands. Else SQLite would leave two files behind.
+/// Opens read-only with standard SQLite locking so concurrent writers are never raced.
+/// Falls back to `?immutable=1` ONLY when the directory/file is read-only (cannot create shm/wal) and no `-wal` exists.
 priv fn open_to_read(path: str) -> Connection needs { ground.cmem.CMemory, Sqlite, std.sys.Fs } fails { Error } {
+    let escaped = "file:${path.replace("%", "%25").replace("?", "%3f").replace("#", "%23")}"
     let at: [u64; 1] = [0]
-    let alone = if (try std.sys.Fs.exists("$path-wal")).ok() == .Some(true) { "" } else { "?immutable=1" }
-    let uri = "file:${path.replace("%", "%25").replace("?", "%3f").replace("#", "%23")}$alone"
-    let code = provide { std.mem.Arena } { Sqlite.open(zero_ended(uri)?, mut at, 0x1 | 0x40 | 0x10000, 0) }
+    let code = provide { std.mem.Arena } { Sqlite.open(zero_ended("$escaped?mode=ro")?, mut at, 0x1 | 0x40 | 0x10000, 0) }
     let c = Connection { db: at[0], path: path.clone() }
     let _ = Sqlite.busy_timeout(c.db, 3_000)
-    if code != 0 { let why = failure(c, code); c.close(); fail why }
-    c
+    if code == 0 { return c }
+    let err = failure(c, code)
+    c.close()
+    let base_code = code & 0xff
+    let no_wal = (try std.sys.Fs.exists("$path-wal")).ok() != .Some(true)
+    let has_db = (try std.sys.Fs.exists(path)).ok() == .Some(true)
+    if (base_code == 8 || base_code == 14) && has_db && no_wal {
+        let at2: [u64; 1] = [0]
+        let code2 = provide { std.mem.Arena } { Sqlite.open(zero_ended("$escaped?immutable=1")?, mut at2, 0x1 | 0x40 | 0x10000, 0) }
+        let c2 = Connection { db: at2[0], path: path.clone() }
+        let _ = Sqlite.busy_timeout(c2.db, 3_000)
+        if code2 == 0 { return c2 }
+        let err2 = failure(c2, code2)
+        c2.close()
+        fail err2
+    }
+    fail err
 }
 
 priv fn asked(c: Connection, sql: str, values: [Value]) -> Rows needs { ground.cmem.CMemory, Sqlite } fails { Error } {

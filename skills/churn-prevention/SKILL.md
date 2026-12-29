@@ -1,6 +1,6 @@
 ---
 name: churn-prevention
-description: "Keep paying customers: find out who leaves and why, spot the ones about to go, build a fair cancel page, write the emails for failed payments, and ask old customers back. Answers: why do people stop paying, what do we show when someone cancels, what happens when a card is declined, how do we win them back? For changing the price or the plans, see pricing-strategy. For welcome and other email series, see email-sequences."
+description: "Keep paying customers: diagnose why users leave, build fair cancel flows, fix failed-payment dunning, and run win-back campaigns. Answers: how do we cut churn? For pricing changes, see pricing-strategy."
 allowed-tools: []
 ---
 

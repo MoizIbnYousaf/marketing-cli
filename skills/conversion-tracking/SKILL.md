@@ -1,8 +1,15 @@
 ---
 name: conversion-tracking
-description: "Set up, audit, or fix the counting of visits, leads and sales: a first counter for a small site, or conversion tracking for Google Ads, Meta, GA4, LinkedIn, and TikTok via GTM, pixels, CAPI, Enhanced Conversions, and offline imports. Answers: why are conversions missing, doubled, or firing before success? For which channel earned the sale, see attribution. For tracking plans, see cmo."
+description: "Set up, audit, or fix conversion tracking (GA4, GTM, Google Ads, Meta CAPI, Enhanced Conversions) and channel attribution (small-N audits, first-party tracking, MMM, holdouts). For tracking plans, see cmo."
+reads:
+  - brand/stack.md
+  - brand/positioning.md
+  - brand/learnings.md
+writes:
+  - marketing/attribution/report.md
+  - brand/learnings.md
 metadata:
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # Conversion Tracking
@@ -28,6 +35,7 @@ Top rule: if a test conversion can safely fire, the job is not done until one de
 | "Does it actually work?" | Run full evidence sweep in [references/audit-playbook.md](references/audit-playbook.md) |
 | "Should we go server-side?" | Go straight to [references/server-side.md](references/server-side.md) |
 | "Give me the snippet for tool X" | Return `assets/snippets/{tool}.js` verbatim (header included), name its dataLayer event, and give the 1-minute console check |
+| "Where do our customers come from?" / which channel is worth its money | Run Channel Attribution below |
 
 ## Count Without Adverts
 
@@ -88,6 +96,44 @@ Read `brand/stack.md`, inspect the live URL/HTML, or search the repo first, then
 | LinkedIn, TikTok, Microsoft, and other platforms | [references/other-platforms.md](references/other-platforms.md) |
 | Audit evidence procedure, scoring, and report template | [references/audit-playbook.md](references/audit-playbook.md) |
 | Why numbers never match and refund asymmetry | [references/discrepancies.md](references/discrepancies.md) |
+| Large-N platform disagreement and channel interpretation | [references/interpretation-and-first-party.md](references/interpretation-and-first-party.md) |
+| First-party journey recording, UUID/PostHog rules, and CRM sync | [references/first-party-tracking.md](references/first-party-tracking.md) |
+| Six attribution models compared on the same journey | [references/attribution-models.md](references/attribution-models.md) |
+| Attribution when sales go through a demo or call | [references/demo-attribution.md](references/demo-attribution.md) |
+| B2B vs ecommerce vs hybrid attribution patterns | [references/by-business-type.md](references/by-business-type.md) |
+| Holdout tests, incrementality, and media mix modeling (MMM) | [references/measurement-paradigms.md](references/measurement-paradigms.md) |
+
+## Channel Attribution: Where Customers Come From
+
+**Trigger:** "where do our customers come from", "which channel brings customers", "which channel is worth it", "does the flyer bring anybody in", "can we stop paying for this", "attribution model", "holdout test", "MMM"
+
+No tool sees the whole journey: each platform shows its own slice and over-claims sales. Read `brand/stack.md`, `brand/positioning.md`, and `brand/learnings.md` when present plus `mktg grow --json`, name the decision first (more of what, less of what, stop what?), and route by customer volume:
+
+| New customers in period | Road |
+|---|---|
+| Under ~50 | Few Sales (one-by-one audit below). No statistical model is meaningful at this size |
+| 50+ with disagreeing platforms | [references/interpretation-and-first-party.md](references/interpretation-and-first-party.md) (Pillar A) |
+| Own site / cross-domain checkout or booking journey recording | [references/first-party-tracking.md](references/first-party-tracking.md) |
+
+### Few sales (<50): go through them one by one
+
+1. List every new customer from the last 2 to 3 months from the shop, payment provider, or inbox: date, amount paid, and first digital trace (link, campaign, landing page, or first email).
+2. Fill gaps by asking in one line: **"How did you first hear about us, and what made you buy now?"** Add this free-text field to the order, booking, or signup form today. The owner sends outreach messages or approves yours.
+3. Keep **what they said** and **what the link says** in two separate columns (where it started vs what they clicked last). Never overwrite one with the other.
+4. Group by source in counts (`"7 of 19"`, never percentages of 12 people), with revenue, ad cost, and owner hours. Keep `Unknown` in the table so other rows are not overstated. Recommend doing more of what already works unpushed before cutting anything.
+5. To test whether a paid channel causes incremental sales, pause it for 2 to 3 weeks with nothing else changing and watch **all** sales (not its own report). Ask the owner first and state the risk.
+
+### Attribution Rules (All Sizes)
+
+- **One source of truth for sales** (shop, payment provider, or CRM). Everything else only explains where those sales came from.
+- **Never sum platform claims.** Google claiming 80 and Meta claiming 100 against 120 real orders is 120 orders with two claimants.
+- Match currency, time zone, date window, and sale definition before comparing tools.
+- "Direct" and branded search capture people who heard of you elsewhere; never praise them as acquisition channels or cut the awareness channels feeding them.
+- Attribution models allocate credit; only holdout or pause tests measure causation. Every number carries its source and dates.
+
+Read-only data via `mktg tool` when configured (`mktg tool --list --json`): `ga4`, `plausible`, `google-search-console`, `google-ads`, `meta-ads`, `dub`, `paddle`. Otherwise request an export or screen numbers.
+
+Save the report as `marketing/attribution/report.md` (answer and decision in two sentences first, then source table with `Customers | Paid | Cost | What they said | What the link says | How sure`, single sales source + dates, platform claims vs actual orders, what remains unknown, and one next move). For long sales, put first-touch and last-touch side by side. Record durable lessons with `mktg brand append-learning`, and turn budget or hour shifts into a move via `mktg grow propose --input`.
 
 ## Bundled Assets and Scripts
 
@@ -101,12 +147,13 @@ Bundled for the **11 core universal and modern SaaS tools** (`thank-you-page`, `
 - Firing on the submit button instead of confirmed success: failed forms and bots get counted, and the adverts learn from them.
 - Treating a tag that fires in Preview as proof of arrival: the destination can still drop it.
 - Adding a second pixel or server sender without a shared event ID: every sale counts twice.
+- Summing platform-claimed conversions, cutting top-of-funnel channels that feed direct/brand search, changing attribution models to flatter a channel, or reporting percentages on tiny (<50) customer counts.
 
 ## Boundaries and Attribution
 
 - **cmo** (its analytics guide) owns tracking plans, event naming, UTMs, and general GTM craft.
-- **attribution** owns channel credit reconciliation, MMM, and holdout incrementality.
 - **page-cro** and **conversion-flow-cro** own improving conversion rate; **ab-testing** owns experiment rigor.
+- **ads** owns ad budget and campaign execution; **ai-seo** covers assistant visibility (mostly invisible to click attribution).
 - **marketing-loops** schedules recurring tracking-health checks using this audit flow.
 
 Adapted from `skills/conversion-tracking` in `coreyhaines31/marketingskills` (MIT, Copyright (c) 2025 Corey Haines). Detection snippets and GTM recipes derive from ConversionKit (MIT). Paid-partner placements were removed. See `THIRD_PARTY_NOTICES.md`.

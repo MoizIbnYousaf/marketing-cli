@@ -1,6 +1,6 @@
 ---
 name: marketing-loops
-description: "Set up marketing work that repeats by itself, daily, weekly or when something happens: one ready message a week for an owner with no time, or a watch on search, ads, churn and outbound that speaks up only when something is wrong. Answers: should this run on a schedule or by hand, and how often? For one-off marketing ideas or campaigns, see cmo. For writing down the job itself, see create-skill."
+description: "Set up recurring automated marketing jobs (daily/weekly checks on SEO, ads, churn, outbound, or a weekly owner brief) that alert only when action is needed. For one-off moves, see cmo. For new skills, see create-skill."
 metadata:
   version: 1.11.0
 ---
@@ -108,7 +108,7 @@ Hand back to `/cmo` with the loop, its next run and the day you look whether it 
 ## Related Skills
 
 - **create-skill**: the job itself is not written down yet. Make the skill first, then put it on a schedule.
-- **conversion-tracking** and **attribution**: the numbers most watches read.
+- **conversion-tracking**: conversion setup and channel attribution (the numbers most watches read).
 - **reverse-engineer-marketing**: what others do, and the loop that keeps such a move going.
 - The work inside a loop belongs to its own skill: `ads`, `seo-audit`, `email-sequences`, `social-campaign`, `churn-prevention`, `pricing-strategy`, `referral-program`, `lead-generation`.
 

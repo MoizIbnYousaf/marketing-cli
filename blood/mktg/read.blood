@@ -24,8 +24,12 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fail
     let words = c.rest()
     let page = words.get_cloned(0) ?? ""
     let asked = if page.starts_with("/") { page[1..page.len()].clone() } else { page.clone() }
+    core.say.refuse_control(asked, "page")?
     let end = asked.find("?") ?? asked.len()
     let (path, query) = (asked[0..end].clone(), asked[end..asked.len()].clone())
+    if path.contains("..") || path.contains("\\") || path.contains("%") {
+        fail core.invalid("Studio page path cannot contain traversal or encoded segments", ["mktg studio read posts --json"])
+    }
     let known = address(path)
     if words.len() > 1 || known is .None {
         let names: Vec<str> = [n.clone() for (n, _) in PAGES]

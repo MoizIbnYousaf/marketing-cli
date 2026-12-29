@@ -1,6 +1,6 @@
 ---
 name: frontend-slides
-description: "Make a slide deck that runs in the browser as one HTML file, with keyboard, speaker notes and PDF: a pitch deck, an investor deck, a conference talk, a demo day, or an old PowerPoint file made new. Answers: what does each slide say, and does everything fit on it? For slides as a video, see video-content or remotion-video. For trying brand colors, see brand-kit-playground."
+description: "Build single-file HTML slide decks for the browser with keyboard nav, speaker notes, and PDF export: pitch decks, talks, demos, or PowerPoint conversions. For slide videos, see video-content or remotion-video."
 reads:
   - brand/creative-kit.md
   - brand/voice-profile.md

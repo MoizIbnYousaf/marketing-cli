@@ -71,10 +71,16 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
     }
     if !is_api { return .None }
     // Which page asks, as the browser says it and no script can change. A program says nothing, or what it likes.
-    if (path == LOGIN || path == "/api/studio/event" || path == "/api/studio/poll" || path == "/api/studio/live") && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" {
+    if (path == LOGIN || path == "/api/studio/event" || path == "/api/studio/poll" || path == "/api/studio/live") && (req.header("sec-fetch-site") ?? "") != "same-origin" {
         return .Some(server.answer.problem(403, "UNAUTHORIZED", "Only Studio's own page gets a session here", "Open the address that `mktg studio` says"))
     }
+    if path == LOGIN && (req.header("authorization").is_some() || req.header(BY_AGENT).is_some()) {
+        return .Some(server.answer.problem(403, "UNAUTHORIZED", "Agents use the bearer token, not a browser session", "Send Authorization: Bearer <token>"))
+    }
     if !at.is_open && !["/api/health", "/api/schema", "/api/help", LOGIN].any({ p => p == path }) {
+        if req.header("authorization").is_some() && req.bearer() is .None {
+            return .Some(server.answer.problem(401, "UNAUTHORIZED", "Invalid authorization header", "Send Authorization: Bearer <token>. Token at ${at.file}"))
+        }
         let (token, session) = (req.bearer() ?? "", cookie_in(req.header("cookie") ?? ""))
         if token == "" && session == "" {
             return .Some(server.answer.problem(401, "UNAUTHORIZED", "Missing bearer token", "Send Authorization: Bearer <token>, or bootstrap a browser session at /api/auth/bootstrap. Token at ${at.file}"))
@@ -82,9 +88,10 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
         if !(if token != "" { Door.opens(token) } else { Door.knows(session) }) { return .Some(server.answer.problem(401, "UNAUTHORIZED", "Invalid bearer token", "Token at ${at.file} -- restart studio to rotate")) }
     }
     match req.method() { .Get => return .None, .Head => return .None, _ => () }
+    let valid_bearer = req.bearer() is .Some(t) && Door.opens(t)
     let from_us = match req.header("origin") {
         .Some(origin) => is_own_page(at, origin)
-        .None => req.header("authorization").is_some() || cookie_in(req.header("cookie") ?? "") == ""
+        .None => valid_bearer || cookie_in(req.header("cookie") ?? "") == ""
     }
     if !from_us {
         return .Some(server.answer.problem(403, "UNAUTHORIZED", "Changes are accepted only from Studio's own page", "Use the page that `mktg studio` opened, or call the API from a program with Authorization: Bearer <token>"))
@@ -104,22 +111,25 @@ pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { 
     }
 }
 
-/// It only asks what would happen. Where the address cannot be read it is no dry run, and [[server.asked.of]] refuses it.
-priv fn is_dry(req: http.Request) -> bool {
-    for (key, value) in server.asked.query_of(req) ?? [] { if key == "dryRun" { return value == "true" } }
-    false
-}
+/// It only asks what would happen. Where the address cannot be read or repeats `dryRun`, it is no dry run, and [[server.asked.of]] refuses it.
+priv fn is_dry(req: http.Request) -> bool { server.asked.dry_only(req) }
 
 /// What an agent in the person's own browser sends along.
 const BY_AGENT: str = "x-studio-agent"
 
-/// Our own page without a token of its own is the person. Everything else is an agent, whatever it says.
-pub fn is_person(req: http.Request) -> bool needs { Door } { said_by(Door.at(), req.header("origin") ?? "", req.header("authorization").is_some() || req.header(BY_AGENT).is_some()) }
+/// Our own page with its session cookie, same-origin fetch metadata, and no agent/auth header is the person.
+/// Everything else is an agent, whatever it says.
+pub fn is_person(req: http.Request) -> bool needs { Door } {
+    let at = Door.at()
+    let has_session = at.is_open || Door.knows(cookie_in(req.header("cookie") ?? ""))
+    let same_origin = req.header("sec-fetch-site") == .Some("same-origin")
+    has_session && same_origin && said_by(at, req.header("origin") ?? "", req.header("authorization").is_some() || req.header(BY_AGENT).is_some())
+}
 
-/// True when an HTTP request arrived from a browser session (cookie or same-origin browser page without a bearer token).
+/// True when an HTTP request arrived from a browser session (cookie or same-origin browser page without a verified bearer token).
 /// In-process native/Rex Studio calls use `server.near.Near` directly and never pass through HTTP cookies.
 pub fn is_browser_cookie(req: http.Request) -> bool needs { Door } {
-    if req.header("authorization").is_some() { return false }
+    if req.bearer() is .Some(t) && Door.opens(t) { return false }
     let has_cookie = cookie_in(req.header("cookie") ?? "") != ""
     let has_own_origin = is_own_page(Door.at(), req.header("origin") ?? "")
     let sec_site = req.header("sec-fetch-site") ?? ""

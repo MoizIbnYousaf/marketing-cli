@@ -90,7 +90,7 @@ Per channel:
 - **Formulas:** two or three fill-in templates behind the top titles, covers, or openings, with one real example each, e.g. "[Number] [audience] use [product] to [outcome]. Here's how."
 - **What changed:** before vs after the inflection, where the dates allow.
 
-To write the user's own posts from a formula you found, hand it to **content-atomizer**.
+To write the user's own posts from a formula you found, hand it to **social-campaign** (Atomize Long-Form Content).
 
 ## Contact Sheets
 

@@ -1,6 +1,6 @@
 ---
 name: landscape-scan
-description: "Find out what is true in the market today and which of our claims a customer could prove wrong. Writes brand/landscape.md: who is there, what changed lately, and the Claims Blacklist that stops false copy. Use for: what changed in our market, are we really the only one, can we say this, is that claim still true, check our facts before a launch. For one competitor's price and offer, see competitive-intel. For how we differ, see positioning-angles."
+description: "Research current market ground truth and write brand/landscape.md with a Claims Blacklist to prevent false copy. Use for: market changes, fact-checking claims before launch. For rival pricing, see competitive-intel."
 ---
 
 # Landscape scan

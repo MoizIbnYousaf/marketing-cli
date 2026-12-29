@@ -1,6 +1,6 @@
 ---
 name: competitive-intel
-description: "Find out who else a buyer weighs, what each one promises and charges, what their customers complain about, and where the opening for us is. Writes brand/competitors.md and watches their pages for changes. Use for: who are we up against, research this company, what are our competitors doing now, tell me when they change something. For their ads, posts and emails, see marketing-teardown. For how one grew, see reverse-engineer-marketing. For a page about it, see competitor-alternatives."
+description: "Map who buyers compare you against: pricing, positioning, customer complaints, and openings; writes brand/competitors.md and tracks changes. For ad/funnel breakdowns, see marketing-teardown. For vs pages, see seo-content."
 ---
 
 # Competitive intel
@@ -78,7 +78,7 @@ Then a map with two lines, if it helps to see it. Take the two things buyers in 
 
 **Trigger:** "what do the others not offer", "what do competitors rank for", "where is the opening"
 
-Look for an empty place in five ways: a buyer nobody speaks to, a pain nobody names, a way to pay nobody offers, a place where buyers are and nobody answers, a proof nobody shows. For searches they are found for and you are not: `mktg seo others --dry-run --json` says the price, `keyword-research` goes on from there.
+Look for an empty place in five ways: a buyer nobody speaks to, a pain nobody names, a way to pay nobody offers, a place where buyers are and nobody answers, a proof nobody shows. For searches they are found for and you are not: `mktg seo others --dry-run --json` says the price, `seo-content` (Keyword Research Mode) goes on from there.
 
 A gap counts when all three are true:
 

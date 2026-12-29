@@ -108,11 +108,11 @@ pub fn stream(app: App, meta: http.RequestMeta, req: http.Request) -> http.Outco
 /// Who does it.
 pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs needs { server.browser.Host } {
     if meta.route_id == VIDEO_SYNC_GET { return .Stream }
-    if meta.route_id == STUDIO_POLL { return .Outside }
+    if meta.route_id == STUDIO_POLL { return .Poll }
     if meta.route_id == SHUT || meta.route_id == SCREEN || meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_LIVE { return .Folders }
     if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 {
         let path = std.text.from_utf8_lossy(req.path())
-        if server.browser.Host.is_live() && !path.starts_with("/ui/") { return .Folders }
+        if server.browser.Host.is_live() && !path.starts_with("/ui/") && !path.starts_with("/api/") && path != "/shut" && !path.starts_with("/shut/") { return .Folders }
         return .Here
     }
     if meta.route_id == TIME || meta.route_id == VIDEO_SYNC_POST || meta.route_id == AUDIO_PAGE { return .Here }
@@ -153,21 +153,27 @@ priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs 
         let (action, asked) = server.actions.asked(req, meta.conn_id, app.table, server.asked.named(req, 0))?
         return Turn { call: server.addresses.Call { name: action.name.clone(), asked: .Some(asked) }, action: .Some(action) }
     }
-    let dry_q = (server.asked.query_of(req) ?? []).any({ p => p.0 == "dryRun" && p.1 == "true" })
-    if server.browser.Host.enforces_browser_policy() && server.guard.is_browser_cookie(req) && !dry_q {
+    let dry_q = server.asked.dry_only(req)
+    let from_browser = server.guard.is_browser_cookie(req)
+    if server.browser.Host.enforces_browser_policy() && from_browser && !dry_q {
         let raw_id = server.asked.named(req, 0)
         let post_id: Option<u64> = if ground.text.count(raw_id) is .Some(n) && n > 0 && name.contains("/posts/") { .Some(n) } else { .None }
         if server.browser_policy.is_terminal_only_route(name) {
             fail server.browser_policy.terminal_only_refusal(name, "", post_id)
         }
-        if name == "POST /api/posts/:id/move" && post_id is .Some(pid) {
+        if (name == "POST /api/posts/:id/move" || name == "POST /api/posts/:id/edit" || name == "POST /api/posts/:id/undo") && post_id is .Some(pid) {
             let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
-            if rows.rows.len() > 0 && rows.text(0, "status") == "scheduled" {
-                fail server.browser_policy.terminal_only_refusal("POST /api/posts/:id/move (scheduled)", "/posts/$pid", .Some(pid))
+            if rows.rows.len() > 0 && (rows.text(0, "status") == "scheduled" || rows.text(0, "status") == "approved") {
+                fail server.browser_policy.terminal_only_refusal("$name (${rows.text(0, "status")})", "/posts/$pid", .Some(pid))
             }
         }
     }
     let asked = server.asked.of(req, meta.conn_id, app.table.rows[meta.route_id.to_u64() - 1], server.asked.named(req, 0))?
+    if server.browser.Host.enforces_browser_policy() && asked.from_browser && !asked.dry && name == "POST /api/posts/:id/skip" && asked.body.get_view("notOut") is .Some(_) {
+        let post_id: Option<u64> = if ground.text.count(asked.name) is .Some(n) && n > 0 { .Some(n) } else { .None }
+        fail server.browser_policy.terminal_only_refusal("POST /api/posts/:id/skip (notOut)", if post_id is .Some(pid) { "/posts/$pid" } else { "" }, post_id)
+    }
+    if asked.dup_dry { fail core.invalid("dryRun may appear at most once in the query string", ["Pass either ?dryRun=true or omit dryRun"]) }
     Turn { call: server.addresses.Call { name, asked: .Some(asked) }, action: .None }
 }
 
@@ -244,10 +250,7 @@ pub fn Turn.ends(t: Turn, did: server.addresses.Did) -> Option<http.Response> ne
 }
 
 /// Whether the request only asks what would happen and changes nothing.
-priv fn is_dry(req: http.Request) -> bool {
-    for (key, value) in server.asked.query_of(req) ?? [] { if key == "dryRun" { return value == "true" } }
-    false
-}
+priv fn is_dry(req: http.Request) -> bool { server.asked.dry_only(req) }
 
 /// On the thread that answers everybody.
 pub fn here(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { Here } {

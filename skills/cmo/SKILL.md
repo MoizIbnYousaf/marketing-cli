@@ -1,6 +1,6 @@
 ---
 name: cmo
-description: "Runs a project's marketing from a goal to a measured result: works out what holds growth back, picks one move, agrees the message, makes it, publishes it and checks whether it worked. Use for: grow this, get more customers, what should we do next, where were we, run the marketing, is this ready to ship. For one campaign brief, see marketing-brief. For scheduled jobs, see marketing-loops."
+description: "Run project marketing from goal to measured result: diagnose bottlenecks, pick one move, draft 1-page marketing briefs, ship, and measure. Use for: grow this, next steps, marketing brief. For schedules, see marketing-loops."
 allowed-tools:
   - Bash(mktg *)
   - Bash(curl *)
@@ -23,7 +23,7 @@ One person cannot keep all of this in mind. You do. They run their marketing by 
 5. **Do not know how?** `mktg route "<it, in their words>" --json` names the skill, the part of it to read, the command, the Studio action, what this project already knows about it and which outside tool to use. Read that part before you begin.
 6. Finished one? Run the brief again. The next thing may have changed.
 
-**One asset only.** When they ask for one thing ("write a landing page"), make it. Say in one line the audience, message and proof you assumed, make it, check it, show it. Then offer the brief.
+**One asset or one-page brief.** When they ask for one thing ("write a landing page"), make it: say in one line the audience, message and proof you assumed, make it, check it, show it, then offer the brief. When they ask for a one-page launch, executive, creative, or rollout brief that someone else can start from, follow `rules/marketing-brief.md` (settle the single-sentence message direction first, tag factual claims `[Documented]`/`[Observed]`/`[Inferred]`, mark unknowns as `[NEED: <what, and from whom>]`, lint with `mktg lint copy`, and save under `brand/briefs/<YYYY-MM-DD>-<slug>.md`).
 
 **The first item has `skill: "marketing-setup"`.** The project is not set up, or only half. Read that skill and follow it now, without asking whether to. Everything else waits. Blank `brand/` files are filled when a move needs them, never all at once first.
 
@@ -126,6 +126,7 @@ Ask one thing at a time and say what you would do. Never ask what a file or the 
 
 ## Read when you need it
 
+- `rules/marketing-brief.md`: one-page epistemic briefs (launch, executive one-pager, creative/video/design, rollout/ramp) with `[NEED: ...]` and `mktg lint copy` gates.
 - `rules/notebook.md`: your page, how you find their gaps, and how you bring one up.
 - `rules/playbooks.md`: whole recipes, such as a launch. `rules/campaign-review.md`: a campaign that already exists.
 - `rules/quality-gate.md`: checks before anything ships. `rules/sub-agents.md`: research or review by another agent.

@@ -11,8 +11,10 @@ pub struct Dashboard {
     pub snapshot: Snapshot
     /// Daily follower totals from recorded `metric_baselines` or `post_results` rows, oldest first.
     pub follower_series: Vec<SeriesPoint>
-    /// Daily engagement totals on posts across the last 14 days, oldest first.
+    /// Daily engagement deltas from ordered post readings across the last 14 days, oldest first.
     pub engagement_series: Vec<SeriesPoint>
+    /// "known" when daily deltas come from ordered readings, "not known" when prior history is absent.
+    pub engagement_daily_status: str = "not known"
     /// Distinguish a measured zero from the absence of any reading.
     pub observed_metrics: Vec<str>
     /// Local evidence of work on the site and research setup. No network calls or inferred grants.
@@ -156,6 +158,16 @@ pub struct Snapshot {
 }
 
 priv struct BaselinePoint { platform: str, day: str, value: i64 }
+priv struct LatestPostMetric { platform_idx: u64, metric: str, value: i64, measured_at: str, auto: i64 }
+
+priv fn canonical_metric(metric: str) -> str {
+    match metric {
+        "comments" => "replies"
+        "shares" => "reposts"
+        "impressions" => "views"
+        _ => metric.clone()
+    }
+}
 
 @derive(std.Json)
 struct Evidence { measurement: core.rules.Audience, period: str }
@@ -348,7 +360,7 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         }
     }
 
-    // 4. Engagement totals and daily engagement series from post_results.
+    // 4. Current engagement totals and truthful daily engagement deltas from ordered post_results readings.
     let engagement_series: Vec<SeriesPoint> = []
     let daily: Vec<DayCount> = []
     for k in 0..14i64 {
@@ -359,28 +371,57 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     }
 
     let (total_likes, total_replies, total_reposts, total_views): (i64, i64, i64, i64) = (0, 0, 0, 0)
-    let res_rows = core.sql.rows("SELECT platform, LOWER(metric) AS metric, value, measured_at FROM post_results ORDER BY measured_at ASC", [])?
+    let res_rows = core.sql.rows("SELECT post_id, platform, LOWER(metric) AS metric, value, measured_at, auto FROM post_results ORDER BY measured_at ASC, rowid ASC", [])?
     let fallback_followers: Vec<BaselinePoint> = []
     let observed_metrics: Vec<str> = []
+    let latest_metrics: ground.by_name.ByName<LatestPostMetric> = ground.by_name.ByName.new()
+    let prev_engagement: ground.by_name.ByName<f64> = ground.by_name.ByName.new()
+    let has_daily_delta = false
     for i in 0..res_rows.rows.len() {
         let plat = res_rows.text(i, "platform")
         if plat.trim() == "" { continue }
         let idx = add_platform(mut platforms, plat)
-        let metric = res_rows.text(i, "metric")
-        let canonical = match metric { "comments" => "replies", "shares" => "reposts", "impressions" => "views", _ => metric.clone() }
-        if ["likes", "replies", "reposts", "views"].any({ key => key == canonical }) && !observed_metrics.contains(canonical) { observed_metrics.push(canonical) }
-        let val = std.f64.round(res_rows.real(i, "value")).to_i64()
-        let day = day_of_sql(res_rows.text(i, "measured_at"))
-        match metric {
-            "likes" => { platforms[idx].likes += val; total_likes += val; bump_series(mut engagement_series, day, val.to_f64()) }
-            "replies" | "comments" => { platforms[idx].replies += val; total_replies += val; bump_series(mut engagement_series, day, val.to_f64()) }
-            "reposts" | "shares" => { platforms[idx].reposts += val; total_reposts += val; bump_series(mut engagement_series, day, val.to_f64()) }
-            "views" | "impressions" => { platforms[idx].views += val; total_views += val }
-            "clicks" | "link_clicks" => { bump_series(mut engagement_series, day, val.to_f64()) }
-            "followers" => { fallback_followers.push(BaselinePoint { platform: platforms[idx].platform.clone(), day, value: val }) }
+        let post_id = res_rows.int(i, "post_id")
+        let canonical = canonical_metric(res_rows.text(i, "metric"))
+        if ["likes", "replies", "reposts", "views"].any({ key => key == canonical }) && !observed_metrics.contains(canonical) { observed_metrics.push(canonical.clone()) }
+        let raw_val = res_rows.real(i, "value")
+        let val = std.f64.round(raw_val).to_i64()
+        let measured_at = res_rows.text(i, "measured_at")
+        let auto = res_rows.int(i, "auto")
+        let day = day_of_sql(measured_at)
+        let series_key = "$post_id/${platforms[idx].platform}/$canonical"
+        if canonical is "likes" | "replies" | "reposts" | "views" {
+            let replace = match latest_metrics.lookup(series_key) {
+                .None => true
+                .Some(prev) => measured_at > prev.measured_at || (measured_at == prev.measured_at && auto <= prev.auto)
+            }
+            if replace {
+                latest_metrics.insert(series_key.clone(), LatestPostMetric { platform_idx: idx, metric: canonical.clone(), value: val, measured_at: measured_at.clone(), auto })
+            }
+        }
+        if canonical is "likes" | "replies" | "reposts" {
+            if prev_engagement.lookup(series_key) is .Some(before) {
+                let delta = std.f64.max(0.0, raw_val - before)
+                if in_last_days(day, today, 14) {
+                    bump_series(mut engagement_series, day, delta)
+                    has_daily_delta = true
+                }
+            }
+            prev_engagement.insert(series_key, raw_val)
+        } else if canonical == "followers" {
+            fallback_followers.push(BaselinePoint { platform: platforms[idx].platform.clone(), day, value: val })
+        }
+    }
+    for (_, cur) in latest_metrics.entries() {
+        match cur.metric {
+            "likes" => { platforms[cur.platform_idx].likes += cur.value; total_likes += cur.value }
+            "replies" => { platforms[cur.platform_idx].replies += cur.value; total_replies += cur.value }
+            "reposts" => { platforms[cur.platform_idx].reposts += cur.value; total_reposts += cur.value }
+            "views" => { platforms[cur.platform_idx].views += cur.value; total_views += cur.value }
             _ => {}
         }
     }
+    let engagement_daily_status = if has_daily_delta { "known" } else { "not known" }
 
     // 5. Follower baselines from metric_baselines (primary source), newest first per platform.
     let base_rows = core.sql.rows("SELECT platform, group_name, baseline_value, computed_at FROM metric_baselines WHERE LOWER(metric) = 'followers' AND baseline_value >= 0 ORDER BY computed_at DESC, id DESC", [])?
@@ -574,6 +615,7 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         }
         follower_series
         engagement_series
+        engagement_daily_status
         observed_metrics
         discovery
     }

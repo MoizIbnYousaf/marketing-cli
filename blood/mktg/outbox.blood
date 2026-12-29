@@ -202,7 +202,7 @@ priv fn Order.run(o: Order, c: mktg.call.Call, yes: core.gate.Typed) -> mktg.out
         match plan {
             .Ok(is) => {
                 shown = .Some(is.clone())
-                .Ok(core.gate.Seen { leaves: [.{ what: "post ${o.id}", parts: o.parts(is, p.url) }] })
+                .Ok(core.gate.Seen { leaves: [.{ what: "post ${o.id}", parts: o.parts(is, if o.url is .Some(_) { o.url.clone() } else { is.url.clone() }) }] })
             }
             .Err(r) => .Err(r.clone())
         }
@@ -223,7 +223,7 @@ priv fn Order.parts(o: Order, p: core.sending.Post, at: Option<str>) -> Map<str,
     if at is .Some(url) { parts.insert("at", url.clone()) }
     if p.draft.title is .Some(title) && title != "" { parts.insert("title", title.clone()) }
     parts.insert("text", p.draft.text.clone())
-    if p.draft.media.len() > 0 { parts.insert("files", std.text.join(["${m.path} (${m.sha256[0..12]})${if m.alt != "" { ": ${m.alt}" } else { "" }}" for m in p.draft.media], ", ")) }
+    if p.draft.media.len() > 0 { parts.insert("files", std.text.join(["${m.path} (${m.sha256[0..std.num.min(12u64, m.sha256.len())]})${if m.alt != "" { ": ${m.alt}" } else { "" }}" for m in p.draft.media], ", ")) }
     if core.shape.names(p.draft.options).len() > 0 { parts.insert("settings", ground.js.compact(p.draft.options)) }
     if o.to == .Retry && p.platform == "x" { parts.insert("costs", core.places.X_COSTS.clone()) }
     parts
@@ -240,14 +240,18 @@ priv fn Order.after_theirs(o: Order, p: core.sending.Post) -> core.next.Step nee
 /// person's words has to be quoted for a shell. Nobody is asked for their name there.
 priv fn person(c: mktg.call.Call, what: str) -> (core.gate.Typed, Option<str>) needs { ground.text.Icu } fails { core.Refusal } {
     let yes = c.yes()
-    if !(what == "retry" || what == "mark-sent" || what == "take-down") || yes.passed is .Some(_) { return (yes, c.text("--url")) }
-    let .Some(input) = c.input()? else { return (yes, c.text("--url")) }
+    let flag_url = c.text("--url")
+    if !(what == "retry" || what == "mark-sent" || what == "take-down") || yes.passed is .Some(_) { return (yes, flag_url) }
+    let .Some(input) = c.input()? else { return (yes, flag_url) }
     let f = core.fields.of(input)
-    let (said, by, url) = (f.text("said", "their own words, as they wrote them"), f.optional_text("by"), f.optional_link("url"))
+    let (said, by, input_url) = (f.text("said", "their own words, as they wrote them"), f.optional_text("by"), f.optional_link("url"))
     let wrong = f.problems()
     if wrong.len() > 0 { fail core.invalid("${std.text.join(wrong, "; ")}.", []) }
+    if flag_url is .Some(a) && input_url is .Some(b) && a != b {
+        fail core.invalid("--url and --input url disagree", ["Pass one link for the post"])
+    }
     yes.passed = .Some(core.gate.Passed { by: by ?? "the owner", said })
-    (yes, url)
+    (yes, if input_url is .Some(_) { input_url } else { flag_url })
 }
 
 // --- The timer

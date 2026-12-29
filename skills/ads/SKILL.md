@@ -1,6 +1,6 @@
 ---
 name: ads
-description: "Decide whether paid ads are worth it now, plan and run them on Google, Meta or LinkedIn, and read or audit an account without fooling yourself. Answers: are ads worth it, which channel or budget split, why did the CPA rise, pause or keep this campaign? What is not known is named MISSING, never estimated. For ad copy and visuals, see creative. For pixels and CAPI, see conversion-tracking. For landing pages, see page-cro."
+description: "Decide if paid ads pay back, plan or audit Google, Meta, and LinkedIn campaigns, and cut waste without guessing missing data. Answers: pause, scale, or reallocate? For creative, see creative. For pixels, see conversion-tracking."
 category: growth
 tier: must-have
 reads:
@@ -162,4 +162,4 @@ Nothing connected? Ask for an export or a picture of the account, and work from 
 - **conversion-tracking**: before the first dollar, and when two systems count differently.
 - **direct-response-copy** and **page-cro**: the page behind the ad. **ab-testing**: comparing two of them.
 - **positioning-angles**, **audience-research**, **competitive-intel**: what to say, to whom, and what others say.
-- **attribution**: what ads bring next to the other channels. **pricing-strategy**: what a customer may cost follows from the price.
+- **conversion-tracking**: conversion pixels, CAPI, and channel attribution (what ads bring next to the other channels). **pricing-strategy**: what a customer may cost follows from the price.

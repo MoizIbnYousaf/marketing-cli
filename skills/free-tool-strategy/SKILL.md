@@ -1,6 +1,6 @@
 ---
 name: free-tool-strategy
-description: "Choose and plan a free tool people search for or pass on: a calculator, checker, generator, converter or template that leads visitors to the product. Finds out whether it is worth building before anyone builds it, then writes the plan, the page and the way to the product. Answers: which small tool should we build, is it worth the days, and how do we get leads from it? For a PDF or checklist in exchange for an email, see lead-magnet. For many pages from one pattern, see seo-machine."
+description: "Pick and plan a free interactive tool (calculator, checker, generator, converter) that attracts search traffic and converts leads. Answers: is it worth building? For PDFs/checklists, see lead-magnet."
 allowed-tools: []
 ---
 
@@ -154,6 +154,6 @@ Asked to build it as well? Build the first version from this plan, check three a
 ## Related Skills
 
 - **lead-magnet**: something to download for an email.
-- **keyword-research**: what they search for, all of it.
+- **seo-content**: keyword research and multi-page search roadmaps.
 - **page-cro**: when visitors do not go on.
 - **seo-content**: when a guide does the job.

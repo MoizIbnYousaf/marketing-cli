@@ -1,4 +1,4 @@
-/// `mktg plan`: what to do in this project, the most important first. The rules are [[core.tasks]].
+/// `mktg plan`: what to do in this project, from [[core.areas.today]].
 namespace mktg.plan
 
 @derive(std.Json)
@@ -23,25 +23,25 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     if sub == "complete" { return complete(c, root)? }
 
     let p = core.assess.project(root)?
-    let setup = core.start.step(root, mktg.place.home())
-    let openseo = p.health != .NeedsSetup && core.catalogs.is_set(mktg.catalogs.all(root), "openseo")
-    let all = core.tasks.all(root, p, setup, openseo)?
-    let open: Vec<core.tasks.Task> = [t.clone() for t in all if !ticked.contains(t.id)]
+    let steps = core.areas.next_steps(root, mktg.place.home())
+    let open: Vec<core.tasks.Task> = [task_of(steps[i], i) for i in 0..steps.len()]
     if c.has("--ndjson") {
-        for t in all { mktg.output.event("task", t.clone()) }
+        for t in open { mktg.output.event("task", t.clone()) }
         mktg.output.aside(std.json.encode(Last { kind: "summary", data: Count { health: p.health, count: open.len() } }))
     }
-    if sub == "next" {
-        let first: Option<core.tasks.Task> = for t in open { if !t.blocked { break .Some(t.clone()) } } else { .None }
-        return .{ json: std.json.encode(One { task: first }) }
-    }
+    if sub == "next" { return .{ json: std.json.encode(One { task: open.get_cloned(0) }) } }
     if c.has("--save") && !c.shared.dry { core.tasks.tick(root, [])? }
 
     let help: Vec<str> = ["mktg plan next --json", "mktg plan complete <task-id> --json"]
     if open.len() > 0 { help.push(open[0].command.clone()) }
-    let a = Answer { generated_at: core.now(), health: p.health, tasks: open, completed_count: ticked.len(), summary: "" }
-    a.summary = a.in_a_sentence()
+    let summary = if open.get_view(0) is .Some(top) { "${top.action} ${top.reason}." } else { "Nothing needs doing right now." }
+    let a = Answer { generated_at: core.now(), health: p.health, tasks: open, completed_count: ticked.len(), summary }
     .{ json: std.json.encode(a), help: if c.shared.json || c.shared.fields.len() > 0 { help } else { [] }, display: .Some(std.text.join(a.shown(c.shared), "\n")) }
+}
+
+priv fn task_of(s: core.areas.TodayStep, order: u64) -> core.tasks.Task {
+    let category: core.tasks.Category = match s.area { "setup" => .Setup, "plan" => .Grow, "posts" => .Distribute, "brand" => .Populate, _ => .Execute }
+    .{ id: "${s.area}-${order + 1}", order, category, action: s.ask.clone(), command: s.how.clone(), reason: s.why.clone() }
 }
 
 priv fn complete(c: mktg.call.Call, root: str) -> mktg.output.Done
@@ -56,30 +56,14 @@ priv fn complete(c: mktg.call.Call, root: str) -> mktg.output.Done
     .{ json: std.json.encode(Ticked { completed: id }) }
 }
 
-priv fn Answer.in_a_sentence(a: Answer) -> str needs { ground.text.Icu } {
-    if a.tasks.len() == 0 { return "All tasks complete; project is fully set up." }
-    let top = a.tasks[0]
-    let files: u64 = 0
-    for t in a.tasks { if t.category is .Setup | .Populate { files += 1 } }
-    if top.category == .Grow { return if files > 0 { "${top.action} After that, $files setup tasks are open." } else { top.action.clone() } }
-    if top.id == "init-brand" { return "This project is not set up yet. ${top.reason}." }
-    let first = ground.text.lower(top.action)
-    if files > 0 { "$files brand files need attention. Top priority: $first." } else { "${a.tasks.len()} tasks queued. Next: $first." }
-}
-
-/// So many tasks are shown on a screen.
-const SHOWN: u64 = 10
-
 priv fn Answer.shown(a: Answer, s: mktg.call.Shared) -> Vec<str> {
     let out: Vec<str> = ["", "  ${s.bold("mktg plan")} ${s.dim("(${a.tasks.len()} tasks)")}", "  ${s.dim(a.summary)}", ""]
-    for i in 0..std.num.min(a.tasks.len(), SHOWN) {
-        let t = a.tasks[i]
-        let icon = if t.blocked { s.red("x") } else if t.category == .Setup { s.yellow("!") } else { s.green(">") }
-        out.push("  $icon ${s.bold("#${t.order}")} ${t.action}${if t.blocked_by is .Some(by) { s.dim(" [blocked by $by]") } else { "" }}")
+    for t in a.tasks {
+        let icon = if t.category == .Setup { s.yellow("!") } else { s.green(">") }
+        out.push("  $icon ${s.bold("#${t.order + 1}")} ${t.action}")
         out.push("    ${s.dim(t.reason)}")
         out.push("    ${s.dim("$ ${t.command}")}")
     }
-    if a.tasks.len() > SHOWN { out.push(s.dim("  ... and ${a.tasks.len() - SHOWN} more")) }
     out.push("")
     out
 }

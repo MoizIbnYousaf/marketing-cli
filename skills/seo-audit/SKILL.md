@@ -1,6 +1,6 @@
 ---
 name: seo-audit
-description: "Find out why a site does not show up in Google or lost visitors, and what to repair first on the technical side: crawling, indexing, site architecture, internal linking, redirects, schema markup. Answers: why isn't this site ranking, why did traffic drop, and which technical fix comes first? For AI answers, see ai-seo. For writing articles, see seo-content. For which searches to go after, see keyword-research."
+description: "Diagnose why a site fails to rank or lost organic traffic and prioritize technical fixes: crawling, indexing, architecture, links, redirects, and schema. For AI answers, see ai-seo. For keywords/pages, see seo-content."
 category: seo
 tier: nice-to-have
 reads:
@@ -109,10 +109,8 @@ After the yes, `mktg grow move <its id>` begins it. Fix in the code when you hav
 
 ## Next
 
-- `seo-content` for pages that are missing or thin, `seo-machine` for many of one kind.
+- `seo-content` for keyword research (`brand/keyword-plan.md`), missing or thin pages, competitor comparison pages, and multi-page SEO roadmaps.
 - `off-page-seo` when the site is sound and nobody links to it.
-- `keyword-research` when there is no plan for which searches to go after.
 - `ai-seo` when AI apps do not name the product.
-- `competitor-alternatives` when the others have comparison pages and this site has none.
 - `page-cro` when people come and do nothing.
 - `openseo` for linking an external OpenSEO account when the person wants hosted OAuth or shared cloud trackers.

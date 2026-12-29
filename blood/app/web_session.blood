@@ -48,6 +48,9 @@ struct BrowserSession {
     vp_h: f32
     pointer_x: f32
     pointer_y: f32
+    last_stage_up_ns: u64 = 0u64
+    last_stage_up_x: f32 = 0.0
+    last_stage_up_y: f32 = 0.0
     ssr_dark: bool
     theme_locked: bool
 }
@@ -401,7 +404,7 @@ priv fn BrowserSession.render_view(
 }
 
 /// Applies one browser event (`init`, `resync`, `resize`, `theme`, `popstate`, `keydown`, `slot`) to `sess`.
-priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_ns: u64) {
+fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn, now_ns: u64) {
     sess.last_active_ns = now_ns
     if ev.kind == "resize" || ev.kind == "init" || ev.kind == "resync" {
         let w = if ev.w >= 320u64 && ev.w <= 8192u64 { ev.w.to_f32() } else { sess.vp_w }
@@ -480,9 +483,16 @@ priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn,
             sess.handoff = .None
             let x = cx.to_f32()
             let y = cy.to_f32()
+            // Prevent double-fire clicks: a browser mouse click on <button> emits StageDown -> StageUp -> CtrlClick
+            // in strict FIFO order. If StageUp already delivered the click at this control within 500ms, suppress the duplicate.
+            let recent_up = sess.last_stage_up_ns > 0u64 && now_ns >= sess.last_stage_up_ns && (now_ns - sess.last_stage_up_ns) <= 500_000_000u64
+            if recent_up && pointer_matches_control(sess.scene, id, sess.last_stage_up_x, sess.last_stage_up_y, x, y) {
+                sess.last_stage_up_ns = 0u64
+                return
+            }
+            sess.last_stage_up_ns = 0u64
             sess.pointer_x = x
             sess.pointer_y = y
-            let _ = id
             sess.studio.do_by_hand(mut sess.scene, .Move { x, y })
             sess.studio.do_by_hand(mut sess.scene, .Down { x, y })
             sess.studio.do_by_hand(mut sess.scene, .Up { x, y })
@@ -586,6 +596,9 @@ priv fn BrowserSession.apply_event(mut sess: BrowserSession, ev: BrowserEventIn,
             let (x, y) = (pe.x.to_f32(), pe.y.to_f32())
             sess.pointer_x = x
             sess.pointer_y = y
+            sess.last_stage_up_ns = now_ns
+            sess.last_stage_up_x = x
+            sess.last_stage_up_y = y
             sess.studio.do_by_hand(mut sess.scene, .Up { x, y })
             sess.studio.do_by_hand(mut sess.scene, .Tick { now_ns })
         }
@@ -738,18 +751,48 @@ priv fn commit_bwop_response(mut sess: BrowserSession, move next: web.View<WebMs
         .with_header("Cache-Control", "no-store")
 }
 
+priv fn escape_html_attr(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 16u64)
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == '&' { out.push_str("&amp;") }
+        else if b == '"' { out.push_str("&quot;") }
+        else if b == '\'' { out.push_str("&#39;") }
+        else if b == '<' { out.push_str("&lt;") }
+        else if b == '>' { out.push_str("&gt;") }
+        else if b < 32u8 || b == 127u8 { continue }
+        else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn pointer_matches_control(scene: ui.Scene<Msg>, id: u64, ux: f32, uy: f32, cx: f32, cy: f32) -> bool {
+    let hit_cap = std.num.max<u64>(std.num.max<u64>(scene.slab.v.decl.len(), scene.slab.shown.ghost_cap), 64u64)
+    let mirror = ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(hit_cap), runs: [], quads: [] }
+    scene.project_controls(mut mirror)
+    for hit in mirror.hits {
+        if hit.id.bits == id && hit.at.w > 0.0 && hit.at.h > 0.0 {
+            if ux >= hit.at.x - 2.0 && ux <= hit.at.x + hit.at.w + 2.0 && uy >= hit.at.y - 2.0 && uy <= hit.at.y + hit.at.h + 2.0 {
+                return true
+            }
+        }
+    }
+    std.f32.abs(ux - cx) <= 48.0 && std.f32.abs(uy - cy) <= 32.0
+}
+
 priv fn render_ssr_document(sid: str, path: str, body_html: str, dark: bool) -> str {
     let head = web.Head.new("Marketing Studio")
     head.strict_csp = true
     head.view_transitions = false
     head.style(studio_web_css())
+    let safe_state = escape_html_attr("$sid|$path")
     let doc = web.Document {
         lang: "en",
         html_class: "",
         body_class: "",
         body_style: if dark { "background:#0b0c0e;" } else { "background:#f4f5f7;" },
         head: move head,
-        body_html: "<div id=\"studio-root\" data-bw-island=\"studio\" data-bw-src=\"/ui/studio-bridge.wasm\" data-bw-on=\"load\" data-bw-state=\"$sid|$path\">$body_html</div>",
+        body_html: "<div id=\"studio-root\" data-bw-island=\"studio\" data-bw-src=\"/ui/studio-bridge.wasm\" data-bw-on=\"load\" data-bw-state=\"$safe_state\">$body_html</div>",
         tier: .Wasm,
         has_holes: false,
         islands: ["/ui/studio-bridge.wasm"],

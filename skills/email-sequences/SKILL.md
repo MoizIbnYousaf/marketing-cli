@@ -1,6 +1,6 @@
 ---
 name: email-sequences
-description: "Write emails that go out by themselves after something happens: a sign-up, a first purchase, a trial that ends, a launch, or a long silence. Plans who gets which one, when, and when it stops, and writes every email. Answers: what does somebody need from us next, and what ends the series? For sending with Resend from code, see send-email. For regular issues, see newsletter. For people who cancel or whose card fails, see churn-prevention."
+description: "Design and write automated email sequences (welcome, onboarding, launch, nurture, win-back) and recurring newsletters (cadence, templates, issues, list growth). For Resend code sends, see send-email. For churn, see churn-prevention."
 category: distribution
 tier: must-have
 reads:
@@ -9,6 +9,7 @@ reads:
   - brand/positioning.md
 writes:
   - marketing/emails/{sequence-name}/
+  - marketing/newsletter/
 depends-on:
   - brand-voice
   - audience-research
@@ -22,8 +23,9 @@ A series of emails helps somebody through one change: from "I signed up" to "it 
 ## On Activation
 
 1. `mktg run email-sequences --with-context --json` gives the voice, the audience, the claim, and a `brief` when the series is a move the person agreed to.
-2. **What do people get today?** Look in `marketing/emails/`, then ask for the emails that go out already, also the ones their shop or app sends by itself. Two series that reach one person on the same day are the usual reason for complaints.
-3. Ask, in one message, what you cannot find: what starts it, what the reader should have done at the end, what holds people back, and which service sends their mail.
+2. **Choose the mode:** automated trigger-based emails follow the Sequence workflow below; recurring editorial issues (Substack, beehiiv, Kit, Ghost, or own list) go straight to [Recurring Newsletter Mode](#recurring-newsletter-mode).
+3. **What do people get today?** Look in `marketing/emails/` (or `marketing/newsletter/`), then ask for the emails that go out already, also the ones their shop or app sends by itself. Two series that reach one person on the same day are the usual reason for complaints.
+4. Ask, in one message, what you cannot find: what starts it, what the reader should have done at the end, what holds people back, and which service sends their mail.
 
 ## Plan it first
 
@@ -127,6 +129,19 @@ Single words such as "free" are seldom the reason.
 
 Look after two weeks, or after a hundred people: how many reached the goal, at which email do they leave the list, what do they answer? Change one email at a time, the weakest first. Keep what holds with `mktg brand append-learning --input '{...}'`.
 
+## Recurring Newsletter Mode
+
+**Trigger:** "start a newsletter", "what should the next issue be about", "write this week's newsletter", "how often should the newsletter go out", "get more subscribers", "nobody opens our newsletter"
+
+Most small newsletters die around issue 6 because every issue starts from scratch. Fix the parts once, pull material from the week's real work, and never invent founder stories or numbers (ask or insert `[NEED: ...]`). Read `marketing/newsletter/strategy.md`, `template.md`, and the last 3 issues with their numbers first.
+
+1. **Define (`marketing/newsletter/strategy.md`):** Test one sentence naming the reader, day, value, and length (if a competitor could send the same sentence, sharpen what only this owner sees; push back honestly when 4 good emails a year beat a dead weekly). Pick one kind: **Notes from the shop** (one work story + outcome), **One lesson** (one question answered in full), **Picked for you** (3 to 5 links with real opinions), or **What is new** (product changes + how to use them). For ESP choice (Substack, beehiiv, Kit, Ghost), check live pricing before quoting and confirm the owner can export the list.
+2. **Fixed template (`marketing/newsletter/template.md`):** At most 3 recurring parts in fixed order: **the one thing**, **one small recurring slot** (number, reader question, or mistake of the week), and **one line on what we sell** when there is news. See [references/issue-example.md](references/issue-example.md) for a full template and issue.
+3. **Write an issue (`marketing/newsletter/issues/<date>-<slug>.md`):** Collect material from customer questions, `marketing/content/`, `mktg status --json`, and replies to the last issue. Pitch 3 candidates (1 sentence each), save the other two in `strategy.md` as backlog, write the chosen one starting in the middle with "I" (no "Welcome to issue 12"), write 5 concrete subject lines last + non-repeating preview, run `mktg lint copy`, verify every link, and send a phone test before asking the owner's yes to send. Include YAML frontmatter (`issue`, `subject`, `preview`, `send`, `status: draft`).
+4. **Cadence:** Write 4 issues before launching. Weekly builds habit fastest; biweekly fits most solo owners; monthly works when each issue is worth keeping. A slower rhythm that holds beats a faster one that breaks.
+5. **Grow the list (in order):** (a) ask the first 50 known customers/contacts by name, (b) build a signup page showing one real issue + cadence + unsubscribe, (c) ask at articles, receipts, counter, and email signature, (d) swap mentions with 3 peer newsletters (owner sends), (e) offer a `lead-magnet`, (f) atomize issues into posts via `social-campaign`. **Consent guardrail:** never import customers or business cards without explicit opt-in (keep date and source), and include one-click unsubscribe plus the sender's postal address in every issue.
+6. **Diagnose engagement:** Open rates are directional only (mail apps auto-load images); judge clicks, replies, and unsubscribes against your own last 10 issues. Sudden drop across everyone -> spam check (`send-email`); slow decay -> prune 6-month silent readers after one confirmation ask; opened not read -> subject mismatch or buried point; read with no replies -> missing or too many questions; unsubscribe spike -> unusual pitch or off-promise topic. With keys configured, `mktg tool kit broadcasts list` and `mktg tool beehiiv posts list` read past sends; log patterns with `mktg brand append-learning`.
+
 ## Anti-Patterns
 
 - **Seven emails because a template has seven.** Every one that is not needed costs readers for the next.
@@ -134,5 +149,6 @@ Look after two weeks, or after a hundred people: how many reached the goal, at w
 - **A series nobody stops.** The buyer who is still courted feels like a number.
 - **Pretended closeness.** `I was just thinking about you, {{first_name}}` is read as what it is.
 - **Personal fields without a stand-in.** `Hi ,` goes out to everybody who gave no name.
+- **Newsletter traps:** company-news openings ("We are excited to announce"), bare link summaries without opinion, five topics in one issue, apologizing for a missed week, or invented weekly stories.
 
-Next: `direct-response-copy` writes a single email or the page behind the link, `lead-magnet` makes what a welcome series delivers, `newsletter` takes over when it ends, `launch-strategy` holds the dates of a launch.
+Next: `direct-response-copy` writes a single email or the page behind the link, `lead-magnet` makes what a welcome series delivers, `social-campaign` turns issues into posts, `startup-launcher` holds the dates of a launch.

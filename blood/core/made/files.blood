@@ -141,10 +141,14 @@ priv fn text_of(bytes: [u8]) -> str { ground.text.without_start(std.text.from_ut
 priv fn mark(what: [u8]) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(what)[0..16].clone() }
 const MOST_MARKED: u64 = 16_000_000
 /// Changes with what is in the file. One that is only saved again keeps its mark: programs that build a site write every
-/// file each time. A large one goes by its time.
+/// file each time. Files larger than 16 MB hash their size-mtime stamp into a 16-hex mark without reading 16 MB.
 priv fn mark_of(root: str, at: core.inside.At) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
-    let (bytes, there) = read(root, at, MOST_MARKED)?
-    .Some(if there.len > MOST_MARKED { stamp(there) } else { mark(bytes) })
+    let .Some(o) = core.inside.open(root, at) catch { core.inside.No { .. } => return .None, std.sys.IoError { .. } => return .None } else { return .None }
+    defer o.close()
+    if !(o.there.kind is .File) { return .None }
+    if o.there.len > MOST_MARKED { return .Some(mark(std.bytes.of_str(stamp(o.there)))) }
+    let bytes = o.part(0, o.there.len) catch { std.sys.IoError { .. } => return .None }
+    .Some(mark(bytes))
 }
 
 /// "day-4-winter-hours" is "Day 4 winter hours".

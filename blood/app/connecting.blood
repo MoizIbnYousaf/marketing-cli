@@ -64,13 +64,23 @@ pub fn Studio.connect(mut s: Studio, place: str, how: SignInAs, mut cmds: ui.Cmd
     s.do_once(if way is .Some(w) && w.sign_in == "app" { .ConnectBy { place: place.clone(), values: [] } } else { .Connect { place: place.clone(), how: how.clone() } })
 }
 
+/// Current standing auto-post limit for `platform` (`0` when set to "Ask me each time").
+priv fn Studio.rule_per_day(s: Studio, platform: str) -> u64 {
+    for r in s.home.rules {
+        if r.platform == platform { return r.per_day ?? 0 }
+    }
+    0
+}
+
 pub fn Studio.on_connect(mut s: Studio, what: ConnectMsg, mut cmds: ui.Cmds<Msg>) {
     match what {
         .Close => { s.signing = .None; s.forget_keys() }
         .Free { platform, is_free } => { let _ = s.far.insert(platform.clone(), is_free) }
         .SaveFar { platform } => {
-            let is_free = s.far.lookup(platform) ?? false
-            let most = if is_free { ground.text.count((s.typed.lookup(most_field(platform)) ?? "$SOME_A_DAY").trim()) ?? 0 } else { 0 }
+            let current = s.rule_per_day(platform)
+            let is_free = s.far.lookup(platform) ?? (current > 0)
+            let fallback = if current > 0 { "$current" } else { "$SOME_A_DAY" }
+            let most = if is_free { ground.text.count((s.typed.lookup(most_field(platform)) ?? fallback).trim()) ?? 0 } else { 0 }
             if is_free && most == 0 { s.tell("Type a whole number, such as $SOME_A_DAY.", .None, true) } else { s.do_once(.Rule { platform: platform.clone(), per_day: most }) }
         }
         .Pick { command } => if s.signing is .Some(at) { let place = at.place.clone(); s.connect(place, how_in(command, at.row), mut cmds) }

@@ -75,7 +75,7 @@ priv fn prompt(c: mktg.call.Call) -> mktg.output.Done needs { ground.programs.Fa
     }
 
     let from = std.sys.Clock.now()
-    let ran = ground.programs.led(cmd[0], cmd[1..cmd.len()], about.timeout_ms, c.shared.cwd, ground.programs.env_of(std.sys.Env.snapshot()))
+    let ran = ground.programs.led(cmd[0], cmd[1..cmd.len()], about.timeout_ms, c.shared.cwd, mktg.place.settings_of_programs())
     let duration_ms = (std.sys.Clock.now() - from + 500_000) / 1_000_000
     if ran.timed_out {
         fail core.Refusal {
@@ -109,7 +109,7 @@ priv fn printable(text: str, name: str) fails { core.Refusal } {
 
 /// One that never answers is "unknown".
 priv fn version_of(program: str) -> str needs { std.sys.Env, std.sys.Process } {
-    let ran = ground.programs.run(program, ["--version"], 10_000, .Some(ground.programs.env_of(std.sys.Env.snapshot())))
+    let ran = ground.programs.run(program, ["--version"], 10_000, .Some(mktg.place.settings_of_programs()))
     let line = ground.text.trim(ran.out).split("\n").get_cloned(0) ?? ""
     if ran.code == .Some(0) && line != "" && ground.text.units(line) < 64 { line } else { "unknown" }
 }

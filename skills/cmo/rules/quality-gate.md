@@ -1,6 +1,6 @@
 # Quality Gate: Pre-Ship Pipeline & AI Slop Audit
 
-Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For a strategy document, use the `strategy-reviewer` persona: it tests the decision, not the prose.
+Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `lead-magnet`, `social-campaign`, `cmo` one-page briefs). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For a strategy document, use the `strategy-reviewer` persona: it tests the decision, not the prose.
 
 ## 4 Structural Anti-Slop Dimensions
 
@@ -44,9 +44,9 @@ Any "no" fails Gate 1 with one concrete rework note per failed item.
 |---|---|---|---|---|
 | Landing page (`direct-response-copy`) | Yes | Yes | Yes | If SEO |
 | Sales copy, cold email | Yes | Yes | Yes | - |
-| SEO article (`seo-content`), comparison (`competitor-alternatives`), `ai-seo` | Yes | Yes | Yes | Yes |
-| `email-sequences`, `newsletter`, `lead-magnet` | Yes | Yes | Yes | - |
-| Atomized social (`content-atomizer`) | - | Yes (batch) | Yes (batch) | - |
+| SEO article or comparison (`seo-content`), `ai-seo` | Yes | Yes | Yes | Yes |
+| `email-sequences` (sequences and newsletters), `lead-magnet` | Yes | Yes | Yes | - |
+| Atomized social (`social-campaign`) | - | Yes (batch) | Yes (batch) | - |
 | Research / strategy | - | - | - | - |
 | Visual assets | `brand-kit-playground` / `mktg ad check` | - | - | - |
 

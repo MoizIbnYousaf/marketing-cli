@@ -2,8 +2,6 @@
 /// step saves its answer and gives the step after it. The rules are [[core.growth]].
 namespace mktg.grow
 
-const START: str = "mktg start --json"
-
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
     let root = c.shared.cwd
     let .Some(name) = c.words.get_view(0) else { return stands(c, root)? }
@@ -32,15 +30,12 @@ priv fn stands(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.sh
     // The pages are copies of what was just read. Where they cannot be written, the answer is no less true.
     if !c.shared.dry { let _ = (try core.growth.refresh(root, today)).ok() }
     let view = g.view(today)
-    // Without a goal, a project that is not set up goes on with the set-up: it suggests one, so nobody is asked for it.
-    if g.goal is .None && view.next.step == "goal" {
-        let setup = core.start.step(root, mktg.place.home())
-        if setup.open {
-            view.next = .{ step: "goal", who: "agent", say: "Next: ${setup.short}.", how: ["Go on with the set-up. It suggests a goal"], skills: .Some(["marketing-setup"]), command: .Some(START) }
-            return .{ json: std.json.encode(view), help: [START], display: if c.shared.json { .None } else { .Some("Tell your agent: set up the marketing.") } }
-        }
+    let steps = core.areas.next_steps(root, mktg.place.home(), .Some("plan"))
+    if steps.get_cloned(0) is .Some(top) && top.area != "plan" {
+        view.next = .{ step: top.area.clone(), who: if top.who == "person" { "owner" } else { "agent" }, say: top.ask.clone(), how: [top.why.clone()], skills: .Some([top.skill.clone()]), command: .Some(top.how.clone()) }
+        return .{ json: std.json.encode(view), help: [top.how], display: if c.shared.json { .None } else { .Some("${top.ask}\n${top.why}") } }
     }
-    let next: Vec<str> = [view.next.command.clone() ?? "mktg grow --json"]
+    let next: Vec<str> = if steps.get_cloned(0) is .Some(top) { [top.how] } else { [view.next.command.clone() ?? "mktg grow --json"] }
     if c.shared.json { .{ json: std.json.encode(view), help: next } } else { .{ json: std.json.encode(view), display: .Some(on_screen(g, today, c.shared)) } }
 }
 

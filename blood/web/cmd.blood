@@ -53,6 +53,15 @@ pub fn Cmds.fetch_req<Msg>(mut c: Cmds<Msg>, req_id: u32, method: str, url: str,
     c.push_host_str(CMD_FETCH, req_id, payload)
 }
 
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub fn Header.new(name: str, value: str) -> Header {
+    Header { name: name.clone(), value: value.clone() }
+}
+
 /// HTTP request for `Cmds.fetch`. Replies arrive as `HostEvent.FetchOk` / `FetchErr`.
 pub struct FetchReq {
     pub method: str

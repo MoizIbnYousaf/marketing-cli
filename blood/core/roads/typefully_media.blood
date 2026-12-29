@@ -13,10 +13,14 @@ const LOOKS: u64 = 40
 pub struct Ready { pub path: str, pub name: str, pub sum: str }
 pub struct No { pub why: str }
 
-/// Looks at a file without asking anybody. A path in the project may not lead out of it. A whole path is taken as it is.
+/// Looks at a file without asking anybody. Every media path must stay strictly inside the project root (no absolute paths,
+/// no `..`, no symlinks escaping the project).
 pub fn ready(root: str, given: str) -> Ready needs { ground.files.Turns } fails { No } {
-    let path = if given.starts_with("/") { std.path.normalize(given) } else { ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail No { why: "Invalid media path '$given': $why" } } }
-    let found = ground.files.open(path) catch { std.sys.IoError { kind, .. } => fail No { why: "Media file not readable '$given': ${core.disk.why(kind)}" } }
+    let path = ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail No { why: "Invalid media path '$given': $why" } }
+    let found = ground.inside.open(root, given) catch {
+        ground.inside.Outside { why } => fail No { why: "Invalid media path '$given': $why" }
+        std.sys.IoError { kind, .. } => fail No { why: "Media file not readable '$given': ${core.disk.why(kind)}" }
+    }
     let .Some(o) = move found else { fail No { why: "Media file not readable '$given': there is no such file" } }
     defer o.close()
     if !(o.there.kind is .File) { fail No { why: "Media path is not a regular file: $given" } }

@@ -30,13 +30,38 @@ struct Owner { owner: str }
 @derive(std.Json)
 struct AskRoom { @std.Json(rename: "initializeUploadRequest") ask: Owner }
 
+/// Verifies an upload URL is a safe public HTTPS endpoint (or same local stub host when `api()` is loopback).
+priv fn is_safe_upload_url(to: str) -> bool needs { std.sys.Env } {
+    if !core.calls.is_safe(to) { return false }
+    if ground.web.local_http(to) {
+        let api_url = api()
+        if !ground.web.local_http(api_url) { return false }
+        let (.Ok(u), .Ok(au)) = (try std.url.parse(to), try std.url.parse(api_url)) else { return false }
+        return u.userinfo == "" && u.host == au.host && u.port == au.port
+    }
+    ground.web.https_url(to) && (try core.public.url(to)).is_ok()
+}
+
+/// Only send LinkedIn's Bearer token to LinkedIn-owned upload hosts (or the configured API stub host).
+priv fn is_linkedin_host(to: str) -> bool needs { std.sys.Env } {
+    let .Ok(u) = (try std.url.parse(to)) else { return false }
+    let host = std.text.ascii_lower_str(ground.text.without_end(u.host, "."))
+    if (try std.url.parse(api())) is .Ok(au) && std.text.ascii_lower_str(ground.text.without_end(au.host, ".")) == host { return true }
+    host == "api.linkedin.com" || host.ends_with(".linkedin.com") || host == "dms-uploads.licdn.com" || host.ends_with(".licdn.com")
+}
+
 /// Asks for a place, then puts the file there. `kind`: "image" or "document".
 fn file(a: core.accounts.Account, owner: str, m: core.sending.Media, kind: str) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
     let place = core.calls.Ask { url: "${api()}/rest/${kind}s?action=initializeUpload", headers: headers(a), send: .Json { value: ground.js.of(AskRoom { ask: Owner { owner: owner.clone() } }) } }.go()
     let there = core.shape.child(done(place)?.json, "value")
     let (to, urn) = (core.shape.said(there, "uploadUrl"), core.shape.said(there, kind))
-    if urn == "" || !core.calls.is_safe(to) { fail stopped(place) }
-    done(core.calls.Ask { method: "PUT", url: to, headers: [("Authorization", "Bearer ${a.key("token")}"), ("Content-Type", "application/octet-stream")], send: .File { path: m.path.clone(), at: 0, len: m.bytes }, timeout_ms: PART_MS }.go())?
+    if urn == "" || !is_safe_upload_url(to) { fail stopped(place) }
+    let put_headers: Vec<(str, str)> = if is_linkedin_host(to) {
+        [("Authorization", "Bearer ${a.key("token")}"), ("Content-Type", "application/octet-stream")]
+    } else {
+        [("Content-Type", "application/octet-stream")]
+    }
+    done(core.calls.Ask { method: "PUT", url: to, headers: put_headers, send: .File { path: m.path.clone(), at: 0, len: m.bytes }, timeout_ms: PART_MS }.go())?
     urn
 }
 
@@ -47,7 +72,7 @@ fn parts_in(there: std.json.Value, total: u64) -> Option<Vec<Part>> {
     for i in core.shape.list(there, "uploadInstructions") {
         if next >= total { break }
         let (to, .Some(first), .Some(last)) = (core.shape.said(i, "uploadUrl"), core.shape.number(i, "firstByte"), core.shape.number(i, "lastByte")) else { return .None }
-        if !core.calls.is_safe(to) || first != next.to_f64() || !(last >= first && last < 1.0e15) { return .None }
+        if !ground.web.https_url(to) || (try core.public.url(to)).is_err() || first != next.to_f64() || !(last >= first && last < 1.0e15) { return .None }
         // The range of the last part can go past the end of the file.
         let end = last.to_u64() + 1
         parts.push(Part { to, from: next, len: std.num.min(end, total) - next })

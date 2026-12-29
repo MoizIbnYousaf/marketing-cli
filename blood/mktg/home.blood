@@ -1,38 +1,26 @@
-/// `mktg` alone: where this project stands and what to run next. The list of commands is `mktg --help`.
+/// `mktg` alone: the one front door. Prints where things stand and at most three things to do next, from [[core.areas.today]].
 namespace mktg.home
 
-@derive(std.Copy, std.Json)
-struct Brand { populated: u64 = 0, total: u64 = 0 }
-
 @derive(std.Json)
-struct View { bin: str, description: str, cwd: str, version: str, health: str = "unknown", brand: Brand = .{}, skills: mktg.status.Skills = .{ installed: 0, total: 0 }, next: Option<str> = .None, help: Vec<str> }
-
-const DESCRIPTION: str = "Agent-native marketing playbook CLI"
-const IN_SETUP: [str; 4] = ["mktg start --json", "mktg doctor --json", "mktg list --json", "mktg --help"]
-const AFTER: [str; 5] = ["mktg cmo brief --json", "mktg grow --json", "mktg status --json", "mktg run <skill> --json", "mktg --help"]
-const HUMAN_IN_SETUP: [str; 4] = ["mktg start <your-site.com>", "mktg studio", "mktg doctor", "mktg --help"]
-const HUMAN_AFTER: [str; 5] = ["mktg studio", "mktg cmo brief", "mktg grow", "mktg status", "mktg --help"]
-
-/// Never a refusal: a project that cannot be read, or that is not there, has health "unknown".
-pub fn view(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process } {
-    let home = mktg.place.home()
-    let program = std.sys.Process.self_path() ?? "mktg"
-    let bare = View { bin: short(program, home), description: DESCRIPTION, cwd: short(s.cwd, home), version: mktg.inside.version(mktg.inside.files()), help: [h.clone() for h in AFTER] }
-    let v = bare.of(s.cwd, home) catch { core.Refusal { .. } => bare.clone() }
-    .{ json: std.json.encode(v), display: .Some(v.shown(s)) }
+struct View {
+    version: str
+    cwd: str
+    project: str
+    date: str
+    today: Vec<core.areas.TodayStep>
+    asked: Vec<core.areas.Asked>
+    areas: Vec<core.areas.Area>
 }
 
-priv fn View.of(bare: View, root: str, home: str) -> View needs { mktg.shell.Here } fails { core.Refusal } {
-    let v = bare.clone()
-    let skills = core.skills.of_package(mktg.place.Package.root())?
-    let project = core.assess.project(root)?
-    let setup = core.start.step(root, home)
-    v.health = std.json.encode(project.health).replace("\"", "")
-    v.brand = Brand { populated: project.count({ f => f.filled() }), total: project.files.len() }
-    v.skills = mktg.status.installed(skills, home)
-    v.next = .Some(if setup.open { mktg.init.TELL_YOUR_AGENT } else { core.growth.summary(root).say })
-    if setup.open { v.help = [h.clone() for h in IN_SETUP] }
-    v
+/// Never a refusal: unreadable files show up as broken areas with their repair step in `today`.
+pub fn view(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here } {
+    let home = mktg.place.home()
+    let b = core.areas.brief(s.cwd, home)
+    let v = View {
+        version: mktg.inside.version(mktg.inside.files()), cwd: short(s.cwd, home)
+        project: b.project.clone(), date: b.date.clone(), today: b.today.clone(), asked: b.asked.clone(), areas: b.areas.clone()
+    }
+    .{ json: std.json.encode(v), display: .Some(shown(v, b, s)) }
 }
 
 /// The person's own folder is `~`, so what is printed names nobody.
@@ -40,18 +28,40 @@ priv fn short(path: str, home: str) -> str {
     if home != "" && (path == home || path.starts_with("$home/")) { "~${path[home.len()..path.len()]}" } else { path.clone() }
 }
 
-priv fn View.shown(v: View, s: mktg.call.Shared) -> str {
-    let health = match v.health { "ready" => s.green("\u{2713} ready"), "incomplete" => s.yellow("! incomplete"), "needs-setup" => s.red("\u{2717} needs-setup"), _ => s.dim("\u{25cb} unknown") }
-    let out: Vec<str> = [
-        "${s.bold("mktg v${v.version}")} ${s.dim("-")} ${v.description}", "  ${s.dim("bin")}     ${v.bin}", "  ${s.dim("cwd")}     ${v.cwd}", "  ${s.dim("health")}  $health"
-        "  ${s.dim("brand")}   ${v.brand.populated}/${v.brand.total} populated", "  ${s.dim("skills")}  ${v.skills.installed}/${v.skills.total} installed"
-    ]
-    if v.next is .Some(next) { out.push("\n  $next") }
-    out.push("\n${s.dim("Next:")}")
-    let hints: Vec<str> = if v.help.contains("mktg start --json") { [h.clone() for h in HUMAN_IN_SETUP] } else { [h.clone() for h in HUMAN_AFTER] }
-    for h in hints { out.push("  $h") }
-    out.push("\n${s.dim("Run 'mktg --help' for the full command list.")}")
+priv fn shown(v: View, b: core.areas.Brief, s: mktg.call.Shared) -> str {
+    let out: Vec<str> = ["${s.bold("mktg v${v.version}")} ${s.dim("-")} ${v.project} ${s.dim("(${v.cwd})")}", ""]
+    out.push(render_brief(b, s, false))
+    out.push("")
+    out.push(s.dim("Run 'mktg --help' for all commands."))
     std.text.join(out, "\n")
+}
+
+/// Plain-text summary of a [[core.areas.Brief]], shared by bare `mktg` and `mktg cmo brief`.
+pub fn render_brief(b: core.areas.Brief, s: mktg.call.Shared, show_all_areas: bool) -> str {
+    let lines: Vec<str> = [s.bold("  Today")]
+    if b.today.len() == 0 { lines.push("  Nothing needs doing.") }
+    for i in 0..b.today.len() {
+        let step = b.today[i].clone()
+        lines.push("  ${i + 1}. ${step.ask} ${s.dim(if step.who == "person" { "you" } else { "the CMO" })}")
+        lines.push("     ${step.why}${if step.cost is .Some(cost) { ". $cost" } else { "" }}")
+    }
+    for (title, passed_on) in [("You asked for", false), ("Agents passed this on for you", true)] {
+        let some: Vec<core.areas.Asked> = [a.clone() for a in b.asked if (a.passed_on_by is .Some(_)) == passed_on]
+        if some.len() > 0 { lines.append_move(["", s.bold("  $title")]) }
+        for a in some {
+            let about = if a.about is .Some(p) { mktg.cmo.pointed(p.label, p.made, s) } else { "" }
+            let says = if a.passed_on_by is .Some(who) { s.dim(" $who says so") } else { "" }
+            lines.push("  ${a.text}$about${mktg.cmo.beside(a.on_its_way is .Some(_), a.pictures, s)}$says${if a.begun_by is .Some(who) { s.dim(" $who began") } else { "" }}")
+        }
+    }
+    let shown_areas: Vec<core.areas.Area> = if show_all_areas { b.areas.clone() } else { [a.clone() for a in b.areas if a.state != .Empty] }
+    lines.append_move(["", s.bold(if show_all_areas { "  Everything" } else { "  Where things stand" })])
+    if shown_areas.is_empty() { lines.push("  Nothing set up yet.") }
+    for a in shown_areas {
+        let no = if a.not_for_us is .Some(no) { s.dim(" You said no${if no.why == "" { "" } else { ": ${no.why}" }}") } else { "" }
+        lines.push("  ${a.area}${" ".repeat(12 - std.num.min(12, a.area.len()))} ${a.now}$no")
+    }
+    std.text.join(lines, "\n")
 }
 
 test "what is printed names nobody" {

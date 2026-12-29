@@ -74,6 +74,11 @@ priv fn after(done: core.notebook.Noted) -> mktg.output.Done { of(std.json.encod
 
 priv fn stands(c: mktg.call.Call, root: str, home: str) -> mktg.output.Done needs { mktg.shell.Here } {
     let now = core.notebook.read_now(root, home, !c.shared.dry)
-    let display: Option<str> = if c.shared.json { .None } else if now.notebook is .Some(v) { .Some(v.drawn(.Terminal, now.looking)) } else { now.say.clone() }
-    .{ json: std.json.encode(now), display }
+    let steps = core.areas.next_steps(root, home, .Some("notebook"))
+    let help: Vec<str> = [s.how.clone() for s in steps]
+    let display: Option<str> = if c.shared.json { .None }
+        else if now.notebook is .Some(v) { .Some(v.drawn(.Terminal, now.looking)) }
+        else if steps.get_view(0) is .Some(s) { .Some("${s.ask}\n${s.why}") }
+        else { now.say.clone() }
+    .{ json: std.json.encode(now), display, help }
 }

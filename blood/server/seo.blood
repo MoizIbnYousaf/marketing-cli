@@ -331,7 +331,7 @@ pub fn opportunities(a: server.asked.Asked) -> http.Response needs { Buys } fail
     let gsc_truncated = false
     let used_live = false
     if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-        if (try core.seo.gsc_search_analytics_pages(creds, start, end, limit)).ok() is .Some(res) {
+        if (try core.seo.gsc_search_analytics_pages(creds, start, end, limit, a.dry)).ok() is .Some(res) {
             gsc_pages = res.rows
             gsc_truncated = res.truncated
             used_live = true
@@ -344,9 +344,9 @@ pub fn opportunities(a: server.asked.Asked) -> http.Response needs { Buys } fail
         let .Some(prov) = core.seo.parse_analytics_provider(pname) else {
             fail core.invalid("Unknown analytics provider \"$pname\"", ["Use one of: ga4, plausible, posthog, umami"])
         }
-        .Some(core.seo.fetch_organic_analytics(prov, root, start, end, limit) catch { r => fail no(r) })
+        .Some(core.seo.fetch_organic_analytics(prov, root, start, end, limit, a.dry) catch { r => fail no(r) })
     } else {
-        (try core.seo.fetch_configured_analytics(root, start, end, limit)).ok() ?? .None
+        (try core.seo.fetch_configured_analytics(root, start, end, limit, a.dry)).ok() ?? .None
     }
     if analytics_res is .Some(ar) {
         analytics_pages = ar.landing_pages
@@ -377,7 +377,7 @@ pub fn cannibal(a: server.asked.Asked) -> http.Response needs { Buys } fails { c
     }
     let qp_rows: Vec<core.seo.GscQueryPageRow> = []
     if (core.seo.discover_gsc_credentials(root) catch { core.Refusal { .. } => .None }) is .Some(creds) {
-        if (try core.seo.gsc_search_analytics_query_pages(creds, start, end, 1_000)).ok() is .Some(res) {
+        if (try core.seo.gsc_search_analytics_query_pages(creds, start, end, 1_000, a.dry)).ok() is .Some(res) {
             qp_rows = res.rows
         }
     }
@@ -402,7 +402,9 @@ struct LocalStatusOut { grids: Vec<LocalGridEntry> }
 struct LocalGridPreview { config: core.seo.LocalGridConfig, zoom: u64, points: Vec<core.seo.LocalGridCoord>, latest_scan: Option<core.seo.LocalGridScan> = .None }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct LocalRunDry { dry_run: bool = true, id: str, keyword: str, grid_size: u64, total_points: u64, zoom: u64 }
+struct LocalRunDry { dry_run: bool = true, id: str, keyword: str, grid_size: u64, total_points: u64, zoom: u64, estimated_max_usd: f64 = 0.0 }
+/// Conservative upper-bound cost per DataForSEO Google Maps Live Advanced SERP call (USD).
+pub const LOCAL_MAPS_POINT_USD: f64 = 0.006
 @derive(std.Json)
 struct LocalRemoved { id: str, removed: bool }
 
@@ -462,21 +464,41 @@ pub fn local(a: server.asked.Asked) -> http.Response needs { Buys } fails { core
             core.seo.validate_local_grid_config(cfg) catch { r => fail no(r) }
             let zoom = core.seo.local_grid_zoom(cfg.center_lat, cfg.radius_km)
             let total_points = cfg.grid_size * cfg.grid_size
+            let max_usd = core.money.clean(total_points.to_f64() * LOCAL_MAPS_POINT_USD)
             if a.dry {
-                return a.shown(std.json.encode(LocalRunDry { id: cfg.id, keyword: cfg.keyword, grid_size: cfg.grid_size, total_points, zoom }))?
+                return a.shown(std.json.encode(LocalRunDry { id: cfg.id, keyword: cfg.keyword, grid_size: cfg.grid_size, total_points, zoom, estimated_max_usd: max_usd }))?
             }
+            a.only_the_person("run a paid local geo-grid scan ($total_points DataForSEO Maps calls, up to ${core.money.amount(max_usd, .Usd)})", core.pass_on("seo.local"))?
             let raw_key = ground.text.trim(core.sources.Settings.of("DATAFORSEO_API_KEY")?)
             if raw_key == "" {
                 fail core.Refusal { code: "CONFLICT", exit: 2, message: "DATAFORSEO_API_KEY is required to run a live local geo-grid scan", fixes: ["Set DATAFORSEO_API_KEY in Sources or project .env"] }
             }
+            let who = core.spending.Who { id: "dataforseo", name: "DataForSEO", unit: .Usd }
+            let same = "seo.local:${cfg.id}:${cfg.keyword}:${cfg.grid_size}"
+            let hold_id = match core.spending.hold(who, "local_grid", max_usd, same) catch { r => fail no(r) } {
+                .Id(id) | .Again(id) => id
+                .No(why) => fail core.Refusal { code: "CONFLICT", exit: 2, message: why, fixes: [core.spending.SET_A_LIMIT.clone()] }
+            }
             let base = core.sources.Settings.of("DATAFORSEO_BASE_URL")?
             let base_opt: Option<str> = if ground.text.trim(base) == "" { .None } else { .Some(base) }
-            let scan = core.seo.run_local_grid_scan(cfg, std.Redacted.new<str>(raw_key), base_opt) catch { r => fail no(r) }
-            let _saved_cfg = core.seo.save_local_grid_config(root, cfg, false) catch { r => fail no(r) }
-            let _saved_scan = core.seo.save_local_grid_scan(root, scan, false) catch { r => fail no(r) }
-            log_research(.{ kind: "local", target: cfg.keyword.clone(), market: cfg.language_code.clone(), summary_json: "{\"points\":$total_points,\"found\":${scan.summary.found}}" })
-            changed()
-            a.changed(200, std.json.encode(scan))?
+            let ran = try core.seo.run_local_grid_scan(cfg, std.Redacted.new<str>(raw_key), base_opt)
+            let cost_cents = std.f64.round(max_usd * 100.0).to_i64()
+            match ran {
+                .Ok(scan) => {
+                    let _settled = (try core.spending.settle(hold_id, "dataforseo", "local_grid", max_usd)).ok()
+                    let _saved_cfg = core.seo.save_local_grid_config(root, cfg, false) catch { r => fail no(r) }
+                    let _saved_scan = core.seo.save_local_grid_scan(root, scan, false) catch { r => fail no(r) }
+                    log_research(.{ kind: "local", target: cfg.keyword.clone(), market: cfg.language_code.clone(), summary_json: "{\"points\":$total_points,\"found\":${scan.summary.found}}", cost_cents })
+                    changed()
+                    a.changed(200, std.json.encode(scan))?
+                }
+                .Err(r) => {
+                    // Preserve the hold as spent unless we failed before reaching upstream (e.g. invalid input).
+                    let settled_usd = if r.code == "INVALID_ARGS" { 0.0 } else { max_usd }
+                    let _settled = (try core.spending.settle(hold_id, "dataforseo", "local_grid", settled_usd)).ok()
+                    fail no(r)
+                }
+            }
         }
         _ => fail core.invalid("Unknown local action \"$action\"", ["Use one of: status, grid, save, remove, run"])
     }

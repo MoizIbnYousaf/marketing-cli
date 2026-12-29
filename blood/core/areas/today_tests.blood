@@ -1,6 +1,6 @@
 namespace core.areas
 
-const NAMES: [str; 10] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors"]
+const NAMES: [str; 11] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors", "teardown"]
 
 priv fn step(area: str, i: u64, is_theirs: bool) -> AreaStep { if is_theirs { for_person("$area.$i", "Ask $area $i?", "") } else { for_cmo("$area.$i", "Do $area $i", "") } }
 priv fn area(name: str, state: State, move next: Vec<AreaStep>) -> Area { .{ area: name.clone(), state, now: "", next, more: "", skill: "" } }
@@ -74,7 +74,7 @@ test "the brief of an empty folder says how to begin, and leaves the folder as i
         defer std.r#test.TempDir.close_quiet(move tmp)
         let b = brief(tmp.path(), tmp.path())
         assert b.today.len() == 1 && b.today[0].how == "mktg start --json" && b.today[0].who == "person"
-        assert b.areas.len() == 10 && !b.areas.view_of().any({ a => a.state != .Empty || a.next.len() > 0 }) && b.asked.len() == 0
+        assert b.areas.len() == 11 && !b.areas.view_of().any({ a => a.state != .Empty || a.next.len() > 0 }) && b.asked.len() == 0
         assert std.sys.Fs.list(tmp.path())?.len() == 0
         // A file that nobody can read is said by the part it belongs to, and breaks no other.
         ground.files.write_whole("${tmp.path()}/marketing/growth.json", "{\"version\":")?
@@ -97,5 +97,31 @@ test "a sign-in of this project that ends is the person's to repeat, and one tha
             assert a.next.len() == (if state == .Good { 0 } else { 1 })
             if state == .NeedsPerson { assert a.next[0].mends == .Some(true) && a.next[0].who == "person" }
         }
+    }
+}
+
+test "teardown is folded into core.areas.today and next_steps serves both project and area views" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("today-teardown")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all("$root/shop")?
+        std.sys.Fs.make_dir_all(home)?
+        let shop = "$root/shop"
+
+        // Setup completed via existing Studio post so teardown ranks directly in today.
+        let db = core.tables.file(shop)
+        provide { core.tables.Kept(db), core.Live.Nobody } {
+            let _ = core.sql.run("INSERT INTO posts (title, status, due_at, agent, created_at, updated_at) VALUES ('Launch note', 'posted', '2026-01-01T12:00:00Z', 'cmo', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z')", [])?
+        }
+        ground.files.write_whole("$shop/teardowns/like-yours.json", "{\"version\":1,\"at\":\"2026-12-01\",\"you\":{\"brand\":\"Harbor\",\"what\":\"Berths\",\"for\":\"Sailors\",\"url\":null,\"say\":null,\"picture\":null},\"question\":\"best berth app\",\"country\":\"US\",\"looked\":[{\"brand\":\"Breadbox\",\"domain\":\"breadbox.example\",\"note\":\"kept\"}],\"keep\":[{\"brand\":\"Breadbox\",\"domain\":\"breadbox.example\",\"place\":\"step ahead\",\"why\":\"Same buyers\",\"url\":\"https://breadbox.example\",\"search\":null}]}")?
+
+        let td = core.teardown.area(shop, home)?
+        assert td.area == "teardown" && td.state == .Work && td.next.len() == 1
+        assert td.next[0].how == "mktg teardown plan breadbox.example --json"
+
+        let scoped = next_steps(shop, home, .Some("teardown"))
+        assert scoped.len() == 1 && scoped[0].area == "teardown" && scoped[0].how == "mktg teardown plan breadbox.example --json"
     }
 }

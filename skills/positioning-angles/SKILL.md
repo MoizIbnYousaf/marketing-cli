@@ -1,6 +1,6 @@
 ---
 name: positioning-angles
-description: "Find the one thing to say that makes a buyer pick us over the others, or over doing nothing. Gives three to five different angles with proof and a first headline, recommends one, and writes brand/positioning.md. Use for: what makes us different, why should anyone pick us, why is this not selling, find our angle, our pitch in one line, value proposition. For who the buyer is, see audience-research. For price and offer, see pricing-strategy. For the finished page, see direct-response-copy."
+description: "Develop differentiated positioning angles with proof and headlines, recommend one, and write brand/positioning.md. Use for: value prop, what makes us different. For buyers, see audience-research. For copy, see direct-response-copy."
 ---
 
 # Positioning and angles

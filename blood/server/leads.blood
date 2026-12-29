@@ -80,6 +80,7 @@ pub layer Jobs.Kept: Jobs {
 bundle Asks = { Jobs, core.World, core.sources.Asks, server.live.Shows }
 
 pub fn find(a: server.asked.Asked) -> http.Response needs { Asks } fails { core.Refusal } {
+    if !a.dry { a.only_the_person("find companies using paid sources", core.pass_on("leads.find"))? }
     let who = by(a)?
     let begun = core.leads.begin_find(core.Place.root(), a.input(), who, a.dry) catch { r => fail no(r) }
     let answer = answered(a, ground.js.of(begun))?
@@ -87,6 +88,7 @@ pub fn find(a: server.asked.Asked) -> http.Response needs { Asks } fails { core.
     answer
 }
 pub fn fill(a: server.asked.Asked) -> http.Response needs { Asks } fails { core.Refusal } {
+    if !a.dry { a.only_the_person("fill missing company facts using paid sources", core.pass_on("leads.fill"))? }
     let who = by(a)?
     let (begun, work) = core.leads.begin_fill(core.Place.root(), a.input(), who, a.dry) catch { r => fail no(r) }
     let answer = answered(a, ground.js.of(begun))?

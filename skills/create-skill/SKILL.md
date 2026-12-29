@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: "Turn a marketing job you keep repeating into a skill of your own, or add one to marketing-cli: write it, register it, and test it with an agent that has never seen it. Use for: make a skill for this, save how we do this, extend the playbook. Answers: should this become a skill or stay a one-off prompt? For running a job on a schedule, see marketing-loops. Not for general software coding skills."
+description: "Turn a recurring marketing workflow into a marketing-cli skill: author SKILL.md, register it, and verify with a cold zero-context agent. Answers: skill or one-off prompt? For scheduled jobs, see marketing-loops."
 allowed-tools: []
 ---
 

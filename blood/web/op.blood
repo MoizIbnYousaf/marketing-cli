@@ -399,30 +399,11 @@ pub fn OpBuf.clone_seq(mut b: OpBuf, tpl_id: u32, base_did: u32) {
     b.count += 1u32
 }
 
-/// Defines a reusable static HTML template (cloned later via `clone_template`).
+/// Defines a reusable static HTML template.
 pub fn OpBuf.def_template(mut b: OpBuf, tpl_id: u32, html: str) {
     b.ops.push_byte(OP_DEF_TEMPLATE)
     b.push_var(tpl_id)
     b.push_str_ref(html)
-    b.count += 1u32
-}
-
-/// Clones a previously defined template and registers `slots` in the host's DOM ID table.
-/// Entry 0 should be the cloned root with an empty `path` (`depth = 0`).
-pub fn OpBuf.clone_template(mut b: OpBuf, tpl_id: u32, slots: [TplSlot]) {
-    b.ops.push_byte(OP_CLONE_TEMPLATE)
-    b.push_var(tpl_id)
-    let count = slots.len()
-    b.push_var(count.to_u32())
-    for i in 0..count {
-        let slot = slots[i]
-        b.push_var(slot.did)
-        let depth = if slot.path.len() > 255u64 { 255u64 } else { slot.path.len() }
-        b.ops.push_byte(depth.to_u8())
-        for j in 0..depth {
-            b.push_var(slot.path[j])
-        }
-    }
     b.count += 1u32
 }
 

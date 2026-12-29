@@ -8,8 +8,8 @@ Three tools come first, each for its own job. This table is the one place that s
 
 | Tool | For | Skills | Connected when | Without it |
 |---|---|---|---|---|
-| Firecrawl | Reading the web: read a page, scrape or save a whole site, search the web | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-machine` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
-| treg | Everything else from outside: search volumes, rankings, links, companies, social profiles, trends, ads | `keyword-research`, `seo-audit`, `off-page-seo`, `seo-machine`, `lead-generation`, `ai-seo`, `ads`, `audience-research` | `treg balance` answers, or you have its `catalog_search` tool | The person's own exports, such as Search Console and ad reports, and what Firecrawl can read. A number nobody measured stays unknown |
+| Firecrawl | Reading the web: read a page, scrape or save a whole site, search the web | `competitive-intel`, `audience-research`, `landscape-scan`, `marketing-teardown`, `reverse-engineer-marketing`, `lead-generation`, `ai-seo`, `seo-content` | `firecrawl status` says who is signed in, or you have tools named `firecrawl_...` | Single pages and web search still work without an account, up to a daily limit. After that, your own web search and page reading |
+| treg | Everything else from outside: search volumes, rankings, links, companies, social profiles, trends, ads | `seo-content`, `seo-audit`, `off-page-seo`, `lead-generation`, `ai-seo`, `ads`, `audience-research` | `treg balance` answers, or you have its `catalog_search` tool | The person's own exports, such as Search Console and ad reports, and what Firecrawl can read. A number nobody measured stays unknown |
 | ElevenLabs | Voice: a voiceover, narration, a script read aloud, in many languages | `text-to-speech` | `mktg voice --json` says `connected`, or your app has its own ElevenLabs connection | The person reads the script aloud. A video also works with words on the screen |
 
 - **treg is asked by the job, not by the name of a provider:** `treg catalog search "<the job>"`, then the price with `treg catalog get <id>`, then the call.
@@ -35,10 +35,10 @@ Three tools come first, each for its own job. This table is the one place that s
 
 | Service | Env / Auth | Role & Skill Routing |
 |---|---|---|
-| **OpenSEO** (`every-app/open-seo`, MCP) | Hosted OAuth or `OPENSEO_API_KEY` (+ `OPENSEO_MCP_URL`) | Second choice for search data, when the person has it: difficulty, volume, results pages, backlinks, Search Console and Analytics. Check `mktg seo status --json`; verify free `whoami` before spending credits. Powers `openseo`, `keyword-research`, `seo-audit`, `off-page-seo`, `ai-seo` (supporting data only; never claim OpenSEO measures direct AI answers). |
+| **OpenSEO** (`every-app/open-seo`, MCP) | Hosted OAuth or `OPENSEO_API_KEY` (+ `OPENSEO_MCP_URL`) | Second choice for search data, when the person has it: difficulty, volume, results pages, backlinks, Search Console and Analytics. Check `mktg seo status --json`; verify free `whoami` before spending credits. Powers `openseo`, `seo-content`, `seo-audit`, `off-page-seo`, `ai-seo` (supporting data only; never claim OpenSEO measures direct AI answers). |
 | **Postiz** (`gitroomhq/postiz-app`, HTTP REST) | `POSTIZ_API_KEY`, `POSTIZ_API_BASE` | 30+ social providers (`postiz`, `social-campaign`). AGPL firewall: raw HTTP `fetch` only, never link `@postiz/*`. Check `mktg catalog info postiz --json`. |
 | **Resend** | `RESEND_API_KEY` | Transactional & campaign email sending (`send-email`, `mktg publish --adapter resend`). |
-| **Typefully** | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | X/Twitter threads specialist, when the platform is not connected in `mktg accounts` (`typefully`). |
+| **Typefully** | `TYPEFULLY_API_KEY` (+ `TYPEFULLY_SOCIAL_SET_ID`) | X/Twitter threads specialist, when the platform is not connected in `mktg accounts` (`social-campaign`). |
 | **Gemini** (Nano Banana) | `GEMINI_API_KEY` | Single-shot image generation (`image-gen`). |
 
 ## API-vs-Browser Fork

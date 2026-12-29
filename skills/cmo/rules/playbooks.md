@@ -11,32 +11,32 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 **Stop:** A result is measured and its lesson is saved, or the owner has something to answer.
 
 ## 1. Full Product Launch
-**Trigger:** "launch a product", "launch my product", "zero to launch", "new startup". Led by `launch-strategy`.
+**Trigger:** "launch a product", "launch my product", "zero to launch", "new startup". Led by `startup-launcher`.
 | # | Skill / Step | Artifact | Gate |
 |---|---|---|---|
 | 1 | `brand-voice` + `audience-research` + `competitive-intel` (parallel agents) | `voice-profile.md`, `audience.md`, `competitors.md` | Yes |
 | 2 | `landscape-scan` | `brand/landscape.md` (Claims Blacklist) | Yes |
 | 3 | `positioning-angles` | `brand/positioning.md` | Yes |
 | 4 | `creative` -> `brand-kit-playground` (+ optional `higgsfield-generate`) | `brand/creative-kit.md` + HTML preview | Visual |
-| 5 | `keyword-research` -> `seo-content` (x2-3) -> `content-atomizer` | `keyword-plan.md`, `marketing/content/*`, `marketing/social/*` | Per article |
-| 6 | `launch-strategy` -> `startup-launcher` | `marketing/launch/plan.md`, launch tracker | Yes |
+| 5 | `seo-content` (keyword plan + x2-3 articles) -> `social-campaign` (atomize) | `keyword-plan.md`, `marketing/content/*`, `marketing/social/*` | Per article |
+| 6 | `startup-launcher` (launch plan + directory submissions) | `marketing/launch/plan.md`, launch tracker | Yes |
 | 7 | `ads` (optional paid) + `social-campaign` (X and the other networks) | Campaign plan + drafts | Yes |
 | 8 | `mktg brand append-learning` | `brand/learnings.md` | - |
 **Stop:** Launch drafts staged, tracking wired (`conversion-tracking`), learnings logged.
 
 ## 2. Content Engine
 **Trigger:** "content system", "content engine", "publish every week", "ongoing content", "content machine". Led by `seo-content`.
-1. `keyword-research` (refresh if >90d) -> `brand/keyword-plan.md`.
+1. `seo-content` (Keyword Research Mode, refresh if >90d) -> `brand/keyword-plan.md`.
 2. `seo-content` (1 cornerstone piece) -> `marketing/content/<slug>.md`.
-3. `content-atomizer` -> platform-native drafts in `marketing/social/<slug>/`.
-4. `social-campaign` posts with the accounts in `mktg accounts --json`, and uses `typefully` (X threads) or `postiz` for the rest.
+3. `social-campaign` (Atomize Long-Form Content) -> platform-native drafts in `marketing/social/<slug>/`.
+4. `social-campaign` posts with the accounts in `mktg accounts --json`, and uses Typefully (X threads) or `postiz` for the rest.
 **Stop:** One week of drafts staged.
 
 ## 3. Founder Voice Rebrand
 **Trigger:** "make this sound like me", "extract my voice", "founder voice", "rebrand our voice". Led by `brand-voice`.
 1. `brand-voice` (Extract mode, max 3 original samples cited by title+link) -> `brand/voice-profile.md`.
 2. Human approval gate before overwriting populated voice profile.
-3. Surface downstream rewrite plan (`direct-response-copy --mode edit`, `seo-content --mode edit`, `content-atomizer`); do not auto-rewrite.
+3. Surface downstream rewrite plan (`direct-response-copy --mode edit`, `seo-content --mode edit`, `social-campaign`); do not auto-rewrite.
 **Stop:** New `voice-profile.md` + rewrite plan surfaced.
 
 ## 4. Conversion Audit
@@ -69,7 +69,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 | Programmatic React / Remotion film | `remotion-video` (plus `video-content` post-process check) |
 | AI video / UGC / branded ad with avatar | `higgsfield-generate` (paid account; no AI-video fallback) |
 | HTML pitch deck / presentation | `frontend-slides` |
-| Distribution | `social-campaign` (posts with the connected accounts, else through `postiz` or `typefully`) |
+| Distribution | `social-campaign` (posts with connected accounts or Typefully, else through `postiz`) |
 **Stop:** Export verified with `mktg media check`, logged to `brand/assets.md`, staged for distribution.
 
 ## 8. Email Infrastructure
@@ -79,20 +79,20 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 **Stop:** Test send verified, env vars documented in `brand/stack.md`.
 
 ## 9. SEO Authority Build
-**Trigger:** "seo strategy", "get more visitors from google", "organic traffic plan", "seo authority". Led by `keyword-research`.
+**Trigger:** "seo strategy", "get more visitors from google", "organic traffic plan", "seo authority". Led by `seo-content`.
 Start with `mktg seo overview --json`: it says where the site stands and the one next step. Without a site yet, `mktg seo set --site <address>`, then `mktg seo health` (free). `mktg seo fixes` lists what to do, what hurts before new pages, each ready for the plan: one at a time, after their yes. `mktg seo found`, `mktg seo ideas`, `mktg seo places`, `mktg seo links` and `mktg seo others` bring the numbers, each with its price first. What no source measured stays "unknown", never a guess.
-- **Path A (short-horizon):** `keyword-research` -> `seo-content` -> `ai-seo` (`mktg aeo`) -> `competitor-alternatives` -> `seo-audit`. **Stop:** 1 cornerstone article, the first `mktg aeo` check read, 1 alternatives page.
-- **Path B (programmatic `seo-machine` OS):**
-  1. Foundation: `competitive-scanner` + `audience-researcher` personas -> `keyword-research`.
-  2. `seo-machine` init -> `docs/seo-machine.md` tracker + `.seo/config.json`.
+- **Path A (short-horizon):** `seo-content` (keyword plan -> cornerstone article -> comparison page) -> `ai-seo` (`mktg aeo`) -> `seo-audit`. **Stop:** 1 cornerstone article, the first `mktg aeo` check read, 1 alternatives page.
+- **Path B (programmatic Multi-Page SEO Roadmap in `seo-content`):**
+  1. Foundation: `competitive-scanner` + `audience-researcher` personas -> `seo-content` (Keyword Research Mode).
+  2. `seo-content` Multi-Page SEO Roadmap Mode -> `docs/seo-machine.md` tracker + `.seo/config.json`.
   3. Resume per phase (prioritize `/alternatives/` then `/compare/` then `/for/` then long-form playbooks).
   4. Per-phase gates: `content-reviewer` + `seo-analyst` personas together.
   5. `off-page-seo` (its `backlink-prospector` writes `.seo/backlink-targets.json`) + `seo-audit`.
-- **Sub-playbooks:** Weekly maintenance (`seo-machine` striking-distance + `mktg compete scan`), Post-launch ignition (Day 1 tech audit, Day 7 alternatives, Day 14 comparisons), AI visibility (`ai-seo`, the same questions each week), Persona discovery (`/for/` pages), Seasonal replanner (after `landscape-scan` refresh).
+- **Sub-playbooks:** Weekly maintenance (`seo-content` striking-distance + `mktg compete scan`), Post-launch ignition (Day 1 tech audit, Day 7 alternatives, Day 14 comparisons), AI visibility (`ai-seo`, the same questions each week), Persona discovery (`/for/` pages), Seasonal replanner (after `landscape-scan` refresh).
 
 ## 10. Newsletter Launch
-**Trigger:** "launch a newsletter", "newsletter strategy", "start a newsletter". Led by `newsletter`.
-1. `audience-research` -> `newsletter` (cadence + template) -> `lead-magnet` -> `email-sequences` (welcome/nurture).
+**Trigger:** "launch a newsletter", "newsletter strategy", "start a newsletter". Led by `email-sequences`.
+1. `audience-research` -> `email-sequences` (Recurring Newsletter Mode: cadence + template) -> `lead-magnet` -> `email-sequences` (welcome/nurture).
 2. `direct-response-copy` (signup page) + `send-email` (double opt-in wiring).
 **Stop:** Issue #1 drafted, lead magnet ready, welcome flow QA-checked.
 

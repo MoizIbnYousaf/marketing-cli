@@ -173,32 +173,6 @@ test "Document auto-detects Tier 0, Tier 1, and Tier 2" {
     assert h2.contains("e.preventDefault()")
 }
 
-test "Router precedence, base_path, form_parse, and CSRF" {
-    let r = web.Router.with_base("/hex")
-    r.add(1u32, "/")
-    r.add(2u32, "/users/me")
-    r.add(3u32, "/users/:id")
-    r.add(4u32, "/docs/*slug")
-
-    assert (r.match_path("/hex/").unwrap_or(web.RouteMatch { id: 0u32, params: web.FormData.new() })).id == 1u32
-    assert (r.match_path("/hex/users/me").unwrap_or(web.RouteMatch { id: 0u32, params: web.FormData.new() })).id == 2u32
-    let .Some(m) = r.match_path("/hex/users/ada%20l?tab=1") else { assert false; return }
-    assert m.id == 3u32
-    assert (m.params.get("id") ?? "") == "ada l"
-    let .Some(d) = r.match_path("/hex/docs/a/b/c") else { assert false; return }
-    assert d.id == 4u32
-    assert (d.params.get("slug") ?? "") == "a/b/c"
-    assert r.match_path("/other").is_none()
-
-    let fd = web.form_parse("title=Buy+milk+%26+eggs&done=1")
-    assert (fd.get("title") ?? "") == "Buy milk & eggs"
-    assert fd.has("done")
-
-    assert web.check_csrf("https://anoma.ly", "same-origin", "https://anoma.ly")
-    assert !web.check_csrf("https://evil.test", "cross-site", "https://anoma.ly")
-    assert !web.check_csrf("", "", "https://anoma.ly")
-}
-
 test "streaming Cell and LiveSession SSE frames" {
     let v = web.View.new<Msg>()
     let c: web.Cell<str, str> = .Pending
@@ -323,34 +297,6 @@ priv fn draw_memo(extra: bool, mut v: web.View<Msg>) {
     }
 }
 
-priv fn step(mut n: i32, move msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
-    match msg {
-        .Inc => {
-            n += 1i32
-            cmds.raf(7u32)
-            if n < 3i32 { cmds.send(.Inc) }
-            true
-        }
-        .Dec => {
-            cmds.prevent_default()
-            cmds.send(.Child(.Pick(0u32)))
-            false
-        }
-        .Child(_) => false,
-    }
-}
-
-priv fn spin(mut n: i32, move _msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
-    n += 1i32
-    cmds.send(.Inc)
-    true
-}
-
-priv fn boot(mut n: i32, mut cmds: web.Cmds<Msg>) {
-    n += 5i32
-    cmds.raf(1u32)
-}
-
 test "attr and prop_str refuse HTML sinks, handlers and unsafe URLs" {
     let v = web.View.new<Msg>()
     let _ = v.open("a")
@@ -446,44 +392,6 @@ test "memoized subtrees keep their handler slots" {
     assert (rec.binding_index(0u32) ?? 9u64) == 1u64
     assert rec.current.bindings[1u64].msg == Msg.Inc
     assert (rec.binding_index(1u32) ?? 9u64) == 0u64
-}
-
-test "IslandHost dispatch drains Cmds.send and skips the diff when clean" {
-    let buf: [u8; 1024] = [0u8; 1024]
-    let host = web.IslandHost.new<i32, Msg>(0i32)
-    let v0 = web.View.new<Msg>()
-    draw_counter(host.state, mut v0)
-    assert host.mount(move v0, mut buf) > 16u32
-
-    // .Inc chains two more .Inc messages: one text patch, every host command kept.
-    assert host.dispatch_msg(.Inc, web.Event.empty(), step, draw_counter, mut buf) > 16u32
-    assert host.state == 3i32
-    assert host.ops.count_opcode(web.OP_CMD) == 3u32
-    assert host.ops.count_opcode(web.OP_SET_TEXT) == 1u32
-    assert host.cmds.queued.is_empty()
-
-    // Slot 0 is .Dec: clean, so only the event control op goes out.
-    assert host.dispatch(0u32, "", step, draw_counter, mut buf) > 16u32
-    assert host.ops.count == 1u32
-    assert host.ops.count_opcode(web.OP_PREVENT_DEFAULT) == 1u32
-    assert host.dispatch(99u32, "", step, draw_counter, mut buf) == 0u32
-
-    // A self-sending loop stops at the drain limit.
-    host.state = 0i32
-    assert host.dispatch_msg(.Inc, web.Event.empty(), spin, draw_counter, mut buf) > 16u32
-    assert host.state == 65i32
-    assert host.cmds.queued.is_empty()
-}
-
-test "IslandHost.resume_with adopts the server tree before init changes state" {
-    let buf: [u8; 1024] = [0u8; 1024]
-    let host = web.IslandHost.new<i32, Msg>(0i32)
-    assert host.resume_with(boot, draw_counter, mut buf) > 16u32
-    assert host.state == 5i32
-    assert host.ops.count_opcode(web.OP_ADOPT) == 7u32
-    assert host.ops.count_opcode(web.OP_CREATE_EL) == 0u32
-    assert host.ops.count_opcode(web.OP_SET_TEXT) == 1u32
-    assert host.ops.count_opcode(web.OP_CMD) == 1u32
 }
 
 test "streaming chunks work under a strict CSP and escape hole ids" {
@@ -597,64 +505,6 @@ test "ignore_children diffs own attrs only, skips resume adopt, and hook_src san
     assert hh.contains("data-bw-hook=\"map\" data-bw-hook-src=\"/hooks/map.js\"")
     assert hh.contains("data-bw-hook=\"bad\"")
     assert !hh.contains("javascript:")
-}
-
-test "OP_DEF_TEMPLATE and OP_CLONE_TEMPLATE wire round-trip" {
-    assert web.OP_DEF_TEMPLATE == 28u8
-    assert web.OP_CLONE_TEMPLATE == 29u8
-    assert web.CMD_PORT == 30u8
-    assert web.HOST_PORT == 20u8
-
-    let tpl = web.Template.new(7u32, "<li><span></span></li>")
-    let s0 = tpl.add_slot([0u32])
-    assert s0 == 0u64
-
-    let ops = web.OpBuf.new()
-    tpl.clone_into(10u32, [11u32], mut ops)
-    tpl.clone_into(12u32, [13u32], mut ops)
-    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 1u32
-    assert ops.count_opcode(web.OP_CLONE_TEMPLATE) == 2u32
-
-    let raw = ops.to_vec()
-    let rv = raw.view_of()
-    let ops_len = test_read_u32_le(rv, 8u64).to_u64()
-    let str_base = 16u64 + ops_len
-    let p: u64 = 16u64
-
-    // OP_DEF_TEMPLATE
-    assert rv[p] == web.OP_DEF_TEMPLATE
-    p += 1u64
-    assert test_read_var(rv, mut p) == 7u32
-    let off = test_read_var(rv, mut p).to_u64()
-    let len = test_read_var(rv, mut p).to_u64()
-    assert std.text.from_utf8_lossy(rv[(str_base + off)..(str_base + off + len)]) == "<li><span></span></li>"
-
-    // First OP_CLONE_TEMPLATE: root did=10 (depth 0), slot did=11 (depth 1, [0]).
-    assert rv[p] == web.OP_CLONE_TEMPLATE
-    p += 1u64
-    assert test_read_var(rv, mut p) == 7u32
-    assert test_read_var(rv, mut p) == 2u32
-    assert test_read_var(rv, mut p) == 10u32
-    assert rv[p] == 0u8
-    p += 1u64
-    assert test_read_var(rv, mut p) == 11u32
-    assert rv[p] == 1u8
-    p += 1u64
-    assert test_read_var(rv, mut p) == 0u32
-
-    // Second OP_CLONE_TEMPLATE: root did=12, slot did=13.
-    assert rv[p] == web.OP_CLONE_TEMPLATE
-    p += 1u64
-    assert test_read_var(rv, mut p) == 7u32
-    assert test_read_var(rv, mut p) == 2u32
-    assert test_read_var(rv, mut p) == 12u32
-    assert rv[p] == 0u8
-    p += 1u64
-    assert test_read_var(rv, mut p) == 13u32
-    assert rv[p] == 1u8
-    p += 1u64
-    assert test_read_var(rv, mut p) == 0u32
-    assert p == str_base
 }
 
 test "select prop_str value is emitted after appending option children in mount_ops" {

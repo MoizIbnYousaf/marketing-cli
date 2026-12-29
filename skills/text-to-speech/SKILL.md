@@ -1,6 +1,6 @@
 ---
 name: text-to-speech
-description: "Give the brand one spoken voice and make voiceovers and narration in it with ElevenLabs. Answers: which voice fits this brand, does the script work for the ear, which names and numbers will be misread, and is no voice better? For cutting audio into a video, see video-content or remotion-video. For writing the script first, see creative."
+description: "Choose a brand spoken voice and generate ElevenLabs voiceovers and narration with pacing and pronunciation checks. Answers: does it sound natural aloud? For video assembly, see video-content or remotion-video."
 reads:
   - brand/voice-profile.md
 writes:

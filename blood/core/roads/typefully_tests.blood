@@ -73,6 +73,8 @@ test "a post goes to Typefully once, and another time for it is said and not sen
                 ("three", "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}", "", false, "sent: Typefully accepted it and is publishing it now", 1, 5)
                 ("four", "{\"media_paths\":[\"notes.txt\"]}", "", true, "failed: Unsupported media extension '.txt'", 0, 0)
                 ("four", "{\"media_paths\":[\"../cup.png\"]}", "", true, "failed: Invalid media path '../cup.png':", 0, 0)
+                ("four", "{\"media_paths\":[\"/etc/hosts\"]}", "", true, "failed: Invalid media path '/etc/hosts':", 0, 0)
+                ("four", "{\"media_paths\":[\"${tmp.path()}/cup.png\"]}", "", true, "failed: Invalid media path '${tmp.path()}/cup.png':", 0, 0)
                 ("four", "{\"media_paths\":[\"gone.png\"]}", "", false, "failed: Media file not readable 'gone.png':", 0, 0)
                 ("five", "{\"social_set_id\":7,\"expected_profile_url\":\"https://x.com/harborcoffee\"}", "", false, "draft-external: Draft created on Typefully", 1, 2)
                 ("six", "{\"social_set_id\":7,\"expected_profile_url\":\"https://x.com/somebody\"}", "", false, "failed: Typefully profile mismatch for x.", 0, 1)

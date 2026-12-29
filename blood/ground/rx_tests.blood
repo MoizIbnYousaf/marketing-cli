@@ -31,6 +31,10 @@ test "every match is replaced, also the empty ones" {
 
 test "a pattern that is none is refused" {
     assert (try given("(", "")) is .Err(_)
+    // Malformed escapes near EOF must never panic with out-of-bounds slices.
+    for bad in [r"\x", r"\x1", r"\u", r"\u12", r"\u{", r"\u{}", r"\u{12"] {
+        let _t = translated(bad, "")
+    }
 }
 
 test "a search that would take too long is never taken for nothing found" {

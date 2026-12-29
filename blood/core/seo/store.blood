@@ -10,6 +10,7 @@ const PAGE_BATCH: u64 = 50
 const LINK_BATCH: u64 = 150
 const RANK_BATCH: u64 = 100
 const AEO_BATCH: u64 = 90
+const ANALYTICS_DAY_BATCH: u64 = 120
 const MAX_PAGE_LIMIT: u64 = 5_000
 
 // --- Audits, Pages, and Links
@@ -171,6 +172,34 @@ pub struct AeoCellRecord {
     pub recommended: Option<bool> = .None
     pub first_mention: Option<i64> = .None
     pub citations_json: str = "[]"
+}
+
+// --- Web Analytics & Search Console Observations
+
+/// Verbatim raw answer returned by Search Console, GA4, Plausible, PostHog, or Umami.
+@derive(std.Eq, std.Json, std.Show)
+pub struct AnalyticsRawRecord {
+    pub id: i64 = 0
+    pub source: str
+    pub query_kind: str
+    pub target: str
+    pub start_day: str = ""
+    pub end_day: str = ""
+    pub observed_at: str = ""
+    pub raw_json: str
+}
+
+/// One derived per-day observation linked to its raw answer, keeping both measured_day and observed_at.
+@derive(std.Eq, std.Json, std.Show)
+pub struct AnalyticsDayRecord {
+    pub id: i64 = 0
+    pub raw_id: i64 = 0
+    pub source: str
+    pub target: str
+    pub measured_day: str
+    pub observed_at: str
+    pub metric: str
+    pub value: f64
 }
 
 // --- Audit & Page Persistence
@@ -599,6 +628,95 @@ pub fn aeo_history(question_id: Option<str>, engine: Option<str>, include_brande
     [aeo_row(r, i) for i in 0..r.rows.len()]
 }
 
+// --- Web Analytics & Search Console Persistence
+
+/// Stores one verbatim raw analytics/GSC answer and its derived per-day observations in one transaction.
+/// Append-only: re-querying the same dates keeps both observations so revision history is never lost.
+pub fn record_analytics(raw: AnalyticsRawRecord, days: [AnalyticsDayRecord], dry: bool = false) -> i64 needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    if ground.text.trim(raw.source) == "" { fail core.invalid("analytics source cannot be empty", []) }
+    if ground.text.trim(raw.query_kind) == "" { fail core.invalid("analytics query_kind cannot be empty", []) }
+    if ground.text.trim(raw.target) == "" { fail core.invalid("analytics target cannot be empty", []) }
+    if ground.text.trim(raw.observed_at) == "" { fail core.invalid("analytics observed_at cannot be empty", []) }
+    core.change<i64, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows(
+            "INSERT INTO analytics_raw_readings (source, query_kind, target, start_day, end_day, observed_at, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id"
+            [
+                .Text(raw.source.clone()), .Text(raw.query_kind.clone()), .Text(raw.target.clone())
+                .Text(raw.start_day.clone()), .Text(raw.end_day.clone()), .Text(raw.observed_at.clone())
+                .Text(raw.raw_json.clone())
+            ]
+        )?
+        let raw_id = r.int(0, "id")
+        let at: u64 = 0
+        while at < days.len() {
+            let end = std.num.min(at + ANALYTICS_DAY_BATCH, days.len())
+            let chunk = end - at
+            let placeholders: Vec<str> = Vec.with_capacity(chunk)
+            let vals: Vec<ground.db.Value> = Vec.with_capacity(chunk * 7)
+            for i in at..end {
+                let d = days[i]
+                placeholders.push("(?, ?, ?, ?, ?, ?, ?)")
+                vals.push(.Int(raw_id))
+                vals.push(.Text(if d.source == "" { raw.source.clone() } else { d.source.clone() }))
+                vals.push(.Text(if d.target == "" { raw.target.clone() } else { d.target.clone() }))
+                vals.push(.Text(d.measured_day.clone()))
+                vals.push(.Text(if d.observed_at == "" { raw.observed_at.clone() } else { d.observed_at.clone() }))
+                vals.push(.Text(d.metric.clone()))
+                vals.push(.Real(d.value))
+            }
+            let _n = core.sql.run(
+                "INSERT INTO analytics_day_readings (raw_id, source, target, measured_day, observed_at, metric, value) VALUES ${std.text.join(placeholders, ",")}"
+                vals
+            )?
+            at = end
+        }
+        raw_id
+    }?
+}
+
+/// Returns stored raw analytics/GSC answers in chronological order (oldest first).
+pub fn analytics_raw_history(source: str, query_kind: Option<str> = .None, target: Option<str> = .None, limit: u64 = 100) -> Vec<AnalyticsRawRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let take = clamp_limit(limit, 100)
+    let rules: Vec<str> = ["LOWER(source) = LOWER(?)"]
+    let vals: Vec<ground.db.Value> = [.Text(source.clone())]
+    if query_kind is .Some(qk) && qk != "" { rules.push("query_kind = ?"); vals.push(.Text(qk.clone())) }
+    if target is .Some(t) && t != "" { rules.push("target = ?"); vals.push(.Text(t.clone())) }
+    vals.push(.Int(take.to_i64()))
+    let r = core.sql.rows(
+        "SELECT id, source, query_kind, target, start_day, end_day, observed_at, raw_json FROM analytics_raw_readings WHERE ${std.text.join(rules, " AND ")} ORDER BY observed_at ASC, id ASC LIMIT ?"
+        vals
+    )?
+    [analytics_raw_row(r, i) for i in 0..r.rows.len()]
+}
+
+priv fn analytics_day_where(source: str, target: str, start_day: Option<str>, end_day: Option<str>) -> (str, Vec<ground.db.Value>) {
+    let rules: Vec<str> = ["LOWER(source) = LOWER(?)", "target = ?"]
+    let vals: Vec<ground.db.Value> = [.Text(source.clone()), .Text(target.clone())]
+    if start_day is .Some(s) && s != "" { rules.push("measured_day >= ?"); vals.push(.Text(s.clone())) }
+    if end_day is .Some(e) && e != "" { rules.push("measured_day <= ?"); vals.push(.Text(e.clone())) }
+    (std.text.join(rules, " AND "), vals)
+}
+
+/// Returns every stored per-day observation (including earlier superseded observations), oldest first.
+pub fn analytics_day_history(source: str, target: str, start_day: Option<str> = .None, end_day: Option<str> = .None) -> Vec<AnalyticsDayRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let (where_sql, vals) = analytics_day_where(source, target, start_day, end_day)
+    let r = core.sql.rows(
+        "SELECT id, raw_id, source, target, measured_day, observed_at, metric, value FROM analytics_day_readings WHERE $where_sql ORDER BY measured_day ASC, observed_at ASC, id ASC"
+        vals
+    )?
+    [analytics_day_row(r, i) for i in 0..r.rows.len()]
+}
+
+/// Returns only the newest observation per `(source, target, measured_day, metric)`, ordered by measured_day ASC.
+pub fn latest_analytics_days(source: str, target: str, start_day: Option<str> = .None, end_day: Option<str> = .None) -> Vec<AnalyticsDayRecord> needs { ground.db.Db } fails { core.Refusal } {
+    let (where_sql, vals) = analytics_day_where(source, target, start_day, end_day)
+    let r = core.sql.rows(
+        "SELECT id, raw_id, source, target, measured_day, observed_at, metric, value FROM (SELECT id, raw_id, source, target, measured_day, observed_at, metric, value, ROW_NUMBER() OVER (PARTITION BY LOWER(source), target, measured_day, metric ORDER BY observed_at DESC, id DESC) AS rn FROM analytics_day_readings WHERE $where_sql) WHERE rn = 1 ORDER BY measured_day ASC, metric ASC"
+        vals
+    )?
+    [analytics_day_row(r, i) for i in 0..r.rows.len()]
+}
+
 // --- Internal Helpers
 
 priv fn with_computed_link_counts(pages: [PageRecord], links: [LinkRecord]) -> Vec<PageRecord> {
@@ -745,6 +863,32 @@ priv fn aeo_row(r: ground.db.Rows, i: u64) -> AeoCellRecord {
         recommended: if r.maybe_int(i, "recommended") is .Some(v) { .Some(v != 0) } else { .None }
         first_mention: r.maybe_int(i, "first_mention")
         citations_json: r.text(i, "citations_json")
+    }
+}
+
+priv fn analytics_raw_row(r: ground.db.Rows, i: u64) -> AnalyticsRawRecord {
+    AnalyticsRawRecord {
+        id: r.int(i, "id")
+        source: r.text(i, "source")
+        query_kind: r.text(i, "query_kind")
+        target: r.text(i, "target")
+        start_day: r.text(i, "start_day")
+        end_day: r.text(i, "end_day")
+        observed_at: r.text(i, "observed_at")
+        raw_json: r.text(i, "raw_json")
+    }
+}
+
+priv fn analytics_day_row(r: ground.db.Rows, i: u64) -> AnalyticsDayRecord {
+    AnalyticsDayRecord {
+        id: r.int(i, "id")
+        raw_id: r.int(i, "raw_id")
+        source: r.text(i, "source")
+        target: r.text(i, "target")
+        measured_day: r.text(i, "measured_day")
+        observed_at: r.text(i, "observed_at")
+        metric: r.text(i, "metric")
+        value: r.real(i, "value")
     }
 }
 

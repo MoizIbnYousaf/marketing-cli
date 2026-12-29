@@ -50,3 +50,23 @@ test "every thread opens its own, and none of their writes is lost" {
         }
     }
 }
+
+test "Db.Reading uses locking read-only mode safely alongside concurrent writers without immutable races" {
+    provide { std.sys.Host, Sqlite, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-db-ro")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("marketing.db")?
+        provide { Db.Open(path) } {
+            Db.script("CREATE TABLE notes (id INTEGER PRIMARY KEY, v TEXT)")?
+            let _ = Db.run("INSERT INTO notes (v) VALUES (?)", [.Text("v1")])?
+            // Db.Reading sees committed WAL writes cleanly while Db.Open is still active.
+            provide { Db.Reading(path) } {
+                assert Db.rows("SELECT v FROM notes", [])?.text(0, "v") == "v1"
+            }
+            let _ = Db.run("INSERT INTO notes (v) VALUES (?)", [.Text("v2")])?
+            provide { Db.Reading(path) } {
+                assert Db.rows("SELECT COUNT(*) AS n FROM notes", [])?.int(0, "n") == 2
+            }
+        }
+    }
+}

@@ -57,7 +57,7 @@ blood/
   server/                  Marketing Studio HTTP API, SSE events, background workers, sandboxed preview serving
   app/                     Native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
 rex/                       Portable Rex terminal integration (mktg.lua, mktg_radar.lua, mktg-radar-open, setup-rex.sh)
-skills/                    53 SKILL.md folders following the drop-in contract (indexed by skills-manifest.json)
+skills/                    43 SKILL.md folders following the drop-in contract (indexed by skills-manifest.json)
 data/                      Host metadata (hosts.json), published file hashes, and Slop Sans font data
 tools/clis/                12 zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
 scripts/                   CI hygiene guards (check-*.mjs, derive-counts.cjs, verify-bundle.mjs, check-brand-io.ts), install verifier, Linux bootstrap, Rex smoke & C tests

@@ -1,6 +1,6 @@
 ---
 name: document-review
-description: "Check whether the notes in brand/ can be trusted before work is built on them: what is empty, what is old, where two notes contradict each other, which claims have no source, and what no longer matches the real site. Reports and changes nothing. Answers: are our brand notes right, and what do we fix first? For first-time setup, see marketing-setup. For changing how the brand sounds, see brand-voice."
+description: "Read-only audit of brand/ files for staleness, contradictions, unsourced claims, and site drift before building on them. Answers: can we trust our brand notes? For initial setup, see marketing-setup."
 allowed-tools: []
 ---
 

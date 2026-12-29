@@ -1999,11 +1999,24 @@ uint64_t studio_video_write_rex_frame(uint64_t rex_handle, int32_t mode,
             }
             pthread_mutex_unlock(&g_scale_mu);
             if (!converted) {
-                out_w = fw;
-                out_h = fh;
-                rgb_bytes = (size_t)out_w * (size_t)out_h * 3u;
-                studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * (size_t)out_h);
-                converted = true;
+                size_t full_bytes = (size_t)fw * (size_t)fh * 3u;
+                if (full_bytes > rgb_bytes) {
+                    uint8_t *full_dst = studio_rex_slot_begin(rex_handle, full_bytes, mode);
+                    if (full_dst) {
+                        dst = full_dst;
+                        out_w = fw;
+                        out_h = fh;
+                        rgb_bytes = full_bytes;
+                        studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * (size_t)out_h);
+                        converted = true;
+                    }
+                } else {
+                    out_w = fw;
+                    out_h = fh;
+                    rgb_bytes = full_bytes;
+                    studio_rex_rgba_to_rgb24(ff_copy, dst, (size_t)out_w * (size_t)out_h);
+                    converted = true;
+                }
             }
         }
         free(ff_copy);

@@ -273,3 +273,20 @@ test "tags are counted as YouTube counts them, and nothing is assumed about who 
         assert size("\u{e9}") == core.platforms.Size { letters: 2, most: .Some(5000) }
     }
 }
+
+test "YouTube upload redirect SSRF and third-party Bearer exfiltration hosts are blocked" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        assert is_safe_upload_url("https://youtube.googleapis.com/upload/youtube/v3/videos?upload_id=1")
+        assert is_safe_upload_url("https://www.googleapis.com/upload/youtube/v3/videos?upload_id=1")
+        for bad in [
+            "https://evil.attacker.example/upload"
+            "http://127.0.0.1:9999/upload"
+            "https://169.254.169.254/latest"
+            "https://012.0.0.1/upload"
+            "https://127.0.0.1../upload"
+            "https://user:pass@youtube.googleapis.com/upload"
+        ] {
+            assert !is_safe_upload_url(bad)
+        }
+    }
+}

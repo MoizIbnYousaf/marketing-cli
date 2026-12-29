@@ -1,6 +1,6 @@
 ---
 name: page-cro
-description: "Find out why people visit a page and leave without buying, booking or calling, and fix it: homepage, pricing page, product page, landing page, a form or a popup. Looks at it on a phone as a stranger would, picks the one fix that matters most, and writes the new words ready to use. For steps in a row such as signup or checkout, see conversion-flow-cro. For proof that a change worked, see ab-testing."
+description: "Audit why visitors leave a page (homepage, landing, pricing, product, form, popup) without acting, pick the top fix, and write ready-to-use copy. For multi-step flows, see conversion-flow-cro. For tests, see ab-testing."
 allowed-tools: []
 ---
 

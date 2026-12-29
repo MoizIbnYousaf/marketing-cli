@@ -39,7 +39,7 @@ pub fn snapshot(a: server.asked.Asked) -> http.Response needs { core.World } fai
     let sent = core.sql.rows("SELECT id, adapter, providers, content_preview, items_published, items_failed, created_at FROM publish_log ORDER BY created_at DESC LIMIT 3", [])?
     let score = std.num.min(100u64, (files.fresh * 70 + files.there * 30 + files.total / 2) / files.total)
     let posts = core.sql.rows("SELECT COUNT(CASE WHEN status = 'needs_you' THEN 1 END) AS waiting, COUNT(CASE WHEN status IN ('scheduled', 'posted') OR id IN (SELECT post_id FROM post_versions WHERE delivery_state = 'sent') THEN 1 END) AS going FROM posts", [])?
-    let steps = next(files.total - files.fresh, posts.int(0, "waiting"), sent.rows.len() == 0 && posts.int(0, "going") == 0)
+    let steps = steps_of(files.total - files.fresh, posts.int(0, "waiting"), sent.rows.len() == 0 && posts.int(0, "going") == 0)
     a.shown(std.json.encode(Snapshot {
         funnel: Funnel { nodes, window_end: core.now() }, brand_health: Health { score, files: files.files, ready_count: files.fresh }, actions: steps
         activity: core.activity.list("", "", 6, 0)?, recent_publish: publishes(sent), generated_at: core.now()
@@ -95,15 +95,21 @@ priv fn publishes(r: ground.db.Rows) -> Vec<Sent> {
     out
 }
 
-priv fn next(old: u64, waiting: i64, is_first: bool) -> Vec<Step> {
-    let out: Vec<Step> = []
-    if old > 0 { out.push(Step { id: "brand-bootstrap", title: "Finish your brand files", detail: "$old ${if old == 1 { "is" } else { "are" }} missing or old.", href: "/brand", icon: "BookOpen", tone: "green" }) }
-    if is_first {
-        out.push(Step {
-            id: "stage-first-launch", title: "Get your first post out", href: if waiting == 0 { "/posts" } else { "/" }, icon: "Send", tone: "amber"
-            detail: if waiting == 0 { "Nothing has gone out yet. Ask your agent for a draft." } else { "$waiting ${if waiting == 1 { "is" } else { "are" }} waiting for your yes." }
-        })
+/// Ranks snapshot actions through [[core.areas.today]] instead of keeping a second priority list.
+fn steps_of(old: u64, waiting: i64, is_first: bool) -> Vec<Step> {
+    let areas: Vec<core.areas.Area> = []
+    if waiting > 0 {
+        areas.push(.{ area: "posts", state: .NeedsPerson, now: "", more: "/", skill: "social-campaign", next: [core.areas.for_person("/", "Get your first post out", "$waiting ${if waiting == 1 { "is" } else { "are" }} waiting for your yes.")] })
+    } else if is_first {
+        areas.push(.{ area: "posts", state: .Work, now: "", more: "/posts", skill: "social-campaign", next: [core.areas.for_cmo("/posts", "Get your first post out", "Nothing has gone out yet. Ask your agent for a draft.")] })
     }
-    if out.len() == 0 { out.push(Step { id: "system-calm", title: "Nothing needs you today", detail: "When your agent finds something, it shows up here.", href: "/activity", icon: "CheckCircle2", tone: "green" }) }
+    if old > 0 {
+        areas.push(.{ area: "brand", state: .Old, now: "", more: "/brand", skill: "brand-voice", next: [core.areas.for_cmo("/brand", "Finish your brand files", "$old ${if old == 1 { "is" } else { "are" }} missing or old.")] })
+    }
+    let out: Vec<Step> = [Step {
+        id: if s.area == "brand" { "brand-bootstrap" } else { "stage-first-launch" }, title: s.ask.clone(), detail: s.why.clone()
+        href: s.how.clone(), icon: if s.area == "brand" { "BookOpen" } else { "Send" }, tone: if s.area == "brand" { "green" } else { "amber" }
+    } for s in core.areas.today(areas, .None)]
+    if out.is_empty() { out.push(Step { id: "system-calm", title: "Nothing needs you today", detail: "When your agent finds something, it shows up here.", href: "/activity", icon: "CheckCircle2", tone: "green" }) }
     out
 }

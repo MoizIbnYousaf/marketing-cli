@@ -148,35 +148,12 @@ priv fn brief(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } {
     .{ json: std.json.encode(b), display: .Some(in_words(b, c.shared)) }
 }
 
-priv fn in_words(b: core.areas.Brief, s: mktg.call.Shared) -> str {
-    let lines: Vec<str> = [s.bold("  Today")]
-    if b.today.len() == 0 { lines.push("  Nothing needs doing.") }
-    for i in 0..b.today.len() {
-        let step = b.today[i].clone()
-        lines.push("  ${i + 1}. ${step.ask} ${s.dim(if step.who == "person" { "you" } else { "the CMO" })}")
-        lines.push("     ${step.why}${if step.cost is .Some(cost) { ". $cost" } else { "" }}")
-    }
-    for (title, passed_on) in [("You asked for", false), ("Agents passed this on for you", true)] {
-        let some: Vec<core.areas.Asked> = [a.clone() for a in b.asked if (a.passed_on_by is .Some(_)) == passed_on]
-        if some.len() > 0 { lines.append_move(["", s.bold("  $title")]) }
-        for a in some {
-            let about = if a.about is .Some(p) { pointed(p.label, p.made, s) } else { "" }
-            let says = if a.passed_on_by is .Some(who) { s.dim(" $who says so") } else { "" }
-            lines.push("  ${a.text}$about${beside(a.on_its_way is .Some(_), a.pictures, s)}$says${if a.begun_by is .Some(who) { s.dim(" $who began") } else { "" }}")
-        }
-    }
-    lines.append_move(["", s.bold("  Everything")])
-    for a in b.areas {
-        let no = if a.not_for_us is .Some(no) { s.dim(" You said no${if no.why == "" { "" } else { ": ${no.why}" }}") } else { "" }
-        lines.push("  ${a.area}${" ".repeat(12 - std.num.min(12, a.area.len()))} ${a.now}$no")
-    }
-    std.text.join(lines, "\n")
-}
+priv fn in_words(b: core.areas.Brief, s: mktg.call.Shared) -> str { mktg.home.render_brief(b, s, true) }
 
 /// What they pointed at, after their words.
-fn pointed(label: str, made: Option<core.requests.Made>, s: mktg.call.Shared) -> str { s.dim(" about \"$label\"${if made is .Some(m) { " in ${m.file}" } else { "" }}") }
+pub fn pointed(label: str, made: Option<core.requests.Made>, s: mktg.call.Shared) -> str { s.dim(" about \"$label\"${if made is .Some(m) { " in ${m.file}" } else { "" }}") }
 /// What else goes with it.
-fn beside(on_its_way: bool, pictures: [str], s: mktg.call.Shared) -> str {
+pub fn beside(on_its_way: bool, pictures: [str], s: mktg.call.Shared) -> str {
     let way = if on_its_way { s.dim(", which is approved and not out yet") } else { "" }
     if pictures.len() == 0 { return way }
     "$way${s.dim(" with ${if pictures.len() == 1 { "a picture" } else { "${pictures.len()} pictures" }}: ${std.text.join(pictures.to_vec(), " ")}")}"

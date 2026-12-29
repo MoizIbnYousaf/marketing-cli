@@ -41,6 +41,8 @@ pub enum Runs {
     Folders
     /// Workers for what asks others: [[outside]]. Slow answers hold these, and nobody else.
     Outside
+    /// Dedicated workers for Browser Studio long-poll requests so tabs never starve [[Outside]].
+    Poll
     /// Nobody: it is kept in a list until there is an answer, see [[server.wait]].
     Waits
     /// It stays open and tells what happens, see [[server.live]].

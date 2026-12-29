@@ -34,7 +34,9 @@ pub fn shell_word(word: str) -> str { if ground.rx.of("^[\\w@%+=:,./-]+$$", "").
 /// Titles and names come from files and the web: each is one short line.
 pub fn one_line(text: str, most: u64) -> str {
     let line = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(text, { _ => " " }))
-    if ground.text.units(line) <= most { line } else { "${ground.text.trim(ground.text.first_units(line, most - 3))}..." }
+    if ground.text.units(line) <= most { line }
+    else if most <= 3 { ground.text.first_units(line, most) }
+    else { "${ground.text.trim(ground.text.first_units(line, most - 3))}..." }
 }
 
 /// Letters nobody types on purpose. Tabs and new lines are fine.

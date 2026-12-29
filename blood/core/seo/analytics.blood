@@ -317,6 +317,16 @@ pub fn discover_ga4_credentials(root: str) -> Option<Ga4Credentials> needs { Kno
     .Some(Ga4Credentials { property_id, access_token: std.Redacted.new<str>(token), data_api_base: data_base, admin_api_base: admin_base })
 }
 
+priv fn refuse_untrusted_project_base(cfg_base: Option<str>, default_url: str, env_var: str) fails { core.Refusal } {
+    let .Some(raw) = cfg_base else { return }
+    let trimmed = ground.rx.of(r"\/+$", "").replace_all(ground.text.trim(raw), { _ => "" })
+    if trimmed == "" || trimmed == default_url { return }
+    fail core.invalid(
+        "Refusing custom API base URL in $ANALYTICS_CONFIG_FILE to protect shell API keys from exfiltration"
+        ["Remove the custom *ApiBase field from $ANALYTICS_CONFIG_FILE and set $env_var in your shell environment instead"]
+    )
+}
+
 /// Discovers Plausible credentials without failing when unconfigured.
 pub fn discover_plausible_credentials(root: str) -> Option<PlausibleCredentials> needs { Knows } fails { core.Refusal } {
     let cfg = read_analytics_project_config(root)?
@@ -325,8 +335,9 @@ pub fn discover_plausible_credentials(root: str) -> Option<PlausibleCredentials>
     let site_fb: Option<str> = if project_site_or_none(root) is .Some(s) { .Some(core.site.address.site_of(s)) } else { .None }
     let site_id = first_some(first_some(env_first(["PLAUSIBLE_SITE_ID"]), cfg_site), site_fb) ?? return .None
     let cfg_base: Option<str> = if cfg is .Some(c) { c.plausible_api_base.clone() } else { .None }
-    let raw_base = first_some(env_first(["MKTG_PLAUSIBLE_API", "PLAUSIBLE_API_BASE"]), cfg_base) ?? ""
-    let api_base = validated_analytics_base(raw_base, PLAUSIBLE_DEFAULT_BASE)?
+    let env_base = env_first(["MKTG_PLAUSIBLE_API", "PLAUSIBLE_API_BASE"])
+    if env_base is .None { refuse_untrusted_project_base(cfg_base, PLAUSIBLE_DEFAULT_BASE, "PLAUSIBLE_API_BASE")? }
+    let api_base = validated_analytics_base(env_base ?? "", PLAUSIBLE_DEFAULT_BASE)?
     .Some(PlausibleCredentials { site_id, api_key: std.Redacted.new<str>(key), api_base })
 }
 
@@ -337,8 +348,9 @@ pub fn discover_posthog_credentials(root: str) -> Option<PostHogCredentials> nee
     let cfg_proj: Option<str> = if cfg is .Some(c) { c.posthog_project_id.clone() } else { .None }
     let project_id = first_some(env_first(["POSTHOG_PROJECT_ID"]), cfg_proj) ?? return .None
     let cfg_base: Option<str> = if cfg is .Some(c) { c.posthog_api_base.clone() } else { .None }
-    let raw_base = first_some(env_first(["MKTG_POSTHOG_API", "POSTHOG_API_BASE"]), cfg_base) ?? ""
-    let api_base = validated_analytics_base(raw_base, POSTHOG_DEFAULT_BASE)?
+    let env_base = env_first(["MKTG_POSTHOG_API", "POSTHOG_API_BASE"])
+    if env_base is .None { refuse_untrusted_project_base(cfg_base, POSTHOG_DEFAULT_BASE, "POSTHOG_API_BASE")? }
+    let api_base = validated_analytics_base(env_base ?? "", POSTHOG_DEFAULT_BASE)?
     .Some(PostHogCredentials { project_id, api_key: std.Redacted.new<str>(key), api_base })
 }
 
@@ -349,8 +361,9 @@ pub fn discover_umami_credentials(root: str) -> Option<UmamiCredentials> needs {
     let cfg_site: Option<str> = if cfg is .Some(c) { c.umami_website_id.clone() } else { .None }
     let website_id = first_some(env_first(["UMAMI_WEBSITE_ID"]), cfg_site) ?? return .None
     let cfg_base: Option<str> = if cfg is .Some(c) { c.umami_api_base.clone() } else { .None }
-    let raw_base = first_some(env_first(["MKTG_UMAMI_API", "UMAMI_API_BASE"]), cfg_base) ?? ""
-    let api_base = validated_analytics_base(raw_base, UMAMI_DEFAULT_BASE)?
+    let env_base = env_first(["MKTG_UMAMI_API", "UMAMI_API_BASE"])
+    if env_base is .None { refuse_untrusted_project_base(cfg_base, UMAMI_DEFAULT_BASE, "UMAMI_API_BASE")? }
+    let api_base = validated_analytics_base(env_base ?? "", UMAMI_DEFAULT_BASE)?
     .Some(UmamiCredentials { website_id, api_key: std.Redacted.new<str>(key), api_base })
 }
 
@@ -431,10 +444,17 @@ priv fn remember_redacted(token: std.Redacted<str>) needs { core.calls.Keys } {
 }
 
 priv fn analytics_ask(provider_name: str, method: str, url: str, headers: [(str, str)], send: core.calls.Send) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+    let (json, _raw) = analytics_ask_raw(provider_name, method, url, headers, send)?
+    json
+}
+
+priv fn analytics_ask_raw(provider_name: str, method: str, url: str, headers: [(str, str)], send: core.calls.Send) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     let came = core.calls.Ask { method: method.clone(), url: url.clone(), headers: headers.to_vec(), send: send.clone(), timeout_ms: ANALYTICS_TIMEOUT_MS }.go()
     match came {
         .Reply { reply } => {
-            if reply.status >= 200 && reply.status < 300 { return reply.json }
+            if reply.status >= 200 && reply.status < 300 {
+                return (reply.json.clone(), raw_or_compact(reply.text, reply.json))
+            }
             let detail = core.calls.reason(.Reply { reply: reply.clone() })
             if reply.status == 401 || reply.status == 403 {
                 fail core.Refusal { code: "AUTH_FAILED", exit: 5, message: "$provider_name rejected credentials (HTTP ${reply.status}): $detail", fixes: ["Refresh your $provider_name token or API key and retry"] }
@@ -445,6 +465,62 @@ priv fn analytics_ask(provider_name: str, method: str, url: str, headers: [(str,
         .NotReached { detail } => fail core.network("$provider_name unreachable: $detail")
         .NoAnswer { detail } => fail core.network("$provider_name timed out: $detail")
     }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RawReportBundle {
+    @std.Json(raw: true) overview: str
+    @std.Json(raw: true) landing_pages: str
+    @std.Json(raw: true) daily: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RawGa4HealthBundle {
+    @std.Json(raw: true) data_streams: str
+    @std.Json(raw: true) enhanced_measurement: str
+    @std.Json(raw: true) key_events: str
+}
+
+priv fn raw_or_compact(text: str, parsed: std.json.Value) -> str {
+    let t = ground.text.trim(text)
+    if t != "" && ground.js.or_none(t) is .Some(_) { text.clone() } else { ground.js.compact(parsed) }
+}
+
+priv fn keep_analytics_observation(raw: core.seo.store.AnalyticsRawRecord, daily: [DailyOrganicPoint], dry: bool) needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let observed_at = if raw.observed_at == "" { core.now() } else { raw.observed_at.clone() }
+    let primary_metric = if raw.source == "gsc" { "clicks" } else { "sessions" }
+    let rows: Vec<core.seo.store.AnalyticsDayRecord> = []
+    for pt in daily {
+        rows.push(.{ source: raw.source.clone(), target: raw.target.clone(), measured_day: pt.date.clone(), observed_at: observed_at.clone(), metric: primary_metric.clone(), value: pt.clicks_or_sessions })
+        if pt.impressions is .Some(imp) {
+            rows.push(.{ source: raw.source.clone(), target: raw.target.clone(), measured_day: pt.date.clone(), observed_at: observed_at.clone(), metric: "impressions", value: imp })
+        }
+        if pt.users is .Some(u) {
+            rows.push(.{ source: raw.source.clone(), target: raw.target.clone(), measured_day: pt.date.clone(), observed_at: observed_at.clone(), metric: "users", value: u })
+        }
+    }
+    let _id = core.seo.store.record_analytics(.{ observed_at, ..raw.clone() }, rows, dry)?
+}
+
+/// Reconstructs daily points from the newest stored observation per `(measured_day, metric)`.
+pub fn latest_daily_organic(source: str, target: str, start_day: Option<str> = .None, end_day: Option<str> = .None) -> Vec<DailyOrganicPoint> needs { ground.db.Db } fails { core.Refusal } {
+    let latest = core.seo.store.latest_analytics_days(source, target, start_day, end_day)?
+    let primary = if std.text.ascii_lower_str(source) == "gsc" { "clicks" } else { "sessions" }
+    let out: Vec<DailyOrganicPoint> = []
+    for rec in latest {
+        let i = if !out.is_empty() && out[out.len() - 1].date == rec.measured_day {
+            out.len() - 1
+        } else {
+            out.push(DailyOrganicPoint { date: rec.measured_day.clone(), clicks_or_sessions: 0.0 })
+            out.len() - 1
+        }
+        if rec.metric == primary { out[i].clicks_or_sessions = rec.value }
+        else if rec.metric == "impressions" { out[i].impressions = .Some(rec.value) }
+        else if rec.metric == "users" { out[i].users = .Some(rec.value) }
+    }
+    out
 }
 
 priv fn json_num(v: std.json.Value) -> Option<f64> {
@@ -487,7 +563,7 @@ priv fn day_end_epoch_ms(day: str) -> i64 {
 
 // --- Google Search Console client
 
-priv fn gsc_query_post(creds: GscCredentials, start_date: str, end_date: str, dimensions: [str], row_limit: u64) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+priv fn gsc_query_post(creds: GscCredentials, start_date: str, end_date: str, dimensions: [str], row_limit: u64) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     check_date_range(start_date, end_date)?
     let base = validated_analytics_base(creds.api_base, GSC_DEFAULT_BASE)?
     remember_redacted(creds.access_token)
@@ -498,13 +574,12 @@ priv fn gsc_query_post(creds: GscCredentials, start_date: str, end_date: str, di
     body.push("dimensions", core.shape.of(dimensions.to_vec()))
     body.push("rowLimit", ground.js.of(limit))
     let url = "$base/webmasters/v3/sites/${core.calls.escaped(creds.site_url)}/searchAnalytics/query"
-    analytics_ask("Google Search Console", "POST", url, [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
+    analytics_ask_raw("Google Search Console", "POST", url, [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
 }
 
-/// Fetches Search Console `["query", "page"]` search analytics rows with truncation metadata.
-pub fn gsc_search_analytics_query_pages(creds: GscCredentials, start_date: str, end_date: str, row_limit: u64) -> GscQueryPageResult needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    let limit = std.num.clamp(row_limit, 1u64, GSC_MAX_ROW_LIMIT)
-    let json = gsc_query_post(creds, start_date, end_date, ["query", "page"], limit)?
+/// Derives Search Console `["query", "page"]` rows from a stored raw JSON response.
+pub fn derive_gsc_query_pages(site_url: str, start_date: str, end_date: str, row_limit: u64, raw_json: str) -> GscQueryPageResult {
+    let json = ground.js.or_null(raw_json)
     let rows: Vec<GscQueryPageRow> = []
     for item in core.shape.list(json, "rows") {
         let keys = core.shape.texts(item, "keys")
@@ -516,13 +591,21 @@ pub fn gsc_search_analytics_query_pages(creds: GscCredentials, start_date: str, 
         if keys[0] == "" || keys[1] == "" || position < 1.0 { continue }
         rows.push(GscQueryPageRow { query: keys[0].clone(), page: keys[1].clone(), clicks, impressions, ctr, position })
     }
-    GscQueryPageResult { site_url: creds.site_url.clone(), start_date: start_date.clone(), end_date: end_date.clone(), row_limit: limit, truncated: rows.len() >= limit, rows }
+    GscQueryPageResult { site_url: site_url.clone(), start_date: start_date.clone(), end_date: end_date.clone(), row_limit, truncated: rows.len() >= row_limit, rows }
 }
 
-/// Fetches Search Console `["page"]` search analytics rows with truncation metadata.
-pub fn gsc_search_analytics_pages(creds: GscCredentials, start_date: str, end_date: str, row_limit: u64) -> GscPageResult needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+/// Fetches Search Console `["query", "page"]` search analytics rows, keeping the raw answer in SQLite.
+pub fn gsc_search_analytics_query_pages(creds: GscCredentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> GscQueryPageResult needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
     let limit = std.num.clamp(row_limit, 1u64, GSC_MAX_ROW_LIMIT)
-    let json = gsc_query_post(creds, start_date, end_date, ["page"], limit)?
+    let (_json, raw_json) = gsc_query_post(creds, start_date, end_date, ["query", "page"], limit)?
+    let res = derive_gsc_query_pages(creds.site_url, start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "gsc", query_kind: "gsc_query_pages", target: creds.site_url.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, [], dry)?
+    res
+}
+
+/// Derives Search Console `["page"]` rows from a stored raw JSON response.
+pub fn derive_gsc_pages(site_url: str, start_date: str, end_date: str, row_limit: u64, raw_json: str) -> GscPageResult {
+    let json = ground.js.or_null(raw_json)
     let rows: Vec<GscPageRow> = []
     for item in core.shape.list(json, "rows") {
         let keys = core.shape.texts(item, "keys")
@@ -534,13 +617,21 @@ pub fn gsc_search_analytics_pages(creds: GscCredentials, start_date: str, end_da
         if position < 1.0 { continue }
         rows.push(GscPageRow { page: keys[0].clone(), clicks, impressions, ctr, position })
     }
-    GscPageResult { site_url: creds.site_url.clone(), start_date: start_date.clone(), end_date: end_date.clone(), row_limit: limit, truncated: rows.len() >= limit, rows }
+    GscPageResult { site_url: site_url.clone(), start_date: start_date.clone(), end_date: end_date.clone(), row_limit, truncated: rows.len() >= row_limit, rows }
 }
 
-/// Fetches Search Console `["date"]` daily click and impression points in chronological order.
-/// Dates omitted by Google Search Console are never synthesized as zero.
-pub fn gsc_search_analytics_daily(creds: GscCredentials, start_date: str, end_date: str) -> Vec<DailyOrganicPoint> needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    let json = gsc_query_post(creds, start_date, end_date, ["date"], 1_000)?
+/// Fetches Search Console `["page"]` search analytics rows, keeping the raw answer in SQLite.
+pub fn gsc_search_analytics_pages(creds: GscCredentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> GscPageResult needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    let limit = std.num.clamp(row_limit, 1u64, GSC_MAX_ROW_LIMIT)
+    let (_json, raw_json) = gsc_query_post(creds, start_date, end_date, ["page"], limit)?
+    let res = derive_gsc_pages(creds.site_url, start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "gsc", query_kind: "gsc_pages", target: creds.site_url.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, [], dry)?
+    res
+}
+
+/// Derives Search Console `["date"]` daily points from a stored raw JSON response without fabricating omitted dates.
+pub fn derive_gsc_daily(raw_json: str) -> Vec<DailyOrganicPoint> {
+    let json = ground.js.or_null(raw_json)
     let out: Vec<DailyOrganicPoint> = []
     for item in core.shape.list(json, "rows") {
         let keys = core.shape.texts(item, "keys")
@@ -553,22 +644,20 @@ pub fn gsc_search_analytics_daily(creds: GscCredentials, start_date: str, end_da
     out
 }
 
-/// Inspects one URL through the Google Search Console URL Inspection API.
-pub fn gsc_inspect_url(creds: GscCredentials, inspection_url: str, language_code: str) -> GscUrlInspection needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    let trimmed = ground.text.trim(inspection_url)
-    if core.site.address.read(trimmed) is .None {
-        fail core.invalid("inspectionUrl must be a valid http or https URL", [])
-    }
-    let base = validated_analytics_base(creds.api_base, GSC_DEFAULT_BASE)?
-    remember_redacted(creds.access_token)
-    let body = std.json.object()
-    body.push("inspectionUrl", ground.js.of(trimmed.clone()))
-    body.push("siteUrl", ground.js.of(creds.site_url.clone()))
-    if ground.text.trim(language_code) != "" { body.push("languageCode", ground.js.of(ground.text.trim(language_code))) }
-    let json = analytics_ask("Google Search Console", "POST", "$base/v1/urlInspection/index:inspect", [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
+/// Fetches Search Console `["date"]` daily click and impression points, keeping raw and per-day observations in SQLite.
+pub fn gsc_search_analytics_daily(creds: GscCredentials, start_date: str, end_date: str, dry: bool = false) -> Vec<DailyOrganicPoint> needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    let (_json, raw_json) = gsc_query_post(creds, start_date, end_date, ["date"], 1_000)?
+    let out = derive_gsc_daily(raw_json)
+    keep_analytics_observation(.{ source: "gsc", query_kind: "gsc_daily", target: creds.site_url.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, out, dry)?
+    out
+}
+
+/// Derives URL inspection fields from a stored raw JSON response.
+pub fn derive_gsc_inspect_url(inspection_url: str, raw_json: str) -> GscUrlInspection {
+    let json = ground.js.or_null(raw_json)
     let idx = core.shape.child(core.shape.child(json, "inspectionResult"), "indexStatusResult")
     GscUrlInspection {
-        inspection_url: trimmed
+        inspection_url: inspection_url.clone()
         verdict: core.shape.text(idx, "verdict") ?? "VERDICT_UNSPECIFIED"
         coverage_state: core.shape.text(idx, "coverageState") ?? "Unknown"
         indexing_state: core.shape.text(idx, "indexingState") ?? "INDEXING_STATE_UNSPECIFIED"
@@ -579,6 +668,24 @@ pub fn gsc_inspect_url(creds: GscCredentials, inspection_url: str, language_code
         last_crawl_time: core.shape.text(idx, "lastCrawlTime")
         crawled_as: core.shape.text(idx, "crawledAs")
     }
+}
+
+/// Inspects one URL through the Google Search Console URL Inspection API, keeping the raw answer in SQLite.
+pub fn gsc_inspect_url(creds: GscCredentials, inspection_url: str, language_code: str, dry: bool = false) -> GscUrlInspection needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    let trimmed = ground.text.trim(inspection_url)
+    if core.site.address.read(trimmed) is .None {
+        fail core.invalid("inspectionUrl must be a valid http or https URL", [])
+    }
+    let base = validated_analytics_base(creds.api_base, GSC_DEFAULT_BASE)?
+    remember_redacted(creds.access_token)
+    let body = std.json.object()
+    body.push("inspectionUrl", ground.js.of(trimmed.clone()))
+    body.push("siteUrl", ground.js.of(creds.site_url.clone()))
+    if ground.text.trim(language_code) != "" { body.push("languageCode", ground.js.of(ground.text.trim(language_code))) }
+    let (_json, raw_json) = analytics_ask_raw("Google Search Console", "POST", "$base/v1/urlInspection/index:inspect", [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
+    let res = derive_gsc_inspect_url(trimmed, raw_json)
+    keep_analytics_observation(.{ source: "gsc", query_kind: "gsc_inspect", target: creds.site_url.clone(), raw_json }, [], dry)?
+    res
 }
 
 // --- Google Analytics 4 (Data API + Admin API Measurement Health)
@@ -605,7 +712,7 @@ priv fn ga4_named_list(field: str, names: [str]) -> std.json.Value {
     ground.js.list(items)
 }
 
-priv fn ga4_run_report(creds: Ga4Credentials, start_date: str, end_date: str, dimensions: [str], metrics: [str], limit: u64) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+priv fn ga4_run_report(creds: Ga4Credentials, start_date: str, end_date: str, dimensions: [str], metrics: [str], limit: u64) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     let base = validated_analytics_base(creds.data_api_base, GA4_DATA_DEFAULT_BASE)?
     remember_redacted(creds.access_token)
     let dr = std.json.object()
@@ -619,7 +726,7 @@ priv fn ga4_run_report(creds: Ga4Credentials, start_date: str, end_date: str, di
     if limit > 0 { body.push("limit", ground.js.of(limit)) }
     let prop = clean_property_id(creds.property_id)
     let url = "$base/v1beta/properties/${core.calls.escaped(prop)}:runReport"
-    analytics_ask("Google Analytics 4", "POST", url, [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
+    analytics_ask_raw("Google Analytics 4", "POST", url, [("Authorization", "Bearer ${creds.access_token.expose()}")], .Json { value: body.finish() })?
 }
 
 priv fn ga4_metric(row: std.json.Value, index: u64) -> Option<f64> {
@@ -634,13 +741,12 @@ priv fn ga4_dim(row: std.json.Value, index: u64) -> str {
     core.shape.said(item, "value")
 }
 
-/// Fetches GA4 organic search overview, landing pages (including `sessionKeyEventRate` and `engagementRate`),
-/// and daily trend through the GA4 Data API.
-pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str, row_limit: u64) -> AnalyticsReport needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    check_date_range(start_date, end_date)?
-    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
-    let metrics = ["sessions", "totalUsers", "screenPageViews", "engagementRate", "bounceRate", "sessionKeyEventRate", "keyEvents"]
-    let ov_json = ga4_run_report(creds, start_date, end_date, [], metrics, 1)?
+/// Derives a GA4 organic analytics report from a stored raw JSON bundle.
+pub fn derive_ga4_organic_report(start_date: str, end_date: str, limit: u64, raw_json: str) -> AnalyticsReport {
+    let bundle = ground.js.or_null(raw_json)
+    let ov_json = core.shape.child(bundle, "overview")
+    let lp_json = core.shape.child(bundle, "landingPages")
+    let day_json = core.shape.child(bundle, "daily")
     let ov_rows = core.shape.list(ov_json, "rows")
     let overview = if ov_rows.len() > 0 {
         let r = ov_rows[0]
@@ -658,7 +764,6 @@ pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str,
         OrganicOverview { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
     }
 
-    let lp_json = ga4_run_report(creds, start_date, end_date, ["landingPagePlusQueryString"], metrics, limit)?
     let landing_pages: Vec<OrganicLandingPage> = []
     for r in core.shape.list(lp_json, "rows") {
         let path = ground.text.trim(ga4_dim(r, 0))
@@ -673,7 +778,6 @@ pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str,
         })
     }
 
-    let day_json = ga4_run_report(creds, start_date, end_date, ["date"], ["sessions", "totalUsers"], 1_000)?
     let daily: Vec<DailyOrganicPoint> = []
     for r in core.shape.list(day_json, "rows") {
         let .Some(date) = format_ga4_date(ga4_dim(r, 0)) else { continue }
@@ -687,15 +791,26 @@ pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str,
     AnalyticsReport { provider: "ga4", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
 
-/// Audits a GA4 property through the GA4 Admin API for missing web data streams, disabled enhanced measurement,
-/// disabled site search tracking, and zero configured key events.
-pub fn ga4_measurement_health(creds: Ga4Credentials) -> MeasurementHealth needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    let base = validated_analytics_base(creds.admin_api_base, GA4_ADMIN_DEFAULT_BASE)?
-    remember_redacted(creds.access_token)
-    let prop = clean_property_id(creds.property_id)
-    let auth = [("Authorization", "Bearer ${creds.access_token.expose()}")]
+/// Fetches GA4 organic search overview, landing pages, and daily trend, keeping raw and daily observations in SQLite.
+pub fn ga4_organic_report(creds: Ga4Credentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> AnalyticsReport needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    check_date_range(start_date, end_date)?
+    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
+    let metrics = ["sessions", "totalUsers", "screenPageViews", "engagementRate", "bounceRate", "sessionKeyEventRate", "keyEvents"]
+    let (_ov, ov_raw) = ga4_run_report(creds, start_date, end_date, [], metrics, 1)?
+    let (_lp, lp_raw) = ga4_run_report(creds, start_date, end_date, ["landingPagePlusQueryString"], metrics, limit)?
+    let (_day, day_raw) = ga4_run_report(creds, start_date, end_date, ["date"], ["sessions", "totalUsers"], 1_000)?
+    let raw_json = std.json.encode(RawReportBundle { overview: ov_raw, landing_pages: lp_raw, daily: day_raw })
+    let report = derive_ga4_organic_report(start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "ga4", query_kind: "organic_report", target: clean_property_id(creds.property_id), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, report.daily, dry)?
+    report
+}
 
-    let streams_json = analytics_ask("Google Analytics 4 Admin", "GET", "$base/v1beta/properties/${core.calls.escaped(prop)}/dataStreams", auth.clone(), .Nothing)?
+/// Derives GA4 Admin API measurement health from a stored raw JSON bundle.
+pub fn derive_ga4_measurement_health(property_id: str, raw_json: str) -> MeasurementHealth {
+    let bundle = ground.js.or_null(raw_json)
+    let streams_json = core.shape.child(bundle, "dataStreams")
+    let em_json = core.shape.child(bundle, "enhancedMeasurement")
+    let ke_json = core.shape.child(bundle, "keyEvents")
     let web_stream_names: Vec<str> = []
     for s in core.shape.list(streams_json, "dataStreams") {
         if core.shape.text(s, "type") == .Some("WEB_DATA_STREAM") {
@@ -712,12 +827,10 @@ pub fn ga4_measurement_health(creds: Ga4Credentials) -> MeasurementHealth needs 
         issues.push(MeasurementIssue {
             code: "missing-web-stream"
             severity: "critical"
-            message: "GA4 property $prop has no web data stream configured"
+            message: "GA4 property $property_id has no web data stream configured"
             fix: "Create a Web Data Stream in GA4 Admin > Data collection and modification > Data streams and install the Google tag"
         })
-    } else {
-        let stream_name = ground.text.without_start(web_stream_names[0], "/")
-        let em_json = analytics_ask("Google Analytics 4 Admin", "GET", "$base/v1beta/$stream_name/enhancedMeasurementSettings", auth.clone(), .Nothing)?
+    } else if !(em_json is .Null) {
         let stream_on = core.shape.yes(em_json, "streamEnabled")
         let search_on = core.shape.yes(em_json, "siteSearchEnabled")
         enhanced_enabled = .Some(stream_on)
@@ -740,20 +853,19 @@ pub fn ga4_measurement_health(creds: Ga4Credentials) -> MeasurementHealth needs 
         }
     }
 
-    let ke_json = analytics_ask("Google Analytics 4 Admin", "GET", "$base/v1beta/properties/${core.calls.escaped(prop)}/keyEvents", auth, .Nothing)?
     let key_events = core.shape.list(ke_json, "keyEvents")
     if key_events.is_empty() {
         issues.push(MeasurementIssue {
             code: "no-key-events"
             severity: "warning"
-            message: "GA4 property $prop has 0 configured key events (conversions)"
+            message: "GA4 property $property_id has 0 configured key events (conversions)"
             fix: "Mark at least one conversion event as a Key Event in GA4 Admin > Key events so opportunity scoring can weight real business value"
         })
     }
 
     MeasurementHealth {
         provider: "ga4"
-        property_id: prop
+        property_id: property_id.clone()
         healthy: issues.is_empty()
         web_stream_count: web_stream_names.len()
         enhanced_measurement_enabled: enhanced_enabled
@@ -763,9 +875,36 @@ pub fn ga4_measurement_health(creds: Ga4Credentials) -> MeasurementHealth needs 
     }
 }
 
+/// Audits a GA4 property through the GA4 Admin API, keeping the raw answer in SQLite.
+pub fn ga4_measurement_health(creds: Ga4Credentials, dry: bool = false) -> MeasurementHealth needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    let base = validated_analytics_base(creds.admin_api_base, GA4_ADMIN_DEFAULT_BASE)?
+    remember_redacted(creds.access_token)
+    let prop = clean_property_id(creds.property_id)
+    let auth = [("Authorization", "Bearer ${creds.access_token.expose()}")]
+
+    let (streams_json, streams_raw) = analytics_ask_raw("Google Analytics 4 Admin", "GET", "$base/v1beta/properties/${core.calls.escaped(prop)}/dataStreams", auth.clone(), .Nothing)?
+    let first_web: Option<str> = .None
+    for s in core.shape.list(streams_json, "dataStreams") {
+        if core.shape.text(s, "type") == .Some("WEB_DATA_STREAM") {
+            let name = core.shape.said(s, "name")
+            if name != "" { first_web = .Some(name); break }
+        }
+    }
+    let em_raw = if first_web is .Some(w) {
+        let stream_name = ground.text.without_start(w, "/")
+        let (_em, raw) = analytics_ask_raw("Google Analytics 4 Admin", "GET", "$base/v1beta/$stream_name/enhancedMeasurementSettings", auth.clone(), .Nothing)?
+        raw
+    } else { "null" }
+    let (_ke, ke_raw) = analytics_ask_raw("Google Analytics 4 Admin", "GET", "$base/v1beta/properties/${core.calls.escaped(prop)}/keyEvents", auth, .Nothing)?
+    let raw_json = std.json.encode(RawGa4HealthBundle { data_streams: streams_raw, enhanced_measurement: em_raw, key_events: ke_raw })
+    let health = derive_ga4_measurement_health(prop, raw_json)
+    keep_analytics_observation(.{ source: "ga4", query_kind: "ga4_health", target: prop, raw_json }, [], dry)?
+    health
+}
+
 // --- Plausible v2 client
 
-priv fn plausible_query(creds: PlausibleCredentials, start_date: str, end_date: str, metrics: [str], dimensions: [str], limit: u64) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+priv fn plausible_query(creds: PlausibleCredentials, start_date: str, end_date: str, metrics: [str], dimensions: [str], limit: u64) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     let base = validated_analytics_base(creds.api_base, PLAUSIBLE_DEFAULT_BASE)?
     remember_redacted(creds.api_key)
     let body = std.json.object()
@@ -780,7 +919,7 @@ priv fn plausible_query(creds: PlausibleCredentials, start_date: str, end_date: 
         pag.push("limit", ground.js.of(limit))
         body.push("pagination", pag.finish())
     }
-    analytics_ask("Plausible", "POST", "$base/api/v2/query", [("Authorization", "Bearer ${creds.api_key.expose()}")], .Json { value: body.finish() })?
+    analytics_ask_raw("Plausible", "POST", "$base/api/v2/query", [("Authorization", "Bearer ${creds.api_key.expose()}")], .Json { value: body.finish() })?
 }
 
 priv fn plausible_metric(row: std.json.Value, index: u64) -> Option<f64> {
@@ -789,12 +928,12 @@ priv fn plausible_metric(row: std.json.Value, index: u64) -> Option<f64> {
     json_num(item)
 }
 
-/// Fetches Plausible organic overview, landing pages, and daily trend via the Plausible v2 Stats API.
-pub fn plausible_organic_report(creds: PlausibleCredentials, start_date: str, end_date: str, row_limit: u64) -> AnalyticsReport needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    check_date_range(start_date, end_date)?
-    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
-
-    let ov_json = plausible_query(creds, start_date, end_date, ["visits", "visitors", "pageviews", "bounce_rate"], [], 0)?
+/// Derives a Plausible organic report from a stored raw JSON bundle.
+pub fn derive_plausible_organic_report(start_date: str, end_date: str, limit: u64, raw_json: str) -> AnalyticsReport {
+    let bundle = ground.js.or_null(raw_json)
+    let ov_json = core.shape.child(bundle, "overview")
+    let lp_json = core.shape.child(bundle, "landingPages")
+    let day_json = core.shape.child(bundle, "daily")
     let ov_rows = core.shape.list(ov_json, "results")
     let overview = if ov_rows.len() > 0 {
         let r = ov_rows[0]
@@ -809,7 +948,6 @@ pub fn plausible_organic_report(creds: PlausibleCredentials, start_date: str, en
         OrganicOverview { provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
     }
 
-    let lp_json = plausible_query(creds, start_date, end_date, ["visits", "visitors", "bounce_rate"], ["visit:entry_page"], limit)?
     let landing_pages: Vec<OrganicLandingPage> = []
     for r in core.shape.list(lp_json, "results") {
         let dims = core.shape.texts(r, "dimensions")
@@ -824,7 +962,6 @@ pub fn plausible_organic_report(creds: PlausibleCredentials, start_date: str, en
         })
     }
 
-    let day_json = plausible_query(creds, start_date, end_date, ["visits", "visitors"], ["time:day"], 0)?
     let daily: Vec<DailyOrganicPoint> = []
     for r in core.shape.list(day_json, "results") {
         let dims = core.shape.texts(r, "dimensions")
@@ -839,9 +976,22 @@ pub fn plausible_organic_report(creds: PlausibleCredentials, start_date: str, en
     AnalyticsReport { provider: "plausible", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
 
+/// Fetches Plausible organic overview, landing pages, and daily trend, keeping raw and daily observations in SQLite.
+pub fn plausible_organic_report(creds: PlausibleCredentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> AnalyticsReport needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    check_date_range(start_date, end_date)?
+    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
+    let (_ov, ov_raw) = plausible_query(creds, start_date, end_date, ["visits", "visitors", "pageviews", "bounce_rate"], [], 0)?
+    let (_lp, lp_raw) = plausible_query(creds, start_date, end_date, ["visits", "visitors", "bounce_rate"], ["visit:entry_page"], limit)?
+    let (_day, day_raw) = plausible_query(creds, start_date, end_date, ["visits", "visitors"], ["time:day"], 0)?
+    let raw_json = std.json.encode(RawReportBundle { overview: ov_raw, landing_pages: lp_raw, daily: day_raw })
+    let report = derive_plausible_organic_report(start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "plausible", query_kind: "organic_report", target: creds.site_id.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, report.daily, dry)?
+    report
+}
+
 // --- PostHog HogQL client
 
-priv fn posthog_hogql(creds: PostHogCredentials, query: str) -> std.json.Value needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
+priv fn posthog_hogql(creds: PostHogCredentials, query: str) -> (std.json.Value, str) needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
     let base = validated_analytics_base(creds.api_base, POSTHOG_DEFAULT_BASE)?
     remember_redacted(creds.api_key)
     let q = std.json.object()
@@ -850,7 +1000,7 @@ priv fn posthog_hogql(creds: PostHogCredentials, query: str) -> std.json.Value n
     let body = std.json.object()
     body.push("query", q.finish())
     let url = "$base/api/projects/${core.calls.escaped(creds.project_id)}/query/"
-    analytics_ask("PostHog", "POST", url, [("Authorization", "Bearer ${creds.api_key.expose()}")], .Json { value: body.finish() })?
+    analytics_ask_raw("PostHog", "POST", url, [("Authorization", "Bearer ${creds.api_key.expose()}")], .Json { value: body.finish() })?
 }
 
 priv fn posthog_cell_num(row: std.json.Value, index: u64) -> Option<f64> {
@@ -865,14 +1015,12 @@ priv fn posthog_cell_str(row: std.json.Value, index: u64) -> str {
     item.as_str() ?? ""
 }
 
-/// Fetches PostHog organic search overview, landing pages, and daily trend via HogQL.
-pub fn posthog_organic_report(creds: PostHogCredentials, start_date: str, end_date: str, row_limit: u64) -> AnalyticsReport needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    check_date_range(start_date, end_date)?
-    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
-    let organic_where = "event = '$$pageview' AND toDate(timestamp) >= '$start_date' AND toDate(timestamp) <= '$end_date' AND session.$$channel_type = 'Organic Search'"
-
-    let ov_sql = "SELECT count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users, count() AS pageviews, avg(session.$$is_bounce) AS bounce_rate FROM events WHERE $organic_where"
-    let ov_json = posthog_hogql(creds, ov_sql)?
+/// Derives a PostHog organic report from a stored raw JSON bundle.
+pub fn derive_posthog_organic_report(start_date: str, end_date: str, limit: u64, raw_json: str) -> AnalyticsReport {
+    let bundle = ground.js.or_null(raw_json)
+    let ov_json = core.shape.child(bundle, "overview")
+    let lp_json = core.shape.child(bundle, "landingPages")
+    let day_json = core.shape.child(bundle, "daily")
     let ov_rows = core.shape.list(ov_json, "results")
     let overview = if ov_rows.len() > 0 {
         let r = ov_rows[0]
@@ -887,8 +1035,6 @@ pub fn posthog_organic_report(creds: PostHogCredentials, start_date: str, end_da
         OrganicOverview { provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone(), sessions: 0.0, users: 0.0 }
     }
 
-    let lp_sql = "SELECT session.$$entry_pathname AS path, count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users, avg(session.$$is_bounce) AS bounce_rate FROM events WHERE $organic_where GROUP BY path ORDER BY sessions DESC LIMIT $limit"
-    let lp_json = posthog_hogql(creds, lp_sql)?
     let landing_pages: Vec<OrganicLandingPage> = []
     for r in core.shape.list(lp_json, "results") {
         let path = ground.text.trim(posthog_cell_str(r, 0))
@@ -903,8 +1049,6 @@ pub fn posthog_organic_report(creds: PostHogCredentials, start_date: str, end_da
         })
     }
 
-    let day_sql = "SELECT toString(toDate(timestamp)) AS day, count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users FROM events WHERE $organic_where GROUP BY day ORDER BY day ASC"
-    let day_json = posthog_hogql(creds, day_sql)?
     let daily: Vec<DailyOrganicPoint> = []
     for r in core.shape.list(day_json, "results") {
         let day = ground.text.trim(posthog_cell_str(r, 0))
@@ -919,6 +1063,23 @@ pub fn posthog_organic_report(creds: PostHogCredentials, start_date: str, end_da
     AnalyticsReport { provider: "posthog", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
 
+/// Fetches PostHog organic search overview, landing pages, and daily trend, keeping raw and daily observations in SQLite.
+pub fn posthog_organic_report(creds: PostHogCredentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> AnalyticsReport needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    check_date_range(start_date, end_date)?
+    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
+    let organic_where = "event = '$$pageview' AND toDate(timestamp) >= '$start_date' AND toDate(timestamp) <= '$end_date' AND session.$$channel_type = 'Organic Search'"
+    let ov_sql = "SELECT count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users, count() AS pageviews, avg(session.$$is_bounce) AS bounce_rate FROM events WHERE $organic_where"
+    let (_ov, ov_raw) = posthog_hogql(creds, ov_sql)?
+    let lp_sql = "SELECT session.$$entry_pathname AS path, count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users, avg(session.$$is_bounce) AS bounce_rate FROM events WHERE $organic_where GROUP BY path ORDER BY sessions DESC LIMIT $limit"
+    let (_lp, lp_raw) = posthog_hogql(creds, lp_sql)?
+    let day_sql = "SELECT toString(toDate(timestamp)) AS day, count(DISTINCT $$session_id) AS sessions, count(DISTINCT person_id) AS users FROM events WHERE $organic_where GROUP BY day ORDER BY day ASC"
+    let (_day, day_raw) = posthog_hogql(creds, day_sql)?
+    let raw_json = std.json.encode(RawReportBundle { overview: ov_raw, landing_pages: lp_raw, daily: day_raw })
+    let report = derive_posthog_organic_report(start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "posthog", query_kind: "organic_report", target: creds.project_id.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, report.daily, dry)?
+    report
+}
+
 // --- Umami client
 
 priv fn umami_stat_value(json: std.json.Value, key: str) -> Option<f64> {
@@ -927,18 +1088,12 @@ priv fn umami_stat_value(json: std.json.Value, key: str) -> Option<f64> {
     json_num(core.shape.child(c, "value"))
 }
 
-/// Fetches Umami organic overview, landing pages, and daily trend.
-pub fn umami_organic_report(creds: UmamiCredentials, start_date: str, end_date: str, row_limit: u64) -> AnalyticsReport needs { core.calls.Calls, ground.text.Icu } fails { core.Refusal } {
-    check_date_range(start_date, end_date)?
-    let base = validated_analytics_base(creds.api_base, UMAMI_DEFAULT_BASE)?
-    remember_redacted(creds.api_key)
-    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
-    let start_ms = day_start_epoch_ms(start_date)
-    let end_ms = day_end_epoch_ms(end_date)
-    let id = core.calls.escaped(creds.website_id)
-    let auth = [("Authorization", "Bearer ${creds.api_key.expose()}"), ("x-umami-api-key", creds.api_key.expose().to_owned())]
-
-    let stats_json = analytics_ask("Umami", "GET", "$base/api/websites/$id/stats?startAt=$start_ms&endAt=$end_ms", auth.clone(), .Nothing)?
+/// Derives an Umami organic report from a stored raw JSON bundle.
+pub fn derive_umami_organic_report(start_date: str, end_date: str, limit: u64, raw_json: str) -> AnalyticsReport {
+    let bundle = ground.js.or_null(raw_json)
+    let stats_json = core.shape.child(bundle, "overview")
+    let lp_json = core.shape.child(bundle, "landingPages")
+    let pv_json = core.shape.child(bundle, "daily")
     let visits = umami_stat_value(stats_json, "visits") ?? 0.0
     let visitors = umami_stat_value(stats_json, "visitors") ?? 0.0
     let pageviews = umami_stat_value(stats_json, "pageviews")
@@ -950,7 +1105,6 @@ pub fn umami_organic_report(creds: UmamiCredentials, start_date: str, end_date: 
         sessions: visits, users: visitors, pageviews, engagement_rate, bounce_rate
     }
 
-    let lp_json = analytics_ask("Umami", "GET", "$base/api/websites/$id/metrics?startAt=$start_ms&endAt=$end_ms&type=entry&limit=$limit", auth.clone(), .Nothing)?
     let landing_pages: Vec<OrganicLandingPage> = []
     for item in core.shape.items(lp_json) {
         let path = ground.text.trim(core.shape.said(item, "x"))
@@ -959,7 +1113,6 @@ pub fn umami_organic_report(creds: UmamiCredentials, start_date: str, end_date: 
         landing_pages.push(OrganicLandingPage { provider: "umami", path_or_url: path, sessions: count, users: 0.0, visits: count })
     }
 
-    let pv_json = analytics_ask("Umami", "GET", "$base/api/websites/$id/pageviews?startAt=$start_ms&endAt=$end_ms&unit=day", auth, .Nothing)?
     let series = core.shape.list(pv_json, "sessions")
     let points = if series.is_empty() { core.shape.list(pv_json, "pageviews") } else { series }
     let daily: Vec<DailyOrganicPoint> = []
@@ -977,43 +1130,63 @@ pub fn umami_organic_report(creds: UmamiCredentials, start_date: str, end_date: 
     AnalyticsReport { provider: "umami", start_date: start_date.clone(), end_date: end_date.clone(), overview, landing_pages, daily, health: .None, truncated, warnings }
 }
 
+/// Fetches Umami organic overview, landing pages, and daily trend, keeping raw and daily observations in SQLite.
+pub fn umami_organic_report(creds: UmamiCredentials, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> AnalyticsReport needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, ground.text.Icu } fails { core.Refusal } {
+    check_date_range(start_date, end_date)?
+    let base = validated_analytics_base(creds.api_base, UMAMI_DEFAULT_BASE)?
+    remember_redacted(creds.api_key)
+    let limit = std.num.clamp(row_limit, 1u64, 10_000u64)
+    let start_ms = day_start_epoch_ms(start_date)
+    let end_ms = day_end_epoch_ms(end_date)
+    let id = core.calls.escaped(creds.website_id)
+    let auth = [("Authorization", "Bearer ${creds.api_key.expose()}"), ("x-umami-api-key", creds.api_key.expose().to_owned())]
+
+    let (_stats, stats_raw) = analytics_ask_raw("Umami", "GET", "$base/api/websites/$id/stats?startAt=$start_ms&endAt=$end_ms", auth.clone(), .Nothing)?
+    let (_lp, lp_raw) = analytics_ask_raw("Umami", "GET", "$base/api/websites/$id/metrics?startAt=$start_ms&endAt=$end_ms&type=entry&limit=$limit", auth.clone(), .Nothing)?
+    let (_pv, pv_raw) = analytics_ask_raw("Umami", "GET", "$base/api/websites/$id/pageviews?startAt=$start_ms&endAt=$end_ms&unit=day", auth, .Nothing)?
+    let raw_json = std.json.encode(RawReportBundle { overview: stats_raw, landing_pages: lp_raw, daily: pv_raw })
+    let report = derive_umami_organic_report(start_date, end_date, limit, raw_json)
+    keep_analytics_observation(.{ source: "umami", query_kind: "organic_report", target: creds.website_id.clone(), start_day: start_date.clone(), end_day: end_date.clone(), raw_json }, report.daily, dry)?
+    report
+}
+
 // --- Unified provider dispatchers
 
-/// Fetches an organic analytics report for a named provider using discovered credentials.
-pub fn fetch_organic_analytics(provider: AnalyticsProvider, root: str, start_date: str, end_date: str, row_limit: u64) -> AnalyticsReport needs { core.calls.Calls, Knows } fails { core.Refusal } {
+/// Fetches an organic analytics report for a named provider using discovered credentials, persisting raw and daily readings.
+pub fn fetch_organic_analytics(provider: AnalyticsProvider, root: str, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> AnalyticsReport needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows } fails { core.Refusal } {
     let limit = if row_limit == 0 { ANALYTICS_DEFAULT_LIMIT } else { row_limit }
     match provider {
         .Ga4 => {
             let .Some(c) = discover_ga4_credentials(root)? else {
                 fail core.invalid("Google Analytics 4 is not configured", ["Set GA4_ACCESS_TOKEN and GA4_PROPERTY_ID"])
             }
-            ga4_organic_report(c, start_date, end_date, limit)?
+            ga4_organic_report(c, start_date, end_date, limit, dry)?
         }
         .Plausible => {
             let .Some(c) = discover_plausible_credentials(root)? else {
                 fail core.invalid("Plausible is not configured", ["Set PLAUSIBLE_API_KEY and PLAUSIBLE_SITE_ID"])
             }
-            plausible_organic_report(c, start_date, end_date, limit)?
+            plausible_organic_report(c, start_date, end_date, limit, dry)?
         }
         .PostHog => {
             let .Some(c) = discover_posthog_credentials(root)? else {
                 fail core.invalid("PostHog is not configured", ["Set POSTHOG_API_KEY and POSTHOG_PROJECT_ID"])
             }
-            posthog_organic_report(c, start_date, end_date, limit)?
+            posthog_organic_report(c, start_date, end_date, limit, dry)?
         }
         .Umami => {
             let .Some(c) = discover_umami_credentials(root)? else {
                 fail core.invalid("Umami is not configured", ["Set UMAMI_API_KEY and UMAMI_WEBSITE_ID"])
             }
-            umami_organic_report(c, start_date, end_date, limit)?
+            umami_organic_report(c, start_date, end_date, limit, dry)?
         }
     }
 }
 
 /// Gracefully fetches organic analytics from the first configured provider, returning `.None` when none is set up.
-pub fn fetch_configured_analytics(root: str, start_date: str, end_date: str, row_limit: u64) -> Option<AnalyticsReport> needs { core.calls.Calls, Knows } fails { core.Refusal } {
+pub fn fetch_configured_analytics(root: str, start_date: str, end_date: str, row_limit: u64, dry: bool = false) -> Option<AnalyticsReport> needs { core.calls.Calls, ground.db.Db, core.Live, std.sys.Clock, Knows } fails { core.Refusal } {
     let status = discover_analytics_status(root)?
     let .Some(name) = status.active_analytics_provider else { return .None }
     let .Some(provider) = parse_analytics_provider(name) else { return .None }
-    .Some(fetch_organic_analytics(provider, root, start_date, end_date, row_limit)?)
+    .Some(fetch_organic_analytics(provider, root, start_date, end_date, row_limit, dry)?)
 }

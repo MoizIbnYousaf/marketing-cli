@@ -57,7 +57,7 @@ priv fn signed_by(body: str, agent: str) -> str { if body == "{}" { "{\"agent\":
 
 priv fn does(name: str, body: str, as_person: bool, query: str = "") -> http.TestReq {
     let req = http.TestReq.post("/api/actions/$name$query").host("127.0.0.1:4900").body_json(body)
-    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900") } else { req.bearer(TOKEN) }
+    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900").header("sec-fetch-site", "same-origin") } else { req.bearer(TOKEN) }
 }
 
 test "of the whole list, an agent can do nothing that is the person's, and the person nothing that is the CMO's" {
