@@ -1,0 +1,761 @@
+/// Clean-room HMAC-SHA256 sync client speaking the exact `cloud/src/sync.ts` protocol:
+/// `X-Mktg-Device-Id`, `X-Mktg-Timestamp`, `X-Mktg-Nonce`, `X-Mktg-Signature: sha256=<hex>`
+/// over `METHOD\nPATH_AND_QUERY\nTIMESTAMP\nNONCE\nSHA256_HEX(BODY)`.
+namespace server.cloud_sync
+
+pub struct CloudConfig {
+    pub cloud_url: str
+    pub device_id: str
+    pub hmac_secret: std.Redacted<str>
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SignedHeaders {
+    pub device_id: str
+    pub timestamp: str
+    pub nonce: str
+    pub signature: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CloudStatus {
+    pub configured: bool
+    pub cloud_url: Option<str>
+    pub device_id: Option<str>
+    pub last_cursor: Option<str>
+    pub last_sync_at: Option<str>
+    pub last_error: Option<str>
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PushResult {
+    pub outcome: str
+    pub cloud_id: Option<str> = .None
+    pub rev: Option<i64> = .None
+    pub status: Option<str> = .None
+    pub conflict_id: Option<str> = .None
+    pub published_url: Option<str> = .None
+    pub remote_ids: Vec<str> = []
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PullResult {
+    pub cursor: str
+    pub posts_count: u64
+    pub post_parts_count: u64
+    pub post_results_count: u64
+    pub follower_snapshots_count: u64
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+struct SyncSummary {
+    pushed: Option<PushResult> = .None
+    pulled: Option<PullResult> = .None
+}
+
+pub struct SignInput {
+    pub method: str
+    pub path_and_query: str
+    pub timestamp: str
+    pub nonce: str
+    pub raw_body: str
+}
+
+pub struct SignRequest {
+    pub device_id: str
+    pub secret: str
+    pub method: str
+    pub path_and_query: str
+    pub raw_body: str
+    pub timestamp_sec: i64
+    pub nonce: str
+}
+
+/// Exact canonical signing string matching `cloud/src/sync.ts:canonicalSyncSigningString`.
+pub fn canonical_signing_string(input: SignInput) -> str needs { ground.hash.CommonCrypto } {
+    let body_hash = ground.hash.sha256(std.bytes.of_str(input.raw_body))
+    "${std.text.ascii_upper_str(input.method)}\n${input.path_and_query}\n${input.timestamp}\n${input.nonce}\n$body_hash"
+}
+
+/// Computes `X-Mktg-*` HMAC-SHA256 headers matching `cloud/src/sync.ts:signSyncRequest`.
+pub fn sign_request(req: SignRequest) -> SignedHeaders needs { ground.hash.CommonCrypto } {
+    let ts = "${req.timestamp_sec}"
+    let canonical = canonical_signing_string(SignInput {
+        method: req.method.clone()
+        path_and_query: req.path_and_query.clone()
+        timestamp: ts.clone()
+        nonce: req.nonce.clone()
+        raw_body: req.raw_body.clone()
+    })
+    let sig = ground.hash.hmac_sha256(std.bytes.of_str(req.secret), std.bytes.of_str(canonical))
+    SignedHeaders {
+        device_id: req.device_id.clone()
+        timestamp: ts
+        nonce: req.nonce.clone()
+        signature: "sha256=$sig"
+    }
+}
+
+priv fn auth_headers(signed: SignedHeaders, with_json: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("X-Mktg-Device-Id", signed.device_id.clone())
+        ("X-Mktg-Timestamp", signed.timestamp.clone())
+        ("X-Mktg-Nonce", signed.nonce.clone())
+        ("X-Mktg-Signature", signed.signature.clone())
+    ]
+    if with_json { out.push(("Content-Type", "application/json")) }
+    out
+}
+
+priv fn trim_trailing_slash(url: str) -> str {
+    let out = url.trim().clone()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn validate_cloud_url(url: str) fails { core.Refusal } {
+    let clean = trim_trailing_slash(url)
+    if !ground.web.https_url(clean) && !ground.web.local_http(clean) {
+        fail core.invalid("cloudUrl must be an https:// URL (or loopback http:// for local tests)", ["Provide a valid https:// URL for mktg-cloud"])
+    }
+}
+
+priv fn json_i64(v: std.json.Value, key: str) -> Option<i64> {
+    if v.get_view(key) is .Some(x) && x.as_f64() is .Some(n) { .Some(n.to_i64()) } else { .None }
+}
+
+priv fn json_f64(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) && x.as_f64() is .Some(n) { .Some(n) } else { .None }
+}
+
+priv fn json_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match v.get_view(key) {
+        .Some(x) => match x.as_bool() {
+            .Some(b) => b
+            .None => match x.as_f64() { .Some(n) => n != 0.0, .None => fallback }
+        }
+        .None => fallback
+    }
+}
+
+priv fn json_object_from(raw: str) -> std.json.Value {
+    match ground.js.or_none(raw) {
+        .Some(v) if v is .Object { .. } => v
+        _ => std.json.object().finish()
+    }
+}
+
+priv fn json_text_col(v: std.json.Value, key: str, fallback: str) -> str {
+    match v.get_view(key) {
+        .Some(.Str { value }) => if value.trim().is_empty() { fallback.clone() } else { value.clone() }
+        .Some(other) if !(other is .Null) => ground.js.compact(other.to_owned())
+        _ => fallback.clone()
+    }
+}
+
+priv fn normalize_local_status(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some("idea") => .Some("idea")
+        .Some("working") => .Some("working")
+        .Some("needs_you") => .Some("needs_you")
+        .Some("planned") => .Some("planned")
+        .Some("scheduled") => .Some("scheduled")
+        .Some("publishing") => .Some("publishing")
+        .Some("posted") => .Some("posted")
+        .Some("failed") => .Some("failed")
+        .Some("late") | .Some("unclear") => .Some("needs_you")
+        _ => .None
+    }
+}
+
+priv fn normalize_part_state(raw: Option<str>) -> str {
+    match raw {
+        .Some(s) if s is "pending" | "armed" | "confirmed" | "published" | "published_with_error" | "failed" | "rolled_back" => s.clone()
+        _ => "pending"
+    }
+}
+
+priv fn normalize_reply_settings(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some(s) if s is "everyone" | "following" | "mentionedUsers" | "subscribers" | "verified" => .Some(s.clone())
+        _ => .None
+    }
+}
+
+priv fn resolve_account_id(platform: str, leaves_as: Map<str, str>, bound: Map<str, str>) -> Option<str> {
+    if leaves_as.lookup(platform) is .Some(a) {
+        let clean = a.trim().clone()
+        if !clean.is_empty() && clean != "yours" && clean != "sign-in" { return .Some(clean) }
+    }
+    if bound.lookup(platform) is .Some(b) {
+        let clean = b.trim().clone()
+        if !clean.is_empty() { return .Some(clean) }
+    }
+    .None
+}
+
+/// Ensures the local post has a persisted string `cloud_id` before pushing so local Studio and
+/// `mktg-cloud` always seal the identical `post_ref`. When a post was already sealed locally
+/// before `cloud_id` existed, preserves `"<id>"` (matching `covered_v2`); otherwise assigns `"post_<id>"`.
+priv fn ensure_cloud_id(post_id: i64, existing: Option<str>, has_seal: bool) -> str
+    needs { core.World } fails { core.Refusal } {
+    if existing is .Some(cid) && !cid.trim().is_empty() { return cid.trim().clone() }
+    let assigned = if has_seal { "$post_id" } else { "post_$post_id" }
+    core.change<(), core.Refusal>(false) { mut _told =>
+        let _u = core.sql.run("UPDATE posts SET cloud_id = ? WHERE id = ? AND (cloud_id IS NULL OR cloud_id = '')", [
+            .Text(assigned.clone()), .Int(post_id)
+        ])?
+    }?
+    assigned
+}
+
+priv fn build_push_body(post_id: i64, mutation_id: str) -> str needs { core.World } fails { core.Refusal } {
+    let (post, _) = core.posts.read(post_id)?
+    let meta_rows = core.sql.rows("SELECT cloud_id, seal, approved_rev, synced_rev FROM posts WHERE id = ?", [.Int(post_id)])?
+    let existing_cid: Option<str> = if meta_rows.rows.len() > 0 { meta_rows.maybe(0, "cloud_id") } else { post.cloud_id.clone() }
+    let seal: Option<str> = if meta_rows.rows.len() > 0 { meta_rows.maybe(0, "seal") } else { .None }
+    let approved_rev: Option<i64> = if meta_rows.rows.len() > 0 { meta_rows.maybe_int(0, "approved_rev") } else { .None }
+    let synced_rev: i64 = if meta_rows.rows.len() > 0 { meta_rows.int(0, "synced_rev") } else { 0 }
+
+    let cloud_id = ensure_cloud_id(post_id, existing_cid, seal is .Some(_))?
+
+    let leaves_as_by_plat: Map<str, str> = Map.new<str, str>()
+    let ver_rows = core.sql.rows("SELECT platform, leaves_as FROM post_versions WHERE post_id = ?", [.Int(post_id)])?
+    for i in 0..ver_rows.rows.len() {
+        if ver_rows.maybe(i, "leaves_as") is .Some(la) && !la.trim().is_empty() {
+            leaves_as_by_plat.insert(ver_rows.text(i, "platform"), la)
+        }
+    }
+
+    let bound_by_plat: Map<str, str> = Map.new<str, str>()
+    if post.social_set_id is .Some(ssid) {
+        let acct_rows = core.sql.rows(
+            "SELECT platform, account_id FROM social_set_accounts WHERE social_set_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, account_id ASC",
+            [.Int(ssid)]
+        )?
+        for i in 0..acct_rows.rows.len() {
+            let plat = acct_rows.text(i, "platform")
+            if !bound_by_plat.contains(plat) {
+                bound_by_plat.insert(plat, acct_rows.text(i, "account_id"))
+            }
+        }
+    }
+
+    let parts = core.publishing_parity.list_parts(post_id, .None)?
+    let parts_json: Vec<std.json.Value> = []
+    let covered_platforms: Vec<str> = []
+    for p in parts {
+        if !covered_platforms.contains(p.platform) { covered_platforms.push(p.platform.clone()) }
+        let po = std.json.object()
+        po.push("platform", ground.js.of(p.platform))
+        match resolve_account_id(p.platform, leaves_as_by_plat, bound_by_plat) {
+            .Some(aid) => po.push("account_id", ground.js.of(aid))
+            .None => po.push("account_id", .Null)
+        }
+        po.push("part_index", ground.js.of(p.part_index))
+        po.push("text", ground.js.of(p.text))
+        po.push("delay_minutes", ground.js.of(p.delay_minutes))
+        po.push("media_ids", ground.js.of(p.media_ids))
+        if p.quote_post_url is .Some(v) { po.push("quote_post_url", ground.js.of(v)) }
+        po.push("hide_link_preview", ground.js.of(p.hide_link_preview))
+        if p.reply_settings is .Some(v) { po.push("reply_settings", ground.js.of(v)) }
+        if p.community_id is .Some(v) { po.push("community_id", ground.js.of(v)) }
+        po.push("share_with_followers", ground.js.of(p.share_with_followers))
+        po.push("subscribers_only", ground.js.of(p.subscribers_only))
+        po.push("paid_partnership", ground.js.of(p.paid_partnership))
+        po.push("made_with_ai", ground.js.of(p.made_with_ai))
+        if p.linkedin_reshare_urn is .Some(v) { po.push("linkedin_reshare_urn", ground.js.of(v)) }
+        po.push("provider_options", json_object_from(p.provider_options_json))
+        parts_json.push(po.finish())
+    }
+    for v in post.versions {
+        if covered_platforms.contains(v.platform) { continue }
+        let po = std.json.object()
+        po.push("platform", ground.js.of(v.platform))
+        match resolve_account_id(v.platform, leaves_as_by_plat, bound_by_plat) {
+            .Some(aid) => po.push("account_id", ground.js.of(aid))
+            .None => po.push("account_id", .Null)
+        }
+        po.push("part_index", ground.js.of(0i64))
+        po.push("text", ground.js.of(v.text))
+        po.push("delay_minutes", ground.js.of(0i64))
+        po.push("media_ids", ground.js.list([]))
+        let opts = match v.options { .Object { .. } => v.options.clone(), _ => std.json.object().finish() }
+        po.push("provider_options", opts)
+        parts_json.push(po.finish())
+    }
+
+    let post_obj = std.json.object()
+    post_obj.push("id", ground.js.of(cloud_id))
+    post_obj.push("local_post_id", ground.js.of(post.id))
+    if post.global_group_id is .Some(g) { post_obj.push("global_group_id", ground.js.of(g)) }
+    post_obj.push("title", ground.js.of(post.title))
+    post_obj.push("status", ground.js.ours(std.json.encode(post.status)))
+    if post.local_schedule_wall is .Some(w) { post_obj.push("local_schedule_wall", ground.js.of(w)) }
+    post_obj.push("schedule_tz", ground.js.of(post.schedule_tz))
+    if post.due_at is .Some(d) { post_obj.push("due_at", ground.js.of(d)) }
+    if post.interval_in_days is .Some(n) { post_obj.push("interval_in_days", ground.js.of(n)) }
+    post_obj.push("scratchpad", ground.js.of(post.scratchpad))
+    if seal is .Some(s) { post_obj.push("approval_seal", ground.js.of(s)) }
+    post_obj.push("seal_version", ground.js.of(post.seal_version))
+    if post.approved_by is .Some(by) { post_obj.push("approved_by", ground.js.of(by)) }
+    if post.approved_at is .Some(at) { post_obj.push("approved_at", ground.js.of(at)) }
+    if approved_rev is .Some(r) { post_obj.push("approved_rev", ground.js.of(r)) }
+    post_obj.push("parts", ground.js.list(parts_json))
+
+    let base_rev = if synced_rev > 0 { synced_rev } else { post.rev }
+    let root = std.json.object()
+    root.push("client_mutation_id", ground.js.of(mutation_id))
+    root.push("base_rev", ground.js.of(base_rev))
+    root.push("post", post_obj.finish())
+    ground.js.compact(root.finish())
+}
+
+/// Pushes a local post to `mktg-cloud` `/v1/sync/push`, handling `409 ALREADY_DISPATCHED`
+/// and `CONFLICT_COPY` (stripping local approval seal and moving to `needs_you`).
+pub fn push_post(config: CloudConfig, post_id: i64, mutation_id: str) -> PushResult
+    needs { core.World, core.calls.Calls } fails { core.Refusal } {
+    validate_cloud_url(config.cloud_url)?
+    core.calls.Keys.remember(config.hmac_secret.expose().to_owned())
+    let path = "/v1/sync/push"
+    let raw_body = build_push_body(post_id, mutation_id)?
+    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+    let nonce = ground.hash.random_hex(16)
+    let signed = sign_request(SignRequest {
+        device_id: config.device_id.clone()
+        secret: config.hmac_secret.expose().to_owned()
+        method: "POST"
+        path_and_query: path.clone()
+        raw_body: raw_body.clone()
+        timestamp_sec: now_sec
+        nonce
+    })
+    let came = core.calls.Ask {
+        method: "POST"
+        url: "${trim_trailing_slash(config.cloud_url)}$path"
+        headers: auth_headers(signed, true)
+        send: .Bytes { data: std.bytes.of_str(raw_body) }
+        timeout_ms: 30_000
+    }.go()
+
+    match came {
+        .Reply { reply } => {
+            if reply.status == 409 && core.shape.text(reply.json, "error") == .Some("ALREADY_DISPATCHED") {
+                let remote_ids = core.shape.texts(reply.json, "remote_ids")
+                let published_url = core.shape.text(reply.json, "published_url")
+                let cid = core.shape.text(reply.json, "post_id")
+                let status = normalize_local_status(core.shape.text(reply.json, "status")) ?? "posted"
+                let first_remote = remote_ids.get_cloned(0)
+                let now = core.now()
+                core.change<(), core.Refusal>(false) { mut told =>
+                    let _u = core.sql.run("UPDATE posts SET cloud_id = COALESCE(?, cloud_id), status = ?, updated_at = ? WHERE id = ?", [
+                        core.sql.maybe(cid.clone()), .Text(status.clone()), .Text(now.clone()), .Int(post_id)
+                    ])?
+                    if status == "posted" || published_url is .Some(_) || first_remote is .Some(_) {
+                        let _uv = core.sql.run(
+                            "UPDATE post_versions SET delivery_state = CASE WHEN ? = 'posted' THEN 'sent' ELSE delivery_state END, delivery_url = COALESCE(?, delivery_url), delivery_ref = COALESCE(?, delivery_ref), delivery_at = COALESCE(delivery_at, ?), updated_at = ? WHERE post_id = ?",
+                            [.Text(status.clone()), core.sql.maybe(published_url.clone()), core.sql.maybe(first_remote), .Text(now.clone()), .Text(now.clone()), .Int(post_id)]
+                        )?
+                    }
+                    told.tell(.PostChanged { id: post_id })
+                }?
+                return PushResult { outcome: "ALREADY_DISPATCHED", cloud_id: cid, status: .Some(status), published_url, remote_ids }
+            }
+            if reply.status < 200 || reply.status >= 300 {
+                let msg = core.shape.text(reply.json, "message") ?? "mktg-cloud returned HTTP ${reply.status}"
+                core.publishing_parity.set_sync_state("last_error", msg, false)?
+                fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: msg, fixes: ["Check mktg-cloud status and device credentials"] }
+            }
+            let outcome = core.shape.text(reply.json, "outcome") ?? "SYNCED"
+            if outcome == "CONFLICT_COPY" {
+                let conflict_id = core.shape.text(reply.json, "conflict_id")
+                let server_rev = json_i64(reply.json, "server_rev")
+                // Strip local approval_seal and flip to needs_you so conflicting edits never auto-publish.
+                core.change<(), core.Refusal>(false) { mut told =>
+                    let _u = core.sql.run("UPDATE posts SET status = 'needs_you', seal = NULL, approved_at = NULL, approved_by = NULL, approved_rev = NULL, updated_at = ? WHERE id = ?", [
+                        .Text(core.now()), .Int(post_id)
+                    ])?
+                    told.tell(.PostChanged { id: post_id })
+                }?
+                core.publishing_parity.set_sync_state("last_sync_at", core.now(), false)?
+                core.publishing_parity.set_sync_state("last_error", "", false)?
+                return PushResult { outcome: "CONFLICT_COPY", rev: server_rev, status: .Some("needs_you"), conflict_id }
+            }
+            let cid = core.shape.text(reply.json, "cloud_id")
+            let rev = json_i64(reply.json, "rev")
+            let status = core.shape.text(reply.json, "status")
+            let seal_rejected = core.shape.text(reply.json, "seal_rejected")
+            core.change<(), core.Refusal>(false) { mut told =>
+                if seal_rejected is .Some(_) {
+                    let _u = core.sql.run(
+                        "UPDATE posts SET cloud_id = COALESCE(?, cloud_id), synced_rev = COALESCE(?, synced_rev), rev = CASE WHEN ? IS NOT NULL AND ? > rev THEN ? ELSE rev END, status = 'needs_you', seal = NULL, approved_at = NULL, approved_by = NULL, approved_rev = NULL, updated_at = ? WHERE id = ?",
+                        [core.sql.maybe(cid.clone()), core.sql.maybe_int(rev), core.sql.maybe_int(rev), core.sql.maybe_int(rev), core.sql.maybe_int(rev), .Text(core.now()), .Int(post_id)]
+                    )?
+                } else {
+                    let _u = core.sql.run(
+                        "UPDATE posts SET cloud_id = COALESCE(?, cloud_id), synced_rev = COALESCE(?, synced_rev), rev = CASE WHEN seal IS NULL AND ? IS NOT NULL AND ? > rev THEN ? ELSE rev END, updated_at = ? WHERE id = ?",
+                        [core.sql.maybe(cid.clone()), core.sql.maybe_int(rev), core.sql.maybe_int(rev), core.sql.maybe_int(rev), core.sql.maybe_int(rev), .Text(core.now()), .Int(post_id)]
+                    )?
+                }
+                told.tell(.PostChanged { id: post_id })
+            }?
+            core.publishing_parity.set_sync_state("last_sync_at", core.now(), false)?
+            core.publishing_parity.set_sync_state("last_error", "", false)?
+            PushResult { outcome, cloud_id: cid, rev, status }
+        }
+        .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => {
+            core.publishing_parity.set_sync_state("last_error", detail, false)?
+            fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "Cloud sync push failed: $detail", fixes: ["Check mktg-cloud reachability and retry"] }
+        }
+    }
+}
+
+/// Reconciles pulled `mktg-cloud` records (`posts`, `post_parts`, `post_results`, `follower_snapshots`)
+/// into local SQLite so remote status, published URLs, remote IDs, revisions, and metrics stay in sync.
+priv fn reconcile_pull(payload: std.json.Value) needs { core.World } fails { core.Refusal } {
+    let posts = core.shape.list(payload, "posts")
+    let post_parts = core.shape.list(payload, "post_parts")
+    let post_results = core.shape.list(payload, "post_results")
+    let follower_snapshots = core.shape.list(payload, "follower_snapshots")
+    if posts.is_empty() && post_parts.is_empty() && post_results.is_empty() && follower_snapshots.is_empty() { return }
+
+    core.change<(), core.Refusal>(false) { mut told =>
+        let now = core.now()
+        let cloud_to_local: Map<str, i64> = Map.new<str, i64>()
+
+        for cp in posts {
+            let cid = (core.shape.text(cp, "id") ?? "").trim().clone()
+            let local_hint = json_i64(cp, "local_post_id")
+            let found_id: Option<i64> = .None
+            if !cid.is_empty() {
+                let by_cid = core.sql.rows("SELECT id FROM posts WHERE cloud_id = ?", [.Text(cid.clone())])?
+                if by_cid.rows.len() > 0 { found_id = .Some(by_cid.int(0, "id")) }
+            }
+            if found_id is .None && local_hint is .Some(lid) && lid > 0 {
+                let by_lid = core.sql.rows("SELECT id FROM posts WHERE id = ?", [.Int(lid)])?
+                if by_lid.rows.len() > 0 { found_id = .Some(by_lid.int(0, "id")) }
+            }
+
+            let status = normalize_local_status(core.shape.text(cp, "status"))
+            let cloud_rev = json_i64(cp, "rev")
+            let title = core.shape.text(cp, "title")
+            let due_at = core.shape.text(cp, "due_at")
+            let wall = core.shape.text(cp, "local_schedule_wall")
+            let tz = core.shape.text(cp, "schedule_tz")
+            let scratchpad = core.shape.text(cp, "scratchpad")
+            let seal = core.shape.text(cp, "approval_seal")
+            let seal_explicit_null = cp.get_view("approval_seal") is .Some(.Null)
+            let seal_version = json_i64(cp, "seal_version")
+            let approved_by = core.shape.text(cp, "approved_by")
+            let approved_at = core.shape.text(cp, "approved_at")
+            let approved_rev = json_i64(cp, "approved_rev")
+            let pub_url = core.shape.text(cp, "published_url")
+            let remote_ids = core.shape.texts(cp, "remote_ids")
+            let first_remote = remote_ids.get_cloned(0)
+            let updated_at = core.shape.text(cp, "updated_at") ?? now.clone()
+
+            match found_id {
+                .Some(local_id) => {
+                    if !cid.is_empty() { cloud_to_local.insert(cid.clone(), local_id) }
+                    let cid_val: Option<str> = if cid.is_empty() { .None } else { .Some(cid.clone()) }
+                    let _u = core.sql.run(
+                        "UPDATE posts SET cloud_id = COALESCE(?, cloud_id), status = COALESCE(?, status), title = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE title END, due_at = COALESCE(?, due_at), local_schedule_wall = COALESCE(?, local_schedule_wall), schedule_tz = COALESCE(?, schedule_tz), scratchpad = COALESCE(?, scratchpad), rev = CASE WHEN ? IS NOT NULL AND ? > rev THEN ? ELSE rev END, synced_rev = CASE WHEN ? IS NOT NULL AND ? > synced_rev THEN ? ELSE synced_rev END, updated_at = ? WHERE id = ?",
+                        [
+                            core.sql.maybe(cid_val)
+                            core.sql.maybe(status)
+                            core.sql.maybe(title), core.sql.maybe(title), core.sql.maybe(title)
+                            core.sql.maybe(due_at), core.sql.maybe(wall), core.sql.maybe(tz), core.sql.maybe(scratchpad)
+                            core.sql.maybe_int(cloud_rev), core.sql.maybe_int(cloud_rev), core.sql.maybe_int(cloud_rev)
+                            core.sql.maybe_int(cloud_rev), core.sql.maybe_int(cloud_rev), core.sql.maybe_int(cloud_rev)
+                            .Text(updated_at.clone()), .Int(local_id)
+                        ]
+                    )?
+                    if seal_explicit_null {
+                        let _clr = core.sql.run("UPDATE posts SET seal = NULL, approved_at = NULL, approved_by = NULL, approved_rev = NULL WHERE id = ?", [.Int(local_id)])?
+                    } else if seal is .Some(s) && !s.is_empty() {
+                        let _as = core.sql.run(
+                            "UPDATE posts SET seal = ?, seal_version = COALESCE(?, seal_version), approved_by = COALESCE(?, approved_by), approved_at = COALESCE(?, approved_at), approved_rev = COALESCE(?, approved_rev) WHERE id = ?",
+                            [.Text(s), core.sql.maybe_int(seal_version), core.sql.maybe(approved_by), core.sql.maybe(approved_at), core.sql.maybe_int(approved_rev), .Int(local_id)]
+                        )?
+                    }
+                    if status == .Some("posted") || pub_url is .Some(_) || first_remote is .Some(_) {
+                        let st_str = status ?? ""
+                        let _uv = core.sql.run(
+                            "UPDATE post_versions SET delivery_state = CASE WHEN ? = 'posted' THEN 'sent' WHEN ? = 'failed' THEN 'failed' ELSE delivery_state END, delivery_url = COALESCE(?, delivery_url), delivery_ref = COALESCE(?, delivery_ref), delivery_at = CASE WHEN ? = 'posted' THEN COALESCE(delivery_at, ?) ELSE delivery_at END, updated_at = ? WHERE post_id = ?",
+                            [.Text(st_str.clone()), .Text(st_str.clone()), core.sql.maybe(pub_url), core.sql.maybe(first_remote), .Text(st_str), .Text(updated_at.clone()), .Text(updated_at), .Int(local_id)]
+                        )?
+                    }
+                    told.tell(.PostChanged { id: local_id })
+                }
+                .None => {
+                    if !cid.is_empty() {
+                        let new_title = match title { .Some(t) if !t.trim().is_empty() => t, _ => "Cloud post $cid" }
+                        let new_status = status ?? "working"
+                        let new_rev = cloud_rev ?? 1
+                        let new_tz = match tz { .Some(z) if !z.trim().is_empty() => z, _ => "UTC" }
+                        let new_agent = core.shape.text(cp, "updated_by") ?? "cloud"
+                        let created_at = core.shape.text(cp, "created_at") ?? updated_at.clone()
+                        let ins = core.sql.rows(
+                            "INSERT INTO posts (cloud_id, title, status, due_at, local_schedule_wall, schedule_tz, rev, synced_rev, agent, scratchpad, seal, seal_version, approved_by, approved_at, approved_rev, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                            [
+                                .Text(cid.clone()), .Text(new_title), .Text(new_status), core.sql.maybe(due_at), core.sql.maybe(wall), .Text(new_tz)
+                                .Int(new_rev), .Int(new_rev), .Text(new_agent), .Text(scratchpad ?? "")
+                                core.sql.maybe(seal), .Int(seal_version ?? 2), core.sql.maybe(approved_by), core.sql.maybe(approved_at), core.sql.maybe_int(approved_rev)
+                                .Text(created_at), .Text(updated_at)
+                            ]
+                        )?
+                        if ins.rows.len() > 0 {
+                            let new_id = ins.int(0, "id")
+                            cloud_to_local.insert(cid, new_id)
+                            told.tell(.PostChanged { id: new_id })
+                        }
+                    }
+                }
+            }
+        }
+
+        for pp in post_parts {
+            let cid = (core.shape.text(pp, "post_id") ?? "").trim().clone()
+            if cid.is_empty() { continue }
+            let local_id: Option<i64> = match cloud_to_local.lookup(cid) {
+                .Some(id) => .Some(id)
+                .None => {
+                    let r = core.sql.rows("SELECT id FROM posts WHERE cloud_id = ?", [.Text(cid.clone())])?
+                    if r.rows.len() > 0 {
+                        let id = r.int(0, "id")
+                        cloud_to_local.insert(cid, id)
+                        .Some(id)
+                    } else { .None }
+                }
+            }
+            let .Some(pid) = local_id else { continue }
+            let platform = std.text.ascii_lower_str((core.shape.text(pp, "platform") ?? "").trim())
+            let part_index = json_i64(pp, "part_index") ?? 0
+            if platform.is_empty() || part_index < 0 || part_index >= 50 { continue }
+
+            let text = core.shape.said(pp, "text")
+            let delay_minutes = json_i64(pp, "delay_minutes") ?? 0
+            let media_json = json_text_col(pp, "media_json", "[]")
+            let quote_post_url = core.shape.text(pp, "quote_post_url")
+            let hide_link_preview = if json_bool(pp, "hide_link_preview", false) { 1i64 } else { 0i64 }
+            let reply_settings = normalize_reply_settings(core.shape.text(pp, "reply_settings"))
+            let community_id = core.shape.text(pp, "community_id")
+            let share_with_followers = if json_bool(pp, "share_with_followers", true) { 1i64 } else { 0i64 }
+            let subscribers_only = if json_bool(pp, "subscribers_only", false) { 1i64 } else { 0i64 }
+            let paid_partnership = if json_bool(pp, "paid_partnership", false) { 1i64 } else { 0i64 }
+            let made_with_ai = if json_bool(pp, "made_with_ai", false) { 1i64 } else { 0i64 }
+            let linkedin_reshare_urn = core.shape.text(pp, "linkedin_reshare_urn")
+            let provider_options_json = json_text_col(pp, "provider_options_json", "{}")
+            let part_state = normalize_part_state(core.shape.text(pp, "part_state"))
+            let published_id = core.shape.text(pp, "published_id")
+            let published_url = core.shape.text(pp, "published_url")
+            let error_detail = core.shape.text(pp, "error_detail")
+            let updated_at = core.shape.text(pp, "updated_at") ?? now.clone()
+
+            let _up = core.sql.run(
+                "INSERT INTO post_parts (post_id, platform, part_index, text, delay_minutes, media_json, quote_post_url, hide_link_preview, reply_settings, community_id, share_with_followers, subscribers_only, paid_partnership, made_with_ai, linkedin_reshare_urn, provider_options_json, part_state, published_id, published_url, error_detail, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (post_id, platform, part_index) DO UPDATE SET text = excluded.text, delay_minutes = excluded.delay_minutes, media_json = excluded.media_json, quote_post_url = excluded.quote_post_url, hide_link_preview = excluded.hide_link_preview, reply_settings = excluded.reply_settings, community_id = excluded.community_id, share_with_followers = excluded.share_with_followers, subscribers_only = excluded.subscribers_only, paid_partnership = excluded.paid_partnership, made_with_ai = excluded.made_with_ai, linkedin_reshare_urn = excluded.linkedin_reshare_urn, provider_options_json = excluded.provider_options_json, part_state = excluded.part_state, published_id = COALESCE(excluded.published_id, post_parts.published_id), published_url = COALESCE(excluded.published_url, post_parts.published_url), error_detail = excluded.error_detail, updated_at = excluded.updated_at",
+                [
+                    .Int(pid), .Text(platform.clone()), .Int(part_index), .Text(text.clone()), .Int(if delay_minutes < 0 { 0 } else { delay_minutes })
+                    .Text(media_json), core.sql.maybe(quote_post_url), .Int(hide_link_preview), core.sql.maybe(reply_settings)
+                    core.sql.maybe(community_id), .Int(share_with_followers), .Int(subscribers_only), .Int(paid_partnership), .Int(made_with_ai)
+                    core.sql.maybe(linkedin_reshare_urn), .Text(provider_options_json), .Text(part_state.clone())
+                    core.sql.maybe(published_id), core.sql.maybe(published_url), core.sql.maybe(error_detail), .Text(updated_at.clone())
+                ]
+            )?
+
+            if platform != "global" {
+                let existing_ver = core.sql.rows("SELECT 1 FROM post_versions WHERE post_id = ? AND platform = ?", [.Int(pid), .Text(platform.clone())])?
+                let delivery_state = if part_state == "published" { "sent" } else if part_state == "failed" { "failed" } else { "none" }
+                if existing_ver.rows.len() > 0 {
+                    if part_index == 0 {
+                        let _uv = core.sql.run(
+                            "UPDATE post_versions SET text = CASE WHEN ? != '' THEN ? ELSE text END, delivery_state = CASE WHEN ? = 'published' THEN 'sent' WHEN ? = 'failed' THEN 'failed' ELSE delivery_state END, delivery_url = COALESCE(?, delivery_url), delivery_ref = COALESCE(?, delivery_ref), delivery_detail = COALESCE(?, delivery_detail), delivery_at = CASE WHEN ? = 'published' THEN COALESCE(delivery_at, ?) ELSE delivery_at END, updated_at = ? WHERE post_id = ? AND platform = ?",
+                            [
+                                .Text(text.clone()), .Text(text), .Text(part_state.clone()), .Text(part_state.clone())
+                                core.sql.maybe(published_url), core.sql.maybe(published_id), core.sql.maybe(error_detail)
+                                .Text(part_state), .Text(updated_at.clone()), .Text(updated_at), .Int(pid), .Text(platform)
+                            ]
+                        )?
+                    } else if published_url is .Some(_) || published_id is .Some(_) {
+                        let _uv = core.sql.run(
+                            "UPDATE post_versions SET delivery_url = COALESCE(delivery_url, ?), delivery_ref = COALESCE(delivery_ref, ?), updated_at = ? WHERE post_id = ? AND platform = ?",
+                            [core.sql.maybe(published_url), core.sql.maybe(published_id), .Text(updated_at), .Int(pid), .Text(platform)]
+                        )?
+                    }
+                } else if part_index == 0 {
+                    let pos_rows = core.sql.rows("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?", [.Int(pid)])?
+                    let pos = if pos_rows.rows.len() > 0 { pos_rows.int(0, "n") } else { 0 }
+                    let delivery_at: Option<str> = if part_state == "published" { .Some(updated_at.clone()) } else { .None }
+                    let _iv = core.sql.run(
+                        "INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_url, delivery_ref, delivery_detail, delivery_at, updated_at) VALUES (?, ?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?)",
+                        [
+                            .Int(pid), .Text(platform), .Int(pos), .Text(text), .Text(delivery_state)
+                            core.sql.maybe(published_url), core.sql.maybe(published_id), core.sql.maybe(error_detail), core.sql.maybe(delivery_at), .Text(updated_at)
+                        ]
+                    )?
+                }
+            }
+            told.tell(.PostChanged { id: pid })
+        }
+
+        for pr in post_results {
+            let cid = (core.shape.text(pr, "post_id") ?? "").trim().clone()
+            if cid.is_empty() { continue }
+            let local_id: Option<i64> = match cloud_to_local.lookup(cid) {
+                .Some(id) => .Some(id)
+                .None => {
+                    let r = core.sql.rows("SELECT id FROM posts WHERE cloud_id = ?", [.Text(cid.clone())])?
+                    if r.rows.len() > 0 {
+                        let id = r.int(0, "id")
+                        cloud_to_local.insert(cid, id)
+                        .Some(id)
+                    } else { .None }
+                }
+            }
+            let .Some(pid) = local_id else { continue }
+            let platform = std.text.ascii_lower_str((core.shape.text(pr, "platform") ?? "").trim())
+            let metric = std.text.ascii_lower_str((core.shape.text(pr, "metric") ?? "").trim())
+            let .Some(val) = json_f64(pr, "value") else { continue }
+            if platform.is_empty() || metric.is_empty() { continue }
+            let part_index = json_i64(pr, "part_index") ?? 0
+            let measured_at = core.shape.text(pr, "measured_at") ?? now.clone()
+            let source = core.shape.text(pr, "source") ?? "cloud"
+            let dup = core.sql.rows(
+                "SELECT 1 FROM post_results WHERE post_id = ? AND platform = ? AND part_index = ? AND metric = ? AND measured_at = ? AND value = ? LIMIT 1",
+                [.Int(pid), .Text(platform.clone()), .Int(part_index), .Text(metric.clone()), .Text(measured_at.clone()), .Real(val)]
+            )?
+            if dup.rows.len() == 0 {
+                let _ir = core.sql.run(
+                    "INSERT INTO post_results (post_id, platform, part_index, metric, value, measured_at, auto, source) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                    [.Int(pid), .Text(platform), .Int(part_index), .Text(metric), .Real(val), .Text(measured_at), .Text(source)]
+                )?
+            }
+        }
+
+        for fs in follower_snapshots {
+            let platform = std.text.ascii_lower_str((core.shape.text(fs, "platform") ?? "").trim())
+            let account_id = (core.shape.text(fs, "account_id") ?? "").trim().clone()
+            let day = (core.shape.text(fs, "day") ?? "").trim().clone()
+            let .Some(followers) = json_i64(fs, "followers") else { continue }
+            if platform.is_empty() || account_id.is_empty() || day.is_empty() { continue }
+            let observed_at = core.shape.text(fs, "observed_at") ?? now.clone()
+            let source = core.shape.text(fs, "source") ?? "cloud"
+            let _ifs = core.sql.run(
+                "INSERT INTO follower_snapshots (social_set_id, platform, account_id, day, followers, observed_at, source) VALUES (NULL, ?, ?, ?, ?, ?, ?) ON CONFLICT (account_id, day) DO UPDATE SET platform = excluded.platform, followers = excluded.followers, observed_at = excluded.observed_at, source = excluded.source",
+                [.Text(platform), .Text(account_id), .Text(day), .Int(followers), .Text(observed_at), .Text(source)]
+            )?
+        }
+    }?
+}
+
+/// Pulls updates since `since` cursor from `mktg-cloud` `/v1/sync/pull`, reconciles pulled
+/// records into local SQLite, and persists the new cursor.
+pub fn pull_updates(config: CloudConfig, since: Option<str>) -> PullResult
+    needs { core.World, core.calls.Calls } fails { core.Refusal } {
+    validate_cloud_url(config.cloud_url)?
+    core.calls.Keys.remember(config.hmac_secret.expose().to_owned())
+    let cursor: Option<str> = match since { .Some(c) => .Some(c.clone()), .None => core.publishing_parity.get_sync_state("last_cursor")? }
+    let path_and_query = match cursor {
+        .Some(c) if !c.trim().is_empty() => "/v1/sync/pull?cursor=${c.trim().replace(" ", "%20").replace("+", "%2B")}"
+        _ => "/v1/sync/pull"
+    }
+    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+    let nonce = ground.hash.random_hex(16)
+    let signed = sign_request(SignRequest {
+        device_id: config.device_id.clone()
+        secret: config.hmac_secret.expose().to_owned()
+        method: "GET"
+        path_and_query: path_and_query.clone()
+        raw_body: ""
+        timestamp_sec: now_sec
+        nonce
+    })
+    let came = core.calls.Ask {
+        method: "GET"
+        url: "${trim_trailing_slash(config.cloud_url)}$path_and_query"
+        headers: auth_headers(signed, false)
+        send: .Nothing
+        timeout_ms: 30_000
+    }.go()
+
+    match came {
+        .Reply { reply } => {
+            if reply.status < 200 || reply.status >= 300 {
+                let msg = core.shape.text(reply.json, "message") ?? "mktg-cloud pull returned HTTP ${reply.status}"
+                core.publishing_parity.set_sync_state("last_error", msg, false)?
+                fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: msg, fixes: ["Check mktg-cloud status and device credentials"] }
+            }
+            reconcile_pull(reply.json)?
+            let next_cursor = core.shape.text(reply.json, "cursor") ?? core.now()
+            let posts_count = core.shape.list(reply.json, "posts").len()
+            let post_parts_count = core.shape.list(reply.json, "post_parts").len()
+            let post_results_count = core.shape.list(reply.json, "post_results").len()
+            let follower_snapshots_count = core.shape.list(reply.json, "follower_snapshots").len()
+            core.publishing_parity.set_sync_state("last_cursor", next_cursor, false)?
+            core.publishing_parity.set_sync_state("last_sync_at", core.now(), false)?
+            core.publishing_parity.set_sync_state("last_error", "", false)?
+            PullResult { cursor: next_cursor, posts_count, post_parts_count, post_results_count, follower_snapshots_count }
+        }
+        .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => {
+            core.publishing_parity.set_sync_state("last_error", detail, false)?
+            fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "Cloud sync pull failed: $detail", fixes: ["Check mktg-cloud reachability and retry"] }
+        }
+    }
+}
+
+// --- HTTP Routes (`GET/POST /api/cloud/status` in `here`, `POST /api/cloud/sync` in `outside`)
+
+priv fn read_status() -> CloudStatus needs { ground.db.Db } fails { core.Refusal } {
+    let cloud_url = core.publishing_parity.get_sync_state("cloud_url")?
+    let device_id = core.publishing_parity.get_sync_state("device_id")?
+    let last_cursor = core.publishing_parity.get_sync_state("last_cursor")?
+    let last_sync_at = core.publishing_parity.get_sync_state("last_sync_at")?
+    let raw_err = core.publishing_parity.get_sync_state("last_error")?
+    let last_error: Option<str> = match raw_err { .Some(e) if !e.trim().is_empty() => .Some(e), _ => .None }
+    CloudStatus {
+        configured: cloud_url is .Some(_) && device_id is .Some(_)
+        cloud_url, device_id, last_cursor, last_sync_at, last_error
+    }
+}
+
+pub fn get_status(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.shown(std.json.encode(read_status()?))?
+}
+
+pub fn save_status(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let cloud_url = trim_trailing_slash(a.must("cloudUrl"))
+    let device_id = a.must("deviceId").trim().clone()
+    validate_cloud_url(cloud_url)?
+    if device_id.is_empty() { fail core.invalid("deviceId is required", ["Provide the registered mktg-cloud deviceId"]) }
+    core.publishing_parity.set_sync_state("cloud_url", cloud_url, a.dry)?
+    core.publishing_parity.set_sync_state("device_id", device_id, a.dry)?
+    a.changed(200, std.json.encode(read_status()?))?
+}
+
+pub fn sync_now(a: server.asked.Asked) -> http.Response needs { core.World, core.calls.Calls, std.sys.Env } fails { core.Refusal } {
+    let cloud_url = core.publishing_parity.get_sync_state("cloud_url")?
+        ?? fail core.invalid("mktg-cloud is not configured", ["Configure cloudUrl and deviceId with POST /api/cloud/status"])
+    let device_id = core.publishing_parity.get_sync_state("device_id")?
+        ?? fail core.invalid("mktg-cloud deviceId is not configured", ["Configure cloudUrl and deviceId with POST /api/cloud/status"])
+    let secret = std.sys.Env.var("MKTG_CLOUD_HMAC_SECRET") ?? ""
+    if secret.trim().is_empty() {
+        fail core.invalid("MKTG_CLOUD_HMAC_SECRET is not set", ["Set MKTG_CLOUD_HMAC_SECRET in your environment or keychain before syncing"])
+    }
+    let cfg = CloudConfig { cloud_url, device_id, hmac_secret: std.Redacted.new<str>(secret) }
+    let pushed: Option<PushResult> = match a.number("postId") {
+        .Some(pid) => {
+            let mut_id = a.maybe("mutationId") ?? ground.hash.random_hex(12)
+            .Some(push_post(cfg, pid, mut_id)?)
+        }
+        .None => .None
+    }
+    let do_pull = match a.body.get_view("pull") { .Some(v) => v.as_bool() ?? true, .None => true }
+    let cursor: Option<str> = match a.maybe("cursor") { .Some(c) => .Some(c), .None => a.maybe("since") }
+    let pulled: Option<PullResult> = if do_pull { .Some(pull_updates(cfg, cursor)?) } else { .None }
+    a.changed(200, std.json.encode(SyncSummary { pushed, pulled }))?
+}

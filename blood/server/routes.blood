@@ -46,6 +46,8 @@ const STUDIO_EVENT: u32 = 2_006
 const STUDIO_POLL: u32 = 2_007
 /// Browser Marketing Studio SSE frame endpoint (`GET /api/studio/live`).
 const STUDIO_LIVE: u32 = 2_008
+/// Built-in localhost Streamable HTTP MCP JSON-RPC 2.0 endpoint (`POST /mcp`).
+const MCP: u32 = 2_009
 
 /// Whatever a worker does is with [[server.lanes]] and never comes here.
 pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
@@ -80,6 +82,7 @@ pub fn add_all(app: App, mut b: http.RouterBuilder) fails { http.RouteConflict }
     b.add(.Post, "/api/studio/event", STUDIO_EVENT, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
     b.add(.Get, "/api/studio/poll", STUDIO_POLL, http.RoutePolicy { body_plan: .Worker {} })?
     b.add(.Get, "/api/studio/live", STUDIO_LIVE, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Post, "/mcp", MCP, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
     b.add(.Get, "/", SCREENS, http.RoutePolicy { body_plan: .Worker {} })?
     b.add(.Get, "/*page", SCREENS + 1, http.RoutePolicy { body_plan: .Worker {} })?
     // They come from the disk, so a worker gives them out.
@@ -109,10 +112,11 @@ pub fn stream(app: App, meta: http.RequestMeta, req: http.Request) -> http.Outco
 pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs needs { server.browser.Host } {
     if meta.route_id == VIDEO_SYNC_GET { return .Stream }
     if meta.route_id == STUDIO_POLL { return .Poll }
+    if meta.route_id == MCP { return .Outside }
     if meta.route_id == SHUT || meta.route_id == SCREEN || meta.route_id == STUDIO_EVENT || meta.route_id == STUDIO_LIVE { return .Folders }
     if meta.route_id == SCREENS || meta.route_id == SCREENS + 1 {
         let path = std.text.from_utf8_lossy(req.path())
-        if server.browser.Host.is_live() && !path.starts_with("/ui/") && !path.starts_with("/api/") && path != "/shut" && !path.starts_with("/shut/") { return .Folders }
+        if server.browser.Host.is_live() && !path.starts_with("/ui/") && !path.starts_with("/api/") && path != "/mcp" && !path.starts_with("/mcp/") && path != "/shut" && !path.starts_with("/shut/") { return .Folders }
         return .Here
     }
     if meta.route_id == TIME || meta.route_id == VIDEO_SYNC_POST || meta.route_id == AUDIO_PAGE { return .Here }
@@ -263,7 +267,7 @@ pub fn here(app: App, meta: http.RequestMeta, req: http.Request) -> http.Respons
     server.turns.changing(!(req.method() is .Get) && !is_dry(req)) { =>
         try {
             // Whatever is no address of the router there: a path that cannot be, and a method that changes something.
-            if path == "/shut" || path.starts_with("/shut/") { server.shut.answer(req, meta.conn_id) } else if !path.starts_with("/api/") { server.screens.page(app, req) } else {
+            if path == "/shut" || path.starts_with("/shut/") { server.shut.answer(req, meta.conn_id) } else if !path.starts_with("/api/") && path != "/mcp" && !path.starts_with("/mcp/") { server.screens.page(app, req) } else {
                 let t = turn(app, meta, req)?
                 t.ends(server.addresses.here(t.call, app)?)? ?? server.answer.refused(core.not_built("This part of Studio"))
             }
@@ -337,6 +341,7 @@ pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Respons
         return server.browser.Host.handle_live_frame(env, sid, page, { c => server.near.done(app, c, true) })
     }
     try {
+        if meta.route_id == MCP { return server.mcp.handle(req) }
         if meta.route_id == SCREEN { return screen_now(req)? }
         let t = turn(app, meta, req)?
         let did = t.goes(app.runs(meta, req), app)?

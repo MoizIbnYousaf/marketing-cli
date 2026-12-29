@@ -132,3 +132,110 @@ test "whatever changes of what goes out, the yes is gone, and what is only a not
         }
     }
 }
+
+// Golden vector verified byte-for-byte against `cloud/src/seal.ts:sealV2Payload` and `computeApprovalSealV2`.
+test "approval_seal v2 golden vector matches cloud/src/seal.ts byte for byte, excludes global parts, and recursively sorts keys" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("golden-v2-test-secret-0123456789abcdef")), core.Harbor } {
+        core.tables.bring_up()?
+        let ss_cloud = core.publishing_parity.create_social_set(core.publishing_parity.NewSocialSet {
+            cloud_id: .Some("ss_01GOLDEN")
+            slug: "golden-brand"
+            name: "Golden Brand"
+            iana_timezone: "America/New_York"
+        }, false)?
+        let asset = core.publishing_parity.register_media(core.publishing_parity.RegisterMedia {
+            id: "11111111-1111-4111-8111-111111111111"
+            mime: "image/png"
+            bytes: 1024
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }, false)?
+
+        let at = "2027-03-10T10:00:00.000Z"
+        let _ = core.sql.run("INSERT INTO posts (id, cloud_id, social_set_id, title, status, local_schedule_wall, schedule_tz, due_at, rev, agent, approved_at, approved_by, approved_rev, seal_version, created_at, updated_at) VALUES (7003, 'post_01JGOLDEN', ?, 'Golden', 'scheduled', '2027-03-14T09:00:00', 'America/New_York', '2027-03-14T13:00:00.000Z', 3, 'cmo', ?, 'studio:local', 3, 2, ?, ?)",
+            [.Int(ss_cloud.id), .Text(at.clone()), .Text(at.clone()), .Text(at.clone())])?
+        let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, updated_at, leaves_as) VALUES (7003, 'x', 0, 'Card 1', '{}', 'agent', 'waiting', ?, 'x:42'), (7003, 'bluesky', 1, 'Hello bsky', '{}', 'agent', 'waiting', ?, 'bsky:1'), (7003, 'global', 2, 'Global template', '{}', 'agent', 'waiting', ?, NULL)",
+            [.Text(at.clone()), .Text(at.clone()), .Text(at.clone())])?
+        // Deliberately insert parts out of order and include a 'global' part that must be excluded.
+        core.posts.save_part(7003, core.posts.Part { platform: "global", part_index: 0, text: "Global authoring template must be excluded" }, at)?
+        core.posts.save_part(7003, core.posts.Part {
+            platform: "x", part_index: 1, text: "Card 2", delay_minutes: 5
+            provider_options_json: "{\"z\":1,\"2\":2,\"10\":3,\"nested\":{\"d\":4,\"2\":5,\"10\":6,\"a\":[{\"b\":1,\"a\":2}]}}"
+        }, at)?
+        core.posts.save_part(7003, core.posts.Part {
+            platform: "x", part_index: 0, text: "Card 1", media_ids: [asset.id.clone()]
+            quote_post_url: .Some("https://x.com/i/status/1"), hide_link_preview: true
+            reply_settings: .Some("following"), community_id: .Some("comm_7")
+            paid_partnership: true, made_with_ai: true
+            provider_options_json: "{\"b\":false,\"a\":true}"
+        }, at)?
+        core.posts.save_part(7003, core.posts.Part { platform: "bluesky", part_index: 0, text: "Hello bsky", provider_options_json: "{}" }, at)?
+
+        let p = core.posts.load(7003)?
+        let payload = p.covered_v2()
+        let expected_payload = "[\"studio-post-seal\",\"approval-v2\",\"post_01JGOLDEN\",\"ss_01GOLDEN\",3,\"2027-03-14T09:00:00\",\"America/New_York\",\"2027-03-14T13:00:00.000Z\",\"2027-03-10T10:00:00.000Z\",\"studio:local\",[[\"bluesky\",\"bsky:1\",[[0,\"Hello bsky\",0,[],null,false,null,null,false,false,false,null,{}]]],[\"x\",\"x:42\",[[0,\"Card 1\",0,[\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"],\"https://x.com/i/status/1\",true,\"following\",\"comm_7\",false,true,true,null,{\"a\":true,\"b\":false}],[1,\"Card 2\",5,[],null,false,null,null,false,false,false,null,{\"10\":3,\"2\":2,\"nested\":{\"10\":6,\"2\":5,\"a\":[{\"a\":2,\"b\":1}],\"d\":4},\"z\":1}]]]]]"
+        assert payload == expected_payload
+        assert !payload.contains("global")
+        assert Seal.make(payload) == "2388a52fb756244789aefff6c53e34763d5e8fbca5e2b348a4c396a322fb5bdb"
+
+        // Un-synced local post (cloud_id = NULL, social_set_id = NULL) encodes post_ref as JSON string and social_set_id as null.
+        let _ = core.sql.run("INSERT INTO posts (id, title, status, schedule_tz, rev, agent, approved_at, approved_by, approved_rev, seal_version, created_at, updated_at) VALUES (7005, 'Local only', 'scheduled', 'UTC', 1, 'cmo', ?, 'studio:local', 1, 2, ?, ?)",
+            [.Text(at.clone()), .Text(at.clone()), .Text(at.clone())])?
+        let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, updated_at) VALUES (7005, 'x', 0, 'Hi', '{}', 'agent', 'waiting', ?)",
+            [.Text(at.clone())])?
+        let p_local = core.posts.load(7005)?
+        assert p_local.covered_v2().starts_with("[\"studio-post-seal\",\"approval-v2\",\"7005\",null,1,null,\"UTC\",null,")
+
+        // Local social set with cloud_id = NULL falls back to stringified local social_set_id.
+        let ss_local = core.publishing_parity.create_social_set(core.publishing_parity.NewSocialSet {
+            slug: "local-only"
+            name: "Local Only"
+        }, false)?
+        let _ = core.sql.run("UPDATE posts SET social_set_id = ? WHERE id = 7005", [.Int(ss_local.id)])?
+        let p_ss_local = core.posts.load(7005)?
+        assert p_ss_local.covered_v2().starts_with("[\"studio-post-seal\",\"approval-v2\",\"7005\",\"${ss_local.id}\",1,null,\"UTC\",null,")
+    } }
+}
+
+// Cross-implementation golden vector shared verbatim with `cloud/test/vault_db_seal_r2.test.ts`.
+test "approval_seal v2 matches shared cloud/test golden vector and HMAC-SHA256 digest byte for byte" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let ss = core.publishing_parity.create_social_set(core.publishing_parity.NewSocialSet {
+            cloud_id: .Some("ss_brand_1")
+            slug: "brand-1"
+            name: "Brand 1"
+            iana_timezone: "America/New_York"
+        }, false)?
+        let at = "2027-03-10T10:00:00.000Z"
+        let _ = core.sql.run("INSERT INTO posts (id, cloud_id, social_set_id, title, status, local_schedule_wall, schedule_tz, due_at, rev, agent, approved_at, approved_by, approved_rev, seal_version, created_at, updated_at) VALUES (42, 'post_golden_01', ?, 'Shared Golden', 'scheduled', '2027-03-14T09:00:00', 'America/New_York', '2027-03-14T13:00:00.000Z', 3, 'cmo', ?, 'studio:local', 3, 2, ?, ?)",
+            [.Int(ss.id), .Text(at.clone()), .Text(at.clone()), .Text(at.clone())])?
+        let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, updated_at, leaves_as) VALUES (42, 'x', 0, 'Part 1', '{}', 'agent', 'waiting', ?, 'x:42'), (42, 'bluesky', 1, 'Hello Bluesky', '{}', 'agent', 'waiting', ?, 'bsky:1')",
+            [.Text(at.clone()), .Text(at.clone())])?
+        core.posts.save_part(42, core.posts.Part { platform: "global", part_index: 0, text: "Template text that must NEVER enter seal v2", provider_options_json: "{\"ignored\":true}" }, at)?
+        core.posts.save_part(42, core.posts.Part {
+            platform: "x", part_index: 1, text: "Part 2", delay_minutes: 5
+            quote_post_url: .Some("https://x.com/quote/1"), hide_link_preview: true
+            community_id: .Some("comm_9"), subscribers_only: true, paid_partnership: true, made_with_ai: true
+            provider_options_json: "{\"beta\":2,\"alpha\":1}"
+        }, at)?
+        core.posts.save_part(42, core.posts.Part {
+            platform: "x", part_index: 0, text: "Part 1", media_ids: ["deadbeef"]
+            reply_settings: .Some("everyone")
+            provider_options_json: "{\"z\":1,\"2\":\"two\",\"10\":\"ten\",\"nested\":{\"b\":true,\"2\":\"b\",\"10\":\"a\",\"a\":[{\"d\":1,\"c\":2}]}}"
+        }, at)?
+        core.posts.save_part(42, core.posts.Part { platform: "bluesky", part_index: 0, text: "Hello Bluesky", provider_options_json: "{}" }, at)?
+
+        let p = core.posts.load(42)?
+        let expected = "[\"studio-post-seal\",\"approval-v2\",\"post_golden_01\",\"ss_brand_1\",3,\"2027-03-14T09:00:00\",\"America/New_York\",\"2027-03-14T13:00:00.000Z\",\"2027-03-10T10:00:00.000Z\",\"studio:local\",[[\"bluesky\",\"bsky:1\",[[0,\"Hello Bluesky\",0,[],null,false,null,null,false,false,false,null,{}]]],[\"x\",\"x:42\",[[0,\"Part 1\",0,[\"deadbeef\"],null,false,\"everyone\",null,false,false,false,null,{\"10\":\"ten\",\"2\":\"two\",\"nested\":{\"10\":\"a\",\"2\":\"b\",\"a\":[{\"c\":2,\"d\":1}],\"b\":true},\"z\":1}],[1,\"Part 2\",5,[],\"https://x.com/quote/1\",true,null,\"comm_9\",true,true,true,null,{\"alpha\":1,\"beta\":2}]]]]]"
+        assert p.covered_v2() == expected
+        assert Seal.make(p.covered_v2()) == "50bbc40d0abbb2c8384984d714b7d16ff6846b1c620f8395c967c6407171e475"
+
+        // Null social_set_id + un-synced numeric id matches `cloud/test/vault_db_seal_r2.test.ts` identically.
+        let _ = core.sql.run("UPDATE posts SET cloud_id = NULL, social_set_id = NULL WHERE id = 42", [])?
+        let _ = core.sql.run("DELETE FROM post_versions WHERE post_id = 42 AND platform = 'x'", [])?
+        let _ = core.sql.run("DELETE FROM post_parts WHERE post_id = 42 AND platform = 'x'", [])?
+        let p_null = core.posts.load(42)?
+        let expected_null = "[\"studio-post-seal\",\"approval-v2\",\"42\",null,3,\"2027-03-14T09:00:00\",\"America/New_York\",\"2027-03-14T13:00:00.000Z\",\"2027-03-10T10:00:00.000Z\",\"studio:local\",[[\"bluesky\",\"bsky:1\",[[0,\"Hello Bluesky\",0,[],null,false,null,null,false,false,false,null,{}]]]]]"
+        assert p_null.covered_v2() == expected_null
+    } }
+}

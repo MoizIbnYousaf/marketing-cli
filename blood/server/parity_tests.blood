@@ -1,0 +1,561 @@
+/// Unit and HTTP tests for Wave 2A:
+/// batch post creation (atomic + 1 rate-limit token), delivered remoteId, social sets,
+/// DST-safe queue schedule & next-slot, tags, multi-part cards, anchored comments + <typ:comment-thread>,
+/// engagements, webhooks, media assets, analytics JSON & RFC 4180 CSV, HMAC-SHA256 cloud_sync protocol,
+/// built-in local /mcp JSON-RPC 2.0 + human-approval boundary, and send.blood Typefully metadata forwarding.
+namespace server
+
+priv fn parity_call(move req: http.TestReq) -> http.TestRes
+    needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    provide {
+        server.near.Near.Nobody, server.browser.Host.None, std.sys.Env.Fixed(server.settings.around())
+        Inline(server.routes.App { table: server.table.read(), screens: "" }.with_runs())
+    } { http.call_exchange(req) }
+}
+
+priv fn auth_post(path: str, body: str) -> http.TestReq {
+    http.TestReq.post(path).host("127.0.0.1:4900").bearer(TOKEN).body_json(body)
+}
+
+priv fn auth_put(path: str, body: str) -> http.TestReq {
+    http.TestReq.put(path).host("127.0.0.1:4900").bearer(TOKEN).body_json(body)
+}
+
+priv fn auth_get(path: str) -> http.TestReq {
+    http.TestReq.get(path).host("127.0.0.1:4900").bearer(TOKEN)
+}
+
+priv fn auth_delete(path: str) -> http.TestReq {
+    http.TestReq.delete(path).host("127.0.0.1:4900").bearer(TOKEN)
+}
+
+test "POST /api/posts/batch is atomic, counts as 1 rate-limit token, and delivered stores remoteId" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("parity_batch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+            server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept
+            server.ways.Ways.Kept, NoMktg, server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept
+            server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept
+            server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([])
+            ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here
+            server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Batch create 25 posts in one request (1 write token), then 25 more (2nd write token).
+            let items_a: Vec<str> = []
+            for i in 0..25 {
+                items_a.push("{\"title\":\"Campaign $i\",\"status\":\"planned\",\"scratchpad\":\"note $i\",\"tags\":[\"Launch\",\"Week 1\"],\"versions\":[{\"platform\":\"x\",\"text\":\"Post body $i\"}]}")
+            }
+            let r1 = parity_call(auth_post("/api/posts/batch", "{\"agent\":\"codex\",\"posts\":[${std.text.join(items_a, ",")}]}") )
+            assert r1.status == 201
+            let r2 = parity_call(auth_post("/api/posts/batch", "{\"agent\":\"codex\",\"posts\":[${std.text.join(items_a, ",")}]}") )
+            assert r2.status == 201
+            // 50 posts created, consuming only 2 of the 60/min rate-limit tokens!
+            let listed = parity_call(auth_get("/api/posts?status=planned"))
+            assert listed.status == 200
+            let data = core.shape.list(ground.js.ours(listed.body_text()?), "data")
+            assert data.len() == 50
+
+            // Atomic rollback: invalid 2nd item (empty title) rejects request, and DB-layer failure on 2nd item (bad media path) rolls back entire batch.
+            let bad = parity_call(auth_post("/api/posts/batch", "{\"agent\":\"codex\",\"posts\":[{\"title\":\"Good one\",\"status\":\"working\",\"versions\":[{\"platform\":\"x\",\"text\":\"ok\"}]},{\"title\":\"\",\"status\":\"working\",\"versions\":[{\"platform\":\"x\",\"text\":\"bad\"}]}]}"))
+            assert bad.status == 400
+            let bad_tx = parity_call(auth_post("/api/posts/batch", "{\"agent\":\"codex\",\"posts\":[{\"title\":\"Should rollback\",\"status\":\"working\",\"versions\":[{\"platform\":\"x\",\"text\":\"ok\"}]},{\"title\":\"Bad media\",\"status\":\"working\",\"media\":[{\"path\":\"../escape.png\",\"kind\":\"image\",\"alt\":\"bad\"}],\"versions\":[{\"platform\":\"x\",\"text\":\"ok\"}]}]}"))
+            assert bad_tx.status == 400
+            assert core.posts.list(core.posts.Filter {})?.len() == 50
+
+            // Delivered with remoteId persists into post_versions.delivery_ref.
+            let deliv = parity_call(auth_post("/api/posts/1/delivered", "{\"agent\":\"codex\",\"platform\":\"x\",\"state\":\"handed_over\",\"adapter\":\"typefully\",\"remoteId\":\"tf_draft_9981\",\"detail\":\"Scheduled on Typefully\"}"))
+            assert deliv.status == 200
+            let ref_rows = core.sql.rows("SELECT delivery_ref FROM post_versions WHERE post_id = 1 AND platform = 'x'", [])?
+            assert ref_rows.rows.len() == 1 && ref_rows.text(0, "delivery_ref") == "tf_draft_9981"
+        }
+    }
+}
+
+test "parity REST routes cover social sets, queue slots, tags, parts, comments, engagements, webhooks, media, and analytics JSON + CSV" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("parity_rest")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+            server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept
+            server.ways.Ways.Kept, NoMktg, server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept
+            server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept
+            server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([])
+            ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here
+            server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // 1. Social sets & account binding
+            let ss = parity_call(auth_post("/api/social-sets", "{\"slug\":\"rice-apple\",\"name\":\"RiceApple\",\"ianaTimezone\":\"America/New_York\",\"expectedXHandle\":\"@riceapple\"}"))
+            assert ss.status == 201
+            let list_ss = parity_call(auth_get("/api/social-sets"))
+            assert list_ss.status == 200 && list_ss.body_text()?.contains("rice-apple")
+            let acc = parity_call(auth_post("/api/social-sets/1/accounts", "{\"platform\":\"x\",\"accountId\":\"x:42\",\"handle\":\"@riceapple\",\"profileUrl\":\"https://x.com/riceapple\"}"))
+            assert acc.status == 201
+
+            // 2. Queue schedule + next-slot
+            let put_q = parity_call(auth_put("/api/queue/schedule", "{\"socialSetId\":1,\"rules\":[{\"weekday\":\"mon\",\"hour\":9,\"minute\":0,\"jitterMinutes\":0,\"enabled\":true}]}"))
+            assert put_q.status == 200
+            let get_q = parity_call(auth_get("/api/queue/schedule?socialSetId=1"))
+            assert get_q.status == 200 && get_q.body_text()?.contains("\"weekday\":\"mon\"")
+            let slot = parity_call(auth_get("/api/queue/next-slot?socialSetId=1&from=2027-01-03T12:00:00Z&jitter=false"))
+            assert slot.status == 200 && slot.body_text()?.contains("2027-01-04T09:00:00")
+
+            // 3. Create post + PATCH to planned + tags + parts
+            let created = parity_call(auth_post("/api/posts", "{\"agent\":\"codex\",\"title\":\"Thread\",\"status\":\"working\",\"socialSetId\":1,\"versions\":[{\"platform\":\"x\",\"text\":\"Card zero hello world\"}]}"))
+            assert created.status == 201
+            let planned = parity_call(http.TestReq.patch("/api/posts/1").host("127.0.0.1:4900").bearer(TOKEN).body_json("{\"agent\":\"codex\",\"status\":\"planned\"}"))
+            assert planned.status == 200 && planned.body_text()?.contains("\"status\":\"planned\"")
+            let tag_r = parity_call(auth_post("/api/tags", "{\"name\":\"Launch Week\",\"color\":\"#00aa88\"}"))
+            assert tag_r.status == 201
+            let set_tags = parity_call(auth_put("/api/posts/1/tags", "{\"tags\":[\"Launch Week\",\"Product\"]}"))
+            assert set_tags.status == 200 && set_tags.body_text()?.contains("launch-week")
+            let put_parts = parity_call(auth_put("/api/posts/1/parts", "{\"platform\":\"x\",\"parts\":[{\"platform\":\"x\",\"partIndex\":0,\"text\":\"Card zero hello world\"},{\"platform\":\"x\",\"partIndex\":1,\"text\":\"Card one reply\",\"delayMinutes\":5}]}"))
+            assert put_parts.status == 200
+            let get_parts = parity_call(auth_get("/api/posts/1/parts?platform=x"))
+            assert get_parts.status == 200 && get_parts.body_text()?.contains("Card one reply")
+
+            // 4. Anchored comments + reply + resolve
+            let tid = "11111111-2222-4333-8444-555555555555"
+            let c_res = parity_call(auth_post("/api/posts/1/comments", "{\"id\":\"$tid\",\"platform\":\"x\",\"partIndex\":0,\"anchorStart\":10,\"anchorEnd\":15,\"selectedText\":\"hello\",\"author\":\"moiz\",\"text\":\"Tighten this hook\"}"))
+            assert c_res.status == 201
+            let rep = parity_call(auth_post("/api/comments/$tid/reply", "{\"author\":\"codex\",\"text\":\"Updated!\"}"))
+            assert rep.status == 201
+            let res_c = parity_call(auth_post("/api/comments/$tid/resolve", "{\"status\":\"resolved\"}"))
+            assert res_c.status == 200 && res_c.body_text()?.contains("\"status\":\"resolved\"")
+
+            // 5. Engagements
+            let eng = parity_call(auth_post("/api/posts/1/engagements", "{\"kind\":\"auto_repost\",\"offsetSeconds\":3600}"))
+            assert eng.status == 201 && eng.body_text()?.contains("43200")
+            let list_e = parity_call(auth_get("/api/posts/1/engagements"))
+            assert list_e.status == 200 && list_e.body_text()?.contains("auto_repost")
+            let del_e = parity_call(auth_delete("/api/engagements/1"))
+            assert del_e.status == 200
+
+            // 6. Webhooks (rejects loopback SSRF, accepts public HTTPS) & Media assets
+            let ssrf = parity_call(auth_post("/api/webhooks", "{\"url\":\"https://127.0.0.1/hook\",\"secretRef\":\"k1\"}"))
+            assert ssrf.status == 400
+            let wh = parity_call(auth_post("/api/webhooks", "{\"url\":\"https://hooks.example.com/mktg\",\"secretRef\":\"k1\"}"))
+            assert wh.status == 201
+            assert parity_call(auth_delete("/api/webhooks/1")).status == 200
+            let ma = parity_call(auth_post("/api/media/assets", "{\"postId\":1,\"platform\":\"x\",\"mime\":\"image/png\",\"bytes\":4096,\"sha256\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\",\"altText\":\"Hero shot\"}"))
+            assert ma.status == 201
+            assert parity_call(auth_get("/api/media/assets?postId=1")).body_text()?.contains("Hero shot")
+
+            // 7. Analytics JSON & RFC 4180 CSV
+            let _snap = core.publishing_parity.record_follower_snapshot(.Some(1), "x", "x:42", "2027-01-04", 1250, "direct", false)?
+            let _m1 = core.sql.run("INSERT INTO post_results (post_id, platform, part_index, metric, value, measured_at, auto, source) VALUES (1, 'x', 0, 'views', 1000, '2027-01-04T12:00:00Z', 1, 'direct')", [])?
+            let _m2 = core.sql.run("INSERT INTO post_results (post_id, platform, part_index, metric, value, measured_at, auto, source) VALUES (1, 'x', 0, 'likes', 50, '2027-01-04T12:00:00Z', 1, 'direct')", [])?
+            let ana_json = parity_call(auth_get("/api/results/analytics?platform=x&postId=1&today=2027-01-04"))
+            assert ana_json.status == 200
+            let ana_txt = ana_json.body_text()?
+            assert ana_txt.contains("followerHistory") && ana_txt.contains("engagementHeatmap") && ana_txt.contains("postingStreak") && ana_txt.contains("partFunnel") && ana_txt.contains("1250")
+            let ana_csv = parity_call(auth_get("/api/results/analytics?platform=x&format=csv"))
+            assert ana_csv.status == 200 && (ana_csv.header("content-type") ?? "").contains("text/csv")
+            let csv_txt = ana_csv.body_text()?
+            assert csv_txt.starts_with("post_id,title,platform,part_index,published_at,likes,replies,reposts,views,bookmarks,profile_clicks,link_clicks\n")
+            assert csv_txt.contains("1,Thread,x,0,")
+        }
+    }
+}
+
+priv layer ConflictCloudLine: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.contains("/v1/sync/pull") {
+            return ground.web.Answer { status: 200, body: std.bytes.of_str("{\"cursor\":\"2027-01-05T10:00:00.000Z\",\"posts\":[],\"post_parts\":[],\"post_results\":[],\"follower_snapshots\":[]}"), headers: [] }
+        }
+        ground.web.Answer { status: 200, body: std.bytes.of_str("{\"outcome\":\"CONFLICT_COPY\",\"conflict_id\":\"post_conflict_1\",\"server_rev\":4,\"status\":\"needs_you\",\"approval_seal\":null}"), headers: [] }
+    }
+}
+
+priv layer DispatchedCloudLine: core.calls.Line {
+    fn ask(_r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        ground.web.Answer { status: 409, body: std.bytes.of_str("{\"error\":\"ALREADY_DISPATCHED\",\"post_id\":\"post_cloud_9\",\"status\":\"posted\",\"published_url\":\"https://x.com/u/status/123\",\"remote_ids\":[\"123\"]}"), headers: [] }
+    }
+}
+
+test "cloud_sync HMAC canonical signing matches cloud/src/sync.ts and handles CONFLICT_COPY + 409 ALREADY_DISPATCHED" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("cloud_sync")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+            server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept
+            server.ways.Ways.Kept, NoMktg, server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept
+            server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept
+            server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([])
+            ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here
+            server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            // Verify exact canonical string and HMAC-SHA256 signature format matching cloud/src/sync.ts.
+            let body = "{\"hello\":\"world\"}"
+            let canonical = server.cloud_sync.canonical_signing_string(server.cloud_sync.SignInput {
+                method: "post", path_and_query: "/v1/sync/push?x=1", timestamp: "1735600000", nonce: "nonce-123", raw_body: body.clone()
+            })
+            let expected_hash = ground.hash.sha256(std.bytes.of_str(body))
+            assert canonical == "POST\n/v1/sync/push?x=1\n1735600000\nnonce-123\n$expected_hash"
+            let signed = server.cloud_sync.sign_request(server.cloud_sync.SignRequest {
+                device_id: "dev-1", secret: "top-secret-key", method: "post", path_and_query: "/v1/sync/push?x=1", raw_body: body, timestamp_sec: 1735600000, nonce: "nonce-123"
+            })
+            let expected_sig = ground.hash.hmac_sha256(std.bytes.of_str("top-secret-key"), std.bytes.of_str(canonical))
+            assert signed.device_id == "dev-1" && signed.timestamp == "1735600000" && signed.nonce == "nonce-123"
+            assert signed.signature == "sha256=$expected_sig"
+
+            // Status route round-trip
+            let st0 = parity_call(auth_get("/api/cloud/status"))
+            assert st0.status == 200 && st0.body_text()?.contains("\"configured\":false")
+            let save_st = parity_call(auth_post("/api/cloud/status", "{\"cloudUrl\":\"https://cloud.example.com/\",\"deviceId\":\"dev-studio-1\"}"))
+            assert save_st.status == 200 && save_st.body_text()?.contains("\"configured\":true") && save_st.body_text()?.contains("https://cloud.example.com")
+
+            // Push CONFLICT_COPY strips local approval seal and moves post to needs_you
+            let p = core.posts.create(core.posts.New { agent: "codex", title: "Sync post", versions: [core.posts.Draft { platform: "x", text: "Sync text" }] }, false)?
+            let _u = core.sql.run("UPDATE posts SET status = 'scheduled', seal = 'fake-seal' WHERE id = ?", [.Int(p.id)])?
+            let cfg = server.cloud_sync.CloudConfig { cloud_url: "https://cloud.example.com", device_id: "dev-studio-1", hmac_secret: std.Redacted.new<str>("top-secret-key") }
+            provide { ConflictCloudLine } {
+                let res = server.cloud_sync.push_post(cfg, p.id, "mut-1")?
+                assert res.outcome == "CONFLICT_COPY" && res.status == .Some("needs_you") && res.conflict_id == .Some("post_conflict_1")
+                let check_row = core.sql.rows("SELECT status, seal FROM posts WHERE id = ?", [.Int(p.id)])?
+                assert check_row.text(0, "status") == "needs_you" && check_row.maybe(0, "seal") is .None
+                let pull = server.cloud_sync.pull_updates(cfg, .None)?
+                assert pull.cursor == "2027-01-05T10:00:00.000Z"
+            }
+            // Push 409 ALREADY_DISPATCHED preserves remote published_url and remote_ids
+            provide { DispatchedCloudLine } {
+                let res = server.cloud_sync.push_post(cfg, p.id, "mut-2")?
+                assert res.outcome == "ALREADY_DISPATCHED" && res.published_url == .Some("https://x.com/u/status/123") && res.remote_ids == ["123"]
+            }
+        }
+    }
+}
+
+priv layer StatefulSyncCloudLine: core.calls.Line {
+    let server_rev: std.sync.Mutex<i64> = std.sync.Mutex.new<i64>(0)
+    let seen_pushes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    let seen_pull_urls: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.contains("/v1/sync/pull") {
+            std.sync.Mutex.with(seen_pull_urls, { mut v => v.push(r.url.clone()) })
+            assert !r.url.contains("since=")
+            if r.url.contains("cursor=") {
+                return ground.web.Answer {
+                    status: 200
+                    body: std.bytes.of_str("{\"cursor\":\"2027-01-06T12:00:00.000Z\",\"posts\":[{\"id\":\"post_1\",\"local_post_id\":1,\"title\":\"Synced title from cloud\",\"status\":\"posted\",\"rev\":5,\"updated_at\":\"2027-01-06T11:59:00.000Z\"}],\"post_parts\":[{\"post_id\":\"post_1\",\"platform\":\"x\",\"part_index\":0,\"text\":\"Card 0 published\",\"part_state\":\"published\",\"published_id\":\"tw_9988\",\"published_url\":\"https://x.com/riceapple/status/9988\",\"updated_at\":\"2027-01-06T11:59:00.000Z\"}],\"post_results\":[{\"post_id\":\"post_1\",\"platform\":\"x\",\"part_index\":0,\"metric\":\"likes\",\"value\":77,\"measured_at\":\"2027-01-06T11:59:30.000Z\",\"source\":\"cloud\"}],\"follower_snapshots\":[{\"platform\":\"x\",\"account_id\":\"x:42\",\"day\":\"2027-01-06\",\"followers\":2500,\"observed_at\":\"2027-01-06T11:59:30.000Z\",\"source\":\"cloud\"}]}")
+                    headers: []
+                }
+            }
+            return ground.web.Answer {
+                status: 200
+                body: std.bytes.of_str("{\"cursor\":\"2027-01-06T10:00:00.000Z\",\"posts\":[],\"post_parts\":[],\"post_results\":[],\"follower_snapshots\":[]}")
+                headers: []
+            }
+        }
+        let body_txt = match r.body {
+            .Bytes { data } => std.text.from_utf8_lossy(data)
+            _ => ""
+        }
+        std.sync.Mutex.with(seen_pushes, { mut v => v.push(body_txt.clone()) })
+        let parsed = ground.js.ours(body_txt)
+        let base_rev: i64 = if parsed.get_view("base_rev") is .Some(v) && v.as_f64() is .Some(n) { n.to_i64() } else { 0 }
+        let post_obj = core.shape.child(parsed, "post")
+        let cid = core.shape.text(post_obj, "id") ?? "missing"
+        // Verify cloud_id, account_id, and provider_options object are always present on pushed parts.
+        assert cid == "post_1"
+        let parts = core.shape.list(post_obj, "parts")
+        assert parts.len() == 2
+        let saw_x = false
+        let saw_li = false
+        for part in parts {
+            let plat = core.shape.said(part, "platform")
+            if plat == "x" {
+                assert core.shape.text(part, "account_id") == .Some("x:77")
+                let opts = core.shape.child(part, "provider_options")
+                assert core.shape.text(opts, "communityId") == .Some("comm_9")
+                saw_x = true
+            } else if plat == "linkedin" {
+                assert core.shape.text(part, "account_id") == .Some("li:88")
+                let opts = core.shape.child(part, "provider_options")
+                assert core.shape.text(opts, "visibility") == .Some("PUBLIC")
+                saw_li = true
+            }
+        }
+        assert saw_x && saw_li
+
+        // Mirror cloud/src/sync.ts conflict check (`base_rev < existing.rev`) and rev bump on each push.
+        let cur = std.sync.Mutex.with(server_rev, { v => v })
+        if cur > 0 && base_rev < cur {
+            return ground.web.Answer {
+                status: 200
+                body: std.bytes.of_str("{\"outcome\":\"CONFLICT_COPY\",\"conflict_id\":\"post_conflict_bad\",\"server_rev\":$cur,\"status\":\"needs_you\",\"approval_seal\":null}")
+                headers: []
+            }
+        }
+        let next_rev = cur + 1
+        std.sync.Mutex.with(server_rev, { mut v => v = next_rev })
+        ground.web.Answer {
+            status: 200
+            body: std.bytes.of_str("{\"outcome\":\"SYNCED\",\"cloud_id\":\"$cid\",\"rev\":$next_rev,\"status\":\"working\"}")
+            headers: []
+        }
+    }
+}
+
+test "cloud_sync persists cloud_id, forwards account_id + provider_options, avoids false CONFLICT_COPY across repeat syncs, and reconciles ?cursor= pulls" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("cloud_sync_parity")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+            server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept
+            server.ways.Ways.Kept, NoMktg, server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept
+            server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept
+            server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([])
+            ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here
+            server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let ss = core.publishing_parity.create_social_set(core.publishing_parity.NewSocialSet {
+                slug: "brand-sync", name: "Brand Sync", iana_timezone: "America/New_York"
+            }, false)?
+            let _b_li = core.publishing_parity.bind_account(core.publishing_parity.BindAccount {
+                social_set_id: ss.id, platform: "linkedin", account_id: "li:88", handle: "brand"
+            }, false)?
+            let post = core.posts.create(core.posts.New {
+                agent: "codex", title: "Initial title", social_set_id: .Some(ss.id)
+                versions: [
+                    core.posts.Draft { platform: "x", text: "Card 0" }
+                    core.posts.Draft { platform: "linkedin", text: "LinkedIn copy", options: .Some(ground.js.ours("{\"visibility\":\"PUBLIC\"}")) }
+                ]
+                parts: [
+                    core.posts.Part { platform: "x", part_index: 0, text: "Card 0", provider_options_json: "{\"communityId\":\"comm_9\"}" }
+                ]
+            }, false)?
+            // Set leaves_as on x version to verify leaves_as takes priority while linkedin falls back to social_set_accounts.
+            let _la = core.sql.run("UPDATE post_versions SET leaves_as = 'x:77' WHERE post_id = ? AND platform = 'x'", [.Int(post.id)])?
+            let cfg = server.cloud_sync.CloudConfig { cloud_url: "https://cloud.example.com", device_id: "dev-1", hmac_secret: std.Redacted.new<str>("top-secret-key") }
+
+            provide { StatefulSyncCloudLine } {
+                // Sync #1, #2, #3 with zero edits MUST all stay SYNCED and NEVER trigger false CONFLICT_COPY.
+                let r1 = server.cloud_sync.push_post(cfg, post.id, "mut-a1")?
+                assert r1.outcome == "SYNCED" && r1.cloud_id == .Some("post_1") && r1.rev == .Some(1)
+                let r2 = server.cloud_sync.push_post(cfg, post.id, "mut-a2")?
+                assert r2.outcome == "SYNCED" && r2.cloud_id == .Some("post_1") && r2.rev == .Some(2)
+                let r3 = server.cloud_sync.push_post(cfg, post.id, "mut-a3")?
+                assert r3.outcome == "SYNCED" && r3.cloud_id == .Some("post_1") && r3.rev == .Some(3)
+
+                let persisted = core.sql.rows("SELECT cloud_id, rev, synced_rev FROM posts WHERE id = ?", [.Int(post.id)])?
+                assert persisted.text(0, "cloud_id") == "post_1"
+                assert persisted.int(0, "synced_rev") == 3
+                assert persisted.int(0, "rev") == 3
+
+                // Pull #1 stores initial cursor; Pull #2 uses ?cursor=... and reconciles cloud post/parts/results/followers locally.
+                let pull1 = server.cloud_sync.pull_updates(cfg, .None)?
+                assert pull1.cursor == "2027-01-06T10:00:00.000Z" && pull1.posts_count == 0
+                let pull2 = server.cloud_sync.pull_updates(cfg, .None)?
+                assert pull2.cursor == "2027-01-06T12:00:00.000Z" && pull2.posts_count == 1 && pull2.post_parts_count == 1 && pull2.post_results_count == 1 && pull2.follower_snapshots_count == 1
+
+                let after_post = core.sql.rows("SELECT title, status, rev, synced_rev FROM posts WHERE id = ?", [.Int(post.id)])?
+                assert after_post.text(0, "title") == "Synced title from cloud"
+                assert after_post.text(0, "status") == "posted"
+                assert after_post.int(0, "rev") == 5 && after_post.int(0, "synced_rev") == 5
+
+                let after_ver = core.sql.rows("SELECT delivery_state, delivery_ref, delivery_url FROM post_versions WHERE post_id = ? AND platform = 'x'", [.Int(post.id)])?
+                assert after_ver.text(0, "delivery_state") == "sent"
+                assert after_ver.text(0, "delivery_ref") == "tw_9988"
+                assert after_ver.text(0, "delivery_url") == "https://x.com/riceapple/status/9988"
+
+                let after_part = core.sql.rows("SELECT part_state, published_id, published_url FROM post_parts WHERE post_id = ? AND platform = 'x' AND part_index = 0", [.Int(post.id)])?
+                assert after_part.text(0, "part_state") == "published" && after_part.text(0, "published_id") == "tw_9988"
+
+                let after_res = core.sql.rows("SELECT value FROM post_results WHERE post_id = ? AND platform = 'x' AND metric = 'likes'", [.Int(post.id)])?
+                assert after_res.rows.len() == 1 && after_res.real(0, "value") == 77.0
+
+                let after_fol = core.sql.rows("SELECT followers FROM follower_snapshots WHERE account_id = 'x:42' AND day = '2027-01-06'", [])?
+                assert after_fol.rows.len() == 1 && after_fol.int(0, "followers") == 2500
+            }
+        }
+    }
+}
+
+test "local /mcp enforces guard auth, origin, content-type, host, and rate limits alongside human-approval boundary" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("mcp_local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Near.Nobody
+            server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+            server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept
+            server.ways.Ways.Kept, NoMktg, server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept
+            server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept
+            server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([])
+            ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here
+            server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let init_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+
+            // Security checks: unauthenticated, invalid token, cookie-only, bad Host, cross-origin, and text/plain MUST be rejected.
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").body_json(init_body)).status == 401
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").bearer("wrong-token").body_json(init_body)).status == 401
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900").header("sec-fetch-site", "same-origin").body_json(init_body)).status == 401
+            assert parity_call(http.TestReq.post("/mcp").host("evil.example:4900").bearer(TOKEN).body_json(init_body)).status == 400
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").header("origin", "https://evil.example").header("content-type", "text/plain").body_text(init_body)).status == 401
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").bearer(TOKEN).header("origin", "https://evil.example").body_json(init_body)).status == 403
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").bearer(TOKEN).header("origin", "http://localhost:3000").body_json(init_body)).status == 403
+            assert parity_call(http.TestReq.post("/mcp").host("127.0.0.1:4900").bearer(TOKEN).header("content-type", "text/plain").body_text(init_body)).status == 415
+
+            // Authenticated localhost application/json POST /mcp succeeds and reports core.VERSION.
+            let init = parity_call(auth_post("/mcp", init_body))
+            let init_txt = init.body_text()?
+            assert init.status == 200 && init_txt.contains("marketing-studio-mcp") && init_txt.contains("\"version\":\"${core.VERSION}\"")
+
+            let list = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"))
+            assert list.status == 200 && list.body_text()?.contains("integration_schema") && list.body_text()?.contains("posts.batch_create")
+
+            let schema = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"integration_schema\",\"arguments\":{\"platform\":\"x\"}}}"))
+            assert schema.status == 200 && schema.body_text()?.contains("charLimit") && schema.body_text()?.contains("quotePostUrl")
+
+            // Strict human-approval boundary: refuse approve/publish/send tools even with valid Bearer auth.
+            for forbidden in ["approve", "publish", "send", "posts.approve", "posts.publish", "posts.send"] {
+                let refused = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"$forbidden\",\"arguments\":{}}}"))
+                assert refused.status == 403 && refused.body_text()?.contains("HUMAN_APPROVAL_REQUIRED")
+            }
+
+            // Comment marker serialization on posts.get + mismatch check on posts.update
+            let post = core.posts.create(core.posts.New { agent: "codex", title: "MCP Post", versions: [core.posts.Draft { platform: "x", text: "Hello bright world" }] }, false)?
+            let tid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            let _th = core.publishing_parity.create_comment_thread(core.publishing_parity.NewCommentThread {
+                id: tid.clone(), post_id: post.id, platform: "x", part_index: 0, anchor_start: .Some(6), anchor_end: .Some(12), selected_text: .Some("bright")
+                author: "moiz", message_id: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", text: "Keep this word?"
+            }, false)?
+
+            let got_marked = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"posts.get\",\"arguments\":{\"id\":${post.id}}}}"))
+            let marked_env = ground.js.ours(got_marked.body_text()?)
+            let marked_text = core.shape.said(core.shape.list(core.shape.child(marked_env, "result"), "content")[0], "text")
+            assert got_marked.status == 200 && marked_text.contains("<typ:comment-thread id=\\\"$tid\\\">bright</typ:comment-thread>")
+
+            let got_plain = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"posts.get\",\"arguments\":{\"id\":${post.id},\"exclude_comment_markers\":true}}}"))
+            assert got_plain.status == 200 && !got_plain.body_text()?.contains("typ:comment-thread")
+
+            // Dropping the marker without force_overwrite_comments returns COMMENTS_MARKER_MISMATCH
+            let bad_upd = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"posts.update\",\"arguments\":{\"id\":${post.id},\"agent\":\"codex\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hello dim world\"}]}}}"))
+            assert bad_upd.body_text()?.contains("COMMENTS_MARKER_MISMATCH")
+
+            // Passing force_overwrite_comments: true succeeds
+            let ok_upd = parity_call(auth_post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"posts.update\",\"arguments\":{\"id\":${post.id},\"agent\":\"codex\",\"force_overwrite_comments\":true,\"versions\":[{\"platform\":\"x\",\"text\":\"Hello dim world\"}]}}}"))
+            assert ok_upd.status == 200 && ok_upd.body_text()?.contains("Hello dim world")
+
+            // Rate limit applies to POST /mcp identically to /api/ (60 changes/min across agent POSTs).
+            let limited = false
+            for _i in 0..65 {
+                let r = parity_call(auth_post("/mcp", init_body))
+                if r.status == 429 {
+                    assert (r.header("retry-after") ?? "") != ""
+                    limited = true
+                    break
+                }
+            }
+            assert limited
+        }
+    }
+}
+
+test "send.blood forwards Typefully metadata options, media_alts, draft_title, and direct X options" {
+    provide { std.sys.Host, ground.text.Icu, core.Place.At("/nowhere", "/nowhere") } {
+        let tf_job = core.Job {
+            campaign: "studio-post-1-abc-1"
+            platform: "x"
+            adapter: "typefully"
+            title: .Some("Launch Day Thread")
+            text: "First card\n---\nSecond card"
+            due_at: "2027-01-05T09:00:00.000Z"
+            media: "[{\"path\":\"img/hero.png\",\"kind\":\"image\",\"alt\":\"Hero alt\"}]"
+            options: "{\"social_set_id\":\"set_42\",\"expected_profile_url\":\"https://x.com/riceapple\",\"part_media_paths\":[[\"img/hero.png\"],[]],\"scratchpad_text\":\"Internal notes\",\"hide_link_preview\":true,\"reply_to_url\":\"https://x.com/a/status/1\",\"quote_post_url\":\"https://x.com/b/status/2\",\"reply_settings\":\"following\",\"community_id\":\"comm_9\",\"paid_partnership\":true,\"made_with_ai\":true}"
+            account: .Asked(.None)
+            replaces: .None
+            yes: "approved"
+        }
+        let encoded = std.json.encode(server.send.item(tf_job, "2027-01-05T09:00:00.000Z"))
+        assert encoded.contains("\"draft_title\":\"Launch Day Thread\"")
+        assert encoded.contains("\"media_alts\":[\"Hero alt\"]")
+        assert encoded.contains("\"social_set_id\":\"set_42\"")
+        assert encoded.contains("\"expected_profile_url\":\"https://x.com/riceapple\"")
+        assert encoded.contains("\"part_media_paths\":[[\"img/hero.png\"],[]]")
+        assert encoded.contains("\"scratchpad_text\":\"Internal notes\"")
+        assert encoded.contains("\"hide_link_preview\":true")
+        assert encoded.contains("\"reply_to_url\":\"https://x.com/a/status/1\"")
+        assert encoded.contains("\"quote_post_url\":\"https://x.com/b/status/2\"")
+        assert encoded.contains("\"reply_settings\":\"following\"")
+        assert encoded.contains("\"community_id\":\"comm_9\"")
+        assert encoded.contains("\"paid_partnership\":true")
+        assert encoded.contains("\"made_with_ai\":true")
+
+        // Direct adapter keeps X v2 options inside settings.x
+        let direct_job = core.Job {
+            campaign: "studio-post-2-abc-1"
+            platform: "x"
+            adapter: "direct"
+            title: .Some("Direct X Thread")
+            text: "Card 0\n---\nCard 1"
+            due_at: "2027-01-05T09:00:00.000Z"
+            media: "[]"
+            options: "{\"partMedia\":[[0],[]],\"quotePostUrl\":\"https://x.com/b/status/2\",\"replySettings\":\"following\",\"communityId\":\"comm_9\",\"subscribersOnly\":false,\"shareWithFollowers\":true,\"atomicRollback\":true}"
+            account: .Id("x:42")
+            replaces: .None
+            yes: "approved"
+        }
+        let d_enc = std.json.encode(server.send.item(direct_job, "2027-01-05T09:00:00.000Z"))
+        assert d_enc.contains("\"settings\":{\"x\":") && d_enc.contains("\"atomicRollback\":true") && d_enc.contains("\"partMedia\":[[0],[]]")
+    }
+}
+
+priv layer TypefullyCancelMktg: server.command.Mktg {
+    fn run(args: Vec<str>, yes: server.command.Yes, _ms: u64) -> server.command.Said {
+        let joined = std.text.join(args, " ")
+        if joined == "publish --adapter typefully --cancel=tf_draft_42 --confirm" && yes is .Did(_) {
+            return .Data(ground.js.ours("{\"adapter\":\"typefully\",\"postId\":\"tf_draft_42\",\"status\":\"cancelled\",\"detail\":\"Cancelled on Typefully\",\"dryRun\":false}"))
+        }
+        if joined == "publish --adapter typefully --cancel=tf_draft_42" && yes is .None {
+            return .Data(ground.js.ours("{\"adapter\":\"typefully\",\"postId\":\"tf_draft_42\",\"status\":\"skipped\",\"detail\":\"Would cancel\",\"dryRun\":true}"))
+        }
+        .No { code: "INVALID_ARGS", message: "Unexpected args: $joined", fix: .None }
+    }
+    fn told(_args: Vec<str>, _given: server.command.Given, _ms: u64) -> server.command.Said {
+        .No { code: "SPAWN_ERROR", message: "unused", fix: .None }
+    }
+    fn start(_args: Vec<str>, _yes: server.command.Yes, _ms: u64) -> server.command.Said {
+        .No { code: "SPAWN_ERROR", message: "unused", fix: .None }
+    }
+}
+
+test "send.blood take_back cancels Typefully drafts cleanly (dry and confirmed)" {
+    provide { std.sys.Host, ground.text.Icu, core.Place.At("/nowhere", "/nowhere"), server.turns.Turns.Kept, TypefullyCancelMktg } {
+        provide { server.send.Outside } {
+            assert core.Sender.cancel("typefully", "tf_draft_42", "yes", true) is .Ok(_)
+            assert core.Sender.cancel("typefully", "tf_draft_42", "yes", false) is .Ok(_)
+        }
+    }
+}

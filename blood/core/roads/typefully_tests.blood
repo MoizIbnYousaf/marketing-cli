@@ -105,3 +105,236 @@ test "posts that older versions sent stay sent, whatever their key was made of" 
         }
     } }
 }
+
+struct MockState {
+    calls: Vec<str> = []
+    bodies: Vec<str> = []
+    media_seq: u64 = 0
+    media_fail_json: Option<str> = .None
+    draft_get_json: str = "{\"id\":\"d-42\",\"status\":\"scheduled\",\"updated_at\":\"2026-12-20T21:00:00Z\",\"scheduled_date\":\"2031-03-01T09:00:00Z\",\"private_url\":\"https://typefully.com/t/42\"}"
+    draft_get_status: u16 = 200
+    drafts_list_json: str = "{\"results\":[{\"id\":42,\"status\":\"scheduled\",\"draft_title\":\"Launch\",\"scheduled_date\":\"2031-03-01T09:00:00Z\",\"private_url\":\"https://typefully.com/t/42\"},{\"id\":43,\"status\":\"published\",\"draft_title\":\"Live\",\"private_url\":\"https://typefully.com/t/43\",\"x_published_url\":\"https://x.com/harbor/status/999\"}]}"
+    social_sets_json: str = "{\"results\":[{\"id\":284858,\"name\":\"Harbor\",\"username\":\"harbor\"}]}"
+}
+
+shareable service MockNet {
+    fn state() -> MockState
+    fn set(s: MockState)
+}
+
+layer MockNet.Live(): MockNet {
+    let box: std.sync.Shared<std.sync.Mutex<MockState>> = std.sync.Shared.new_mutex<MockState>(MockState {})
+    fn state() -> MockState { box.with_mutex({ s => s.clone() }) }
+    fn set(next: MockState) { box.with_mutex({ mut s => { s = next.clone() } }) }
+}
+
+layer MockLine: core.calls.Line needs { MockNet } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let s = MockNet.state()
+        s.calls.push("${r.method} ${r.url}")
+        let body_text = if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }
+        s.bodies.push(body_text.clone())
+        let out = if r.url == "https://files.example/put" {
+            core.calls.made(200, [], "")
+        } else if r.url.ends_with("/social-sets") && r.method == "GET" {
+            core.senders.json(200, s.social_sets_json)
+        } else if r.url.ends_with("/media/upload") && r.method == "POST" {
+            s.media_seq += 1
+            let mid = "m${s.media_seq}"
+            core.senders.json(201, "{\"media_id\":\"$mid\",\"upload_url\":\"https://files.example/put\"}")
+        } else if r.url.contains("/media/") && r.method == "GET" {
+            if s.media_fail_json is .Some(fail_body) { core.senders.json(200, fail_body) } else { core.senders.json(200, "{\"status\":\"ready\"}") }
+        } else if r.url.contains("/drafts?") && r.method == "GET" {
+            core.senders.json(200, s.drafts_list_json)
+        } else if r.url.ends_with("/drafts") && r.method == "POST" {
+            core.senders.json(201, "{\"id\":\"d-42\",\"status\":\"scheduled\",\"scheduled_date\":\"2031-03-01T09:00:00Z\"}")
+        } else if r.url.contains("/drafts/") && r.method == "GET" {
+            core.senders.json(s.draft_get_status, s.draft_get_json)
+        } else if r.url.contains("/drafts/") && r.method == "PATCH" {
+            let patched = core.shape.with(ground.js.or_null(body_text), "id", ground.js.of("d-42"))
+            core.senders.json(200, ground.js.compact(patched))
+        } else if r.url.contains("/drafts/") && r.method == "DELETE" {
+            core.senders.json(204, "")
+        } else {
+            core.senders.json(404, "{\"message\":\"Not found\"}")
+        }
+        MockNet.set(s)
+        out
+    }
+}
+
+test "typefully media supports .pdf, alt_text on init, and error_reason fallback" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, MockNet.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-media")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write("${tmp.path()}/deck.pdf", std.bytes.of_str("%PDF-1.4\nhello"))?
+        let pdf = core.typefully_media.ready(tmp.path(), "deck.pdf") catch { core.typefully_media.No { .. } => { assert false; return } }
+        assert pdf.name == "deck.pdf"
+
+        provide { MockLine, core.calls.Kept } {
+            let id = core.typefully_media.upload(pdf, "https://api.typefully.com/v2/social-sets/7", "tf_secret_12345678", "Quarterly deck PDF") catch { core.typefully_media.No { .. } => { assert false; return } }
+            assert id == "m1"
+            let st = MockNet.state()
+            assert st.bodies[0].contains("\"file_name\":\"deck.pdf\"") && st.bodies[0].contains("\"alt_text\":\"Quarterly deck PDF\"")
+
+            // Empty alt omits alt_text cleanly.
+            let _ = core.typefully_media.upload(pdf, "https://api.typefully.com/v2/social-sets/7", "tf_secret_12345678") catch { core.typefully_media.No { .. } => { assert false; return } }
+            let st2 = MockNet.state()
+            assert !st2.bodies[3].contains("alt_text")
+
+            // Prefer error_reason over error.
+            let m1 = MockNet.state()
+            m1.media_fail_json = .Some("{\"status\":\"failed\",\"error_reason\":\"Unsupported PDF encryption\",\"error\":\"generic_err\"}")
+            MockNet.set(m1)
+            let err1 = try { let _ = core.typefully_media.upload(pdf, "https://api.typefully.com/v2/social-sets/7", "tf_secret_12345678")?; "" } catch { core.typefully_media.No { why } => why }
+            assert err1.contains("Unsupported PDF encryption") && !err1.contains("generic_err")
+
+            // Fall back to error when error_reason is absent.
+            let m2 = MockNet.state()
+            m2.media_fail_json = .Some("{\"status\":\"failed\",\"error\":\"legacy_media_error\"}")
+            MockNet.set(m2)
+            let err2 = try { let _ = core.typefully_media.upload(pdf, "https://api.typefully.com/v2/social-sets/7", "tf_secret_12345678")?; "" } catch { core.typefully_media.No { why } => why }
+            assert err2.contains("legacy_media_error")
+        }
+    }
+}
+
+test "per-part media, alt text, and optional v2 metadata fields map cleanly into the draft payload" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, MockNet.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-parts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write("${tmp.path()}/a.png", std.bytes.of_str("png-a"))?
+        std.sys.Fs.write("${tmp.path()}/b.pdf", std.bytes.of_str("%PDF-1.4\nb"))?
+        provide { MockLine, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            // Direct draft() with part_media_ids and optional X v2 metadata fields.
+            let meta = "{\"platforms\":\"x, linkedin\",\"part_media_ids\":[[\"p0\"],[],[\"p2a\",\"p2b\"]],\"scratchpad_text\":\"Slot 4 notes\",\"reply_to_url\":\"https://x.com/u/status/1\",\"quote_post_url\":\"https://x.com/u/status/2\",\"hide_link_preview\":true,\"reply_settings\":\"following\",\"community_id\":\"comm-9\",\"share_with_followers\":false,\"paid_partnership\":true,\"made_with_ai\":false}"
+            let item = core.roads.an_item("Part 1\n---\nPart 2\n---\nPart 3", meta)
+            assert problem(item) is .None
+            let built = draft(item, ["m0"])
+            assert core.shape.said(built, "scratchpad_text") == "Slot 4 notes"
+            let x_plat = core.shape.child(core.shape.child(built, "platforms"), "x")
+            let x_posts = core.shape.list(x_plat, "posts")
+            assert x_posts.len() == 3
+            assert core.shape.texts(x_posts[0], "media_ids") == ["m0", "p0"]
+            assert core.shape.texts(x_posts[1], "media_ids") == []
+            assert core.shape.texts(x_posts[2], "media_ids") == ["p2a", "p2b"]
+            assert core.shape.said(x_posts[0], "quote_post_url") == "https://x.com/u/status/2"
+            assert core.shape.yes(x_posts[0], "hide_link_preview")
+            assert core.shape.said(x_posts[0], "reply_settings") == "following"
+            assert core.shape.yes(x_posts[0], "paid_partnership")
+            assert x_posts[0].get_view("made_with_ai") is .Some(v) && v.as_bool() == .Some(false)
+            let x_settings = core.shape.child(x_plat, "settings")
+            assert core.shape.said(x_settings, "reply_to_url") == "https://x.com/u/status/1"
+            assert core.shape.said(x_settings, "community_id") == "comm-9"
+            assert x_settings.get_view("share_with_followers") is .Some(v) && v.as_bool() == .Some(false)
+            // Non-X platforms do not receive X-only settings or X-only post keys.
+            let li_plat = core.shape.child(core.shape.child(built, "platforms"), "linkedin")
+            assert li_plat.get_view("settings") is .None
+            assert core.shape.list(li_plat, "posts")[0].get_view("quote_post_url") is .None
+
+            // Validation catches out-of-range part_media_ids and bad types.
+            assert (problem(core.roads.an_item("Only one", "{\"part_media_ids\":[[\"m1\"],[\"m2\"]]}")) ?? "").contains("more parts")
+            assert (problem(core.roads.an_item("Only one", "{\"hide_link_preview\":\"yes\"}")) ?? "").contains("Expected true or false")
+
+            // Full publish() with part_media_paths and nested media_alts uploads both files and attaches each to its part.
+            let pub_meta = "{\"social_set_id\":\"7\",\"publish_at\":\"$LATER\",\"part_media_paths\":[[\"a.png\"],[\"b.pdf\"]],\"media_alts\":[[\"First alt\"],[\"Deck alt\"]]}"
+            let res = publish(core.roads.a_run(tmp.path(), [core.roads.an_item("Slide 1\n---\nSlide 2", pub_meta)], true), { _ => () })
+            assert res.published == 1 && res.failed == 0
+            let st = MockNet.state()
+            assert st.bodies.view_of().any({ b => b.contains("\"file_name\":\"a.png\"") && b.contains("\"alt_text\":\"First alt\"") })
+            assert st.bodies.view_of().any({ b => b.contains("\"file_name\":\"b.pdf\"") && b.contains("\"alt_text\":\"Deck alt\"") })
+            let draft_body = ground.js.or_null(st.bodies[st.bodies.len() - 1])
+            let sent_posts = core.shape.list(core.shape.child(core.shape.child(draft_body, "platforms"), "x"), "posts")
+            assert core.shape.texts(sent_posts[0], "media_ids") == ["m1"] && core.shape.texts(sent_posts[1], "media_ids") == ["m2"]
+        }
+    }
+}
+
+test "config.json fallback discovers apiKey and defaultSocialSetId without leaking secrets" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, MockNet.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-cfg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let proj = "${tmp.path()}/proj"
+        let home = "${tmp.path()}/home"
+        std.sys.Fs.make_dir_all("$proj/.typefully")?
+        std.sys.Fs.make_dir_all("$home/.config/typefully")?
+        std.sys.Fs.write("$home/.config/typefully/config.json", std.bytes.of_str("{\"apiKey\":\"tf_global_secret_999\",\"defaultSocialSetId\":111111}"))?
+
+        // Global config discovered when env and local config are unset.
+        provide { MockLine, core.calls.Kept, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            assert resolve_key(proj) == .Some("tf_global_secret_999")
+            assert resolve_set(proj) == .Some("111111")
+
+            // Local .typefully/config.json overrides global config.
+            std.sys.Fs.write("$proj/.typefully/config.json", std.bytes.of_str("{\"apiKey\":\"tf_local_secret_888\",\"defaultSocialSetId\":284858}"))?
+            assert resolve_key(proj) == .Some("tf_local_secret_888")
+            assert resolve_set(proj) == .Some("284858")
+
+            // publish() works end-to-end with zero env vars using discovered credentials.
+            let res = publish(core.roads.a_run(proj, [core.roads.an_item("From config", "{\"publish_at\":\"$LATER\"}")], true), { _ => () })
+            assert res.published == 1 && !std.json.encode(res).contains("tf_local_secret_888")
+            assert MockNet.state().calls.view_of().any({ c => c == "POST https://api.typefully.com/v2/social-sets/284858/drafts" })
+        }
+
+        // Explicit env vars override both local and global config files.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home), ("TYPEFULLY_API_KEY", "tf_env_key_777"), ("TYPEFULLY_SOCIAL_SET_ID", "999999")])?) } {
+            assert resolve_key(proj) == .Some("tf_env_key_777")
+            assert resolve_set(proj) == .Some("999999")
+        }
+    }
+}
+
+test "list_social_sets, list_drafts, update_draft guard, and cancel_draft with book update" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, MockNet.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-ops")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { MockLine, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
+            let sets = list_social_sets("re_made_up_0000000001")?
+            assert sets.len() == 1 && core.calls.field(sets[0], ["id"]) == .Some("284858")
+
+            let drafts = list_drafts("284858", "re_made_up_0000000001")?
+            assert drafts.len() == 2 && core.shape.said(drafts[1], "x_published_url") == "https://x.com/harbor/status/999"
+
+            // update_draft fails with CONFLICT if expected_updated_at does not match, sending zero PATCH.
+            let before_calls = MockNet.state().calls.len()
+            let stale = try update_draft("284858", "d-42", ground.js.or_null("{\"expected_updated_at\":\"2026-12-19T00:00:00Z\",\"draft_title\":\"Edited\"}"), "re_made_up_0000000001")
+            assert stale is .Err(r) && r.code == "CONFLICT"
+            assert MockNet.state().calls.len() == before_calls + 1 && !MockNet.state().calls[before_calls].starts_with("PATCH ")
+
+            // update_draft succeeds when expected_updated_at matches and strips the guard field from the PATCH body.
+            let updated = update_draft("284858", "d-42", ground.js.or_null("{\"expected_updated_at\":\"2026-12-20T21:00:00Z\",\"draft_title\":\"Edited\"}"), "re_made_up_0000000001")?
+            assert core.shape.said(updated, "draft_title") == "Edited"
+            let patch_body = MockNet.state().bodies[MockNet.state().bodies.len() - 1]
+            assert patch_body.contains("\"draft_title\":\"Edited\"") && !patch_body.contains("expected_updated_at")
+
+            // Publish a scheduled draft into the project's book, dry-run cancel, then confirmed cancel.
+            let sent = publish(core.roads.a_run(tmp.path(), [core.roads.an_item("Cancel me", "{\"social_set_id\":\"284858\",\"publish_at\":\"$LATER\"}")], true), { _ => () })
+            assert sent.published == 1 && sent.results[0].remote_id == .Some("d-42")
+
+            let calls_before_dry = MockNet.state().calls.len()
+            let dry = cancel_draft(tmp.path(), "284858", "d-42", false)
+            assert dry.status == .Skipped && dry.dry_run && dry.detail.starts_with("[dry-run] would cancel on Typefully")
+            assert MockNet.state().calls.len() == calls_before_dry + 1 && MockNet.state().calls[calls_before_dry].starts_with("GET ")
+
+            let live = cancel_draft(tmp.path(), "284858", "d-42", true)
+            assert live.status == .Cancelled && !live.dry_run && live.detail.starts_with("Cancelled on Typefully (draft d-42)")
+            assert MockNet.state().calls[MockNet.state().calls.len() - 1].starts_with("DELETE ")
+
+            // Repeated cancel sees the cancelled_at record in the book without calling DELETE again.
+            let calls_after_cancel = MockNet.state().calls.len()
+            let again = cancel_draft(tmp.path(), "284858", "d-42", true)
+            assert again.status == .Cancelled && again.detail.starts_with("Already cancelled on Typefully") && MockNet.state().calls.len() == calls_after_cancel
+
+            // Because cancelled_at is recorded, the item can be scheduled again cleanly.
+            let resent = publish(core.roads.a_run(tmp.path(), [core.roads.an_item("Cancel me", "{\"social_set_id\":\"284858\",\"publish_at\":\"$LATER\"}")], true), { _ => () })
+            assert resent.published == 1
+
+            // Already-published drafts cannot be cancelled.
+            let st_pub = MockNet.state()
+            st_pub.draft_get_json = "{\"id\":\"d-43\",\"status\":\"published\",\"x_published_url\":\"https://x.com/harbor/status/999\"}"
+            MockNet.set(st_pub)
+            let pub_cancel = cancel_draft(tmp.path(), "284858", "d-43", true)
+            assert pub_cancel.status == .Failed && pub_cancel.detail.contains("already published") && pub_cancel.detail.contains("https://x.com/harbor/status/999")
+        }
+    }
+}

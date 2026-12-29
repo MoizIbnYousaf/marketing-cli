@@ -35,6 +35,7 @@ priv fn who_has(id: i64, not_out: Vec<NotOut>, ask: core.Ask) -> (str, Vec<Held>
     let agent = signer(ask)?
     if ask.who is .Agent { .. } && not_out.len() > 0 { fail core.only_the_person("say that a post is not out", core.pass_on("post.skip")) }
     let p = load(id)?
+    if p.status == .Publishing { fail leaving_now() }
     p.not_perhaps_out(p.versions, not_out)?
     (by_name(agent), if p.versions.any({ v => v.is_leaving() }) { [] } else { p.held(not_out, core.now()) })
 }
@@ -231,6 +232,7 @@ pub fn end_here(id: i64, how: Ending, ask: core.Ask) -> Option<Ended> needs { co
     // Any program may leave a message, also one that does not say who it is.
     let by = if how is .Message { .. } && ask.who is .Agent { name: .None } { messenger(ask) } else { by_name(signer(ask)?) }
     let p = load(id)?
+    if p.status == .Publishing { fail leaving_now() }
     let now = core.now()
     let asks_others = match how {
         .Message { .. } => p.can_hold(now) && p.any_left()

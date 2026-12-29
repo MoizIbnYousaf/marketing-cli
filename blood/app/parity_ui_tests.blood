@@ -1,0 +1,279 @@
+/// Parity UI & `blood-web` projection tests for Wave 2B Studio upgrades:
+/// - Planned / Publishing statuses + backward-compatible Post JSON
+/// - Multi-card thread composer (Global vs channel override, split/add/remove, X v3 weighted 280-char counter)
+/// - Offset-anchored comments panel (stale-anchor detach, reply, resolve) & engagements panel
+/// - Calendar Queue / Flex mode, IANA slot schedule, +/-4m jitter, Evergreen ghost projection, swap + Undo
+/// - Results null vs 0 honesty, Follower Growth, 7x24 Heatmap, 52-Week Streak, Thread Funnel, CSV export
+/// - Settings Typefully reachable platforms + Social Set ID + mktg-cloud Relay/PWA & Accounts X OAuth PKCE pricing
+namespace studio
+
+priv fn web_html_of(s: Studio) -> str {
+    let scene = ui.Scene.open<Msg>(4_000, 1280.0, 2400.0)
+    scene.prefer(.Instant)
+    let sh = WebShell.new(ui.tokens.Theme.Light)
+    let metrics = web_font_metrics()
+    let _ = step_web_frame(mut scene, s, mut sh, metrics)
+    let v = web.View.new<WebMsg>()
+    paint_frame_to_view(mut sh, mut scene, metrics, s.look, Map.new<u32, str>(), WebPortals {}, mut v)
+    v.render_html(.Static)
+}
+
+test "Planned and Publishing statuses render labels, signals, groups, and keep legacy Post JSON compatible" {
+    let clock = studio().clock
+    let p_planned = post(10, .Planned, [version("x", "Launch draft")])
+    p_planned.due_at = .Some("2026-12-26T14:00:00Z")
+    let p_pub = post(11, .Publishing, [version("x", "Going out now")])
+
+    assert p_planned.can_change()
+    assert !p_pub.can_change()
+    assert p_planned.group(clock.now) == .InProgress
+    assert p_pub.group(clock.now) == .InProgress
+    assert p_planned.beside_time(clock) == "Planned"
+    assert p_pub.beside_time(clock) == "Publishing"
+    assert p_planned.state(clock).contains("Planned")
+    assert p_pub.state(clock) == "Publishing"
+    assert p_planned.signal(clock.now) == .Off
+    assert p_pub.signal(clock.now) == .New
+
+    // Legacy JSON without new parity fields deserializes cleanly.
+    let legacy_json = "{\"id\":5,\"title\":\"Legacy\",\"status\":\"planned\",\"dueAt\":null,\"rev\":1,\"doing\":null,\"why\":null,\"say\":null,\"question\":null,\"choices\":[],\"versions\":[],\"media\":[],\"delivery\":[],\"canUndo\":false}"
+    let decoded = std.json.decode<Post>(legacy_json)?
+    assert decoded.status == .Planned && decoded.scratchpad == "" && decoded.tags.is_empty() && decoded.parts.is_empty()
+}
+
+test "X v3 weighted character counter handles URLs (23), emoji (2), CJK (2), and over-limit detection" {
+    assert x_weighted_count("hello") == 5
+    // Any URL counts as 23 regardless of actual length.
+    assert x_weighted_count("Check https://riceapple.app/very/long/path/to/launch-page?ref=x") == 6 + 23
+    // Emoji counts as 2, CJK counts as 2.
+    assert x_weighted_count("Hi \u{1F680}") == 5
+    assert x_weighted_count("\u{65E5}\u{672C}\u{8A9E}") == 6
+    assert !x_is_over_limit("Short post")
+    let long = ""
+    for _ in 0..300 { long.push("a") }
+    assert x_is_over_limit(long)
+    assert x_counter_label(long).contains("300 / 280")
+}
+
+test "multi-card thread composer supports Global vs channel override, add/split/remove, media/options, and blood-web projection" {
+    provide { std.sys.Host } {
+        let s = answered([])
+        s.path = "/posts"
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .NewPost { what: .Open }, mut cmds)
+        on(mut s, .Typed { what: NEW_TEXT, text: "Card one hook\n\nCard two payoff" }, mut cmds)
+        on(mut s, .Composer { what: .SplitCard { index: 0 } }, mut cmds)
+
+        let .Some(d1) = s.new_post.clone() else { assert false; return }
+        assert d1.composer.cards.len() == 2
+        assert d1.composer.cards[0].text == "Card one hook"
+        assert d1.composer.cards[1].text == "Card two payoff"
+
+        // Toggle per-channel override for X and add a 3rd card only on X; Global keeps 2 cards.
+        on(mut s, .Composer { what: .ToggleGlobal }, mut cmds)
+        on(mut s, .Composer { what: .AddCard }, mut cmds)
+        on(mut s, .Composer { what: .SetDelay { index: 1, minutes: 15 } }, mut cmds)
+        on(mut s, .Composer { what: .SetMedia { index: 0, path: "marketing/demo.mp4" } }, mut cmds)
+        on(mut s, .Composer { what: .SetAlt { index: 0, alt: "Product demo clip" } }, mut cmds)
+        on(mut s, .Composer { what: .ToggleOptionsPanel { index: 0 } }, mut cmds)
+        on(mut s, .Composer { what: .ToggleOption { index: 0, option: "hide_link_preview" } }, mut cmds)
+        on(mut s, .Composer { what: .ToggleOption { index: 0, option: "made_with_ai" } }, mut cmds)
+        on(mut s, .Composer { what: .CycleReply { index: 0 } }, mut cmds)
+        on(mut s, .Typed { what: COMPOSER_TAG_FIELD, text: "Launch Week!" }, mut cmds)
+        on(mut s, .Composer { what: .AddTag }, mut cmds)
+
+        let .Some(d2) = s.new_post.clone() else { assert false; return }
+        assert !d2.composer.global_mode
+        assert d2.composer.active_cards("x").len() == 3
+        assert d2.composer.cards.len() == 2
+        assert d2.composer.tags == ["launch-week"]
+
+        let lines = spoken(s, 1280.0, 860.0)
+        assert lines.any({ l => l.contains("Override: X") })
+        assert lines.any({ l => l.contains("Card 2 of 3") })
+        assert lines.any({ l => l.contains("+15m delay") })
+        assert lines.any({ l => l.contains("Inline Metal video preview ready") })
+        assert lines.any({ l => l.contains("Hide link preview") })
+        assert lines.any({ l => l.contains("#launch-week") })
+
+        let html = web_html_of(s)
+        assert html.contains("Override: X")
+        assert html.contains("Card 2 of 3")
+        assert html.contains("Scratchpad")
+    }
+}
+
+test "comments_panel and engagements_panel render inside Post detail with stale-anchor detach and growth notes" {
+    provide { std.sys.Host } {
+        let p = post(7, .NeedsYou, [version("x", "Opening hook for our launch thread.")])
+        p.scratchpad = "Remember to link changelog."
+        p.tags = ["launch", "x-thread"]
+        p.parts = [
+            PostPart { platform: "x", part_index: 0, text: "Opening hook for our launch thread." }
+            PostPart { platform: "x", part_index: 1, text: "Second card with metrics.", delay_minutes: 5 }
+        ]
+        let s = answered([p])
+        s.path = "/posts/7"
+        let _ = s.stories.insert(7, Detail { id: 7, events: [] })
+        let cmds = ui.Cmds.new<Msg>()
+
+        // Open comments fold, add anchored comment, reply, detach stale anchor, resolve.
+        on(mut s, .Toggle { what: "comments-7" }, mut cmds)
+        on(mut s, .Typed { what: comment_anchor_field(7), text: "Opening hook" }, mut cmds)
+        on(mut s, .Typed { what: comment_body_field(7), text: "Make this punchier." }, mut cmds)
+        on(mut s, .Comments { what: .Add { post: 7, platform: "x" } }, mut cmds)
+        assert s.comments.for_post(7).len() == 1
+        let tid = s.comments.for_post(7)[0].id.clone()
+        on(mut s, .Typed { what: comment_reply_field(tid), text: "Updated copy!" }, mut cmds)
+        on(mut s, .Comments { what: .Reply { post: 7, thread_id: tid.clone() } }, mut cmds)
+        on(mut s, .Comments { what: .DetachStale { post: 7, current_text: "Completely rewritten opener." } }, mut cmds)
+        assert s.comments.for_post(7)[0].anchor_detached
+
+        // Open engagements fold and add all 5 rule types.
+        on(mut s, .Toggle { what: "engagements-7" }, mut cmds)
+        for kind in [EngagementKind.AutoPlug, .AutoRetweet, .ScheduledQuote, .FirstComment, .Evergreen] {
+            on(mut s, .Engagements { what: .Add { post: 7, kind } }, mut cmds)
+        }
+        assert s.engagements.for_post(7).len() == 5
+
+        let lines = spoken(s, 1280.0, 860.0)
+        assert lines.any({ l => l.contains("Detached anchor") })
+        assert lines.any({ l => l.contains("Make this punchier.") })
+        assert lines.any({ l => l.contains("Updated copy!") })
+        assert lines.any({ l => l.contains("auto-unretweets after 12h") })
+        assert lines.any({ l => l.contains("follows_parent") })
+        assert lines.any({ l => l.contains("2h grace window") })
+        assert lines.any({ l => l.contains("Card 2") })
+
+        let html = web_html_of(s)
+        assert html.contains("Review comments")
+        assert html.contains("Detached anchor")
+        assert html.contains("Growth automations")
+        assert html.contains("auto-unretweets after 12h")
+    }
+}
+
+test "Calendar Queue / Flex mode renders IANA slots, +/-4m jitter, Planned vs Scheduled, Evergreen ghosts, and Swap with Undo" {
+    provide { std.sys.Host } {
+        let p1 = post(1, .Planned, [version("x", "Planned idea")])
+        p1.due_at = .Some("2026-12-24T09:00:00Z")
+        let p2 = post(2, .Scheduled, [version("x", "Evergreen sealed post")])
+        p2.due_at = .Some("2026-12-25T13:30:00Z")
+        p2.interval_in_days = .Some(7)
+
+        let s = answered([p1, p2])
+        s.path = "/calendar/queue"
+        let cmds = ui.Cmds.new<Msg>()
+
+        let ghosts = project_evergreen_ghosts(s.home.posts, s.clock, 14)
+        assert ghosts.len() >= 1 && ghosts[0].post_id == 2
+
+        let lines = spoken(s, 1280.0, 860.0)
+        assert lines.any({ l => l.contains("Queue / Flex") })
+        assert lines.any({ l => l.contains("+/-4m natural jitter") })
+        assert lines.any({ l => l.contains("Planned (inert)") })
+        assert lines.any({ l => l.contains("Scheduled (sealed)") })
+        assert lines.any({ l => l.contains("Evergreen") })
+
+        // Swap slots between post 1 and post 2, then Undo swap.
+        on(mut s, .CalendarQueue { what: .Swap { first: 1, second: 2 } }, mut cmds)
+        assert s.home.posts[0].due_at == .Some("2026-12-25T13:30:00Z")
+        assert s.home.posts[1].due_at == .Some("2026-12-24T09:00:00Z")
+        assert spoken(s, 1280.0, 860.0).any({ l => l.contains("Undo swap") })
+
+        on(mut s, .CalendarQueue { what: .UndoSwap }, mut cmds)
+        assert s.home.posts[0].due_at == .Some("2026-12-24T09:00:00Z")
+        assert s.home.posts[1].due_at == .Some("2026-12-25T13:30:00Z")
+
+        let html = web_html_of(s)
+        assert html.contains("Queue schedule (America/New_York)")
+        assert html.contains("+/-4m natural jitter")
+        assert html.contains("Planned (inert)")
+        assert html.contains("Scheduled (sealed)")
+    }
+}
+
+test "Results enforces null vs 0 honesty and renders Follower Growth, Heatmap, Streak, Thread Funnel, and CSV Export" {
+    provide { std.sys.Host } {
+        // Strict null vs 0 honesty check.
+        assert honest_metric(.None, 0, [], "likes") == "–"
+        assert honest_metric(.Some(0), 0, ["likes"], "likes") == "0"
+        assert honest_metric(.Some(42), 0, ["likes"], "likes") == "42"
+
+        let s = answered([])
+        s.path = "/results"
+        let dash = Dashboard {
+            snapshot: DashSnapshot { measured_likes: .None, measured_replies: .Some(0), measured_reposts: .None, measured_views: .None }
+            observed_metrics: ["replies"]
+            follower_history: [
+                FollowerSnapshotPoint { platform: "x", day: "2026-12-20", followers: 1200 }
+                FollowerSnapshotPoint { platform: "x", day: "2026-12-23", followers: 1285 }
+            ]
+            engagement_heatmap: [HeatmapCell { weekday: 2, hour: 14, score: 88.5, posts: 4 }]
+            posting_streak: [StreakDay { day: "2026-12-22", count: 1 }, StreakDay { day: "2026-12-23", count: 2 }]
+            thread_funnel: [
+                PartFunnelPoint { part_index: 0, views: .Some(4200), engagements: .Some(180) }
+                PartFunnelPoint { part_index: 1, views: .Some(1950), engagements: .Some(64) }
+            ]
+        }
+        s.results = .Some(Results {
+            say: "Steady publishing week"
+            why: .None, moved: [], unknown: [], posts: Best { metric: .None, rows: [] }, learned: [], next: .None
+            dashboard: .Some(dash)
+        })
+
+        let said = all_said(s, 1280.0)
+        assert said.contains("–")
+        let lines = spoken(s, 1280.0, 860.0)
+        assert lines.any({ l => l.contains("Follower Growth") })
+        assert lines.any({ l => l.contains("7x24 Best-Time Heatmap") })
+        assert lines.any({ l => l.contains("Peak window: Wed 14:00 UTC") })
+        assert lines.any({ l => l.contains("52-Week Posting Streak") })
+        assert lines.any({ l => l.contains("Per-Part Thread Funnel") })
+        assert lines.any({ l => l.contains("Export CSV") })
+
+        let html = web_html_of(s)
+        assert html.contains("–")
+        assert html.contains("Follower Growth")
+        assert html.contains("7x24 Best-Time Heatmap")
+        assert html.contains("52-Week Posting Streak")
+        assert html.contains("Per-Part Thread Funnel")
+        assert html.contains("Export CSV")
+    }
+}
+
+test "Settings shows all reachable Typefully platforms, Social Set ID, Relay/PWA card, and Accounts surfaces X OAuth PKCE pricing" {
+    provide { std.sys.Host } {
+        // Settings with Typefully connected and ZERO post_rules rows.
+        let s = answered([])
+        s.home.rules = []
+        s.path = "/settings"
+        s.take_in(Said { ask: .Accounts, status: 200, body: SAMPLE_ACCOUNTS })
+        s.take_in(Said { ask: .Keys, status: 200, body: "{\"ok\":true,\"data\":{\"TYPEFULLY_API_KEY\":\"set\",\"TYPEFULLY_SOCIAL_SET_ID\":\"unset\"}}" })
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Toggle { what: "service-typefully" }, mut cmds)
+
+        let set_lines = spoken(s, 1280.0, 860.0)
+        for p in ["X", "LinkedIn", "Threads", "Bluesky", "Mastodon"] {
+            assert set_lines.any({ l => l.contains(p) })
+        }
+        assert set_lines.any({ l => l.contains("Typefully Social Set ID") })
+        assert set_lines.any({ l => l.contains("mktg-cloud Relay") })
+        assert set_lines.any({ l => l.contains("Mobile Approval PWA") })
+
+        let set_html = web_html_of(s)
+        assert set_html.contains("Typefully Social Set ID")
+        assert set_html.contains("mktg-cloud Relay")
+
+        // Accounts surfaces X OAuth 2.0 PKCE pricing + Social Set / expected handle visibility.
+        on(mut s, .Go { to: "/accounts" }, mut cmds)
+        on(mut s, .Toggle { what: "by-hand" }, mut cmds)
+        let acc_lines = spoken(s, 1280.0, 860.0)
+        assert acc_lines.any({ l => l.contains("$0.015/post") && l.contains("$0.200 with URL") && l.contains("$0.005/alt-text") })
+        assert acc_lines.any({ l => l.contains("Social Set") })
+
+        let acc_html = web_html_of(s)
+        assert acc_html.contains("X OAuth 2.0 PKCE")
+        assert acc_html.contains("$0.015/post")
+    }
+}

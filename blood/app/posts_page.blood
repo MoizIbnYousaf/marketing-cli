@@ -83,6 +83,8 @@ priv fn listed_post(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, is_op
     // Nobody says yes to words they have not opened, or that they want changed.
     let is_quick = !is_new && !is_open && !post.change_open && post.is_decidable(s.clock.now) && v.hover_within(row_id)
     let when = match post.status {
+        .Planned => if post.due_at is .Some(_) { "Planned · ${post.when(s.clock)}" } else { "Planned" }
+        .Publishing => "Publishing"
         .Scheduled => if post.is_stuck() { "Not sent yet" } else { post.when(s.clock) }
         .Idea => "Idea"
         _ => ago(post.updated_at, s.clock)

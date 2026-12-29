@@ -1,11 +1,14 @@
 /// Signing in to X with the person's own app, and keeping that sign-in alive.
 namespace core.x
 
-const SCOPES: str = "tweet.read tweet.write users.read media offline.access"
+const SCOPES: str = "tweet.read tweet.write users.read media.write offline.access"
 /// X says "about 6 months" for a sign-in that is not used. Each use starts it again.
 const SIGNED_IN_FOR: i64 = 180 * core.steps.DAY
 /// Renewed this long before it ends, so it cannot end between two uploads.
 const SPARE_MS: i64 = 600_000
+/// Jittered backoff base delays (ms) for transient refresh failures.
+const REFRESH_WAITS_MS: [u64; 3] = [300, 900, 2_100]
+const REFRESH_ATTEMPTS: u64 = 3
 
 struct Keys { token: str, refresh: str, until: str }
 /// `secret`: "" for an app that has none.
@@ -59,21 +62,66 @@ pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> cor
 
 // --- Keeping it alive
 
+/// Bounded +/-20% jitter around a base backoff delay so concurrent refreshers do not collide again.
+fn refresh_backoff_ms(base_ms: u64) -> u64 needs { ground.hash.CommonCrypto } {
+    let span = std.num.max(base_ms / 5, 1)
+    let sample = core.steps.of_hex(ground.hash.random_hex(1))[0].to_u64()
+    let delta = sample % (2 * span + 1)
+    base_ms - span + delta
+}
+
+priv fn is_transient_refresh_error(came: core.calls.Came) -> bool {
+    match came {
+        .NotReached { .. } | .NoAnswer { .. } => true
+        .Reply { reply } => reply.status == 408 || reply.status >= 500
+        .NotAsked { .. } => false
+    }
+}
+
+priv fn concurrently_refreshed(a: core.accounts.Account) -> Option<core.accounts.Account> needs { core.steps.Sends } {
+    // An unreadable or missing accounts file cannot confirm an out-of-band rotation, so treat it as none.
+    let accounts = core.accounts.all(core.Place.home()) catch { core.Refusal { .. } => return .None }
+    let .Some(disk) = core.accounts.of(accounts, a.id) else { return .None }
+    if core.accounts.same_keys(disk, a) { return .None }
+    if core.steps.left(disk.fact("tokenUntil")) <= SPARE_MS { return .None }
+    core.calls.know(disk)
+    .Some(disk)
+}
+
+priv fn with_keys(a: core.accounts.Account, k: Keys) -> core.accounts.Account needs { std.sys.Clock } {
+    let next = a.clone()
+    next.sign_in_until = .Some(core.steps.from_now(SIGNED_IN_FOR))
+    next.facts.insert("tokenUntil", k.until.clone())
+    next.keys.insert("token", std.Redacted.new<str>(k.token.clone()))
+    next.keys.insert("refresh", std.Redacted.new<str>(k.refresh.clone()))
+    next
+}
+
+/// Retries transient refresh errors up to 3 attempts with jittered backoff, while failing immediately as
+/// signed out on confirmed terminal 400/401 invalid_grant after verifying no concurrent refresh landed on disk.
+fn refresh_with_retry(a: core.accounts.Account) -> core.accounts.Account needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let last: Option<core.calls.Came> = .None
+    for attempt in 0..REFRESH_ATTEMPTS {
+        let came = ask_for_keys(a.fact("clientId"), a.key("clientSecret"), [("grant_type", "refresh_token"), ("refresh_token", a.key("refresh"))])
+        if keys_in(came) is .Some(k) { return with_keys(a, k) }
+        if came is .Reply { reply } && (reply.status == 400 || reply.status == 401) {
+            if concurrently_refreshed(a) is .Some(disk) { return disk }
+            fail core.steps.Stopped { sent: core.platforms.signed_out("$NAME no longer accepts this sign-in: ${reason(reply)} Connect $NAME again.") }
+        }
+        if is_transient_refresh_error(came) && attempt + 1 < REFRESH_ATTEMPTS {
+            core.steps.pause(refresh_backoff_ms(REFRESH_WAITS_MS[attempt]))
+            if concurrently_refreshed(a) is .Some(disk) { return disk }
+            last = .Some(came)
+            continue
+        }
+        fail core.steps.Stopped { sent: failed(came, true) }
+    }
+    fail core.steps.Stopped { sent: failed(last ?? .NoAnswer { detail: "It did not answer in time." }, true) }
+}
+
 /// X's sign-in works for two hours, and each renewal ends the one before it.
 fn renewed(start: core.accounts.Account, force: bool) -> core.accounts.Account needs { core.steps.Sends } fails { core.steps.Stopped } {
-    core.steps.renewed(start, force, { a => core.steps.left(a.fact("tokenUntil")) > SPARE_MS }, { a =>
-        let came = ask_for_keys(a.fact("clientId"), a.key("clientSecret"), [("grant_type", "refresh_token"), ("refresh_token", a.key("refresh"))])
-        let .Some(k) = keys_in(came) else {
-            if came is .Reply { reply } && (reply.status == 400 || reply.status == 401) { fail core.steps.Stopped { sent: core.platforms.signed_out("$NAME no longer accepts this sign-in: ${reason(reply)} Connect $NAME again.") } }
-            fail core.steps.Stopped { sent: failed(came, true) }
-        }
-        let next = a.clone()
-        next.sign_in_until = .Some(core.steps.from_now(SIGNED_IN_FOR))
-        next.facts.insert("tokenUntil", k.until.clone())
-        next.keys.insert("token", std.Redacted.new<str>(k.token.clone()))
-        next.keys.insert("refresh", std.Redacted.new<str>(k.refresh.clone()))
-        next
-    })?
+    core.steps.renewed(start, force, { a => core.steps.left(a.fact("tokenUntil")) > SPARE_MS }, { a => refresh_with_retry(a)? })?
 }
 
 /// One sign-in for as long as a post and its files take.

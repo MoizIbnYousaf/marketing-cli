@@ -157,9 +157,9 @@ pub const GROUPS: [Group; 3] = [.NeedsYou, .InProgress, .Closed]
 pub fn Group.id(g: Group) -> str { match g { .NeedsYou => "needs-you", .InProgress => "in-progress", .Closed => "closed" } }
 pub fn Group.called(g: Group) -> str { match g { .NeedsYou => "Needs you", .InProgress => "In progress", .Closed => "Closed" } }
 
-/// An approved post is in progress until it is out: it can still be stopped.
+/// An approved, planned, or publishing post is in progress until it is out.
 pub fn Post.group(p: Post, now: std.time.Timestamp) -> Group {
-    if p.needs_person(now) { .NeedsYou } else if p.status == .Working || p.status == .Scheduled { .InProgress } else { .Closed }
+    if p.needs_person(now) { .NeedsYou } else if p.status == .Working || p.status == .Scheduled || p.status == .Planned || p.status == .Publishing { .InProgress } else { .Closed }
 }
 
 /// The numbers of the posts in a group, in their order. `also`: one that stays in this group although it moved on.

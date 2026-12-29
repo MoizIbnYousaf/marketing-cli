@@ -1,0 +1,528 @@
+/// Multi-card thread composer state, X v3 weighted character counter, and view widgets.
+/// Supports Global master mode + opt-in per-channel overrides, thread cards 0..N,
+/// per-card media + alt-text + delay_minutes + X options toggles, scratchpad, and tags.
+namespace studio
+
+pub const X_MAX_WEIGHT: u64 = 280
+const X_URL_WEIGHT: u64 = 23
+
+const NON_URL_EXTS: str = " html htm css scss json jsonl yaml yml toml xml csv txt log tsx jsx mjs cjs lua php sql env lock ini cfg conf png jpg jpeg gif svg webp pdf doc docx xls xlsx ppt pptx key wav mpg avi exe dmg pkg iso tar rar mp4 mov "
+
+const REPLY_SETTINGS: [str; 5] = ["everyone", "following", "mentionedUsers", "subscribers", "verified"]
+
+/// Pure-Blood X v3 weighted character counter for live UI feedback (no ICU layer required):
+/// - URLs (`https://...`, `http://...`, or bare domain tokens) count as 23 characters
+/// - Basic Latin / narrow ranges count as 1; emoji (including ZWJ / skin-tone / flag pairs) and CJK count as 2
+pub fn x_weighted_count(raw: str) -> u64 {
+    if raw.is_empty() { return 0 }
+    let total: u64 = 0
+    let bytes = std.bytes.of_str(raw)
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            total += 1
+            i += 1
+            continue
+        }
+        let start = i
+        while i < n {
+            let c = bytes[i]
+            if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { break }
+            i += 1
+        }
+        let token = raw[start..i].clone()
+        total += weigh_token(token)
+    }
+    total
+}
+
+priv fn weigh_token(token: str) -> u64 {
+    let trimmed = strip_trailing_punct(token)
+    let tail_len = token.len() - trimmed.len()
+    if looks_like_url(trimmed) {
+        return X_URL_WEIGHT + tail_len
+    }
+    weigh_text_codepoints(token)
+}
+
+priv fn strip_trailing_punct(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let last = s.byte(end - 1)
+        if last == 46u8 || last == 44u8 || last == 33u8 || last == 63u8 || last == 59u8 || last == 58u8 || last == 41u8 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+priv fn looks_like_url(s: str) -> bool {
+    if s.starts_with("https://") || s.starts_with("http://") { return s.len() > 8 }
+    if !s.contains(".") || s.starts_with("@") || s.starts_with("#") || s.starts_with("$") { return false }
+    let host = (s.split("/"))[0]
+    let parts = host.split(".")
+    if parts.len() < 2 { return false }
+    let tld = std.text.ascii_lower_str(parts[parts.len() - 1])
+    if tld.len() < 2 || tld.len() > 16 { return false }
+    for b in std.bytes.of_str(tld) {
+        if b < 97u8 || b > 122u8 { return false }
+    }
+    !NON_URL_EXTS.contains(" $tld ")
+}
+
+priv fn is_single_weight(c: u32) -> bool {
+    c <= 0x10FFu32
+        || (c >= 0x2000u32 && c <= 0x200Du32)
+        || (c >= 0x2010u32 && c <= 0x201Fu32)
+        || (c >= 0x2032u32 && c <= 0x2037u32)
+}
+
+priv fn is_emoji_modifier(c: u32) -> bool {
+    c == 0xFE0Fu32 || c == 0xFE0Eu32 || (c >= 0x1F3FBu32 && c <= 0x1F3FFu32) || (c >= 0xE0020u32 && c <= 0xE007Fu32)
+}
+
+priv fn is_regional_indicator(c: u32) -> bool { c >= 0x1F1E6u32 && c <= 0x1F1FFu32 }
+
+priv fn weigh_text_codepoints(s: str) -> u64 {
+    let total: u64 = 0
+    let skip_next = false
+    let prev_ri = false
+    for c in s.chars() {
+        if c == 0x200Du32 {
+            // ZWJ joins following emoji into the preceding grapheme (no extra weight).
+            skip_next = true
+            prev_ri = false
+            continue
+        }
+        if is_emoji_modifier(c) {
+            continue
+        }
+        if skip_next {
+            skip_next = false
+            continue
+        }
+        if is_regional_indicator(c) {
+            if prev_ri {
+                prev_ri = false
+                continue
+            }
+            prev_ri = true
+            total += 2
+            continue
+        }
+        prev_ri = false
+        total += if is_single_weight(c) { 1u64 } else { 2u64 }
+    }
+    total
+}
+
+pub fn x_is_over_limit(text: str) -> bool { x_weighted_count(text) > X_MAX_WEIGHT }
+
+pub fn x_counter_label(text: str) -> str {
+    let n = x_weighted_count(text)
+    if n > X_MAX_WEIGHT { "$n / $X_MAX_WEIGHT (over by ${n - X_MAX_WEIGHT})" } else { "$n / $X_MAX_WEIGHT" }
+}
+
+pub struct ComposerCard {
+    text: str = ""
+    media_path: str = ""
+    media_alt: str = ""
+    delay_minutes: u64 = 0
+    hide_link_preview: bool = false
+    quote_post_url: str = ""
+    reply_settings: str = "everyone"
+    made_with_ai: bool = false
+    paid_partnership: bool = false
+    subscribers_only: bool = false
+}
+
+pub struct ComposerDraft {
+    global_mode: bool = true
+    cards: Vec<ComposerCard> = [ComposerCard {}]
+    overrides: Map<str, Vec<ComposerCard>> = Map.new()
+    scratchpad: str = ""
+    tags: Vec<str> = []
+    options_open: Set<u64> = Set.new()
+}
+
+pub fn ComposerDraft.new() -> ComposerDraft {
+    ComposerDraft {
+        global_mode: true
+        cards: [ComposerCard {}]
+        overrides: Map.new()
+        scratchpad: ""
+        tags: []
+        options_open: Set.new()
+    }
+}
+
+pub fn ComposerDraft.is_overridden(d: ComposerDraft, platform: str) -> bool {
+    !d.global_mode && d.overrides.contains(platform)
+}
+
+pub fn ComposerDraft.active_cards(d: ComposerDraft, platform: str) -> Vec<ComposerCard> {
+    if !d.global_mode {
+        if d.overrides.lookup(platform) is .Some(list) { return list.clone() }
+    }
+    d.cards.clone()
+}
+
+pub fn ComposerDraft.set_active_cards(mut d: ComposerDraft, platform: str, move list: Vec<ComposerCard>) {
+    if !d.global_mode {
+        let _ = d.overrides.insert(platform.clone(), move list)
+    } else {
+        d.cards = move list
+    }
+}
+
+pub fn ComposerDraft.toggle_global(mut d: ComposerDraft, platform: str) {
+    if d.global_mode {
+        d.global_mode = false
+        if !d.overrides.contains(platform) {
+            let _ = d.overrides.insert(platform.clone(), d.cards.clone())
+        }
+    } else {
+        d.global_mode = true
+    }
+}
+
+pub fn ComposerDraft.add_card(mut d: ComposerDraft, platform: str) {
+    let list = d.active_cards(platform)
+    if list.len() < 50 {
+        list.push(ComposerCard {})
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.split_card(mut d: ComposerDraft, platform: str, index: u64) {
+    let list = d.active_cards(platform)
+    if index >= list.len() || list.len() >= 50 { return }
+    let src = list[index].text.clone()
+    let (head, tail) = split_card_text(src)
+    list[index].text = head
+    let out: Vec<ComposerCard> = []
+    for i in 0..list.len() {
+        out.push(list[i].clone())
+        if i == index { out.push(ComposerCard { text: tail.clone() }) }
+    }
+    d.set_active_cards(platform, move out)
+}
+
+pub fn ComposerDraft.remove_card(mut d: ComposerDraft, platform: str, index: u64) {
+    let list = d.active_cards(platform)
+    if list.len() <= 1 || index >= list.len() { return }
+    let out: Vec<ComposerCard> = [list[i].clone() for i in 0..list.len() if i != index]
+    d.set_active_cards(platform, move out)
+}
+
+pub fn ComposerDraft.set_text(mut d: ComposerDraft, platform: str, index: u64, text: str) {
+    let list = d.active_cards(platform)
+    if index < list.len() {
+        list[index].text = text.clone()
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.set_media(mut d: ComposerDraft, platform: str, index: u64, path: str) {
+    let list = d.active_cards(platform)
+    if index < list.len() {
+        list[index].media_path = path.clone()
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.set_alt(mut d: ComposerDraft, platform: str, index: u64, alt: str) {
+    let list = d.active_cards(platform)
+    if index < list.len() {
+        list[index].media_alt = alt.clone()
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.set_delay(mut d: ComposerDraft, platform: str, index: u64, minutes: u64) {
+    let list = d.active_cards(platform)
+    if index < list.len() {
+        list[index].delay_minutes = minutes
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.set_quote_url(mut d: ComposerDraft, platform: str, index: u64, url: str) {
+    let list = d.active_cards(platform)
+    if index < list.len() {
+        list[index].quote_post_url = url.clone()
+        d.set_active_cards(platform, move list)
+    }
+}
+
+pub fn ComposerDraft.cycle_reply_settings(mut d: ComposerDraft, platform: str, index: u64) {
+    let list = d.active_cards(platform)
+    if index >= list.len() { return }
+    let cur = list[index].reply_settings.clone()
+    let next_idx: u64 = 0
+    for i in 0..REPLY_SETTINGS.len() {
+        if REPLY_SETTINGS[i] == cur { next_idx = (i + 1) % REPLY_SETTINGS.len() }
+    }
+    list[index].reply_settings = REPLY_SETTINGS[next_idx].clone()
+    d.set_active_cards(platform, move list)
+}
+
+pub fn ComposerDraft.toggle_option(mut d: ComposerDraft, platform: str, index: u64, option: str) {
+    let list = d.active_cards(platform)
+    if index >= list.len() { return }
+    match option {
+        "hide_link_preview" => list[index].hide_link_preview = !list[index].hide_link_preview
+        "made_with_ai" => list[index].made_with_ai = !list[index].made_with_ai
+        "paid_partnership" => list[index].paid_partnership = !list[index].paid_partnership
+        "subscribers_only" => list[index].subscribers_only = !list[index].subscribers_only
+        _ => ()
+    }
+    d.set_active_cards(platform, move list)
+}
+
+pub fn ComposerDraft.add_tag(mut d: ComposerDraft, raw: str) {
+    let slug = slugify_tag(raw)
+    if !slug.is_empty() && !d.tags.contains(slug) && d.tags.len() < 10 {
+        d.tags.push(slug)
+    }
+}
+
+pub fn ComposerDraft.remove_tag(mut d: ComposerDraft, tag: str) {
+    d.tags = [t.clone() for t in d.tags if t != tag]
+}
+
+priv fn split_card_text(src: str) -> (str, str) {
+    let trimmed = src.trim()
+    if trimmed.is_empty() { return ("", "") }
+    let lines = trimmed.split("\n\n")
+    if lines.len() >= 2 {
+        let rest = std.text.join([lines[i].clone() for i in 1..lines.len()], "\n\n")
+        return (lines[0].trim().clone(), rest.trim().clone())
+    }
+    (trimmed.clone(), "")
+}
+
+priv fn slugify_tag(raw: str) -> str {
+    let low = std.text.ascii_lower_str(raw.trim())
+    let out = ""
+    let prev_dash = false
+    for b in std.bytes.of_str(low) {
+        let is_alnum = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if is_alnum {
+            out.push(std.text.from_utf8([b]) ?? "")
+            prev_dash = false
+        } else if !prev_dash && !out.is_empty() {
+            out.push("-")
+            prev_dash = true
+        }
+    }
+    if out.ends_with("-") { out[0..out.len() - 1].clone() } else { out }
+}
+
+@derive(Eq)
+pub enum ComposerMsg {
+    ToggleGlobal
+    AddCard
+    SplitCard { index: u64 }
+    RemoveCard { index: u64 }
+    SetText { index: u64, text: str }
+    SetMedia { index: u64, path: str }
+    SetAlt { index: u64, alt: str }
+    SetDelay { index: u64, minutes: u64 }
+    SetQuoteUrl { index: u64, url: str }
+    CycleReply { index: u64 }
+    ToggleOption { index: u64, option: str }
+    ToggleOptionsPanel { index: u64 }
+    SetScratchpad { text: str }
+    AddTag
+    RemoveTag { tag: str }
+}
+
+pub const COMPOSER_TAG_FIELD: str = "composer-tag-input"
+pub const COMPOSER_SCRATCHPAD_FIELD: str = "composer-scratchpad"
+pub fn composer_card_field(index: u64) -> str { "composer-card-$index" }
+pub fn composer_media_field(index: u64) -> str { "composer-media-$index" }
+pub fn composer_alt_field(index: u64) -> str { "composer-alt-$index" }
+pub fn composer_quote_field(index: u64) -> str { "composer-quote-$index" }
+
+pub fn Studio.on_composer(mut s: Studio, move msg: ComposerMsg) {
+    let .Some(draft) = s.new_post.clone() else { return }
+    let platform = draft.platform.clone()
+    let c = draft.composer.clone()
+    match move msg {
+        .ToggleGlobal => c.toggle_global(platform)
+        .AddCard => c.add_card(platform)
+        .SplitCard { index } => {
+            if index == 0 {
+                let first_text = s.typed.lookup(NEW_TEXT) ?? c.active_cards(platform)[0].text.clone()
+                c.set_text(platform, 0, first_text)
+            }
+            c.split_card(platform, index)
+            let updated = c.active_cards(platform)
+            if updated.len() > 0 { let _ = s.typed.insert(NEW_TEXT.clone(), updated[0].text.clone()) }
+            for i in 1..updated.len() { let _ = s.typed.insert(composer_card_field(i), updated[i].text.clone()) }
+        }
+        .RemoveCard { index } => c.remove_card(platform, index)
+        .SetText { index, text } => {
+            c.set_text(platform, index, text.clone())
+            if index == 0 { let _ = s.typed.insert(NEW_TEXT.clone(), text) }
+        }
+        .SetMedia { index, path } => c.set_media(platform, index, path)
+        .SetAlt { index, alt } => c.set_alt(platform, index, alt)
+        .SetDelay { index, minutes } => c.set_delay(platform, index, minutes)
+        .SetQuoteUrl { index, url } => c.set_quote_url(platform, index, url)
+        .CycleReply { index } => c.cycle_reply_settings(platform, index)
+        .ToggleOption { index, option } => c.toggle_option(platform, index, option)
+        .ToggleOptionsPanel { index } => {
+            if c.options_open.contains(index) { let _ = c.options_open.remove(index) } else { let _ = c.options_open.insert(index) }
+        }
+        .SetScratchpad { text } => c.scratchpad = text
+        .AddTag => {
+            let raw = (s.typed.lookup(COMPOSER_TAG_FIELD) ?? "").trim().clone()
+            if !raw.is_empty() {
+                c.add_tag(raw)
+                let _ = s.typed.remove(COMPOSER_TAG_FIELD)
+            }
+        }
+        .RemoveTag { tag } => c.remove_tag(tag)
+    }
+    s.new_post = .Some(NewPostDraft { composer: c, ..draft })
+}
+
+priv fn is_video_path(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path.trim())
+    low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".m4v")
+}
+
+/// Renders the multi-card thread composer controls below the primary words field in `new_post_view`.
+pub fn composer_controls_view(s: Studio, mut v: ui.View<Msg>, draft: NewPostDraft, column: f32) {
+    let look = s.look
+    let c = draft.composer
+    let cards = c.active_cards(draft.platform)
+    let first_text = s.typed.lookup(NEW_TEXT) ?? (if cards.len() > 0 { cards[0].text.clone() } else { "" })
+    let show_x_counter = draft.platform == "x" || c.global_mode
+    let mode_label = if c.global_mode { "Global master" } else { "Override: ${platform_name(draft.platform)}" }
+
+    v.col("composer-parity", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Global master vs per-channel override mode bar + live X weighted counter for Card 1
+        v.row("mode-bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            pill(mut v, look, "global-toggle", !c.global_mode, .Composer { what: .ToggleGlobal }) { mut v =>
+                words(mut v, "lbl", mode_label, STRONG, 12.5, look.ink)
+            }
+            if show_x_counter {
+                let over = x_is_over_limit(first_text)
+                words(mut v, "x-count-0", "X: ${x_counter_label(first_text)}", if over { STRONG } else { TEXT }, 12.5, if over { look.bad } else { look.ink_3 })
+            }
+            v.space()
+            button(mut v, look, Act { key: "split-0", name: "Split card", msg: .Composer { what: .SplitCard { index: 0 } }, is_small: true, is_quiet: true })
+            button(mut v, look, Act { key: "add-card", name: "+ Add card", msg: .Composer { what: .AddCard }, is_small: true })
+        }
+
+        // Card 0 media, alt-text, and X options
+        if cards.len() > 0 {
+            card_extras_view(s, mut v, 0, cards[0], draft.platform == "x" || c.global_mode, c.options_open.contains(0))
+        }
+
+        // Additional thread cards (1..N)
+        for i in 1..cards.len() {
+            let card = cards[i]
+            let field_key = composer_card_field(i)
+            let card_text = s.typed.lookup(field_key) ?? card.text.clone()
+            let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
+            v.col("thread-card-$i", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    words(mut v, "idx", "Card ${i + 1} of ${cards.len()}", STRONG, 13.0, look.ink)
+                    if show_x_counter {
+                        let over = x_is_over_limit(card_text)
+                        words(mut v, "cnt", x_counter_label(card_text), if over { STRONG } else { TEXT }, 12.0, if over { look.bad } else { look.ink_3 })
+                    }
+                    v.space()
+                    let delay_lbl = if card.delay_minutes == 0 { "Immediate" } else { "+${card.delay_minutes}m delay" }
+                    let next_delay: u64 = if card.delay_minutes == 0 { 5 } else if card.delay_minutes == 5 { 15 } else if card.delay_minutes == 15 { 60 } else { 0 }
+                    button(mut v, look, Act { key: "delay-$i", name: delay_lbl, msg: .Composer { what: .SetDelay { index: i, minutes: next_delay } }, is_small: true, is_quiet: true })
+                    button(mut v, look, Act { key: "split-$i", name: "Split", msg: .Composer { what: .SplitCard { index: i } }, is_small: true, is_quiet: true })
+                    button(mut v, look, Act { key: "rm-$i", name: "Remove", msg: .Composer { what: .RemoveCard { index: i } }, is_small: true, is_quiet: true })
+                }
+                entry_field(s, mut v, Typing { what: field_key, name: "Card ${i + 1} words", hint: "Next thread card or delayed reply" }, .Composer { what: .SetText { index: i, text: card_text.clone() } })
+                card_extras_view(s, mut v, i, card, draft.platform == "x" || c.global_mode, c.options_open.contains(i))
+            }
+        }
+
+        // Scratchpad + Tags
+        let scratch_shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
+        v.col("meta-box", ui.Box { style: scratch_shape, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            words(mut v, "scratch-lbl", "Scratchpad (private notes)", STRONG, 12.5, look.ink_2)
+            entry_field(s, mut v, Typing { what: COMPOSER_SCRATCHPAD_FIELD, name: "Scratchpad", hint: "Draft ideas, hooks, or links that never publish" }, .Composer { what: .SetScratchpad { text: s.typed.lookup(COMPOSER_SCRATCHPAD_FIELD) ?? c.scratchpad.clone() } })
+            words(mut v, "tags-lbl", "Tags", STRONG, 12.5, look.ink_2)
+            if c.tags.len() > 0 {
+                let widths = [32.0 + v.measure_text("#${t}", ui.Font.sized(12.0, STRONG)) for t in c.tags]
+                wrapped(mut v, "tag-pills", widths, 6.0, 6.0, std.f32.max(column - 28.0, 120.0)) { mut v, idx =>
+                    let tag = c.tags[idx]
+                    pill(mut v, look, "tag-$tag", true, .Composer { what: .RemoveTag { tag: tag.clone() } }) { mut v =>
+                        words(mut v, "t", "#$tag", STRONG, 12.0, look.ink)
+                    }
+                }
+            }
+            v.row("tag-add", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    entry_field(s, mut v, Typing { what: COMPOSER_TAG_FIELD, name: "Add tag", hint: "launch, product, thread" }, .Composer { what: .AddTag })
+                }
+                button(mut v, look, Act { key: "add-tag-btn", name: "Add tag", msg: .Composer { what: .AddTag }, is_small: true })
+            }
+        }
+    }
+}
+
+priv fn card_extras_view(s: Studio, mut v: ui.View<Msg>, index: u64, card: ComposerCard, show_x_opts: bool, opts_open: bool) {
+    let look = s.look
+    let media_key = composer_media_field(index)
+    let alt_key = composer_alt_field(index)
+    let quote_key = composer_quote_field(index)
+    let media_val = s.typed.lookup(media_key) ?? card.media_path.clone()
+    let alt_val = s.typed.lookup(alt_key) ?? card.media_alt.clone()
+    let quote_val = s.typed.lookup(quote_key) ?? card.quote_post_url.clone()
+
+    v.col("extras-$index", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("media-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("m-in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                entry_field(s, mut v, Typing { what: media_key, name: "Card ${index + 1} media path", hint: "Attach media path (PNG, JPG, MP4, MOV, PDF)" }, .Composer { what: .SetMedia { index, path: media_val.clone() } })
+            }
+            v.col("a-in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                entry_field(s, mut v, Typing { what: alt_key, name: "Card ${index + 1} alt text", hint: "Alt text for accessibility" }, .Composer { what: .SetAlt { index, alt: alt_val.clone() } })
+            }
+        }
+        if !media_val.trim().is_empty() && is_video_path(media_val) {
+            small(mut v, "vid-cue", "Inline Metal video preview ready: ${media_val.trim()}", look.ink_2)
+        }
+        if show_x_opts {
+            v.row("x-opts-bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, look, Act { key: "x-opts-toggle-$index", name: if opts_open { "Hide X options" } else { "X options" }, msg: .Composer { what: .ToggleOptionsPanel { index } }, is_small: true, is_quiet: true })
+                if card.hide_link_preview { small(mut v, "f-hlp", "No link preview", look.ink_3) }
+                if card.made_with_ai { small(mut v, "f-ai", "AI label", look.ink_3) }
+                if card.paid_partnership { small(mut v, "f-pp", "Paid partnership", look.ink_3) }
+                if card.subscribers_only { small(mut v, "f-sub", "Subscribers only", look.ink_3) }
+            }
+            if opts_open {
+                v.col("x-opts-box", ui.Box { style: v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 10.0 }), w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                    v.row("toggles-1", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        pill(mut v, look, "hlp-$index", card.hide_link_preview, .Composer { what: .ToggleOption { index, option: "hide_link_preview" } }) { mut v => words(mut v, "l", "Hide link preview", TEXT, 12.0, look.ink) }
+                        pill(mut v, look, "ai-$index", card.made_with_ai, .Composer { what: .ToggleOption { index, option: "made_with_ai" } }) { mut v => words(mut v, "l", "Made with AI", TEXT, 12.0, look.ink) }
+                    }
+                    v.row("toggles-2", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        pill(mut v, look, "pp-$index", card.paid_partnership, .Composer { what: .ToggleOption { index, option: "paid_partnership" } }) { mut v => words(mut v, "l", "Paid partnership", TEXT, 12.0, look.ink) }
+                        pill(mut v, look, "sub-$index", card.subscribers_only, .Composer { what: .ToggleOption { index, option: "subscribers_only" } }) { mut v => words(mut v, "l", "Subscribers only", TEXT, 12.0, look.ink) }
+                    }
+                    v.row("reply-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        words(mut v, "rlbl", "Reply settings:", TEXT, 12.0, look.ink_2)
+                        button(mut v, look, Act { key: "reply-set-$index", name: card.reply_settings.clone(), msg: .Composer { what: .CycleReply { index } }, is_small: true })
+                    }
+                    entry_field(s, mut v, Typing { what: quote_key, name: "Quote post URL", hint: "https://x.com/user/status/..." }, .Composer { what: .SetQuoteUrl { index, url: quote_val.clone() } })
+                }
+            }
+        }
+    }
+}

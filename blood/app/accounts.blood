@@ -121,10 +121,19 @@ priv fn known_accounts(s: Studio, mut v: ui.View<Msg>, now: Accounts, focus: str
     block(mut v, look, "nothing", "Nothing to connect", "Your CMO gets the post ready, and you send it.") { mut v =>
         long_list(s, mut v, "by-hand", by_hand.len(), 5) { mut v, i =>
             let road = by_hand[i].clone()
-            let extra = if road.id == "youtube" { "Direct upload needs a connected channel and one MP4 or MOV video." } else { "" }
-            place_row(mut v, look, road.id, road.name, road.handoff, led_row == road.id, room, ASK_WIDTH, extra) { mut v => ask_cmo(s, mut v, "Ask for a post", ToAsk { text: "Write a post for ${road.name}" }, false) }
+            let extra = if road.id == "youtube" { "Direct upload needs a connected channel and one MP4 or MOV video." }
+                else if road.id == "x" { "Direct X OAuth 2.0 PKCE available: $0.015/post, $0.200 with URL, $0.005/alt-text." }
+                else { "" }
+            place_row(mut v, look, road.id, road.name, road.handoff, led_row == road.id, room, ASK_WIDTH, extra) { mut v =>
+                if road.id == "x" {
+                    button(mut v, look, Act { key: "connect-x-pkce", name: "Connect X", msg: .Connect { place: "x", how: .First } })
+                } else {
+                    ask_cmo(s, mut v, "Ask for a post", ToAsk { text: "Write a post for ${road.name}" }, false)
+                }
+            }
         }
     }
+    social_set_summary_block(s, mut v, look, mine)
 }
 /// The button that asks for a post, or that it was asked.
 const ASK_WIDTH: f32 = 130.0
@@ -178,6 +187,8 @@ priv fn an_account(s: Studio, mut v: ui.View<Msg>, now: Accounts, account: Accou
         let width = room - inset - 20.0 - 2.0 * row_gap(v) - aside
         if account.platform == "youtube" {
             account_details(mut v, look, platform_name(account.platform), account.lasting(s.clock), width, "Direct upload after your yes. One MP4 or MOV video.")
+        } else if account.platform == "x" {
+            account_details(mut v, look, platform_name(account.platform), account.lasting(s.clock), width, "X OAuth 2.0 PKCE · $0.015/post, $0.200 with URL, $0.005/alt-text")
         } else { named(mut v, look, platform_name(account.platform), account.lasting(s.clock), width) }
         if is_leaving || is_signing { button(mut v, look, close); return }
         if account.sign_in_soon { button(mut v, look, again) }
@@ -218,7 +229,8 @@ pub fn Studio.choices_for(s: Studio, id: str) -> Vec<Choice> {
 priv fn to_connect(s: Studio, mut v: ui.View<Msg>, now: Accounts, road: Road, is_led: bool, room: f32) {
     let is_on = s.is_signing(road.id)
     let by_key = if now.way(road.id) is .Some(w) { w.sign_in == "key" } else { false }
-    let note = if by_key { "You copy a key, once" } else if road.lasts == FOR_GOOD { "One press, and it stays" } else { "One press, lasts ${road.lasts}" }
+    let note = if road.id == "x" { "X OAuth 2.0 PKCE · $0.015/post, $0.200 with URL, $0.005/alt-text" }
+        else if by_key { "You copy a key, once" } else if road.lasts == FOR_GOOD { "One press, and it stays" } else { "One press, lasts ${road.lasts}" }
     let act = Act { key: "connect", name: if is_on { "Close" } else { "Connect" }, msg: if is_on { .Connecting { what: .Close } } else { .Connect { place: road.id.clone(), how: .First } } }
     let inset: f32 = if is_led { 10.0 } else { 0.0 }
     row_over(mut v, s.look, road.id, { mut v =>
@@ -227,4 +239,16 @@ priv fn to_connect(s: Studio, mut v: ui.View<Msg>, now: Accounts, road: Road, is
         named(mut v, s.look, road.name, note, room - inset - 20.0 - 2.0 * row_gap(v) - button_width(mut v, act))
         button(mut v, s.look, act)
     }, is_on) { mut v => sign_in(s, mut v, room) }
+}
+
+priv fn social_set_summary_block(s: Studio, mut v: ui.View<Msg>, look: Look, mine: Vec<Account>) {
+    let brand = if s.home.project.name.is_empty() { "Default Social Set" } else { s.home.project.name.clone() }
+    let x_handle = if mine.find_index({ a => a.platform == "x" }) is .Some(i) { mine[i].name.clone() } else { "Not pinned yet" }
+    block(mut v, look, "social-set", "Social Set & Profile Guard", "Keeps brand accounts isolated and guards against posting to the wrong handle.") { mut v =>
+        let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
+        v.col("ss-card", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            words(mut v, "name", "Active Social Set: $brand", STRONG, 13.5, look.ink)
+            small(mut v, "x-guard", "Expected X handle: $x_handle · X OAuth 2.0 PKCE pricing: $0.015/post, $0.200 with URL, $0.005/alt-text", look.ink_3)
+        }
+    }
 }

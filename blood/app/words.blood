@@ -114,6 +114,8 @@ pub fn Post.state(p: Post, clock: Clock) -> str {
     match p.status {
         .Working => "In progress"
         .NeedsYou => "Needs you"
+        .Planned => if when.is_empty() { "Planned" } else { "Planned for $when" }
+        .Publishing => "Publishing"
         .Idea => "Idea"
         .Failed => if p.delivery.any({ d => d.needs is .Some("look") }) { "May be out" } else { "Did not go out" }
         .Posted => if when.is_empty() { "Posted" } else { "Went out $when" }
@@ -138,6 +140,8 @@ pub fn Post.stands(p: Post, clock: Clock) -> str {
     if left > 0 { return "On hold · ${left}s" }
     match p.status {
         .Working => p.doing.clone() ?? "In progress"
+        .Planned => if p.due_at is .Some(_) { "Planned · ${p.when(clock)}" } else { "Planned" }
+        .Publishing => "Publishing"
         .Scheduled => if p.is_stuck() { "Not sent yet" } else { p.when(clock) }
         .Posted => "Went out ${in_sentence(p.when(clock))}"
         .Failed => "Did not go out"
@@ -149,6 +153,8 @@ pub fn Post.stands(p: Post, clock: Clock) -> str {
 /// The past of what the person just did, in front of a folded card's title.
 pub fn Post.did(p: Post) -> Option<str> {
     match p.status {
+        .Planned => .Some("Planned")
+        .Publishing => .Some("Publishing")
         .Scheduled => .Some("Approved")
         .Posted => .Some("Posted")
         .Idea => .Some("Skipped")

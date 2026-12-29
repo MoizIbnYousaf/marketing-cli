@@ -66,6 +66,12 @@ pub struct Reading {
     pub views: Option<u64> = .None
     @std.Json(omit_empty)
     pub clicks: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub bookmarks: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub profile_clicks: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub link_clicks: Option<u64> = .None
 }
 @derive(std.Eq, std.Show)
 pub struct Cannot { pub detail: str }

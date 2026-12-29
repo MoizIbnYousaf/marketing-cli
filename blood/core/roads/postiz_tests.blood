@@ -39,7 +39,8 @@ test "a title, a video and a platform that nobody here knows" {
     provide { std.sim.SimClockStore } { provide { std.sim.SimClock } {
         let there = core.shape.items(ground.js.or_null("[{\"id\":\"y\",\"identifier\":\"youtube\"},{\"id\":\"n\",\"identifier\":\"newplace\"}]"))
         for (metadata, says) in [
-            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\"é\"}", "YouTube needs a title of 2 to 100 characters, and this one has 1. Set metadata.title or metadata.settings.youtube.title. Nothing was sent.")
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\"\"}", "YouTube needs a title of 1 to 100 characters, and this one has 0. Set metadata.title or metadata.settings.youtube.title. Nothing was sent.")
+            ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\"é\"}", "type \"public\" title \"é\"")
             ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.png\",\"title\":\"Two\"}", "YouTube needs exactly one video, an MP4 file, and this post has a picture. Nothing was sent.")
             ("{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"title\":\"Two\"}", "YouTube needs exactly one video, an MP4 file, and this post has none. Nothing was sent.")
             ("{\"platforms\":[\"newplace\"],\"publish_at\":\"now\"}", "mktg does not know what Postiz needs to schedule on newplace. Set it in metadata.settings.newplace. Nothing was sent.")
@@ -216,4 +217,54 @@ test "a post is taken back only when it is ours, still there and not on its way 
             assert core.postiz_posts.cancel(root, "p-99", true).detail == "mktg has no record of scheduling post p-99 from this project, so it leaves it alone. It cannot read .mktg/publish/spring-postiz.json. Cancel it in Postiz."
         }
     } }
+}
+
+test "tiktok-business and wrapcast/warpcast schedule cleanly with upstream identifiers" {
+    provide { std.sim.SimClockStore } { provide { std.sim.SimClock } {
+        let there = core.shape.items(ground.js.or_null("[{\"id\":\"tb1\",\"identifier\":\"tiktok-business\",\"name\":\"Harbor Biz\"},{\"id\":\"wc1\",\"identifier\":\"wrapcast\",\"name\":\"Harbor FC\"}]"))
+
+        // tiktok-business matches via platforms: ["tiktok"] and ["tiktok-business"], enforces media, and fills TikTok defaults.
+        let no_media = try { let _ = core.postiz_plan.plan(core.roads.an_item("Clip", "{\"platforms\":[\"tiktok\"],\"publish_at\":\"now\"}"), there)?; "" } catch { core.postiz_plan.No { why } => why }
+        assert no_media == "TikTok needs a picture or a video, and this post has none. Nothing was sent."
+
+        let tk_plan = core.postiz_plan.plan(core.roads.an_item("Clip", "{\"platforms\":[\"tiktok\"],\"publish_at\":\"now\",\"mediaPath\":\"clip.mp4\"}"), there) catch { core.postiz_plan.No { .. } => { assert false; return } }
+        let tk_body = ground.js.compact(tk_plan.post("Clip", [], "D"))
+        assert tk_body.contains("\"__type\":\"tiktok-business\"") && tk_body.contains("\"content_posting_method\":\"DIRECT_POST\"") && tk_body.contains("\"privacy_level\":\"PUBLIC_TO_EVERYONE\"")
+
+        let tk_direct = core.postiz_plan.plan(core.roads.an_item("Clip", "{\"platforms\":[\"tiktok-business\"],\"publish_at\":\"now\",\"mediaPath\":\"clip.mp4\"}"), there) catch { core.postiz_plan.No { .. } => { assert false; return } }
+        assert tk_direct.ids() == ["tb1"]
+
+        // Farcaster/Warpcast accepts both "warpcast" and Postiz upstream spelling "wrapcast".
+        for asked in ["warpcast", "wrapcast"] {
+            let wc_plan = core.postiz_plan.plan(core.roads.an_item("Cast", "{\"platforms\":[\"$asked\"],\"publish_at\":\"now\"}"), there) catch { core.postiz_plan.No { .. } => { assert false; return } }
+            let wc_body = ground.js.compact(wc_plan.post("Cast", [], "D"))
+            assert wc_plan.ids() == ["wc1"] && wc_body.contains("\"__type\":\"wrapcast\"")
+        }
+
+        // Also works if a server returns "warpcast" as identifier and caller passes "wrapcast".
+        let alt = core.shape.items(ground.js.or_null("[{\"id\":\"wc2\",\"identifier\":\"warpcast\",\"name\":\"Harbor Alt\"}]"))
+        let alt_plan = core.postiz_plan.plan(core.roads.an_item("Cast", "{\"platforms\":[\"wrapcast\"],\"publish_at\":\"now\"}"), alt) catch { core.postiz_plan.No { .. } => { assert false; return } }
+        assert alt_plan.ids() == ["wc2"]
+    } }
+}
+
+layer StalePostiz: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.ends_with("/is-connected") { return core.senders.json(200, "{\"connected\":true}") }
+        if r.url.ends_with("/integrations") {
+            return core.senders.json(200, "[{\"id\":\"x1\",\"identifier\":\"x\",\"name\":\"Harbor\",\"refreshNeeded\":true},{\"id\":\"li1\",\"identifier\":\"linkedin\",\"name\":\"Harbor Co\",\"reconnectSuggested\":true},{\"id\":\"bs1\",\"identifier\":\"bluesky\",\"name\":\"Harbor BS\"}]")
+        }
+        core.senders.json(404, "{\"message\":\"Not found\"}")
+    }
+}
+
+test "checked warns when Postiz integrations report refreshNeeded or reconnectSuggested" {
+    provide { std.sys.Host, core.Mac, StalePostiz, core.calls.Kept } {
+        let d = core.postiz_client.door("re_made_up_0000000001", "https://api.postiz.com")
+        let res = core.postiz_client.checked(mut d, "https://api.postiz.com", { n => n.words() })
+        assert res.configured && res.checks.len() == 3
+        assert res.checks[0].status == "pass" && res.checks[1].status == "pass" && res.checks[2].status == "warn"
+        assert res.checks[2].detail.contains("Harbor (x)") && res.checks[2].detail.contains("refreshNeeded")
+        assert res.checks[2].detail.contains("Harbor Co (linkedin)") && res.checks[2].detail.contains("reconnectSuggested")
+    }
 }

@@ -230,16 +230,14 @@ test "a time that passes is not sent late" {
 test "what a service has is changed there, and an agent can say that it took it back" {
     provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
         core.tables.bring_up()?
-        let _ = core.rules.set("linkedin", .None, .To("typefully"), core.YOU)?
         let post = core.approved(["linkedin"])?
-        next_answer(.Kept { reference: "9", detail: "Typefully has it.", url: .None, needs: .None })
-        assert core.hand_over()? == 1
-        assert core.Street.see().sent[0].adapter == "typefully"
+        let _ = delivered(post.id, Report { agent: "cmo", platform: "linkedin", state: .HandedOver, adapter: .Some("buffer"), detail: .Some("Buffer has it."), remote_id: .Some("9") }, false)?
+        assert core.stored("SELECT delivery_ref FROM post_versions WHERE post_id = ${post.id}")? == "9"
         let before = core.everything_stored()?
         let new: Vec<Draft> = [Draft { platform: "linkedin", text: "New" }]
-        assert core.no((try edit(post.id, "linkedin", "New", post.rev, core.YOU))).contains("already scheduled on Typefully")
+        assert core.no((try edit(post.id, "linkedin", "New", post.rev, core.YOU))).contains("already scheduled on Buffer")
         assert core.no((try moved_to(post.id, "1970-01-09T09:00:00Z", core.YOU))).starts_with("CONFLICT")
-        assert core.no((try skip(post.id, [], core.YOU))) == "CONFLICT This post is already scheduled on Typefully, so it cannot be stopped here. Cancel it in Typefully, or send feedback and your agent will do it there"
+        assert core.no((try skip(post.id, [], core.YOU))) == "CONFLICT This post is already scheduled on Buffer, so it cannot be stopped here. Cancel it in Buffer, or send feedback and your agent will do it there"
         assert core.no((try undo(post.id, core.YOU))).starts_with("CONFLICT")
         assert core.no((try approve(post.id, Yes { rev: post.rev }, core.YOU))).starts_with("CONFLICT")
         assert core.no((try remove(post.id, core.YOU))).starts_with("CONFLICT")
@@ -256,7 +254,7 @@ test "what a service has is changed there, and an agent can say that it took it 
         // An agent that sends a waiting one itself stops Studio from sending it.
         let other = core.approved(["linkedin"])?
         let _ = delivered(other.id, Report { agent: "cmo", platform: "linkedin", state: .HandedOver, adapter: .Some("buffer") }, false)?
-        assert core.hand_over()? == 0 && core.Street.see().sent.len() == 1
+        assert core.hand_over()? == 0 && core.Street.see().sent.len() == 0
         let _ = delivered(other.id, Report { agent: "cmo", platform: "linkedin", state: .Sent, url: .Some("https://example.com/post/1") }, false)?
         assert core.stored("SELECT p.status, v.delivery_adapter, v.delivery_url FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE p.id = ${other.id}")? == "posted buffer https://example.com/post/1"
     } }
@@ -286,17 +284,41 @@ test "half with a service: the other half is stopped here, and a new yes sends o
         next_answer(.Kept { reference: "1", detail: "", url: .None, needs: .None })
         next_answer(.NotSent { detail: "Typefully is busy." })
         assert core.hand_over()? == 2
+        // Mark the handed-over LinkedIn half as held by a non-cancellable service (Buffer).
+        let _ = core.sql.run("UPDATE post_versions SET delivery_adapter = 'buffer' WHERE post_id = ? AND platform = 'linkedin'", [.Int(post.id)])?
         assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; failed"
         let _ = approve(post.id, Yes { rev: post.rev }, core.YOU)?
         assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; waiting"
         let _ = skip(post.id, [], core.YOU)?
         assert core.stored("SELECT delivery_state FROM post_versions ORDER BY position")? == "handed_over; none"
-        assert core.stored("SELECT text FROM post_events ORDER BY id DESC LIMIT 1")? == "left out the X version. The rest is with Typefully: cancel it there"
+        assert core.stored("SELECT text FROM post_events ORDER BY id DESC LIMIT 1")? == "left out the X version. The rest is with Buffer: cancel it there"
         assert core.hand_over()? == 0
         let _ = approve(post.id, Yes { rev: post.rev }, core.YOU)?
         next_answer(.Kept { reference: "2", detail: "", url: .None, needs: .None })
         assert core.hand_over()? == 1
         assert std.text.join(core.Street.see().sent.map({ j => j.platform.clone() }), " ") == "linkedin x x"
+    } }
+}
+
+test "what Typefully has is taken back there first, and stays when Typefully keeps it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.rules.set("x", .None, .To("typefully"), core.YOU)?
+        let post = core.approved(["x"])?
+        next_answer(.Kept { reference: "draft-9", detail: "", url: .None, needs: .None })
+        let _ = core.hand_over()?
+        assert load(post.id)?.shown(core.now())?.delivery[0].can_cancel
+        let o = core.Street.see()
+        o.keeps = .Some("Typefully said no.")
+        core.Street.set(o)
+        assert core.no((try skip(post.id, [], core.YOU))) == "CONFLICT The X version could not be stopped. Typefully said no. Check Typefully, it may still go out."
+        assert core.stored(SENT)? == "scheduled x handed_over - draft-9"
+        let p = core.Street.see()
+        p.keeps = .None
+        core.Street.set(p)
+        assert skip(post.id, [], core.YOU)?.can_undo
+        assert core.stored(SENT)? == "idea x none - -" && asked() == "typefully draft-9, typefully draft-9"
+        assert core.hand_over()? == 0
     } }
 }
 
@@ -430,6 +452,10 @@ test "a choice is part of the yes, and a service that cannot do it does not get 
         let served = create(New { versions: [everyone], ..core.draft([]) }, false)?
         assert core.no((try ready(served.id, "cmo", .None, .None, false))) == "INVALID_ARGS Typefully posts the Threads version, and takes no options from Studio"
         assert load(served.id)?.status == .Working
+        // Typefully allowlisted options (such as draft_title, reply_settings, quote_post_url) are accepted.
+        let allowed_tf = Draft { platform: "threads", text: "Hi", options: .Some(std.json.decode<std.json.Value>("{\"draft_title\":\"Launch\",\"reply_settings\":\"following\",\"hide_link_preview\":true}")?) }
+        let ok_tf = create(New { versions: [allowed_tf], ..core.draft([]) }, false)?
+        assert ready(ok_tf.id, "cmo", .None, .None, false)?.status == .NeedsYou
     } }
 }
 
@@ -459,7 +485,7 @@ test "a word that a newer version wrote costs no other post its place, and what 
         core.tables.bring_up()?
         // The table of a newer version takes more words.
         core.sql.script("PRAGMA ignore_check_constraints = ON")?
-        for state in [Status.Idea, .Working, .NeedsYou, .Scheduled, .Posted, .Failed] { assert KNOWN.contains("'${name_of(state)}'") }
+        for state in [Status.Idea, .Working, .NeedsYou, .Planned, .Scheduled, .Publishing, .Posted, .Failed] { assert KNOWN.contains("'${name_of(state)}'") }
         for needs in [Needs.Retry, .Look, .Post, .Connect] { assert KNOWN.contains("'${name_of(needs)}'") }
         for strange in ["posts SET status = 'archived' WHERE id", "post_versions SET delivery_state = 'boosted' WHERE post_id", "post_versions SET delivery_needs = 'praise' WHERE post_id"
             // So do files and options that nobody can read: the yes was for all of it.

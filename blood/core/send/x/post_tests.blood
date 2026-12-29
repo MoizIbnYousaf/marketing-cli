@@ -14,10 +14,11 @@ test "a thread that stops half way is never sent again as a whole" {
         assert sends(options) == .Out { id: "10,11,12", url: .Some("https://x.com/harbor/status/10") }
         let asked = core.calls.Desk.asked()
         assert asked[0].ends_with("{\"text\":\"New teas\"}") && asked[1].ends_with("{\"text\":\"second\",\"reply\":{\"in_reply_to_tweet_id\":\"10\"}}") && asked[2].ends_with("{\"text\":\"third\",\"reply\":{\"in_reply_to_tweet_id\":\"11\"}}")
-        // A clear no to the second one is no clear no to the thread.
+        // With atomicRollback: false, a clear no to the second one preserves the legacy MayBeOut without deleting.
+        let legacy = "{\"thread\":[\"second\",\"third\"],\"atomicRollback\":false}"
         give(201, "{\"data\":{\"id\":\"10\"}}")
         give(403, "{\"detail\":\"You already said that.\"}")
-        assert sends(options) == .MayBeOut { detail: "1 of 3 posts of this thread are out, from https://x.com/harbor/status/10. Post 2 stopped it: X said no: You already said that. Do not send the whole thread again." }
+        assert sends(legacy) == .MayBeOut { detail: "1 of 3 posts of this thread are out, from https://x.com/harbor/status/10. Post 2 stopped it: X said no: You already said that. Do not send the whole thread again." }
         give(500, "{}")
         assert sends(options) is .MayBeOut { detail } && detail.ends_with("The rest of the thread was not sent.")
         assert core.calls.Desk.asked().len() == 6
@@ -109,4 +110,242 @@ test "a sign-in that ends in the middle is renewed once, written down first, and
             assert late.answer is .No { sign_in: true, .. } && late.renewed is .Some(tried) && core.accounts.same_keys(tried, newest) && core.accounts.end(home, tried)?
         } }
     }
+}
+
+fn a_png(folder: str, name: str, alt: str) -> core.sending.Media needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/$name"
+    let bytes: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    std.sys.Fs.write(path, bytes)?
+    core.senders.a_file(path, "image/png", 8, alt)
+}
+
+test "oauth 2.0 pkce requests media.write scope and promotes direct x cleanly" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        assert SCOPES == "tweet.read tweet.write users.read media.write offline.access"
+        assert !SCOPES.contains(" media ")
+        let page = open(core.senders.facts([("clientId", "app-pkce")]), "http://127.0.0.1:18423/signed-in", "st-1")
+        assert page is .Open { url, .. } && url.contains("scope=tweet.read%20tweet.write%20users.read%20media.write%20offline.access") && url.contains("code_challenge_method=S256")
+        let info = about()
+        assert info.takes.contains("OAuth 2.0 with PKCE") && info.takes.contains("partMedia")
+        assert info.key_steps.any({ s => s.does.contains("$0.015") && s.does.contains("$0.200") && s.does.contains("$0.005") })
+        assert info.key_steps.any({ s => s.does.contains("media.write") })
+        let .Some(place) = core.places.of("x") else { assert false; return }
+        assert place.direct_way() is .Some(w) && w.road == .Direct && w.lasts == "six months when used"
+        let promoted = place.promoted_roads()
+        assert promoted.len() == 2 && promoted[0].road == .Direct && promoted[1].road == .Window
+    } } }
+}
+
+test "token refresh retries transient failures with jittered backoff and checks concurrent disk refresh before signing out" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x-refresh")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { core.senders.Quiet, core.Place.At(home, home) } { provide { core.calls.Line.Made } {
+            for base in REFRESH_WAITS_MS {
+                let wait = refresh_backoff_ms(base)
+                assert wait >= base - base / 5 && wait <= base + base / 5
+            }
+            let a = harbor()
+            core.accounts.save(home, "x", .{ id: a.id.clone(), name: a.name.clone(), facts: a.facts.clone(), keys: a.keys.clone() })?
+            // Transient 503 + 500 on token refresh succeed on attempt 3.
+            give(401, "{\"title\":\"Unauthorized\"}")
+            give(503, "{}")
+            give(500, "{}")
+            give(200, "{\"access_token\":\"tok-after-retry\",\"refresh_token\":\"ref-after-retry\",\"expires_in\":7200}")
+            give(201, "{\"data\":{\"id\":\"50\"}}")
+            let retried = send(core.senders.a_job(a, core.senders.a_draft("Retry check", "{}")))
+            assert retried.answer == .Out { id: "50", url: .Some("https://x.com/harbor/status/50") }
+            assert retried.renewed is .Some(now) && now.key("token") == "tok-after-retry"
+
+            // Three consecutive transient failures stay retryable (not signed out).
+            let current = core.accounts.all(home)?[0].clone()
+            give(503, "{}")
+            give(503, "{}")
+            give(503, "{}")
+            let down = check(current)
+            assert down.answer is .NobodyKnows { .. }
+
+            // Confirmed terminal 400 invalid_grant signs out immediately in 1 call (no retries).
+            let before = core.calls.Desk.asked().len()
+            give(400, "{\"error\":\"invalid_grant\",\"error_description\":\"Refresh token revoked.\"}")
+            let revoked = check(current)
+            assert revoked.answer is .Over { detail } && detail.contains("Refresh token revoked.")
+            assert core.calls.Desk.asked().len() - before == 1
+
+            // When another writer already saved fresh keys on disk, refresh_with_retry recovers them instead of signing out.
+            let stale = current.clone()
+            let newer = current.clone()
+            newer.facts.insert("tokenUntil", FAR.clone())
+            newer.keys.insert("token", std.Redacted.new<str>("tok-from-other-writer"))
+            newer.keys.insert("refresh", std.Redacted.new<str>("ref-from-other-writer"))
+            core.accounts.keep(home, newer)?
+            give(400, "{\"error\":\"invalid_grant\",\"error_description\":\"Refresh token already rotated.\"}")
+            let recovered = refresh_with_retry(stale)?
+            assert recovered.key("token") == "tok-from-other-writer" && recovered.key("refresh") == "ref-from-other-writer"
+
+            // Keep 60-day idle renew() cadence intact.
+            let fresh = current.clone()
+            fresh.sign_in_until = .Some(core.steps.from_now(150 * core.steps.DAY))
+            assert renew(fresh) is .None
+        } }
+    }
+}
+
+test "first-class x api v2 post fields serialize cleanly and validate in problem" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let rich = "{\"thread\":[\"second\"],\"quoteTweetId\":\"99887766\",\"replySettings\":\"verified\",\"communityId\":\"123456789\",\"subscribersOnly\":true,\"shareWithFollowers\":false}"
+        assert problem(core.senders.a_draft("Launch day", rich)) is .None
+        give(201, "{\"data\":{\"id\":\"10\"}}")
+        give(201, "{\"data\":{\"id\":\"11\"}}")
+        assert sends(rich) == .Out { id: "10,11", url: .Some("https://x.com/harbor/status/10") }
+        let asked = core.calls.Desk.asked()
+        assert asked[0].ends_with("{\"text\":\"New teas\",\"quote_tweet_id\":\"99887766\",\"reply_settings\":\"verified\",\"community_id\":\"123456789\",\"for_super_followers_only\":true,\"share_with_followers\":false}")
+        assert asked[1].ends_with("{\"text\":\"second\",\"reply\":{\"in_reply_to_tweet_id\":\"10\"}}")
+
+        // quotePostUrl extracts tweet ID from x.com and twitter.com status URLs.
+        for url in ["https://x.com/harbor/status/42424242?s=20", "https://twitter.com/i/web/status/42424242"] {
+            let opt = "{\"quotePostUrl\":\"$url\"}"
+            assert problem(core.senders.a_draft("Quoting", opt)) is .None
+            give(201, "{\"data\":{\"id\":\"12\"}}")
+            assert sends(opt) is .Out { .. }
+            let last = core.calls.Desk.asked()[core.calls.Desk.asked().len() - 1]
+            assert last.ends_with("{\"text\":\"New teas\",\"quote_tweet_id\":\"42424242\"}")
+        }
+
+        for setting in ["everyone", "following", "mentionedUsers", "subscribers", "verified"] {
+            assert problem(core.senders.a_draft("Ok", "{\"replySettings\":\"$setting\"}")) is .None
+        }
+        assert problem(core.senders.a_draft("Ok", "{\"quoteTweetId\":\"42\",\"quotePostUrl\":\"https://x.com/a/status/42\"}")) is .None
+        for bad in [
+            "{\"quoteTweetId\":\"not-a-number\"}"
+            "{\"quotePostUrl\":\"https://example.com/harbor/status/42\"}"
+            "{\"quoteTweetId\":\"42\",\"quotePostUrl\":\"https://x.com/a/status/99\"}"
+            "{\"replySettings\":\"friends\"}"
+            "{\"communityId\":\"comm-abc\"}"
+            "{\"subscribersOnly\":\"yes\"}"
+            "{\"shareWithFollowers\":1}"
+            "{\"atomicRollback\":\"no\"}"
+        ] {
+            assert problem(core.senders.a_draft("Check", bad)) is .Some(_)
+        }
+    } } }
+}
+
+test "partMedia attaches media per thread card and keeps omitted partMedia backward-compatible" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x-partmedia")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let m0 = a_png(tmp.path(), "a.png", "")?
+        let m1 = a_png(tmp.path(), "b.png", "")?
+        let m2 = a_png(tmp.path(), "c.png", "")?
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            let d = core.senders.a_draft("Card one", "{\"thread\":[\"Card two\",\"Card three\"],\"partMedia\":[[0,1],[],[2]]}")
+            d.media = [m0.clone(), m1.clone(), m2.clone()]
+            assert problem(d) is .None
+            give(200, "{\"data\":{\"id\":\"mid0\"}}")
+            give(200, "{\"data\":{\"id\":\"mid1\"}}")
+            give(200, "{\"data\":{\"id\":\"mid2\"}}")
+            give(201, "{\"data\":{\"id\":\"10\"}}")
+            give(201, "{\"data\":{\"id\":\"11\"}}")
+            give(201, "{\"data\":{\"id\":\"12\"}}")
+            assert send(core.senders.a_job(harbor(), d)).answer == .Out { id: "10,11,12", url: .Some("https://x.com/harbor/status/10") }
+            let asked = core.calls.Desk.asked()
+            assert asked[3].ends_with("{\"text\":\"Card one\",\"media\":{\"media_ids\":[\"mid0\",\"mid1\"]}}")
+            assert asked[4].ends_with("{\"text\":\"Card two\",\"reply\":{\"in_reply_to_tweet_id\":\"10\"}}")
+            assert asked[5].ends_with("{\"text\":\"Card three\",\"reply\":{\"in_reply_to_tweet_id\":\"11\"},\"media\":{\"media_ids\":[\"mid2\"]}}")
+
+            // Omitting partMedia attaches all media to card 0 as before.
+            let legacy = core.senders.a_draft("Legacy one", "{\"thread\":[\"Legacy two\"]}")
+            legacy.media = [m0.clone(), m1.clone()]
+            assert problem(legacy) is .None
+            let before = core.calls.Desk.asked().len()
+            give(200, "{\"data\":{\"id\":\"l0\"}}")
+            give(200, "{\"data\":{\"id\":\"l1\"}}")
+            give(201, "{\"data\":{\"id\":\"20\"}}")
+            give(201, "{\"data\":{\"id\":\"21\"}}")
+            assert send(core.senders.a_job(harbor(), legacy)).answer == .Out { id: "20,21", url: .Some("https://x.com/harbor/status/20") }
+            let after = core.senders.after(before)
+            assert after[2].ends_with("{\"text\":\"Legacy one\",\"media\":{\"media_ids\":[\"l0\",\"l1\"]}}")
+            assert after[3].ends_with("{\"text\":\"Legacy two\",\"reply\":{\"in_reply_to_tweet_id\":\"20\"}}")
+
+            // Invalid partMedia shapes, out-of-range indices, and duplicates are rejected.
+            for bad in [
+                "{\"thread\":[\"two\"],\"partMedia\":[[0],[],[1]]}"
+                "{\"thread\":[\"two\"],\"partMedia\":[[5]]}"
+                "{\"thread\":[\"two\"],\"partMedia\":[[0],[0]]}"
+                "{\"thread\":[\"two\"],\"partMedia\":[[0.5]]}"
+                "{\"thread\":[\"two\"],\"partMedia\":\"bad\"}"
+            ] {
+                let bad_d = core.senders.a_draft("Card one", bad)
+                bad_d.media = [m0.clone(), m1.clone()]
+                assert problem(bad_d) is .Some(_)
+            }
+
+            // Per-card media rules: GIF on card 0 and PNG on card 2 is valid, GIF + PNG on same card is rejected.
+            let gif = core.senders.a_file("${tmp.path()}/g.gif", "image/gif", 8, "")
+            std.sys.Fs.write(gif.path, [71, 73, 70, 56, 57, 97, 1, 0])?
+            let split_ok = core.senders.a_draft("Gif card", "{\"thread\":[\"Text card\",\"Png card\"],\"partMedia\":[[0],[],[1]]}")
+            split_ok.media = [gif.clone(), m0.clone()]
+            assert problem(split_ok) is .None
+            let mixed_bad = core.senders.a_draft("Mixed", "{\"partMedia\":[[0,1]]}")
+            mixed_bad.media = [gif, m0]
+            assert problem(mixed_bad) is .Some(_)
+        } }
+    }
+}
+
+test "mid-thread terminal failure rolls back earlier posts in reverse order by default" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        let options = "{\"thread\":[\"second\",\"third\"]}"
+        // Tweet 3 of 3 fails terminally -> DELETE 11 then DELETE 10 -> clean .No result.
+        give(201, "{\"data\":{\"id\":\"10\"}}")
+        give(201, "{\"data\":{\"id\":\"11\"}}")
+        give(403, "{\"detail\":\"Duplicate content.\"}")
+        give(200, "{\"data\":{\"deleted\":true}}")
+        give(200, "{\"data\":{\"deleted\":true}}")
+        let clean = sends(options)
+        assert clean is .No { detail, later: .None, sign_in: false } && detail.contains("Post 3 of 3 failed") && detail.contains("Rolled back 2 earlier posts cleanly.")
+        let asked = core.calls.Desk.asked()
+        assert asked.len() == 5
+        assert asked[3].starts_with("DELETE https://api.x.com/2/tweets/11") && asked[4].starts_with("DELETE https://api.x.com/2/tweets/10")
+
+        // Partial rollback failure surfaces MayBeOut so no half-thread leaks silently.
+        let before_partial = core.calls.Desk.asked().len()
+        give(201, "{\"data\":{\"id\":\"20\"}}")
+        give(201, "{\"data\":{\"id\":\"21\"}}")
+        give(403, "{\"detail\":\"Forbidden.\"}")
+        give(200, "{\"data\":{\"deleted\":true}}")
+        give(429, "{\"title\":\"Too Many Requests\"}")
+        let partial = sends(options)
+        assert partial is .MayBeOut { detail } && detail.contains("Automatic rollback could not remove all earlier posts") && detail.contains("1 of 2 posts of this thread are gone.")
+        let partial_calls = core.senders.after(before_partial)
+        assert partial_calls.len() == 5 && partial_calls[3].starts_with("DELETE https://api.x.com/2/tweets/21") && partial_calls[4].starts_with("DELETE https://api.x.com/2/tweets/20")
+
+        // atomicRollback: false preserves legacy partial-thread MayBeOut with zero DELETE calls.
+        let before_legacy = core.calls.Desk.asked().len()
+        give(201, "{\"data\":{\"id\":\"30\"}}")
+        give(201, "{\"data\":{\"id\":\"31\"}}")
+        give(403, "{\"detail\":\"Forbidden.\"}")
+        let kept = sends("{\"thread\":[\"second\",\"third\"],\"atomicRollback\":false}")
+        assert kept == .MayBeOut { detail: "2 of 3 posts of this thread are out, from https://x.com/harbor/status/30. Post 3 stopped it: X said no: Forbidden. Do not send the whole thread again." }
+        assert core.senders.after(before_legacy).len() == 3
+    } } }
+}
+
+test "results captures bookmarks, profile clicks and link clicks and omits missing non-public metrics cleanly" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        give(200, "{\"data\":{\"id\":\"10\",\"public_metrics\":{\"like_count\":25,\"reply_count\":4,\"repost_count\":7,\"quote_count\":2,\"impression_count\":1800,\"bookmark_count\":19},\"non_public_metrics\":{\"user_profile_clicks\":42,\"url_link_clicks\":11}}}")
+        let rich = results(harbor(), "10,11")?.answer
+        assert core.calls.Desk.asked()[0].contains("/2/tweets/10?tweet.fields=public_metrics,non_public_metrics")
+        assert rich == core.platforms.Reading {
+            likes: .Some(25), replies: .Some(4), reposts: .Some(9), views: .Some(1800)
+            bookmarks: .Some(19), profile_clicks: .Some(42), link_clicks: .Some(11)
+        }
+        // When X omits non_public_metrics and bookmark_count, results still succeeds with .None fields.
+        give(200, "{\"data\":{\"id\":\"10\",\"public_metrics\":{\"like_count\":3,\"reply_count\":1,\"retweet_count\":2,\"quote_count\":0,\"impression_count\":90}}}")
+        let plain = results(harbor(), "10")?.answer
+        assert plain == core.platforms.Reading { likes: .Some(3), replies: .Some(1), reposts: .Some(2), views: .Some(90) }
+        assert plain.bookmarks is .None && plain.profile_clicks is .None && plain.link_clicks is .None
+    } } }
 }

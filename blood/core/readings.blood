@@ -10,11 +10,26 @@ const AFTER_MS: [i64; 4] = [HOUR_MS, 24 * HOUR_MS, 72 * HOUR_MS, 168 * HOUR_MS]
 pub const ALL: i64 = 4
 
 /// `passed`: how many of the times are over, so what `delivery_readings` is after this reading.
-pub struct Due { pub post: i64, pub platform: str, pub outbox: str, pub passed: i64 }
+pub struct Due {
+    pub post: i64
+    pub platform: str
+    pub outbox: str
+    pub passed: i64
+    pub adapter: str = "direct"
+    pub part_index: i64 = 0
+    pub source: str = "direct"
+}
 
 /// What a platform itself says. What it does not say is `.None`, and is not written down.
-@derive(std.Copy)
-pub struct Numbers { pub likes: Option<f64> = .None, pub replies: Option<f64> = .None, pub reposts: Option<f64> = .None, pub views: Option<f64> = .None }
+pub struct Numbers {
+    pub likes: Option<f64> = .None
+    pub replies: Option<f64> = .None
+    pub reposts: Option<f64> = .None
+    pub views: Option<f64> = .None
+    pub bookmarks: Option<f64> = .None
+    pub profile_clicks: Option<f64> = .None
+    pub link_clicks: Option<f64> = .None
+}
 
 /// The one that waits longest. `later` are ids of the outbox that just failed.
 pub fn next(later: Vec<str>) -> Option<Due> needs { core.World } fails { core.Refusal } {
@@ -22,10 +37,15 @@ pub fn next(later: Vec<str>) -> Option<Due> needs { core.World } fails { core.Re
     let values: Vec<ground.db.Value> = []
     for ms in AFTER_MS { values.push(.Text(ground.dates.iso(std.time.Timestamp { ns: (now_ms - ms) * 1_000_000 }))) }
     values.push(.Text(std.json.encode(later)))
-    let r = core.sql.rows("SELECT post_id, platform, delivery_ref, delivery_at FROM post_versions WHERE delivery_state = 'sent' AND delivery_adapter = 'direct' AND delivery_ref IS NOT NULL AND delivery_at <= CASE delivery_readings WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? WHEN 3 THEN ? END AND delivery_ref NOT IN (SELECT value FROM json_each(?)) ORDER BY delivery_at", values)?
+    let r = core.sql.rows("SELECT post_id, platform, delivery_adapter, delivery_ref, delivery_at FROM post_versions WHERE delivery_state = 'sent' AND delivery_adapter IN ('direct', 'mktg-cloud') AND delivery_ref IS NOT NULL AND delivery_at <= CASE delivery_readings WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? WHEN 3 THEN ? END AND delivery_ref NOT IN (SELECT value FROM json_each(?)) ORDER BY delivery_at", values)?
     for i in 0..r.rows.len() {
-        let due = Due { post: r.int(i, "post_id"), platform: r.text(i, "platform"), outbox: r.text(i, "delivery_ref"), passed: passed(r.text(i, "delivery_at"), now_ms) }
-        if core.posts.is_outbox_id(due.outbox) { return .Some(due) }
+        let adapter = r.text(i, "delivery_adapter")
+        let due = Due {
+            post: r.int(i, "post_id"), platform: r.text(i, "platform"), outbox: r.text(i, "delivery_ref")
+            passed: passed(r.text(i, "delivery_at"), now_ms), adapter: adapter.clone(), part_index: 0, source: adapter.clone()
+        }
+        let valid_ref = if adapter == "direct" { core.posts.is_outbox_id(due.outbox) } else { !due.outbox.is_empty() && !due.outbox.starts_with("-") }
+        if valid_ref { return .Some(due) }
         // The ids come from the database, which can arrive with a project. This one is nobody's.
         close(due)?
     }
@@ -50,27 +70,50 @@ pub fn close(due: Due) needs { core.World } fails { core.Refusal } {
     core.change<(), core.Refusal>(false) { mut told => write_down(due, ALL, Numbers {}, mut told)? }?
 }
 
+/// Records metrics for an arbitrary thread part (e.g. from direct X or mktg-cloud sync).
+pub fn keep_part(post_id: i64, platform: str, part_index: i64, source: str, said: Numbers) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(false) { mut told =>
+        let at = core.now()
+        let src = if source.trim().is_empty() { "direct" } else { source.trim().clone() }
+        let any = write_metrics(post_id, platform, part_index, src, at, said)?
+        if any {
+            told.tell(.ResultsChanged)
+            told.tell(.PostChanged { id: post_id })
+        }
+    }?
+}
+
 priv fn write_down(due: Due, readings: i64, said: Numbers, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
     let kept = core.sql.rows("UPDATE post_versions SET delivery_readings = ? WHERE post_id = ? AND platform = ? AND delivery_ref = ? AND delivery_state = 'sent' RETURNING post_id",
         [.Int(readings), .Int(due.post), .Text(due.platform.clone()), .Text(due.outbox.clone())])?
     if kept.rows.len() == 0 { return }
-    let any = false
     // One time for all of them, or the last one written would count as the newest metric.
     let at = core.now()
-    for (metric, number) in [("likes", said.likes), ("replies", said.replies), ("reposts", said.reposts), ("views", said.views)] {
-        let .Some(value) = number else { continue }
-        if !value.is_finite() || value < 0.0 { continue }
-        let manual = core.sql.rows("SELECT 1 FROM post_results WHERE post_id = ? AND platform = ? AND metric = ? AND auto = 0 AND measured_at >= ? LIMIT 1",
-            [.Int(due.post), .Text(due.platform.clone()), .Text(metric.clone()), .Text(at.clone())])?
-        if manual.rows.len() > 0 { continue }
-        let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, ?, ?, ?, 1)",
-            [.Int(due.post), .Text(due.platform.clone()), .Text(metric.clone()), .Real(value), .Text(at.clone())])?
-        any = true
-    }
+    let src = if due.source.trim().is_empty() { "direct" } else { due.source.trim().clone() }
+    let any = write_metrics(due.post, due.platform, due.part_index, src, at, said)?
     if any {
         told.tell(.ResultsChanged)
         told.tell(.PostChanged { id: due.post })
     }
+}
+
+priv fn write_metrics(post_id: i64, platform: str, part_index: i64, source: str, at: str, said: Numbers) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    let any = false
+    let pairs: [(str, Option<f64>); 7] = [
+        ("likes", said.likes), ("replies", said.replies), ("reposts", said.reposts), ("views", said.views)
+        ("bookmarks", said.bookmarks), ("profile_clicks", said.profile_clicks), ("link_clicks", said.link_clicks)
+    ]
+    for (metric, number) in pairs {
+        let .Some(value) = number else { continue }
+        if !value.is_finite() || value < 0.0 { continue }
+        let manual = core.sql.rows("SELECT 1 FROM post_results WHERE post_id = ? AND platform = ? AND part_index = ? AND metric = ? AND auto = 0 AND measured_at >= ? LIMIT 1",
+            [.Int(post_id), .Text(platform.clone()), .Int(part_index), .Text(metric.clone()), .Text(at.clone())])?
+        if manual.rows.len() > 0 { continue }
+        let _ = core.sql.run("INSERT INTO post_results (post_id, platform, part_index, metric, value, measured_at, auto, source) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+            [.Int(post_id), .Text(platform.clone()), .Int(part_index), .Text(metric.clone()), .Real(value), .Text(at.clone()), .Text(source.clone())])?
+        any = true
+    }
+    any
 }
 
 /// All stored readings for one post in chronological order (oldest first).

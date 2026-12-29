@@ -25,7 +25,7 @@ priv fn words(n: core.postiz_client.No) -> str {
         .NoKey => "POSTIZ_API_KEY is not set. Add it to .env.local or the settings panel."
         .BadKey => "Invalid POSTIZ_API_KEY (${n.said}). Verify the key in Postiz UI \u{2192} Settings \u{2192} API."
         .NoPlan => "Hosted Postiz requires an active subscription (${n.said}). Upgrade at https://postiz.com/pricing or self-host."
-        .TooMany => if n.wait_s == "" { "Postiz rate limit (30 posts/hour per org). Retry later." } else { "Postiz rate limit (30 posts/hour per org) -- retry in ${n.wait_s}s." }
+        .TooMany => if n.wait_s == "" { "Postiz rate limit reached (90/hour default, 30/hour compose override). Retry later." } else { "Postiz rate limit reached (90/hour default, 30/hour compose override). Retry in ${n.wait_s}s." }
         .Refused => "Postiz rejected request (HTTP ${n.status}): ${n.said}."
         .Broken => "Postiz server error (HTTP ${n.status}): ${n.said}. Retry; if persistent, check POSTIZ_API_BASE."
         .NotReached | .NoAnswer => "Network error contacting Postiz: ${ground.text.without_end(n.said, ".")}. Verify POSTIZ_API_BASE and connectivity."

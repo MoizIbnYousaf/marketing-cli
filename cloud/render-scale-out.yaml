@@ -1,0 +1,121 @@
+# Architecture 2: Multi-Brand / Scale-Out Stack (mktg-cloud on Render.com)
+# Monthly Render Infra Cost:
+#   - Lean Scale-Out (Hobby $0 workspace):
+#       API Starter ($7) + Worker Starter ($7) + PG basic-256mb/5GB ($7.50) + KV 256mb ($10) + Cron ($1) = $32.50/mo
+#   - Recommended Multi-Brand (Hobby $0 workspace, 1 GB PG):
+#       API Starter ($7) + Worker Starter ($7) + PG basic-1gb/5GB ($20.50) + KV 256mb ($10) + Cron ($1) = $45.50/mo
+#   - Team / Pro Scale-Out (Pro $25 workspace for unlimited seats, autoscaling, 7-day PITR):
+#       Add +$25/mo ($57.50/mo with basic-256mb PG, or $70.50/mo with basic-1gb PG)
+#   - Plus $0 Cloudflare R2 free tier (<=10 GB) + $0 Healthchecks.io free tier
+
+databases:
+  - name: mktg-cloud-db
+    plan: basic-1gb
+    region: oregon
+    postgresMajorVersion: "16"
+    diskSizeGB: 5
+    ipAllowList: []
+
+services:
+  - type: web
+    name: mktg-cloud-api
+    runtime: docker
+    dockerfilePath: ./cloud/Dockerfile
+    region: oregon
+    plan: starter
+    healthCheckPath: /healthz
+    preDeployCommand: /usr/local/bin/mktg-cloud migrate
+    maxShutdownDelaySeconds: 120
+    envVars:
+      - key: MKTG_CLOUD_MODE
+        value: api
+      - fromGroup: mktg-cloud-shared
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mktg-cloud-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: mktg-cloud-kv
+          property: connectionString
+
+  - type: worker
+    name: mktg-cloud-worker
+    runtime: docker
+    dockerfilePath: ./cloud/Dockerfile
+    region: oregon
+    plan: starter
+    maxShutdownDelaySeconds: 300
+    envVars:
+      - key: MKTG_CLOUD_MODE
+        value: worker
+      - fromGroup: mktg-cloud-shared
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mktg-cloud-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: mktg-cloud-kv
+          property: connectionString
+
+  - type: keyvalue
+    name: mktg-cloud-kv
+    region: oregon
+    plan: 256mb
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: cron
+    name: mktg-cloud-watchdog
+    runtime: docker
+    dockerfilePath: ./cloud/Dockerfile
+    region: oregon
+    plan: starter
+    schedule: "*/5 * * * *"
+    dockerCommand: /usr/local/bin/mktg-cloud watchdog
+    envVars:
+      - fromGroup: mktg-cloud-shared
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mktg-cloud-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: mktg-cloud-kv
+          property: connectionString
+
+envVarGroups:
+  - name: mktg-cloud-shared
+    envVars:
+      - key: STORAGE_BACKEND
+        value: postgres
+      - key: MKTG_VAULT_ACTIVE_VERSION
+        value: "1"
+      - key: MKTG_VAULT_KEY_V1
+        sync: false
+      - key: MKTG_SEAL_KEY
+        sync: false
+      - key: MKTG_PUBLIC_URL
+        sync: false
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_BUCKET
+        value: mktg-cloud-media
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: HEALTHCHECKS_PING_URL
+        sync: false
+      - key: LATE_AFTER_SECONDS
+        value: "10800"
+      - key: THREAD_ATOMIC_ROLLBACK
+        value: "true"
+      - key: X_VIDEO_POLL_TIMEOUT_SECONDS
+        value: "1200"

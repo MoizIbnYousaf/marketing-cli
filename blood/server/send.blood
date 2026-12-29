@@ -29,11 +29,11 @@ priv fn hand_over(job: core.Job) -> core.Answer needs { ground.text.Icu, server.
 @derive(std.Json)
 struct Manifest { name: str, items: Vec<Item> }
 @derive(std.Json)
-struct Item { @std.Json(rename: "type") kind: str = "social", adapter: str, content: str, metadata: std.json.Value }
+pub struct Item { @std.Json(rename: "type") pub kind: str = "social", pub adapter: str, pub content: str, pub metadata: std.json.Value }
 priv fn manifest(name: str, items: Vec<Item>) -> str { std.json.encode(Manifest { name: name.clone(), items: items.clone() }) }
 
 /// One version, in the form its way out takes. What stands in `metadata` is another list for each of them.
-priv fn item(j: core.Job, due_at: str) -> Item {
+pub fn item(j: core.Job, due_at: str) -> Item {
     let (paths, alts): (Vec<str>, Vec<str>) = ([], [])
     for m in core.shape.items(ground.js.ours(j.media)) {
         paths.push(core.shape.said(m, "path"))
@@ -60,7 +60,20 @@ priv fn item(j: core.Job, due_at: str) -> Item {
         }
         // A title among the options is written for the public, so it goes before the post's own.
         if options.get_view("title") is .Some(t) { about.push("title", t.to_owned()) } else if j.title is .Some(t) { about.push("title", ground.js.of(t)) }
-    } else if j.adapter != "typefully" && j.title is .Some(t) { about.push("title", ground.js.of(t)) }
+    } else if j.adapter == "typefully" {
+        let options = ground.js.ours(j.options)
+        if paths.len() > 0 { about.push("media_alts", ground.js.of(alts)) }
+        else if options.get_view("media_alts") is .Some(v) { about.push("media_alts", v.to_owned()) }
+        if options.get_view("draft_title") is .Some(t) { about.push("draft_title", t.to_owned()) }
+        else if j.title is .Some(t) { about.push("draft_title", ground.js.of(t)) }
+        for key in [
+            "social_set_id", "expected_profile_url", "part_media_paths", "scratchpad_text",
+            "hide_link_preview", "reply_to_url", "quote_post_url", "reply_settings",
+            "community_id", "paid_partnership", "made_with_ai", "share_with_followers"
+        ] {
+            if options.get_view(key) is .Some(v) { about.push(key, v.to_owned()) }
+        }
+    } else if j.title is .Some(t) { about.push("title", ground.js.of(t)) }
     Item { adapter: j.adapter.clone(), content: j.text.clone(), metadata: about.finish() }
 }
 

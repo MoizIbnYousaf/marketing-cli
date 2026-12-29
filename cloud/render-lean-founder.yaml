@@ -1,0 +1,76 @@
+# Architecture 1: Lean Founder Stack (mktg-cloud on Render.com)
+# Primary Default Variant 1A ($7.50/mo SQLite WAL on Render Persistent Disk):
+#   Render Hobby ($0 workspace) + $0 Cloudflare R2 + $0 Healthchecks.io (+ ~$4.50-$5.50/mo X API credits per brand)
+#   - Web Service Starter (0.5c-512mb): $7.00/mo
+#   - Render Persistent Disk (2 GB SSD mounted at /var/data): $0.50/mo ($0.25/GB/mo)
+#   - SQLite WAL mode (journal_mode=WAL, synchronous=NORMAL, foreign_keys=ON, busy_timeout=5000,
+#     wal_autocheckpoint=1000) with BEGIN IMMEDIATE serialization for OAuth token refresh locks and dispatch leasing.
+#   - Note: attaching a Persistent Disk disables Render zero-downtime deploys (~5-15s restart blip per push),
+#     protected by maxShutdownDelaySeconds: 300 for graceful SIGTERM drain before restart.
+#
+# Optional Upgrade Variant 1B ($13.30/mo at 1 GB PG or $14.50/mo at 5 GB PG, Zero-Downtime Deploys):
+#   1. Uncomment the `databases:` block below (Render Blueprint requires diskSizeGB to be 1 or a multiple of 5).
+#   2. Remove the `disk:` block below (stateless Starter web service restores true zero-downtime deploys).
+#   3. Set STORAGE_BACKEND to `postgres`, remove `SQLITE_PATH`, and uncomment `DATABASE_URL`.
+#   Gives 3-day PITR + PostgreSQL FOR UPDATE SKIP LOCKED leases + pg_advisory_xact_lock OAuth locks.
+#
+# databases:
+#   - name: mktg-cloud-db
+#     plan: basic-256mb
+#     region: oregon
+#     postgresMajorVersion: "16"
+#     diskSizeGB: 1
+#     ipAllowList: []
+
+services:
+  - type: web
+    name: mktg-cloud
+    runtime: docker
+    dockerfilePath: ./cloud/Dockerfile
+    region: oregon
+    plan: starter
+    healthCheckPath: /healthz
+    preDeployCommand: /usr/local/bin/mktg-cloud migrate
+    maxShutdownDelaySeconds: 300
+    disk:
+      name: mktg-cloud-data
+      mountPath: /var/data
+      sizeGB: 2
+    envVars:
+      - key: MKTG_CLOUD_MODE
+        value: single-node
+      - key: STORAGE_BACKEND
+        value: sqlite
+      - key: SQLITE_PATH
+        value: /var/data/mktg-cloud.db
+      # Optional Upgrade Variant 1B (Render Postgres): set STORAGE_BACKEND=postgres, remove SQLITE_PATH and disk:, and uncomment:
+      # - key: DATABASE_URL
+      #   fromDatabase:
+      #     name: mktg-cloud-db
+      #     property: connectionString
+      - key: MKTG_VAULT_ACTIVE_VERSION
+        value: "1"
+      - key: MKTG_VAULT_KEY_V1
+        sync: false
+      - key: MKTG_SEAL_KEY
+        sync: false
+      - key: MKTG_PUBLIC_URL
+        sync: false
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_BUCKET
+        value: mktg-cloud-media
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: HEALTHCHECKS_PING_URL
+        sync: false
+      - key: LATE_AFTER_SECONDS
+        value: "10800"
+      - key: THREAD_ATOMIC_ROLLBACK
+        value: "true"
+      - key: X_VIDEO_POLL_TIMEOUT_SECONDS
+        value: "1200"

@@ -7,7 +7,11 @@ const NEW_DUE: str = "new-post-due"
 
 const NEW_PLACES: [str; 12] = ["x", "linkedin", "bluesky", "mastodon", "threads", "instagram", "facebook", "tiktok", "youtube", "discord", "slack", "telegram"]
 
-pub struct NewPostDraft { platform: str = "x", error: Option<str> = .None }
+pub struct NewPostDraft {
+    platform: str = "x"
+    error: Option<str> = .None
+    composer: ComposerDraft = ComposerDraft.new()
+}
 
 @derive(Eq)
 pub enum NewPostMsg {
@@ -36,7 +40,7 @@ pub fn Studio.on_new_post(mut s: Studio, move msg: NewPostMsg) {
             s.new_post = .None
             for k in [NEW_TITLE, NEW_TEXT, NEW_DUE] { let _ = s.typed.remove(k) }
         }
-        .Platform { id } => if s.new_post is .Some(d) { s.new_post = .Some(NewPostDraft { platform: id, error: .None }) }
+        .Platform { id } => if s.new_post is .Some(d) { s.new_post = .Some(NewPostDraft { platform: id, error: .None, composer: d.composer.clone() }) }
         .Save => {
             let .Some(d) = s.new_post.clone() else { return }
             let title = (s.typed.lookup(NEW_TITLE) ?? "").trim().clone()
@@ -103,6 +107,7 @@ pub fn new_post_view(s: Studio, mut v: ui.View<Msg>, wide: f32) {
                     words(mut v, "label", "Words", STRONG, 13.0, look.ink_2)
                     entry_field(s, mut v, Typing { what: NEW_TEXT, name: "Words of the post", hint: "What you want to say", leave: .Some(.NewPost { what: .Cancel }) }, .NewPost { what: .Save })
                 }
+                composer_controls_view(s, mut v, draft, column)
                 v.col("due-box", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                     words(mut v, "label", "When to post (optional)", STRONG, 13.0, look.ink_2)
                     entry_field(s, mut v, Typing { what: NEW_DUE, name: "Date to post", hint: "Such as 2027-05-12, or leave blank", leave: .Some(.NewPost { what: .Cancel }) }, .NewPost { what: .Save })

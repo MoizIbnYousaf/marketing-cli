@@ -8,7 +8,7 @@ test "the tables are made once, by whoever comes first" {
             bring_up()?
             let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('One', 'idea', 'codex', 'a', 'a')", [])?
             bring_up()?
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 17
             assert core.sql.rows("SELECT id FROM posts", [])?.int(0, "id") == 1
         }
     }
@@ -69,9 +69,9 @@ test "migration 015 upgrades an existing v14 database cleanly without disturbing
             let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('Existing', 'idea', 'codex', 'a', 'a')", [])?
             assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 14
 
-            // Now bring_up() upgrades v14 -> v16 cleanly.
+            // Now bring_up() upgrades v14 -> v17 cleanly.
             bring_up()?
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 17
             assert core.sql.rows("SELECT title FROM posts", [])?.text(0, "title") == "Existing"
             // Verify all new SEO/AEO and analytics tables exist and WAL mode is active.
             for tbl in ["seo_audits", "seo_pages", "seo_links", "seo_ranks", "aeo_cells", "seo_research_log", "analytics_raw_readings", "analytics_day_readings"] {
@@ -107,9 +107,9 @@ test "migration 016 upgrades a real 0.14.0 v15 database on disk with zero data l
             let _b1 = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('@harbor', 'bluesky', 'followers', 820, 7, '2026-01-03T09:00:00Z')", [])?
             assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 15
         }
-        // 2. Reopen the 0.14.0 database on the new code via Kept (runs bring_up -> v16).
+        // 2. Reopen the 0.14.0 database on the new code via Kept (runs bring_up -> v17).
         provide { Kept(db_path.clone()), core.Live.Nobody } {
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 17
             // Every existing 0.14.0 row is intact.
             assert core.sql.rows("SELECT COUNT(*) AS n FROM posts", [])?.int(0, "n") == 2
             assert core.sql.rows("SELECT COUNT(*) AS n FROM post_versions", [])?.int(0, "n") == 2
@@ -126,6 +126,86 @@ test "migration 016 upgrades a real 0.14.0 v15 database on disk with zero data l
             // Re-running bring_up() is idempotent.
             bring_up()?
             assert core.readings.history(1, .Some("bluesky"), .Some("likes"))?.len() == 2
+        }
+    }
+}
+
+test "migration 017 upgrades a realistic v16 database with zero data loss, zero FK violations, and intact 014_stream triggers" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables-upgrade-017")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = file(tmp.path())
+
+        // 1. Build a realistic v16 database with child rows referencing posts across every dependent table.
+        provide { ground.db.Db.Open(db_path.clone()) } {
+            ground.db.Db.script("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT DEFAULT (datetime('now')))")?
+            for n in 1u64..=16u64 {
+                let at = Steps.step(n)
+                assert at != 0
+                ground.db.Db.script(ground.cmem.text_at(at))?
+            }
+            let _p1 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (10, 'Launch thread', 'scheduled', 'cmo', '2026-06-01T09:00:00Z', '2026-06-01T09:00:00Z')", [])?
+            let _p2 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (11, 'Release recap', 'posted', 'cmo', '2026-06-02T09:00:00Z', '2026-06-02T09:00:00Z')", [])?
+            let _v1 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (10, 'x', 0, 'Shipping today', 'agent', 'waiting', '2026-06-01T09:00:00Z')", [])?
+            let _v2 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (11, 'linkedin', 0, 'Recap', 'you', 'sent', '2026-06-02T09:00:00Z')", [])?
+            let _e1 = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (10, 'cmo', 'created', 'wrote the post', '2026-06-01T09:00:00Z')", [])?
+            let _e2 = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (11, 'you', 'approved', 'approved it', '2026-06-02T09:00:00Z')", [])?
+            let _req = core.sql.run("INSERT INTO agent_requests (post_id, who, text, state, created_at, updated_at) VALUES (10, 'you', 'Tighten the hook', 'open', '2026-06-01T09:05:00Z', '2026-06-01T09:05:00Z')", [])?
+            let _res = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (11, 'linkedin', 'likes', 88.0, '2026-06-02T12:00:00Z', 1)", [])?
+            let _dbt = core.sql.run("INSERT INTO doubts (agent, post_id, words, why, created_at) VALUES ('cmo', 10, 'Shipping today', 'Confirm exact launch day', '2026-06-01T09:10:00Z')", [])?
+            assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 16
+        }
+
+        // 2. Reopen via Kept so bring_up() runs migration 017 through the FK-safe runner.
+        provide { Kept(db_path.clone()), core.Live.Nobody } {
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 17
+            assert core.sql.rows("PRAGMA foreign_keys", [])?.int(0, "foreign_keys") == 1
+            assert core.sql.rows("PRAGMA foreign_key_check", [])?.rows.len() == 0
+
+            // Zero rows lost or cascaded during the posts table rebuild.
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM posts", [])?.int(0, "n") == 2
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_versions", [])?.int(0, "n") == 2
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_events", [])?.int(0, "n") == 2
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM agent_requests", [])?.int(0, "n") == 1
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_results", [])?.int(0, "n") == 1
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM doubts", [])?.int(0, "n") == 1
+            assert core.sql.rows("SELECT part_index, source FROM post_results WHERE post_id = 11", [])?.text(0, "source") == "direct"
+            assert core.sql.rows("SELECT part_index FROM post_results WHERE post_id = 11", [])?.int(0, "part_index") == 0
+
+            // New statuses 'planned' and 'publishing' are accepted on posts.
+            let _pl = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('Q3 outline', 'planned', 'cmo', '2026-06-03T09:00:00Z', '2026-06-03T09:00:00Z')", [])?
+            let _pb = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('In flight', 'publishing', 'cmo', '2026-06-03T09:01:00Z', '2026-06-03T09:01:00Z')", [])?
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM posts", [])?.int(0, "n") == 4
+
+            // All 17 new parity tables exist.
+            for tbl in [
+                "social_sets", "social_set_accounts", "post_parts", "media_assets", "x_articles",
+                "queue_schedule_rules", "tags", "post_tags", "post_engagements", "automation_opt_outs",
+                "comment_threads", "comment_messages", "dispatch_jobs", "webhooks", "webhook_deliveries",
+                "follower_snapshots", "cloud_sync_state"
+            ] {
+                let found = core.sql.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [.Text(tbl.clone())])?
+                assert found.rows.len() == 1
+            }
+
+            // All 3 triggers from 014_stream.sql still fire after the posts rebuild.
+            let before_stream = core.sql.rows("SELECT COUNT(*) AS n FROM stream", [])?.int(0, "n")
+            let _m = core.sql.run("INSERT INTO agent_requests (post_id, who, text, state, created_at, updated_at) VALUES (10, 'you', 'Add metrics link', 'open', '2026-06-03T10:00:00Z', '2026-06-03T10:00:00Z')", [])?
+            let _ev = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (10, 'you', 'approved', 'approved after v17', '2026-06-03T10:01:00Z')", [])?
+            let _d = core.sql.run("UPDATE doubts SET answer = 'right', answered_at = '2026-06-03T10:02:00Z' WHERE post_id = 10", [])?
+            let after_stream = core.sql.rows("SELECT kind FROM stream ORDER BY n DESC LIMIT 3", [])?
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM stream", [])?.int(0, "n") == before_stream + 3
+            assert after_stream.text(0, "kind") == "doubt"
+            assert after_stream.text(1, "kind") == "approved"
+            assert after_stream.text(2, "kind") == "message"
+
+            // A broken migration violating foreign_key_check rolls back cleanly and restores PRAGMA foreign_keys = ON.
+            let bad_step = "INSERT INTO post_tags (post_id, slug) VALUES (999999, 'missing-tag'); INSERT INTO schema_version (version) VALUES (99);"
+            let failed = (try one(99, bad_step)).err()
+            assert failed is .Some(ground.db.Error.Constraint { .. })
+            assert core.sql.rows("PRAGMA foreign_keys", [])?.int(0, "foreign_keys") == 1
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_tags", [])?.int(0, "n") == 0
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM schema_version WHERE version = 99", [])?.int(0, "n") == 0
         }
     }
 }

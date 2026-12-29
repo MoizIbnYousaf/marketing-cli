@@ -84,6 +84,26 @@ pub fn as_seen(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, room: f32
                 v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(side, 0.0) }) { mut v => text(s, mut v, post, w, wide - 2.0 * side, .None) }
             }
         }
+        let extra_parts = [pt.clone() for pt in post.parts if pt.part_index > 0 && (pt.platform == w.platform || pt.platform == "global")]
+        if extra_parts.len() > 0 && !is_card {
+            v.col("thread-parts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: s.side(), top: 12.0, right: s.side(), bottom: 4.0 } }) { mut v =>
+                for pt in extra_parts {
+                    let pt_shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 8.0 })
+                    v.col("part-${pt.part_index}", ui.Box { style: pt_shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            words(mut v, "idx", "Card ${pt.part_index + 1}", STRONG, 12.0, look.ink_2)
+                            if pt.delay_minutes > 0 { small(mut v, "delay", "+${pt.delay_minutes}m", look.ink_3) }
+                            v.space()
+                            if w.platform == "x" { small(mut v, "cnt", x_counter_label(pt.text), if x_is_over_limit(pt.text) { look.bad } else { look.ink_3 }) }
+                        }
+                        if !pt.text.is_empty() { small(mut v, "body", pt.text, look.ink) }
+                        if pt.media.len() > 0 {
+                            small(mut v, "media", "${pt.media.len()} ${if pt.media.len() == 1 { "attachment" } else { "attachments" }}: ${pt.media[0].path}", look.ink_3)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

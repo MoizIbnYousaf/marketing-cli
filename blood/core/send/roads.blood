@@ -33,6 +33,20 @@ pub fn Place.roads(p: Place) -> Vec<Way> {
     }
 }
 
+/// The direct OAuth 2.0 / API road for a place, including X's promoted direct app road,
+/// without changing `Place.roads()` where `Place.direct` keeps browser handoff default.
+pub fn Place.direct_way(p: Place) -> Option<Way> {
+    if p.id == "x" { return .Some(direct(1, "six months when used")) }
+    for w in p.roads() { if w.road == .Direct { return .Some(w.clone()) } }
+    .None
+}
+
+/// Roads with X's direct OAuth 2.0 PKCE road promoted ahead of its browser window handoff.
+pub fn Place.promoted_roads(p: Place) -> Vec<Way> {
+    if p.id == "x" { return [direct(1, "six months when used"), window()] }
+    p.roads()
+}
+
 /// A place that takes no words without a picture or a video.
 pub fn Place.needs_picture(p: Place) -> bool { p.id is "youtube" | "tiktok" | "pinterest" | "instagram" }
 

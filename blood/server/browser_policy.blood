@@ -61,7 +61,12 @@ pub fn is_terminal_only_route(route_name: str) -> bool {
         | "POST /api/start/answer/:id"
         | "POST /api/start/change"
         | "POST /api/marketing-plan/moves/:id"
-        | "POST /api/settings/env" => true
+        | "POST /api/settings/env"
+        | "POST /api/webhooks"
+        | "DELETE /api/webhooks/:id"
+        | "DELETE /api/engagements/:id"
+        | "POST /api/cloud/status"
+        | "POST /api/cloud/sync" => true
         _ => false
     }
 }

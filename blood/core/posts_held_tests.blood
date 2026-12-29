@@ -62,7 +62,7 @@ test "a post that cannot go back to work as a whole says who has it" {
         assert (try plain.may_be_held(core.now())).ok() is .Some(())
         let was = plain.versions[0].delivery.clone()
         for (now, said) in [
-            (SavedDelivery { adapter: .Some("typefully"), ..was.clone() }, "CONFLICT This post is with Typefully, and Studio cannot take it back. Cancel it in Typefully")
+            (SavedDelivery { adapter: .Some("buffer"), ..was.clone() }, "CONFLICT This post is with Buffer, and Studio cannot take it back. Cancel it in Buffer")
             (SavedDelivery { state: .Sent, ..was.clone() }, "CONFLICT Part of this post is out already, so it cannot go back to work")
             (SavedDelivery { state: .Waiting, at: .Some(core.now()), ..was.clone() }, "CONFLICT This post is being handed over right now")
             (SavedDelivery { state: .Failed, needs: .Some(.Look), ..was.clone() }, "CONFLICT The LinkedIn version may be out already. Look there first, then say if it is there")

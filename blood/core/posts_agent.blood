@@ -15,12 +15,20 @@ fn write(input: New, mut told: core.Told) -> Post needs { core.World } fails { c
     let at = core.now()
     let versions: Vec<SavedVersion> = []
     for d in input.versions { versions.push(fresh(d, at)) }
+    let tz = if input.schedule_tz.is_empty() { "UTC" } else { input.schedule_tz.clone() }
+    let sv = if input.seal_version >= 2 { 2 } else { 1 }
     let new = Saved {
         id: 0, title: input.title.clone(), status: input.status, due_at: if input.due_at is .Some(due) { .Some(utc(due)?) } else { .None }, rev: 1, agent: input.agent.clone()
         skill: input.skill.clone(), doing: if input.status == .Working { input.doing.clone() } else { .None }
         why: input.why.clone(), say: .None, question: .None, choices: [], checks: input.checks.clone(), media
         approved_at: .None, approved_rev: .None, leaves_at: .None, undo: .None, seal: .None
         created_at: at.clone(), updated_at: at.clone(), versions
+        scratchpad: input.scratchpad.clone(), social_set_id: input.social_set_id
+        local_schedule_wall: input.local_schedule_wall.clone(), schedule_tz: tz
+        interval_in_days: input.interval_in_days, cloud_id: input.cloud_id.clone()
+        global_group_id: input.global_group_id.clone(), conflict_of_id: input.conflict_of_id
+        approved_by: input.approved_by.clone(), seal_version: sv
+        tags: input.tags.clone(), parts: input.parts.clone()
     }
     let id = insert(new)?
     let _ = tell(id, input.agent, "created", "wrote the post", .None, at, mut told)?
@@ -36,7 +44,7 @@ priv fn fresh(d: Draft, at: str) -> SavedVersion {
 }
 
 /// In one order, so the same choices are the same text.
-priv fn in_order(options: Option<std.json.Value>) -> std.json.Value {
+fn in_order(options: Option<std.json.Value>) -> std.json.Value {
     let .Some(.Object { keys, values }) = options else { return std.json.object().finish() }
     let order: Vec<u64> = []
     for i in 0..keys.len() { order.push(i) }
@@ -73,13 +81,27 @@ fn Saved.at(p: Saved, platform: str) -> Option<u64> {
 
 // --- Does it fit?
 
+/// Options accepted by the Typefully v2 adapter when forwarding Studio drafts.
+const TYPEFULLY_OPTIONS: [str; 12] = [
+    "draft_title", "social_set_id", "expected_profile_url", "part_media_paths",
+    "hide_link_preview", "reply_to_url", "quote_post_url", "reply_settings",
+    "community_id", "paid_partnership", "made_with_ai", "longPosts"
+]
+
+priv fn has_disallowed_options(adapter: str, v: SavedVersion) -> bool {
+    let .Object { keys, .. } = v.options else { return false }
+    if keys.len() == 0 { return false }
+    if adapter != "typefully" { return true }
+    keys.view_of().any({ k => !TYPEFULLY_OPTIONS.any({ allowed => allowed == k }) })
+}
+
 /// Why the person cannot get this post yet, as an answer to the agent.
 priv fn fits(p: Saved, then: str) needs { core.Asks } fails { core.Refusal } {
     let here: Vec<SavedVersion> = []
     for v in p.versions {
         if v.has_left() { continue }
         let .Some(adapter) = core.rules.standing(v.platform)?.adapter else { continue }
-        if adapter == "direct" { here.push(v.clone()) } else if has_options(v) {
+        if adapter == "direct" { here.push(v.clone()) } else if has_disallowed_options(adapter, v) {
             // Choices that a service would drop without a word.
             fail core.invalid("${called(adapter)} posts the ${called(v.platform)} version, and takes no options from Studio"
                 ["Send that version with \"options\": {}, or ask the person to let this computer post to ${called(v.platform)} in Rules"])
@@ -149,8 +171,13 @@ priv fn field(input: Field<str>, now: Option<str>) -> Option<str> {
     match input { .Same => now.clone(), .Gone => .None, .To(x) => .Some(x.clone()) }
 }
 
+priv fn field_i64(input: Field<i64>, now: Option<i64>) -> Option<i64> {
+    match input { .Same => now, .Gone => .None, .To(x) => .Some(x) }
+}
+
 priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Saved, Vec<str>) needs { core.World } fails { core.Refusal } {
     let p = still(id, seen, input.agent)?
+    if p.status == .Publishing { fail leaving_now() }
     core.requests.not_settled(id)?
     if input.rev is .Some(rev) { p.same_rev(rev)? }
     let media = if input.media is .Some(m) { checked(m)? } else { p.media.clone() }
@@ -159,8 +186,14 @@ priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Sa
     let versions = p.merged(input.versions, at)
     let title = (input.title ?? p.title).clone()
 
+    let next_social_set = field_i64(input.social_set_id, p.social_set_id)
+    let next_wall = field(input.local_schedule_wall, p.local_schedule_wall)
+    let next_tz = match input.schedule_tz { .Some(tz) if !tz.is_empty() => tz.clone(), _ => p.schedule_tz.clone() }
+    let next_parts = match input.parts { .Some(ps) => ps.clone(), .None => p.parts.clone() }
+    let extra_content_changed = next_social_set != p.social_set_id || next_wall != p.local_schedule_wall || next_tz != p.schedule_tz || next_parts != p.parts
+
     // What is with a service can only be changed there.
-    let all = due_at != p.due_at || media != p.media || input.status is .Some(_)
+    let all = due_at != p.due_at || media != p.media || input.status is .Some(_) || extra_content_changed
     for v in p.versions {
         if !v.has_left() { continue }
         if all || !versions.any({ n => n.says_as(v) }) || (v.platform == "youtube" && title != p.title) { fail p.left_for_agent(core.now()) }
@@ -170,6 +203,14 @@ priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Sa
     for v in p.versions { if v.over() is .Some(r) && !versions.any({ n => n.platform == v.platform }) { over.push(r) } }
     let approved = p.approved_at is .Some(_)
     let changed = p.content(title, versions, media, due_at, input.agent, mut told)?
+    if extra_content_changed {
+        p.social_set_id = next_social_set
+        p.local_schedule_wall = next_wall
+        p.schedule_tz = next_tz
+        p.parts = next_parts
+        if !changed { p.rev = next(p.rev)? }
+        changed = true
+    }
     if changed && approved {
         p.clear_approval()
         p.status = .NeedsYou
@@ -181,10 +222,24 @@ priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Sa
         p.question = .None
         p.choices = []
         p.doing = .None
-        let _ = tell(id, input.agent, "action", if to == .Working { "started working on it" } else { "put it back with the ideas" }, .None, core.now(), mut told)?
+        let moved_text = match to {
+            .Working => "started working on it"
+            .Planned => "planned it"
+            .Publishing => "started publishing it"
+            _ => "put it back with the ideas"
+        }
+        let _ = tell(id, input.agent, "action", moved_text, .None, core.now(), mut told)?
     }
     p.skill = field(input.skill, p.skill)
     p.why = field(input.why, p.why)
+    if input.scratchpad is .Some(sp) { p.scratchpad = sp.clone() }
+    p.interval_in_days = field_i64(input.interval_in_days, p.interval_in_days)
+    p.cloud_id = field(input.cloud_id, p.cloud_id)
+    p.global_group_id = field(input.global_group_id, p.global_group_id)
+    p.conflict_of_id = field_i64(input.conflict_of_id, p.conflict_of_id)
+    p.approved_by = field(input.approved_by, p.approved_by)
+    if input.seal_version is .Some(sv) && sv >= 1 { p.seal_version = sv }
+    if input.tags is .Some(ts) { p.tags = ts.clone() }
     if input.checks is .Some(checks) { p.checks = checks.clone() }
     if p.status == .Working { p.doing = field(input.doing, p.doing) }
     // One it still works on is handed in with ready.
@@ -402,7 +457,7 @@ priv fn write_report(id: i64, report: Report, mut told: core.Told) -> (Post, Opt
     let out = report.state == .Sent || report.state == .HandedOver
     let adapter = if report.adapter is .Some(_) { report.adapter.clone() } else { was.delivery.adapter.clone() }
     p.versions[i].delivery = SavedDelivery {
-        state: report.state, adapter: adapter.clone(), detail: report.detail.clone(), url: report.url.clone(), at: .Some(core.now()), ..NOT_SENT.clone()
+        state: report.state, adapter: adapter.clone(), detail: report.detail.clone(), url: report.url.clone(), at: .Some(core.now()), reference: report.remote_id.clone(), ..NOT_SENT.clone()
     }
     p.undo = .None
     if !p.any_waiting() { p.leaves_at = .None }

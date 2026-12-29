@@ -1,0 +1,405 @@
+/// Comprehensive unit tests for migration 017 publishing parity store, approval_seal v2,
+/// mktg-cloud readings, and honest dashboard analytics.
+namespace core.publishing_parity
+
+test "social sets and account bindings support full CRUD" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let s = create_social_set(NewSocialSet {
+            cloud_id: .Some("ss_01JTEST")
+            slug: "Harbor Coffee!"
+            name: "Harbor Coffee"
+            iana_timezone: "America/New_York"
+            expected_x_handle: .Some("@harborcoffee")
+            natural_jitter_minutes: 4
+            monthly_quota: .Some(120)
+            quota_reset_day: 5
+        }, false)?
+        assert s.slug == "harbor-coffee" && s.natural_jitter_minutes == 4 && s.monthly_quota == .Some(120)
+        assert list_social_sets()?.len() == 1
+        let updated = update_social_set(s.id, SocialSetUpdate {
+            name: .Some("Harbor Roasters")
+            natural_jitter_minutes: .Some(6)
+            expected_x_handle: .To("@harborroasters")
+        }, false)?
+        assert updated.name == "Harbor Roasters" && updated.natural_jitter_minutes == 6 && updated.expected_x_handle == .Some("@harborroasters")
+
+        let a1 = bind_account(BindAccount { social_set_id: s.id, platform: "X", account_id: "x:12345", handle: "@harborroasters", profile_url: "https://x.com/harborroasters" }, false)?
+        assert a1.platform == "x" && a1.status == "active" && !a1.refresh_needed
+        let a2 = bind_account(BindAccount { social_set_id: s.id, platform: "x", account_id: "x:12345", handle: "@harborroasters", profile_url: "https://x.com/harborroasters", status: "needs_reconnect", refresh_needed: true }, false)?
+        assert a2.status == "needs_reconnect" && a2.refresh_needed
+        assert list_social_set_accounts(s.id)?.len() == 1
+    } }
+}
+
+test "post_parts supports global master, channel fork, per-card published_id commit, and 50-card cap" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.posts.create(core.draft(["x", "linkedin"]), false)?
+        let global_cards = replace_parts(post.id, "global", [
+            core.posts.Part { platform: "global", part_index: 0, text: "Hook card", media_ids: ["m1"] }
+            core.posts.Part { platform: "global", part_index: 1, text: "Follow-up card", delay_minutes: 15, reply_settings: .Some("following") }
+        ], false)?
+        assert global_cards.len() == 2 && global_cards[1].delay_minutes == 15
+
+        let x_cards = fork_to_channel(post.id, "x", false)?
+        assert x_cards.len() == 2 && x_cards[0].platform == "x" && x_cards[0].text == "Hook card"
+        let reloaded = core.posts.load(post.id)?
+        assert reloaded.global_group_id is .Some(_) && reloaded.parts.len() == 4
+
+        let committed = commit_part_published(post.id, "x", 0, .Some("1890001"), .Some("https://x.com/i/status/1890001"), "published", .None, false)?
+        assert committed.published_id == .Some("1890001") && committed.part_state == "published"
+
+        // Rejects part_index >= 50.
+        assert core.no((try replace_parts(post.id, "x", [core.posts.Part { platform: "x", part_index: 50, text: "Too far" }], false))).starts_with("INVALID_ARGS")
+    } }
+}
+
+test "media_assets supports register, alt_text, status/error_reason, platform cache, and sha256 reuse lookup" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let m = register_media(RegisterMedia {
+            id: "11111111-1111-4111-8111-111111111111"
+            local_path: .Some("media/hero.png")
+            mime: "image/png"
+            bytes: 24_576
+            sha256: "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+            status: "processing"
+        }, false)?
+        assert m.status == "processing" && m.sha256 == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
+        let with_alt = update_media_alt(m.id, "Pour-over coffee steam", false)?
+        assert with_alt.alt_text == "Pour-over coffee steam"
+
+        let failed = update_media_status(m.id, "failed", .Some("codec_unsupported"), false)?
+        assert failed.status == "failed" && failed.error_reason == .Some("codec_unsupported")
+
+        let ready = update_media_status(m.id, "ready", .None, false)?
+        assert ready.status == "ready" && ready.error_reason is .None
+
+        let cached = cache_platform_media_id(m.id, "x", "media_998877", .Some("2026-12-30T10:00:00Z"), false)?
+        assert cached.platform_media_ids_json.contains("media_998877")
+
+        let found = find_media_by_sha256("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789")?
+        assert found is .Some(asset) && asset.id == m.id
+    } }
+}
+
+test "queue_schedule_rules and DST-safe next_free_slot handle spring-forward, fall-back, jitter, and occupied slots" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.HarborOnDisk } {
+        core.tables.bring_up()?
+        // Spring-forward gap in America/New_York: 2026-03-08 02:30 local -> 07:30Z (03:30 EDT).
+        let (spring_ts, spring_wall) = resolve_local_wall("2026-03-08T02:30:00", "America/New_York")?
+        assert ground.dates.iso(spring_ts) == "2026-03-08T07:30:00.000Z" && spring_wall == "2026-03-08T03:30:00"
+
+        // Fall-back ambiguity in America/New_York: 2026-11-01 01:30 local -> first occurrence 05:30Z (EDT, UTC-4).
+        let (fall_ts, fall_wall) = resolve_local_wall("2026-11-01T01:30:00", "America/New_York")?
+        assert ground.dates.iso(fall_ts) == "2026-11-01T05:30:00.000Z" && fall_wall == "2026-11-01T01:30:00"
+
+        let set = create_social_set(NewSocialSet {
+            slug: "nyc-brand", name: "NYC Brand", iana_timezone: "America/New_York", natural_jitter_minutes: 4
+        }, false)?
+        let r1 = add_queue_rule(NewQueueRule { social_set_id: set.id, weekday: "mon", hour: 9, minute: 0, jitter_minutes: 0 }, false)?
+        let r2 = add_queue_rule(NewQueueRule { social_set_id: set.id, weekday: "wed", hour: 14, minute: 30, jitter_minutes: 0 }, false)?
+        assert list_queue_rules(set.id)?.len() == 2
+
+        // 2026-03-08 is Sunday (EDT just started: UTC-4). Next Monday 2026-03-09 09:00 EDT = 13:00Z.
+        let slot1 = next_free_slot(set.id, .None, "2026-03-08T15:00:00Z", false)?
+        assert slot1 is .Some(s1) && s1.due_at_utc == "2026-03-09T13:00:00.000Z" && s1.local_wall == "2026-03-09T09:00:00" && s1.jitter_applied == 0
+
+        // Deterministic jitter stays within [-4, +4] and is identical across repeated calls.
+        let j1 = next_free_slot(set.id, .None, "2026-03-08T15:00:00Z", true)?
+        let j2 = next_free_slot(set.id, .None, "2026-03-08T15:00:00Z", true)?
+        assert j1 == j2
+        assert j1 is .Some(sj) && sj.jitter_applied >= -4 && sj.jitter_applied <= 4
+
+        // Occupy Monday's slot -> next_free_slot skips to Wednesday 2026-03-11 14:30 EDT = 18:30Z.
+        let _booked = core.posts.create(core.posts.New {
+            social_set_id: .Some(set.id), status: .Scheduled, due_at: .Some("2026-03-09T13:00:00.000Z"), ..core.draft(["x"])
+        }, false)?
+        let slot2 = next_free_slot(set.id, .None, "2026-03-08T15:00:00Z", false)?
+        assert slot2 is .Some(s2) && s2.due_at_utc == "2026-03-11T18:30:00.000Z" && s2.rule_id == r2.id
+
+        let _upd = update_queue_rule(r1.id, QueueRuleUpdate { hour: 10, minute: 15, jitter_minutes: 2, enabled: false }, false)?
+        delete_queue_rule(r2.id, false)?
+        assert list_queue_rules(set.id)?.len() == 1
+    } }
+}
+
+test "tags auto-slugify and enforce max 10 tags per post" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        assert slugify_tag("Product Launch! 2026") == "product-launch-2026"
+        let _t = upsert_tag("Product Launch", "#84cc16", false)?
+        assert list_tags()?.len() == 1
+
+        let post = core.posts.create(core.draft(["x"]), false)?
+        let assigned = set_post_tags(post.id, ["Product Launch", "product-launch", "AI Tools", "Growth"], false)?
+        assert assigned == ["ai-tools", "growth", "product-launch"]
+        assert list_post_tags(post.id)? == ["ai-tools", "growth", "product-launch"]
+
+        let too_many: Vec<str> = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11"]
+        assert core.no((try set_post_tags(post.id, too_many, false))).starts_with("INVALID_ARGS")
+    } }
+}
+
+test "post_engagements defaults auto_repost to 12h, evergreen reanchor_interval honors 2h grace, and opt-outs persist" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.posts.create(core.posts.New {
+            due_at: .Some("2026-06-01T12:00:00Z"), interval_in_days: .Some(7), ..core.draft(["x"])
+        }, false)?
+        let rt = create_engagement(NewEngagement { parent_post_id: post.id, kind: "auto_repost", offset_seconds: 3600 }, false)?
+        assert rt.unrepost_after_seconds == .Some(43_200) && rt.state == "waiting"
+        let plug = create_engagement(NewEngagement {
+            parent_post_id: post.id, kind: "auto_plug", threshold_metric: .Some("likes"), threshold_value: .Some(50)
+        }, false)?
+        assert plug.unrepost_after_seconds is .None
+        assert list_engagements(post.id)?.len() == 2
+
+        let fired = update_engagement_state(rt.id, "fired", .Some("rt_123"), false)?
+        assert fired.state == "fired" && fired.remote_id == .Some("rt_123") && fired.executed_at is .Some(_)
+        delete_engagement(plug.id, false)?
+        assert list_engagements(post.id)?.len() == 1
+
+        // Within 2-hour grace window (1h 59m late): does NOT reanchor.
+        let within = reanchor_interval(post.id, "2026-06-01T13:59:00Z", false)?
+        assert !within.reanchored && within.skipped_intervals == 0 && within.next_due_at == "2026-06-01T12:00:00.000Z"
+
+        // Outage of 16 days (> 2h grace): jumps cleanly past 2 missed 7-day intervals to 2026-06-22T12:00:00.000Z.
+        let jumped = reanchor_interval(post.id, "2026-06-17T15:00:00Z", false)?
+        assert jumped.reanchored && jumped.skipped_intervals == 3 && jumped.next_due_at == "2026-06-22T12:00:00.000Z"
+
+        // STOP opt-out registry.
+        assert !is_opted_out("x", "acct_1", "user_42")?
+        let _oo = add_opt_out(NewOptOut { platform: "x", account_external_id: "acct_1", sender_external_id: "user_42", reason: "STOP" }, false)?
+        assert is_opted_out("x", "acct_1", "user_42")?
+        assert list_opt_outs("x", "acct_1")?.len() == 1
+    } }
+}
+
+test "comment threads, stale-anchor detach, XML serializer, and all 8 malformed comment marker subcodes" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.posts.create(core.draft(["x"]), false)?
+        let u1 = "11111111-1111-4111-8111-111111111111"
+        let u2 = "22222222-2222-4222-8222-222222222222"
+        let t1 = create_comment_thread(NewCommentThread {
+            id: u1.clone(), post_id: post.id, platform: "x", part_index: 0
+            anchor_start: .Some(6), anchor_end: .Some(12), selected_text: .Some("coffee")
+            author: "moiz", message_id: "msg-1", text: "Make this punchier"
+        }, false)?
+        let _rep = reply_comment_thread(NewCommentReply { thread_id: t1.id.clone(), message_id: "msg-2", author: "cmo", text: "Tightened to espresso" }, false)?
+        let resolved = resolve_comment_thread(t1.id, "resolved", false)?
+        assert resolved.status == "resolved" && resolved.messages.len() == 2
+
+        let text = "Fresh coffee every morning."
+        let serialized = serialize_comment_markers(text, list_comment_threads(post.id, .Some("x"))?)
+        assert serialized == "Fresh <typ:comment-thread id=\"$u1\">coffee</typ:comment-thread> every morning."
+        let parsed = parse_comment_markers(serialized)?
+        assert parsed.plain_text == text && parsed.markers.len() == 1
+        assert parsed.markers[0].id == u1 && parsed.markers[0].anchor_start == 6 && parsed.markers[0].anchor_end == 12 && parsed.markers[0].selected_text == "coffee"
+
+        // Text edit changes "coffee" -> "tea": anchor automatically detaches.
+        assert detach_stale_anchors(post.id, "x", 0, "Fresh tea every morning.", false)? == 1
+        assert list_comment_threads(post.id, .Some("x"))?[0].anchor_detached
+
+        // Verify ALL 8 malformed subcodes deterministically.
+        // 1. unbalanced
+        assert core.no((try parse_comment_markers("Hi <typ:comment-thread id=\"$u1\">world"))).contains("(unbalanced)")
+        assert core.no((try parse_comment_markers("Hi world</typ:comment-thread>"))).contains("(unbalanced)")
+        // 2. bad_uuid
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"NOT-A-UUID\">world</typ:comment-thread>"))).contains("(bad_uuid)")
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"11111111-1111-4111-8111-11111111111A\">world</typ:comment-thread>"))).contains("(bad_uuid)")
+        // 3. bad_attr
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"$u1\" extra=\"1\">world</typ:comment-thread>"))).contains("(bad_attr)")
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"$u1\">world</typ:comment-thread foo=\"1\">"))).contains("(bad_attr)")
+        // 4. bad_position (duplicate thread id)
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"$u1\">a</typ:comment-thread> <typ:comment-thread id=\"$u1\">b</typ:comment-thread>"))).contains("(bad_position)")
+        // 5. empty_span
+        assert core.no((try parse_comment_markers("Hi <typ:comment-thread id=\"$u1\"></typ:comment-thread> there"))).contains("(empty_span)")
+        // 6. mid_mention
+        assert core.no((try parse_comment_markers("Shoutout @al<typ:comment-thread id=\"$u1\">ice</typ:comment-thread>!"))).contains("(mid_mention)")
+        assert core.no((try parse_comment_markers("Shoutout @<typ:comment-thread id=\"$u1\">alice</typ:comment-thread>!"))).contains("(mid_mention)")
+        // 7. depth_exceeded
+        assert core.no((try parse_comment_markers("<typ:comment-thread id=\"$u1\">a <typ:comment-thread id=\"$u2\">b</typ:comment-thread></typ:comment-thread>"))).contains("(depth_exceeded)")
+        // 8. count_exceeded (> 50 markers)
+        let many = ""
+        for k in 0..51u64 {
+            let hex = if k < 10 { "0$k" } else { "$k" }
+            let uid = "11111111-1111-4111-8111-0000000000$hex"
+            many.push("<typ:comment-thread id=\"$uid\">x</typ:comment-thread> ")
+        }
+        assert core.no((try parse_comment_markers(many))).contains("(count_exceeded)")
+    } }
+}
+
+test "webhooks validate SSRF, sign compact sorted payloads, and auto-disable at 100 consecutive failures" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        // SSRF blocked targets.
+        for bad in [
+            "http://example.com/hook", "https://localhost/hook", "https://sub.localhost/hook", "https://127.0.0.1/hook"
+            "https://10.0.0.1/hook", "https://172.16.5.4/hook", "https://192.168.1.9/hook", "https://169.254.169.254/latest/meta-data"
+            "https://[::1]/hook", "https://[fe80::1]/hook", "https://[fc00::1]/hook", "https://metadata.google.internal/hook"
+            "https://cloud.example.com/hook"
+        ] {
+            assert core.no((try validate_webhook_url(bad, .Some("cloud.example.com")))).starts_with("INVALID_ARGS")
+        }
+        validate_webhook_url("https://hooks.partner.example/v1/mktg", .Some("cloud.example.com"))?
+
+        // HMAC-SHA256 sorted compact payload signature is key-order independent.
+        let p1 = ground.js.parse("{\"z\":1,\"a\":{\"d\":4,\"b\":2}}")?
+        let p2 = ground.js.parse("{\"a\":{\"b\":2,\"d\":4},\"z\":1}")?
+        let s1 = sign_webhook_payload("whsec_test", 1700000000, p1)
+        let s2 = sign_webhook_payload("whsec_test", 1700000000, p2)
+        assert s1.body == "{\"a\":{\"b\":2,\"d\":4},\"z\":1}"
+        assert s1.signature == s2.signature && s1.signature.len() == 64
+
+        let wh = create_webhook(NewWebhook { url: "https://hooks.partner.example/v1/mktg", secret_ref: "keychain:wh1" }, .Some("cloud.example.com"), false)?
+        assert list_webhooks()?.len() == 1 && wh.enabled
+        let d = enqueue_webhook_delivery(wh.id, "draft.published", p1, false)?
+        // Simulate 99 prior consecutive failures, then failure #100 auto-disables webhook.
+        let _set = core.sql.run("UPDATE webhooks SET consecutive_failures = 99 WHERE id = ?", [.Int(wh.id)])?
+        let (d_after, wh_after) = record_webhook_delivery_result(d.id, DeliveryOutcome { status_code: 502, succeeded: false, now_utc: "2026-06-01T12:00:00Z" }, false)?
+        assert d_after.attempts == 1 && d_after.next_try_at == .Some("2026-06-01T12:01:00.000Z")
+        assert wh_after.consecutive_failures == 100 && !wh_after.enabled
+
+        // Success resets consecutive_failures to 0.
+        let (_, wh_ok) = record_webhook_delivery_result(d.id, DeliveryOutcome { status_code: 200, succeeded: true, now_utc: "2026-06-01T12:02:00Z" }, false)?
+        assert wh_ok.consecutive_failures == 0
+        delete_webhook(wh.id, false)?
+        assert list_webhooks()?.is_empty()
+    } }
+}
+
+test "approval_seal v2 covers parts, media hashes, schedule wall/tz, and cloud_id while v1 stays backward-compatible" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("test-seal")), core.Harbor } {
+        core.tables.bring_up()?
+        let set = create_social_set(NewSocialSet { slug: "brand", name: "Brand" }, false)?
+        let asset = register_media(RegisterMedia {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", mime: "image/png", bytes: 1024
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }, false)?
+        let post = core.posts.create(core.posts.New {
+            cloud_id: .Some("post_01JSEAL")
+            social_set_id: .Some(set.id)
+            local_schedule_wall: .Some("1970-01-02T09:00:00")
+            schedule_tz: "America/New_York"
+            seal_version: 2
+            parts: [
+                core.posts.Part { platform: "x", part_index: 0, text: "Card 1", media_ids: [asset.id.clone()] }
+                core.posts.Part { platform: "x", part_index: 1, text: "Card 2", delay_minutes: 5 }
+            ]
+            ..core.draft(["x"])
+        }, false)?
+        let approved = core.posts.approve(post.id, core.posts.Yes { rev: post.rev }, core.YOU)?
+        assert approved.seal_version == 2 && approved.approved_by == .Some("studio:local")
+        assert core.posts.load(post.id)?.holds()
+
+        // Tampering with part text invalidates seal v2.
+        let _t1 = core.sql.run("UPDATE post_parts SET text = 'Tampered' WHERE post_id = ? AND part_index = 1", [.Int(post.id)])?
+        assert !core.posts.load(post.id)?.holds()
+        let _r1 = core.sql.run("UPDATE post_parts SET text = 'Card 2' WHERE post_id = ? AND part_index = 1", [.Int(post.id)])?
+        assert core.posts.load(post.id)?.holds()
+
+        // Tampering with the media asset SHA-256 digest invalidates seal v2.
+        let _t2 = core.sql.run("UPDATE media_assets SET sha256 = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' WHERE id = ?", [.Text(asset.id.clone())])?
+        assert !core.posts.load(post.id)?.holds()
+        let _r2 = core.sql.run("UPDATE media_assets SET sha256 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' WHERE id = ?", [.Text(asset.id)])?
+        assert core.posts.load(post.id)?.holds()
+
+        // Tampering with schedule_tz invalidates seal v2.
+        let _t3 = core.sql.run("UPDATE posts SET schedule_tz = 'Europe/London' WHERE id = ?", [.Int(post.id)])?
+        assert !core.posts.load(post.id)?.holds()
+    } }
+}
+
+test "follower snapshots, heatmap, streak, part funnel, CSV export, mktg-cloud readings, batch_create, and sync state" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("parity-analytics")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("test-seal")), core.HarborOnDisk } {
+            core.tables.bring_up()?
+
+            // Atomic batch_create: rolls back ALL rows if any post fails validation.
+            let bad_batch: Vec<core.posts.New> = [
+                core.draft(["x"])
+                core.posts.New { agent: "you", ..core.draft(["x"]) }
+            ]
+            assert core.no((try batch_create(bad_batch, false))).starts_with("INVALID_ARGS")
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM posts", [])?.int(0, "n") == 0
+
+            let created = batch_create([
+                core.posts.New { title: "Launch, Part A", status: .Posted, due_at: .Some("2026-06-08T14:00:00Z"), ..core.draft(["x", "linkedin"]) }
+                core.posts.New { title: "Follow up", status: .Posted, due_at: .Some("2026-06-09T14:00:00Z"), ..core.draft(["x"]) }
+            ], false)?
+            assert created.len() == 2
+
+            // mktg-cloud adapter is picked up by core.readings.next and records bookmarks/profile_clicks/link_clicks + source.
+            let p1 = created[0].id
+            let _v = core.sql.run("UPDATE post_versions SET delivery_state = 'sent', delivery_adapter = 'mktg-cloud', delivery_ref = 'cld_tweet_1', delivery_at = '1970-01-01T00:00:00.000Z' WHERE post_id = ? AND platform = 'x'", [.Int(p1)])?
+            std.sys.Clock.TestControl.advance(std.time.seconds(7_200))
+            let due = core.readings.next([])?
+            assert due is .Some(d) && d.adapter == "mktg-cloud" && d.source == "mktg-cloud"
+            if due is .Some(d) {
+                core.readings.keep(d, core.readings.Numbers {
+                    likes: .Some(100.0), replies: .Some(10.0), views: .Some(2000.0)
+                    bookmarks: .Some(25.0), profile_clicks: .Some(12.0), link_clicks: .Some(7.0)
+                })?
+            }
+            // Add card 1 metrics to verify per-part funnel retention (500 / 2000 = 25%).
+            core.readings.keep_part(p1, "x", 1, "mktg-cloud", core.readings.Numbers { likes: .Some(30.0), views: .Some(500.0) })?
+
+            let funnel = part_funnel(p1, "x")?
+            assert funnel.len() == 2
+            assert funnel[0].views == .Some(2000.0) && funnel[0].bookmarks == .Some(25.0) && funnel[0].retention_pct == .Some(100.0)
+            assert funnel[1].views == .Some(500.0) && funnel[1].retention_pct == .Some(25.0) && funnel[1].bookmarks is .None
+
+            // Heatmap: 168 cells, honest None on empty slots, measured avg on active slot.
+            let hm = best_time_heatmap(.Some("x"))?
+            assert hm.len() == 168
+            assert hm.any({ c => c.post_count == 1 && c.avg_engagement is .Some(_) })
+            assert hm.any({ c => c.post_count == 0 && c.avg_engagement is .None })
+
+            // Posting streak across 52 weeks (364 days).
+            let streak = posting_streak("2026-06-09", 52)?
+            assert streak.days.len() == 364 && streak.longest_streak >= 1 && streak.total_posts >= 1
+
+            // CSV export quotes commas and leaves unmeasured columns blank (never fake 0).
+            let csv = export_analytics_csv(.Some("x"))?
+            assert csv.starts_with("post_id,title,platform,part_index,published_at,likes,replies,reposts,views,bookmarks,profile_clicks,link_clicks\n")
+            assert csv.contains("\"Launch, Part A\",x,0,")
+            assert csv.contains(",100,10,,2000,25,12,7")
+
+            // Follower snapshots + dashboard honest null vs 0 on unmeasured platform (linkedin).
+            let _f1 = record_follower_snapshot(.None, "x", "x:1", "2026-06-08", 1200, "mktg-cloud", false)?
+            let _f2 = record_follower_snapshot(.None, "x", "x:1", "2026-06-09", 1250, "mktg-cloud", false)?
+            assert query_follower_snapshots(.Some("x:1"))?.len() == 2
+
+            let dash = core.areas.dashboard(root, root)?
+            let x_row: Option<core.areas.PlatformSummary> = .None
+            let li_row: Option<core.areas.PlatformSummary> = .None
+            for p in dash.platforms {
+                if p.platform == "x" { x_row = .Some(p.clone()) }
+                if p.platform == "linkedin" { li_row = .Some(p.clone()) }
+            }
+            assert x_row is .Some(xr) && xr.likes_measured == .Some(130) && xr.bookmarks_measured == .Some(25) && xr.followers == .Some(1250) && xr.followers_before == .Some(1200)
+            // LinkedIn was never measured: measured fields MUST be .None (null in JSON), never fabricated 0!
+            assert li_row is .Some(lr) && lr.likes_measured is .None && lr.views_measured is .None && lr.followers is .None
+            assert dash.snapshot.measured_likes == .Some(130) && dash.snapshot.measured_reposts is .None
+            assert core.areas.follower_history(.Some("x"))?.len() == 2
+            assert core.areas.engagement_heatmap(.Some("x"))?.len() == 168
+            assert core.areas.posting_streak(.Some("2026-06-09"), 52)?.days.len() == 364
+
+            // Cloud sync state bookkeeping.
+            assert get_sync_state("last_cursor")? is .None
+            set_sync_state("cloud_url", "https://mktg.example.com", false)?
+            set_sync_state("device_id", "dev_abc", false)?
+            set_sync_state("last_cursor", "42", false)?
+            assert get_sync_state("last_cursor")? == .Some("42")
+            assert all_sync_state()?.len() == 3
+        }
+    }
+}

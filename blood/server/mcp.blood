@@ -1,0 +1,516 @@
+/// Built-in localhost Streamable HTTP `/mcp` JSON-RPC 2.0 handler.
+///
+/// Exposes clean-room drafting, validation, queue planning, anchored comment threads
+/// (with `<typ:comment-thread>` serialization and strict 8-subcode validation),
+/// growth engagements, and honest analytics tools while strictly enforcing the human-approval boundary:
+/// any `approve`, `publish`, or `send` tool call is refused with `-32003 HUMAN_APPROVAL_REQUIRED`.
+namespace server.mcp
+
+const PROTOCOL_VERSION: str = "2025-03-26"
+const SERVER_NAME: str = "marketing-studio-mcp"
+const SERVER_VERSION: str = core.VERSION
+
+priv fn rpc_ok(id: std.json.Value, result: std.json.Value) -> http.Response {
+    let out = std.json.object()
+    out.push("jsonrpc", ground.js.of("2.0"))
+    out.push("id", id)
+    out.push("result", result)
+    server.answer.json(200, ground.js.compact(out.finish()))
+}
+
+priv fn rpc_err(status: u16, id: std.json.Value, code: i64, message: str, err_code: str = "") -> http.Response {
+    let err = std.json.object()
+    err.push("code", ground.js.of(code))
+    err.push("message", ground.js.of(message))
+    if !err_code.is_empty() {
+        let data = std.json.object()
+        data.push("errorCode", ground.js.of(err_code))
+        err.push("data", data.finish())
+    }
+    let out = std.json.object()
+    out.push("jsonrpc", ground.js.of("2.0"))
+    out.push("id", id)
+    out.push("error", err.finish())
+    server.answer.json(status, ground.js.compact(out.finish()))
+}
+
+priv fn tool_text(payload: str, is_error: bool = false) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", ground.js.of("text"))
+    item.push("text", ground.js.of(payload))
+    let out = std.json.object()
+    out.push("content", ground.js.list([item.finish()]))
+    if is_error { out.push("isError", ground.js.of(true)) }
+    out.finish()
+}
+
+priv fn is_forbidden_approval_tool(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name.trim())
+    if low == "approve" || low == "publish" || low == "send" { return true }
+    if low.ends_with(".approve") || low.ends_with(".publish") || low.ends_with(".send") { return true }
+    if low.ends_with("_approve") || low.ends_with("_publish") || low.ends_with("_send") { return true }
+    false
+}
+
+/// Entry point for `POST /mcp` on the local Studio HTTP server.
+pub fn handle(req: http.Request) -> http.Response needs { core.Asks } {
+    let raw = std.text.from_utf8_lossy(req.body_bytes())
+    let body = ground.js.or_none(raw) ?? return rpc_err(400, .Null, -32700, "Parse error: request body must be valid JSON")
+    let id: std.json.Value = match body.get_view("id") { .Some(v) => v.to_owned(), .None => .Null }
+    let method = core.shape.text(body, "method") ?? return rpc_err(400, id, -32600, "Invalid Request: missing method")
+    let params = match body.get_view("params") { .Some(v) => v.to_owned(), .None => std.json.object().finish() }
+
+    match method {
+        "initialize" => {
+            let info = std.json.object()
+            info.push("name", ground.js.of(SERVER_NAME))
+            info.push("version", ground.js.of(SERVER_VERSION))
+            let caps = std.json.object()
+            caps.push("tools", std.json.object().finish())
+            let res = std.json.object()
+            res.push("protocolVersion", ground.js.of(PROTOCOL_VERSION))
+            res.push("capabilities", caps.finish())
+            res.push("serverInfo", info.finish())
+            rpc_ok(id, res.finish())
+        }
+        "notifications/initialized" => rpc_ok(id, std.json.object().finish())
+        "tools/list" => {
+            let res = std.json.object()
+            res.push("tools", tool_definitions())
+            rpc_ok(id, res.finish())
+        }
+        "tools/call" => {
+            let name = core.shape.text(params, "name") ?? return rpc_err(400, id, -32602, "Invalid params: missing tool name")
+            if is_forbidden_approval_tool(name) {
+                return rpc_err(
+                    403, id, -32003,
+                    "My yes stays mine: '$name' is refused via MCP. Agents draft, validate, comment, and plan only; human approval happens in Studio, Rex, or the Mobile PWA.",
+                    "HUMAN_APPROVAL_REQUIRED"
+                )
+            }
+            let args = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => std.json.object().finish() }
+            try {
+                let result = dispatch_tool(name, args)?
+                rpc_ok(id, result)
+            } catch {
+                r => {
+                    let rpc_code: i64 = if r.code == "COMMENTS_MARKER_MISMATCH" || r.code == "MALFORMED_COMMENT_MARKER" { -32009 } else { -32000 }
+                    rpc_err(200, id, rpc_code, r.message, r.code)
+                }
+            }
+        }
+        _ => rpc_err(404, id, -32601, "Method not found: $method")
+    }
+}
+
+priv fn tool_def(name: str, description: str, required: Vec<str>) -> std.json.Value {
+    let schema = std.json.object()
+    schema.push("type", ground.js.of("object"))
+    schema.push("properties", std.json.object().finish())
+    if !required.is_empty() { schema.push("required", ground.js.of(required)) }
+    let t = std.json.object()
+    t.push("name", ground.js.of(name))
+    t.push("description", ground.js.of(description))
+    t.push("inputSchema", schema.finish())
+    t.finish()
+}
+
+priv fn tool_definitions() -> std.json.Value {
+    ground.js.list([
+        tool_def("integration_schema", "Dynamic platform JSON Schema, character limits, and media caps.", [])
+        tool_def("social_sets.list", "List configured brand social sets and IANA timezones.", [])
+        tool_def("posts.list", "List posts filtered by status or date range.", [])
+        tool_def("posts.get", "Read one post with parts and <typ:comment-thread> markers unless exclude_comment_markers is true.", ["id"])
+        tool_def("posts.create", "Create a new draft or planned post.", ["agent", "title"])
+        tool_def("posts.update", "Update a post while validating <typ:comment-thread> markers unless force_overwrite_comments is true.", ["id", "agent"])
+        tool_def("posts.batch_create", "Atomically create 1 to 50 posts in one transaction.", ["agent", "posts"])
+        tool_def("posts.validate", "Validate post text and media caps against authoritative platform rules.", ["platform", "text"])
+        tool_def("posts.plan", "Assign an inert planned date to a post (never auto-publishes).", ["id", "agent"])
+        tool_def("queue.schedule_get", "List weekly queue schedule rules for a social set.", ["socialSetId"])
+        tool_def("queue.schedule_put", "Replace weekly queue schedule rules for a social set.", ["socialSetId", "rules"])
+        tool_def("queue.next_slot", "Compute the next free DST-safe queue slot for a social set.", ["socialSetId"])
+        tool_def("comments.list", "List anchored review comment threads on a post.", ["postId"])
+        tool_def("comments.create", "Create an anchored review comment thread on a post.", ["postId", "platform", "author", "text"])
+        tool_def("comments.reply", "Reply to an existing review comment thread.", ["threadId", "author", "text"])
+        tool_def("comments.resolve", "Resolve or reopen a review comment thread.", ["threadId"])
+        tool_def("engagements.list", "List configured growth engagements for a post.", ["postId"])
+        tool_def("engagements.create", "Attach a growth engagement rule (auto_plug, auto_repost, quote, first_comment, evergreen).", ["postId", "kind"])
+        tool_def("analytics.posts", "Read engagement heatmap, posting streak, and optional per-part funnel.", [])
+        tool_def("analytics.followers", "Read persisted daily follower snapshots.", [])
+    ])
+}
+
+priv fn arg_i64(args: std.json.Value, key: str) -> Option<i64> {
+    if args.get_view(key) is .Some(v) && v.as_f64() is .Some(n) { .Some(n.to_i64()) } else { .None }
+}
+
+priv fn arg_bool(args: std.json.Value, key: str, fallback: bool) -> bool {
+    match args.get_view(key) { .Some(v) => v.as_bool() ?? fallback, .None => fallback }
+}
+
+priv fn uuid_v4() -> str needs { ground.hash.CommonCrypto } {
+    let hex = ground.hash.random_hex(16)
+    "${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-a${hex[17..20]}-${hex[20..32]}"
+}
+
+/// Dynamic platform schema for `integration_schema`.
+pub fn platform_schema(platform: Option<str>) -> std.json.Value {
+    let list: Vec<std.json.Value> = []
+    for p in core.places.PLACES {
+        if platform is .Some(wanted) && !wanted.trim().is_empty() && p.id != std.text.ascii_lower_str(wanted.trim()) { continue }
+        let max_media: i64 = match p.id {
+            "x" | "bluesky" | "mastodon" => 4
+            "linkedin" => 9
+            "instagram" | "threads" => 10
+            "youtube" => 1
+            _ => 4
+        }
+        let supports_threads = p.id is "x" | "bluesky" | "mastodon" | "threads"
+        let opts = std.json.object()
+        opts.push("type", ground.js.of("object"))
+        let props = std.json.object()
+        if p.id == "x" {
+            props.push("quotePostUrl", ground.js.ours("{\"type\":\"string\",\"format\":\"uri\"}"))
+            props.push("replySettings", ground.js.ours("{\"type\":\"string\",\"enum\":[\"everyone\",\"following\",\"mentionedUsers\",\"subscribers\",\"verified\"]}"))
+            props.push("communityId", ground.js.ours("{\"type\":\"string\"}"))
+            props.push("subscribersOnly", ground.js.ours("{\"type\":\"boolean\"}"))
+            props.push("shareWithFollowers", ground.js.ours("{\"type\":\"boolean\"}"))
+            props.push("hideLinkPreview", ground.js.ours("{\"type\":\"boolean\"}"))
+            props.push("paidPartnership", ground.js.ours("{\"type\":\"boolean\"}"))
+            props.push("madeWithAi", ground.js.ours("{\"type\":\"boolean\"}"))
+            props.push("atomicRollback", ground.js.ours("{\"type\":\"boolean\",\"default\":true}"))
+        } else if p.id == "linkedin" {
+            props.push("visibility", ground.js.ours("{\"type\":\"string\",\"enum\":[\"PUBLIC\",\"CONNECTIONS\"]}"))
+            props.push("linkedinReshareUrn", ground.js.ours("{\"type\":\"string\"}"))
+        } else if p.id == "youtube" {
+            props.push("title", ground.js.ours("{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}"))
+            props.push("visibility", ground.js.ours("{\"type\":\"string\",\"enum\":[\"public\",\"unlisted\",\"private\"]}"))
+        }
+        opts.push("properties", props.finish())
+
+        let row = std.json.object()
+        row.push("id", ground.js.of(p.id))
+        row.push("name", ground.js.of(p.name))
+        row.push("charLimit", ground.js.of((p.letters ?? 280).to_i64()))
+        row.push("maxMedia", ground.js.of(max_media))
+        row.push("supportsThreads", ground.js.of(supports_threads))
+        row.push("takesDown", ground.js.of(p.takes_down))
+        row.push("reportsMetrics", ground.js.of(p.reports))
+        row.push("optionsJsonSchema", opts.finish())
+        list.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("platforms", ground.js.list(list))
+    out.finish()
+}
+
+priv fn dispatch_tool(name: str, args: std.json.Value) -> std.json.Value needs { core.Asks } fails { core.Refusal } {
+    match name {
+        "integration_schema" => tool_text(ground.js.compact(platform_schema(core.shape.text(args, "platform"))))
+
+        "social_sets.list" => tool_text(std.json.encode(core.publishing_parity.list_social_sets()?))
+
+        "posts.list" => {
+            let filter = core.posts.Filter { from: core.shape.text(args, "from"), to: core.shape.text(args, "to") }
+            if core.shape.text(args, "status") is .Some(raw) {
+                for s in raw.split(",") {
+                    if s.trim().is_empty() { continue }
+                    filter.statuses.push(std.json.decode<core.posts.Status>(std.json.encode(s.trim())) catch {
+                        std.json.Bad { .. } => fail core.invalid("unknown status \"$s\"", [])
+                    })
+                }
+            }
+            tool_text(std.json.encode(core.posts.list(filter)?))
+        }
+
+        "posts.get" => {
+            let id = arg_i64(args, "id") ?? fail core.invalid("id is required", [])
+            let exclude_markers = arg_bool(args, "exclude_comment_markers", false)
+            let (post, events) = core.posts.read(id)?
+            let threads = core.publishing_parity.list_comment_threads(id, .None)?
+            if !exclude_markers && !threads.is_empty() {
+                for i in 0..post.parts.len() {
+                    let plat = post.parts[i].platform.clone()
+                    let pidx = post.parts[i].part_index
+                    let matching = [th.clone() for th in threads if th.platform == plat && th.part_index == pidx && th.status == "unresolved"]
+                    if !matching.is_empty() {
+                        post.parts[i].text = core.publishing_parity.serialize_comment_markers(post.parts[i].text, matching)
+                    }
+                }
+                for i in 0..post.versions.len() {
+                    let plat = post.versions[i].platform.clone()
+                    let matching = [th.clone() for th in threads if th.platform == plat && th.part_index == 0 && th.status == "unresolved"]
+                    if !matching.is_empty() {
+                        post.versions[i].text = core.publishing_parity.serialize_comment_markers(post.versions[i].text, matching)
+                    }
+                }
+            }
+            let out = std.json.object()
+            out.push("post", ground.js.of(post))
+            out.push("events", ground.js.of(events))
+            out.push("comments", ground.js.of(threads))
+            tool_text(ground.js.compact(out.finish()))
+        }
+
+        "posts.create" => {
+            let agent = core.shape.text(args, "agent") ?? fail core.invalid("agent is required", [])
+            let title = core.shape.text(args, "title") ?? fail core.invalid("title is required", [])
+            let status: core.posts.Status = match core.shape.text(args, "status") ?? "working" {
+                "idea" => .Idea
+                "planned" => .Planned
+                _ => .Working
+            }
+            let versions: Vec<core.posts.Draft> = []
+            for v in core.shape.list(args, "versions") {
+                versions.push(core.posts.Draft { platform: core.shape.said(v, "platform"), text: core.shape.said(v, "text") })
+            }
+            let created = core.posts.create(core.posts.New {
+                agent, title, status, versions
+                due_at: core.shape.text(args, "dueAt")
+                scratchpad: core.shape.text(args, "scratchpad") ?? ""
+                social_set_id: arg_i64(args, "socialSetId")
+                local_schedule_wall: core.shape.text(args, "localScheduleWall")
+                schedule_tz: core.shape.text(args, "scheduleTz") ?? "UTC"
+                interval_in_days: arg_i64(args, "intervalInDays")
+                tags: core.shape.texts(args, "tags")
+                parts: server.posts.parts_of(args) ?? []
+            }, false)?
+            tool_text(std.json.encode(created))
+        }
+
+        "posts.update" => {
+            let id = arg_i64(args, "id") ?? fail core.invalid("id is required", [])
+            let agent = core.shape.text(args, "agent") ?? fail core.invalid("agent is required", [])
+            let force = arg_bool(args, "force_overwrite_comments", false)
+            let existing_threads = core.publishing_parity.list_comment_threads(id, .None)?
+
+            // Validate and strip <typ:comment-thread> markers in versions and parts.
+            let next_versions: Option<Vec<core.posts.Draft>> = match args.get_view("versions") {
+                .Some(.List { items }) => {
+                    let vs: Vec<core.posts.Draft> = []
+                    for item in items.view_of() {
+                        let plat = core.shape.said(item, "platform")
+                        let raw_text = core.shape.said(item, "text")
+                        let parsed = core.publishing_parity.parse_comment_markers(raw_text)?
+                        if !force {
+                            for th in existing_threads {
+                                if th.platform == plat && th.part_index == 0 && th.status == "unresolved" && !th.anchor_detached && th.anchor_start is .Some(_) {
+                                    if !parsed.markers.any({ m => m.id == th.id }) {
+                                        fail core.Refusal {
+                                            code: "COMMENTS_MARKER_MISMATCH", exit: 2
+                                            message: "Missing <typ:comment-thread id=\"${th.id}\"> marker on $plat. Preserve markers or pass force_overwrite_comments: true."
+                                            fixes: ["Keep existing comment markers or set force_overwrite_comments: true"]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        vs.push(core.posts.Draft { platform: plat, text: parsed.plain_text })
+                    }
+                    .Some(vs)
+                }
+                _ => .None
+            }
+            let next_parts = server.posts.parts_of(args)
+            if next_parts is .Some(ps) {
+                let cleaned: Vec<core.posts.Part> = []
+                for p in ps {
+                    let parsed = core.publishing_parity.parse_comment_markers(p.text)?
+                    if !force {
+                        for th in existing_threads {
+                            if th.platform == p.platform && th.part_index == p.part_index && th.status == "unresolved" && !th.anchor_detached && th.anchor_start is .Some(_) {
+                                if !parsed.markers.any({ m => m.id == th.id }) {
+                                    fail core.Refusal {
+                                        code: "COMMENTS_MARKER_MISMATCH", exit: 2
+                                        message: "Missing <typ:comment-thread id=\"${th.id}\"> marker on ${p.platform} part ${p.part_index}."
+                                        fixes: ["Keep existing comment markers or set force_overwrite_comments: true"]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cleaned.push(core.posts.Part { text: parsed.plain_text, ..p.clone() })
+                }
+                next_parts = .Some(cleaned)
+            }
+            let status: Option<core.posts.Status> = match core.shape.text(args, "status") {
+                .Some("idea") => .Some(.Idea)
+                .Some("working") => .Some(.Working)
+                .Some("planned") => .Some(.Planned)
+                _ => .None
+            }
+            let updated = core.posts.update(id, core.posts.Update {
+                agent, rev: arg_i64(args, "rev"), title: core.shape.text(args, "title"), status
+                versions: next_versions, scratchpad: core.shape.text(args, "scratchpad")
+                tags: if args.get_view("tags") is .Some(_) { .Some(core.shape.texts(args, "tags")) } else { .None }
+                parts: next_parts
+            }, false)?
+            tool_text(std.json.encode(updated))
+        }
+
+        "posts.batch_create" => {
+            let agent = core.shape.text(args, "agent") ?? fail core.invalid("agent is required", [])
+            let raw_posts = core.shape.list(args, "posts")
+            let batch: Vec<core.posts.New> = []
+            for item in raw_posts {
+                let versions: Vec<core.posts.Draft> = []
+                for v in core.shape.list(item, "versions") {
+                    versions.push(core.posts.Draft { platform: core.shape.said(v, "platform"), text: core.shape.said(v, "text") })
+                }
+                let status: core.posts.Status = match core.shape.text(item, "status") ?? "working" {
+                    "idea" => .Idea
+                    "planned" => .Planned
+                    _ => .Working
+                }
+                batch.push(core.posts.New {
+                    agent: agent.clone(), title: core.shape.said(item, "title"), status, versions
+                    due_at: core.shape.text(item, "dueAt"), scratchpad: core.shape.text(item, "scratchpad") ?? ""
+                    social_set_id: arg_i64(item, "socialSetId"), local_schedule_wall: core.shape.text(item, "localScheduleWall")
+                    schedule_tz: core.shape.text(item, "scheduleTz") ?? "UTC", interval_in_days: arg_i64(item, "intervalInDays")
+                    tags: core.shape.texts(item, "tags"), parts: server.posts.parts_of(item) ?? []
+                })
+            }
+            tool_text(std.json.encode(core.publishing_parity.batch_create(batch, false)?))
+        }
+
+        "posts.validate" => {
+            let plat = std.text.ascii_lower_str((core.shape.text(args, "platform") ?? "").trim())
+            let text = core.shape.said(args, "text")
+            let media_count = arg_i64(args, "mediaCount") ?? 0
+            let errors: Vec<str> = []
+            let char_count: u64 = 0
+            let char_limit: u64 = 280
+            match core.places.of(plat) {
+                .Some(place) => {
+                    char_limit = place.letters ?? 280
+                    char_count = place.letters_in(text, 23)
+                    if ground.text.trim(text).is_empty() { errors.push("Post text cannot be empty.") }
+                    if char_count > char_limit { errors.push("Text length $char_count exceeds ${place.name} limit of $char_limit.") }
+                    let max_media: i64 = match plat { "linkedin" => 9, "instagram" | "threads" => 10, "youtube" => 1, _ => 4 }
+                    if media_count > max_media { errors.push("Media count $media_count exceeds ${place.name} cap of $max_media.") }
+                }
+                .None => errors.push("Unsupported platform \"$plat\".")
+            }
+            let out = std.json.object()
+            out.push("valid", ground.js.of(errors.is_empty()))
+            out.push("platform", ground.js.of(plat))
+            out.push("charCount", ground.js.of(char_count.to_i64()))
+            out.push("charLimit", ground.js.of(char_limit.to_i64()))
+            out.push("errors", ground.js.of(errors))
+            tool_text(ground.js.compact(out.finish()))
+        }
+
+        "posts.plan" => {
+            let id = arg_i64(args, "id") ?? fail core.invalid("id is required", [])
+            let agent = core.shape.text(args, "agent") ?? fail core.invalid("agent is required", [])
+            let due_at: core.posts.Field<str> = match core.shape.text(args, "dueAt") { .Some(t) => .To(t), .None => .Same }
+            let wall: core.posts.Field<str> = match core.shape.text(args, "localScheduleWall") { .Some(w) => .To(w), .None => .Same }
+            let updated = core.posts.update(id, core.posts.Update {
+                agent, status: .Some(.Planned), due_at, local_schedule_wall: wall, schedule_tz: core.shape.text(args, "scheduleTz")
+            }, false)?
+            tool_text(std.json.encode(updated))
+        }
+
+        "queue.schedule_get" => {
+            let sid = arg_i64(args, "socialSetId") ?? fail core.invalid("socialSetId is required", [])
+            tool_text(std.json.encode(core.publishing_parity.list_queue_rules(sid, core.shape.text(args, "platform"))?))
+        }
+
+        "queue.schedule_put" => {
+            let sid = arg_i64(args, "socialSetId") ?? fail core.invalid("socialSetId is required", [])
+            let existing = core.publishing_parity.list_queue_rules(sid, .None)?
+            for r in existing { core.publishing_parity.delete_queue_rule(r.id, false)? }
+            let saved: Vec<core.publishing_parity.QueueRule> = []
+            for item in core.shape.list(args, "rules") {
+                saved.push(core.publishing_parity.add_queue_rule(core.publishing_parity.NewQueueRule {
+                    social_set_id: sid, platform: core.shape.text(item, "platform")
+                    weekday: core.shape.said(item, "weekday"), hour: arg_i64(item, "hour") ?? -1
+                    minute: arg_i64(item, "minute") ?? -1, jitter_minutes: arg_i64(item, "jitterMinutes") ?? 0
+                    tag_filter: core.shape.text(item, "tagFilter"), enabled: arg_bool(item, "enabled", true)
+                }, false)?)
+            }
+            tool_text(std.json.encode(saved))
+        }
+
+        "queue.next_slot" => {
+            let sid = arg_i64(args, "socialSetId") ?? fail core.invalid("socialSetId is required", [])
+            let from_utc = core.shape.text(args, "from") ?? core.now()
+            let slot = core.publishing_parity.next_free_slot(sid, core.shape.text(args, "platform"), from_utc, arg_bool(args, "jitter", true))?
+            tool_text(std.json.encode(slot))
+        }
+
+        "comments.list" => {
+            let pid = arg_i64(args, "postId") ?? fail core.invalid("postId is required", [])
+            tool_text(std.json.encode(core.publishing_parity.list_comment_threads(pid, core.shape.text(args, "platform"))?))
+        }
+
+        "comments.create" => {
+            let pid = arg_i64(args, "postId") ?? fail core.invalid("postId is required", [])
+            let th = core.publishing_parity.create_comment_thread(core.publishing_parity.NewCommentThread {
+                id: core.shape.text(args, "id") ?? uuid_v4()
+                post_id: pid, platform: core.shape.said(args, "platform"), part_index: arg_i64(args, "partIndex") ?? 0
+                anchor_start: arg_i64(args, "anchorStart"), anchor_end: arg_i64(args, "anchorEnd")
+                selected_text: core.shape.text(args, "selectedText"), occurrence: arg_i64(args, "occurrence") ?? 0
+                author: core.shape.said(args, "author"), message_id: core.shape.text(args, "messageId") ?? uuid_v4()
+                text: core.shape.said(args, "text")
+            }, false)?
+            tool_text(std.json.encode(th))
+        }
+
+        "comments.reply" => {
+            let tid = core.shape.text(args, "threadId") ?? fail core.invalid("threadId is required", [])
+            let msg = core.publishing_parity.reply_comment_thread(core.publishing_parity.NewCommentReply {
+                thread_id: tid, message_id: core.shape.text(args, "messageId") ?? uuid_v4()
+                author: core.shape.said(args, "author"), text: core.shape.said(args, "text")
+            }, false)?
+            tool_text(std.json.encode(msg))
+        }
+
+        "comments.resolve" => {
+            let tid = core.shape.text(args, "threadId") ?? fail core.invalid("threadId is required", [])
+            let th = core.publishing_parity.resolve_comment_thread(tid, core.shape.text(args, "status") ?? "resolved", false)?
+            tool_text(std.json.encode(th))
+        }
+
+        "engagements.list" => {
+            let pid = arg_i64(args, "postId") ?? fail core.invalid("postId is required", [])
+            tool_text(std.json.encode(core.publishing_parity.list_engagements(pid)?))
+        }
+
+        "engagements.create" => {
+            let pid = arg_i64(args, "postId") ?? fail core.invalid("postId is required", [])
+            let eng = core.publishing_parity.create_engagement(core.publishing_parity.NewEngagement {
+                parent_post_id: pid, kind: core.shape.said(args, "kind")
+                offset_seconds: arg_i64(args, "offsetSeconds") ?? 0
+                threshold_metric: core.shape.text(args, "thresholdMetric")
+                threshold_value: arg_i64(args, "thresholdValue")
+                unrepost_after_seconds: arg_i64(args, "unrepostAfterSeconds")
+                follows_parent: arg_bool(args, "followsParent", true)
+            }, false)?
+            tool_text(std.json.encode(eng))
+        }
+
+        "analytics.posts" => {
+            let plat = core.shape.text(args, "platform")
+            let now_iso = core.now()
+            let today = core.shape.text(args, "today") ?? if now_iso.len() >= 10 { now_iso[0..10].clone() } else { "2026-01-01" }
+            let out = std.json.object()
+            out.push("engagementHeatmap", ground.js.of(core.publishing_parity.best_time_heatmap(plat)?))
+            out.push("postingStreak", ground.js.of(core.publishing_parity.posting_streak(today, arg_i64(args, "weeks") ?? 52)?))
+            if arg_i64(args, "postId") is .Some(pid) && plat is .Some(p) {
+                out.push("partFunnel", ground.js.of(core.publishing_parity.part_funnel(pid, p)?))
+            }
+            tool_text(ground.js.compact(out.finish()))
+        }
+
+        "analytics.followers" => {
+            let rows = core.publishing_parity.query_follower_snapshots(
+                core.shape.text(args, "accountId"), core.shape.text(args, "platform")
+                core.shape.text(args, "from"), core.shape.text(args, "to")
+            )?
+            tool_text(std.json.encode(rows))
+        }
+
+        _ => fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Unknown MCP tool: $name", fixes: ["Call tools/list to see available tools"] }
+    }
+}
