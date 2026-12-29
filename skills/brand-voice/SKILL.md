@@ -1,6 +1,6 @@
 ---
 name: brand-voice
-description: "Write down how the brand sounds, so that every text sounds like the same person: tone, words, sentences, and what it never says, in brand/voice-profile.md. Learns it from their own texts, from their website, or from a few questions. Use for: write the way I talk, this sounds like AI, our copy sounds generic, our texts do not sound like us, tone of voice, brand voice guide. For how the brand looks, see brand-kit-playground. For a voice that speaks, see text-to-speech."
+description: "Capture how the brand sounds in brand/voice-profile.md from existing writing, site copy, or Q&A so copy stops sounding generic or AI-written. Answers: how do we write? For spoken audio, see text-to-speech."
 category: foundation
 tier: must-have
 reads:

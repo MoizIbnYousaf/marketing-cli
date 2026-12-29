@@ -44,7 +44,7 @@ Read the exit code first. With `--json`, standard output then holds one of two t
 
 ```bash
 mktg list --json          # exit 0: the command's own data, with nothing around it
-# {"skills":[...],"total":53,...}
+# {"skills":[...],"total":43,...}
 
 mktg list --nope --json   # any other code: usually an error object
 # {"error":{"code":"UNKNOWN_FLAG","message":"...","suggestions":["..."]},"exitCode":2}

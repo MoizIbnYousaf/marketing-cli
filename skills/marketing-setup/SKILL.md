@@ -1,6 +1,6 @@
 ---
 name: marketing-setup
-description: "Set up the marketing for any shop, business or app in one short talk: read their site or folder, say who it is for, and get the first post out. Use for: set up the marketing for this, marketing setup, I just installed this, now what, onboard me, get my first customers, connect my accounts, go on with the set-up. For what comes after the first post, see cmo. For checking notes that exist already, see document-review."
+description: "Onboard any shop, business, or app in one short conversation: read the site or repo, establish core brand memory, connect accounts, and ship the first post. Use for: set up marketing, onboard me. After first post, see cmo."
 allowed-tools:
   - Bash(mktg *)
 ---

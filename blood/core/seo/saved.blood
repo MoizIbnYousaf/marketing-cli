@@ -32,7 +32,7 @@ priv fn saved(root: str) -> Saved needs { std.sys.Fs } fails { core.Refusal } {
     let given = core.project.read_json(root, SAVED) catch { core.Refusal { .. } => fail core.invalid("$SAVED is not valid JSON", ["Inspect the file, then re-run sync"]) }
     let .Some(v) = given else {
         fail core.not_found(SAVED, [
-            "Run /openseo or /keyword-research to produce a sync payload from OpenSEO saved keywords"
+            "Run /openseo or /seo-content to produce a sync payload from OpenSEO saved keywords"
             "Or create the file manually: {\"version\":1,\"syncedAt\":\"<iso>\",\"keywords\":[{\"keyword\":\"...\"}]}"
         ])
     }
@@ -85,8 +85,8 @@ pub fn sync(root: str, mode: Apply) -> Synced needs { ground.files.Turns } fails
     TURN.run(root, mode.dry || !mode.sure, { =>
         let .Some(file) = core.brand.find("keyword-plan.md") else { fail core.not_found(PLAN, []) }
         let plan = core.brand.state(root, file)?
-        if !plan.exists { fail core.not_found(PLAN, ["Run mktg init to scaffold brand files, or /keyword-research to build the plan first"]) }
-        if plan.blank { fail core.invalid("$PLAN is still template content - refusing to merge into a template", ["Run /keyword-research or /openseo to populate the plan first"]) }
+        if !plan.exists { fail core.not_found(PLAN, ["Run mktg init to scaffold brand files, or /seo-content to build the plan first"]) }
+        if plan.blank { fail core.invalid("$PLAN is still template content - refusing to merge into a template", ["Run /seo-content or /openseo to populate the plan first"]) }
         let l = linked(root)?
         let section = section_of(s)
         let old = ground.rx.of(SECTION, "").first(plan.text, 0)

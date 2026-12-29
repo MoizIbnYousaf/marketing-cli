@@ -15,14 +15,14 @@
 
 | File | Owner | Freshness | Cascade Impact When Changed |
 |---|---|---|---|
-| `voice-profile.md` | `brand-voice` | 30d | **HIGH:** copy, SEO, emails, social, ads, scripts (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `social-campaign`, `creative`, `startup-launcher`). Offer rewrite plan first. |
+| `voice-profile.md` | `brand-voice` | 30d | **HIGH:** copy, SEO, emails, social, ads, scripts (`direct-response-copy`, `seo-content`, `email-sequences`, `social-campaign`, `creative`, `startup-launcher`). Offer rewrite plan first. |
 | `audience.md` | `audience-research` | 30d | **HIGH:** targeting, segments, `positioning-angles`, `pricing-strategy`, `free-tool-strategy`, `conversion-flow-cro`, all copy/email skills. |
-| `positioning.md` | `positioning-angles` | 30d | **HIGH:** `direct-response-copy`, `page-cro`, `launch-strategy`, `startup-launcher`, `competitor-alternatives`, `seo-machine`, `off-page-seo`, `creative`. |
+| `positioning.md` | `positioning-angles` | 30d | **HIGH:** `direct-response-copy`, `page-cro`, `startup-launcher`, `seo-content`, `off-page-seo`, `creative`. |
 | `landscape.md` | `landscape-scan` | 14d | **HIGH (Claims Blacklist hard gate):** re-check all content/launch/comparison/ad claims. |
-| `competitors.md` | `competitive-intel` | 30d | **MEDIUM:** `competitor-alternatives`, `positioning-angles`, `seo-machine`, `off-page-seo`, `mktg compete scan`. |
-| `keyword-plan.md` | `keyword-research` | 90d | **MEDIUM:** `seo-content`, `ai-seo`, `competitor-alternatives`, `seo-audit`, `seo-machine`, `free-tool-strategy`. |
+| `competitors.md` | `competitive-intel` | 30d | **MEDIUM:** `seo-content`, `positioning-angles`, `off-page-seo`, `mktg compete scan`. |
+| `keyword-plan.md` | `seo-content` | 90d | **MEDIUM:** `seo-content`, `ai-seo`, `seo-audit`, `free-tool-strategy`. |
 | `creative-kit.md` | `creative` | 180d | **MEDIUM:** `image-gen`, `higgsfield-generate`, `brand-kit-playground`, `video-content`, `remotion-video`, `frontend-slides`, `ads`. Read via `mktg brand kit --json`. |
-| `stack.md` | manual (`mktg init`) | 180d | **LOW:** integration/ESP/browser hints (`email-sequences`, `send-email`, `postiz`, `newsletter`, `conversion-tracking`). |
+| `stack.md` | manual (`mktg init`) | 180d | **LOW:** integration/ESP/browser hints (`email-sequences`, `send-email`, `postiz`, `conversion-tracking`). |
 | `assets.md` | append-only | never stale | None (dedupe log of shipped assets). |
 | `learnings.md` | append-only | never stale | None (informs future routing via `learning-loop.md`). |
 
@@ -33,10 +33,10 @@ Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said s
 | Brand Level | Populated | Unlocks |
 |---|---|---|
 | L0 | Templates only | Foundation skills (`brand-voice`, `audience-research`, `competitive-intel`, `landscape-scan`), `marketing-setup`, `create-skill` |
-| L1 | `voice-profile.md` | In-voice drafts (`direct-response-copy`, `seo-content`, `content-atomizer`, `newsletter`, `creative`) |
-| L2 | + `audience.md` | `positioning-angles`, `pricing-strategy`, `email-sequences`, `lead-magnet`, `keyword-research` |
-| L3 | + `competitors.md`, fresh `landscape.md`, `positioning.md` | Claims-grounded `launch-strategy`, `startup-launcher`, `competitor-alternatives`, `ads`, `free-tool-strategy` |
-| L4 | All 10 files current | Full compounding mode (`mktg plan next`, `ai-seo`, `seo-machine`, `remotion-video`, `video-content`, `ab-testing`, `attribution`) |
+| L1 | `voice-profile.md` | In-voice drafts (`direct-response-copy`, `seo-content`, `social-campaign`, `email-sequences`, `creative`) |
+| L2 | + `audience.md` | `positioning-angles`, `pricing-strategy`, `email-sequences`, `lead-magnet`, `seo-content` |
+| L3 | + `competitors.md`, fresh `landscape.md`, `positioning.md` | Claims-grounded `startup-launcher`, `seo-content` (comparisons), `ads`, `free-tool-strategy` |
+| L4 | All 10 files current | Full compounding mode (`mktg plan next`, `ai-seo`, `seo-content` roadmaps, `remotion-video`, `video-content`, `ab-testing`, `conversion-tracking`) |
 
 Ecosystem axis (orthogonal): E0 CLI-only -> E1 CLI+brand -> E2 +Studio live -> E3 +`mktg-native` providers -> E4 multi-repo (`--cwd` explicit). Note: stale `landscape.md` (>14d) downgrades content claims grounding regardless of L-level.
 

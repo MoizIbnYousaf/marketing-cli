@@ -98,6 +98,8 @@ pub struct Theirs { pub ask: str, pub field: Option<str> }
 pub fn theirs(name: str) -> Option<Theirs> {
     match name {
         "agree" => .Some(.{ ask: "Is this who you want to reach?", field: .Some("agreedBy") })
+        "find" => .Some(.{ ask: "Shall I spend from your monthly source limit to search for these companies?", field: .None })
+        "fill" => .Some(.{ ask: "Shall I spend from your monthly source limit to fill missing facts for these companies?", field: .None })
         "sender" => .Some(.{ ask: "Shall your messages to these companies go out in this name, and is this why you may write to them?", field: .None })
         "sent" => .Some(.{ ask: "Did you send this message?", field: .Some("sentBy") })
         "delete" => .Some(.{ ask: "Shall I delete these companies for good? Nothing brings them back.", field: .Some("agreedBy") })
@@ -120,6 +122,23 @@ pub fn Leads.shows(l: Leads, name: str, input: std.json.Value) -> Vec<core.yes.L
             if fit.not is .Some(not) { parts.insert("not", not.clone()) }
             if !fit.checks.is_empty() { parts.insert("checks", std.text.join([c.say.clone() for c in fit.checks], "\n")) }
             "Who fits"
+        }
+        "find" => {
+            for key in ["say", "way", "words", "place", "industry", "role"] {
+                if core.shape.text(input, key) is .Some(v) && v != "" { parts.insert(key.clone(), v) }
+            }
+            if core.shape.number(input, "limit") is .Some(n) { parts.insert("limit", "${n.to_u64()}") }
+            parts.insert("sources", "Firecrawl and treg (within your monthly limit)")
+            "Find companies"
+        }
+        "fill" => {
+            let cols = core.shape.texts(input, "columns")
+            if !cols.is_empty() { parts.insert("columns", std.text.join(cols, ", ")) }
+            let rows = core.shape.texts(input, "rows")
+            if !rows.is_empty() { parts.insert("rows", std.text.join(rows, ", ")) }
+            if core.shape.number(input, "limit") is .Some(n) { parts.insert("limit", "${n.to_u64()}") }
+            parts.insert("sources", "Company sites, Firecrawl, and treg (within your monthly limit)")
+            "Fill missing company facts"
         }
         "sender" => {
             for key in ["name", "business", "address", "reason"] { parts.insert(key.clone(), core.shape.said(input, key)) }
@@ -157,8 +176,17 @@ pub fn do_theirs(root: str, name: str, input: std.json.Value, by: str, typed: co
     if typed.dry { return do_move(root, name, t.input(input, SOMEBODY), by, true)? }
     let subject = "leads $name"
     if core.shape.text(input, "id") is .Some(id) { subject = "$subject $id" }
-    let yes = core.gate.Ask { place: .Project { root: root.clone() }, subject, kind: .Changes, say: t.ask.clone(), about: [m.does.clone()] }.granted(typed, { =>
-        let leaves = try { let _would = do_move(root, name, t.input(input, SOMEBODY), by, true)?; load(root)?.shows(name, input) } catch { r => return .Err(r) }
+    let kind: core.gate.Kind = if name == "find" || name == "fill" { .Spends } else { .Changes }
+    let yes = core.gate.Ask { place: .Project { root: root.clone() }, subject, kind, say: t.ask.clone(), about: [m.does.clone()] }.granted(typed, { =>
+        let leaves = try {
+            let dry_res = do_move(root, name, t.input(input, SOMEBODY), by, true)?
+            let out = load(root)?.shows(name, input)
+            if (name == "find" || name == "fill") && !out.is_empty() {
+                if core.shape.text(dry_res, "price") is .Some(p) && p != "" { out[0].parts.insert("price", p) }
+                if core.shape.text(dry_res, "say") is .Some(s) && s != "" { out[0].parts.insert("summary", s) }
+            }
+            out
+        } catch { r => return .Err(r) }
         .Ok(core.gate.Seen { leaves })
     })?
     let who = if yes.words() is .Some(p) { p.by.clone() } else { "" }

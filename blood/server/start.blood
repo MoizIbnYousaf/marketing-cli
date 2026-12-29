@@ -74,6 +74,7 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
                         let stops = fork { pools.stops.run() }
                         let folders = fork { pools.folders.run() }
                         let outside = fork { pools.outside.run() }
+                        let poll = fork { pools.poll.run() }
                         let posts = fork { server.sending.posts(database) }
                         let outbox = fork { server.sending.outbox(database, asked.behind) }
                         let runs = fork { server.sending.runs() }
@@ -85,10 +86,11 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
                         let made = fork { server.made.follow() }
                         let awake = fork { server.awake.watch() }
                         let line = fork { server.line.work(folder, project) }
-                        let search = fork { provide { std.sys.Env.Fixed(server.settings.around()) } { server.seo.work() } }
-                        let leads_1 = fork { server.leads.work() }
-                        let leads_2 = fork { server.leads.work() }
-                        let engines = fork { provide { std.sys.Env.Fixed(server.settings.around()) } { server.aeo.work() } }
+                        // Dedicated per-thread SQLite connections so background workers never share the main thread's sqlite3* handle.
+                        let search = fork { provide { core.tables.Kept(database.clone()), std.sys.Env.Fixed(server.settings.around()) } { server.seo.work() } }
+                        let leads_1 = fork { provide { core.tables.Kept(database.clone()) } { server.leads.work() } }
+                        let leads_2 = fork { provide { core.tables.Kept(database.clone()) } { server.leads.work() } }
+                        let engines = fork { provide { core.tables.Kept(database.clone()), std.sys.Env.Fixed(server.settings.around()) } { server.aeo.work() } }
                         let quick = fork { server.near.work(app, false) }
                         let slow_1 = fork { server.near.work(app, true) }
                         let slow_2 = fork { server.near.work(app, true) }
@@ -128,14 +130,18 @@ pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) need
                         } else {
                             bound.close()
                         }
+                        // Drain live streams, IPv6 listener, and HTTP worker pools cleanly BEFORE checkpointing SQLite.
+                        server.live.Audience.ends()
                         std.sync.Channel.close(v6_stop)
+                        pools.close()
+                        v6_server.join_ok(); yes.join_ok(); stops.join_ok(); folders.join_ok(); outside.join_ok(); poll.join_ok()
                         // Everything is in the one file then, so a copy of it has every post.
                         core.sql.script("PRAGMA wal_checkpoint(TRUNCATE)") catch { r => std.sys.Stdio.eprintln("The last changes may still be in a file beside the database: ${r.message}") }
                         server.place.forget(folder, project)
                         if wrong != "" { std.sys.Stdio.eprintln("Studio stopped: $wrong") }
                         // What is still on its way goes on, or is said to be unclear at the next start. Nobody waits for it here.
                         std.sys.Process.exit(asked.over(if wrong == "" { 0 } else { 1 }))
-                        page.join_ok(); v6_server.join_ok(); yes.join_ok(); stops.join_ok(); folders.join_ok(); outside.join_ok(); posts.join_ok(); outbox.join_ok(); runs.join_ok(); results.join_ok(); setup.join_ok(); setup_send.join_ok(); written.join_ok(); brand.join_ok(); made.join_ok(); awake.join_ok(); line.join_ok(); search.join_ok(); leads_1.join_ok(); leads_2.join_ok(); engines.join_ok(); quick.join_ok(); slow_1.join_ok(); slow_2.join_ok(); slow_3.join_ok(); over.join_ok()
+                        page.join_ok(); posts.join_ok(); outbox.join_ok(); runs.join_ok(); results.join_ok(); setup.join_ok(); setup_send.join_ok(); written.join_ok(); brand.join_ok(); made.join_ok(); awake.join_ok(); line.join_ok(); search.join_ok(); leads_1.join_ok(); leads_2.join_ok(); engines.join_ok(); quick.join_ok(); slow_1.join_ok(); slow_2.join_ok(); slow_3.join_ok(); over.join_ok()
                     }
                 }
             }
@@ -189,6 +195,7 @@ priv fn run_v6(
                     let s6 = fork { pools6.stops.run() }
                     let f6 = fork { pools6.folders.run() }
                     let o6 = fork { pools6.outside.run() }
+                    let p6_poll = fork { pools6.poll.run() }
                     provide { V6Hub } {
                         provide { server.lanes.Lanes(app.clone(), pools6) } {
                             provide { server.wait.Lane(w6.0, w6.1) } {
@@ -201,7 +208,7 @@ priv fn run_v6(
                     }
                     std.sync.Channel.close(stop)
                     pools6.close()
-                    stopper.join_ok(); y6.join_ok(); s6.join_ok(); f6.join_ok(); o6.join_ok()
+                    stopper.join_ok(); y6.join_ok(); s6.join_ok(); f6.join_ok(); o6.join_ok(); p6_poll.join_ok()
                 }
             } else { b6.close() }
         }

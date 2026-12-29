@@ -175,7 +175,7 @@ priv fn nothing_of_yours(score: Score) -> Vec<Found> needs { ground.text.Icu } {
         for q in questions { if shown.len() < MOST_EVIDENCE { shown.push(quoted(q)) } }
         let more = if questions.len() > 1 { ", or to ${core.say.count(questions.len() - 1, "more question", "more questions")} from the ${first.buyer}" } else { "" }
         out.push(.{ fix: .{
-            id: "missing/${first.stage.name()}/${slug(first.buyer)}", kind: .Missing, name: "Make a page that answers ${shortly(first)}", skill: if first.stage == .Compare { "competitor-alternatives" } else { "seo-content" }
+            id: "missing/${first.stage.name()}/${slug(first.buyer)}", kind: .Missing, name: "Make a page that answers ${shortly(first)}", skill: "seo-content"
             why: "No page of yours is behind the answers to it$more. ${if others.is_empty() { "They pick nobody yet, so the place is free." } else { "They name ${in_a_row(others)}." }}"
             how: "Make a page that $what, for the ${first.buyer}. Its headings are the questions, with the answer in the first line under each: ${std.text.join(shown, ", ")}"
             who: "cmo", questions: ids.clone(), evidence: ids

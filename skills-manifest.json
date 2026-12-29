@@ -72,7 +72,7 @@
         "requires": [],
         "unlocks": [
           "positioning-angles",
-          "keyword-research",
+          "seo-content",
           "email-sequences",
           "lead-magnet"
         ],
@@ -201,7 +201,13 @@
         "cmo",
         "what should I do",
         "marketing plan",
-        "next steps"
+        "next steps",
+        "marketing brief",
+        "launch brief",
+        "campaign brief",
+        "creative brief",
+        "one-pager",
+        "rollout brief"
       ],
       "review_interval_days": 30,
       "version": "1.1.0",
@@ -258,76 +264,9 @@
         "requires": [],
         "unlocks": [
           "positioning-angles",
-          "keyword-research",
-          "competitor-alternatives"
+          "seo-content"
         ],
         "precedence": "foundation-first"
-      }
-    },
-    "competitor-alternatives": {
-      "source": "v1",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "competitors.md",
-        "positioning.md",
-        "landscape.md",
-        "voice-profile.md",
-        "audience.md",
-        "learnings.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "competitive-intel"
-      ],
-      "triggers": [
-        "alternatives page",
-        "vs page",
-        "comparison page",
-        "x vs y page",
-        "competitor alternatives"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "content-atomizer": {
-      "source": "v2",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "repurpose",
-        "atomize",
-        "social posts",
-        "content distribution",
-        "cross-post"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.1",
-      "routing": {
-        "triggers": [
-          "turn this into social posts",
-          "repurpose this content for multiple channels",
-          "distribute this across platforms",
-          "create a content calendar from this",
-          "atomize this article into tweets"
-        ],
-        "requires": [
-          "brand-voice"
-        ],
-        "unlocks": [
-          "social-campaign"
-        ],
-        "precedence": "any"
       }
     },
     "conversion-flow-cro": {
@@ -356,11 +295,15 @@
       "source": "new",
       "category": "conversion",
       "layer": "execution",
-      "tier": "nice-to-have",
+      "tier": "must-have",
       "reads": [
-        "stack.md"
+        "stack.md",
+        "learnings.md",
+        "positioning.md"
       ],
-      "writes": [],
+      "writes": [
+        "learnings.md"
+      ],
       "depends_on": [],
       "triggers": [
         "conversion tracking",
@@ -369,10 +312,21 @@
         "enhanced conversions",
         "pixel",
         "missing conversions",
-        "double counting"
+        "double counting",
+        "attribution",
+        "attribution model",
+        "multi-touch attribution",
+        "first-touch",
+        "last-touch",
+        "incrementality",
+        "holdout test",
+        "self-reported attribution",
+        "dark social",
+        "media mix modeling",
+        "MMM"
       ],
       "review_interval_days": 90,
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
     "create-skill": {
       "source": "new",
@@ -429,7 +383,7 @@
           "brand-voice"
         ],
         "unlocks": [
-          "content-atomizer"
+          "social-campaign"
         ],
         "precedence": "any"
       }
@@ -478,7 +432,7 @@
           "brand-voice"
         ],
         "unlocks": [
-          "content-atomizer",
+          "social-campaign",
           "email-sequences"
         ],
         "precedence": "any"
@@ -533,7 +487,11 @@
         "drip campaign",
         "welcome series",
         "onboarding emails",
-        "nurture"
+        "nurture",
+        "newsletter",
+        "editorial",
+        "weekly email",
+        "subscriber"
       ],
       "review_interval_days": 60,
       "version": "1.0.0",
@@ -681,54 +639,6 @@
       "review_interval_days": 30,
       "version": "1.1.0"
     },
-    "keyword-research": {
-      "source": "v2",
-      "category": "strategy",
-      "layer": "strategy",
-      "tier": "must-have",
-      "reads": [
-        "positioning.md",
-        "audience.md",
-        "competitors.md",
-        "learnings.md"
-      ],
-      "writes": [
-        "keyword-plan.md",
-        "learnings.md"
-      ],
-      "depends_on": [
-        "audience-research",
-        "competitive-intel"
-      ],
-      "triggers": [
-        "keywords",
-        "keyword research",
-        "SEO topics",
-        "content topics",
-        "six circles"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "find keywords for us",
-          "build a keyword strategy",
-          "what topics should we rank for",
-          "research SEO opportunities",
-          "identify content gaps"
-        ],
-        "requires": [
-          "audience-research",
-          "competitive-intel"
-        ],
-        "unlocks": [
-          "seo-content",
-          "lead-magnet",
-          "competitor-alternatives"
-        ],
-        "precedence": "foundation-first"
-      }
-    },
     "landscape-scan": {
       "source": "new",
       "category": "foundation",
@@ -760,51 +670,6 @@
       ],
       "review_interval_days": 14,
       "version": "1.0.0"
-    },
-    "launch-strategy": {
-      "source": "v1",
-      "category": "strategy",
-      "layer": "strategy",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "audience.md",
-        "learnings.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice",
-        "positioning-angles"
-      ],
-      "triggers": [
-        "launch",
-        "product launch",
-        "go to market",
-        "Product Hunt plan",
-        "launch plan"
-      ],
-      "review_interval_days": 90,
-      "version": "1.3.0",
-      "routing": {
-        "triggers": [
-          "we're launching soon",
-          "create a launch plan",
-          "help us go to market",
-          "prepare for Product Hunt",
-          "plan the announcement"
-        ],
-        "requires": [
-          "brand-voice",
-          "positioning-angles"
-        ],
-        "unlocks": [
-          "content-atomizer",
-          "email-sequences",
-          "social-campaign"
-        ],
-        "precedence": "any"
-      }
     },
     "lead-generation": {
       "source": "new",
@@ -877,37 +742,10 @@
         ],
         "unlocks": [
           "email-sequences",
-          "content-atomizer"
+          "social-campaign"
         ],
         "precedence": "any"
       }
-    },
-    "marketing-brief": {
-      "source": "new",
-      "category": "strategy",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md",
-        "audience.md",
-        "voice-profile.md",
-        "landscape.md",
-        "competitors.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "marketing brief",
-        "launch brief",
-        "campaign brief",
-        "creative brief",
-        "one-pager",
-        "rollout brief"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
     },
     "marketing-loops": {
       "source": "new",
@@ -1000,42 +838,6 @@
         ],
         "precedence": "first-run"
       }
-    },
-    "mktg-setup": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "mktg-setup"
-      ],
-      "review_interval_days": 365,
-      "version": "3.0.0"
-    },
-    "newsletter": {
-      "source": "v2",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "newsletter",
-        "editorial",
-        "weekly email",
-        "subscriber"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
     },
     "off-page-seo": {
       "source": "new",
@@ -1162,8 +964,8 @@
           "audience-research"
         ],
         "unlocks": [
-          "keyword-research",
-          "launch-strategy",
+          "seo-content",
+          "startup-launcher",
           "direct-response-copy"
         ],
         "precedence": "foundation-first"
@@ -1179,7 +981,7 @@
       ],
       "writes": [],
       "depends_on": [
-        "content-atomizer"
+        "social-campaign"
       ],
       "triggers": [
         "post to linkedin",
@@ -1381,15 +1183,18 @@
         "keyword-plan.md",
         "audience.md",
         "positioning.md",
-        "landscape.md"
+        "landscape.md",
+        "competitors.md",
+        "learnings.md",
+        "stack.md"
       ],
       "writes": [
         "assets.md",
-        "learnings.md"
+        "learnings.md",
+        "keyword-plan.md"
       ],
       "depends_on": [
-        "brand-voice",
-        "keyword-research"
+        "brand-voice"
       ],
       "triggers": [
         "SEO content",
@@ -1397,46 +1202,17 @@
         "article",
         "SERP",
         "template pages at scale",
-        "content at scale"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "write a blog post for SEO",
-          "create content that ranks",
-          "build a programmatic SEO strategy",
-          "write an article targeting a keyword",
-          "generate content at scale"
-        ],
-        "requires": [
-          "brand-voice",
-          "keyword-research"
-        ],
-        "unlocks": [
-          "content-atomizer"
-        ],
-        "precedence": "any"
-      }
-    },
-    "seo-machine": {
-      "source": "new",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md",
-        "positioning.md",
-        "competitors.md",
-        "audience.md",
-        "stack.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "keyword-research",
-        "competitive-intel"
-      ],
-      "triggers": [
+        "content at scale",
+        "alternatives page",
+        "vs page",
+        "comparison page",
+        "x vs y page",
+        "competitor alternatives",
+        "keywords",
+        "keyword research",
+        "SEO topics",
+        "content topics",
+        "six circles",
         "build organic traffic",
         "rank in google",
         "seo machine",
@@ -1449,7 +1225,31 @@
         "plan many pages that bring visitors"
       ],
       "review_interval_days": 30,
-      "version": "1.0.0"
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "write a blog post for SEO",
+          "create content that ranks",
+          "build a programmatic SEO strategy",
+          "write an article targeting a keyword",
+          "generate content at scale",
+          "find keywords for us",
+          "build a keyword strategy",
+          "what topics should we rank for",
+          "research SEO opportunities",
+          "identify content gaps"
+        ],
+        "requires": [
+          "brand-voice",
+          "audience-research",
+          "competitive-intel"
+        ],
+        "unlocks": [
+          "social-campaign",
+          "lead-magnet"
+        ],
+        "precedence": "any"
+      }
     },
     "social-campaign": {
       "source": "new",
@@ -1477,10 +1277,35 @@
         "social content pipeline",
         "build up content",
         "schedule tweets",
-        "plan social posts"
+        "plan social posts",
+        "repurpose",
+        "atomize",
+        "social posts",
+        "content distribution",
+        "cross-post",
+        "schedule post",
+        "publish to social",
+        "typefully"
       ],
       "review_interval_days": 30,
-      "version": "1.1.0"
+      "version": "1.1.0",
+      "routing": {
+        "triggers": [
+          "turn this into social posts",
+          "repurpose this content for multiple channels",
+          "distribute this across platforms",
+          "create a content calendar from this",
+          "atomize this article into tweets"
+        ],
+        "requires": [
+          "brand-voice"
+        ],
+        "unlocks": [],
+        "precedence": "any"
+      },
+      "env_vars": [
+        "TYPEFULLY_API_KEY"
+      ]
     },
     "startup-launcher": {
       "source": "new",
@@ -1491,7 +1316,8 @@
         "voice-profile.md",
         "positioning.md",
         "audience.md",
-        "competitors.md"
+        "competitors.md",
+        "learnings.md"
       ],
       "writes": [
         "learnings.md"
@@ -1516,10 +1342,33 @@
         "submit everywhere",
         "Show HN",
         "show hn post",
-        "hacker news post"
+        "hacker news post",
+        "launch",
+        "product launch",
+        "go to market",
+        "Product Hunt plan",
+        "launch plan"
       ],
       "review_interval_days": 30,
-      "version": "1.1.0"
+      "version": "1.2.0",
+      "routing": {
+        "triggers": [
+          "we're launching soon",
+          "create a launch plan",
+          "help us go to market",
+          "prepare for Product Hunt",
+          "plan the announcement"
+        ],
+        "requires": [
+          "brand-voice",
+          "positioning-angles"
+        ],
+        "unlocks": [
+          "social-campaign",
+          "email-sequences"
+        ],
+        "precedence": "any"
+      }
     },
     "text-to-speech": {
       "source": "new",
@@ -1548,30 +1397,6 @@
         "ELEVENLABS_API_KEY"
       ],
       "version": "2.0.0"
-    },
-    "typefully": {
-      "source": "third-party",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "schedule post",
-        "publish to social",
-        "typefully"
-      ],
-      "review_interval_days": 30,
-      "version": "1.1.0",
-      "env_vars": [
-        "TYPEFULLY_API_KEY"
-      ]
     },
     "video-content": {
       "source": "new",
@@ -1607,36 +1432,6 @@
       "tools": [
         "ffmpeg"
       ]
-    },
-    "attribution": {
-      "source": "new",
-      "category": "conversion",
-      "layer": "execution",
-      "tier": "must-have",
-      "reads": [
-        "learnings.md",
-        "positioning.md",
-        "stack.md"
-      ],
-      "writes": [
-        "learnings.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "attribution",
-        "attribution model",
-        "multi-touch attribution",
-        "first-touch",
-        "last-touch",
-        "incrementality",
-        "holdout test",
-        "self-reported attribution",
-        "dark social",
-        "media mix modeling",
-        "MMM"
-      ],
-      "review_interval_days": 30,
-      "version": "1.2.1"
     },
     "ab-testing": {
       "source": "new",
@@ -1724,23 +1519,26 @@
     }
   },
   "redirects": {
-    "/for/ pages": "seo-machine",
+    "/for/ pages": "seo-content",
     "ad-creative": "creative",
-    "alternatives-pages": "competitor-alternatives",
+    "alternatives-pages": "seo-content",
     "analytics": "cmo",
     "analytics-tracking": "cmo",
     "appsumo-launch": "startup-launcher",
+    "attribution": "conversion-tracking",
     "backlinks": "off-page-seo",
-    "batch-alternatives-pages": "seo-machine",
+    "batch-alternatives-pages": "seo-content",
     "brand-preview": "brand-kit-playground",
     "brand-workbench": "brand-kit-playground",
-    "build organic traffic": "seo-machine",
+    "build organic traffic": "seo-content",
     "cold-email": "direct-response-copy",
-    "comparison-pages": "competitor-alternatives",
+    "comparison-pages": "seo-content",
+    "competitor-alternatives": "seo-content",
     "conference-slides": "frontend-slides",
+    "content-atomizer": "social-campaign",
     "content-campaign": "social-campaign",
     "content-creator": "video-content",
-    "content-strategy": "keyword-research",
+    "content-strategy": "seo-content",
     "copy-editing": "direct-response-copy",
     "copywriting": "direct-response-copy",
     "cro": "page-cro",
@@ -1756,9 +1554,11 @@
     "guest posts": "off-page-seo",
     "hacker-news-launch": "startup-launcher",
     "html-slides": "frontend-slides",
-    "launch": "launch-strategy",
+    "keyword-research": "seo-content",
+    "launch": "startup-launcher",
     "launch-directories": "startup-launcher",
     "launch-playbook": "startup-launcher",
+    "launch-strategy": "startup-launcher",
     "lead-gen": "lead-generation",
     "lead-magnets": "lead-magnet",
     "link building": "off-page-seo",
@@ -1766,7 +1566,10 @@
     "listicle placements": "off-page-seo",
     "market-snapshot": "landscape-scan",
     "market-trends": "landscape-scan",
+    "marketing-brief": "cmo",
     "marketing-ideas": "cmo",
+    "mktg-setup": "marketing-setup",
+    "newsletter": "email-sequences",
     "off-page seo": "off-page-seo",
     "onboarding": "conversion-flow-cro",
     "onboarding-cro": "conversion-flow-cro",
@@ -1783,33 +1586,35 @@
     "presentation": "frontend-slides",
     "pricing": "pricing-strategy",
     "product-hunt-launch": "startup-launcher",
-    "programmatic seo playbook": "seo-machine",
+    "programmatic seo playbook": "seo-content",
     "programmatic-seo": "seo-content",
     "prospect-list": "lead-generation",
-    "rank in google": "seo-machine",
+    "rank in google": "seo-content",
     "referrals": "referral-program",
     "research-company": "competitive-intel",
     "resend": "send-email",
     "schedule-campaign": "social-campaign",
     "schema": "seo-audit",
     "schema-markup": "seo-audit",
-    "seo-roadmap": "seo-machine",
+    "seo-machine": "seo-content",
+    "seo-roadmap": "seo-content",
     "show-brand": "brand-kit-playground",
     "signup": "conversion-flow-cro",
     "signup-flow-cro": "conversion-flow-cro",
     "site-architecture": "seo-audit",
     "slideshow": "video-content",
-    "social": "content-atomizer",
-    "social-content": "content-atomizer",
-    "social-post": "typefully",
+    "social": "social-campaign",
+    "social-content": "social-campaign",
+    "social-post": "social-campaign",
     "startup-launch": "startup-launcher",
     "submit to directories": "startup-launcher",
     "tiktok": "video-content",
     "tiktok-video": "video-content",
-    "tweet": "typefully",
+    "tweet": "social-campaign",
+    "typefully": "social-campaign",
     "video-assembly": "video-content",
     "video-render": "video-content",
     "visual-brand-preview": "brand-kit-playground",
-    "we need traffic": "seo-machine"
+    "we need traffic": "seo-content"
   }
 }

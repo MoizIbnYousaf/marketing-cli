@@ -1,6 +1,6 @@
 ---
 name: reverse-engineer-marketing
-description: "Work out how one company grew: when it grew, what it did in the months before, and which of that we can do too. Builds a dated log of its moves beside its traffic, from archives, sitemaps, prices, job posts, ads and reviews. Use for: how did X grow, how did they get so big, how did they get their first customers, copy what worked for another company, map their whole funnel. For what brands like ours do today, with a plan, see marketing-teardown. For a snapshot of rivals, see competitive-intel."
+description: "Reconstruct how a company grew over time from archives, sitemaps, pricing history, ads, and reviews, and turn its winning plays into an action plan. For current brand canvases, see marketing-teardown."
 metadata:
   version: 1.2.2
 ---

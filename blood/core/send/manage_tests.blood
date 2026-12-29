@@ -239,6 +239,14 @@ test "a post goes to the account that the person was shown, or stays here" {
         let _ = core.accounts.save(home, "x", core.accounts.New { id: "x:2", name: "@other.example", keys: Map.new() })?
         assert after(home, p, (try retry(home, p.id, .None, .Some(shown.account.clone())))) == "It would go to @other.example now, and they said yes to @harbor.example. Show them again." && Town.sends() == 0
         assert retry(home, p.id, .None, .Some(Name { id: "x:2", name: "@other.example" }))?.account.id == "x:2" && Town.shown()[0].account == "x:2"
+
+        // An expired-account post MUST NEVER be silently reassigned to a different active account on retry.
+        let expired_acct = core.accounts.New { id: "x:expired", name: "@old.example", sign_in_until: .Some("2000-01-01T00:00:00Z"), keys: Map.new() }
+        let _ = core.accounts.save(home, "x", expired_acct)?
+        let bound = put(home, New { account: Name { id: "x:expired", name: "@old.example" }, state: .SignIn, ..to(home, "x", "Expired Brand Post", in_hours(0)) })?
+        let blocked = after(home, bound, (try retry(home, bound.id, .None, .None)))
+        assert blocked.contains("waits for a new sign-in")
+        assert (one(home, bound.id) ?? bound).account.id == "x:expired"
     }
 }
 

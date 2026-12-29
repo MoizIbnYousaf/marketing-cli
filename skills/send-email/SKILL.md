@@ -1,6 +1,6 @@
 ---
 name: send-email
-description: "Send email through Resend, or build sending into an app: one email now, a message to all customers, receipts, password resets, bounces and webhooks, and mail that lands in spam. Answers: who gets this, what keeps it from going out twice, and will it arrive? For writing a welcome or win-back series, see email-sequences. For an editorial newsletter, see newsletter."
+description: "Send transactional or campaign email via Resend: single sends, broadcasts, webhooks, bounces, SPF/DKIM/DMARC, and spam fixes. Answers: safe from duplicates and deliverable? For sequences or newsletters, see email-sequences."
 category: distribution
 layer: distribution
 tier: must-have

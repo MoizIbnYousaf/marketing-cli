@@ -166,5 +166,5 @@ Compared with the log from [previous date].
 | Weak | Strong |
 |---|---|
 | "Post more on LinkedIn" | "Use the social-campaign skill: post your weekly signup number every Monday as a one-number card, the format behind 6 of [Target]'s top 8 LinkedIn posts" |
-| "Do SEO" | "Use the seo-machine skill: build `/templates/[use-case]` pages, the family behind ~41% of [Target]'s non-brand traffic" |
+| "Do SEO" | "Use `seo-content` (Multi-Page SEO Roadmap Mode): build `/templates/[use-case]` pages, the family behind ~41% of [Target]'s non-brand traffic" |
 | "Make it viral" | "Use the referral-program skill: add a removable 'Made with [Product]' link on free-plan outputs, pointing to a sign-up page that opens the same template" |

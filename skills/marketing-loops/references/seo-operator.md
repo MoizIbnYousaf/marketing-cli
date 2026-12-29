@@ -46,7 +46,7 @@ Every fact in `claims.md` cites where it came from (a file in the product repo, 
 |---|---|---|
 | Site health crawl | Striking-distance push | Rebuild the query map (keyword-gap) |
 | Claim drift | Ranking-drop watch | Content decay |
-| Ship the top item in the queue | Indexing check | Comparison-page review (`competitor-alternatives` audit) |
+| Ship the top item in the queue | Indexing check | Comparison-page review (`seo-content` Comparison Mode audit) |
 | Append to the run log | Internal linking | Backlink prospecting + directory submissions (`off-page-seo`) |
 | | AI-answer check (`ai-seo`) | One free-tool candidate (`free-tool-strategy`) |
 | | Competitor watch (sitemap diff) | |
@@ -83,14 +83,14 @@ Each cell is a catalog loop or a step defined below; run it with that loop's sel
 
 ## The writing gate
 
-Before writing any new page, read the current top results for its query and write one sentence on what the new page will have that none of them do: original data, a real example from the product, a working tool, a clearer answer. If you can't write that sentence, don't write the page. This is the same information-gain test used in `keyword-research` and `seo-content`.
+Before writing any new page, read the current top results for its query and write one sentence on what the new page will have that none of them do: original data, a real example from the product, a working tool, a clearer answer. If you can't write that sentence, don't write the page. This is the same information-gain test used in `seo-content`.
 
 Then:
 - Answer the query in the first two sentences, then add detail.
 - Use what only this company has: product screenshots, real numbers, the owner's opinions. If none exist for a topic, ask for them in the report rather than writing around the gap.
 - Never invent a statistic, quote, customer, review, price, or benchmark.
 - Ship each new page with the `seo-audit` technical checklist: internal links from at least three existing pages, title, meta description, canonical, sitemap entry, structured data where it fits.
-- Draft one social post per new article, built on its single most useful point (`social-campaign` / `content-atomizer`).
+- Draft one social post per new article, built on its single most useful point (`social-campaign`).
 
 ## The weekly report
 

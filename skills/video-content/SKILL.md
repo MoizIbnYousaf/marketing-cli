@@ -1,6 +1,6 @@
 ---
 name: video-content
-description: "Make videos from what is already there: short clips cut from a talk, webinar or podcast recording, slides or screenshots joined into one video, filmed footage and screen demos edited and checked. Answers: is the thought in this clip finished, and can this video go out? For animation made in code, see remotion-video. For footage made by AI, see higgsfield-generate."
+description: "Produce videos from existing assets: clip talks/webinars, assemble slides/screenshots, edit demos, caption, and run mktg media checks. Answers: ready to publish? For code animation, see remotion-video. For AI footage, see higgsfield-generate."
 category: creative
 tier: nice-to-have
 reads:

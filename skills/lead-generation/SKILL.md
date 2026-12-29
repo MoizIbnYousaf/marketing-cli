@@ -1,6 +1,6 @@
 ---
 name: lead-generation
-description: "Find companies that fit, check them, have a message ready for the few to write to today, and work out what to say when one of them writes back. Works from public pages with no key, and with Firecrawl and treg when they are connected. Answers: who should we write to, why now, and they replied, what next? For a free download that collects email addresses, see lead-magnet. For who the customer is, see audience-research."
+description: "Find and qualify ICP companies from public pages, Firecrawl, or treg, draft targeted outreach messages, and plan reply follow-ups. Answers: who to write to and why now? For opt-in freebies, see lead-magnet."
 allowed-tools:
   - Bash
   - Read

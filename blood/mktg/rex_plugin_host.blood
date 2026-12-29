@@ -30,10 +30,6 @@ pub fn BlockKind.flavor_name(k: BlockKind) -> str {
     }
 }
 
-pub fn BlockKind.full_flavor(k: BlockKind) -> str {
-    "$CREATOR.${k.flavor_name()}"
-}
-
 // --- Offer definition
 
 priv const DROP_INPUT_SCHEMA: str = "{\"type\":\"object\",\"properties\":{\"at\":{\"type\":[\"null\",\"object\"],\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false},\"path\":{\"type\":\"string\"},\"paths\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"string\"}},\"items\":{\"type\":[\"null\",\"array\"],\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"mime\":{\"type\":\"string\"},\"size\":{\"type\":[\"null\",\"integer\"]},\"path\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"ref\":{\"type\":\"string\"}},\"additionalProperties\":false}}},\"additionalProperties\":false}"

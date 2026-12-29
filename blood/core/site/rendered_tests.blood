@@ -44,7 +44,30 @@ test "rendered SSRF guard blocks private, loopback, metadata, and non-http schem
         assert is_allowed_subrequest("blob:https://public.example/1", .None, mut cache)
         assert is_allowed_subrequest("https://public.example/app.js", .None, mut cache)
         assert !is_allowed_subrequest("http://169.254.169.254/latest", .None, mut cache)
+        assert !is_allowed_subrequest("http://[fd00:ec2::254]/latest", .None, mut cache)
+        assert !is_allowed_subrequest("http://100.100.100.200/latest", .None, mut cache)
         assert !is_allowed_subrequest("file:///etc/hosts", .None, mut cache)
+    }
+}
+
+layer RebindDns: std.sys.Dns {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "rebind.example" {
+            let n = calls.fetch_add(1, .AcqRel)
+            return if n == 0 { ["93.184.216.34"] } else { ["169.254.169.254"] }
+        }
+        fail .NotFound { host: host.clone() }
+    }
+}
+
+test "rendered SSRF guard catches DNS rebinding when a host flips from public IP to metadata IP" {
+    provide { RebindDns } {
+        let cache: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        assert is_allowed_subrequest("https://rebind.example/a.js", .None, mut cache)
+        // Second lookup flips to 169.254.169.254: MUST be blocked (no cached true!) and permanently denied.
+        assert !is_allowed_subrequest("https://rebind.example/b.js", .None, mut cache)
+        assert cache.get_cloned("rebind.example") == .Some(false)
     }
 }
 

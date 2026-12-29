@@ -1,6 +1,6 @@
 ---
 name: lead-magnet
-description: "Make something small and free that the right people gladly give their email address for: a checklist, a template, a price guide, a first lesson. Chooses the idea, makes the file itself, the sign-up page, the thank-you page and the first emails. Answers: what would our next customers want today, that others would not? For a calculator or a small tool, see free-tool-strategy. For companies to write to, see lead-generation."
+description: "Create a high-value free opt-in (checklist, template, price guide, mini-lesson) plus its signup page, thank-you page, and delivery flow. Answers: what earns an email? For calculators/tools, see free-tool-strategy."
 category: copy-content
 tier: must-have
 reads:
@@ -96,7 +96,7 @@ Save in `marketing/lead-magnets/<name>/`: `content.md` and the finished file nex
 
 **After four weeks,** or a hundred sign-ups, look at three numbers: how many who saw the page signed up, how many used it (they clicked or answered), how many bought. Many sign up and nobody buys: it was the wrong thing, so go back to question 1. Few sign up: first ask whether the right people saw the page, then change the headline.
 
-Next: `content-atomizer` tells people about it, `newsletter` keeps them, `page-cro` looks at a page that many see and few use.
+Next: `social-campaign` tells people about it, `email-sequences` (sequences and newsletters) keeps them, `page-cro` looks at a page that many see and few use.
 
 ## Anti-Patterns
 

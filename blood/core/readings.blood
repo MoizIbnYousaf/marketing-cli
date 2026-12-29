@@ -60,7 +60,10 @@ priv fn write_down(due: Due, readings: i64, said: Numbers, mut told: core.Told) 
     for (metric, number) in [("likes", said.likes), ("replies", said.replies), ("reposts", said.reposts), ("views", said.views)] {
         let .Some(value) = number else { continue }
         if !value.is_finite() || value < 0.0 { continue }
-        let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT (post_id, platform, metric) DO UPDATE SET value = excluded.value, measured_at = excluded.measured_at WHERE post_results.auto = 1",
+        let manual = core.sql.rows("SELECT 1 FROM post_results WHERE post_id = ? AND platform = ? AND metric = ? AND auto = 0 AND measured_at >= ? LIMIT 1",
+            [.Int(due.post), .Text(due.platform.clone()), .Text(metric.clone()), .Text(at.clone())])?
+        if manual.rows.len() > 0 { continue }
+        let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, ?, ?, ?, 1)",
             [.Int(due.post), .Text(due.platform.clone()), .Text(metric.clone()), .Real(value), .Text(at.clone())])?
         any = true
     }
@@ -68,4 +71,14 @@ priv fn write_down(due: Due, readings: i64, said: Numbers, mut told: core.Told) 
         told.tell(.ResultsChanged)
         told.tell(.PostChanged { id: due.post })
     }
+}
+
+/// All stored readings for one post in chronological order (oldest first).
+pub fn history(post_id: i64, platform: Option<str> = .None, metric: Option<str> = .None) -> Vec<core.rules.Reading> needs { ground.db.Db } fails { core.Refusal } {
+    let rules: Vec<str> = ["post_id = ?"]
+    let vals: Vec<ground.db.Value> = [.Int(post_id)]
+    if platform is .Some(p) && p != "" { rules.push("platform = ?"); vals.push(.Text(p.clone())) }
+    if metric is .Some(m) && m != "" { rules.push("metric = ?"); vals.push(.Text(m.clone())) }
+    let r = core.sql.rows("SELECT post_id, platform, metric, value, measured_at FROM post_results WHERE ${std.text.join(rules, " AND ")} ORDER BY measured_at ASC, rowid ASC", vals)?
+    [core.rules.Reading { post_id: r.int(i, "post_id"), platform: r.text(i, "platform"), metric: r.text(i, "metric"), value: r.real(i, "value"), measured_at: r.text(i, "measured_at") } for i in 0..r.rows.len()]
 }

@@ -23,7 +23,7 @@ priv fn find(t: server.table.Table, name: str) -> server.table.Action fails { co
 /// Which action this is, and its input, after everything the list says about who may do it and what it takes.
 pub fn asked(req: http.Request, conn: http.ConnId, t: server.table.Table, name: str) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here, server.browser.Host } fails { core.Refusal } {
     let x = find(t, name)?
-    let dry = (server.asked.query_of(req) ?? []).any({ p => p.0 == "dryRun" && p.1 == "true" })
+    let dry = server.asked.dry_only(req)
     let enforce = server.browser.Host.enforces_browser_policy()
     if enforce && server.guard.is_browser_cookie(req) && !dry && server.browser_policy.is_terminal_only_action(x.name) {
         fail server.browser_policy.terminal_only_refusal(x.name, "", .None)
@@ -46,26 +46,34 @@ priv fn row(x: server.table.Action) -> server.table.Row {
 
 /// The input without the yes that came along, when this may be asked for at all.
 priv fn allowed(x: server.table.Action, a: server.asked.Asked, enforce_browser: bool) -> server.asked.Asked needs { server.addresses.Here } fails { core.Refusal } {
-    if enforce_browser && a.from_browser && !a.dry {
-        let post_id: Option<u64> = if a.number("id") is .Some(n) && n > 0 { .Some(n.to_u64()) } else { .None }
-        if server.browser_policy.is_terminal_only_action(x.name) {
-            fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
-        }
-        if x.name == "post.move" && post_id is .Some(pid) {
-            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
-            if rows.rows.len() > 0 && rows.text(0, "status") == "scheduled" {
-                fail server.browser_policy.terminal_only_refusal("post.move (scheduled)", "/posts/$pid", .Some(pid))
-            }
-        }
-    }
     let line = ground.js.ours(x.line)
     let how = ground.js.ours(x.how)
+    let who = core.shape.text(line, "who") ?? "person"
+    if enforce_browser && a.from_browser && !a.dry {
+        let post_id: Option<u64> = if a.number("id") is .Some(n) && n > 0 { .Some(n.to_u64()) } else { .None }
+        if server.browser_policy.is_terminal_only_action(x.name) || who == "cmo" {
+            fail server.browser_policy.terminal_only_refusal(x.name, "", post_id)
+        }
+        if x.name == "seo.local" && (a.maybe("action") == .Some("run") || a.maybe("action") == .Some("remove")) {
+            fail server.browser_policy.terminal_only_refusal("seo.local (${a.maybe("action") ?? ""})", "/seo", .None)
+        }
+        if (x.name == "post.move" || x.name == "post.words" || x.name == "post.undo") && post_id is .Some(pid) {
+            let rows = core.sql.rows("SELECT status FROM posts WHERE id = ?", [.Int(pid.to_i64())])?
+            if rows.rows.len() > 0 && (rows.text(0, "status") == "scheduled" || rows.text(0, "status") == "approved") {
+                fail server.browser_policy.terminal_only_refusal("${x.name} (${rows.text(0, "status")})", "/posts/$pid", .Some(pid))
+            }
+        }
+        if x.name == "post.skip" && a.body.get_view("notOut") is .Some(_) {
+            fail server.browser_policy.terminal_only_refusal("post.skip (notOut)", if post_id is .Some(pid) { "/posts/$pid" } else { "" }, post_id)
+        }
+    }
+    if a.dup_dry { fail core.invalid("dryRun may appear at most once in the query string", ["Pass either ?dryRun=true or omit dryRun"]) }
     let agent = a.maybe("agent")
     let does = core.shape.said(line, "does")
     let instead = core.shape.text(how, "instead")
 
-    let who = core.shape.text(line, "who") ?? "person"
-    let takes_yes = core.shape.child(core.shape.child(core.shape.child(line, "input"), "properties"), "yesBy") is .Object { .. }
+    let schema_yes = core.shape.child(core.shape.child(core.shape.child(line, "input"), "properties"), "yesBy") is .Object { .. }
+    let takes_yes = schema_yes || (!a.is_person && server.theirs.needs_yes(x.name, a)? is .Some(_))
     if who == "person" && !a.is_person && !takes_yes && !may_tighten_rule(x.name, a)? { fail not_for("ONLY_THE_PERSON", "Only the person can do this: $does", instead ?? "Ask them to do it in Studio") }
     if who == "cmo" && a.is_person { fail not_for("ONLY_THE_CMO", "This is for the CMO: $does", instead ?? "Ask the CMO with request.create") }
     if !a.is_person {

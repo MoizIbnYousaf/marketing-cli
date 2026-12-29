@@ -36,8 +36,7 @@ struct Starter { binary: str, start: Vec<str>, version: Option<str> }
 
 /// `args`: what was typed after `studio`. `shell`: the environment without the project's own settings.
 pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.Next needs { Computer } fails { core.Refusal } {
-    let port_override = parse_port_flag(args)?
-    let cleaned = without_port_flag(args)
+    let (port_override, cleaned) = take_port(args)?
     if cleaned.contains("--rex") || cleaned.contains("--tui") || should_auto_pane(s, cleaned, std.os.linux()) { return pane(s, cleaned, port_override)? }
     if should_auto_native(s, cleaned, std.os.linux()) { return native(s, cleaned, port_override)? }
     check_flags(cleaned)?
@@ -101,58 +100,28 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
     .Beside { argv, set: env_set, asked }
 }
 
-/// Parses and validates `--port <n>` or `--port=<n>` if present before `--`.
-pub fn parse_port_flag(args: [str]) -> Option<u64> fails { core.Refusal } {
-    let found: Option<u64> = .None
-    let i: u64 = 0
+/// Parses and strips `--port <n>` / `--port=<n>` before `--`.
+priv fn take_port(args: [str]) -> (Option<u64>, Vec<str>) fails { core.Refusal } {
+    let (found, out, i): (Option<u64>, Vec<str>, u64) = (.None, [], 0)
     while i < args.len() {
         let a = args[i]
         i += 1
-        if a == "--" { break }
+        if a == "--" { out.push(a.clone()); for j in i..args.len() { out.push(args[j].clone()) }; break }
         if a == "--port" || a.starts_with("--port=") {
             let raw = if ground.text.after(a, "--port=") is .Some(v) { v } else if i < args.len() { let v = args[i].clone(); i += 1; v } else { "" }
             let n = ground.text.count(raw) ?? 0
-            if n == 0 || n > 65_535 {
-                fail core.invalid("Invalid --port value: '$raw'", ["Pass a port number between 1 and 65535, for example: mktg studio --port 3005"])
-            }
+            if n == 0 || n > 65_535 { fail core.invalid("Invalid --port value: '$raw'", ["Pass a port number between 1 and 65535, for example: mktg studio --port 3005"]) }
             found = .Some(n)
-        }
-    }
-    found
-}
-
-/// Returns `args` with any `--port <n>` / `--port=<n>` entries removed (before `--`).
-priv fn without_port_flag(args: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if a == "--" {
-            for j in i..args.len() { out.push(args[j].clone()) }
-            break
-        }
-        if a.starts_with("--port=") { i += 1; continue }
-        if a == "--port" {
-            i += 1
-            if i < args.len() { i += 1 }
             continue
         }
         out.push(a.clone())
-        i += 1
     }
-    out
+    (found, out)
 }
 
 priv fn answer(a: Answer, s: mktg.call.Shared) -> mktg.shell.Next fails { core.Refusal } { .Say(mktg.output.done(.{ json: std.json.encode(a) }, s)?) }
-priv fn at(port: str) -> Urls { Urls { dashboard: "http://localhost:$port", api: "http://localhost:$port" } }
-priv fn ways_at(port: str) -> EntryWays {
-    EntryWays {
-        browser: "http://localhost:$port",
-        terminal: "mktg studio --rex",
-        rex_block: "com.moiz.mktg.studio",
-        cli: "mktg studio do --list --json",
-    }
-}
+priv fn at(port: str) -> Urls { .{ dashboard: "http://localhost:$port", api: "http://localhost:$port" } }
+priv fn ways_at(port: str) -> EntryWays { .{ browser: "http://localhost:$port", terminal: "mktg studio --rex", rex_block: "com.moiz.mktg.studio", cli: "mktg studio do --list --json" } }
 
 priv fn preview_text(a: Answer, start: Vec<str>, s: mktg.call.Shared) -> str {
     let words = if a.argv.len() == 0 { "(no args)" } else { std.text.join(a.argv, " ") }
@@ -467,87 +436,37 @@ priv fn listens_at(port: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process
 @derive(std.Json)
 priv struct PanePreview { mode: str, argv: Vec<str>, shell: str }
 
-priv fn has_flag(args: [str], name: str) -> bool {
-    args.any({ a => a == name || a.starts_with("$name=") })
-}
+priv fn has_flag(args: [str], name: str) -> bool { args.any({ a => a == name || a.starts_with("$name=") }) }
+priv fn is_interactive_tty(s: mktg.call.Shared) -> bool needs { std.sys.Stdio } { !s.json && !s.dry && s.fields.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
 
-/// Bare interactive `mktg studio` inside a Rex pane or on Linux opens full-pixel
-/// terminal Studio (`--rex`, auto-falling back to text). Outside Rex on macOS,
-/// `mktg studio` keeps its desktop behavior.
+/// Bare interactive `mktg studio` inside a Rex pane or on Linux opens terminal Studio (`--rex`).
 pub fn should_auto_pane(s: mktg.call.Shared, args: [str], is_linux: bool) -> bool needs { std.sys.Env, std.sys.Stdio } {
-    if s.json || s.dry || !s.fields.is_empty() { return false }
-    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return false }
-    if !is_linux && std.sys.Env.var_non_empty("REX_BLOCK") is .None { return false }
-    let server_flags: [str; 9] = ["--behind", "--close", "--open", "--no-open", "--as", "--app", "--intent", "--session", "--browser"]
-    if server_flags.any({ f => has_flag(args, f) }) { return false }
-    let pane_flags: [str; 5] = ["--day", "--night", "--project", "--page", "--scale"]
-    args.is_empty() || args.any({ a => pane_flags.any({ f => a == f || a.starts_with("$f=") }) })
+    if !is_interactive_tty(s) || (!is_linux && std.sys.Env.var_non_empty("REX_BLOCK") is .None) { return false }
+    if ["--behind", "--close", "--open", "--no-open", "--as", "--app", "--intent", "--session", "--browser"].any({ f => has_flag(args, f) }) { return false }
+    args.is_empty() || args.any({ a => ["--day", "--night", "--project", "--page", "--scale"].any({ f => a == f || a.starts_with("$f=") }) })
 }
 
-/// Bare interactive `mktg studio` on macOS outside Rex launches the native desktop
-/// Studio binary when `studio` sits beside `mktg`, avoiding a browser 503 screen.
+/// Bare interactive `mktg studio` on macOS outside Rex launches the native desktop Studio binary when `studio` sits beside `mktg`.
 pub fn should_auto_native(s: mktg.call.Shared, args: [str], is_linux: bool) -> bool needs { Finding, std.sys.Stdio } {
-    if is_linux || s.json || s.dry || !s.fields.is_empty() { return false }
-    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return false }
-    if std.sys.Env.var_non_empty("REX_BLOCK") is .Some(_) { return false }
-    if sibling_studio() is .None { return false }
-    let server_flags: [str; 10] = ["--behind", "--close", "--no-open", "--as", "--app", "--intent", "--session", "--browser", "--rex", "--tui"]
-    if server_flags.any({ f => has_flag(args, f) }) { return false }
-    let native_flags: [str; 5] = ["--open", "--day", "--night", "--project", "--page"]
-    args.is_empty() || args.any({ a => native_flags.any({ f => a == f || a.starts_with("$f=") }) })
+    if is_linux || !is_interactive_tty(s) || std.sys.Env.var_non_empty("REX_BLOCK") is .Some(_) || sibling_studio() is .None { return false }
+    if ["--behind", "--close", "--no-open", "--as", "--app", "--intent", "--session", "--browser", "--rex", "--tui"].any({ f => has_flag(args, f) }) { return false }
+    args.is_empty() || args.any({ a => ["--open", "--day", "--night", "--project", "--page"].any({ f => a == f || a.starts_with("$f=") }) })
 }
 
-/// Routes interactive macOS outside-Rex `mktg studio` to the native AppKit window.
-priv fn native(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) -> mktg.shell.Next needs { Finding } fails { core.Refusal } {
+priv fn window_args(s: mktg.call.Shared, args: Vec<str>, is_pane: bool) -> Vec<str> needs { std.sys.Env } fails { core.Refusal } {
     let project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? s.cwd
-    let words: Vec<str> = []
+    let words: Vec<str> = if is_pane { [if args.contains("--tui") { "--tui" } else { "--rex" }] } else { [] }
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         i += 1
-        if arg == "--open" { continue }
+        if (!is_pane && arg == "--open") || (is_pane && (arg == "--tui" || arg == "--rex")) { continue }
         if arg == "--day" || arg == "--night" { words.push(arg.clone()); continue }
         let split = arg.splitn("=", 2)
         let flag = split[0]
-        if flag != "--project" && flag != "--page" {
-            fail core.Refusal {
-                code: "UNKNOWN_FLAG", exit: 2, fixes: ["mktg schema studio --json", "mktg studio --help"]
-                message: "Unknown flag for 'mktg studio': $flag"
-            }
-        }
-        let value = if split.len() == 2 { split[1].clone() } else { i += 1; args.get_cloned(i - 1) ?? "" }
-        if value.is_empty() || value.starts_with("--") { fail core.invalid("$flag needs a value", ["mktg studio --help"]) }
-        if flag == "--project" { project = value; continue }
-        words.push(flag.clone())
-        words.push(value)
-    }
-    words.push("--project")
-    words.push(std.path.normalize(if project.starts_with("/") { project } else { std.path.join(s.cwd, project) }))
-    if port_override is .Some(p) {
-        if sibling_studio() is .Some(win) {
-            let argv: Vec<str> = [win]
-            for w in words { argv.push(w.clone()) }
-            return .Another { argv, set: [("STUDIO_PORT", "$p")] }
-        }
-    }
-    .Pane { args: words }
-}
-
-/// Keep terminal mode on the foreground PTY. Only accept window options. A
-/// machine-readable preview never opens a window or starts a server.
-priv fn pane(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) -> mktg.shell.Next needs { Finding } fails { core.Refusal } {
-    let project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? s.cwd
-    let words: Vec<str> = [if args.contains("--tui") { "--tui" } else { "--rex" }]
-    let i: u64 = 0
-    while i < args.len() {
-        let arg = args[i]
-        i += 1
-        if arg == "--tui" || arg == "--rex" { continue }
-        if arg == "--day" || arg == "--night" { words.push(arg.clone()); continue }
-        let split = arg.splitn("=", 2)
-        let flag = split[0]
-        if flag != "--project" && flag != "--page" && flag != "--scale" {
-            fail core.invalid("Studio cannot use $arg inside a terminal pane", ["mktg studio --rex --project <folder>"])
+        if flag != "--project" && flag != "--page" && !(is_pane && flag == "--scale") {
+            if is_pane { fail core.invalid("Studio cannot use $arg inside a terminal pane", ["mktg studio --rex --project <folder>"]) }
+            fail core.Refusal { code: "UNKNOWN_FLAG", exit: 2, fixes: ["mktg schema studio --json", "mktg studio --help"], message: "Unknown flag for 'mktg studio': $flag" }
         }
         let value = if split.len() == 2 { split[1].clone() } else { i += 1; args.get_cloned(i - 1) ?? "" }
         if value.is_empty() || value.starts_with("--") { fail core.invalid("$flag needs a value", ["mktg studio --help"]) }
@@ -558,6 +477,24 @@ priv fn pane(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) ->
     }
     words.push("--project")
     words.push(std.path.normalize(if project.starts_with("/") { project } else { std.path.join(s.cwd, project) }))
+    words
+}
+
+priv fn launch_window(words: Vec<str>, port_override: Option<u64>) -> mktg.shell.Next needs { Finding } {
+    if port_override is .Some(p) && sibling_studio() is .Some(win) {
+        let argv: Vec<str> = [win]
+        for w in words { argv.push(w.clone()) }
+        return .Another { argv, set: [("STUDIO_PORT", "$p")] }
+    }
+    .Pane { args: words.clone() }
+}
+
+priv fn native(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) -> mktg.shell.Next needs { Finding } fails { core.Refusal } {
+    launch_window(window_args(s, args, false)?, port_override)
+}
+
+priv fn pane(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) -> mktg.shell.Next needs { Finding } fails { core.Refusal } {
+    let words = window_args(s, args, true)?
     if s.dry {
         let argv: Vec<str> = ["mktg", "studio"]
         if port_override is .Some(p) { argv.push("--port"); argv.push("$p") }
@@ -565,15 +502,6 @@ priv fn pane(s: mktg.call.Shared, args: Vec<str>, port_override: Option<u64>) ->
         let preview = PanePreview { mode: "preview", shell: "none", argv }
         return .Say(mktg.output.done(.{ json: std.json.encode(preview), display: .Some(std.text.join(preview.argv, " ")) }, s)?)
     }
-    if s.json || !s.fields.is_empty() {
-        fail core.invalid("Studio needs the terminal for its screen", ["mktg studio --rex --dry-run --json", "mktg studio --json"])
-    }
-    if port_override is .Some(p) {
-        if sibling_studio() is .Some(win) {
-            let argv: Vec<str> = [win]
-            for w in words { argv.push(w.clone()) }
-            return .Another { argv, set: [("STUDIO_PORT", "$p")] }
-        }
-    }
-    .Pane { args: words }
+    if s.json || !s.fields.is_empty() { fail core.invalid("Studio needs the terminal for its screen", ["mktg studio --rex --dry-run --json", "mktg studio --json"]) }
+    launch_window(words, port_override)
 }

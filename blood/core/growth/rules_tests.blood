@@ -146,3 +146,22 @@ test "a plan rests on every brand that was taken apart, and a file that lies bes
         assert (try taken_apart(root)).is_err()
     }
 }
+
+test "grow approve never mints a host-signed publish bypass mark from a bare approvedBy name" {
+    provide { std.sys.Host, std.os.Libc, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("grow-approve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let copy_path = "marketing/m1/post.md"
+        ground.files.write_whole("$root/$copy_path", "Fresh roasted coffee for local cafes.\n")?
+        let g_json = "{\"version\":1,\"goal\":{\"outcome\":\"30 cafes\",\"metric\":\"cafes\",\"start\":14,\"target\":30,\"by\":\"2030-06-01\",\"setOn\":\"2026-03-01\"},\"business\":{\"customers\":\"14 cafes\",\"hoursPerWeek\":4,\"neverSay\":[]},\"readings\":[],\"focus\":null,\"plan\":null,\"moves\":[{\"id\":\"m1\",\"name\":\"Move 1\",\"stage\":\"act\",\"skill\":null,\"doneBy\":\"agent\",\"minutes\":10,\"cost\":0,\"expect\":{\"what\":\"cafes\",\"from\":14,\"outOf\":null,\"to\":20,\"by\":\"2030-05-01\"},\"stopIf\":\"none\",\"state\":\"made\",\"addedOn\":\"2026-03-01\",\"message\":{\"for\":\"cafes\",\"say\":\"Fresh roast\",\"proof\":\"14 cafes\"},\"files\":[\"$copy_path\"],\"changed\":[],\"review\":{\"by\":\"reviewer\",\"found\":\"ok\"},\"approved\":null,\"live\":null,\"soFar\":null,\"result\":null,\"planned\":null}]}"
+        ground.files.write_whole("$root/$FILE", g_json)?
+        let from = Around { home: root.clone(), skills: [], blank: "" }
+        let took = take(root, from, .Approve, .Some("m1"), ground.js.ours("{\"approvedBy\":\"Rosa\"}"), false)?
+        assert took.after.moves[0].state == .Approved
+        let .Some(app) = took.after.moves[0].approved else { assert false; return }
+        assert app.mark == ""
+        // Publish gate must NOT get a pre-approved bypass from bare grow approve.
+        assert !(yes_to(root, root, [copy_path]) is .Some(.Yes { .. }))
+    }
+}

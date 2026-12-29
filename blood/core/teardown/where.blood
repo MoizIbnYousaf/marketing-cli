@@ -15,38 +15,67 @@ pub struct Next { pub say: str, pub command: str }
 @derive(std.Json)
 pub struct Now { pub you: Option<str>, pub brands: Vec<BrandAt>, pub spent: f64, pub connection: core.firecrawl.Connection, pub next: Next }
 
-priv fn where_is(domain: str, place: Option<str>, connection: core.firecrawl.Connection) -> BrandAt needs { Reads } fails { core.Refusal } {
-    let (f, ledger, b) = (facts(domain, Known {})?, core.folder.read(folder_of(domain))?, findings(domain)?)
-    let open: u64 = 0
-    for c in plan_calls(f, connection)? { if c.here && (c.state == .Open || c.state == .Waits) { open += 1 } }
+priv fn state_of(domain: str) -> (Far, Option<Findings>, f64) needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let (ledger, b) = (core.folder.read(folder_of(domain))?, findings(domain)?)
     let state: Far = if b is .Some(x) { if x.looked { .Ready } else { .Built } } else if ledger.calls.len() > 0 { .Asked } else { .New }
-    let (found, plays, at): (u64, u64, Option<str>) = if b is .Some(x) { (x.findings.len(), x.plays.len(), .Some(x.board.clone())) } else { (0, 0, .None) }
-    .{ brand: f.brand.clone(), domain: domain.clone(), place: place.clone(), state, open, credits: ledger.spent(), findings: found, plays, board: at }
-}
-priv fn next_for(brands: [BrandAt], has_plan: bool) -> Next {
-    let has_kept = false
-    for b in brands {
-        if b.place is .None { continue }
-        has_kept = true
-        match b.state {
-            .New => return .{ say: "See what taking ${b.brand} apart costs", command: "mktg teardown plan ${b.domain} --json" }
-            .Asked => return .{ say: "Count what came back about ${b.brand}", command: "mktg teardown build ${b.domain} --json" }
-            .Built => return .{ say: "Look at ${b.brand}'s pictures and choose the ones that matter", command: look_command(b.domain) }
-            .Ready => {}
-        }
-    }
-    if !has_kept { .{ say: "Find brands like yours", command: "mktg teardown like-yours --json" } }
-    else if has_plan { .{ say: "The plan is written. Go on with it", command: "mktg grow --json" } }
-    else { .{ say: "Write the plan from what they do", command: "mktg teardown propose --json" } }
+    (state, b, ledger.spent())
 }
 
-pub fn now(connection: core.firecrawl.Connection) -> Now needs { Reads } fails { core.Refusal } {
-    let (like, cost, growth) = (like_yours()?, spent()?, core.growth.load(core.Place.root())?)
+priv fn where_is(domain: str, place: Option<str>, connection: core.firecrawl.Connection) -> BrandAt needs { Reads } fails { core.Refusal } {
+    let (f, (state, b, credits)) = (facts(domain, Known {})?, state_of(domain)?)
+    let open: u64 = 0
+    for c in plan_calls(f, connection)? { if c.here && (c.state == .Open || c.state == .Waits) { open += 1 } }
+    let (found, plays, at): (u64, u64, Option<str>) = if b is .Some(x) { (x.findings.len(), x.plays.len(), .Some(x.board.clone())) } else { (0, 0, .None) }
+    .{ brand: f.brand.clone(), domain: domain.clone(), place: place.clone(), state, open, credits, findings: found, plays, board: at }
+}
+
+/// How teardown stands, for [[core.areas.today]] and the brief. Reads local files only.
+pub fn area(root: str, home: str) -> core.areas.Area needs { core.areas.Reads } fails { core.Refusal } {
+    let base = core.areas.Area { area: "teardown", state: .Empty, now: "No brand teardowns yet.", next: [], more: "mktg teardown --json", skill: "marketing-teardown" }
+    provide { core.Place.At(root.clone(), home.clone()) } {
+        let (like, extra) = (like_yours()?, domains())
+        if like is .None && extra.is_empty() { return base }
+        let keep: Vec<Kept> = if like is .Some(l) { l.keep.clone() } else { [] }
+        let ready: u64 = 0
+        let next: Vec<core.areas.AreaStep> = []
+        for k in keep {
+            let (st, _, _) = state_of(k.domain)?
+            match st {
+                .New if next.is_empty() => next.push(core.areas.for_cmo("mktg teardown plan ${k.domain} --json", "See what taking ${k.brand} apart costs?", "${k.brand} has not been planned yet"))
+                .Asked if next.is_empty() => next.push(core.areas.for_cmo("mktg teardown build ${k.domain} --json", "Count what came back about ${k.brand}?", "Answers for ${k.brand} are here"))
+                .Built if next.is_empty() => next.push(core.areas.for_cmo(look_command(k.domain), "Look at ${k.brand}'s pictures and choose the ones that matter?", "${k.brand} is counted and its pictures are not chosen yet"))
+                .Ready => ready += 1
+                _ => {}
+            }
+        }
+        let has_plan = (core.growth.load(root) catch { core.Refusal { .. } => core.growth.empty() }).plan is .Some(_)
+        if next.is_empty() && keep.is_empty() {
+            next.push(core.areas.for_cmo("mktg teardown like-yours --json", "Find brands like yours?", "No brands are kept for teardown yet"))
+        } else if next.is_empty() && !has_plan {
+            next.push(core.areas.for_cmo("mktg teardown propose --json", "Write the plan from what they do?", "All kept brands are ready"))
+        }
+        let now = if keep.is_empty() {
+            "${core.say.count(extra.len(), "brand", "brands")} in teardowns/."
+        } else {
+            "$ready of ${core.say.count(keep.len(), "kept brand", "kept brands")} ready."
+        }
+        core.areas.Area { state: if next.is_empty() { .Good } else { .Work }, now, next, ..base }
+    }
+}
+
+pub fn now(connection: core.firecrawl.Connection) -> Now needs { Reads, core.areas.Reads } fails { core.Refusal } {
+    let (like, cost) = (like_yours()?, spent()?)
     let keep: Vec<Kept> = if like is .Some(l) { l.keep.clone() } else { [] }
     let brands: Vec<BrandAt> = []
     for k in keep { brands.push(where_is(k.domain, .Some(k.place.clone()), connection)?) }
     for d in domains() { if !keep.any({ k => k.domain == d }) { brands.push(where_is(d, .None, connection)?) } }
-    .{ you: if like is .Some(l) { .Some(l.you.brand.clone()) } else { .None }, next: next_for(brands, growth.plan is .Some(_)), brands, spent: cost, connection: connection.clone() }
+    let steps = core.areas.next_steps(core.Place.root(), core.Place.home(), .Some("teardown"))
+    let next = if steps.get_cloned(0) is .Some(s) {
+        Next { say: ground.text.without_end(s.ask, "?"), command: s.how }
+    } else {
+        Next { say: "Find brands like yours", command: "mktg teardown like-yours --json" }
+    }
+    .{ you: if like is .Some(l) { .Some(l.you.brand.clone()) } else { .None }, next, brands, spent: cost, connection: connection.clone() }
 }
 
 /// What a person sees in a terminal.

@@ -20,6 +20,7 @@ test "empty database returns honest nulls and 14 zero-filled activity days" {
             assert d.follower_series.is_empty()
             assert d.observed_metrics.is_empty()
             assert d.engagement_series.len() == 14
+            assert d.engagement_daily_status == "not known"
         }
     }
 }
@@ -88,6 +89,9 @@ test "aggregates connected accounts, follower deltas, posts, engagement, and act
             assert d.activity.by_kind.any({ k => k.kind == "search" && k.count == 1 })
             assert d.activity.by_kind.any({ k => k.kind == "approvals" && k.count == 1 })
             assert d.follower_series.len() == 2 && d.follower_series[0].value == 1000.0 && d.follower_series[1].value == 1750.0
+            // Single reading per metric cannot produce a daily delta: status stays "not known" and no day is inflated.
+            assert d.engagement_daily_status == "not known"
+            assert d.engagement_series.all({ pt => pt.value == 0.0 })
         }
     }
 }
@@ -165,4 +169,56 @@ test "dashboard separates a tracker, a planned query, a measured rank and a miss
             assert after.activity.total == 0 && after.snapshot.search_clicks is .None && !core.seo.read(root)?.weekly
         }
     }
+}
+
+test "daily engagement chart computes real deltas from ordered readings and marks not known when history is absent" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-deltas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let today = core.days.today()
+            let d5 = core.days.add(today, -5)
+            let d4 = core.days.add(today, -4)
+            let d2 = core.days.add(today, -2)
+            let d1 = core.days.add(today, -1)
+
+            let _p1 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Roast log', 'posted', 'cmo', ?, ?)", [.Text("${d5}T09:00:00Z"), .Text("${d5}T09:00:00Z")])?
+            let _p2 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (2, 'Single snap', 'posted', 'cmo', ?, ?)", [.Text("${d4}T09:00:00Z"), .Text("${d4}T09:00:00Z")])?
+            let _v1 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (1, 'bluesky', 0, 'Hi', 'agent', 'sent', ?)", [.Text("${d5}T09:00:00Z")])?
+            let _v2 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (2, 'bluesky', 0, 'Snap', 'agent', 'sent', ?)", [.Text("${d4}T09:00:00Z")])?
+
+            // Case 1: Only a single cumulative reading exists (Post 2: 500 likes on d1).
+            // Total likes is 500, but daily engagement MUST stay "not known" with 0.0 on d1 (never dump 500 onto d1).
+            let _s1 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (2, 'bluesky', 'likes', 500, ?, 1)", [.Text("${d1}T12:00:00Z")])?
+            let single = dashboard(root, root)?
+            assert single.snapshot.total_likes == 500
+            assert single.engagement_daily_status == "not known"
+            assert single.engagement_series.all({ pt => pt.value == 0.0 })
+
+            // Case 2: Ordered readings for Post 1 across d5 -> d4 -> d2 -> d1.
+            // Likes: 10 -> 35 (+25 on d4) -> 60 (+25 on d2) -> 80 (+20 on d1).
+            // Replies: 2 -> 7 (+5 on d4) -> 12 (+5 on d2) -> 15 (+3 on d1).
+            let samples: Vec<(str, f64, f64)> = [(d5.clone(), 10.0, 2.0), (d4.clone(), 35.0, 7.0), (d2.clone(), 60.0, 12.0), (d1.clone(), 80.0, 15.0)]
+            for (day, likes, replies) in samples {
+                let _lk = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, 'bluesky', 'likes', ?, ?, 1)", [.Real(likes), .Text("${day}T10:00:00Z")])?
+                let _rp = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, 'bluesky', 'replies', ?, ?, 1)", [.Real(replies), .Text("${day}T10:00:00Z")])?
+            }
+            let d = dashboard(root, root)?
+            // Current totals use latest reading per (post, platform, metric), never summing history.
+            assert d.snapshot.total_likes == 580 && d.snapshot.total_replies == 15
+            assert d.engagement_daily_status == "known"
+            assert series_val(d.engagement_series, d5) == 0.0
+            assert series_val(d.engagement_series, d4) == 30.0
+            assert series_val(d.engagement_series, d2) == 30.0
+            // d1 gets ONLY Post 1's true delta (+23), NOT Post 2's cumulative 500.
+            assert series_val(d.engagement_series, d1) == 23.0
+        }
+    }
+}
+
+priv fn series_val(series: [SeriesPoint], target_day: str) -> f64 {
+    for pt in series { if pt.day == target_day { return pt.value } }
+    -1.0
 }

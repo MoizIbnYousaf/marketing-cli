@@ -18,8 +18,13 @@ pub fn is_id(id: str) -> bool { ground.rx.of("^asset_[0-9a-f]{16}$$", "").test(i
 pub fn kept(root: str, id: str) -> Option<Kept> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
     if !is_id(id) { return .None }
     let text = core.project.read_text(root, file(id)) catch { core.Refusal { .. } => return .None }
-    let k = ground.js.decoded<Kept>(text?)?
-    let is_mark = ground.rx.of("^[0-9a-f]{16}$$", "")
+    parse_kept(id, text?)
+}
+
+priv fn parse_kept(id: str, text: str) -> Option<Kept> needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let k = ground.js.decoded<Kept>(text)?
+    // Accept 16-hex content marks and legacy `<bytes>-<mtime>` marks from >16 MB files written by older versions.
+    let is_mark = ground.rx.of("^(?:[0-9a-f]{16}|[0-9]+-[0-9]+)$$", "")
     let marks = [v.version.clone() for v in k.versions]
     if k.seen is .Some(seen) { marks.push(seen.clone()) }
     if core.content.id_of(k.path) == id && marks.all({ m => is_mark.test(m) }) { .Some(k) } else { .None }
@@ -61,7 +66,9 @@ pub fn keep(root: str, now: Version, news: News) -> (Kept, Option<core.Refusal>)
 priv fn file(id: str) -> str { "$KEPT/$id/state.json" }
 
 priv fn written(root: str, now: Version, news: News) -> Kept needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
-    let before = kept(root, now.id)
+    // Propagate I/O errors so a transient read failure never wipes existing state.json history.
+    let raw = core.project.read_text(root, file(now.id))?
+    let before: Option<Kept> = if raw is .Some(text) { parse_kept(now.id, text) } else { .None }
     let next = after(before, now, news, core.now())
     let old: Vec<Came> = if before is .Some(b) { b.versions.clone() } else { [] }
     // None of it belongs in the person's Git, and nothing else says so there. The file that names the others is last.

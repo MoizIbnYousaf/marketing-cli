@@ -210,3 +210,17 @@ test "results dashboard renders optional Open-SEO discovery signals cleanly in D
         assert said.contains("2 regressions") && said.contains("Local SoLV 72.5%") && said.contains("5 opportunities")
     }
 }
+
+test "results dashboard displays daily engagement as not known when prior reading history is absent" {
+    let body = DASH_EMPTY
+        .replace("\"totalLikes\":0", "\"totalLikes\":94")
+        .replace("\"followerSeries\":[]", "\"engagementDailyStatus\":\"not known\",\"observedMetrics\":[\"likes\"],\"followerSeries\":[]")
+    for theme in [Light.Day, Light.Night] {
+        let s = dash_studio(body, theme, "Harbor Coffee")
+        for w in [320.0f32, 740.0, 1280.0] { assert drawn(s, w) == 1 }
+        let said = all_said(s, 1280.0)
+        assert said.contains("94")
+        assert said.contains("Daily engagement not known")
+        assert said.contains("Not known")
+    }
+}

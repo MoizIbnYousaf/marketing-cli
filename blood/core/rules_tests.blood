@@ -176,14 +176,15 @@ test "numbers are read after an hour, a day, three days and a week, and once for
             core.readings.keep(due, core.readings.Numbers { likes: .Some(due.passed.to_f64()), views: .Some(-1.0) })?
             assert core.readings.next([])? is .None
         }
-        assert core.stored(NUMBERS)? == "likes 4.0 1"
+        assert core.stored("SELECT metric, value, auto FROM post_results ORDER BY measured_at, rowid")? == "likes 1.0 1; likes 2.0 1; likes 3.0 1; likes 4.0 1"
+        assert results()?.rows[0].value == 4.0
         // Studio was closed for a week: one reading for all of them.
         let late = sent("1970-01-20T09:00:00.000Z")?
         std.sys.Clock.TestControl.advance(std.time.seconds(200 * 3_600))
         let due = due_now()?
         assert due.post == late.id && due.passed == core.readings.ALL
         core.readings.close(due)?
-        assert core.readings.next([])? is .None && core.stored(NUMBERS)? == "likes 4.0 1"
+        assert core.readings.next([])? is .None && core.stored("SELECT metric, value, auto FROM post_results ORDER BY measured_at, rowid")? == "likes 1.0 1; likes 2.0 1; likes 3.0 1; likes 4.0 1"
     } }
 }
 
@@ -204,5 +205,56 @@ test "a number that an agent reported stays, and one of an older sending is not 
         // An id that no outbox gives out is never asked about.
         let _ = core.sql.run("UPDATE post_versions SET delivery_ref = '--help'", [])?
         assert core.readings.next([])? is .None && core.stored("SELECT delivery_readings FROM post_versions")? == "4"
+    } }
+}
+
+test "post readings stay in chronological order across 1h, 1d, 3d, and 7d reads" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = sent(core.LATER)?
+        let readings_plan: Vec<(i64, f64)> = [(1, 10.0), (23, 25.0), (48, 40.0), (96, 60.0)]
+        let expected_times: Vec<str> = []
+        for (hours, likes) in readings_plan {
+            std.sys.Clock.TestControl.advance(std.time.seconds(hours * 3_600))
+            let due = due_now()?
+            expected_times.push(core.now())
+            core.readings.keep(due, core.readings.Numbers { likes: .Some(likes) })?
+        }
+        let rows = core.sql.rows("SELECT value, measured_at FROM post_results WHERE post_id = ? AND platform = 'bluesky' AND metric = 'likes' ORDER BY measured_at ASC", [.Int(post.id)])?
+        assert rows.rows.len() == 4
+        for i in 0..4u64 {
+            assert rows.real(i, "value") == readings_plan[i].1
+            assert rows.text(i, "measured_at") == expected_times[i]
+        }
+        let hist = core.readings.history(post.id, .Some("bluesky"), .Some("likes"))?
+        assert hist.len() == 4
+        for i in 0..4u64 {
+            assert hist[i].value == readings_plan[i].1 && hist[i].measured_at == expected_times[i]
+        }
+        let current = results()?
+        assert current.metric == .Some("likes") && current.rows.len() == 1 && current.rows[0].value == 60.0
+        // Manual readings also append without overwriting prior readings.
+        std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
+        let t5 = core.now()
+        let _ = measured(Reading { post_id: post.id, platform: "bluesky", metric: "likes", value: 75.0, measured_at: t5.clone() }, "cmo", false)?
+        std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
+        let t6 = core.now()
+        let _ = measured(Reading { post_id: post.id, platform: "bluesky", metric: "likes", value: 88.0, measured_at: t6.clone() }, "cmo", false)?
+        let full_hist = core.readings.history(post.id, .Some("bluesky"), .Some("likes"))?
+        assert full_hist.len() == 6 && full_hist[4].value == 75.0 && full_hist[4].measured_at == t5 && full_hist[5].value == 88.0 && full_hist[5].measured_at == t6
+        assert results()?.rows[0].value == 88.0
+
+        // A manual reading at 1h does not block later 1d auto readings from being recorded.
+        let second = sent("1970-01-25T09:00:00.000Z")?
+        std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
+        let _ = measured(Reading { post_id: second.id, platform: "bluesky", metric: "likes", value: 12.0, measured_at: "" }, "cmo", false)?
+        let d1h = due_now()?
+        core.readings.keep(d1h, core.readings.Numbers { likes: .Some(5.0) })?
+        assert core.readings.history(second.id, .Some("bluesky"), .Some("likes"))?.len() == 1
+        std.sys.Clock.TestControl.advance(std.time.seconds(23 * 3_600))
+        let d1d = due_now()?
+        core.readings.keep(d1d, core.readings.Numbers { likes: .Some(34.0) })?
+        let second_hist = core.readings.history(second.id, .Some("bluesky"), .Some("likes"))?
+        assert second_hist.len() == 2 && second_hist[0].value == 12.0 && second_hist[1].value == 34.0
     } }
 }

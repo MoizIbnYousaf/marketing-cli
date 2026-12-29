@@ -35,7 +35,18 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <cairo/cairo.h>
+#include <setjmp.h>
 #include <jpeglib.h>
+
+struct studio_jpeg_err {
+    struct jpeg_error_mgr pub;
+    jmp_buf jb;
+};
+
+static void studio_jpeg_error_exit(j_common_ptr cinfo) {
+    struct studio_jpeg_err *err = (struct studio_jpeg_err *)cinfo->err;
+    longjmp(err->jb, 1);
+}
 #include <nanosvg/nanosvg.h>
 #include <nanosvg/nanosvgrast.h>
 #include <pango/pangocairo.h>
@@ -285,12 +296,18 @@ static bool probe_image_size(const char *path, double *out_w, double *out_h) {
         fclose(f);
         return ok;
     }
-    // JPEG header via libjpeg
+    // JPEG header via libjpeg (with setjmp error handler so corrupt JPEGs never call exit())
     if (hdr[0] == 0xFF && hdr[1] == 0xD8) {
         fseek(f, 0, SEEK_SET);
         struct jpeg_decompress_struct cinfo;
-        struct jpeg_error_mgr jerr;
-        cinfo.err = jpeg_std_error(&jerr);
+        struct studio_jpeg_err jerr;
+        cinfo.err = jpeg_std_error(&jerr.pub);
+        jerr.pub.error_exit = studio_jpeg_error_exit;
+        if (setjmp(jerr.jb)) {
+            jpeg_destroy_decompress(&cinfo);
+            fclose(f);
+            return false;
+        }
         jpeg_create_decompress(&cinfo);
         jpeg_stdio_src(&cinfo, f);
         bool ok = false;
@@ -490,8 +507,18 @@ static uint8_t *decode_jpeg_file(const char *path, uint32_t *out_w, uint32_t *ou
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     struct jpeg_decompress_struct cinfo;
-    struct jpeg_error_mgr jerr;
-    cinfo.err = jpeg_std_error(&jerr);
+    struct studio_jpeg_err jerr;
+    uint8_t *volatile rgba = NULL;
+    uint8_t *volatile row = NULL;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = studio_jpeg_error_exit;
+    if (setjmp(jerr.jb)) {
+        free(rgba);
+        free(row);
+        jpeg_destroy_decompress(&cinfo);
+        fclose(f);
+        return NULL;
+    }
     jpeg_create_decompress(&cinfo);
     jpeg_stdio_src(&cinfo, f);
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
@@ -503,8 +530,8 @@ static uint8_t *decode_jpeg_file(const char *path, uint32_t *out_w, uint32_t *ou
     if (w == 0 || h == 0 || (double)w * (double)h > PIC_MAX_PIXELS) {
         jpeg_destroy_decompress(&cinfo); fclose(f); return NULL;
     }
-    uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4u);
-    uint8_t *row = (uint8_t *)malloc((size_t)w * 3u);
+    rgba = (uint8_t *)malloc((size_t)w * h * 4u);
+    row = (uint8_t *)malloc((size_t)w * 3u);
     if (!rgba || !row) {
         free(rgba); free(row); jpeg_destroy_decompress(&cinfo); fclose(f); return NULL;
     }
@@ -521,6 +548,7 @@ static uint8_t *decode_jpeg_file(const char *path, uint32_t *out_w, uint32_t *ou
         }
     }
     free(row);
+    row = NULL;
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
     fclose(f);
@@ -930,7 +958,12 @@ void studio_colour_open(uint32_t rgb) { (void)rgb; }
 void studio_browse(const uint8_t *link, size_t length) {
     if (!link || length == 0 || length >= 2048) return;
     char url[2048];
-    memcpy(url, link, length);
+    for (size_t i = 0; i < length; i++) {
+        uint8_t c = link[i];
+        // Reject C0/C1 control bytes (ESC, BEL, CR, LF, DEL, ST) to prevent OSC 8 terminal escape injection.
+        if (c < 0x20u || c == 0x7fu || (c >= 0x80u && c <= 0x9fu)) return;
+        url[i] = (char)c;
+    }
     url[length] = '\0';
     bool ok_https = (strncasecmp(url, "https://", 8) == 0 && url[8] != '\0' && url[8] != '/');
     bool ok_mailto = (strncasecmp(url, "mailto:", 7) == 0 && url[7] != '\0');

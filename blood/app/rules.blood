@@ -97,8 +97,8 @@ pub fn limit_entry(s: Studio, mut v: ui.View<Msg>, source: Source) {
 /// The field where the most a source may cost is typed.
 pub fn limit_field(source: str) -> str { "limit-$source" }
 
-/// What a page without an account gives is free.
-pub fn Source.costs(s: Source) -> bool { s.id != "firecrawl-open" }
+/// Free local/open sources (`firecrawl-open`, `blood-browser`) never show as paid or ask for a monthly limit.
+pub fn Source.costs(s: Source) -> bool { s.id != "firecrawl-open" && s.id != "blood-browser" }
 
 pub fn Source.spent(s: Source) -> str { "${amount(s.used, s.unit)} of ${amount(s.limit ?? 0.0, s.unit)} used this month" }
 

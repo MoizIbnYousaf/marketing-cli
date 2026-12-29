@@ -1,6 +1,6 @@
 ---
 name: audience-research
-description: "Find out who really buys, what happens on the day they start looking, what stops them, where they gather, and the exact words they use. Writes brand/audience.md with real quotes and their sources. Use for: who is this for, who even buys this, describe our ideal customer, buyer persona, what do people say about us, where do our customers hang out. For a list of companies to write to, see lead-generation. For what to say to them, see positioning-angles."
+description: "Discover who buys, what triggers their search, where they gather, and the exact words they use; writes brand/audience.md with sourced quotes. Answers: who is our buyer? For outbound lists, see lead-generation."
 ---
 
 # Audience research
@@ -130,7 +130,7 @@ primary_persona: <name>
 - Read `Who` aloud. Could the owner name somebody they know who fits? If everybody fits, it is too wide.
 - Is there something the owner did not know? If not, you wrote down their own guess. Read more reviews.
 
-Tell the person who buys and why now, the sentence of a customer that surprised you, and what is still a guess. Save what you learned with `mktg brand append-learning`. Hand back to `/cmo`: `positioning-angles` turns this into a message, `keyword-research` turns their words into searches, and `mktg aeo questions` can use the questions they ask.
+Tell the person who buys and why now, the sentence of a customer that surprised you, and what is still a guess. Save what you learned with `mktg brand append-learning`. Hand back to `/cmo`: `positioning-angles` turns this into a message, `seo-content` (Keyword Research Mode) turns their words into searches, and `mktg aeo questions` can use the questions they ask.
 
 ## Without the web
 

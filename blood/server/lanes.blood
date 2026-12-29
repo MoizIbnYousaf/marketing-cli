@@ -6,13 +6,13 @@
 /// which none is free waits for one. Only past a thousand of them is one refused, with a 503.
 namespace server.lanes
 
-pub struct Pools { pub yes: http.WorkerPool, pub stops: http.WorkerPool, pub folders: http.WorkerPool, pub outside: http.WorkerPool }
+pub struct Pools { pub yes: http.WorkerPool, pub stops: http.WorkerPool, pub folders: http.WorkerPool, pub outside: http.WorkerPool, pub poll: http.WorkerPool }
 
 /// A body that a worker reads.
 const LARGE: u64 = 262_144
 
 pub fn pools() -> Pools needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
-    Pools { yes: some(2)?, stops: some(4)?, folders: some(3)?, outside: some(8)? }
+    Pools { yes: some(2)?, stops: some(4)?, folders: some(3)?, outside: some(8)?, poll: some(20)? }
 }
 priv fn some(workers: u64) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1_024 }, workers })?
@@ -20,10 +20,10 @@ priv fn some(workers: u64) -> http.WorkerPool needs { std.tasks.Tasks } fails { 
 
 pub fn Pools.close(all: Pools) { all.each { p => p.close() } }
 pub fn Pools.release(move all: Pools) {
-    let Pools { yes, stops, folders, outside } = move all
-    yes.release(); stops.release(); folders.release(); outside.release()
+    let Pools { yes, stops, folders, outside, poll } = move all
+    yes.release(); stops.release(); folders.release(); outside.release(); poll.release()
 }
-priv fn Pools.each(all: Pools, what: http.WorkerPool -> ()) { what(all.yes); what(all.stops); what(all.folders); what(all.outside) }
+priv fn Pools.each(all: Pools, what: http.WorkerPool -> ()) { what(all.yes); what(all.stops); what(all.folders); what(all.outside); what(all.poll) }
 
 /// What is answered here at once goes out through [[server.wait.Room]], so [[server.wait.Lane]] stands in front.
 pub layer Lanes(app: server.routes.App, of: Pools): http.WorkerLane needs { server.routes.Here, server.wait.Room } {
@@ -32,20 +32,21 @@ pub layer Lanes(app: server.routes.App, of: Pools): http.WorkerLane needs { serv
     fn max_response_bytes() -> u64 { http.DEFAULT_WORKER_MAX_RESPONSE_BYTES }
 
     fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
-        let all = claim(of.yes, reactor_id, wake.share()) && claim(of.stops, reactor_id, wake.share()) && claim(of.folders, reactor_id, wake.share())
+        let all = claim(of.yes, reactor_id, wake.share()) && claim(of.stops, reactor_id, wake.share()) && claim(of.folders, reactor_id, wake.share()) && claim(of.poll, reactor_id, wake.share())
         if !all { wake.release(); return false }
         claim(of.outside, reactor_id, move wake)
     }
     fn release_reactor(reactor_id: u64) {
         of.each { p => provide { http.WorkerLane.FromPool(p) } { http.WorkerLane.release_reactor(reactor_id) } }
     }
-    fn in_flight() -> u64 { of.yes.in_flight() + of.stops.in_flight() + of.folders.in_flight() + of.outside.in_flight() }
+    fn in_flight() -> u64 { of.yes.in_flight() + of.stops.in_flight() + of.folders.in_flight() + of.outside.in_flight() + of.poll.in_flight() }
 
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         match app.runs(meta, req) {
             .Yes => submit(of.yes, reactor_id, conn, meta, move req, move body)
             .Folders => submit(of.folders, reactor_id, conn, meta, move req, move body)
             .Outside => submit(of.outside, reactor_id, conn, meta, move req, move body)
+            .Poll => submit(of.poll, reactor_id, conn, meta, move req, move body)
             .Stops => {
                 // Reading four pictures takes a moment, in which nobody else would be answered.
                 if req.body_bytes().len() < LARGE && server.routes.first(app, meta, req) is .Some(r) { server.wait.Room.answer(conn, r); return .Ok(()) }

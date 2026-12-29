@@ -13,3 +13,56 @@ test "only our own names, whatever stands around them" {
     for host in ["localhost", "LOCALHOST:4900", "127.0.0.1:3001", "[::1]:4900"] { assert is_ours(at, host) }
     for host in ["", "localhost.harbor.example", "localhost:4900.harbor.example", "localhost:", "harbor.example:4900", "127.0.0.1@harbor.example", "[::1]4900"] { assert !is_ours(at, host) }
 }
+
+layer Probe: http.Exchange needs { Door } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/probe", 1u32, http.RoutePolicy {})?
+    }
+    fn check_head(_meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { .Proceed }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.text(200, "person=${is_person(req)} browser=${is_browser_cookie(req)}"))
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+test "malformed Authorization never disables is_browser_cookie and is_person requires valid cookie plus same-origin fetch metadata" {
+    provide { ground.hash.CommonCrypto } {
+        let token = "test-studio-bearer-0000000000000"
+        let session = session_of(std.Redacted.new<str>(token.clone())).expose().clone()
+        provide { Door.With(At { port: 4900 }, std.Redacted.new<str>(token.clone())), Probe } {
+            let malformed = http.call_exchange(http.TestReq.post("/probe")
+                .host("127.0.0.1:4900")
+                .header("authorization", "x")
+                .header("cookie", "mktg_studio_session=$session")
+                .header("origin", "http://127.0.0.1:4900")
+                .header("sec-fetch-site", "same-origin"))
+            assert malformed.body_text()? == "person=false browser=true"
+
+            let valid_bearer = http.call_exchange(http.TestReq.post("/probe")
+                .host("127.0.0.1:4900")
+                .bearer(token)
+                .header("cookie", "mktg_studio_session=$session"))
+            assert valid_bearer.body_text()? == "person=false browser=false"
+
+            let spoofed_no_sfs = http.call_exchange(http.TestReq.post("/probe")
+                .host("127.0.0.1:4900")
+                .header("cookie", "mktg_studio_session=$session")
+                .header("origin", "http://127.0.0.1:4900"))
+            assert spoofed_no_sfs.body_text()? == "person=false browser=true"
+
+            let spoofed_no_cookie = http.call_exchange(http.TestReq.post("/probe")
+                .host("127.0.0.1:4900")
+                .header("origin", "http://127.0.0.1:4900")
+                .header("sec-fetch-site", "same-origin"))
+            assert spoofed_no_cookie.body_text()? == "person=false browser=true"
+
+            let genuine_browser = http.call_exchange(http.TestReq.post("/probe")
+                .host("127.0.0.1:4900")
+                .header("cookie", "mktg_studio_session=$session")
+                .header("origin", "http://127.0.0.1:4900")
+                .header("sec-fetch-site", "same-origin"))
+            assert genuine_browser.body_text()? == "person=true browser=true"
+        }
+    }
+}

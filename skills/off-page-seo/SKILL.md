@@ -1,6 +1,6 @@
 ---
 name: off-page-seo
-description: "Get a business listed and linked where its buyers look: Google and Apple maps, review sites, directories, app stores, \"best of\" listicle placements, guest posts and press. Checks what is there, writes every listing ready to paste, and finds sites worth asking for backlinks. Answers: where should we be listed, who could link to us, how do we raise domain authority, may we buy links? For faults on the site itself, see seo-audit. For a launch day, see startup-launcher."
+description: "Earn off-site visibility and backlinks: maps, reviews, directories, app stores, listicle placements, guest posts, and outreach with verified targets. For technical site faults, see seo-audit. For launch day, see startup-launcher."
 category: seo
 tier: nice-to-have
 reads:
@@ -92,7 +92,7 @@ A place that takes the owner's time is a move: `mktg grow propose --input`, stag
 
 - **Submit, sign up, pay or send.** The person does, after reading it.
 - **Buy links, or swap them in bulk.**
-- **Repair the site.** That is **seo-audit**. New pages in number: **seo-machine**.
+- **Repair the site.** That is **seo-audit**. New pages in number: **seo-content** (Multi-Page SEO Roadmap Mode).
 
 ## Honest caveats
 

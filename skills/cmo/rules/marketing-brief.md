@@ -1,16 +1,10 @@
----
-name: marketing-brief
-description: "Write one page that lets somebody else start: a launch brief, a one-pager for a decision, a brief for a designer or video maker, or a plan for rolling something out in steps. Marks what is known, what is assumed and what is missing, and never makes up a date or a number. Answers: could a person who was not in the room do this now? For the order and timing of a whole launch, see launch-strategy."
-allowed-tools: []
----
+# Marketing Brief (One-Page Epistemic Brief Mode)
 
-# Marketing Brief
-
-Draft structured, decision-ready marketing briefs grounded in verified brand memory and explicit evidence tags. Never invent metrics, dates, quotes, customer outcomes, or approval states.
+Draft structured, decision-ready one-page marketing briefs grounded in verified brand memory and explicit evidence tags. Never invent metrics, dates, quotes, customer outcomes, or approval states.
 
 ## Reads
 
-`mktg run marketing-brief --with-context --json` returns the filled brand files, and a `brief` when the work belongs to a `mktg grow` move the person agreed to. Then its audience, message, proof and limits are settled: take them over word for word.
+`mktg run cmo --with-context --json` returns the filled brand files, and a `brief` when the work belongs to a `mktg grow` move the person agreed to. Then its audience, message, proof and limits are settled: take them over word for word.
 
 - `brand/positioning.md`: Category, differentiators, and core narrative
 - `brand/audience.md`: Target persona, pain points, and buying context
@@ -31,7 +25,7 @@ If any fact, target metric, launch date, owner, or legal sign-off is missing, in
 
 ## Four Brief Templates
 
-**Trigger:** "write one page for the team"
+**Trigger:** "write a marketing brief", "write one page for the team", "executive one-pager", "rollout brief"
 
 Choose the smallest template that fits the decision:
 
@@ -84,7 +78,7 @@ Before returning the brief:
 
 Save approved briefs under `brand/briefs/<YYYY-MM-DD>-<slug>.md` (or return inline if requested). Link referenced assets canonically; never store expiring signed URLs.
 
-Hand back to `/cmo` with the brief and its open questions. `launch-strategy` plans the days of a launch, `creative` takes up a creative brief.
+Hand off with the brief and its open questions: `startup-launcher` plans the days and channels of a launch, `creative` takes up a creative brief.
 
 ## Anti-Patterns
 

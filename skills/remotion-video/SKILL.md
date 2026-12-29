@@ -1,6 +1,6 @@
 ---
 name: remotion-video
-description: "Make a new marketing video in code with React and Remotion from a brief: launch films, animated numbers, product demos, captions drawn into a clip. Answers: which opening should this video have, and is it ready for the full render? The official Remotion plugin has the API rules, mktg media the encoding. For joining slides or cutting clips from a recording, see video-content."
+description: "Build programmatic marketing videos in React and Remotion from a brief: launch reels, animated stats, product demos, and burned-in captions. Answers: ready for full render? For editing clips or slides, see video-content."
 category: creative
 tier: nice-to-have
 reads:

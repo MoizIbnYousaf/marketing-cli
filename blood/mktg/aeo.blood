@@ -62,8 +62,14 @@ struct Stands {
     version: i64, check: Option<str> = .None, counts: Option<Counts> = .None, you: Option<core.aeo.Standing> = .None, competitors: Vec<core.aeo.Standing> = [], engines: Vec<core.aeo.OnEngine> = []
     untracked: Vec<core.aeo.Untracked> = [], wrong: Vec<core.aeo.Wrong> = [], repeated: Option<core.aeo.Repeated> = .None, change: Option<str> = .None, fixes: Vec<str>, weekly: bool, next: core.aeo.Next
 }
-priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { ground.text.Icu } {
+priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mktg.shell.Here } {
     let next = now.next()
+    let steps = core.areas.next_steps(c.shared.cwd, mktg.place.home(), .Some("aeo"))
+    if steps.get_cloned(0) is .Some(top) {
+        if top.area != "aeo" || top.how != next.command {
+            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: top.why.clone(), command: top.how.clone(), ..next }
+        }
+    }
     let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone() }
     for f in now.fixes { if s.fixes.len() < 3 { s.fixes.push(f.name.clone()) } }
     if now.comparison is .Some(one) { s.change = .Some(one.say.clone()) }

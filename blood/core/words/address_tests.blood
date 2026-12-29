@@ -6,7 +6,7 @@ test "nothing leads from somebody else's record into this computer or this house
     ] { assert (url.clone(), is_public(url)) == (url.clone(), true) }
     for url in [
         // Every way to write a number that a browser and curl understand.
-        "https://127.0.0.1/", "https://127.1/", "https://0x7f.0.0.1/", "https://0177.0.0.1/", "https://2130706433/", "https://127.0.0.1./", "https://1%32%37.0.0.1/", "https://\u{ff11}27.0.0.1/", "https://127\u{3002}0.0.1/"
+        "https://127.0.0.1/", "https://127.1/", "https://0x7f.0.0.1/", "https://0177.0.0.1/", "https://012.0.0.1/", "https://2130706433/", "https://127.0.0.1./", "https://127.0.0.1../", "https://localhost../", "https://100.100.100.200/", "https://1%32%37.0.0.1/", "https://\u{ff11}27.0.0.1/", "https://127\u{3002}0.0.1/"
         "https://10.1/", "https://172.16.0.1/", "https://192.168.257/", "https://100.64.1.1/", "https://169.254.169.254/latest", "https://0.0.0.0/", "https://224.0.0.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/"
         "https://localhost/", "https://LOCALHOST./", "https://a.LocalHost/", "https://printer.local./", "https://nas.lan/", "https://db.internal/", "https://metadata.google.internal/", "https://metadata.goog/"
         // What is looked at has to be what is asked: curl takes the host after the @.

@@ -1,6 +1,6 @@
 ---
 name: referral-program
-description: "Get customers to bring others, and pay partners who sell for you: ask happy customers by hand first, then the reward and what you can afford, the link, the words, the rules against cheating, and the count. Answers: how do we get customers to recommend us, what should we give them, does an affiliate program make sense? For the launch itself, see launch-strategy. For what the product costs, see pricing-strategy."
+description: "Design customer referral and affiliate programs: start with a manual happy-customer pilot, set unit-economics rewards, abuse guardrails, and tracking. For launch planning, see startup-launcher. For pricing, see pricing-strategy."
 allowed-tools: []
 ---
 

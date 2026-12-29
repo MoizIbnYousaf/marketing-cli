@@ -380,8 +380,3 @@ pub fn AeoOwnershipView.pct(o: AeoOwnershipView, n: u64) -> u64 {
     let tot = o.total()
     if tot == 0 { 0 } else { std.f64.round(n.to_f64() * 100.0 / tot.to_f64()).to_u64() }
 }
-
-/// True when the engine runs as an automated peer in Studio's 7-engine roster.
-pub fn engine_is_auto(id: str, claude_auto: bool) -> bool {
-    if id == "claude" { claude_auto } else { ENGINES.any({ e => e.0 == id }) }
-}

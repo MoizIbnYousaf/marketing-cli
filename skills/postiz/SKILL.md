@@ -1,13 +1,13 @@
 ---
 name: postiz
-description: "Schedule finished posts through Postiz, hosted or self-hosted, on 30+ channels: LinkedIn pages, Reddit, TikTok, Pinterest, Instagram, YouTube, Discord. Use when they name Postiz, or want a channel nothing else here reaches. Answers: is this post complete for its channel and safe to schedule? For X threads, see typefully. For planning a campaign, or posting without a service, see social-campaign."
+description: "Schedule finished posts across 30+ channels via hosted or self-hosted Postiz (LinkedIn pages, Reddit, TikTok, Instagram, YouTube, Discord). Answers: complete and safe to schedule? For full campaigns or Typefully, see social-campaign."
 category: distribution
 tier: must-have
 layer: distribution
 reads:
   - brand/voice-profile.md
 depends-on:
-  - content-atomizer
+  - social-campaign
 env_vars:
   - POSTIZ_API_KEY
   - POSTIZ_API_BASE
@@ -21,9 +21,9 @@ allowed-tools:
 
 Postiz posts to the accounts the person connected there. You bring finished words, the right account and a time they approved. Two things cannot be taken back: a post in the wrong account, and the same post twice. The steps below exist for these two.
 
-**Is Postiz the way?** When they did not name it and `mktg accounts --json` lists an account for the platform, use `mktg publish --adapter direct` instead: it needs no service, and `social-campaign` has the steps. X threads belong to `typefully`.
+**Is Postiz the way?** When they did not name it and `mktg accounts --json` lists an account for the platform, use `mktg publish --adapter direct` instead: it needs no service, and `social-campaign` has the steps. X threads via Typefully also live in `social-campaign`.
 
-**Are the words finished?** Post them as they are. A long text that still has to become posts goes to `content-atomizer` first. When `brand/voice-profile.md` is there and a post clearly breaks it, or it is too long for the platform, say so and let them decide. Do not rewrite it here: the words they approved are the words that go out.
+**Are the words finished?** Post them as they are. A long text that still has to become posts goes to `social-campaign` (Atomize Long-Form Content) first. When `brand/voice-profile.md` is there and a post clearly breaks it, or it is too long for the platform, say so and let them decide. Do not rewrite it here: the words they approved are the words that go out.
 
 ## 1. See what is connected
 

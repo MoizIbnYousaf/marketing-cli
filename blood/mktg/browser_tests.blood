@@ -94,7 +94,7 @@ test "mktg browser check-update and doctor report upstream updates online and sk
     }
 }
 
-test "mktg browser update --latest verifies SHA-256 when published, warns + checks --version when absent, and refuses broken binaries" {
+test "mktg browser update --latest enforces SHA-256, refuses missing/tampered checksums, and checks reported version" {
     provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, std.sys.FsSys, mktg.inside.Files, core.Stock.None, core.calls.Kept } {
         let target = core.blood_browser_install.host_target() ?? .MacosArm64
         assert target.id() != ""
@@ -111,6 +111,11 @@ test "mktg browser update --latest verifies SHA-256 when published, warns + chec
 
         let script_bad = "#!/bin/sh\nexit 1\n"
         let gz_bad = std.compress.gzip.compress(std.bytes.of_str(script_bad))
+        let sha_bad = ground.hash.sha256(gz_bad)
+
+        let script_wrong_ver = "#!/bin/sh\nif [ \"$$1\" = \"--version\" ]; then echo 'blood-browser 0.9.9'; exit 0; fi\nexit 0\n"
+        let gz_wrong = std.compress.gzip.compress(std.bytes.of_str(script_wrong_ver))
+        let sha_wrong = ground.hash.sha256(gz_wrong)
 
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin")])?), mktg.place.At(.None, "$home/mktg", "", "") } {
             // 1. With SHA256SUMS.txt published: verifies SHA-256 and installs atomically with verifiedSha256: true.
@@ -133,31 +138,48 @@ test "mktg browser update --latest verifies SHA-256 when published, warns + chec
                 }
             }
 
-            // 2. Without checksum asset: warns explicitly, checks --version, and installs atomically with verifiedSha256: false.
+            // 2. Without a published SHA-256 checksum: refused with UNVERIFIED_BINARY before downloading or executing.
             let routes_unverified: Vec<StubHit> = [
                 StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.1", target.asset(), .None, .None) }
-                StubHit { url_part: target.asset(), status: 200, body: gz_021 }
+                StubHit { url_part: target.asset(), status: 200, body: gz_021.clone() }
             ]
             provide { StubGitHub.Routes(routes_unverified) } {
                 provide { Line.StubGitHub } {
-                    let done = run(make_call(home, ["update"], ["--latest"], false))?
-                    let v = ground.js.parse(done.json)?
-                    assert core.shape.said(v, "version") == "0.2.1" && !core.shape.yes(v, "verifiedSha256")
-                    assert core.shape.said(v, "warning").contains("did not publish a SHA-256 checksum")
-                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.1")
+                    let dry = run(make_call(home, ["update"], ["--latest"], true))?
+                    let dv = ground.js.parse(dry.json)?
+                    assert core.shape.yes(dv, "dryRun") && !core.shape.yes(dv, "verifiedSha256")
+
+                    let refused = try run(make_call(home, ["update"], ["--latest"], false))
+                    assert refused is .Err(r) && r.code == "UNVERIFIED_BINARY"
+                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.0")
                 }
             }
 
-            // 3. Broken binary failing --version is refused BEFORE renaming and leaves v0.2.1 untouched.
-            let routes_broken: Vec<StubHit> = [
-                StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.2", target.asset(), .None, .None) }
-                StubHit { url_part: target.asset(), status: 200, body: gz_bad }
+            // 3. Tampered archive (SHA-256 mismatch) is refused before inflating or executing.
+            let routes_tampered: Vec<StubHit> = [
+                StubHit { url_part: "/releases/latest", status: 200, body: release_json("v0.2.1", target.asset(), .Some(sha_020.clone()), .None) }
+                StubHit { url_part: target.asset(), status: 200, body: gz_021 }
             ]
-            provide { StubGitHub.Routes(routes_broken) } {
+            provide { StubGitHub.Routes(routes_tampered) } {
                 provide { Line.StubGitHub } {
-                    let failed = try run(make_call(home, ["update"], ["--latest"], false))
-                    assert failed is .Err(r) && r.code == "CORRUPT_ARCHIVE"
-                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.1")
+                    let tampered = try run(make_call(home, ["update"], ["--latest"], false))
+                    assert tampered is .Err(_)
+                    assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.0")
+                }
+            }
+
+            // 4. Verified archive whose binary fails --version or reports a mismatched version is refused BEFORE renaming.
+            for (tag, body, sha) in [("v0.2.2", gz_bad, sha_bad), ("v0.2.3", gz_wrong, sha_wrong)] {
+                let routes_broken: Vec<StubHit> = [
+                    StubHit { url_part: "/releases/latest", status: 200, body: release_json(tag, target.asset(), .Some(sha.clone()), .None) }
+                    StubHit { url_part: target.asset(), status: 200, body: body.clone() }
+                ]
+                provide { StubGitHub.Routes(routes_broken) } {
+                    provide { Line.StubGitHub } {
+                        let failed = try run(make_call(home, ["update"], ["--latest"], false))
+                        assert failed is .Err(r) && r.code == "CORRUPT_ARCHIVE"
+                        assert core.blood_browser_install.doctor_status(home).installed_version == .Some("0.2.0")
+                    }
                 }
             }
         }

@@ -22,7 +22,14 @@ test "an agent fills the table, and what is the person's alone waits for them" {
             assert said("leads.add", add, false, project).starts_with("200 ")
             assert said("leads.who", r#"{"who":"Small roasters"}"#, false, project).starts_with("200 ")
             let before = core.disk.text_or_none(file)
-            for (name, body) in [("leads.agree", "{}"), ("leads.sender", r#"{"name":"Sam Rivers","business":"Paper Tools","address":"PO Box 1, Guelph","reason":"They published it"}"#), ("leads.sent", r#"{"id":"pier.example"}"#), ("leads.delete", r#"{"rows":["pier.example"]}"#)] {
+            for (name, body) in [
+                ("leads.agree", "{}"),
+                ("leads.find", r#"{"say":"5 roasters in Ontario"}"#),
+                ("leads.fill", r#"{"limit":5}"#),
+                ("leads.sender", r#"{"name":"Sam Rivers","business":"Paper Tools","address":"PO Box 1, Guelph","reason":"They published it"}"#),
+                ("leads.sent", r#"{"id":"pier.example"}"#),
+                ("leads.delete", r#"{"rows":["pier.example"]}"#),
+            ] {
                 let answer = said(name, body, false, project, "?confirm=true")
                 std.test.assert_eq("$name: $answer", answer.starts_with("400 ") || answer.starts_with("403 "), true)
                 assert core.disk.text_or_none(file) == before

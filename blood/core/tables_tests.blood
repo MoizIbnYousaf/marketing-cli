@@ -8,7 +8,7 @@ test "the tables are made once, by whoever comes first" {
             bring_up()?
             let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('One', 'idea', 'codex', 'a', 'a')", [])?
             bring_up()?
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 15
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
             assert core.sql.rows("SELECT id FROM posts", [])?.int(0, "id") == 1
         }
     }
@@ -69,16 +69,63 @@ test "migration 015 upgrades an existing v14 database cleanly without disturbing
             let _ = core.sql.run("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES ('Existing', 'idea', 'codex', 'a', 'a')", [])?
             assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 14
 
-            // Now bring_up() upgrades v14 -> v15 cleanly.
+            // Now bring_up() upgrades v14 -> v16 cleanly.
             bring_up()?
-            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 15
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
             assert core.sql.rows("SELECT title FROM posts", [])?.text(0, "title") == "Existing"
-            // Verify all six new SEO/AEO tables exist and WAL mode is active.
-            for tbl in ["seo_audits", "seo_pages", "seo_links", "seo_ranks", "aeo_cells", "seo_research_log"] {
+            // Verify all new SEO/AEO and analytics tables exist and WAL mode is active.
+            for tbl in ["seo_audits", "seo_pages", "seo_links", "seo_ranks", "aeo_cells", "seo_research_log", "analytics_raw_readings", "analytics_day_readings"] {
                 let found = core.sql.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [.Text(tbl.clone())])?
                 assert found.rows.len() == 1
             }
             assert core.sql.rows("PRAGMA journal_mode", [])?.text(0, "journal_mode") == "wal"
+        }
+    }
+}
+
+test "migration 016 upgrades a real 0.14.0 v15 database on disk with zero data loss" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-tables-upgrade-014")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = file(tmp.path())
+        // 1. Build a real v0.14.0 (schema v15) SQLite database on disk with existing rows.
+        provide { ground.db.Db.Open(db_path.clone()) } {
+            ground.db.Db.script("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT DEFAULT (datetime('now')))")?
+            for n in 1u64..=15u64 {
+                let at = Steps.step(n)
+                assert at != 0
+                ground.db.Db.script(ground.cmem.text_at(at))?
+            }
+            let _p1 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Roast launch', 'posted', 'cmo', '2026-01-01T09:00:00Z', '2026-01-01T09:00:00Z')", [])?
+            let _p2 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (2, 'Brew guide', 'posted', 'cmo', '2026-01-02T09:00:00Z', '2026-01-02T09:00:00Z')", [])?
+            let _v1 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (1, 'bluesky', 0, 'Fresh roast', 'agent', 'sent', '2026-01-01T09:00:00Z')", [])?
+            let _v2 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (2, 'x', 0, 'Brew guide', 'agent', 'sent', '2026-01-02T09:00:00Z')", [])?
+            let _r1 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, 'bluesky', 'likes', 42.0, '2026-01-01T10:00:00Z', 1)", [])?
+            let _r2 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, 'bluesky', 'replies', 7.0, '2026-01-01T10:00:00Z', 1)", [])?
+            let _r3 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (2, 'x', 'likes', 19.0, '2026-01-02T12:00:00Z', 0)", [])?
+            let _l1 = core.sql.run("INSERT INTO learnings (headline, changes, created_at) VALUES ('Short hooks win', '[\"Keep line 1 short\"]', '2026-01-03T09:00:00Z')", [])?
+            let _b1 = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('@harbor', 'bluesky', 'followers', 820, 7, '2026-01-03T09:00:00Z')", [])?
+            assert core.sql.rows("SELECT version FROM schema_version", [])?.rows.len() == 15
+        }
+        // 2. Reopen the 0.14.0 database on the new code via Kept (runs bring_up -> v16).
+        provide { Kept(db_path.clone()), core.Live.Nobody } {
+            assert core.sql.rows("SELECT version FROM schema_version ORDER BY version", [])?.rows.len() == 16
+            // Every existing 0.14.0 row is intact.
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM posts", [])?.int(0, "n") == 2
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_versions", [])?.int(0, "n") == 2
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM learnings", [])?.int(0, "n") == 1
+            assert core.sql.rows("SELECT baseline_value FROM metric_baselines", [])?.real(0, "baseline_value") == 820.0
+            let h1 = core.readings.history(1, .Some("bluesky"), .Some("likes"))?
+            assert h1.len() == 1 && h1[0].value == 42.0 && h1[0].measured_at == "2026-01-01T10:00:00Z"
+            let h2 = core.readings.history(2, .Some("x"), .Some("likes"))?
+            assert h2.len() == 1 && h2[0].value == 19.0 && h2[0].measured_at == "2026-01-02T12:00:00Z"
+            // Appending a newer reading for post 1 keeps BOTH the original 0.14.0 row and the new row.
+            let _new = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (1, 'bluesky', 'likes', 95.0, '2026-01-02T10:00:00Z', 1)", [])?
+            let after = core.readings.history(1, .Some("bluesky"), .Some("likes"))?
+            assert after.len() == 2 && after[0].value == 42.0 && after[1].value == 95.0
+            // Re-running bring_up() is idempotent.
+            bring_up()?
+            assert core.readings.history(1, .Some("bluesky"), .Some("likes"))?.len() == 2
         }
     }
 }

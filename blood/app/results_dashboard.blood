@@ -18,6 +18,7 @@ pub struct Dashboard {
     snapshot: DashSnapshot = DashSnapshot {}
     follower_series: Vec<SeriesPoint> = []
     engagement_series: Vec<SeriesPoint> = []
+    engagement_daily_status: str = ""
     observed_metrics: Vec<str> = []
     discovery: Discovery = Discovery {}
 }
@@ -329,15 +330,23 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
 
         // Signature vertical-line density area chart.
         let series = if show_eng { dash.engagement_series } else { dash.follower_series }
+        let eng_unknown = show_eng && dash.engagement_daily_status == "not known"
         let any_positive = series.any({ p => p.value > 0.0 })
-        if (any_positive || !show_eng) && series.len() >= 2 {
+        if !eng_unknown && (any_positive || !show_eng) && series.len() >= 2 {
             density_chart(mut v, look, "audience-chart", series, inner, 180.0, !show_eng)
         } else if !show_eng && series.len() == 1 {
             first_audience(mut v, look, dash, series[0], inner)
         } else {
             v.col( "no-data", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-                words(mut v, "title", if show_eng && has_eng { "No recent activity" } else if show_eng { "No post readings yet" } else { "No audience counts yet" }, STRONG, 13.0, look.ink_2)
-                small(mut v, "note", if show_eng { "Only posts measured in Studio appear in this chart." } else { "Ask your CMO to record the current follower or subscriber count for each profile." }, look.ink_3)
+                let heading = if eng_unknown && has_eng { "Daily engagement not known" }
+                    else if show_eng && has_eng { "No recent activity" }
+                    else if show_eng { "No post readings yet" }
+                    else { "No audience counts yet" }
+                let detail = if eng_unknown && has_eng { "Daily change appears after at least two readings of a post." }
+                    else if show_eng { "Only measured changes between post readings appear in this chart." }
+                    else { "Ask your CMO to record the current follower or subscriber count for each profile." }
+                words(mut v, "title", heading, STRONG, 13.0, look.ink_2)
+                small(mut v, "note", detail, look.ink_3)
             }
         }
 
@@ -358,7 +367,7 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
                 words(mut v, "is", if show_eng { "Daily engagement" } else { "Total audience" }, TEXT, 12.0, look.ink_3)
             }
             v.space()
-            let meta = if show_eng { "Last 14 days" } else if sn.tracked_platforms > 0 { "${sn.tracked_platforms} tracked" } else { "All recorded" }
+            let meta = if eng_unknown && has_eng { "Not known" } else if show_eng { "Last 14 days" } else if sn.tracked_platforms > 0 { "${sn.tracked_platforms} tracked" } else { "All recorded" }
             words(mut v, "meta", meta, TEXT, 12.0, look.ink_3)
         }
     }

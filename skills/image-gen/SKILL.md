@@ -1,6 +1,6 @@
 ---
 name: image-gen
-description: "Make a picture that fits the brand, such as a blog header, hero image, social graphic, banner or thumbnail, and change one thing on a picture while the rest stays untouched. Answers: does this look like us, and did the edit change only what was asked? For ad concepts and briefs, see creative. For a moving picture or an AI presenter, see higgsfield-generate."
+description: "Generate on-brand still images (headers, heroes, banners, thumbnails) or edit one element while keeping the rest pixel-identical. Answers: does this fit our brand? For concepts, see creative. For AI video, see higgsfield-generate."
 reads:
   - brand/voice-profile.md
   - brand/positioning.md
@@ -26,7 +26,7 @@ You decide what the picture shows, write the instruction for the model, and look
 2. The Gemini API, when `GEMINI_API_KEY` is set.
 3. Neither: hand over the finished instruction and the size, so that the person can paste it into the tool they use. A key comes from https://aistudio.google.com/apikey. They put it in `.env.local` themselves. Never ask for it in the chat.
 
-Pictures cost money. Say how many, with which tool and about what they cost, and wait for a yes. One yes covers that number. On 23 December 2026 Gemini took about $0.05 for a 2K picture and $0.11 for 4K, with no free ones (https://ai.google.dev/gemini-api/docs/pricing).
+Pictures cost money. Check current pricing at https://ai.google.dev/gemini-api/docs/pricing (or the chosen tool's pricing page) first, say how many images, which tool, and the current estimated cost, and wait for a yes. One yes covers that number.
 
 ## Phase 1: Discovery
 
@@ -66,7 +66,7 @@ When the creative kit has a "Visual Brand Style", write its light, background, f
 
 ## Phase 3: Make it
 
-With Gemini, saved as `make.py` and run with `uv run --with google-genai --with pillow python make.py`:
+With Gemini, first look up the current supported image-generation model ID at https://ai.google.dev/gemini-api/docs/image-generation (or https://ai.google.dev/gemini-api/docs/models) and never guess a model name. Save as `make.py` and run with `uv run --with google-genai --with pillow python make.py`:
 
 ```python
 import io, os
@@ -76,7 +76,7 @@ from PIL import Image
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 answer = client.models.generate_content(
-    model="gemini-nano-banana-2.1",
+    model=os.environ["GEMINI_IMAGE_MODEL"],  # verified current model ID from https://ai.google.dev/gemini-api/docs/image-generation
     contents=["<the instruction>"],  # to work from pictures, add them: Image.open("last.png")
     config=types.GenerateContentConfig(
         response_modalities=["TEXT", "IMAGE"],
@@ -90,7 +90,7 @@ for part in answer.parts:
         print(part.text)
 ```
 
-`gemini-nano-banana-3` can leave the background transparent. `gemini-3-pro-image` costs more than twice as much and is for pictures full of detail. When a name is refused, look it up at https://ai.google.dev/gemini-api/docs/models and do not guess.
+Check the docs above for transparent-background support, higher-detail tiers, and per-resolution pricing before choosing a model. If an API call rejects a model ID, re-check https://ai.google.dev/gemini-api/docs/models instead of guessing.
 
 **Look at it before you show it,** at full size and as small as it will be used: hands, faces, letters, things that melt into each other, the empty space, the colors of the brand. Throw away what is wrong and say so. Does it claim something the brand must not claim?
 

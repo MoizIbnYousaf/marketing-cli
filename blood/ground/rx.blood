@@ -152,7 +152,14 @@ priv fn escaped(mut out: str, source: str, i: u64, in_class: bool) -> u64 {
         'v' => out.push("\\x{b}")
         '0' => out.push("\\x{0}")
         '/' => out.push("/")
-        'x' => { out.push("\\x{${source[i + 1..i + 3]}}"); return i + 3 }
+        'x' => {
+            if i + 3 <= source.len() && source.is_char_boundary(i + 1) && source.is_char_boundary(i + 3) {
+                out.push("\\x{${source[i + 1..i + 3]}}")
+                return i + 3
+            }
+            out.push("\\x")
+            return i + 1
+        }
         'u' => return code_point(mut out, source, i + 1)
         _ => {
             let next = after(source, i)
@@ -166,17 +173,29 @@ priv fn escaped(mut out: str, source: str, i: u64, in_class: bool) -> u64 {
 
 /// `\u00e9`, `\u{1f600}`, and the two halves `\ud83d\ude00` as the one letter they are.
 priv fn code_point(mut out: str, source: str, i: u64) -> u64 {
+    if i >= source.len() { out.push("\\u"); return i }
     if source.byte(i) == '{' {
-        let end = source.find_from("}", i) catch { NotFound { .. } => source.len() - 1 }
-        out.push("\\x{${source[i + 1..end]}}")
+        let end = source.find_from("}", i + 1) catch { NotFound { .. } => { out.push("\\u{"); return i + 1 } }
+        if end > i + 1 {
+            out.push("\\x{${source[i + 1..end]}}")
+            return end + 1
+        }
+        out.push("\\u{}")
         return end + 1
     }
+    if i + 4 > source.len() || !source.is_char_boundary(i) || !source.is_char_boundary(i + 4) {
+        out.push("\\u")
+        return i
+    }
     let one = hex(source, i)
-    if one >= 0xd800 && one < 0xdc00 && i + 10 <= source.len() && source[i + 4..i + 6] == "\\u" {
-        let c = 0x10000 + ((one - 0xd800) << 10) + hex(source, i + 6) - 0xdc00
-        let bytes: [u8; 3] = [(c >> 16).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8()]
-        out.push("\\x{${std.enc.hex_str(bytes)}}")
-        return i + 10
+    if one >= 0xd800 && one < 0xdc00 && i + 10 <= source.len() && source.is_char_boundary(i + 6) && source.is_char_boundary(i + 10) && source[i + 4..i + 6] == "\\u" {
+        let low = hex(source, i + 6)
+        if low >= 0xdc00 && low <= 0xdfff {
+            let c = 0x10000 + ((one - 0xd800) << 10) + (low - 0xdc00)
+            let bytes: [u8; 3] = [(c >> 16).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8()]
+            out.push("\\x{${std.enc.hex_str(bytes)}}")
+            return i + 10
+        }
     }
     out.push("\\x{${source[i..i + 4]}}")
     i + 4

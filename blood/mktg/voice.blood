@@ -128,8 +128,8 @@ priv fn say(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mkt
     let left = p.account.left
     let costs: Vec<str> = []
     let uses = core.say.commas(p.uses)
-    if p.uses > core.voice.ASK_ABOVE { costs.push("It uses about $uses characters, which is more than ${core.say.commas(core.voice.ASK_ABOVE)}.") }
-    if p.uses > left { costs.push("It uses about $uses characters and ${core.say.commas(left)} are left this month. ElevenLabs may stop halfway, or charge for more.") }
+    if p.uses > 0.0 { costs.push("It uses about $uses of ${core.say.commas(left)} ElevenLabs characters left this month.") }
+    if p.uses > left { costs.push("ElevenLabs may stop halfway, or charge for more.") }
     let replaces: Vec<str> = ["It replaces ${t.shown}." for t in targets if t.is_there]
     let warned = warnings(p.account)
     if p.paid > 0 { warned.push("${p.paid} of ${p.parts.len()} parts are paid for already and are used again.") }
@@ -143,6 +143,7 @@ priv fn say(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mkt
         about.needs_confirm = .Some(needs)
         return done(about, std.text.join(lines, "\n"), [])
     }
+    // Cached 0-character reuse spends nothing; every paid ElevenLabs call requires the person's yes.
     if costs.is_empty() && replaces.len() > 0 && !c.has("--confirm") { fail core.invalid("${std.text.join(replaces, " ")} Ask the person, then add --confirm.", ["--dry-run shows this without spending anything"]) }
     let srt: Option<str> = if targets.len() > 1 { .Some(targets[1].path.clone()) } else { .None }
     let made = if costs.is_empty() { p.made(targets[0].path, srt)? } else {

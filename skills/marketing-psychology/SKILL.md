@@ -1,6 +1,6 @@
 ---
 name: marketing-psychology
-description: "Find out why people read, nod and still do not act, and change the two or three things that hold them back: doubt, effort, fear of a mistake, no reason to do it now. Uses what is known about how people decide, and only where it stays honest. Answers: what stops them here, and what would make it easier? For rewriting the whole text, see direct-response-copy. For how a page is built, see page-cro."
+description: "Diagnose why readers hesitate and apply honest behavioral principles to reduce friction, doubt, and inertia at key decision points. For full rewrites, see direct-response-copy. For page layout, see page-cro."
 category: knowledge
 layer: foundation
 tier: nice-to-have

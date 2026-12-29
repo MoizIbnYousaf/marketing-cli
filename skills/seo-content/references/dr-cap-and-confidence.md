@@ -34,11 +34,11 @@ Best is a measured number from Ahrefs, when they have it. `mktg seo links` count
 
 For software: more than 1,000 stars on GitHub adds 5, more than 10,000 adds 10. When the two columns disagree, take the lower row. With no data use 10: a guess that is too low wastes less work than one that is too high.
 
-Working with `seo-machine` too? Save it as `domain_rating_estimate` in `.seo/config.json`, where that skill reads it.
+Using Multi-Page SEO Roadmap Mode (`docs/seo-machine.md`) too? Save it as `domain_rating_estimate` in `.seo/config.json`, where `seo-content` reads it.
 
 ## How sure is the number?
 
-Each line in the plan has one of these under Confidence. `seo-machine` and `seo-content` read it.
+Each line in the plan has one of these under Confidence. `seo-content` reads it for both single articles and multi-page roadmaps.
 
 | Label | When |
 |---|---|

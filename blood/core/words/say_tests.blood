@@ -7,3 +7,17 @@ test "text ends with one full stop, in any alphabet" {
     ] { std.test.assert_eq(sentence(given), sentence(given), want) }
     for (given, want) in [("more cafes.", "more cafes"), ("more cafes", "more cafes"), ("\u{304a}\u{8336}\u{3002}", "\u{304a}\u{8336}"), ("why?", "why?")] { std.test.assert_eq(given, going_on(given), want) }
 }
+
+test "one_line handles limit < 3 without u64 underflow and numbers.with_digits handles huge scales without u64 overflow" {
+    assert one_line("USA", 2) == "US"
+    assert one_line("USA", 0) == ""
+    assert one_line("USA", 3) == "USA"
+    assert one_line("United States", 3) == "Uni"
+    assert one_line("United States", 6) == "Uni..."
+    // Repeated "hundred" or "billion" must saturate safely instead of trapping on u64 overflow.
+    let spelled = core.numbers.spelled()
+    let huge = core.numbers.with_digits("hundred hundred hundred hundred hundred hundred hundred hundred hundred hundred hundred", 2, spelled)
+    assert !huge.is_empty()
+    let huge_b = core.numbers.with_digits("nine billion billion billion", 2, spelled)
+    assert !huge_b.is_empty()
+}

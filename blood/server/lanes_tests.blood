@@ -30,7 +30,7 @@ priv fn dial(port: u16, method: str, path: str, body: str) -> std.os.Fd needs { 
     let c = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
     errdefer std.sys.Net.close_quiet(move c)
     let sent = if body == "" { "" } else { "Content-Type: application/json\r\n" }
-    std.sys.Net.send(c, "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: mktg_studio_session=$SESSION\r\nOrigin: http://127.0.0.1:$port\r\n${sent}Connection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+    std.sys.Net.send(c, "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: mktg_studio_session=$SESSION\r\nOrigin: http://127.0.0.1:$port\r\nSec-Fetch-Site: same-origin\r\n${sent}Connection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
     c
 }
 /// The answer, and how long it took in milliseconds.

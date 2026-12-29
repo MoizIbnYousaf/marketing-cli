@@ -53,12 +53,13 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
     let setup = core.start.step(root, home)
     let runs = core.runs.summary(root, { _ => true })?
 
+    let steps = core.areas.next_steps(root, home)
     let a = Answer {
         project: core.start.name(root), brand: Map.new(), skills: installed(r, home)
         brand_summary: Files { populated: p.count({ f => f.filled() }), template: p.count({ f => f.blank }), missing: p.count({ f => !f.exists }), stale: p.count({ f => f.freshness() == .Stale }) }
         integrations: Map.new(), integrations_summary: Keys {}, brand_attention: []
         content: content(core.assess.content(root)), recent_activity: ground.by_name.ByName.new(), recent_activity_count: runs.len()
-        next_actions: core.sending.needs(home, root) catch { core.Refusal { .. } => ["The outbox could not be read, so a post may be stuck: mktg outbox --json"] }
+        next_actions: ["${s.ask} (${s.how})" for s in steps]
         growth, setup, health: p.health
     }
     for f in p.files {
@@ -76,9 +77,10 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.s
             last_run: s.last.at.clone(), result: s.last.result.clone(), event: if s.last.completed { "completed" } else { "loaded" }, run_count: s.count, days_since: s.last.days()
         })
     }
-    a.next(p)
     // JavaScript writes 20 for 20.0.
-    .{ json: ground.js.compact(ground.js.of(a)), display: .Some(shown(a, p, c.shared)), help: a.help() }
+    let help: Vec<str> = [s.how.clone() for s in steps]
+    if help.is_empty() { help.push("mktg --json") }
+    .{ json: ground.js.compact(ground.js.of(a)), display: .Some(shown(a, p, c.shared)), help }
 }
 
 pub fn installed(r: core.skills.Registry, home: str) -> Skills needs { mktg.place.Package, std.sys.Env, std.sys.Fs } {
@@ -92,36 +94,6 @@ priv fn content(move by_dir: Map<str, u64>) -> Content {
     let total: u64 = 0
     for dir in by_dir.keys_view() { total += by_dir.lookup(dir) ?? 0 }
     Content { total_files: total, by_dir }
-}
-
-/// What to do now, the most important first. What waits in the outbox is there already.
-priv fn Answer.next(mut a: Answer, p: core.assess.Project) {
-    // While the set-up goes on it comes first, and it asks for the goal itself.
-    a.next_actions.push(if a.setup.open { "Go on with the set-up. Next: ${a.setup.short} (mktg start --json)" }
-        else if a.setup.id == .Week { "Next: ${a.setup.short} (mktg start --json)" }
-        else { "${a.growth.say} (mktg grow --json)" })
-    if p.health == .NeedsSetup { return }
-
-    // With a goal, a move decides which blank file to fill, and when.
-    let led = a.growth.goal is .Some(_)
-    if !led {
-        for name in core.assess.FOUNDATION {
-            if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Run /${core.assess.skill_for(name)} to populate $name (still template)") }
-        }
-    }
-    if !p.as_needed { for f in p.files { if !f.exists { a.next_actions.push("Create brand/${f.file.name} - run 'mktg init' to scaffold it") } } }
-    for f in p.files { if f.freshness() == .Stale { a.next_actions.push("Refresh brand/${f.file.name} - last updated ${f.age} days ago") } }
-    if !led {
-        for name in core.assess.THEN { if p.file(name) is .Some(f) && f.blank { a.next_actions.push("Populate brand/$name (still template)") } }
-    }
-    if a.recent_activity_count == 0 && p.health == .Ready { a.next_actions.push("Brand is ready - run /cmo to start marketing execution") }
-}
-
-priv fn Answer.help(a: Answer) -> Vec<str> {
-    if a.setup.open { return ["mktg start --json", "mktg doctor --json", "mktg list --json"] }
-    let out: Vec<str> = ["mktg grow --json", "mktg plan --json", "mktg run <skill> --json", "mktg brand freshness --json"]
-    if a.brand_attention.len() > 0 { out.push("mktg context --json") }
-    out
 }
 
 const DOT: str = "\u{25cf}"

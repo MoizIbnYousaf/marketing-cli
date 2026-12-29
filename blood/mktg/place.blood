@@ -40,23 +40,65 @@ pub fn around(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     .None
 }
 
+const PACK_INDEX: str = ".pack-index"
+const SAMPLE_BYTES: u64 = 4_096
+
+/// Fast deterministic fingerprint of the embedded pack (size + head/middle/tail samples) so warm CLI runs avoid copying
+/// and SHA-256 hashing all 2 MB of `package.pack` on every startup.
+priv fn pack_id(start: u64, size: u64) -> str needs { ground.cmem.CMemory, ground.hash.CommonCrypto } {
+    let sample = std.bytes.Bytes.with_capacity(SAMPLE_BYTES * 3 + 32)
+    sample.push_u64(size)
+    if size <= SAMPLE_BYTES * 3 {
+        sample.push_bytes(ground.cmem.bytes_at(start, size))
+    } else {
+        sample.push_bytes(ground.cmem.bytes_at(start, SAMPLE_BYTES))
+        sample.push_bytes(ground.cmem.bytes_at(start + (size - SAMPLE_BYTES) / 2, SAMPLE_BYTES))
+        sample.push_bytes(ground.cmem.bytes_at(start + size - SAMPLE_BYTES, SAMPLE_BYTES))
+    }
+    ground.hash.sha256(sample.view_of())[0..16].clone()
+}
+
+/// Checks the recorded `.pack-index` sizes so warm startups skip opening the 2 MB embedded pack unless a file is missing
+/// or changed on disk.
+priv fn is_intact(there: str) -> bool needs { std.sys.Fs } {
+    let .Some(index) = core.disk.text_or_none("$there/$PACK_INDEX") else { return false }
+    let count: u64 = 0
+    for line in index.lines() {
+        if line == "" { continue }
+        let .Some(tab) = ground.text.place(line, "\t") else { return false }
+        let .Some(want) = ground.text.count(line[0..tab].clone()) else { return false }
+        let file = line[tab + 1..line.len()].clone()
+        if core.disk.size("$there/$file") != .Some(want) { return false }
+        count += 1
+    }
+    count > 0
+}
+
 /// `~/.mktg/.package/<hash>`, with every file in it. One that is missing or has another size is put there again, so it
 /// does not matter how the last one ended, or how many begin at once.
 fn own(home: str, temporary: str) -> str needs { Files, ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
-    let pack = ground.pack.open(Files.start(), Files.size())
-    assert pack is .Some(_)
-    let files = pack ?? ground.pack.empty()
-    let name = ground.hash.sha256(ground.cmem.bytes_at(Files.start(), Files.size()))[0..16].clone()
+    let (start, size) = (Files.start(), Files.size())
+    let name = pack_id(start, size)
     let trouble: Vec<str> = []
     let places: Vec<str> = if home == "" { [] } else { [std.path.join(home, ".mktg/.package")] }
     // An agent app may keep a command from writing in the home folder. Nobody else may write where this one goes then.
     if core.disk.is_own_folder(temporary) { places.push(std.path.join(temporary, "mktg-package")) }
     for above in places {
         let there = "$above/$name"
+        if is_intact(there) { return there }
+        let pack = ground.pack.open(start, size)
+        assert pack is .Some(_)
+        let files = pack ?? ground.pack.empty()
         let is_new = !core.disk.is_folder(there)
         try {
             ground.files.make_folder(above, 0o700)?
-            for file in files.names { if core.disk.size("$there/$file") != files.size(file) { ground.files.lay_out("$there/$file", files.file(file) ?? [])? } }
+            let index: Vec<str> = []
+            for file in files.names {
+                let want = files.size(file) ?? 0
+                if core.disk.size("$there/$file") != .Some(want) { ground.files.lay_out("$there/$file", files.file(file) ?? [])? }
+                index.push("$want\t$file")
+            }
+            ground.files.lay_out("$there/$PACK_INDEX", std.bytes.of_str("${std.text.join(index, "\n")}\n"))?
             if is_new { leave_one_more(above, name) }
             return there
         } catch { std.sys.IoError { kind, .. } => trouble.push("$above: ${core.disk.why(kind)}") }

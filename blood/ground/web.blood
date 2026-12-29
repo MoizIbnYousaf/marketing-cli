@@ -75,15 +75,14 @@ shareable extern service Curl {
     fn part_kind(part: u64, mime: std.ffi.CStr) -> i32 = "curl_mime_type"
 }
 
-/// C's files: one that lies in memory, for the answer, and one from the disk, for what goes out.
+/// C's files: bounded in-memory sinks for responses and headers, and one from disk for streaming uploads.
 shareable extern service MemoryFile {
-    fn open(at: u64, size: u64) -> u64 = "open_memstream"
-    /// Bounded write sink for `cut: true`, independent of OS stdio buffering.
-    fn cut_open(at: u64, size: u64) -> u64 = "ground_cut_open"
-    fn cut_fn() -> u64 = "ground_cut_fn"
-    fn fwrite_fn() -> u64 = "ground_fwrite_fn"
-    fn cut_len(handle: u64) -> u64 = "ground_cut_len"
-    fn cut_close(handle: u64) = "ground_cut_close"
+    fn cap_open(cap: u64) -> u64 = "ground_cap_open"
+    fn cap_fn() -> u64 = "ground_cap_fn"
+    fn cap_ptr(handle: u64) -> u64 = "ground_cap_ptr"
+    fn cap_len(handle: u64) -> u64 = "ground_cap_len"
+    fn cap_overflow(handle: u64) -> i32 = "ground_cap_overflow"
+    fn cap_close(handle: u64) = "ground_cap_close"
     fn from_disk(path: std.ffi.CStr, how: std.ffi.CStr) -> u64 = "fopen"
     fn go(file: u64, to: i64, from: i32) -> i32 = "fseeko"
     fn where_at(file: u64) -> i64 = "ftello"
@@ -147,21 +146,23 @@ pub enum Error {
 /// Once, before the first [[ask]] and before any other task runs: libcurl asks for that.
 pub fn start() needs { Curl } { let _ = Curl.global_init(3) }
 
+/// Maximum response headers size (256 KiB) to prevent unbounded header OOM.
+const MAX_HEADER_BYTES: u64 = 262_144
+
 pub fn ask(r: Request) -> Answer needs { ground.cmem.CMemory, Curl, MemoryFile, std.mem.Arena } fails { Error } {
     if !(r.url.starts_with("https://") || r.url.starts_with("http://")) { fail .Refused { why: "Only http and https addresses." } }
     for h in r.headers { if h.contains("\n") || h.contains("\r") { fail .Refused { why: "A header has a line end in it." } } }
     let h = Curl.init()
     defer Curl.cleanup(h)
-    // Two pairs of (address, size), one for the body and one for the headers. C writes them after
-    // the call that gets them, so they have to be C's memory: Blood may move or reuse its own.
-    let pairs = ground.cmem.CMemory.calloc(4, 8)
-    defer ground.cmem.CMemory.free(pairs)
-    let first = if r.cut { ground.cmem.CMemory.calloc(r.max_bytes + 1, 1) } else { 0 }
-    defer if first != 0 { ground.cmem.CMemory.free(first) }
-    let cut_sink = if r.cut { MemoryFile.cut_open(first, r.max_bytes) } else { 0 }
-    defer if cut_sink != 0 { MemoryFile.cut_close(cut_sink) }
-    let body_file = if r.cut { 0 } else { MemoryFile.open(pairs, pairs + 8) }
-    let head_file = MemoryFile.open(pairs + 16, pairs + 24)
+    // Bounded dynamic C buffers for both decompressed response body and response headers.
+    // Freed strictly on every exit path via defer (zero FILE* leaks, zero UAF, zero gzip-bomb OOM).
+    let body_sink = MemoryFile.cap_open(r.max_bytes)
+    if body_sink == 0 { fail .NotSent { why: "Out of memory allocating response buffer" } }
+    defer MemoryFile.cap_close(body_sink)
+    let head_sink = MemoryFile.cap_open(MAX_HEADER_BYTES)
+    if head_sink == 0 { fail .NotSent { why: "Out of memory allocating header buffer" } }
+    defer MemoryFile.cap_close(head_sink)
+
     let list: u64 = 0
     for line in r.headers { list = Curl.list_add(list, text(line)?) }
     // libcurl would name a kind of its own, and would wait for a word from the other side before a large body.
@@ -172,17 +173,17 @@ pub fn ask(r: Request) -> Answer needs { ground.cmem.CMemory, Curl, MemoryFile, 
     defer if leads != 0 { Curl.list_free(leads) }
 
     // What libcurl answers to each of these. One that it does not know is a call that is not made.
+    let cap_fn = MemoryFile.cap_fn()
     let set = [
         Curl.set_text(h, 10002, text(r.url)?), Curl.set_text(h, 10036, text(r.method)?), Curl.set_address(h, 10023, list),
         Curl.set_number(h, 99, 1), Curl.set_number(h, 155, r.timeout_ms.to_i64()), Curl.set_number(h, 52, if r.follow { 1 } else { 0 }),
         Curl.set_number(h, 68, 20), Curl.set_number(h, 30117, if r.cut { 0 } else { r.max_bytes.to_i64() }), Curl.set_text(h, 10102, c""),
-        Curl.set_address(h, 10001, if r.cut { cut_sink } else { body_file }), Curl.set_address(h, 10029, head_file)
+        Curl.set_address(h, 20011, cap_fn), Curl.set_address(h, 10001, body_sink),
+        Curl.set_address(h, 20079, cap_fn), Curl.set_address(h, 10029, head_sink)
     ].to_vec()
-    if r.cut {
-        set.push(Curl.set_address(h, 20011, MemoryFile.cut_fn()))
-        // libcurl reuses CURLOPT_WRITEFUNCTION for headers unless CURLOPT_HEADERFUNCTION is set explicitly.
-        set.push(Curl.set_address(h, 20079, MemoryFile.fwrite_fn()))
-    }
+    // Block non-HTTP(S) schemes (e.g. file://, gopher://, ftp://) on both initial requests and redirects.
+    if Curl.set_text(h, 10318, c"http,https") != 0 { set.push(Curl.set_number(h, 181, 3)) }
+    if Curl.set_text(h, 10319, c"http,https") != 0 { set.push(Curl.set_number(h, 182, 3)) }
     // A call to this computer carries Studio's token. It goes to no proxy, whatever the shell says.
     if ground.rx.of(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)", "i").test(r.url) { set.push(Curl.set_text(h, 10177, c"*")) }
     if leads != 0 { set.push(Curl.set_address(h, 10203, leads)) }
@@ -217,24 +218,25 @@ pub fn ask(r: Request) -> Answer needs { ground.cmem.CMemory, Curl, MemoryFile, 
 
     let refused = [c for c in set if c != 0]
     let code = refused.get_cloned(0) ?? Curl.perform(h)
-    // 23: there was no more room in the memory it writes to.
-    let is_full = r.cut && code == 23
-    let came = if r.cut { MemoryFile.cut_len(cut_sink) } else { std.num.max(0, MemoryFile.where_at(body_file)).to_u64() }
-    if body_file != 0 { let _ = MemoryFile.close(body_file) }
-    let _ = MemoryFile.close(head_file)
-    let body = if r.cut { ground.cmem.bytes_at(first, came) } else { ground.cmem.bytes_at(ground.cmem.word_at(pairs), ground.cmem.word_at(pairs + 8)) }
-    let head = std.text.from_utf8_lossy(ground.cmem.bytes_at(ground.cmem.word_at(pairs + 16), ground.cmem.word_at(pairs + 24)))
-    ground.cmem.CMemory.free(ground.cmem.word_at(pairs))
-    ground.cmem.CMemory.free(ground.cmem.word_at(pairs + 16))
-    let word = ground.cmem.CMemory.calloc(1, 8)
+    let body_over = MemoryFile.cap_overflow(body_sink) != 0
+    let head_over = MemoryFile.cap_overflow(head_sink) != 0
+    // 23 (CURLE_WRITE_ERROR) when body_sink hit r.max_bytes under `cut: true` is an intentional truncation.
+    let is_full = r.cut && code == 23 && body_over && !head_over
+    let body_len = MemoryFile.cap_len(body_sink)
+    let body = if body_len > 0 { ground.cmem.bytes_at(MemoryFile.cap_ptr(body_sink), body_len) } else { [] }
+    let head_len = MemoryFile.cap_len(head_sink)
+    let head = if head_len > 0 { std.text.from_utf8_lossy(ground.cmem.bytes_at(MemoryFile.cap_ptr(head_sink), head_len)) } else { "" }
+    let word = ground.cmem.CMemory.calloc(2, 8)
     defer ground.cmem.CMemory.free(word)
     if code != 0 && !is_full {
+        if code == 63 || (code == 23 && (body_over || head_over)) { fail Error.TooLarge }
         let why = ground.cmem.text_at(Curl.why(code))
-        // CURLINFO_PRETRANSFER_TIME_T: when the first byte could go out, or 0 when it never came to that.
-        // The count of bytes sent will not do: libcurl 8.7 leaves it at 0 when the time runs out.
-        let _ = Curl.info(h, 0x600035, word)
-        if ground.cmem.word_at(word) == 0 { fail Error.NotSent { why } }
-        if code == 63 { fail Error.TooLarge }
+        // CURLINFO_PRETRANSFER_TIME_T (0x600035) and CURLINFO_REQUEST_SIZE (0x20000c):
+        // ONLY classify as NotSent when BOTH queries succeed AND report 0, and code is not a post-transfer error.
+        let rc_pre = Curl.info(h, 0x600035, word)
+        let rc_req = Curl.info(h, 0x20000c, word + 8)
+        let never_sent = rc_pre == 0 && ground.cmem.word_at(word) == 0 && rc_req == 0 && ground.cmem.word_at(word + 8) == 0 && code != 18 && code != 56
+        if never_sent { fail Error.NotSent { why } }
         fail Error.NoAnswer { why, timeout: code == 28 }
     }
     // CURLINFO_STARTTRANSFER_TIME_T, in millionths of a second.

@@ -84,7 +84,25 @@ pub fn Runner.leaves(r: Runner, t: Tool, kind: core.gate.Kind, a: Asked, args: [
     let parts: Map<str, str> = Map.new()
     parts.insert("request", "$method ${core.shape.said(request, "url")}")
     let body = core.shape.child(request, "body")
-    for name in core.shape.names(body) { parts.insert("with $name", in_text(core.shape.child(body, name))) }
+    match body {
+        .Object { .. } => {
+            for name in core.shape.names(body) { parts.insert("with $name", in_text(core.shape.child(body, name))) }
+        }
+        .List { items } => {
+            let list = items.view_of()
+            for idx in 0..list.len() {
+                let item = list[idx]
+                if item is .Object { .. } {
+                    for name in core.shape.names(item) { parts.insert("with [$idx].$name", in_text(core.shape.child(item, name))) }
+                } else {
+                    parts.insert("with [$idx]", in_text(item))
+                }
+            }
+            if list.is_empty() { parts.insert("with body", "[]") }
+        }
+        .Null => ()
+        other => parts.insert("with body", in_text(other))
+    }
     // A broadcast stands at Resend already, and the command names only its id.
     if t.name == "resend" && kind == .Sends && a.words.get_cloned(0) == .Some("broadcasts") {
         let it = r.read(t, ["broadcasts", "get", a.words.get_cloned(2) ?? ""])
@@ -97,9 +115,16 @@ pub fn Runner.leaves(r: Runner, t: Tool, kind: core.gate.Kind, a: Asked, args: [
 }
 
 /// Why this may not go to whoever it names: they asked to be left alone. A broadcast names nobody: its list and who left it
-/// are kept at Resend.
+/// are kept at Resend. Covers single-object bodies (`to`, `cc`, `bcc`, `email`) and JSON array batch bodies (`[i].to`, etc.).
 pub fn who_said_no(root: str, l: core.yes.Leaving) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
-    core.left_alone.no_from(root, [l.parts.lookup("with $name") ?? "" for name in ["to", "cc", "bcc"]])
+    let fields: Vec<str> = []
+    l.parts.for_each({ k, v =>
+        if k == "with to" || k == "with cc" || k == "with bcc" || k == "with email"
+            || k.ends_with(".to") || k.ends_with(".cc") || k.ends_with(".bcc") || k.ends_with(".email") {
+            fields.push(v.clone())
+        }
+    })
+    core.left_alone.no_from(root, fields)
 }
 
 priv fn in_text(v: std.json.Value) -> str { v.as_str() ?? ground.js.compact(v) }

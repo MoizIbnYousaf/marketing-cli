@@ -570,39 +570,65 @@ void ground_icu_close_letters(uint64_t letters) {
 #endif
 }
 
-// Bounded curl write callback for `cut: true`: copies up to `cap` bytes deterministically across macOS and glibc/musl.
+// Bounded dynamic curl write sink: grows lazily up to `cap` bytes, preventing both gzip-bomb OOM and
+// open_memstream FILE* UAF/leaks on early error.
 typedef struct {
     uint8_t *buf;
     uint64_t cap;
+    uint64_t alloc;
     uint64_t len;
-} GroundCut;
+    int overflowed;
+} GroundCap;
 
-static size_t ground_cut_cb(const char *ptr, size_t size, size_t nmemb, void *userdata) {
-    GroundCut *c = (GroundCut *)userdata;
+static size_t ground_cap_cb(const char *ptr, size_t size, size_t nmemb, void *userdata) {
+    GroundCap *c = (GroundCap *)userdata;
+    if (!c) return 0;
+    if (size != 0 && nmemb > SIZE_MAX / size) { c->overflowed = 1; return 0; }
     size_t total = size * nmemb;
-    if (!c || total == 0) return 0;
+    if (total == 0) return 0;
     uint64_t room = c->len < c->cap ? (c->cap - c->len) : 0;
     uint64_t take = (uint64_t)total < room ? (uint64_t)total : room;
     if (take > 0) {
+        uint64_t need = c->len + take;
+        if (need > c->alloc) {
+            uint64_t next = c->alloc ? c->alloc : 4096u;
+            while (next < need) {
+                if (next >= c->cap) { next = c->cap; break; }
+                next = next > c->cap / 2u ? c->cap : next * 2u;
+            }
+            if (next < need) next = need;
+            uint8_t *grown = (uint8_t *)realloc(c->buf, (size_t)next);
+            if (!grown) { c->overflowed = 1; return 0; }
+            c->buf = grown;
+            c->alloc = next;
+        }
         memcpy(c->buf + c->len, ptr, (size_t)take);
         c->len += take;
     }
-    return take < (uint64_t)total ? 0 : total;
+    if (take < (uint64_t)total) {
+        c->overflowed = 1;
+        return 0;
+    }
+    return total;
 }
 
-uint64_t ground_cut_open(uint64_t buf, uint64_t cap) {
-    GroundCut *c = (GroundCut *)calloc(1, sizeof(GroundCut));
+uint64_t ground_cap_open(uint64_t cap) {
+    GroundCap *c = (GroundCap *)calloc(1, sizeof(GroundCap));
     if (!c) return 0;
-    c->buf = (uint8_t *)(uintptr_t)buf;
     c->cap = cap;
-    c->len = 0;
     return (uint64_t)(uintptr_t)c;
 }
 
-uint64_t ground_cut_fn(void) { return (uint64_t)(uintptr_t)&ground_cut_cb; }
-uint64_t ground_fwrite_fn(void) { return (uint64_t)(uintptr_t)&fwrite; }
-uint64_t ground_cut_len(uint64_t handle) { return handle ? ((GroundCut *)(uintptr_t)handle)->len : 0; }
-void ground_cut_close(uint64_t handle) { free((void *)(uintptr_t)handle); }
+uint64_t ground_cap_fn(void) { return (uint64_t)(uintptr_t)&ground_cap_cb; }
+uint64_t ground_cap_ptr(uint64_t handle) { return handle ? (uint64_t)(uintptr_t)((GroundCap *)(uintptr_t)handle)->buf : 0; }
+uint64_t ground_cap_len(uint64_t handle) { return handle ? ((GroundCap *)(uintptr_t)handle)->len : 0; }
+int32_t ground_cap_overflow(uint64_t handle) { return handle ? ((GroundCap *)(uintptr_t)handle)->overflowed : 0; }
+void ground_cap_close(uint64_t handle) {
+    if (!handle) return;
+    GroundCap *c = (GroundCap *)(uintptr_t)handle;
+    free(c->buf);
+    free(c);
+}
 
 #if defined(__linux__)
 #include <pthread.h>

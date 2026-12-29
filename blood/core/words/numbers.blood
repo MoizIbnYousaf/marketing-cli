@@ -25,20 +25,23 @@ pub fn with_digits(text: str, least: u64, spelled: ground.rx.Pattern) -> str {
     })
 }
 
+priv fn sat_add(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
+priv fn sat_mul(a: u64, b: u64) -> u64 { if b == 0 { 0 } else if a > std.u64.MAX / b { std.u64.MAX } else { a * b } }
+
 priv fn value(run: str) -> u64 {
     let total: u64 = 0
     let now: u64 = 0
     for word in std.text.ascii_lower_str(run).replace("-", " ").split(" ") {
         let w = ground.text.trim(word)
-        if place(w, SMALL) is .Some(i) { now += i }
-        else if place(w, TENS) is .Some(i) { now += (i + 2) * 10 }
-        else if w == "hundred" { now = at_least_one(now) * 100 }
+        if place(w, SMALL) is .Some(i) { now = sat_add(now, i) }
+        else if place(w, TENS) is .Some(i) { now = sat_add(now, (i + 2) * 10) }
+        else if w == "hundred" { now = sat_mul(at_least_one(now), 100) }
         else if scale(w) is .Some(by) {
-            total += at_least_one(now) * by
+            total = sat_add(total, sat_mul(at_least_one(now), by))
             now = 0
         }
     }
-    total + now
+    sat_add(total, now)
 }
 
 priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }

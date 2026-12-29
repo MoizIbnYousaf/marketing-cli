@@ -54,7 +54,8 @@ pub fn results(root: str, home: str) -> Area needs { Reads } fails { core.Refusa
     let (outs, counts, lessons): (Vec<Out>, Vec<Count>, Vec<Lesson>) = ([], [], [])
     if core.studio.ask(root, [
         "SELECT p.id, p.title, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent FROM posts p JOIN post_versions v ON v.post_id = p.id WHERE v.delivery_state = 'sent' GROUP BY p.id ORDER BY sent"
-        "SELECT * FROM post_results", "SELECT headline, created_at FROM learnings ORDER BY id DESC LIMIT 1"
+        "SELECT post_id, platform, metric, value, measured_at, auto FROM (SELECT post_id, platform, metric, value, measured_at, auto, ROW_NUMBER() OVER (PARTITION BY post_id, platform, metric ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results) WHERE rn = 1"
+        "SELECT headline, created_at FROM learnings ORDER BY id DESC LIMIT 1"
     ])? is .Some(all) {
         for i in 0..all[0].rows.len() { outs.push(Out { id: all[0].int(i, "id"), title: core.say.one_line(all[0].text(i, "title"), 80), on: core.days.of(all[0].text(i, "sent")) }) }
         for i in 0..all[1].rows.len() { counts.push(.{ post: all[1].int(i, "post_id"), metric: core.say.one_line(all[1].text(i, "metric"), 32), value: all[1].real(i, "value"), at: all[1].text(i, "measured_at") }) }

@@ -35,6 +35,9 @@ test "a video goes up only in parts that are the whole of it, in order and over 
     assert [(p.from, p.len) for p in two] == [(0, 4), (4, 2)]
     for odd in [[(0u64, 3u64), (5, 7)], [(1, 3), (4, 7)], [(4, 7), (0, 3)], [(0, 3), (3, 7)], [(0, 3), (4, 4)]] { assert parts_in(told(odd, to), 6) is .None }
     assert parts_in(told([(0, 7)], "http://up.example/1"), 6) is .None && parts_in(ground.js.or_null("{}"), 6) is .None
+    assert parts_in(told([(0, 7)], "https://169.254.169.254/latest"), 6) is .None
+    assert parts_in(told([(0, 7)], "https://012.0.0.1/upload"), 6) is .None
+    assert parts_in(told([(0, 7)], "https://127.0.0.1../upload"), 6) is .None
     assert parts_in(ground.js.or_null("{\"uploadInstructions\":[{\"firstByte\":0,\"lastByte\":1e300,\"uploadUrl\":\"$to\"}]}"), 6) is .None
 }
 
@@ -72,7 +75,7 @@ test "a file goes up before the post, and none is posted when it does not arrive
             core.calls.Desk.says(core.calls.made(201, [("x-restli-id", "urn:li:share:5")], ""))
             assert send(job) is .Out { .. }
             let asked = core.calls.Desk.asked()
-            assert asked[1].starts_with("PUT https://up.example/1 ") && asked[1].ends_with("from 0 for 100") && asked[2].contains("\"content\":{\"media\":{\"id\":\"urn:li:image:1\",\"altText\":\"A red door\"}}")
+            assert asked[1].starts_with("PUT https://up.example/1 ") && !asked[1].contains("Bearer") && asked[1].ends_with("from 0 for 100") && asked[2].contains("\"content\":{\"media\":{\"id\":\"urn:li:image:1\",\"altText\":\"A red door\"}}")
             give(200, "{\"value\":{\"uploadUrl\":\"https://up.example/1\",\"image\":\"urn:li:image:1\"}}")
             give(500, "")
             assert send(job) is .No { later: .Some(_), .. } && core.calls.Desk.asked().len() == 5

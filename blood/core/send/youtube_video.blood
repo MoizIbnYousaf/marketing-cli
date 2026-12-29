@@ -28,8 +28,26 @@ struct Note { of: str, to: str = "", last: bool = false, id: str = "" }
 priv fn note_file(key: str) -> str needs { core.Place, std.sys.Fs } {
     if core.sending.is_there(core.Place.home(), key) { "${core.sending.folder_of(core.Place.home(), key)}/upload.json" } else { "" }
 }
+/// Verifies a YouTube resumable upload URL before sending `Authorization: Bearer` + local video bytes to it.
+/// Blocks third-party redirect hijacking and private/loopback/metadata SSRF (allowing local HTTP only when `api()` is local).
+priv fn is_safe_upload_url(to: str) -> bool needs { std.sys.Env } {
+    if !core.calls.is_safe(to) { return false }
+    let .Ok(u) = (try std.url.parse(to)) else { return false }
+    if u.userinfo != "" { return false }
+    let api_url = api()
+    if ground.web.local_http(to) {
+        if !ground.web.local_http(api_url) { return false }
+        let .Ok(au) = (try std.url.parse(api_url)) else { return false }
+        return u.host == au.host && u.port == au.port
+    }
+    if !ground.web.https_url(to) || (try core.public.url(to)).is_err() { return false }
+    let host = std.text.ascii_lower_str(ground.text.without_end(u.host, "."))
+    if (try std.url.parse(api_url)) is .Ok(au) && std.text.ascii_lower_str(ground.text.without_end(au.host, ".")) == host { return true }
+    host == "youtube.googleapis.com" || host == "www.googleapis.com" || host.ends_with(".googleapis.com") || host == "upload.youtube.com"
+}
+
 priv fn sum_of(job: core.platforms.Job) -> str needs { ground.hash.CommonCrypto } {
-    let m = job.draft.media[0]
+    let .Some(m) = job.draft.media.get_cloned(0) else { return "" }
     let title = job.draft.title.clone() ?? ""
     let parts: Vec<str> = [job.account.id.clone(), job.draft.text.clone(), title, ground.js.compact(job.draft.options), m.sha256.clone(), "${m.bytes}"]
     ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.of(parts))))
@@ -40,7 +58,10 @@ priv fn note_of(job: core.platforms.Job) -> Option<Note> needs { core.steps.Send
     if file == "" { return .None }
     let .Some(text) = core.disk.text(file)? else { return .None }
     let note = ground.js.decoded<Note>(text) ?? fail core.io(file, "it is damaged")
-    if note.to != "" { core.calls.Keys.remember(note.to) }
+    if note.to != "" {
+        if !is_safe_upload_url(note.to) { fail core.io(file, "upload address is not a trusted YouTube endpoint") }
+        core.calls.Keys.remember(note.to)
+    }
     if note.of == sum_of(job) { .Some(note) } else { .None }
 }
 /// `false`: it stands nowhere, and whoever goes on has to know that.
@@ -65,7 +86,7 @@ pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent>
 const UNSURE: str = "YouTube did not say whether the whole video arrived. It may be on your channel. Look in YouTube Studio before you try again."
 
 priv fn posted(mut s: Session, job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
-    let video = job.draft.media[0].clone()
+    let .Some(video) = job.draft.media.get_cloned(0) else { return core.platforms.no("$NAME requires a video attachment.") }
     let known = note_of(job) catch { r => return .MayBeOut { detail: "$NAME: how far this upload was cannot be read (${r.message}). $UNSURE" } }
     let note = known ?? Note { of: sum_of(job) }
     if note.id == "" {
@@ -124,7 +145,7 @@ priv fn upload_address(mut s: Session, draft: core.sending.Draft) -> str needs {
         send: .Bytes { data: std.bytes.of_str(ground.js.compact(ground.js.of(what))) }
     })?
     let to = if came.done() is .Some(r) { r.header("location") ?? "" } else { "" }
-    if to == "" { fail failed(came) }
+    if to == "" || !is_safe_upload_url(to) { fail failed(came) }
     to
 }
 
@@ -172,7 +193,10 @@ priv fn in_pieces(mut s: Session, job: core.platforms.Job, mut note: Note, video
                 method: "PUT", url: note.to.clone(), send: .File { path: video.path.clone(), at, len }, timeout_ms: PIECE_MS
                 headers: with(headers, [("Content-Type", video.mime.clone()), ("Content-Range", "bytes $at-${at + len - 1}/$total")])
             }.go()
-            if is_last && (came is .NotReached { .. } || came is .NotAsked { .. }) { note.last = false }
+            if is_last && (came is .NotReached { .. } || came is .NotAsked { .. }) {
+                note.last = false
+                let _ = keep(job, note)
+            }
             came
         } else {
             core.calls.Ask { method: "PUT", url: note.to.clone(), headers: with(headers, [("Content-Range", "bytes */$total")]) }.go()
@@ -278,11 +302,12 @@ pub fn look_up(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Fo
     // Without the last piece there is no video, and the next try goes on from where this one was.
     if id == "" && !note.last { return s.told(.NotThere) }
     if id == "" {
+        let .Some(video) = job.draft.media.get_cloned(0) else { return s.told(nobody) }
         let .Ok(headers) = try s.headers(false) else { return s.told(nobody) }
-        let came = core.calls.Ask { method: "PUT", url: note.to.clone(), headers: with(headers, [("Content-Range", "bytes */${job.draft.media[0].bytes}")]) }.go()
+        let came = core.calls.Ask { method: "PUT", url: note.to.clone(), headers: with(headers, [("Content-Range", "bytes */${video.bytes}")]) }.go()
         match step_in(came, true) {
             .Done { id: there } => id = there.clone()
-            .Open { next } if next < job.draft.media[0].bytes => return s.told(.NotThere)
+            .Open { next } if next < video.bytes => return s.told(.NotThere)
             _ => return s.told(nobody)
         }
     }

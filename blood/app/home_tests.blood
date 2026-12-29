@@ -52,3 +52,29 @@ test "a chosen platform stays among the pills when its last post is gone" {
     s.only = .Some("x")
     assert s.waiting_on() == ["x", "threads"]
 }
+
+test "SaveFar preserves an existing 1/day standing limit instead of turning it off or tripling to 3/day" {
+    let s = answered([])
+    let r = rule("x", .Some("direct"))
+    r.mode = "auto"
+    r.per_day = .Some(1)
+    s.home.rules = [r]
+    // Clicking Save without touching radios or input keeps per_day == 1.
+    let cmds = ui.Cmds.new<Msg>()
+    s.on_connect(.SaveFar { platform: "x" }, mut cmds)
+    assert s.decided.len() == 1 && s.decided[0].what == .Rule { platform: "x", per_day: 1 }
+
+    // Re-selecting "Post by itself" without retyping the input MUST keep 1/day (never triple to 3/day).
+    s.decided = []
+    s.waiting = []
+    s.on_connect(.Free { platform: "x", is_free: true }, mut cmds)
+    s.on_connect(.SaveFar { platform: "x" }, mut cmds)
+    assert s.decided.len() == 1 && s.decided[0].what == .Rule { platform: "x", per_day: 1 }
+
+    // Explicitly switching to "Ask me each time" saves 0.
+    s.decided = []
+    s.waiting = []
+    s.on_connect(.Free { platform: "x", is_free: false }, mut cmds)
+    s.on_connect(.SaveFar { platform: "x" }, mut cmds)
+    assert s.decided.len() == 1 && s.decided[0].what == .Rule { platform: "x", per_day: 0 }
+}

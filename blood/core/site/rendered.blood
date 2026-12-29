@@ -77,11 +77,13 @@ pub struct RenderedAudit {
 
 priv fn is_metadata_host(host: str) -> bool {
     let h = std.text.ascii_lower_str(host.replace("[", "").replace("]", ""))
-    h.starts_with("169.254.") || h.starts_with("metadata.goog") || h.starts_with("::ffff:169.254.") || h.starts_with("::ffff:a9fe:")
+    while h.ends_with(".") { h = h[0..h.len() - 1].clone() }
+    h.starts_with("169.254.") || h == "100.100.100.200" || h == "fd00:ec2::254" || h.starts_with("metadata.goog") || h == "metadata.google.internal" || h.starts_with("::ffff:169.254.") || h.starts_with("::ffff:a9fe:") || h.starts_with("0:0:0:0:0:ffff:a9fe:")
 }
 
 priv fn is_ip_literal(host: str) -> bool {
     let clean = host.replace("[", "").replace("]", "")
+    while clean.ends_with(".") { clean = clean[0..clean.len() - 1].clone() }
     clean.contains(":") || ground.rx.of(r"^\d+(?:\.\d+){3}$", "").test(clean)
 }
 
@@ -110,13 +112,15 @@ pub fn check_render_target(url: str, own: Option<str>) -> Result<(), str> needs 
 }
 
 /// Checks whether a browser subrequest (document, script, XHR, image, redirect) may proceed under SSRF policy.
+/// Never trusts cached allow entries so DNS rebinding from public -> private/metadata is caught immediately;
+/// once a host fails validation it is permanently denied for the session.
 pub fn is_allowed_subrequest(url: str, own: Option<str>, mut cache: std.BTreeMap<str, bool>) -> bool needs { std.sys.Dns } {
     if url.starts_with("data:") || url.starts_with("blob:") || url == "about:blank" || url == "about:srcdoc" { return true }
     let .Some(u) = core.site.address.read(url) else { return false }
     let place = core.site.address.place(u)
-    if cache.get_cloned(place) is .Some(allowed) { return allowed }
+    if cache.get_cloned(place) == .Some(false) { return false }
     let ok = check_render_target(url, own) is .Ok(_)
-    cache.insert(place, ok)
+    if !ok { cache.insert(place, false) }
     ok
 }
 
@@ -418,6 +422,22 @@ priv fn handle_event(
         return
     }
     if s.session_id is .Some(sid) && sid != session { return }
+    if method == "Network.responseReceived" {
+        let resp = core.shape.child(s.params, "response")
+        let remote_ip = ground.text.trim(core.shape.said(resp, "remoteIPAddress"))
+        let resp_url = core.shape.said(resp, "url")
+        if remote_ip != "" {
+            let clean_ip = remote_ip.replace("[", "").replace("]", "")
+            if is_metadata_host(clean_ip) {
+                fail core.browser.Broken { why: "DNS rebinding blocked: connected to cloud metadata IP $clean_ip" }
+            }
+            let is_own_resp = if own is .Some(local_place) && core.site.address.read(resp_url) is .Some(u) { core.site.address.place(u) == local_place } else { false }
+            if !is_own_resp && core.public.is_private(clean_ip) {
+                fail core.browser.Broken { why: "DNS rebinding blocked: connected to private/loopback IP $clean_ip" }
+            }
+        }
+        return
+    }
     if method == "Network.loadingFinished" {
         if core.shape.number(s.params, "encodedDataLength") is .Some(n) && n > 0.0 {
             cap.transfer_bytes += n.to_u64()

@@ -80,12 +80,19 @@ priv fn put_back(home: str, id: str, not_out: Option<str>, shown: Option<Name>, 
         .None
     } })?
 }
-/// Its own account, or the newest one of that place when nobody has the post yet: the person was asked which it is.
+/// Its own account (never silently reassigned when expired), or the newest active one of that place when nobody has the post yet.
 priv fn able(all: [core.accounts.Account], p: Post) -> Option<Name> needs { std.sys.Clock } {
+    if !p.is_nobodys() {
+        for a in all {
+            if a.platform == p.platform && a.id == p.account.id && !a.has_ended() {
+                return .Some(Name { id: a.id.clone(), name: a.name.clone() })
+            }
+        }
+        return .None
+    }
     let best: Option<Name> = .None
     for a in all {
         if a.platform != p.platform || a.has_ended() { continue }
-        if best is .Some(b) && b.id == p.account.id { continue }
         best = .Some(Name { id: a.id.clone(), name: a.name.clone() })
     }
     best

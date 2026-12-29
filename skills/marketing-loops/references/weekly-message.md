@@ -4,7 +4,7 @@ One short message a week, written beforehand, to somebody who already knows the 
 
 **Do customers come back at a rhythm** (grooming, hair, cleaning, a yearly service, a refill)? Then begin with whose turn it is, below: it brings the next booking, and the one message a week goes along beside it.
 
-It suits a person who works alone and whose customers come through people. Companies that do not know them are `lead-generation`. A letter to subscribers is `newsletter`.
+It suits a person who works alone and whose customers come through people. Companies that do not know them are `lead-generation`. A letter to subscribers is `email-sequences` (Recurring Newsletter Mode).
 
 You write the messages. The rest is in `assets/weekly-message/`: a program that picks each week's message and person, the page, and two lists for the owner. Do not write your own program.
 

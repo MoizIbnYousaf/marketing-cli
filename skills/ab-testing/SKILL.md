@@ -1,6 +1,6 @@
 ---
 name: ab-testing
-description: "Plan, run, or read A/B tests, or answer a judgement call on one: is the result real, can we stop early, which version won, or is this worth testing? Covers sample size, duration, significance, hypotheses, triggered analysis, and ICE experiment backlogs. For tracking setup, see conversion-tracking. For page-level fixes, see page-cro."
+description: "Plan, run, or read A/B tests: sample size, duration, significance, hypotheses, and ICE backlogs. Answers: is this result real or worth testing? For tracking, see conversion-tracking. For page fixes, see page-cro."
 category: conversion
 tier: must-have
 reads:

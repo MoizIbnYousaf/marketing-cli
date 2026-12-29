@@ -1,6 +1,6 @@
 # What to measure, and what to call it
 
-Read this to plan tracking: which numbers, which events, which names, which links. Installing tags and finding lost conversions is the skill `conversion-tracking`. Which channel deserves the credit is `attribution`.
+Read this to plan tracking: which numbers, which events, which names, which links. Installing tags, finding lost conversions, and attributing sales across channels are handled by `conversion-tracking`.
 
 ## Start from the decision
 

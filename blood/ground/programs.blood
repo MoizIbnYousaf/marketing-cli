@@ -12,7 +12,7 @@ pub struct Ran {
     pub timed_out: bool
 }
 
-/// `posix_spawnp` ignores `PATH` inside `cmd.env`; resolve bare names against `env`'s `PATH`.
+/// `posix_spawnp` ignores `PATH` inside `cmd.env`; resolve bare names against `env`'s `PATH` (following symlinks like Homebrew/nvm/Nix).
 pub fn resolve(program: str, env: [str]) -> str needs { std.sys.Fs } {
     if program.is_empty() || program.contains("/") { return program.clone() }
     for entry in env {
@@ -20,7 +20,7 @@ pub fn resolve(program: str, env: [str]) -> str needs { std.sys.Fs } {
             for dir in path.split(":") {
                 if dir.is_empty() { continue }
                 let full = "$dir/$program"
-                if (try std.sys.Fs.stat(full)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
+                if (try std.sys.Fs.resolve(full)) is .Ok(real) && (try std.sys.Fs.stat(real)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
             }
             break
         }

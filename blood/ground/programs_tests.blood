@@ -62,3 +62,19 @@ test "what a program says on both ways is handed over, and only its last words a
         assert last_of("caf\u{e9}", 1) == "" && last_of("caf\u{e9}", 2) == "\u{e9}" && last_of("ab", 9) == "ab"
     }
 }
+
+test "resolve finds symlinked executables on PATH such as Homebrew or nvm binaries" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("prog-symlink")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cellar = "${tmp.path()}/cellar"
+        let bin = "${tmp.path()}/bin"
+        std.sys.Fs.make_dir_all(cellar)?
+        std.sys.Fs.make_dir_all(bin)?
+        let target = "$cellar/tool-real"
+        ground.files.write_whole(target, "#!/bin/sh\nexit 0\n")?
+        assert run("/bin/chmod", ["755", target.clone()], 5_000, .None).code == .Some(0)
+        std.sys.Fs.symlink(target, "$bin/tool-link")?
+        assert resolve("tool-link", ["PATH=$bin"]) == "$bin/tool-link"
+    }
+}

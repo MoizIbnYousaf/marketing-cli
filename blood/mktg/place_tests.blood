@@ -25,8 +25,8 @@ test "the skills are laid out whole, once, and again where one is missing or was
         let there = own(home, "")
         let r = core.skills.of_package(there)?
         for name in r.names { assert core.disk.is_file("$there/skills/$name/SKILL.md") }
-        assert r.names.len() > 50 && core.catalogs.shipped(there).len() > 0
-        assert core.disk.is_program("$there/skills/typefully/scripts/typefully.js") && !core.disk.is_program("$there/skills/cmo/SKILL.md")
+        assert r.names.len() >= 40 && core.catalogs.shipped(there).len() > 0
+        assert core.disk.is_program("$there/skills/social-campaign/scripts/typefully.js") && !core.disk.is_program("$there/skills/cmo/SKILL.md")
 
         let (whole, gone, cut) = ("$there/skills/cmo/SKILL.md", "$there/skills/cmo/references", "$there/skills/copy")
         let text = core.disk.text(whole)?
@@ -51,7 +51,7 @@ test "where the home folder may not be written the skills lie in the temporary o
         let (home, ours, open) = ("${tmp.path()}/home", "${tmp.path()}/ours", "${tmp.path()}/open")
         for (name, mode) in [("home", 0o500u32), ("ours", 0o700), ("open", 0o777)] { std.sys.Fs.create_dir_mode("${tmp.path()}/$name", mode)? }
         assert own(home, ours).starts_with("$ours/mktg-package/")
-        assert core.skills.of_package(own("", ours))?.names.len() > 50
+        assert core.skills.of_package(own("", ours))?.names.len() >= 40
         assert (try core.skills.of_package(own(home, open))).is_err() && core.disk.names(open)?.is_empty()
     }
 }

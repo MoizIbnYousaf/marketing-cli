@@ -146,7 +146,7 @@ pub fn Call.no_more_than(c: Call, n: u64) fails { core.Refusal } {
     fail core.invalid("Unexpected: ${std.text.join(more, " ")}", ["Put words that belong together in quotes"])
 }
 
-const LARGEST_INPUT: u64 = 65_536
+pub const LARGEST_INPUT: u64 = 65_536
 
 /// The object given with `--input`. Read what is in it with [[std.json.Value.get_view]].
 pub fn Call.input(c: Call) -> Option<std.json.Value> fails { core.Refusal } {

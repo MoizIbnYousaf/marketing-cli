@@ -1,6 +1,6 @@
 ---
 name: conversion-flow-cro
-description: "Find the step where people give up between starting and finishing: signup, checkout, booking, onboarding, trial to paid, upgrade. Counts how many reach each step, walks the way on a phone, and rewrites or removes the one that loses the most. For one page that people leave, see page-cro. For customers who cancel, see churn-prevention. For testing two versions, see ab-testing."
+description: "Find and fix drop-offs in multi-step flows: signup, checkout, booking, onboarding, trial-to-paid, and upgrades. Counts funnel steps and removes friction. For one page, see page-cro. For testing, see ab-testing."
 allowed-tools: []
 ---
 

@@ -34,7 +34,7 @@ marketing-cli-v<version>-<target>/
     mktg-radar
     mktg-radar-open
     package.json
-  skills/               # all 53 canonical skills
+  skills/               # all 43 canonical skills
   tools/clis/           # standalone zero-dependency CLIs
   skills-manifest.json
   catalogs-manifest.json

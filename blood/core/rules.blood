@@ -345,7 +345,7 @@ priv fn write_down(reading: Reading, agent: str, mut told: core.Told) -> Reading
         fail core.invalid("This post has no ${core.posts.called(reading.platform)} version", ["It has ${std.text.join(has, ", ")}"])
     }
     let at = if reading.measured_at.is_empty() { core.now() } else { reading.measured_at.clone() }
-    let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (post_id, platform, metric) DO UPDATE SET value = excluded.value, measured_at = excluded.measured_at, auto = 0",
+    let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, ?, ?, ?, 0)",
         [.Int(reading.post_id), .Text(reading.platform.clone()), .Text(reading.metric.clone()), .Real(reading.value), .Text(at.clone())])?
     core.agents.works(agent, "Measured \"${post.title}\"", .Some(reading.post_id), mut told)?
     told.tell(.ResultsChanged)
@@ -353,13 +353,15 @@ priv fn write_down(reading: Reading, agent: str, mut told: core.Told) -> Reading
     Reading { post_id: reading.post_id, platform: reading.platform.clone(), metric: reading.metric.clone(), value: reading.value, measured_at: at }
 }
 
+const CURRENT_POST_RESULTS: str = "SELECT post_id, platform, metric, value, measured_at, auto, ROW_NUMBER() OVER (PARTITION BY post_id, platform, metric ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results"
+
 pub fn results() -> Results needs { core.World } fails { core.Refusal } {
     let learned = learnings(1)?.get_cloned(0)
-    let m = core.sql.rows("SELECT metric FROM post_results GROUP BY metric ORDER BY MIN(auto), COUNT(DISTINCT post_id) DESC, MAX(measured_at) DESC, metric LIMIT 1", [])?
+    let m = core.sql.rows("WITH latest AS ($CURRENT_POST_RESULTS) SELECT metric FROM latest WHERE rn = 1 GROUP BY metric ORDER BY MIN(auto), COUNT(DISTINCT post_id) DESC, MAX(measured_at) DESC, metric LIMIT 1", [])?
     if m.rows.len() == 0 { return Results { metric: .None, rows: [], learned } }
     let metric = m.text(0, "metric")
     let how = if is_a_rate(metric) { "MAX" } else { "SUM" }
-    let r = core.sql.rows("SELECT p.id AS id, p.title AS title, $how(r.value) AS value FROM post_results r JOIN posts p ON p.id = r.post_id WHERE r.metric = ? GROUP BY p.id ORDER BY 3 DESC, p.id", [.Text(metric.clone())])?
+    let r = core.sql.rows("WITH latest AS ($CURRENT_POST_RESULTS) SELECT p.id AS id, p.title AS title, $how(r.value) AS value FROM latest r JOIN posts p ON p.id = r.post_id WHERE r.rn = 1 AND r.metric = ? GROUP BY p.id ORDER BY 3 DESC, p.id", [.Text(metric.clone())])?
     let rows: Vec<Row> = []
     for i in 0..r.rows.len() {
         rows.push(Row { post_id: r.int(i, "id"), title: r.text(i, "title"), value: match r.rows[i][2] { .Real(x) => x, .Int(n) => n.to_f64(), _ => 0.0 } })

@@ -25,7 +25,7 @@ priv fn resolve_on_path(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
     for dir in path.split(":") {
         if dir.is_empty() { continue }
         let full = "$dir/$program"
-        if (try std.sys.Fs.stat(full)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
+        if (try std.sys.Fs.resolve(full)) is .Ok(real) && (try std.sys.Fs.stat(real)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
     }
     program.clone()
 }

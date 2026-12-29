@@ -1,6 +1,6 @@
 ---
 name: openseo
-description: "Use native `mktg seo` first (CWV --render, IndexNow, metrics, competitor discovery, opportunities, cannibalization, local geo-grids, editorial HTML reports, SQLite research log, Moz v3), and connect an OpenSEO account only when the person wants hosted OAuth or shared OpenSEO project trackers. For keyword strategy, see keyword-research. For site faults, see seo-audit."
+description: "Run native mktg seo first (CWV --render, IndexNow, metrics, opportunities, cannibalization, local grids, HTML reports) and connect hosted OpenSEO only when requested. For keywords/content, see seo-content."
 category: seo
 tier: nice-to-have
 layer: strategy
@@ -54,7 +54,7 @@ Use an external OpenSEO account only when the person already keeps scheduled tra
 | Notify Bing, Yandex, Yep of updates | `mktg seo indexnow setup\|check\|submit --confirm`, free | `submit_indexnow_urls` |
 | Editorial HTML report & research log | `mktg seo report` (writes to `made/`), `mktg seo research-log` | OpenSEO shared reports |
 
-What the numbers mean for the work belongs to another skill: `keyword-research` picks searches, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles competitors, `ai-seo` handles AI answers.
+What the numbers mean for the work belongs to another skill: `seo-content` picks searches and builds pages, `seo-audit` handles faults, `off-page-seo` handles links, `competitive-intel` handles competitors, `ai-seo` handles AI answers.
 
 ## Save external OpenSEO numbers
 

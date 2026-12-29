@@ -29,16 +29,18 @@ const OVER_STDIN: str = "Send it over stdin with --input -, so that an apostroph
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
     let (root, home) = (c.shared.cwd.clone(), mktg.place.home())
-    // A person who gives nothing needs one sentence, and the agent does the rest.
+    // A person who gives nothing gets the next step from `core.areas.today`, and the agent does the rest.
     if !c.shared.json && c.words.is_empty() && (c.shared.input ?? "") == "" {
         let s = core.start.setup(root, home)
+        let top = core.areas.next_steps(root, home, .Some("setup")).get_cloned(0)
         let small = Nothing { next: s.next.clone() }
         return .{
             json: std.json.encode(small)
-            display: .Some(if s.step.open {
-                "${core.start.TELL_YOUR_AGENT}\nOr run: mktg start <your-site.com>"
+            display: .Some(if top is .Some(step) && step.area == "setup" {
+                "${step.ask}\n${step.why}\nOr run: mktg start <your-site.com>"
             } else {
-                "Paste this into any agent:\n${mktg.cmo.be_my_cmo(home)}"
+                let first = if top is .Some(step) { "Next: ${step.ask}\n" } else { "" }
+                "${first}Paste this into any agent:\n${mktg.cmo.be_my_cmo(home)}"
             })
         }
     }

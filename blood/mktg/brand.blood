@@ -222,7 +222,12 @@ priv fn delete(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.sh
         if readers.len() > 0 { fixes.push("Warning: ${readers.len()} skill(s) read this file: ${std.text.join(readers, ", ")}") }
         fail core.invalid("brand delete is destructive; pass --confirm to proceed, or --dry-run to preview", fixes)
     }
-    if !c.shared.dry { std.sys.Fs.remove("$root/brand/$name") catch { std.sys.IoError { kind, .. } => fail core.io("brand/$name", core.disk.why(kind)) } }
+    if !c.shared.dry {
+        let path = ground.inside.path(root, "brand/$name") catch { ground.inside.Outside { why } => fail core.invalid("brand/$name: $why", []) }
+        let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind, .. } => fail core.io("brand/$name", core.disk.why(kind)) }
+        if st.kind is .Symlink { fail core.invalid("Refused to delete symlink at brand/$name", []) }
+        std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => fail core.io("brand/$name", core.disk.why(kind)) }
+    }
     .{ json: std.json.encode(Deleted { deleted: "brand/$name", dependent_skills: readers, dry_run: c.shared.dry }) }
 }
 

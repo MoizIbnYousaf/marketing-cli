@@ -79,7 +79,11 @@ test "only our own names, and only with the token" {
                 let r = call(http.TestReq.get("/api/auth/bootstrap").host(here).header("sec-fetch-site", from), ui)
                 assert r.status == status && r.header("set-cookie").is_some() == (status == 200u16)
             }
-            assert (call(http.TestReq.get("/api/auth/bootstrap").host(here), ui).header("set-cookie") ?? "") == "mktg_studio_session=$SESSION; HttpOnly; SameSite=Strict; Path=/"
+            // Absent Sec-Fetch-Site or agent headers must never bootstrap a browser session cookie.
+            assert call(http.TestReq.get("/api/auth/bootstrap").host(here), ui).status == 403
+            assert call(http.TestReq.get("/api/auth/bootstrap").host(here).header("sec-fetch-site", "same-origin").bearer(TOKEN), ui).status == 403
+            assert call(http.TestReq.get("/api/auth/bootstrap").host(here).header("sec-fetch-site", "same-origin").header("x-studio-agent", "codex"), ui).status == 403
+            assert (call(http.TestReq.get("/api/auth/bootstrap").host(here).header("sec-fetch-site", "same-origin"), ui).header("set-cookie") ?? "") == "mktg_studio_session=$SESSION; HttpOnly; SameSite=Strict; Path=/"
             assert call(http.TestReq.get("/api/posts/2").host(here).bearer(TOKEN), ui).status == 404
             assert call(http.TestReq.get("/api/posts/x").host(here).bearer(TOKEN), ui).status == 400
 
@@ -152,7 +156,7 @@ test "an agent uses up no call of the person, and nobody is refused what stops a
             core.tables.bring_up()?
             let agent = http.TestReq.post("/api/toast").host("127.0.0.1:4900").bearer(TOKEN).body_json("{\"level\":\"info\",\"message\":\"Working\"}")
             let cookie = "mktg_studio_session=$SESSION"
-            let person = http.TestReq.post("/api/toast").host("127.0.0.1:4900").header("cookie", cookie).header("origin", "http://127.0.0.1:4900").body_json("{\"level\":\"info\",\"message\":\"Mine\"}")
+            let person = http.TestReq.post("/api/toast").host("127.0.0.1:4900").header("cookie", cookie).header("origin", "http://127.0.0.1:4900").header("sec-fetch-site", "same-origin").body_json("{\"level\":\"info\",\"message\":\"Mine\"}")
             for _i in 0..60 { assert call(agent.clone(), "").status == 200 }
             let over = call(agent, "")
             let wait = over.header("retry-after") ?? ""

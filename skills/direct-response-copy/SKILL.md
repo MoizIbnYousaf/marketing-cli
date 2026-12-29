@@ -1,6 +1,6 @@
 ---
 name: direct-response-copy
-description: "Write or edit the words that get somebody to act: landing pages, homepages, headlines, buttons, sales pages, one-off emails, cold emails, and the sheet for a stall or a visit. Works from proof the owner really has. Answers: why does nobody act on this text, and what should it say? For a series of emails, see email-sequences. For articles that rank, see seo-content. For how a page is built, see page-cro."
+description: "Write or edit copy that drives action: landing pages, homepages, headlines, sales pages, one-off emails, and cold emails using verified proof. For email series, see email-sequences. For search articles, see seo-content."
 category: copy-content
 tier: must-have
 reads:
@@ -145,7 +145,7 @@ Save in `marketing/campaigns/<name>/`, one file for each piece, or in the folder
 
 **It goes on a site, into a mailbox or to print only after their yes.**
 
-Next: `marketing-psychology` when people read it and still hesitate, `page-cro` for how the page is built, `creative` for the pictures, `content-atomizer` for posts from it.
+Next: `marketing-psychology` when people read it and still hesitate, `page-cro` for how the page is built, `creative` for the pictures, `social-campaign` for posts from it.
 
 ## Anti-Patterns
 

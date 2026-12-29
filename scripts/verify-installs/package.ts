@@ -118,14 +118,14 @@ const changeFiles = (profile: Profile): ReadonlyMap<string, readonly string[]> =
     writeFileSync(path, "---\nname: mine\ndescription: The user's own file.\n---\n");
     files.set(path, [path]);
   };
-  edit(at(".claude/skills/newsletter/SKILL.md"));
+  edit(at(".claude/skills/email-sequences/SKILL.md"));
   edit(at(".claude/agents/mktg-content-reviewer.md"));
-  edit(at(".agents/skills/newsletter/SKILL.md"));
+  edit(at(".agents/skills/email-sequences/SKILL.md"));
   edit(join(profile.work, "brand/voice-profile.md"));
   add(at(".claude/skills/seo-audit/my-notes.md"));
   add(at(".claude/skills/mine/SKILL.md"));
   // Antigravity's own installer replaces this folder, so what was changed in it moves aside.
-  for (const path of ["skills/newsletter/SKILL.md", "agents/mktg-content-reviewer.md"]) edit(at(`${ANTIGRAVITY}/${path}`), at(`.gemini/marketing-cli-old/${path}`));
+  for (const path of ["skills/email-sequences/SKILL.md", "agents/mktg-content-reviewer.md"]) edit(at(`${ANTIGRAVITY}/${path}`), at(`.gemini/marketing-cli-old/${path}`));
   return files;
 };
 
@@ -157,7 +157,28 @@ export const upgrade = (options: Options & { readonly from: string }, report: Re
     survive("after npm install");
 
     const early = answer(mktg(profile, "cleanup"));
-    report(check("cleanup before the plugin is there would remove nothing", Array.isArray(early.remove) && list(early.remove).length === 0, `${list(early.remove).length} listed`));
+    const earlyItems = list(early.remove);
+    const activeSkills = new Set(skillFolders(options.source.work));
+    const nonRetired = earlyItems.filter((item) => item.why !== "retired" || activeSkills.has(String(item.name)));
+    const userPaths = [...files.keys()];
+    const touchesUser = earlyItems.filter((item) => {
+      const p = String(item.path);
+      return userPaths.some((u) => u === p || u.startsWith(`${p}/`));
+    });
+    const earlyStill = earlyItems.filter((item) => existsSync(String(item.path)));
+    const earlyLost = changed();
+    const earlyInUse = list(early.inUse);
+    const earlyOk =
+      Array.isArray(early.remove) &&
+      nonRetired.length === 0 &&
+      touchesUser.length === 0 &&
+      earlyLost.length === 0 &&
+      earlyStill.length === earlyItems.length &&
+      earlyInUse.length > 0;
+    const earlyDetail = earlyOk
+      ? `${earlyItems.length} retired only, 0 active/duplicate, 0 user-modified, ${earlyInUse.length} active host folder(s) kept in use`
+      : `non-retired=${nonRetired.length}, user-touched=${touchesUser.length}, user-lost=${earlyLost.length}, removed-early=${earlyItems.length - earlyStill.length}, inUse=${earlyInUse.length}`;
+    report(check("cleanup before the plugin is there lists only retired skills", earlyOk, earlyDetail));
 
     const plugins = mktg(profile, "update", "--plugins");
     const added = list(answer(plugins).plugins);

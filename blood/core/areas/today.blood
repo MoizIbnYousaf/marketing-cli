@@ -19,7 +19,7 @@ pub struct TodayStep {
 
 const MOST: u64 = 3
 /// The goal leads, then what people see, then what feeds it.
-const ORDER: [str; 10] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors"]
+const ORDER: [str; 11] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors", "teardown"]
 
 @derive(std.Copy, std.Eq, std.Show)
 priv enum Kind { Repair, Mends, Person, Cmo }
@@ -47,6 +47,24 @@ pub fn today(areas: [Area], setup: Option<TodayStep>) -> Vec<TodayStep> {
         }
     }
     out
+}
+
+/// The one front door: at most three things to do next across the project, always ranked by [[today]].
+/// With `only: .Some(area)`, returns the step [[today]] picked for that area (or that area's ranked step, or the top
+/// project step when that area has nothing open), so every command agrees with bare `mktg` and computes no second list.
+pub fn next_steps(root: str, home: str, only: Option<str> = .None) -> Vec<TodayStep> needs { Reads } {
+    next_in(brief(root, home), only)
+}
+
+/// Selects `only`'s next step from an already-computed [[Brief]] through [[today]], avoiding a second disk read.
+pub fn next_in(b: Brief, only: Option<str> = .None) -> Vec<TodayStep> {
+    let .Some(wanted) = only else { return b.today.clone() }
+    let matched: Vec<TodayStep> = [s.clone() for s in b.today if s.area == wanted]
+    if !matched.is_empty() { return matched }
+    let found: Vec<Area> = [a.clone() for a in b.areas if a.area == wanted]
+    let scoped = today(found, .None)
+    if !scoped.is_empty() { return scoped }
+    if b.today.get_cloned(0) is .Some(top) { [top] } else { [] }
 }
 
 /// How far the set-up is, until it is done, and the other posts of the first week. `ask` is never a second question: the

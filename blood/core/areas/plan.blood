@@ -5,7 +5,7 @@ namespace core.areas
 /// Steps that ask, before anything is made.
 const ASKS: [str; 3] = ["goal", "numbers", "focus"]
 
-pub fn plan(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+pub fn plan(root: str, _home: str) -> Area needs { Reads } fails { core.Refusal } {
     let more = "mktg grow --json"
     let g = core.growth.load(root) catch { r => return .{
         area: "plan", state: .Broken, now: core.say.sentence(core.project.reason(r)), more: more.clone(), skill: "cmo"
@@ -24,8 +24,10 @@ pub fn plan(root: str, home: str) -> Area needs { Reads } fails { core.Refusal }
         next.push(AreaStep { how: more.clone(), ask: s.say.clone(), why, who: if s.who == "owner" { "person" } else { "cmo" }, begun: if is_begun { .Some(true) } else { .None } })
     }
     let ticked = core.tasks.ticked(root) catch { core.Refusal { .. } => [] }
-    for t in core.tasks.all(root, core.assess.project(root)?, core.start.step(root, home), false)? {
-        if t.category is .Execute | .Distribute && !ticked.contains(t.id) { next.push(for_cmo(t.command, "${t.action}?", t.reason)) }
+    for s in core.runs.summary(root, { r => r.completed })? {
+        if s.last.result == .Some("success") || ticked.contains("finish-${s.skill}") { continue }
+        let ended = if s.last.result == .Some("failed") { "in failure" } else { "half done" }
+        next.push(for_cmo("mktg run ${s.skill}", "Finish /${s.skill}?", "Its last run ended $ended, ${core.runs.days_text(s.last)} days ago"))
     }
 
     let numbers: Vec<AreaNumber> = []

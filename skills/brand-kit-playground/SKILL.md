@@ -1,6 +1,6 @@
 ---
 name: brand-kit-playground
-description: "Show the brand's colors, fonts, logo and voice as a page in the browser, on a website header, posts and link previews, where the person can try changes and see at once whether everything stays readable. Answers: does our look hold together before we make things with it? For writing the look down the first time, see creative. For how the brand sounds, see brand-voice."
+description: "Preview brand colors, fonts, logo, and voice in an interactive browser page (header, posts, link cards) to test contrast and cohesion before shipping. For creating the kit first, see creative. For tone, see brand-voice."
 reads:
   - brand/creative-kit.md
   - brand/voice-profile.md

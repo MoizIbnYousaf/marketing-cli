@@ -39,7 +39,7 @@ priv fn asks(m: Move, as_person: bool, dry: bool) -> http.TestReq {
     let path = if dry { "${m.path}${if m.path.contains("?") { "&" } else { "?" }}dryRun=true" } else { m.path.clone() }
     let req = (if m.method == .Put { http.TestReq.put(path) } else { http.TestReq.post(path) }).host("127.0.0.1:4900")
     if m.body != "" { req = req.body_json(m.body) }
-    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900") } else { req.bearer(TOKEN) }
+    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900").header("sec-fetch-site", "same-origin") } else { req.bearer(TOKEN) }
 }
 
 test "an agent moves nothing that is the person's, and nothing is written when it tries" {

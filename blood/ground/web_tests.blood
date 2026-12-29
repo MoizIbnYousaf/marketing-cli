@@ -7,6 +7,7 @@ priv layer TestRoutes: http.Exchange needs { std.sys.Clock } {
         b.add_stream(.Get, "/api/wait/{after}/{ms}", 3)?
         b.add_with_plan(.Post, "/api/echo", 4, .Buffer { max_bytes: .Some(26_214_400) })?
         b.add_with_plan(.Put, "/api/echo", 5, .Buffer { max_bytes: .Some(26_214_400) })?
+        b.add(.Get, "/api/redir-file", 6)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -23,6 +24,7 @@ priv layer TestRoutes: http.Exchange needs { std.sys.Clock } {
                 out.push_bytes(req.body_bytes())
                 .Reply(http.Response.bytes(200, move out))
             }
+            6 => .Reply(http.Response.text(302, "").with_header("Location", "file:///etc/passwd"))
             _ => .Reply(http.Response.text(if meta.match_status == 0 { 404 } else { meta.match_status }, "{\"error\":\"Nothing here.\"}"))
         }
     }
@@ -55,14 +57,15 @@ test "status, headers and body come back, a slow answer ends at the limit, and w
                     let large = try ask(Request { url: "$base/api/health", max_bytes: 3 })
                     let cut = (try ask(Request { url: "$base/api/health", max_bytes: 3, cut: true })).ok()
                     let short = (try ask(Request { url: "$base/api/health", max_bytes: 3_000, cut: true })).ok()
+                    let redir_file = try ask(Request { url: "$base/api/redir-file", follow: true })
                     // libcurl takes no word this long. Sent all the same, it would be a GET.
                     let refused = try ask(Request { method: "P".repeat(8_000_001), url: "$base/api/health" })
                     told.shutdown()
-                    (sent, missing, cut, short, late is .Err(.NoAnswer { timeout: true, .. }), large is .Err(.TooLarge), refused is .Err(.NotSent { .. }))
+                    (sent, missing, cut, short, late is .Err(.NoAnswer { timeout: true, .. }), large is .Err(.TooLarge), refused is .Err(.NotSent { .. }), redir_file is .Err(_))
                 }
             }
             provide { TestRoutes } { server.run() ?? () }
-            let (sent, missing, cut, short, late, large, refused) = asking.join_ok()
+            let (sent, missing, cut, short, late, large, refused, redir_blocked) = asking.join_ok()
             assert sent is .Some(a) && a.status == 201 && std.text.from_utf8_lossy(a.body) == "{\"count\":1,\"told\":0}"
             assert sent is .Some(a) && a.header("content-type") == Option.Some("application/json; charset=utf-8")
             assert missing is .Some(a) && a.status == 404
@@ -70,6 +73,7 @@ test "status, headers and body come back, a slow answer ends at the limit, and w
             assert large
             assert short is .Some(all) && cut is .Some(a) && a.status == 200 && all.body.len() > 3 && a.body == all.body.slice(0, 3)
             assert refused
+            assert redir_blocked
         }
     }
 }

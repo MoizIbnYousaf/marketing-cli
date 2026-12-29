@@ -68,7 +68,7 @@ Search results with ads, from a SERP API (DataForSEO, SerpApi) or by hand:
 | Category terms ("best X", "X software", "X near me") | The ad copy and landing pages they pay for |
 | "[their brand] alternative", "[their brand] pricing" | How they defend their own funnel |
 
-Record the ad copy and landing page for each, dated. Hand conquesting findings to **ads** and **competitor-alternatives**.
+Record the ad copy and landing page for each, dated. Hand conquesting findings to **ads** and **seo-content** (Comparison Mode).
 
 ## Build the Swipe File
 

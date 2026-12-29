@@ -168,7 +168,31 @@ test "what stands in state.json is not believed when it cannot be" {
             put(root, "$KEPT/${v.id}/state.json", bad)?
             assert kept(root, v.id) is .None
         }
+        // Legacy <bytes>-<mtime> stamp from >16 MB videos remains readable and does not lose seen state.
+        let legacy = good.replace(v.version, "20000000-1735000000000")
+        put(root, "$KEPT/${v.id}/state.json", legacy)?
+        assert kept(root, v.id) is .Some(lk) && lk.seen == .Some("20000000-1735000000000")
+        put(root, "$KEPT/${v.id}/state.json", good)?
         assert kept(root, "../../etc") is .None && path_of(root, "asset_0000000000000000") is .None && path_of(root, v.id) == .Some("content/a.html")
+    }
+}
+
+test "videos larger than 16 MB receive a valid 16-hex mark, keep seen state, and stay listed in /made" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made-big-video")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        let rel = "custom/big.mp4"
+        let full = "$root/$rel"
+        std.sys.Fs.make_dir_all("$root/custom")?
+        // Create a sparse >16 MB file (17 MB) quickly.
+        let big: Vec<u8> = Vec.filled<u8>(17_000_000, 0u8)
+        std.sys.Fs.write(full, big)?
+        let v = new(root, rel)?
+        assert ground.rx.of("^[0-9a-f]{16}$$", "").test(v.version)
+        let (k, trouble) = keep(root, v, News { seen: .Some(v.version.clone()) })
+        assert trouble is .None && kept(root, v.id) == .Some(k)
+        assert all(root).contains(rel)
     }
 }
 

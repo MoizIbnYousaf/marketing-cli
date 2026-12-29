@@ -72,7 +72,8 @@ priv fn dead_links(w: core.site.walk.Walk, faults: [core.seo.Finding], can_chang
     if n == 0 { return .None }
     let many = core.numbers.in_words(n)
     let named = core.seo.dead_link(dead[0].0, dead[0].1)
-    let rest = if n == 1 { "" } else { " ${with_capital(core.numbers.in_words(n - 1))} more ${if n == 2 { "link leads" } else { "links lead" }} nowhere too." }
+    // Use total count `n` (`many`), never `n - 1`, so every number in `why` matches the `"$n links lead nowhere"` proof.
+    let rest = if n == 1 { "" } else { " ${with_capital(many)} links on your site lead nowhere in all." }
     // An address is somebody else's text, and can be longer than a sentence.
     let why = if ground.text.units(named) + ground.text.units(rest) < 160 && may_stand(named) { "$named.$rest" } else { "${with_capital(many)} ${if n == 1 { "link on your site leads" } else { "links on your site lead" }} nowhere." }
     let ways: Vec<str> = ["${core.seo.bare(on)} to ${core.seo.bare(to)}" for (on, to) in dead]

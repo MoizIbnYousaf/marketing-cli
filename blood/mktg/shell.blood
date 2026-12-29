@@ -94,12 +94,6 @@ pub fn run(argv: [str], cwd: str) -> Next needs { mktg.studio.Computer } {
         json: !tty || std.sys.Env.var("OUTPUT_FORMAT") == .Some("json"), color: tty && (std.sys.Env.var("NO_COLOR") ?? "") == "", cwd: cwd.clone(), argv: argv.to_vec()
     }
     let t = mktg.call.typed(argv, start)
-    // While there are two programs: the shell can name the one that has the rest. Nothing was read or done by now.
-    if t.command is .Some(name) && !HERE.any({ h => h == name }) && mktg.inside.command(mktg.inside.files(), name) is .Some(_) && std.sys.Env.var_non_empty("MKTG_REST") is .Some(rest) {
-        let all: Vec<str> = [rest]
-        for a in argv { all.push(a.clone()) }
-        return .Another { argv: all, set: [] }
-    }
     answered(t) catch { r => .Say(mktg.output.refused(helped(r, t), t.shared)) }
 }
 
@@ -183,6 +177,8 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn all_input() -> str needs { std.sys.Stdio } fails { core.Refusal } {
     let given = std.bytes.Bytes.new()
-    try { while std.sys.Stdio.read_in(mut given)? > 0 {} } catch { std.sys.IoError { .. } => fail core.invalid("--input - found nothing to read", []) }
+    while (std.sys.Stdio.read_in(mut given) catch { std.sys.IoError { .. } => fail core.invalid("--input - found nothing to read", []) }) > 0 {
+        if given.len() > mktg.call.LARGEST_INPUT { fail core.invalid("--input - exceeds 64KB limit", []) }
+    }
     std.text.from_utf8_lossy(given)
 }

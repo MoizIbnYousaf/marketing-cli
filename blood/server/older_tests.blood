@@ -1,0 +1,17 @@
+namespace server.older
+
+test "snapshot actions come from core.areas.today: waiting post leads brand files, then first launch, then calm" {
+    let both = steps_of(3, 2, true)
+    assert both.len() == 2 && both[0].id == "stage-first-launch" && both[0].href == "/" && both[0].detail.contains("2 are waiting")
+    assert both[1].id == "brand-bootstrap" && both[1].href == "/brand" && both[1].detail.contains("3 are missing")
+
+    let first_only = steps_of(2, 0, true)
+    assert first_only.len() == 2 && first_only[0].id == "stage-first-launch" && first_only[0].href == "/posts"
+    assert first_only[1].id == "brand-bootstrap"
+
+    let brand_only = steps_of(1, 0, false)
+    assert brand_only.len() == 1 && brand_only[0].id == "brand-bootstrap" && brand_only[0].detail.contains("1 is missing")
+
+    let calm = steps_of(0, 0, false)
+    assert calm.len() == 1 && calm[0].id == "system-calm" && calm[0].title == "Nothing needs you today"
+}

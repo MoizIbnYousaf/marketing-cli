@@ -8,13 +8,6 @@ const CANCEL: str = "Try: mktg publish --adapter postiz --cancel <post-id> --jso
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
     let by = adapter(c)?
-    let root = c.shared.cwd.clone()
-    if c.has("--native-account") { return done(core.native.account(root, c.shared.dry)?) }
-    if c.has("--native-list-posts") { return done(core.native.queue(root)?) }
-    if c.has("--native-upsert-provider") {
-        let given = c.input()? ?? fail core.invalid("--native-upsert-provider requires --input JSON", ["Example: mktg publish --native-upsert-provider --input '{\"identifier\":\"linkedin\",\"name\":\"Acme LinkedIn\",\"profile\":\"acme\"}' --json"])
-        return done(core.native.put(root, given, c.shared.dry)?)
-    }
     if c.has("--list-adapters") {
         let all: Vec<Adapter> = []
         for r in core.publishing.ROADS { all.push(.{ name: r.id.clone(), env_var: r.key.clone(), configured: if r.key is .Some(k) { std.sys.Env.var_non_empty(k) is .Some(_) } else { true } }) }
@@ -28,10 +21,9 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
     }
     if c.has("--list-integrations") {
         return match by {
-            .Some("mktg-native") => done(core.native.connected(root))
             .Some("postiz") => done(Channels { adapter: "postiz", integrations: core.postiz_client.listed()? })
-            .Some(name) => fail unsupported(.{ flag: "--list-integrations", by: name.clone(), which: "mktg-native, postiz", attempt: "Try: mktg publish --adapter mktg-native --list-integrations --json (or --adapter postiz)" })
-            .None => fail core.invalid("--list-integrations requires --adapter <name>", ["Try: mktg publish --adapter mktg-native --list-integrations --json", "Or:  mktg publish --adapter postiz --list-integrations --json"])
+            .Some(name) => fail unsupported(.{ flag: "--list-integrations", by: name.clone(), which: "postiz", attempt: "Try: mktg publish --adapter postiz --list-integrations --json" })
+            .None => fail core.invalid("--list-integrations requires --adapter <name>", ["Try: mktg publish --adapter postiz --list-integrations --json"])
         }
     }
     campaign(c, by)?

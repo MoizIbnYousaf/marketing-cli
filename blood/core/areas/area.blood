@@ -117,6 +117,7 @@ pub fn measured(root: str, home: str) -> Vec<Area> needs { Reads } {
         core.aeo.area(root) catch { r => broken("aeo", r) }
         core.leads.area(root)
         competitors(root) catch { r => broken("competitors", r) }
+        core.teardown.area(root, home) catch { r => broken("teardown", r) }
         results(root, home) catch { r => broken("results", r) }
         accounts(root, home) catch { r => broken("accounts", r) }
     ]

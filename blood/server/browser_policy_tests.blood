@@ -98,6 +98,55 @@ test "browser cookie POST to /api/actions and legacy routes returns 403 TERMINAL
             }
             assert written()? == before_sched
 
+            // Malformed Authorization header with browser cookie MUST NOT bypass auth or disable is_browser_cookie.
+            let malformed = http.TestReq.post("/api/actions/post.approve")
+                .host("127.0.0.1:4900")
+                .header("authorization", "x")
+                .header("cookie", "mktg_studio_session=$SESSION")
+                .header("origin", "http://127.0.0.1:4900")
+                .header("sec-fetch-site", "same-origin")
+                .body_json("{\"id\":${post.id},\"rev\":${post.rev}}")
+            let malformed_res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(malformed) }
+            assert malformed_res.status == 401
+            assert written()? == before_sched
+
+            // Duplicate ?dryRun=false&dryRun=true MUST NOT bypass 403 TERMINAL_ONLY on actions or legacy routes.
+            for (path, body) in [
+                ("/api/actions/post.approve?dryRun=false&dryRun=true", "{\"id\":${post.id},\"rev\":${post.rev}}"),
+                ("/api/posts/${post.id}/approve?dryRun=false&dryRun=true", "{\"rev\":${post.rev}}"),
+                ("/api/actions/seo.local?dryRun=false&dryRun=true", "{\"action\":\"run\",\"id\":\"downtown\"}"),
+            ] {
+                let dup = http.TestReq.post(path)
+                    .host("127.0.0.1:4900")
+                    .header("cookie", "mktg_studio_session=$SESSION")
+                    .header("origin", "http://127.0.0.1:4900")
+                    .header("sec-fetch-site", "same-origin")
+                    .body_json(body)
+                let dup_res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(dup) }
+                assert dup_res.status == 403 && (dup_res.body_text() ?? "").contains("TERMINAL_ONLY")
+            }
+            // Browser cookie cannot run paid seo.local, remove local grids, edit/undo scheduled posts, or spoof notOut.
+            for (path, body) in [
+                ("/api/actions/seo.local", "{\"action\":\"run\",\"id\":\"downtown\"}"),
+                ("/api/actions/seo.local", "{\"action\":\"remove\",\"id\":\"downtown\"}"),
+                ("/api/actions/post.words", "{\"id\":${post.id},\"platform\":\"x\",\"text\":\"Tampered\",\"rev\":${post.rev}}"),
+                ("/api/actions/post.undo", "{\"id\":${post.id}}"),
+                ("/api/actions/post.skip", "{\"id\":${post.id},\"notOut\":{\"x\":\"2027-01-10T09:00:00Z\"}}"),
+                ("/api/posts/${post.id}/edit", "{\"platform\":\"x\",\"text\":\"Tampered\",\"rev\":${post.rev}}"),
+                ("/api/posts/${post.id}/undo", ""),
+                ("/api/posts/${post.id}/skip", "{\"notOut\":{\"x\":\"2027-01-10T09:00:00Z\"}}"),
+            ] {
+                let req = http.TestReq.post(path)
+                    .host("127.0.0.1:4900")
+                    .header("cookie", "mktg_studio_session=$SESSION")
+                    .header("origin", "http://127.0.0.1:4900")
+                    .header("sec-fetch-site", "same-origin")
+                if body != "" { req = req.body_json(body) }
+                let res = provide { server.near.Near.Nobody, server.browser.Host.TerminalOnly, std.sys.Env.Fixed(server.settings.around()), Inline(server.routes.App { table: server.table.read(), screens: project.clone() }.with_runs()) } { http.call_exchange(req) }
+                assert res.status == 403 && (res.body_text() ?? "").contains("TERMINAL_ONLY")
+            }
+            assert written()? == before_sched
+
             // Embedded static web assets are served cleanly via /ui/* with exact MIME types.
             let dom_js = call(http.TestReq.get("/ui/blood-dom.min.js").host("127.0.0.1:4900"), project)
             assert dom_js.status == 200

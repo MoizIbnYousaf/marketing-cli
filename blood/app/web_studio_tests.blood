@@ -187,3 +187,70 @@ test "BrowserSession.open on non-Home routes calls arrive() and queues page asks
         assert acc_sess.studio.asks.contains(Ask.Accounts)
     }
 }
+
+test "render_ssr_document escapes XSS payloads in path and blood-browser is never marked as paid" {
+    let html = render_ssr_document("s1", "/posts/1\"><script>alert(1)</script>", "<p>ok</p>", false)
+    assert !html.contains("<script>alert(1)</script>")
+    assert html.contains("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;")
+
+    // Free local sources must never appear as paid on /rules or /sources.
+    let free_bb = Source { id: "blood-browser", name: "Blood Browser", unit: "usd", ready: Readiness { ok: true }, limit: .None, used: 0.0 }
+    let free_fc = Source { id: "firecrawl-open", name: "Firecrawl Open", unit: "credits", ready: Readiness { ok: true }, limit: .None, used: 0.0 }
+    let paid_dfs = Source { id: "dataforseo", name: "DataForSEO", unit: "usd", ready: Readiness { ok: true }, limit: .Some(5.0), used: 0.0 }
+    assert !free_bb.costs() && !free_fc.costs() && paid_dfs.costs()
+}
+
+test "BrowserSession suppresses duplicate CtrlClick immediately following StageUp on the same button" {
+    provide { std.sys.Host } {
+        let env = server.browser.Env { project: "/tmp/synth-project", port: 3001u16, native_open: false, said_now: 0u64 }
+        let sess = BrowserSession.open("s-click", env, "/rules", 1200.0, 800.0, .LockedDay, 1_000u64)
+        sess.studio.home.project = Project { name: "Acme Studio", root: .None, awake: [] }
+        sess.studio.home.has_rules = true
+        let r = Rule { platform: "x", adapter: .Some("direct"), sends: "by-itself", mode: "ask" }
+        sess.studio.home.rules = [r]
+        sess.studio.lay_out()
+        let _ = step_web_frame(mut sess.scene, sess.studio, mut sess.shell, sess.metrics)
+        let v0 = web.View.new<WebMsg>()
+        paint_frame_to_view(mut sess.shell, mut sess.scene, sess.metrics, sess.studio.look, sess.img_urls, WebPortals {}, mut v0)
+        sess.live.ops.clear()
+        sess.live.rec.mount(move v0, mut sess.live.ops)
+
+        let hit_cap = std.num.max<u64>(std.num.max<u64>(sess.scene.slab.v.decl.len(), sess.scene.slab.shown.ghost_cap), 64u64)
+        let mirror = ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(hit_cap), runs: [], quads: [] }
+        sess.scene.project_controls(mut mirror)
+        // Find a visible button hit rect and its bound CtrlClick slot along with StageDown/StageUp.
+        let down_slot: Option<u32> = .None
+        let up_slot: Option<u32> = .None
+        let btn_slot: Option<u32> = .None
+        let (btn_cx, btn_cy): (i32, i32) = (0i32, 0i32)
+        for sl in 0u32..500u32 {
+            let .Some((msg, _)) = sess.live.rec.binding_at(sl) else { continue }
+            match msg {
+                .StageDown => down_slot = .Some(sl)
+                .StageUp => up_slot = .Some(sl)
+                .CtrlClick { id, cx, cy } => {
+                    if btn_slot.is_none() && cy > 120i32 {
+                        for hit in mirror.hits {
+                            if hit.id.bits == id {
+                                btn_slot = .Some(sl); btn_cx = cx; btn_cy = cy
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let .Some(ds) = down_slot else { assert false; return }
+        let .Some(us) = up_slot else { assert false; return }
+        let .Some(bs) = btn_slot else { assert false; return }
+        let ptr_payload = "$btn_cx,$btn_cy,0,1,0,0,0,0"
+        // Simulate real browser click sequence: StageDown -> StageUp -> CtrlClick.
+        sess.apply_event(BrowserEventIn { sid: "s-click", kind: "slot", slot: ds, payload: ptr_payload.clone() }, 10_000_000u64)
+        sess.apply_event(BrowserEventIn { sid: "s-click", kind: "slot", slot: us, payload: ptr_payload }, 20_000_000u64)
+        let after_up = sess.studio.opened.contains(far_of("x"))
+        sess.apply_event(BrowserEventIn { sid: "s-click", kind: "slot", slot: bs, payload: "" }, 25_000_000u64)
+        let after_click = sess.studio.opened.contains(far_of("x"))
+        // State after CtrlClick MUST match state after StageUp (no double-fire reversion!).
+        assert after_click == after_up
+    }
+}

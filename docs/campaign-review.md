@@ -72,9 +72,9 @@ The replacement becomes the only audio stream. Align its duration with the pictu
 Read the current social set and each draft before editing. Keep the recorded IDs. For a scheduled item, get approval for the account, time and revised content. Run the preview first.
 
 ```sh
-node skills/typefully/scripts/typefully.js social-sets:get SET_ID
-node skills/typefully/scripts/typefully.js drafts:get SET_ID DRAFT_ID
-node skills/typefully/scripts/typefully.js drafts:update SET_ID DRAFT_ID \
+node skills/social-campaign/scripts/typefully.js social-sets:get SET_ID
+node skills/social-campaign/scripts/typefully.js drafts:get SET_ID DRAFT_ID
+node skills/social-campaign/scripts/typefully.js drafts:update SET_ID DRAFT_ID \
   --file marketing/revision.txt --platform x \
   --expect-profile https://x.com/example --expected-updated-at LAST_REVIEWED_TIMESTAMP --dry-run
 ```

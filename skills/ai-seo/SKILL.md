@@ -1,6 +1,6 @@
 ---
 name: ai-seo
-description: "Find out whether ChatGPT, Claude, Gemini, Perplexity and Google's AI answers recommend you, who they recommend instead, and fix it (AEO, GEO, AI visibility). Answers: what does AI say about us, why do competitors get picked, is a fact about us wrong, and can AI crawlers read our site? For rankings in Google and site faults, see seo-audit. For articles, see seo-content."
+description: "Audit and improve whether ChatGPT, Claude, Gemini, Perplexity, and Google AI answers cite you instead of rivals (AEO/GEO). Answers: what does AI say about us and why? For Google site faults, see seo-audit."
 category: seo
 tier: nice-to-have
 layer: execution
@@ -91,7 +91,7 @@ The command finds who is named and which pages are cited. Only a reader can say 
 | `wrong` | AI says something false about you | Correct the page it came from, and say it plainly on your own |
 | `page` | A page the answers rest on names them and not you | Get on it: `off-page-seo` |
 | `yours` | Your page is read, and they are picked | Answer the question in its first lines |
-| `missing` | No page of yours answers it | Make one: `seo-content`, `competitor-alternatives` |
+| `missing` | No page of yours answers it | Make one: `seo-content` (article or comparison page) |
 
 How to do each: [references/fixes.md](references/fixes.md). Take the first one. Check each field of its `move`, and put it into the plan with `mktg grow propose --input` (`plan.propose` in Studio). It carries its proof, what it takes and when to stop. The plan shows it, and the person's yes there starts it: make nothing before. One at a time. `inPlan` says where each one stands, and a fix they said no to stays out.
 
@@ -121,4 +121,4 @@ One sentence first: "AI recommends you in 4 of 60 answers, and Rival in 31." The
 
 ## Next
 
-`seo-audit` for site faults, `seo-content` for the page, `competitor-alternatives` to compare, `off-page-seo` to get on a page of somebody else, `marketing-loops` for the schedule. What AI answers bring in sales is a question for `attribution`.
+`seo-audit` for site faults, `seo-content` for the page or comparison, `off-page-seo` to get on a page of somebody else, `marketing-loops` for the schedule. What AI answers bring in sales is a question for `conversion-tracking` (Channel Attribution).

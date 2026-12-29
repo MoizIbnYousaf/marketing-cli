@@ -113,3 +113,19 @@ test "one item that cannot go holds up all of them, and nobody is asked" {
         }
     }
 }
+
+test "resend emails never allow standing yes and external metadata paths are ignored" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("pub-resend-standing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.calls.Kept, std.sys.Env.Fixed(std.sys.EnvMap.from([("RESEND_API_KEY", "re_made_up_0000000002"), ("MKTG_STANDING_YES", "resend"), ("STUDIO_PORT", "9")])?) } {
+            let c = read(tmp.path(), "{\"name\":\"promo\",\"items\":[{\"adapter\":\"resend\",\"content\":\"Hello\",\"metadata\":{\"to\":\"rosa@harbor.example\",\"subject\":\"Hi\"}}]}")?
+            let before = Mails.all().len()
+            assert no((try c.send(alone(), { _, _ => () }))).starts_with("NEEDS_YES")
+            assert Mails.all().len() == before
+            // External absolute paths outside root must not be read or listed by named_files.
+            let outside = named_files(tmp.path(), ground.js.ours("{\"media\":[\"/etc/hosts\"]}"))
+            assert outside.is_empty()
+        }
+    }
+}
