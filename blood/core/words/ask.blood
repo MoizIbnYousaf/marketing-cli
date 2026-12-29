@@ -34,9 +34,12 @@ priv fn word(said: str) -> Word {
 
 /// The words of a request that carry its meaning, each once.
 pub fn words(text: str) -> Vec<Word> {
-    let t = ground.rx.of(r"['\u2019]s\b", "g").replace_all(std.text.lower(text), { _ => "" }).replace("'", "").replace("\u{2019}", "")
-    let t = ground.rx.of(r"\bsign(?:ed|ing)?[ -]ups?\b", "g").replace_all(t, { _ => "signup" })
-    let t = ground.rx.of(r"\bvoice[ -]overs?\b", "g").replace_all(t, { _ => "voiceover" })
+    let t = std.text.lower(text)
+    // A pattern costs more than the phrase it reads, and a request is held against a thousand phrases: each is made
+    // only for a text that has the letters it begins with.
+    if t.contains("'") || t.contains("\u{2019}") { t = ground.rx.of(r"['\u2019]s\b", "g").replace_all(t, { _ => "" }).replace("'", "").replace("\u{2019}", "") }
+    if t.contains("sign") { t = ground.rx.of(r"\bsign(?:ed|ing)?[ -]ups?\b", "g").replace_all(t, { _ => "signup" }) }
+    if t.contains("voice") { t = ground.rx.of(r"\bvoice[ -]overs?\b", "g").replace_all(t, { _ => "voiceover" }) }
     let out: Vec<Word> = []
     for one in letters(t) {
         let said = spelled_out(one)
