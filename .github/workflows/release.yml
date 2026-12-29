@@ -67,6 +67,7 @@ jobs:
           sh -n install.sh
           sh -n blood/check.sh
           sh -n scripts/install-linux.sh
+          sh -n bin/mktg.sh
           node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar rex/mktg-radar-open
 
   build:
@@ -202,6 +203,7 @@ jobs:
           (cd blood && blood pkg fetch && ./check.sh)
           node scripts/verify-bundle.mjs
           node bin/mktg.cjs --version --json
+          sh bin/mktg.sh --version --json
 
       - name: Package release archive and platform npm package
         env:

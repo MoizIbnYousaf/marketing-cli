@@ -5,9 +5,11 @@
 // 3. skills-manifest.json names every folder in skills/, and no other.
 // 4. tools/clis/manifest.json entries exist on disk.
 // Whether Studio runs from the package: scripts/smoke-linux.mjs.
-// package.json#bin points to bin/mktg.cjs, which resolves the matching
-// @moizibnyousaf/marketing-cli-<target> package or falls back to blood/bin/mktg (docs/PACKAGING.md).
+// package.json#bin points to bin/mktg.sh, which starts the program of the matching
+// @moizibnyousaf/marketing-cli-<target> package, or leaves it to bin/mktg.cjs (docs/PACKAGING.md).
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -80,6 +82,42 @@ if (typeof binRel !== "string" || binRel.trim() === "") {
     } else if (!isExecutableFile(binAbs)) {
       errors.push(`package.json#bin.mktg is not executable: ${normBin}`);
     }
+  }
+}
+
+// 1c. The launcher starts the program without Node, wherever a package manager puts it, and passes on what was typed.
+const target = `${process.platform}-${process.arch}`;
+const launcher = path.join(ROOT, "bin/mktg.sh");
+if (PLATFORM_TARGETS.includes(target) && fs.existsSync(launcher)) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mktg launcher ")));
+  try {
+    const script = (file, text) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    };
+    const program = `@moizibnyousaf/marketing-cli-${target}/bin/mktg`;
+    script(path.join(tmp, "tools/node"), "echo node; exit 9");
+    for (const [name, near] of [["inside", "marketing-cli/node_modules"], ["beside", "."], ["missing", null]]) {
+      const modules = path.join(tmp, name, "node_modules");
+      const root = path.join(modules, "marketing-cli");
+      fs.mkdirSync(path.join(root, "bin"), { recursive: true });
+      fs.mkdirSync(path.join(modules, ".bin"));
+      fs.copyFileSync(launcher, path.join(root, "bin/mktg.sh"));
+      fs.chmodSync(path.join(root, "bin/mktg.sh"), 0o755);
+      fs.writeFileSync(path.join(root, "skills-manifest.json"), "{}");
+      fs.symlinkSync("../marketing-cli/bin/mktg.sh", path.join(modules, ".bin/mktg"));
+      if (near) script(path.join(modules, near, program), 'echo "$MKTG_CLI_ROOT|$#|$2"; exit 3');
+      const env = { ...process.env, PATH: `${path.join(tmp, "tools")}:${process.env.PATH}` };
+      delete env.MKTG_CLI_ROOT;
+      const ran = spawnSync(path.join(modules, ".bin/mktg"), ["list", "a  $b"], { encoding: "utf8", env });
+      const said = `${ran.stdout ?? ""}${ran.stderr ?? ""}`.trim();
+      const [wanted, code] = near ? [`${root}|2|a  $b`, 3] : ["node", 9];
+      if (said !== wanted || ran.status !== code) {
+        errors.push(`bin/mktg.sh, program ${name}: expected "${wanted}" and exit ${code}, got "${said}" and exit ${ran.status}`);
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
