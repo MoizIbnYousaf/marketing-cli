@@ -59,7 +59,7 @@ test "a release is one commit with every number in it, one tag, and one call to 
         }
         assert s.asked() == ["blood check", "lint", "blood test", "npm publish"]
         assert s.git("status --porcelain") == "" && s.git("tag --list") == "v1.1.0" && s.git("rev-list --count HEAD") == "2"
-        assert s.git("grep -l 1.1.0").split("\n").len() == 13 && s.git("grep -l 1.0.0") == ""
+        assert s.git("grep -lF 1.1.0").split("\n").len() == 13 && s.git("grep -lF 1.0.0") == ""
     }
 }
 
