@@ -527,6 +527,6 @@ cat <<EOF
 Next steps before committing:
   1. Check upstream NOTICES.txt ($BASE_URL/NOTICES.txt) and update THIRD_PARTY_NOTICES.md if any notices changed.
   2. Run Blood verification and unit tests:
-       cd blood && BLOOD_TOOLCHAIN=0.0.25 blood check && BLOOD_TOOLCHAIN=0.0.25 blood test core/page core/sources/blood_browser_tests.blood && ./lint.sh
+       cd blood && BLOOD_TOOLCHAIN=0.0.26 blood check && BLOOD_TOOLCHAIN=0.0.26 blood test core/page core/sources/blood_browser_tests.blood && ./lint.sh
   3. Run CDP and /v1/render smoke tests against the synced blood-browser $TAG binary.
 EOF

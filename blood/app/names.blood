@@ -8,7 +8,7 @@ pub fn ring_by_keyboard(mut v: ui.View<Msg>, focus: ui.Id) {
     let .Some(node) = v.decl.find(focus) else { return }
     let i = node.to_u64()
     if v.decl.msg[i] is .None || v.decl.kind[i] is ui.engine.Kind.Button { return }
-    v.decl.marks.push(ui.engine.Mark { node, flags: 0u8, value_at: 0u32, value_len: 0u32, input_handler: true })
+    v.decl.marks.push(ui.engine.Mark { node, flags: 0u8, value_at: 0u32, value_len: 0u32, input_mask: ui.InputMask.all().bits() })
     let is_around = v.decl.style.any({ slot => v.decl.styles[slot.to_u64()].focus_for == focus })
     let own = v.decl.styles[v.decl.style[i].to_u64()]
     // Without this it would look pressed for as long as it has the keyboard.

@@ -15,7 +15,7 @@ pub struct Env {
 pub shareable service Host {
     /// True when the live Pure-Blood Browser Marketing Studio host is attached.
     fn is_live() -> bool
-    /// True in every shipped runtime binary (`studio.main` and `mktg.main`), enforcing
+    /// True in the shipped program (`studio.main`), enforcing
     /// server-side `403 TERMINAL_ONLY` on cookie-authenticated browser mutations.
     fn enforces_browser_policy() -> bool
     /// Renders the initial SSR HTML document for a Browser Studio route.
@@ -51,7 +51,7 @@ pub shareable service Host {
     ) -> http.Response
 }
 
-/// Non-UI CLI runtime host (`mktg.main` and browser-policy tests): serves status fallback while strictly enforcing
+/// Host without a browser Studio, for the browser-policy tests: serves status fallback while strictly enforcing
 /// server-side `403 TERMINAL_ONLY` on cookie-authenticated browser mutations.
 pub layer Host.TerminalOnly: Host {
     fn is_live() -> bool { false }

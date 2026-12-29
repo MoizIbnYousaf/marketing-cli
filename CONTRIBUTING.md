@@ -5,7 +5,7 @@
 ## Setup
 
 Prerequisites:
-- **Blood `0.0.25`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
+- **Blood `0.0.26`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
 - **Clang 16+** (with `zlib`, `libcurl`, `sqlite3`, and `icu` system libraries; on Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks what is required)
 - **Node.js `>= 20.9.0`** (for the 6 repository hygiene scripts and standalone `tools/clis/` scripts)
 - **Bun `>= 1.1.0`** (optional, for `scripts/check-brand-io.ts` and `scripts/verify-installs.ts`)
@@ -48,7 +48,7 @@ Verify everything works:
 
 ```text
 blood/
-  workspace.blood          Blood 0.0.25 workspace manifest
+  workspace.blood          Blood 0.0.26 workspace manifest
   check.sh                 Isolated-HOME check, lint, test, and build entrypoint
   lint.sh                  Blood source lint rules
   ground/                  OS, SQLite, HTTPS (libcurl), locks, time, regex, hashes, desktop, FFI

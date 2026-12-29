@@ -363,7 +363,7 @@ pub fn Studio.next_due(s: Studio) -> Option<(u64, std.time.Duration)> {
 
 /// A window that takes neither key nor mouse never brings its program to the front.
 priv fn Opening.window(o: Opening, is_shown: bool) -> ui.app.WindowKind {
-    let (size, min) = (ui.app.Size { w: o.wide, h: o.high }, Option.Some(ui.app.Size { w: 480.0, h: 400.0 }))
+    let (size, min) = (ui.Size { w: o.wide, h: o.high }, Option.Some(ui.Size { w: 480.0, h: 400.0 }))
     if o.is_unseen { .FloatingPanel { size, min, focus: .NoKey, ignores_mouse: true, visible: is_shown } } else { .Standard { initial_size: size, min, visible: is_shown } }
 }
 
