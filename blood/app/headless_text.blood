@@ -2,6 +2,10 @@
 /// pure Blood. Both measurement and painting walk the same UTF-8 boundaries.
 namespace studio
 
+/// The size of a text or an icon as Blood hands it to a renderer. `STUDIO_SIZE_STEPS` in `headless_ui_abi.h` is the same.
+const SIZE_STEPS: f32 = 64.0
+fn size_in_points(size: u16) -> f32 { size.to_f32() / SIZE_STEPS }
+
 struct CairoText { widths: Vec<f32> }
 
 fn CairoText.read(host: u64) -> CairoText needs { HeadlessUi } {
@@ -73,7 +77,7 @@ impl ui.engine.TextSystem for CairoText {
 
 fn CairoText.split(t: CairoText, run: ui.engine.TextRun, bytes: [u8], mut lines: Vec<ui.engine.TextRun>) {
     let r = std.simd.f32x4.to_array(run.rect)
-    let pt = run.size_milli.to_f32() / 16.0
+    let pt = size_in_points(run.size_milli)
     if pt <= 0.0 || r[3] <= pt * 2.2 || run.align & ui.engine.RUN_TRIM_CAP != 0 {
         lines.push(run)
         return

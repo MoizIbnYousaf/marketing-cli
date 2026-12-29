@@ -72,6 +72,10 @@ typedef struct StudioImageInst {
 } StudioImageInst;
 _Static_assert(sizeof(StudioImageInst) == 64, "StudioImageInst size");
 
+// `size_milli` of a text or an icon is its size in points times this (pkg/ui, gpu/abi.blood). The layout
+// says nothing when it changes, so a test draws a word and measures it.
+#define STUDIO_SIZE_STEPS 64.0f
+
 typedef struct StudioTextRun {
     studio_f32x4 rect;
     studio_f32x4 clip;
