@@ -85,7 +85,35 @@ pub fn here(c: Call, app: server.routes.App) -> Did needs { Here } fails { core.
         "GET /api/posts/:id" => c.does { a => server.posts.read(a)? }?
         "queue.take-over" => c.does { a => server.posts.take_over(a)? }?
         "POST /api/posts" | "post.create" => c.does { a => server.posts.create(a)? }?
+        "POST /api/posts/batch" => c.does { a => server.posts.batch_create(a)? }?
         "POST /api/posts/own" => c.does { a => server.posts.create_by_person(a)? }?
+
+        "GET /api/social-sets" => c.does { a => server.parity_routes.list_social_sets(a)? }?
+        "POST /api/social-sets" => c.does { a => server.parity_routes.create_social_set(a)? }?
+        "POST /api/social-sets/:id/accounts" => c.does { a => server.parity_routes.bind_social_set_account(a)? }?
+        "GET /api/queue/schedule" => c.does { a => server.parity_routes.get_queue_schedule(a)? }?
+        "PUT /api/queue/schedule" => c.does { a => server.parity_routes.put_queue_schedule(a)? }?
+        "GET /api/queue/next-slot" => c.does { a => server.parity_routes.next_queue_slot(a)? }?
+        "GET /api/tags" => c.does { a => server.parity_routes.list_tags(a)? }?
+        "POST /api/tags" => c.does { a => server.parity_routes.create_tag(a)? }?
+        "PUT /api/posts/:id/tags" => c.does { a => server.parity_routes.set_post_tags(a)? }?
+        "GET /api/posts/:id/parts" => c.does { a => server.parity_routes.list_post_parts(a)? }?
+        "PUT /api/posts/:id/parts" => c.does { a => server.parity_routes.put_post_parts(a)? }?
+        "GET /api/posts/:id/comments" => c.does { a => server.parity_routes.list_comments(a)? }?
+        "POST /api/posts/:id/comments" => c.does { a => server.parity_routes.create_comment(a)? }?
+        "POST /api/comments/:id/reply" => c.does { a => server.parity_routes.reply_comment(a)? }?
+        "POST /api/comments/:id/resolve" => c.does { a => server.parity_routes.resolve_comment(a)? }?
+        "GET /api/posts/:id/engagements" => c.does { a => server.parity_routes.list_engagements(a)? }?
+        "POST /api/posts/:id/engagements" => c.does { a => server.parity_routes.create_engagement(a)? }?
+        "DELETE /api/engagements/:id" => c.does { a => server.parity_routes.delete_engagement(a)? }?
+        "GET /api/webhooks" => c.does { a => server.parity_routes.list_webhooks(a)? }?
+        "POST /api/webhooks" => c.does { a => server.parity_routes.create_webhook(a)? }?
+        "DELETE /api/webhooks/:id" => c.does { a => server.parity_routes.delete_webhook(a)? }?
+        "GET /api/media/assets" => c.does { a => server.parity_routes.list_media_assets(a)? }?
+        "POST /api/media/assets" => c.does { a => server.parity_routes.create_media_asset(a)? }?
+        "GET /api/results/analytics" => c.does { a => server.parity_routes.results_analytics(a)? }?
+        "GET /api/cloud/status" => c.does { a => server.cloud_sync.get_status(a)? }?
+        "POST /api/cloud/status" => c.does { a => server.cloud_sync.save_status(a)? }?
         "POST /api/video/sync" => c.does { a => server.audio.update_sync_near(a)? }?
         "DELETE /api/posts/:id" | "post.delete" => c.does { a => server.posts.remove(a)? }?
         "POST /api/posts/:id/ask" | "post.ask" => c.does { a => server.posts.question(a)? }?
@@ -329,6 +357,7 @@ pub fn outside(c: Call, app: server.routes.App) -> Did needs { Others } fails { 
         "GET /api/publish/native/account" => c.does { a => server.publish.queue(a)? }?
         "POST /api/publish/native/providers" | "queue.channel" => c.does { a => server.publish.channel(a)? }?
         "POST /api/publish" | "publish.check" => c.does { a => server.publish.send(a)? }?
+        "POST /api/cloud/sync" => c.does { a => server.cloud_sync.sync_now(a)? }?
         _ => .NotHere
     }
 }

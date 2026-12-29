@@ -37,11 +37,11 @@ priv fn platform(id: str) -> Option<Platform> {
         "nostr" => Platform { name: "Nostr" }
         "vk" => Platform { name: "VK" }
         "kick" => Platform { name: "Kick" }
-        "warpcast" => Platform { name: "Warpcast" }
+        "wrapcast" | "warpcast" => Platform { name: "Warpcast" }
         "gmb" => Platform { name: "Google My Business" }
-        "youtube" => Platform { name: "YouTube", usual: [word("type", "public")], title: .Some((2, 100)), media: .OneVideo }
+        "youtube" => Platform { name: "YouTube", usual: [word("type", "public")], title: .Some((1, 100)), media: .OneVideo }
         // DIRECT_POST publishes. UPLOAD only leaves the video in the inbox of the app.
-        "tiktok" => Platform { name: "TikTok", media: .AtLeastOne, usual: [
+        "tiktok" | "tiktok-business" => Platform { name: "TikTok", media: .AtLeastOne, usual: [
             word("privacy_level", "PUBLIC_TO_EVERYONE"), word("content_posting_method", "DIRECT_POST"), yes("comment", true), yes("duet", false), yes("stitch", false)
             word("autoAddMusic", "no"), yes("brand_content_toggle", false), yes("brand_organic_toggle", false)
         ] }
@@ -120,7 +120,11 @@ priv fn settings(id: str, chosen: Option<std.json.Value>, item: core.roads.Item)
 
 /// Two kinds of channel for one network. `metadata.platforms` names the network.
 priv fn is_kind_of(id: str, network: str) -> bool {
-    id == network || (network == "linkedin" && id == "linkedin-page") || (network == "instagram" && id == "instagram-standalone") || (network == "tiktok" && id == "tiktok-business")
+    id == network
+        || (network == "linkedin" && id == "linkedin-page")
+        || (network == "instagram" && id == "instagram-standalone")
+        || (network == "tiktok" && id == "tiktok-business")
+        || ((network == "warpcast" || network == "wrapcast") && (id == "wrapcast" || id == "warpcast"))
 }
 priv fn is_on(c: std.json.Value) -> bool { !core.shape.yes(c, "disabled") }
 

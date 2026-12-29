@@ -1,6 +1,6 @@
 /// Company Command Center dashboard on `/results`, backed by `GET /api/results` `dashboard`.
 /// Mirrors the calm editorial 2x2 bento layout in Marketing Studio's cool blue-grey + lime palette.
-/// Zero fabricated numbers: anything unrecorded stays honest ("Not tracked yet" / "--").
+/// Zero fabricated numbers: anything unrecorded stays honest ("Not tracked yet" / "–").
 namespace studio
 
 /// Wider canvas for the 2x2 Command Center bento grid; narrows cleanly on small windows.
@@ -9,6 +9,38 @@ const BENTO_MIN_TWO_COL: f32 = 740.0
 const BENTO_GAP: f32 = 16.0
 const CARD_PAD: f32 = 22.0
 const CARD_RADIUS: f32 = 16.0
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HeatmapCell {
+    weekday: u64 = 0
+    hour: u64 = 0
+    score: f64 = 0.0
+    posts: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreakDay {
+    day: str = ""
+    count: u64 = 0
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PartFunnelPoint {
+    part_index: u64 = 0
+    views: Option<i64> = .None
+    engagements: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FollowerSnapshotPoint {
+    platform: str = ""
+    day: str = ""
+    followers: i64 = 0
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -21,6 +53,10 @@ pub struct Dashboard {
     engagement_daily_status: str = ""
     observed_metrics: Vec<str> = []
     discovery: Discovery = Discovery {}
+    follower_history: Vec<FollowerSnapshotPoint> = []
+    engagement_heatmap: Vec<HeatmapCell> = []
+    posting_streak: Vec<StreakDay> = []
+    thread_funnel: Vec<PartFunnelPoint> = []
 }
 
 @derive(std.Json)
@@ -79,6 +115,14 @@ pub struct PlatformSummary {
     replies: i64 = 0
     reposts: i64 = 0
     views: i64 = 0
+    likes_measured: Option<i64> = .None
+    replies_measured: Option<i64> = .None
+    reposts_measured: Option<i64> = .None
+    views_measured: Option<i64> = .None
+    bookmarks_measured: Option<i64> = .None
+    profile_clicks_measured: Option<i64> = .None
+    link_clicks_measured: Option<i64> = .None
+    observed_metrics: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -127,6 +171,11 @@ pub struct DashSnapshot {
     total_replies: i64 = 0
     total_reposts: i64 = 0
     total_views: i64 = 0
+    measured_likes: Option<i64> = .None
+    measured_replies: Option<i64> = .None
+    measured_reposts: Option<i64> = .None
+    measured_views: Option<i64> = .None
+    measured_bookmarks: Option<i64> = .None
 }
 
 /// Cool blue-grey chart palette (zero browns).
@@ -187,6 +236,8 @@ pub fn command_center(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Dashbo
             v.col( "slot-velocity", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_velocity_card(s, mut v, dash, card_w) }
             v.col( "slot-breakdown", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_breakdown_card(s, mut v, dash, card_w) }
         }
+        v.spacer("before-parity-analytics", .Fill, .Fixed(BENTO_GAP))
+        parity_analytics_section(s, mut v, dash, room)
     } else {
         v.col( "bento-stack", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP }) { mut v =>
             audience_card(s, mut v, dash, room)
@@ -194,6 +245,7 @@ pub fn command_center(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Dashbo
             discovery_strip(s, mut v, dash, room)
             activity_velocity_card(s, mut v, dash, room)
             activity_breakdown_card(s, mut v, dash, room)
+            parity_analytics_section(s, mut v, dash, room)
         }
     }
 }
@@ -350,14 +402,14 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
             }
         }
 
-        // Engagement KPI mini-strip inside Followers card (real SQLite post_results sums; balances bento row height).
+        // Engagement KPI mini-strip inside Followers card (strict null vs 0 honesty).
         line(mut v, "eng-rule", look)
         let stat_w = (inner - 18.0) / 4.0
         v.row( "eng-stats", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            mini_stat(mut v, look, "st-likes", "Likes", dash.metric("likes", sn.total_likes), stat_w)
-            mini_stat(mut v, look, "st-replies", "Replies", dash.metric("replies", sn.total_replies), stat_w)
-            mini_stat(mut v, look, "st-reposts", "Reposts", dash.metric("reposts", sn.total_reposts), stat_w)
-            mini_stat(mut v, look, "st-views", "Views", dash.metric("views", sn.total_views), stat_w)
+            mini_stat(mut v, look, "st-likes", "Likes", dash.metric("likes", sn.total_likes, sn.measured_likes), stat_w)
+            mini_stat(mut v, look, "st-replies", "Replies", dash.metric("replies", sn.total_replies, sn.measured_replies), stat_w)
+            mini_stat(mut v, look, "st-reposts", "Reposts", dash.metric("reposts", sn.total_reposts, sn.measured_reposts), stat_w)
+            mini_stat(mut v, look, "st-views", "Views", dash.metric("views", sn.total_views, sn.measured_views), stat_w)
         }
 
         line(mut v, "foot-rule", look)
@@ -373,8 +425,117 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
     }
 }
 
-fn Dashboard.metric(d: Dashboard, key: str, value: i64) -> str {
-    if value == 0 && !d.observed_metrics.contains(key) { "–" } else { compact_num(value) }
+/// Strict null vs 0 honesty: returns "–" when unmeasured, "0" only when genuinely measured as zero.
+pub fn honest_metric(measured: Option<i64>, fallback: i64, observed: Vec<str>, key: str) -> str {
+    if measured is .Some(v) { return compact_num(v) }
+    if observed.contains(key) { return compact_num(fallback) }
+    if fallback != 0 { return compact_num(fallback) }
+    "–"
+}
+
+fn Dashboard.metric(d: Dashboard, key: str, value: i64, measured: Option<i64> = .None) -> str {
+    honest_metric(measured, value, d.observed_metrics, key)
+}
+
+/// Calm analytics parity cards below the 2x2 bento:
+/// Follower Growth, 7x24 Best-Time Heatmap, 52-Week Posting Streak, Per-Part Thread Funnel, and CSV Export.
+priv fn parity_analytics_section(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f32) {
+    let look = s.look
+    v.col("analytics-parity", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP }) { mut v =>
+        v.row("analytics-bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            words(mut v, "hdr", "Publishing analytics", STRONG, 16.0, look.ink)
+            v.space()
+            button(mut v, look, Act { key: "export-csv", name: "Export CSV", msg: .Browse { url: "/api/results/analytics?format=csv" }, is_small: true })
+        }
+        if room >= BENTO_MIN_TWO_COL {
+            let card_w = (room - BENTO_GAP) / 2.0
+            v.row("parity-row-1", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
+                v.col("slot-fg", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => follower_growth_card(mut v, look, dash) }
+                v.col("slot-hm", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => heatmap_card(mut v, look, dash) }
+            }
+            v.row("parity-row-2", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
+                v.col("slot-st", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => posting_streak_card(mut v, look, dash) }
+                v.col("slot-fn", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => thread_funnel_card(mut v, look, dash) }
+            }
+        } else {
+            follower_growth_card(mut v, look, dash)
+            heatmap_card(mut v, look, dash)
+            posting_streak_card(mut v, look, dash)
+            thread_funnel_card(mut v, look, dash)
+        }
+    }
+}
+
+priv fn follower_growth_card(mut v: ui.View<Msg>, look: Look, dash: Dashboard) {
+    v.col("card-follower-growth", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 10.0 }) { mut v =>
+        words(mut v, "title", "Follower Growth", STRONG, 15.0, look.ink)
+        if dash.follower_history.len() > 0 {
+            let latest = dash.follower_history[dash.follower_history.len() - 1]
+            let first = dash.follower_history[0]
+            let delta = latest.followers - first.followers
+            v.row("kpi", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+                words(mut v, "num", count(latest.followers.to_u64()), TITLE, 24.0, look.ink)
+                delta_chip(mut v, look, "delta", delta)
+            }
+            small(mut v, "sub", "${dash.follower_history.len()} daily snapshots recorded", look.ink_3)
+        } else {
+            words(mut v, "empty", "Not tracked yet", STRONG, 14.0, look.ink_2)
+            small(mut v, "note", "Daily follower snapshots appear once accounts sync.", look.ink_3)
+        }
+    }
+}
+
+priv fn heatmap_card(mut v: ui.View<Msg>, look: Look, dash: Dashboard) {
+    v.col("card-heatmap", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 10.0 }) { mut v =>
+        words(mut v, "title", "7x24 Best-Time Heatmap", STRONG, 15.0, look.ink)
+        if dash.engagement_heatmap.len() > 0 {
+            let best = dash.engagement_heatmap[0]
+            for cell in dash.engagement_heatmap {
+                if cell.score > best.score { best = cell }
+            }
+            let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            let day_lbl = if best.weekday < 7 { days[best.weekday].clone() } else { "Day" }
+            words(mut v, "peak", "Peak window: $day_lbl ${best.hour}:00 UTC", STRONG, 13.5, look.ink)
+            small(mut v, "cells", "${dash.engagement_heatmap.len()} active hour slots measured", look.ink_3)
+        } else {
+            words(mut v, "empty", "Not tracked yet", STRONG, 14.0, look.ink_2)
+            small(mut v, "note", "Best-time engagement windows appear after post readings arrive.", look.ink_3)
+        }
+    }
+}
+
+priv fn posting_streak_card(mut v: ui.View<Msg>, look: Look, dash: Dashboard) {
+    v.col("card-streak", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 10.0 }) { mut v =>
+        words(mut v, "title", "52-Week Posting Streak", STRONG, 15.0, look.ink)
+        let active_days = [() for d in dash.posting_streak if d.count > 0].len()
+        if active_days > 0 {
+            words(mut v, "days", "${many(active_days, "active day")} logged", STRONG, 14.0, look.ink)
+            small(mut v, "sub", "Spanning ${dash.posting_streak.len()} tracked days", look.ink_3)
+        } else {
+            words(mut v, "empty", "Not tracked yet", STRONG, 14.0, look.ink_2)
+            small(mut v, "note", "Your 52-week publishing cadence populates as posts go out.", look.ink_3)
+        }
+    }
+}
+
+priv fn thread_funnel_card(mut v: ui.View<Msg>, look: Look, dash: Dashboard) {
+    v.col("card-funnel", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 10.0 }) { mut v =>
+        words(mut v, "title", "Per-Part Thread Funnel", STRONG, 15.0, look.ink)
+        if dash.thread_funnel.len() > 0 {
+            for pt in dash.thread_funnel {
+                let views_str = if pt.views is .Some(n) { compact_num(n) } else { "–" }
+                let eng_str = if pt.engagements is .Some(n) { compact_num(n) } else { "–" }
+                v.row("part-${pt.part_index}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    words(mut v, "lbl", "Card ${pt.part_index + 1}", STRONG, 12.5, look.ink_2)
+                    v.space()
+                    small(mut v, "vals", "$views_str views · $eng_str engagements", look.ink_3)
+                }
+            }
+        } else {
+            words(mut v, "empty", "Not tracked yet", STRONG, 14.0, look.ink_2)
+            small(mut v, "note", "Per-card views and retention appear for published multi-part threads.", look.ink_3)
+        }
+    }
 }
 
 /// A single date can show the split by channel, but cannot support a trend.

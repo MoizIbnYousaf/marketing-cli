@@ -69,6 +69,7 @@ priv fn say_yes(id: i64, yes: Yes, ask: core.Ask, mut told: core.Told) -> Post n
     if ask.who is .Agent { .. } { fail core.only_the_person("approve a post", "Mark it ready with POST /api/posts/$id/ready. ${core.pass_on("post.approve")}") }
     let agent = signer(ask)?
     let p = load(id)?
+    if p.status == .Publishing { fail leaving_now() }
     p.same_rev(yes.rev)?
     p.not_perhaps_out(p.versions, [])?
     if p.all_left() || p.versions.any({ v => v.is_leaving() }) {
@@ -298,6 +299,7 @@ pub fn remove(id: i64, ask: core.Ask) needs { core.World } fails { core.Refusal 
 
 priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
     let p = load(id)?
+    if p.status == .Publishing { fail leaving_now() }
     let now = core.now()
     p.not_perhaps_out(p.versions, [])?
     // The outbox of this computer sends late too. A service had its time.

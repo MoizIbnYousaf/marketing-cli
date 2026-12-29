@@ -1,0 +1,171 @@
+/// Offset-anchored review comment threads shown in Post detail (`story.blood`).
+/// Supports add, 1-level reply, resolve/reopen, and stale-anchor detached badges.
+namespace studio
+
+@derive(std.Json)
+pub struct CommentMessage {
+    id: str
+    author: str
+    text: str
+    created_at: str = ""
+}
+
+@derive(std.Json)
+pub struct CommentThread {
+    id: str
+    post_id: u64
+    platform: str = "x"
+    part_index: u64 = 0
+    anchor_start: Option<u64> = .None
+    anchor_end: Option<u64> = .None
+    selected_text: str = ""
+    anchor_detached: bool = false
+    resolved: bool = false
+    messages: Vec<CommentMessage> = []
+}
+
+@derive(Eq)
+pub enum CommentsMsg {
+    Add { post: u64, platform: str }
+    Reply { post: u64, thread_id: str }
+    ToggleResolve { post: u64, thread_id: str }
+    DetachStale { post: u64, current_text: str }
+}
+
+pub struct CommentsDesk {
+    threads: Map<u64, Vec<CommentThread>> = Map.new()
+    next_seq: u64 = 1
+}
+
+pub fn CommentsDesk.new() -> CommentsDesk { CommentsDesk { threads: Map.new(), next_seq: 1 } }
+pub fn CommentsDesk.for_post(d: CommentsDesk, post: u64) -> Vec<CommentThread> { d.threads.lookup(post) ?? [] }
+
+pub fn comment_anchor_field(post: u64) -> str { "comment-anchor-$post" }
+pub fn comment_body_field(post: u64) -> str { "comment-body-$post" }
+pub fn comment_reply_field(thread_id: str) -> str { "comment-reply-$thread_id" }
+
+pub fn Studio.on_comments(mut s: Studio, move msg: CommentsMsg) {
+    match move msg {
+        .Add { post, platform } => {
+            let body = (s.typed.lookup(comment_body_field(post)) ?? "").trim().clone()
+            if body.is_empty() { return }
+            let anchor = (s.typed.lookup(comment_anchor_field(post)) ?? "").trim().clone()
+            let seq = s.comments.next_seq
+            s.comments.next_seq += 1
+            let tid = "ct-$seq"
+            let list = s.comments.for_post(post)
+            let start_pos: Option<u64> = if anchor.is_empty() { .None } else { .Some(0u64) }
+            let end_pos: Option<u64> = if anchor.is_empty() { .None } else { .Some(anchor.len()) }
+            list.push(CommentThread {
+                id: tid.clone()
+                post_id: post
+                platform
+                part_index: 0
+                anchor_start: start_pos
+                anchor_end: end_pos
+                selected_text: anchor
+                anchor_detached: false
+                resolved: false
+                messages: [CommentMessage { id: "cm-$seq", author: "you", text: body, created_at: "now" }]
+            })
+            let _ = s.comments.threads.insert(post, move list)
+            let _ = s.typed.remove(comment_body_field(post))
+            let _ = s.typed.remove(comment_anchor_field(post))
+        }
+        .Reply { post, thread_id } => {
+            let text = (s.typed.lookup(comment_reply_field(thread_id)) ?? "").trim().clone()
+            if text.is_empty() { return }
+            let list = s.comments.for_post(post)
+            let seq = s.comments.next_seq
+            s.comments.next_seq += 1
+            for i in 0..list.len() {
+                if list[i].id == thread_id {
+                    list[i].messages.push(CommentMessage { id: "cm-$seq", author: "you", text: text.clone(), created_at: "now" })
+                }
+            }
+            let _ = s.comments.threads.insert(post, move list)
+            let _ = s.typed.remove(comment_reply_field(thread_id))
+        }
+        .ToggleResolve { post, thread_id } => {
+            let list = s.comments.for_post(post)
+            for i in 0..list.len() {
+                if list[i].id == thread_id {
+                    list[i].resolved = !list[i].resolved
+                }
+            }
+            let _ = s.comments.threads.insert(post, move list)
+        }
+        .DetachStale { post, current_text } => {
+            let list = s.comments.for_post(post)
+            for i in 0..list.len() {
+                if !list[i].selected_text.is_empty() && !current_text.contains(list[i].selected_text) {
+                    list[i].anchor_detached = true
+                }
+            }
+            let _ = s.comments.threads.insert(post, move list)
+        }
+    }
+}
+
+pub fn comments_panel(s: Studio, mut v: ui.View<Msg>, post: Post, room: f32) {
+    let look = s.look
+    let threads = s.comments.for_post(post.id)
+    let open_count = [() for t in threads if !t.resolved].len()
+    let summary = if threads.len() == 0 { "No comments" } else if open_count == 0 { "All resolved" } else { "$open_count open" }
+    let active_platform = if post.versions.get_cloned(s.shown(post)) is .Some(w) { w.platform } else { "x" }
+
+    fold(s, mut v, "comments-${post.id}", "Review comments", summary, room) { mut v =>
+        v.col("threads", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            for thread in threads {
+                let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 })
+                v.col("thread-${thread.id}", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        if !thread.selected_text.is_empty() {
+                            words(mut v, "sel", "\"${thread.selected_text}\"", STRONG, 12.5, look.ink)
+                        } else {
+                            words(mut v, "sel", "Post comment", STRONG, 12.5, look.ink)
+                        }
+                        if thread.anchor_detached {
+                            let badge = v.style(ui.Style { corners: .Capsule, bg: .Some(look.paper), border: .Some(look.bad), border_w: 1.0 })
+                            v.row("detached", ui.Box { style: badge, w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                                words(mut v, "lbl", "Detached anchor", STRONG, 11.0, look.bad)
+                            }
+                        }
+                        v.space()
+                        button(mut v, look, Act {
+                            key: "res-${thread.id}"
+                            name: if thread.resolved { "Reopen" } else { "Resolve" }
+                            msg: .Comments { what: .ToggleResolve { post: post.id, thread_id: thread.id.clone() } }
+                            is_small: true
+                            is_quiet: true
+                        })
+                    }
+                    for m in thread.messages {
+                        v.row("msg-${m.id}", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            words(mut v, "who", "${capital(m.author)}:", STRONG, 12.5, look.ink_2)
+                            words(mut v, "txt", m.text, TEXT, 12.5, look.ink)
+                        }
+                    }
+                    if !thread.resolved {
+                        let rkey = comment_reply_field(thread.id)
+                        v.row("reply-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                entry_field(s, mut v, Typing { what: rkey, name: "Reply to comment", hint: "Write a reply" }, .Comments { what: .Reply { post: post.id, thread_id: thread.id.clone() } })
+                            }
+                            button(mut v, look, Act { key: "send-rep-${thread.id}", name: "Reply", msg: .Comments { what: .Reply { post: post.id, thread_id: thread.id.clone() } }, is_small: true })
+                        }
+                    }
+                }
+            }
+            v.col("new-comment", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                entry_field(s, mut v, Typing { what: comment_anchor_field(post.id), name: "Anchor phrase (optional)", hint: "Quoted text to anchor this comment" }, .Comments { what: .Add { post: post.id, platform: active_platform.clone() } })
+                v.row("add-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        entry_field(s, mut v, Typing { what: comment_body_field(post.id), name: "Review comment", hint: "Add a review note" }, .Comments { what: .Add { post: post.id, platform: active_platform.clone() } })
+                    }
+                    button(mut v, look, Act { key: "add-comment", name: "Add comment", msg: .Comments { what: .Add { post: post.id, platform: active_platform.clone() } }, is_small: true })
+                }
+            }
+        }
+    }
+}

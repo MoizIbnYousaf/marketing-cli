@@ -47,7 +47,8 @@ pub fn problem(item: core.roads.Item) -> Option<str> needs { std.sys.Env } {
         }
         if !is_fine { return .Some("Explicit platforms must list at least one valid destination.") }
     }
-    if posts(item.content).is_empty() { return .Some("Supply non-empty post text.") }
+    let all_posts = posts(item.content)
+    if all_posts.is_empty() { return .Some("Supply non-empty post text.") }
     let odd: Vec<str> = [p.clone() for p in places(item) if !PLACES.any({ known => known == p })]
     if !odd.is_empty() { return .Some("Unsupported Typefully platform(s): ${std.text.join(odd, ", ")}. Supported: x, linkedin, mastodon, threads, bluesky") }
     for name in ["media_ids", "media_paths"] {
@@ -58,6 +59,52 @@ pub fn problem(item: core.roads.Item) -> Option<str> needs { std.sys.Env } {
             _ => false
         }
         if !is_fine { return .Some("Invalid metadata.$name. Specify non-empty media references.") }
+    }
+    for name in ["part_media_ids", "part_media_paths"] {
+        if meta.get_view(name) is .Some(raw) {
+            let owned = raw.to_owned()
+            if !(owned is .List { .. }) { return .Some("Invalid metadata.$name. Specify a list of non-empty media reference lists per post.") }
+            let rows = core.shape.items(owned)
+            if rows.len() > all_posts.len() { return .Some("Invalid metadata.$name: more parts (${rows.len()}) than thread posts (${all_posts.len()}).") }
+            for row in rows {
+                if !(row is .List { .. }) { return .Some("Invalid metadata.$name. Specify a list of non-empty media reference lists per post.") }
+                for m in core.shape.items(row) {
+                    if ground.text.trim(m.as_str() ?? "") == "" { return .Some("Invalid metadata.$name. Specify a list of non-empty media reference lists per post.") }
+                }
+            }
+        }
+    }
+    if meta.get_view("media_alt") is .Some(raw) {
+        let owned = raw.to_owned()
+        let ok = match owned {
+            .Null | .Str { .. } => true
+            .List { .. } => core.shape.items(owned).view_of().all({ v => v.as_str() is .Some(_) })
+            _ => false
+        }
+        if !ok { return .Some("Invalid metadata.media_alt. Expected text or a list of texts.") }
+    }
+    if meta.get_view("media_alts") is .Some(raw) {
+        let owned = raw.to_owned()
+        let ok = match owned {
+            .Null => true
+            .List { .. } => core.shape.items(owned).view_of().all({ v =>
+                v.as_str() is .Some(_) || (v is .List { .. } && core.shape.items(v).view_of().all({ inner => inner.as_str() is .Some(_) }))
+            })
+            _ => false
+        }
+        if !ok { return .Some("Invalid metadata.media_alts. Expected a list of alt texts.") }
+    }
+    for name in ["scratchpad_text", "reply_to_url", "quote_post_url", "reply_settings", "community_id"] {
+        if meta.get_view(name) is .Some(raw) {
+            let owned = raw.to_owned()
+            if !(owned is .Null | .Str { .. }) { return .Some("Invalid metadata.$name. Expected text.") }
+        }
+    }
+    for name in ["hide_link_preview", "share_with_followers", "paid_partnership", "made_with_ai"] {
+        if meta.get_view(name) is .Some(raw) {
+            let owned = raw.to_owned()
+            if !(owned is .Null) && owned.as_bool() is .None { return .Some("Invalid metadata.$name. Expected true or false.") }
+        }
     }
     if set_of(item) is .Some(id) && !ground.rx.of(ID, "").test(id) { return .Some("social_set_id must contain only letters, digits, '-' or '_'") }
     if meta.get_view("expected_profile_url") is .Some(v) && (places(item).len() != 1 || page(v.as_str() ?? "") == "") {
@@ -71,19 +118,144 @@ pub fn problem(item: core.roads.Item) -> Option<str> needs { std.sys.Env } {
     core.roads.time_problem(core.shape.child(meta, "publish_at"))
 }
 
+priv fn part_lists(meta: std.json.Value, name: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for row in core.shape.list(meta, name) {
+        let items: Vec<str> = []
+        for m in core.shape.items(row) {
+            if m.as_str() is .Some(s) && ground.text.trim(s) != "" { items.push(s) }
+        }
+        out.push(items)
+    }
+    out
+}
+
+priv fn alt_for(meta: std.json.Value, part_idx: u64, file_idx: u64, flat_idx: u64) -> str {
+    if meta.get_view("media_alts") is .Some(raw) {
+        let owned = raw.to_owned()
+        if owned is .List { .. } {
+            let rows = core.shape.items(owned)
+            if rows.view_of().any({ r => r is .List { .. } }) {
+                if rows.get_cloned(part_idx) is .Some(row) {
+                    if core.shape.items(row).get_cloned(file_idx) is .Some(v) && v.as_str() is .Some(s) { return s }
+                }
+            } else if rows.get_cloned(flat_idx) is .Some(v) && v.as_str() is .Some(s) {
+                return s
+            }
+        }
+    }
+    if meta.get_view("media_alt") is .Some(raw) {
+        let owned = raw.to_owned()
+        match owned {
+            .Str { value } => if flat_idx == 0 { return value.clone() }
+            .List { .. } => if core.shape.items(owned).get_cloned(flat_idx) is .Some(v) && v.as_str() is .Some(s) { return s }
+            _ => ()
+        }
+    }
+    ""
+}
+
+priv fn maybe_bool(meta: std.json.Value, name: str) -> Option<bool> {
+    if meta.get_view(name) is .Some(v) { v.as_bool() } else { .None }
+}
+
 /// The body of the one call that makes a draft. `media`: what lies there for the first post.
 priv fn draft(item: core.roads.Item, media: Vec<str>) -> std.json.Value {
-    let all: Vec<std.json.Value> = []
-    for text in posts(item.content) {
-        let one = core.shape.with(std.json.object().finish(), "text", ground.js.of(text.clone()))
-        all.push(if all.is_empty() && !media.is_empty() { core.shape.with(one, "media_ids", core.shape.of(media)) } else { one })
+    let parts_text = posts(item.content)
+    let per_part: Vec<Vec<str>> = [[] for _ in 0..parts_text.len()]
+    if !per_part.is_empty() {
+        for m in media.view_of() { per_part[0].push(m.clone()) }
     }
+    let extra = part_lists(item.metadata, "part_media_ids")
+    for idx in 0..extra.len() {
+        if idx < per_part.len() {
+            for m in extra[idx].view_of() { per_part[idx].push(m.clone()) }
+        }
+    }
+    draft_parts(item, per_part)
+}
+
+/// The body of the one call that makes a draft with explicit per-part media IDs.
+priv fn draft_parts(item: core.roads.Item, per_part: Vec<Vec<str>>) -> std.json.Value {
+    let texts = posts(item.content)
     let there = std.json.object().finish()
-    for p in places(item) { there = core.shape.with(there, p, core.shape.with(ground.js.or_null("{\"enabled\":true}"), "posts", ground.js.list(all))) }
+    for p in places(item) {
+        let all: Vec<std.json.Value> = []
+        for idx in 0..texts.len() {
+            let one = core.shape.with(std.json.object().finish(), "text", ground.js.of(texts[idx].clone()))
+            if idx < per_part.len() && !per_part[idx].is_empty() {
+                one = core.shape.with(one, "media_ids", core.shape.of(per_part[idx].clone()))
+            }
+            if p == "x" && idx == 0 {
+                if item.text("quote_post_url") is .Some(t) { one = core.shape.with(one, "quote_post_url", ground.js.of(t)) }
+                if maybe_bool(item.metadata, "hide_link_preview") is .Some(b) { one = core.shape.with(one, "hide_link_preview", ground.js.of(b)) }
+                if item.text("reply_settings") is .Some(t) { one = core.shape.with(one, "reply_settings", ground.js.of(t)) }
+                if maybe_bool(item.metadata, "paid_partnership") is .Some(b) { one = core.shape.with(one, "paid_partnership", ground.js.of(b)) }
+                if maybe_bool(item.metadata, "made_with_ai") is .Some(b) { one = core.shape.with(one, "made_with_ai", ground.js.of(b)) }
+            }
+            all.push(one)
+        }
+        let plat = core.shape.with(ground.js.or_null("{\"enabled\":true}"), "posts", ground.js.list(all))
+        if p == "x" {
+            let settings = std.json.object().finish()
+            let has_settings = false
+            if item.text("reply_to_url") is .Some(t) { settings = core.shape.with(settings, "reply_to_url", ground.js.of(t)); has_settings = true }
+            if item.text("community_id") is .Some(t) { settings = core.shape.with(settings, "community_id", ground.js.of(t)); has_settings = true }
+            if maybe_bool(item.metadata, "share_with_followers") is .Some(b) { settings = core.shape.with(settings, "share_with_followers", ground.js.of(b)); has_settings = true }
+            if has_settings { plat = core.shape.with(plat, "settings", settings) }
+        }
+        there = core.shape.with(there, p, plat)
+    }
     let out = core.shape.with(std.json.object().finish(), "platforms", there)
-    for name in ["publish_at", "plan_at", "draft_title"] { if item.text(name) is .Some(t) { out = core.shape.with(out, name, ground.js.of(t)) } }
+    for name in ["publish_at", "plan_at", "draft_title", "scratchpad_text"] { if item.text(name) is .Some(t) { out = core.shape.with(out, name, ground.js.of(t)) } }
     let share = core.shape.child(item.metadata, "share")
     if core.shape.yes(item.metadata, "share") || share.as_str() == .Some("true") { core.shape.with(out, "share", ground.js.of(true)) } else { out }
+}
+
+// --- Fallback credential discovery
+
+priv fn config_paths(root: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if root != "" { out.push(std.path.join(root, ".typefully/config.json")) }
+    if std.sys.Env.var("HOME") is .Some(home) && home != "" { out.push(std.path.join(home, ".config/typefully/config.json")) }
+    out
+}
+
+priv fn discover_key(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for path in config_paths(root) {
+        let cfg = core.disk.json_or_null(path)
+        for field in ["apiKey", "api_key"] {
+            if core.shape.text(cfg, field) is .Some(k) && ground.text.trim(k) != "" { return .Some(ground.text.trim(k)) }
+        }
+    }
+    .None
+}
+
+priv fn discover_set(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for path in config_paths(root) {
+        let cfg = core.disk.json_or_null(path)
+        for field in ["defaultSocialSetId", "default_social_set_id", "social_set_id"] {
+            if cfg.get_view(field) is .Some(v) {
+                let id = ground.text.trim(v.as_str() ?? whole_number(v.to_owned()))
+                if id != "" && ground.rx.of(ID, "").test(id) { return .Some(id) }
+            }
+        }
+    }
+    .None
+}
+
+/// Resolves the Typefully API key from `TYPEFULLY_API_KEY`, falling back to `./.typefully/config.json` then `~/.config/typefully/config.json`.
+pub fn resolve_key(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let env_key = std.sys.Env.var("TYPEFULLY_API_KEY") ?? ""
+    if env_key != "" { return .Some(env_key) }
+    discover_key(root)
+}
+
+/// Resolves the default Typefully social set ID from `TYPEFULLY_SOCIAL_SET_ID`, falling back to `./.typefully/config.json` then `~/.config/typefully/config.json`.
+pub fn resolve_set(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let env_set = std.sys.Env.var("TYPEFULLY_SOCIAL_SET_ID") ?? ""
+    if env_set != "" { return .Some(env_set) }
+    discover_set(root)
 }
 
 // --- Asking
@@ -101,8 +273,9 @@ priv fn read(path: str, key: str, wrong: str) -> std.json.Value needs { core.cal
 }
 
 /// The set that was chosen, or the only one there is. Nobody guesses between two accounts.
-priv fn set_for(item: core.roads.Item, key: str) -> str needs { core.calls.Calls, std.sys.Env } fails { No } {
+priv fn set_for(root: str, item: core.roads.Item, key: str) -> str needs { core.calls.Calls, std.sys.Env, std.sys.Fs } fails { No } {
     if set_of(item) is .Some(id) { return id }
+    if discover_set(root) is .Some(id) { return id }
     let sets = core.shape.list(read("/social-sets", key, "Could not list social sets: ")?, "results")
     if sets.is_empty() { fail No { why: "No Typefully social sets found for this API key" } }
     let id = core.calls.field(sets[0], ["id"]) ?? ""
@@ -127,6 +300,15 @@ pub fn would(item: core.roads.Item) -> str {
 
 pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { core.roads.Goes } {
     let service = core.roads.Service { id: "typefully", name: "Typefully", key: "TYPEFULLY_API_KEY", lost: "what Typefully has already" }
+    if (std.sys.Env.var("TYPEFULLY_API_KEY") ?? "") == "" {
+        if discover_key(r.root) is .Some(found) {
+            core.calls.Keys.remember(found)
+            let patch = std.sys.EnvPatch.new().set("TYPEFULLY_API_KEY", found) catch { std.Malformed { .. } => std.sys.EnvPatch.new() }
+            return provide { std.sys.Env.Overlay(move patch) } {
+                r.over(service, tell, { i, key, mut book => one(r, i, key, mut book) catch { No { why } => core.roads.failed(i, why), core.typefully_media.No { why } => core.roads.failed(i, why) } })
+            }
+        }
+    }
     r.over(service, tell, { i, key, mut book => one(r, i, key, mut book) catch { No { why } => core.roads.failed(i, why), core.typefully_media.No { why } => core.roads.failed(i, why) } })
 }
 
@@ -137,24 +319,60 @@ priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> co
     let paths: Vec<str> = if item.text("media_paths") is .Some(only) { [only] } else { core.shape.texts(item.metadata, "media_paths") }
     for p in paths { files.push(core.typefully_media.ready(r.root, p)?) }
     let sums: Vec<str> = [f.sum.clone() for f in files.view_of()]
+    let part_paths = part_lists(item.metadata, "part_media_paths")
+    let part_files: Vec<Vec<core.typefully_media.Ready>> = []
+    let part_sums: Vec<Vec<str>> = []
+    for row in part_paths.view_of() {
+        let row_files: Vec<core.typefully_media.Ready> = []
+        let row_sums: Vec<str> = []
+        for p in row.view_of() {
+            let ready = core.typefully_media.ready(r.root, p)?
+            row_sums.push(ready.sum.clone())
+            row_files.push(ready)
+        }
+        part_files.push(row_files)
+        part_sums.push(row_sums)
+    }
     let time = item.text("publish_at")
     let plan = item.text("plan_at")
     let when: Option<str> = if time is .Some(_) { time.clone() } else { plan.clone() }
     // A dry run asks Typefully nothing, unless this campaign was sent before: then the account says whether this item was.
     if !r.confirm && book.entries().is_empty() { return core.roads.skipped(i, would(item)) }
-    let set = set_for(item, key)?
-    if known(r, item, set, sums, book) is .Some(e) { return held_back(i, e, when) }
+    let set = set_for(r.root, item, key)?
+    if known_parts(r, item, set, sums, part_sums, book) is .Some(e) { return held_back(i, e, when) }
     if !r.confirm { return core.roads.skipped(i, would(item)) }
     is_theirs(item, set, key)?
 
     let there = "${base()}/social-sets/$set"
-    let media = core.shape.texts(item.metadata, "media_ids")
-    for f in files.view_of() { media.push(core.typefully_media.upload(f, there, key)?) }
+    let post_count = posts(item.content).len()
+    let per_part: Vec<Vec<str>> = [[] for _ in 0..post_count]
+    if !per_part.is_empty() {
+        for m in core.shape.texts(item.metadata, "media_ids") { per_part[0].push(m.clone()) }
+    }
+    let part_ids = part_lists(item.metadata, "part_media_ids")
+    for idx in 0..part_ids.len() {
+        if idx < per_part.len() {
+            for m in part_ids[idx].view_of() { per_part[idx].push(m.clone()) }
+        }
+    }
+    let flat_idx: u64 = 0
+    for file_idx in 0..files.len() {
+        let alt = alt_for(item.metadata, 0, file_idx, flat_idx)
+        per_part[0].push(core.typefully_media.upload(files[file_idx], there, key, alt)?)
+        flat_idx += 1
+    }
+    for part_idx in 0..part_files.len() {
+        for file_idx in 0..part_files[part_idx].len() {
+            let alt = alt_for(item.metadata, part_idx, file_idx, flat_idx)
+            per_part[part_idx].push(core.typefully_media.upload(part_files[part_idx][file_idx], there, key, alt)?)
+            flat_idx += 1
+        }
+    }
 
-    let mark = mark_of(r, item, set, sums, kind(item))
+    let mark = mark_of_parts(r, item, set, sums, part_sums, kind(item))
     let entry = core.book.Entry { posted_at: core.now(), providers: places(item), publish_at: when }
     book.put(mark, .{ state: .Some(.Pending), ..entry.clone() }) catch { no => fail No { why: "Nothing was sent: ${book.path()} could not be written (${core.project.reason(no)})." } }
-    let came = core.calls.Ask { url: "$there/drafts", headers: [("Authorization", "Bearer $key")], send: .Json { value: draft(item, media) }, timeout_ms: 10_000 }.go()
+    let came = core.calls.Ask { url: "$there/drafts", headers: [("Authorization", "Bearer $key")], send: .Json { value: draft_parts(item, per_part) }, timeout_ms: 10_000 }.go()
     let reply = match came {
         .NotAsked { detail } | .NotReached { detail } => return not_there(i, "$detail Nothing was sent.", mark, mut book)
         .NoAnswer { detail } => fail No { why: "Unconfirmed: check Typefully before retrying. $detail" }
@@ -190,13 +408,35 @@ priv fn mark_of(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<st
     core.book.key(r.campaign, ground.js.compact(ground.js.list(parts)), places(item), [])
 }
 
+priv fn has_part_media(item: core.roads.Item, part_sums: Vec<Vec<str>>) -> bool {
+    part_lists(item.metadata, "part_media_ids").view_of().any({ row => !row.is_empty() }) || part_sums.view_of().any({ row => !row.is_empty() })
+}
+
+priv fn mark_of_parts(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<str>, part_sums: Vec<Vec<str>>, what: str) -> str needs { ground.hash.CommonCrypto } {
+    if !has_part_media(item, part_sums) { return mark_of(r, item, set, sums, what) }
+    let id_rows: Vec<std.json.Value> = [core.shape.of(row) for row in part_lists(item.metadata, "part_media_ids").view_of()]
+    let sum_rows: Vec<std.json.Value> = [core.shape.of(row) for row in part_sums.view_of()]
+    let parts: Vec<std.json.Value> = [
+        ground.js.of(set.clone()), ground.js.of(item.content.clone()), ground.js.of(what.clone())
+        core.shape.of(core.shape.texts(item.metadata, "media_ids")), core.shape.of(sums)
+        ground.js.list(id_rows), ground.js.list(sum_rows)
+    ]
+    core.book.key(r.campaign, ground.js.compact(ground.js.list(parts)), places(item), [])
+}
+
 /// Its entry. Older versions had the time in the key, and one before them the words alone. What they sent stays sent.
 priv fn known(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<str>, book: core.book.Book) -> Option<core.book.Entry> needs { ground.hash.CommonCrypto } {
-    if book.entry(mark_of(r, item, set, sums, kind(item))) is .Some(e) { return .Some(e) }
+    known_parts(r, item, set, sums, [], book)
+}
+
+priv fn known_parts(r: core.roads.Run, item: core.roads.Item, set: str, sums: Vec<str>, part_sums: Vec<Vec<str>>, book: core.book.Book) -> Option<core.book.Entry> needs { ground.hash.CommonCrypto } {
+    if book.entry(mark_of_parts(r, item, set, sums, part_sums, kind(item))) is .Some(e) && e.cancelled_at is .None { return .Some(e) }
+    if has_part_media(item, part_sums) { return .None }
     let times: Vec<str> = if item.text("publish_at") is .Some(t) { [t, "now", core.roads.NEXT] } else if item.text("plan_at") is .Some(t) { ["plan:$t"] } else { ["draft"] }
     for t in times {
         for old in [mark_of(r, item, set, sums, t), core.book.key(r.campaign, "${item.content}||publish_at:$t", places(item), sums)] {
             let .Some(e) = book.entry(old) else { continue }
+            if e.cancelled_at is .Some(_) { continue }
             let at = ground.text.without_start(t, "plan:")
             return .Some(if at == "draft" { e } else { .{ publish_at: .Some(at), ..e } })
         }
@@ -238,4 +478,214 @@ priv fn outcome(item: core.roads.Item, answer: std.json.Value, id: str) -> (core
             .Some(time) => (.Failed, "Typefully created draft $id but its answer does not say it was scheduled or published (status ${if s == "" { "missing" } else { s }}), so publish_at $time is not confirmed. Check Typefully before re-sending")
         }
     }
+}
+
+// --- Public read-back, edit, and cancel helpers
+
+priv fn request_json(method: str, path: str, send: core.calls.Send, key: str, wrong: str) -> std.json.Value needs { core.calls.Calls, ground.text.Icu, std.sys.Env } fails { core.Refusal } {
+    if key == "" {
+        fail core.Refusal {
+            code: "TYPEFULLY_AUTH", exit: 3, message: "TYPEFULLY_API_KEY is not set"
+            fixes: ["Set TYPEFULLY_API_KEY or configure ~/.config/typefully/config.json"]
+        }
+    }
+    core.calls.Keys.remember(key)
+    let came = core.calls.Ask { method: method.clone(), url: "${base()}$path", headers: [("Authorization", "Bearer $key")], send: send.clone(), timeout_ms: 10_000 }.go()
+    if came.done() is .Some(reply) {
+        if reply.json is .Null && ground.text.trim(reply.text) != "" && ground.text.trim(reply.text) != "null" {
+            fail core.Refusal { code: "TYPEFULLY_BAD_RESPONSE", exit: 5, message: "$wrong: invalid JSON response (HTTP ${reply.status})", fixes: ["Retry or check Typefully API status"] }
+        }
+        return reply.json
+    }
+    match came {
+        .Reply { reply } => {
+            let said = core.calls.said(reply.text)
+            let detail = "$wrong (HTTP ${reply.status}${if said == "" { "" } else { ": $said" }})"
+            let (code, exit): (str, u8) = if reply.status == 401 || reply.status == 403 { ("TYPEFULLY_AUTH", 3) } else if reply.status == 404 { ("NOT_FOUND", 1) } else if reply.status == 429 || reply.status >= 500 || reply.status == 408 { ("TYPEFULLY_NETWORK", 5) } else { ("TYPEFULLY_BAD_REQUEST", 2) }
+            fail core.Refusal { code, exit, message: detail, fixes: ["Verify TYPEFULLY_API_KEY and social_set_id"] }
+        }
+        .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => {
+            fail core.Refusal { code: "TYPEFULLY_NETWORK", exit: 5, message: "$wrong: ${ground.text.without_end(detail, ".")}", fixes: ["Check connectivity to ${base()}"] }
+        }
+    }
+}
+
+/// Lists Typefully social sets accessible with `key`.
+pub fn list_social_sets(key: str) -> Vec<std.json.Value> needs { core.calls.Calls, ground.text.Icu, std.sys.Env } fails { core.Refusal } {
+    let v = request_json("GET", "/social-sets", .Nothing, key, "Could not list Typefully social sets")?
+    if v is .List { .. } { core.shape.items(v) } else { core.shape.list(v, "results") }
+}
+
+/// Lists drafts in a Typefully social set for read-back and sync.
+pub fn list_drafts(set: str, key: str) -> Vec<std.json.Value> needs { core.calls.Calls, ground.text.Icu, std.sys.Env } fails { core.Refusal } {
+    if !ground.rx.of(ID, "").test(set) { fail core.invalid("social_set_id must contain only letters, digits, '-' or '_'", []) }
+    let v = request_json("GET", "/social-sets/$set/drafts?limit=50", .Nothing, key, "Could not list Typefully drafts")?
+    if v is .List { .. } { core.shape.items(v) } else { core.shape.list(v, "results") }
+}
+
+/// Updates a Typefully draft via PATCH, optionally verifying `expected_updated_at` (from `expected_updated_at` arg or `body.expected_updated_at`) before writing.
+pub fn update_draft(
+    set: str, draft_id: str, body: std.json.Value, key: str, expected_updated_at: Option<str> = .None
+) -> std.json.Value needs { core.calls.Calls, ground.text.Icu, std.sys.Env } fails { core.Refusal } {
+    if !ground.rx.of(ID, "").test(set) { fail core.invalid("social_set_id must contain only letters, digits, '-' or '_'", []) }
+    if !ground.rx.of(ID, "").test(draft_id) { fail core.invalid("draft_id must contain only letters, digits, '-' or '_'", []) }
+    if !core.shape.is_object(body) { fail core.invalid("Typefully draft update body must be a JSON object", []) }
+    let guard: Option<str> = if expected_updated_at is .Some(t) && t != "" { .Some(t.clone()) } else {
+        match core.shape.text(body, "expected_updated_at") {
+            .Some(t) if t != "" => .Some(t.clone())
+            _ => .None
+        }
+    }
+    let patch_obj = std.json.object()
+    let has_fields = false
+    for (k, v) in core.shape.members(body) {
+        if k == "expected_updated_at" { continue }
+        patch_obj.push(k, v)
+        has_fields = true
+    }
+    if !has_fields { fail core.invalid("Supply at least one field to update on the Typefully draft", []) }
+    let path = "/social-sets/$set/drafts/$draft_id"
+    if guard is .Some(want) {
+        let existing = request_json("GET", path, .Nothing, key, "Could not read Typefully draft $draft_id")?
+        let status = core.shape.said(existing, "status")
+        if status == "published" || status == "publishing" || core.shape.said(existing, "publish_state") == "in_progress" {
+            fail core.Refusal { code: "CONFLICT", exit: 4, message: "Draft $draft_id is not editable (status: $status).", fixes: ["Fetch the draft again before retrying"] }
+        }
+        let actual = core.shape.said(existing, "updated_at")
+        if actual != want {
+            fail core.Refusal { code: "CONFLICT", exit: 4, message: "Draft $draft_id changed since review (expected updated_at '$want', got '$actual').", fixes: ["Fetch the latest draft state before retrying"] }
+        }
+    }
+    request_json("PATCH", path, .Json { value: patch_obj.finish() }, key, "Could not update Typefully draft $draft_id")?
+}
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub enum CancelStatus { Cancelled, Skipped, Failed }
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CancelResult {
+    pub adapter: str = "typefully"
+    pub post_id: str
+    pub draft_id: str
+    pub status: CancelStatus
+    pub detail: str
+    pub dry_run: bool
+}
+
+/// Cancels (deletes) a scheduled or draft Typefully post with dry-run support and local book update.
+pub fn cancel_draft(root: str, set: str, draft_id: str, confirm: bool) -> CancelResult needs { core.roads.Goes } {
+    let (status, detail) = cancel_one(root, set, draft_id, confirm) catch { No { why } => (CancelStatus.Failed, why) }
+    CancelResult { post_id: draft_id.clone(), draft_id: draft_id.clone(), status, detail, dry_run: !confirm }
+}
+
+priv fn cancel_one(root: str, set: str, draft_id: str, confirm: bool) -> (CancelStatus, str) needs { core.roads.Goes } fails { No } {
+    if !ground.rx.of(ID, "").test(draft_id) { fail No { why: "That is not a Typefully draft id. Nothing was cancelled." } }
+    let key = resolve_key(root) ?? fail No { why: "TYPEFULLY_API_KEY is not set. Nothing was cancelled." }
+    core.calls.Keys.remember(key)
+    let resolved_set = if set != "" {
+        if !ground.rx.of(ID, "").test(set) { fail No { why: "social_set_id must contain only letters, digits, '-' or '_'. Nothing was cancelled." } }
+        set.clone()
+    } else if resolve_set(root) is .Some(found) {
+        if !ground.rx.of(ID, "").test(found) { fail No { why: "social_set_id must contain only letters, digits, '-' or '_'. Nothing was cancelled." } }
+        found
+    } else {
+        let sets = core.shape.list(read("/social-sets", key, "Could not list social sets: ")?, "results")
+        if sets.is_empty() { fail No { why: "No Typefully social sets found for this API key. Nothing was cancelled." } }
+        let id = core.calls.field(sets[0], ["id"]) ?? ""
+        if sets.len() == 1 && ground.rx.of(ID, "").test(id) { id } else { fail No { why: "Account has ${sets.len()} social sets; set TYPEFULLY_SOCIAL_SET_ID or configure defaultSocialSetId. Nothing was cancelled." } }
+    }
+    let found_book = find_book_entry(root, draft_id)
+    if found_book is .Some((_, _, e)) && e.cancelled_at is .Some(_) {
+        return (if confirm { .Cancelled } else { .Skipped }, "Already cancelled on Typefully (draft $draft_id)")
+    }
+    let target = CancelTarget { root: root.clone(), set: resolved_set, draft_id: draft_id.clone(), key }
+    if !confirm {
+        return cancel_at(target, found_book, false)?
+    }
+    if found_book is .Some((campaign, _, _)) {
+        let held = core.turns.hold_for("$root/${core.book.file_of(campaign, "typefully")}", "Typefully", 0) catch { no => fail No { why: no.why().replace("Nothing was sent.", "Nothing was cancelled.") } }
+        defer held.release()
+        let latest = find_book_entry(root, draft_id)
+        if latest is .Some((_, _, e)) && e.cancelled_at is .Some(_) {
+            return (.Cancelled, "Already cancelled on Typefully (draft $draft_id)")
+        }
+        return cancel_at(target, latest, true)?
+    }
+    cancel_at(target, .None, true)?
+}
+
+priv struct CancelTarget { root: str, set: str, draft_id: str, key: str }
+
+priv fn cancel_at(
+    t: CancelTarget, found_book: Option<(str, str, core.book.Entry)>, confirm: bool
+) -> (CancelStatus, str) needs { core.roads.Goes } fails { No } {
+    let url = "${base()}/social-sets/${t.set}/drafts/${t.draft_id}"
+    let looked = core.calls.Ask { method: "GET", url: url.clone(), headers: [("Authorization", "Bearer ${t.key}")], timeout_ms: 10_000 }.go()
+    let is_missing = looked is .Reply { reply } && reply.status == 404
+    if !is_missing {
+        let reply = looked.done() ?? fail No {
+            why: "Typefully did not say where draft ${t.draft_id} is (${match looked { .Reply { reply } => "HTTP ${reply.status}", .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => ground.text.without_end(detail, ".") }}). Nothing was cancelled."
+        }
+        let status = core.shape.said(reply.json, "status")
+        if status == "published" {
+            let live = core.shape.said(reply.json, "x_published_url")
+            fail No { why: "Draft ${t.draft_id} is already published${if live == "" { "" } else { ": $live" }}. Take it down on the platform itself." }
+        }
+        if status == "publishing" || core.shape.said(reply.json, "publish_state") == "in_progress" {
+            fail No { why: "Draft ${t.draft_id} is publishing right now. Check Typefully in a minute." }
+        }
+        if status == "error" {
+            fail No { why: "Typefully reported an error for draft ${t.draft_id}. Check it in Typefully." }
+        }
+        if !confirm {
+            let label = if status == "" { "draft" } else { status }
+            return (.Skipped, "[dry-run] would cancel on Typefully: draft ${t.draft_id} ($label)")
+        }
+        let deleted = core.calls.Ask { method: "DELETE", url, headers: [("Authorization", "Bearer ${t.key}")], timeout_ms: 10_000 }.go()
+        let ok = deleted.done() is .Some(_) || (deleted is .Reply { reply } && reply.status == 404)
+        if !ok {
+            let why = match deleted {
+                .Reply { reply } => {
+                    let said = core.calls.said(reply.text)
+                    "HTTP ${reply.status}${if said == "" { "" } else { ": $said" }}"
+                }
+                .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => ground.text.without_end(detail, ".")
+            }
+            fail No { why: "Typefully did not cancel draft ${t.draft_id} ($why)." }
+        }
+    } else if !confirm {
+        return (.Skipped, "[dry-run] Typefully has no draft ${t.draft_id} any more, so nothing is scheduled there")
+    }
+    let note = if found_book is .Some((campaign, mark, entry)) {
+        try {
+            let book = core.book.open(t.root, campaign, "typefully") catch { core.book.Broken { why } => fail core.invalid(why, []) }
+            book.put(mark, .{ cancelled_at: .Some(core.now()), ..entry.clone() })?
+            ""
+        } catch { no => ". That could not be recorded in .mktg/publish (${core.project.reason(no)})" }
+    } else {
+        ""
+    }
+    let msg = if is_missing { "Typefully has no draft ${t.draft_id} any more, so nothing is scheduled there" } else { "Cancelled on Typefully (draft ${t.draft_id})" }
+    (.Cancelled, "$msg$note")
+}
+
+priv fn find_book_entry(root: str, draft_id: str) -> Option<(str, str, core.book.Entry)> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    if root == "" { return .None }
+    let cancelled: Option<(str, str, core.book.Entry)> = .None
+    for name in core.disk.names_or_none("$root/.mktg/publish") {
+        if !name.ends_with("-typefully.json") { continue }
+        let file = ".mktg/publish/$name"
+        let campaign = core.shape.said(core.disk.json_or_null("$root/$file"), "campaign")
+        if campaign == "" { continue }
+        let book = core.book.open(root, campaign, "typefully") catch { core.book.Broken { .. } => continue }
+        if book.file != file { continue }
+        for (k, e) in book.entries() {
+            if e.remote_id != .Some(draft_id.clone()) { continue }
+            if e.cancelled_at is .None { return .Some((campaign.clone(), k.clone(), e.clone())) }
+            cancelled = .Some((campaign.clone(), k.clone(), e.clone()))
+        }
+    }
+    cancelled
 }

@@ -19,8 +19,10 @@ struct Node {
     /// What an undo brings back.
     before: Option<str> = .None
     before_fresh: bool = false
-    /// A service has it, or it got lost on its way, so it may be out where nobody here can see it.
+    /// A service has it without a known reference, or it got lost on its way, so it may be out where nobody here can see it.
     lost: bool = false
+    /// A service confirmed keeping it under this reference; it stays out there until Studio cancels it there.
+    held_at_service: Option<str> = .None
     path: str = ""
 }
 
@@ -39,7 +41,20 @@ const MOVES: [str; 26] = [
 
 /// Something out there can still go out, or did. `except`: one that is known and is let go of first.
 priv fn Node.may_go_out(n: Node, except: Option<str>) -> bool {
-    n.lost || n.outside.posts.any({ w => except != .Some(w.id.clone()) && w.state != .Failed && w.state != .Cancelled })
+    n.lost || n.held_at_service is .Some(_) || n.outside.posts.any({ w => except != .Some(w.id.clone()) && w.state != .Failed && w.state != .Cancelled })
+}
+
+/// True only when this move actually called `Sender.cancel` for `from.held_at_service` and the service accepted it.
+priv fn cancelled_at_service(from: Node, v: core.posts.SavedVersion) -> bool needs { core.Street } {
+    let .Some(ref_id) = from.held_at_service else { return false }
+    let .Some(adapter) = v.delivery.adapter else { return false }
+    let now = core.Street.see()
+    if now.keeps is .Some(_) || now.asked.len() <= from.outside.asked.len() { return false }
+    let expect = "$adapter $ref_id"
+    for i in from.outside.asked.len()..now.asked.len() {
+        if now.asked[i] == expect { return true }
+    }
+    false
 }
 
 /// The words of the last hand-over under this yes.
@@ -93,6 +108,7 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
         "reply" => {
             // Refused when the outbox does not give it back.
             let _ = (try core.posts.end(1, .Message { text: "Shorter" }, YOU)).ok()
+            if cancelled_at_service(from, v) { n.held_at_service = .None }
             if core.posts.load(1)?.approved_at is .None {
                 n.says(.None, false)
                 // It came back, so it leaves again when the person takes the message back.
@@ -101,6 +117,7 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
         }
         "hold" => {
             let held = core.posts.end(1, .BackToWork { why: "A new price" }, core.by("cmo")) catch { core.Refusal { .. } => return after(n)? }
+            if cancelled_at_service(from, v) { n.held_at_service = .None }
             if from.post.approved_at is .Some(_) {
                 std.test.assert_eq("an agent may always take it back${n.path}", held.post.approved_at is .None, true)
                 n.says(.None, false)
@@ -118,6 +135,7 @@ priv fn walk(from: Node, move_: str) -> Option<Node> needs { core.Asks, core.Str
             // It may stop what waits here and still refuse, when the outbox keeps the rest. Then the yes
             // to these words stands, and nothing leaves until the person sends it again.
             let _ = (try core.posts.skip(1, looked, YOU)).ok()
+            if cancelled_at_service(from, v) { n.held_at_service = .None }
             let left = core.posts.load(1)?
             if left.approved_at is .Some(_) { n.fresh = from.fresh && left.undo == from.post.undo } else if left.undo != from.post.undo {
                 n.says(.None, false)
@@ -185,7 +203,7 @@ priv fn ends(c: Claimed, how: str, direct: bool, mut n: Node) -> bool needs { co
         "not-sent" => o.answers = [.NotSent { detail: "It said no. Nothing was sent." }]
         "unsure-lost" => { o.answers = [.Unsure { reference: .None, detail: "No answer. Check Typefully before you try again, it may be there already." }]; n.lost = true }
         _ => if !direct {
-            n.lost = true
+            if how == "kept" { n.held_at_service = .Some("t-1") } else { n.lost = true }
             o.answers = [match how { "kept" => .Kept { reference: "t-1", detail: "Scheduled.", url: .None, needs: .None }, "out" => .Out { reference: .None, detail: "Published on Bluesky", url: .None }, _ => .Unsure { reference: .None, detail: "Check Typefully before you try again, it may be there already." } }]
         }
     }
@@ -227,7 +245,7 @@ priv fn Node.key(n: Node) -> str {
     let place = "${rank(p.approved_at, order)}/${rank(p.leaves_at, order)}/${rank(v.delivery.at, order)}"
     let over = if p.leaves_at is .Some(at) { at <= ground.dates.iso(std.time.Timestamp { ns: n.now }) } else { true }
     let out = "${p.status} ${p.approved_rev == .Some(p.rev)} $place $over ${n.now > 86_400_000_000_000} ${p.question is .Some(_)} ${p.due_at is .None}"
-    out.push(" ${v.text} ${v.delivery.state} ${v.delivery.adapter} ${v.delivery.needs} ${v.delivery.reference is .Some(_)} ${v.delivery.detail} | ${n.yes} ${n.fresh} ${n.before} ${n.before_fresh} ${n.lost}")
+    out.push(" ${v.text} ${v.delivery.state} ${v.delivery.adapter} ${v.delivery.needs} ${v.delivery.reference is .Some(_)} ${v.delivery.detail} | ${n.yes} ${n.fresh} ${n.before} ${n.before_fresh} ${n.lost} ${n.held_at_service}")
     if n.flight is .Some(c) { out.push(" flight ${rank(.Some(c.at.clone()), order)} ${c.job.text} ${c.job.replaces is .Some(_)} ${c.job.campaign == p.campaign()}") }
     // A cancelled one from under another yes is never looked at again.
     for w in n.outside.posts {
@@ -295,6 +313,17 @@ test "in every order of what can happen, one yes sends once and nothing leaves w
 test "in every order of what can happen, one yes sends once and nothing leaves without one: through a service" {
     provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
         core.tables.bring_up()?
+        let (states, handed) = everything("typefully", [], 8)?
+        assert states > 1_000 && handed > 20
+    } }
+}
+
+test "in every order of what can happen, one yes sends once and nothing leaves without one: through a service that refuses cancel" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let o = core.Street.see()
+        o.keeps = .Some("Typefully said no.")
+        core.Street.set(o)
         let (states, handed) = everything("typefully", [], 8)?
         assert states > 1_000 && handed > 20
     } }

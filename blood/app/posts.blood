@@ -5,7 +5,9 @@ namespace studio
 pub enum Status {
     @std.Json(rename_all: "snake_case") NeedsYou
     Working
+    Planned
     Scheduled
+    Publishing
     Posted
     Failed
     Idea
@@ -33,6 +35,29 @@ pub struct Media {
     path: str
     kind: str
     alt: str
+    id: Option<str> = .None
+    status: str = "ready"
+    error_reason: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct PostPart {
+    @std.Json(rename_all: "camelCase") platform: str = "global"
+    part_index: u64 = 0
+    text: str = ""
+    delay_minutes: u64 = 0
+    media: Vec<Media> = []
+    quote_post_url: Option<str> = .None
+    hide_link_preview: bool = false
+    reply_settings: Option<str> = .None
+    community_id: Option<str> = .None
+    share_with_followers: bool = true
+    subscribers_only: bool = false
+    paid_partnership: bool = false
+    made_with_ai: bool = false
+    part_state: str = "pending"
+    published_id: Option<str> = .None
+    published_url: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -78,6 +103,13 @@ pub struct Post {
     checks: Vec<str> = []
     created_at: str = ""
     updated_at: str = ""
+    scratchpad: str = ""
+    tags: Vec<str> = []
+    parts: Vec<PostPart> = []
+    social_set_id: Option<i64> = .None
+    interval_in_days: Option<i64> = .None
+    local_schedule_wall: Option<str> = .None
+    schedule_tz: str = ""
 }
 
 /// One thing that happened to a post.
@@ -208,7 +240,7 @@ pub fn Post.needs_person(p: Post, now: std.time.Timestamp) -> bool {
 
 /// Its words and its date can be changed until any of it has left.
 pub fn Post.can_change(p: Post) -> bool {
-    (p.status == .NeedsYou || p.status == .Scheduled) && !p.delivery.any({ d => d.state == "sent" || d.state == "handed_over" })
+    (p.status == .NeedsYou || p.status == .Scheduled || p.status == .Planned) && !p.delivery.any({ d => d.state == "sent" || d.state == "handed_over" })
 }
 
 /// The platform it was written for first. Nothing for a post that has no words yet.

@@ -1,0 +1,332 @@
+/// Clean-room REST handlers for unified publishing parity (`core.publishing_parity`):
+/// social sets, DST-safe weekly queue slots, tags, multi-part thread cards, anchored comments,
+/// growth engagements, SSRF-safe webhooks, media assets, and honest analytics (JSON + RFC 4180 CSV).
+namespace server.parity_routes
+
+@derive(std.Json, Copy)
+struct Deleted { id: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct AnalyticsReport {
+    follower_history: Vec<core.publishing_parity.FollowerSnapshot>
+    engagement_heatmap: Vec<core.publishing_parity.HeatmapCell>
+    posting_streak: core.publishing_parity.StreakSummary
+    part_funnel: Vec<core.publishing_parity.PartFunnelRow>
+}
+
+priv fn uuid_v4() -> str needs { ground.hash.CommonCrypto } {
+    let hex = ground.hash.random_hex(16)
+    "${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-a${hex[17..20]}-${hex[20..32]}"
+}
+
+priv fn query_i64(a: server.asked.Asked, key: str) -> Option<i64> fails { core.Refusal } {
+    let raw = a.text(key) ?? ""
+    if raw.trim().is_empty() { return .None }
+    let n = std.num.parse_i64(raw.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail core.invalid("$key must be an integer", ["Pass a whole number for $key"])
+    }
+    .Some(n)
+}
+
+priv fn body_bool(body: std.json.Value, key: str, fallback: bool) -> bool {
+    match body.get_view(key) {
+        .Some(v) => v.as_bool() ?? fallback
+        .None => fallback
+    }
+}
+
+priv fn body_i64(body: std.json.Value, key: str) -> Option<i64> {
+    if body.get_view(key) is .Some(v) && v.as_f64() is .Some(n) { .Some(n.to_i64()) } else { .None }
+}
+
+// --- Social Sets & Account Bindings
+
+pub fn list_social_sets(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.shown(std.json.encode(core.publishing_parity.list_social_sets()?))?
+}
+
+pub fn create_social_set(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let created = core.publishing_parity.create_social_set(core.publishing_parity.NewSocialSet {
+        cloud_id: a.maybe("cloudId")
+        slug: a.must("slug")
+        name: a.must("name")
+        iana_timezone: a.maybe("ianaTimezone") ?? "America/New_York"
+        expected_x_handle: a.maybe("expectedXHandle")
+        natural_jitter_minutes: a.number("naturalJitterMinutes") ?? 0
+        monthly_quota: a.number("monthlyQuota")
+        quota_reset_day: a.number("quotaResetDay") ?? 1
+    }, a.dry)?
+    a.changed(201, std.json.encode(created))?
+}
+
+pub fn bind_social_set_account(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let social_set_id = a.id()?
+    let bound = core.publishing_parity.bind_account(core.publishing_parity.BindAccount {
+        social_set_id
+        platform: a.must("platform")
+        account_id: a.must("accountId")
+        handle: a.maybe("handle") ?? ""
+        profile_url: a.maybe("profileUrl") ?? ""
+        status: a.maybe("status") ?? "active"
+        refresh_needed: body_bool(a.body, "refreshNeeded", false)
+    }, a.dry)?
+    a.changed(201, std.json.encode(bound))?
+}
+
+// --- Queue Schedule & DST-Safe Next Free Slot
+
+pub fn get_queue_schedule(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let social_set_id = query_i64(a, "socialSetId")? ?? fail core.invalid("socialSetId query parameter is required", ["Pass ?socialSetId=<id>"])
+    let rules = core.publishing_parity.list_queue_rules(social_set_id, a.text("platform"))?
+    a.shown(std.json.encode(rules))?
+}
+
+pub fn put_queue_schedule(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let social_set_id = a.number("socialSetId") ?? fail server.body.wrong("socialSetId", "socialSetId is required")
+    let .Some(.List { items }) = a.body.get_view("rules") else {
+        fail server.body.wrong("rules", "rules must be an array of weekly slot objects")
+    }
+    let existing = core.publishing_parity.list_queue_rules(social_set_id, .None)?
+    if !a.dry {
+        for r in existing { core.publishing_parity.delete_queue_rule(r.id, false)? }
+    }
+    let saved: Vec<core.publishing_parity.QueueRule> = []
+    for item in items.view_of() {
+        let added = core.publishing_parity.add_queue_rule(core.publishing_parity.NewQueueRule {
+            social_set_id
+            platform: core.shape.text(item, "platform")
+            weekday: core.shape.said(item, "weekday")
+            hour: body_i64(item, "hour") ?? -1
+            minute: body_i64(item, "minute") ?? -1
+            jitter_minutes: body_i64(item, "jitterMinutes") ?? 0
+            tag_filter: core.shape.text(item, "tagFilter")
+            enabled: body_bool(item, "enabled", true)
+        }, a.dry)?
+        saved.push(added)
+    }
+    a.changed(200, std.json.encode(saved))?
+}
+
+pub fn next_queue_slot(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let social_set_id = query_i64(a, "socialSetId")? ?? fail core.invalid("socialSetId query parameter is required", ["Pass ?socialSetId=<id>"])
+    let from_utc = a.text("from") ?? core.now()
+    let apply_jitter = a.text("jitter") != .Some("false")
+    let slot = core.publishing_parity.next_free_slot(social_set_id, a.text("platform"), from_utc, apply_jitter)?
+    a.shown(std.json.encode(slot))?
+}
+
+// --- Tags & Post Tags
+
+pub fn list_tags(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.shown(std.json.encode(core.publishing_parity.list_tags()?))?
+}
+
+pub fn create_tag(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let tag = core.publishing_parity.upsert_tag(a.must("name"), a.maybe("color") ?? "", a.dry)?
+    a.changed(201, std.json.encode(tag))?
+}
+
+pub fn set_post_tags(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    let tags = a.texts("tags") ?? fail server.body.wrong("tags", "tags must be an array of tag names")
+    a.changed(200, std.json.encode(core.publishing_parity.set_post_tags(post_id, tags, a.dry)?))?
+}
+
+// --- Multi-Part Thread Cards
+
+pub fn list_post_parts(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    a.shown(std.json.encode(core.publishing_parity.list_parts(post_id, a.text("platform"))?))?
+}
+
+pub fn put_post_parts(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    let platform = a.must("platform")
+    let parts = server.posts.parts_of(a.body) ?? fail server.body.wrong("parts", "parts must be an array of thread card objects")
+    let saved = core.publishing_parity.replace_parts(post_id, platform, parts, a.dry)?
+    a.changed(200, std.json.encode(saved))?
+}
+
+// --- Anchored Comment Threads
+
+pub fn list_comments(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    a.shown(std.json.encode(core.publishing_parity.list_comment_threads(post_id, a.text("platform"))?))?
+}
+
+pub fn create_comment(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    let thread = core.publishing_parity.create_comment_thread(core.publishing_parity.NewCommentThread {
+        id: a.maybe("id") ?? uuid_v4()
+        post_id
+        platform: a.must("platform")
+        part_index: a.number("partIndex") ?? 0
+        anchor_start: a.number("anchorStart")
+        anchor_end: a.number("anchorEnd")
+        selected_text: a.maybe("selectedText")
+        occurrence: a.number("occurrence") ?? 0
+        author: a.must("author")
+        message_id: a.maybe("messageId") ?? uuid_v4()
+        text: a.must("text")
+    }, a.dry)?
+    a.changed(201, std.json.encode(thread))?
+}
+
+pub fn reply_comment(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let thread_id = a.name.clone()
+    if !core.publishing_parity.is_valid_lowercase_uuid(thread_id) {
+        fail core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "Comment thread id must be a lowercase UUID", fixes: ["Use the UUID id from GET /api/posts/:id/comments"] }
+    }
+    let msg = core.publishing_parity.reply_comment_thread(core.publishing_parity.NewCommentReply {
+        thread_id
+        message_id: a.maybe("messageId") ?? uuid_v4()
+        author: a.must("author")
+        text: a.must("text")
+    }, a.dry)?
+    a.changed(201, std.json.encode(msg))?
+}
+
+pub fn resolve_comment(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let thread_id = a.name.clone()
+    if !core.publishing_parity.is_valid_lowercase_uuid(thread_id) {
+        fail core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "Comment thread id must be a lowercase UUID", fixes: ["Use the UUID id from GET /api/posts/:id/comments"] }
+    }
+    let status = a.maybe("status") ?? "resolved"
+    let thread = core.publishing_parity.resolve_comment_thread(thread_id, status, a.dry)?
+    a.changed(200, std.json.encode(thread))?
+}
+
+// --- Growth Engagements
+
+pub fn list_engagements(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    a.shown(std.json.encode(core.publishing_parity.list_engagements(post_id)?))?
+}
+
+pub fn create_engagement(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let parent_post_id = a.id()?
+    let cfg = match a.body.get_view("config") {
+        .Some(v) => ground.js.compact(v.to_owned())
+        .None => a.maybe("configJson") ?? "{}"
+    }
+    let eng = core.publishing_parity.create_engagement(core.publishing_parity.NewEngagement {
+        cloud_id: a.maybe("cloudId")
+        parent_post_id
+        child_post_id: a.number("childPostId")
+        target_account_id: a.maybe("targetAccountId")
+        kind: a.must("kind")
+        offset_seconds: a.number("offsetSeconds") ?? 0
+        threshold_metric: a.maybe("thresholdMetric")
+        threshold_value: a.number("thresholdValue")
+        max_polls: a.number("maxPolls") ?? 3
+        unrepost_after_seconds: a.number("unrepostAfterSeconds")
+        follows_parent: body_bool(a.body, "followsParent", true)
+        config_json: cfg
+    }, a.dry)?
+    a.changed(201, std.json.encode(eng))?
+}
+
+pub fn delete_engagement(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    core.publishing_parity.delete_engagement(id, a.dry)?
+    a.changed(200, std.json.encode(Deleted { id }))?
+}
+
+// --- Webhooks
+
+pub fn list_webhooks(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let sid = query_i64(a, "socialSetId")?
+    a.shown(std.json.encode(core.publishing_parity.list_webhooks(sid)?))?
+}
+
+pub fn create_webhook(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let events = a.texts("events") ?? ["draft.published", "draft.status_changed"]
+    let hook = core.publishing_parity.create_webhook(core.publishing_parity.NewWebhook {
+        social_set_id: a.number("socialSetId")
+        url: a.must("url")
+        secret_ref: a.must("secretRef")
+        events
+    }, .None, a.dry)?
+    a.changed(201, std.json.encode(hook))?
+}
+
+pub fn delete_webhook(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    core.publishing_parity.delete_webhook(id, a.dry)?
+    a.changed(200, std.json.encode(Deleted { id }))?
+}
+
+// --- Media Assets
+
+pub fn list_media_assets(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    if a.text("sha256") is .Some(hash) && !hash.trim().is_empty() {
+        let found = core.publishing_parity.find_media_by_sha256(hash)?
+        let list: Vec<core.publishing_parity.MediaAsset> = match found { .Some(m) => [m], .None => [] }
+        return a.shown(std.json.encode(list))?
+    }
+    let post_id = query_i64(a, "postId")?
+    let rows = match post_id {
+        .Some(pid) => core.sql.rows("SELECT id FROM media_assets WHERE post_id = ? AND status != 'deleted' ORDER BY part_index ASC, sort_order ASC, created_at ASC", [.Int(pid)])?
+        .None => core.sql.rows("SELECT id FROM media_assets WHERE status != 'deleted' ORDER BY created_at DESC LIMIT 200", [])?
+    }
+    let out: Vec<core.publishing_parity.MediaAsset> = []
+    for i in 0..rows.rows.len() {
+        out.push(core.publishing_parity.get_media(rows.text(i, "id"))?)
+    }
+    a.shown(std.json.encode(out))?
+}
+
+pub fn create_media_asset(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let asset = core.publishing_parity.register_media(core.publishing_parity.RegisterMedia {
+        id: a.maybe("id") ?? uuid_v4()
+        social_set_id: a.number("socialSetId")
+        post_id: a.number("postId")
+        platform: a.maybe("platform")
+        part_index: a.number("partIndex") ?? 0
+        sort_order: a.number("sortOrder") ?? 0
+        local_path: a.maybe("localPath")
+        r2_key: a.maybe("r2Key")
+        public_url: a.maybe("publicUrl")
+        mime: a.must("mime")
+        bytes: a.number("bytes") ?? 0
+        sha256: a.must("sha256")
+        width: a.number("width")
+        height: a.number("height")
+        duration_ms: a.number("durationMs")
+        alt_text: a.maybe("altText") ?? ""
+        status: a.maybe("status") ?? "ready"
+        expires_at: a.maybe("expiresAt")
+    }, a.dry)?
+    a.changed(201, std.json.encode(asset))?
+}
+
+// --- Analytics (JSON + RFC 4180 CSV)
+
+pub fn results_analytics(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let platform = a.text("platform")
+    if a.text("format") == .Some("csv") {
+        let csv = core.publishing_parity.export_analytics_csv(platform)?
+        return http.Response.text(200, csv)
+            .with_content_type("text/csv; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+    }
+    let account_id = a.text("accountId")
+    let from_day = a.text("from")
+    let to_day = a.text("to")
+    let now_iso = core.now()
+    let today = a.text("today") ?? if now_iso.len() >= 10 { now_iso[0..10].clone() } else { "2026-01-01" }
+    let weeks = query_i64(a, "weeks")? ?? 52
+    let funnel: Vec<core.publishing_parity.PartFunnelRow> = match (query_i64(a, "postId")?, platform.clone()) {
+        (.Some(pid), .Some(plat)) if !plat.trim().is_empty() => core.publishing_parity.part_funnel(pid, plat)?
+        _ => []
+    }
+    let report = AnalyticsReport {
+        follower_history: core.publishing_parity.query_follower_snapshots(account_id, platform, from_day, to_day)?
+        engagement_heatmap: core.publishing_parity.best_time_heatmap(platform)?
+        posting_streak: core.publishing_parity.posting_streak(today, weeks)?
+        part_funnel: funnel
+    }
+    a.shown(std.json.encode(report))?
+}

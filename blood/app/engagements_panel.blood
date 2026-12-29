@@ -1,0 +1,157 @@
+/// Growth automations & engagement rules panel shown in Post detail (`story.blood`):
+/// Auto-Plug, Auto-Retweet (12h auto-unretweet), follows_parent Scheduled Quote,
+/// First Comment, and Evergreen repeat (2h grace window).
+namespace studio
+
+@derive(Copy, Eq, std.Json)
+pub enum EngagementKind {
+    @std.Json(rename_all: "snake_case") AutoPlug
+    AutoRetweet
+    ScheduledQuote
+    FirstComment
+    Evergreen
+}
+
+@derive(std.Json)
+pub struct EngagementRule {
+    id: str
+    post_id: u64
+    kind: EngagementKind
+    enabled: bool = true
+    metric: str = "likes"
+    threshold: u64 = 25
+    delay_minutes: u64 = 60
+    unretweet_after_hours: u64 = 12
+    follows_parent: bool = true
+    interval_in_days: u64 = 14
+    text: str = ""
+}
+
+@derive(Eq)
+pub enum EngagementsMsg {
+    Add { post: u64, kind: EngagementKind }
+    Toggle { post: u64, id: str }
+    Remove { post: u64, id: str }
+    CycleMetric { post: u64, id: str }
+}
+
+pub struct EngagementsDesk {
+    rules: Map<u64, Vec<EngagementRule>> = Map.new()
+    next_seq: u64 = 1
+}
+
+pub fn EngagementsDesk.new() -> EngagementsDesk { EngagementsDesk { rules: Map.new(), next_seq: 1 } }
+pub fn EngagementsDesk.for_post(d: EngagementsDesk, post: u64) -> Vec<EngagementRule> { d.rules.lookup(post) ?? [] }
+
+pub fn eng_text_field(post: u64) -> str { "eng-text-$post" }
+
+pub fn Studio.on_engagements(mut s: Studio, move msg: EngagementsMsg) {
+    match move msg {
+        .Add { post, kind } => {
+            let seq = s.engagements.next_seq
+            s.engagements.next_seq += 1
+            let text = (s.typed.lookup(eng_text_field(post)) ?? "").trim().clone()
+            let list = s.engagements.for_post(post)
+            let rule = match kind {
+                .AutoPlug => EngagementRule { id: "eng-$seq", post_id: post, kind, metric: "likes", threshold: 25, text: if text.is_empty() { "Subscribe for weekly teardowns." } else { text } }
+                .AutoRetweet => EngagementRule { id: "eng-$seq", post_id: post, kind, delay_minutes: 360, unretweet_after_hours: 12 }
+                .ScheduledQuote => EngagementRule { id: "eng-$seq", post_id: post, kind, delay_minutes: 180, follows_parent: true, text: if text.is_empty() { "Key takeaway from this thread:" } else { text } }
+                .FirstComment => EngagementRule { id: "eng-$seq", post_id: post, kind, delay_minutes: 2, text: if text.is_empty() { "Full link in the first comment." } else { text } }
+                .Evergreen => EngagementRule { id: "eng-$seq", post_id: post, kind, interval_in_days: 14 }
+            }
+            list.push(rule)
+            let _ = s.engagements.rules.insert(post, move list)
+            let _ = s.typed.remove(eng_text_field(post))
+        }
+        .Toggle { post, id } => {
+            let list = s.engagements.for_post(post)
+            for i in 0..list.len() {
+                if list[i].id == id { list[i].enabled = !list[i].enabled }
+            }
+            let _ = s.engagements.rules.insert(post, move list)
+        }
+        .Remove { post, id } => {
+            let list = [r.clone() for r in s.engagements.for_post(post) if r.id != id]
+            let _ = s.engagements.rules.insert(post, move list)
+        }
+        .CycleMetric { post, id } => {
+            let list = s.engagements.for_post(post)
+            for i in 0..list.len() {
+                if list[i].id == id {
+                    list[i].metric = match list[i].metric {
+                        "likes" => "reposts"
+                        "reposts" => "replies"
+                        _ => "likes"
+                    }
+                }
+            }
+            let _ = s.engagements.rules.insert(post, move list)
+        }
+    }
+}
+
+priv fn engagement_title(kind: EngagementKind) -> str {
+    match kind {
+        .AutoPlug => "Auto-Plug"
+        .AutoRetweet => "Auto-Retweet"
+        .ScheduledQuote => "Scheduled Quote"
+        .FirstComment => "First Comment"
+        .Evergreen => "Evergreen Repeat"
+    }
+}
+
+priv fn engagement_summary(r: EngagementRule) -> str {
+    match r.kind {
+        .AutoPlug => "After ${r.threshold} ${r.metric}: ${r.text}"
+        .AutoRetweet => "Boost after ${r.delay_minutes / 60}h (auto-unretweets after ${r.unretweet_after_hours}h)"
+        .ScheduledQuote => "${if r.follows_parent { "Follows parent" } else { "Fixed time" }} +${r.delay_minutes}m: ${r.text}"
+        .FirstComment => "Post +${r.delay_minutes}m after publish: ${r.text}"
+        .Evergreen => "Every ${r.interval_in_days} days (2h grace window prevents catch-up storms)"
+    }
+}
+
+pub fn engagements_panel(s: Studio, mut v: ui.View<Msg>, post: Post, room: f32) {
+    let look = s.look
+    let rules = s.engagements.for_post(post.id)
+    let active = [() for r in rules if r.enabled].len()
+    let extra_evergreen = if post.interval_in_days is .Some(days) && !rules.any({ r => r.kind == .Evergreen }) { 1u64 } else { 0u64 }
+    let total_active = active + extra_evergreen
+    let summary = if total_active == 0 { "None configured" } else { "${many(total_active, "rule")} active" }
+
+    fold(s, mut v, "engagements-${post.id}", "Growth automations", summary, room) { mut v =>
+        v.col("eng-list", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            if post.interval_in_days is .Some(days) && !rules.any({ r => r.kind == .Evergreen }) {
+                let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 })
+                v.col("post-evergreen", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    words(mut v, "name", "Evergreen Repeat", STRONG, 13.0, look.ink)
+                    small(mut v, "desc", "Every $days days (2h grace window prevents catch-up storms)", look.ink_3)
+                }
+            }
+            for r in rules {
+                let shape = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 })
+                v.col("eng-${r.id}", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        words(mut v, "name", engagement_title(r.kind), STRONG, 13.0, look.ink)
+                        if r.kind == .ScheduledQuote && r.follows_parent {
+                            small(mut v, "fp", "follows_parent", look.ink_2)
+                        }
+                        v.space()
+                        if r.kind == .AutoPlug {
+                            button(mut v, look, Act { key: "metric-${r.id}", name: r.metric.clone(), msg: .Engagements { what: .CycleMetric { post: post.id, id: r.id.clone() } }, is_small: true, is_quiet: true })
+                        }
+                        button(mut v, look, Act { key: "tog-${r.id}", name: if r.enabled { "On" } else { "Paused" }, msg: .Engagements { what: .Toggle { post: post.id, id: r.id.clone() } }, is_small: true, is_quiet: true })
+                        button(mut v, look, Act { key: "rm-${r.id}", name: "Remove", msg: .Engagements { what: .Remove { post: post.id, id: r.id.clone() } }, is_small: true, is_quiet: true })
+                    }
+                    small(mut v, "desc", engagement_summary(r), look.ink_3)
+                }
+            }
+            entry_field(s, mut v, Typing { what: eng_text_field(post.id), name: "Automation copy (optional)", hint: "Plug, quote, or first-comment text" }, .Engagements { what: .Add { post: post.id, kind: .AutoPlug } })
+            let kinds: [EngagementKind; 5] = [.AutoPlug, .AutoRetweet, .ScheduledQuote, .FirstComment, .Evergreen]
+            let widths = [28.0 + v.measure_text("+ ${engagement_title(k)}", ui.Font.sized(12.0, STRONG)) for k in kinds]
+            wrapped(mut v, "add-eng", widths, 6.0, 6.0, std.f32.max(room - 8.0, 120.0)) { mut v, idx =>
+                let k = kinds[idx]
+                button(mut v, look, Act { key: "add-eng-$idx", name: "+ ${engagement_title(k)}", msg: .Engagements { what: .Add { post: post.id, kind: k } }, is_small: true })
+            }
+        }
+    }
+}

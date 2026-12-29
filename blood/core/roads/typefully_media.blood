@@ -5,7 +5,7 @@
 namespace core.typefully_media
 
 const MOST: u64 = 50 * 1024 * 1024
-const KINDS: [str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov"]
+const KINDS: [str; 8] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".pdf"]
 const LOOK_MS: i64 = 1_500
 const LOOKS: u64 = 40
 
@@ -28,14 +28,17 @@ pub fn ready(root: str, given: str) -> Ready needs { ground.files.Turns } fails 
     if o.there.len > MOST { fail No { why: "Media file exceeds 50 MiB limit (${o.there.len} bytes): $given" } }
     let name = ground.rx.of("[^a-zA-Z0-9_.()-]", "g").replace_all(std.path.file_name(path) ?? "", { _ => "_" })
     let kind = std.path.extension(name) ?? ""
-    if !KINDS.any({ k => k == ".${std.text.ascii_lower_str(kind)}" }) { fail No { why: "Unsupported media extension '${if kind == "" { "" } else { ".$kind" }}' (supported: .png, .jpg, .jpeg, .gif, .webp, .mp4, .mov)" } }
+    if !KINDS.any({ k => k == ".${std.text.ascii_lower_str(kind)}" }) { fail No { why: "Unsupported media extension '${if kind == "" { "" } else { ".$kind" }}' (supported: .png, .jpg, .jpeg, .gif, .webp, .mp4, .mov, .pdf)" } }
     Ready { path, name, sum: o.sum() catch { std.sys.IoError { kind, .. } => fail No { why: "Media file not readable '$given': ${core.disk.why(kind)}" } } }
 }
 
 /// Its name there. `set`: where its social set is, `https://.../social-sets/<id>`.
-pub fn upload(f: Ready, set: str, key: str) -> str needs { core.calls.Calls, ground.files.Turns } fails { No } {
+pub fn upload(f: Ready, set: str, key: str, alt: str = "") -> str needs { core.calls.Calls, ground.files.Turns } fails { No } {
     let sign = ("Authorization", "Bearer $key")
-    let asked = answer(core.calls.Ask { url: "$set/media/upload", headers: [sign.clone()], send: .Json { value: named("file_name", f.name) } }, "Typefully media upload init failed")?
+    let init_body = named("file_name", f.name)
+    let alt_clean = ground.text.trim(alt)
+    if alt_clean != "" { init_body = core.shape.with(init_body, "alt_text", ground.js.of(alt_clean)) }
+    let asked = answer(core.calls.Ask { url: "$set/media/upload", headers: [sign.clone()], send: .Json { value: init_body } }, "Typefully media upload init failed")?
     let id = core.calls.field(asked.json, ["media_id"]) ?? ""
     let to = core.calls.field(asked.json, ["upload_url"]) ?? ""
     if id == "" || !core.calls.is_safe(to) { fail No { why: "Typefully media upload init response missing media_id or valid upload_url" } }
@@ -54,7 +57,16 @@ pub fn upload(f: Ready, set: str, key: str) -> str needs { core.calls.Calls, gro
         let state = answer(core.calls.Ask { method: "GET", url: "$set/media/$id", headers: [sign.clone()] }, "Typefully media status check failed")?.json
         match core.shape.said(state, "status") {
             "ready" => return id
-            "failed" | "error" => fail No { why: "Typefully media processing failed ($id)${if core.shape.text(state, "error") is .Some(why) { ": $why" } else { "" }}" }
+            "failed" | "error" => {
+                let why: Option<str> = match core.shape.text(state, "error_reason") {
+                    .Some(r) if ground.text.trim(r) != "" => .Some(r.clone())
+                    _ => match core.shape.text(state, "error") {
+                        .Some(r) if ground.text.trim(r) != "" => .Some(r.clone())
+                        _ => .None
+                    }
+                }
+                fail No { why: "Typefully media processing failed ($id)${if why is .Some(w) { ": $w" } else { "" }}" }
+            }
             _ => ()
         }
     }

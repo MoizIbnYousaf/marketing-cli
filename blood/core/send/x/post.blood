@@ -18,37 +18,155 @@ const LONG_LETTERS: u64 = 25_000
 pub fn about() -> core.senders.About needs { std.sys.Env } {
     .{
         id: "x", name: NAME, sign_in: .App
-        takes: "280 letters in each post, with up to 20 pictures, or one MP4 or MOV video of up to 20 minutes and 512 MB, on the first one. X charges for every post, and its price list has no extra for a video"
+        takes: "280 letters in each post, with up to 20 pictures, or one MP4 or MOV video of up to 20 minutes and 512 MB, on any post of a thread via partMedia (or on the first post by default). Direct posting uses OAuth 2.0 with PKCE. X charges for every post, and its price list has no extra for a video"
         fields: [
-            .{ name: "clientId", label: "Client ID", help: "In your app's sign-in settings at console.x.com" }
+            .{ name: "clientId", label: "Client ID", help: "In your app's OAuth 2.0 PKCE sign-in settings at console.x.com" }
             .{ name: "clientSecret", label: "Client Secret", help: "Only for an app of the type Web App or Automated App. A Native App has none, so leave it empty.", secret: true, usual: .Some("") }
         ]
-        steps: core.senders.nothing_to_connect("$NAME opens with the post in it, and you press Post")
+        steps: core.senders.nothing_to_connect("$NAME opens with the post in it, and you press Post; or connect your own X OAuth 2.0 PKCE app directly with mktg accounts add x --with-key")
         key_steps: [
             .{ does: "Open X's developer console and sign in with the account that posts", page: .Some("https://console.x.com") }
             .{ does: "Buy credits there, because X charges for posting: \"Post: Create\" is $$0.015 per request, \"Post: Create (with URL)\" is $$0.200 per request, and \"Media Metadata\", which describes a picture, is $$0.005 per request. Each post of a thread counts. Prices are subject to change", page: .Some("https://docs.x.com/x-api/getting-started/pricing") }
             .{ does: "Press Create App and give it a name, a description and a use case", page: .Some("https://console.x.com") }
-            .{ does: "In the app's authentication settings (OAuth 2.0) choose the type Native App and add this callback URL, exactly like this: ${core.signins.back()}" }
+            .{ does: "In the app's authentication settings (OAuth 2.0 with PKCE) choose the type Native App, enable Read and Write permissions (including media.write), and add this callback URL, exactly like this: ${core.signins.back()}" }
             .{ does: "Copy the Client ID from Keys and Tokens, paste it here, press Sign in and allow it" }
         ]
         options: [
             ("thread", "a list with the text of every post after the first")
+            ("partMedia", "a list of media index lists per thread post, such as [[0,1],[],[2]] (defaults to attaching all media to post 1)")
             ("longPosts", "true: up to 25,000 letters, for an account with X Premium")
             ("longVideo", "true: a video of up to 16 GB and 6 hours, for an account with X Premium")
             ("without_descriptions", "true: post although X has no place for the description of a video (mediaAlt)")
+            ("quoteTweetId", "numeric X post ID to quote on the first post")
+            ("quotePostUrl", "https://x.com/.../status/<id> link to quote on the first post")
+            ("replySettings", "who can reply: everyone, following, mentionedUsers, subscribers, or verified")
+            ("communityId", "numeric X Community ID to post into")
+            ("subscribersOnly", "true: restrict the post to X subscribers (for_super_followers_only)")
+            ("shareWithFollowers", "true or false: share a community post with your followers (share_with_followers)")
+            ("atomicRollback", "false: keep earlier thread posts up if a later post fails; default true deletes earlier posts in reverse order")
         ]
     }
 }
 
 // --- What it takes
 
+const REPLY_SETTINGS: [str; 5] = ["everyone", "following", "mentionedUsers", "subscribers", "verified"]
+
+struct ParsedOptions {
+    quote_tweet_id: Option<str>
+    reply_settings: Option<str>
+    community_id: Option<str>
+    for_super_followers_only: Option<bool>
+    share_with_followers: Option<bool>
+    part_media: Vec<Vec<u64>>
+}
+
 priv fn is_on(d: core.sending.Draft, name: str) -> bool { core.shape.yes(d.options, name) }
+priv fn opt_bool(options: std.json.Value, name: str) -> Option<bool> {
+    if options.get_view(name) is .Some(v) { v.as_bool() } else { .None }
+}
 priv fn thread(d: core.sending.Draft) -> Vec<str> {
     let all: Vec<str> = [d.text.clone()]
     all.append_move(core.shape.texts(d.options, "thread"))
     all
 }
 priv fn is_thread(v: std.json.Value) -> bool { v is .List { items } && items.len() > 0 && items.view_of().all({ i => ground.text.trim(i.as_str() ?? "") != "" }) }
+
+priv fn is_numeric_id(raw: str) -> bool { !raw.is_empty() && raw.len() <= 32 && ground.text.is_digits(raw) }
+
+priv fn parse_tweet_id(raw: str) -> Option<str> {
+    let url = ground.text.trim(raw)
+    let rx = ground.rx.of(r"^https://(?:(?:www|mobile)\.)?(?:x|twitter)\.com/(?:[^/\s]+/status(?:es)?|i/web/status)/([0-9]{1,32})(?:[/?#].*)?$", "i")
+    let .Some(found) = rx.first(url, 0) else { return .None }
+    let id = found.text(url, 1)
+    if id == "" { .None } else { .Some(id) }
+}
+
+priv fn parse_quote_id(options: std.json.Value) -> Result<Option<str>, str> {
+    let from_id: Option<str> = .None
+    if options.get_view("quoteTweetId") is .Some(v) {
+        let .Some(raw) = v.as_str() else { return .Err("$NAME: quoteTweetId must be a numeric post ID.") }
+        let id = ground.text.trim(raw)
+        if !is_numeric_id(id) { return .Err("$NAME: quoteTweetId must be a numeric post ID.") }
+        from_id = .Some(id)
+    }
+    let from_url: Option<str> = .None
+    if options.get_view("quotePostUrl") is .Some(v) {
+        let .Some(raw) = v.as_str() else { return .Err("$NAME: quotePostUrl must be an https://x.com/.../status/<id> link.") }
+        let .Some(id) = parse_tweet_id(raw) else { return .Err("$NAME: quotePostUrl must be an https://x.com/.../status/<id> link.") }
+        from_url = .Some(id)
+    }
+    if from_id is .Some(a) && from_url is .Some(b) && a != b {
+        return .Err("$NAME: quoteTweetId and quotePostUrl point to different posts.")
+    }
+    .Ok(if from_id is .Some(_) { from_id } else { from_url })
+}
+
+priv fn parse_reply_settings(options: std.json.Value) -> Result<Option<str>, str> {
+    let .Some(v) = options.get_view("replySettings") else { return .Ok(.None) }
+    let .Some(s) = v.as_str() else { return .Err("$NAME: replySettings must be one of everyone, following, mentionedUsers, subscribers, or verified.") }
+    if !REPLY_SETTINGS.any({ allowed => allowed == s }) {
+        return .Err("$NAME: replySettings must be one of everyone, following, mentionedUsers, subscribers, or verified.")
+    }
+    .Ok(.Some(s))
+}
+
+priv fn parse_community_id(options: std.json.Value) -> Result<Option<str>, str> {
+    let .Some(v) = options.get_view("communityId") else { return .Ok(.None) }
+    let .Some(raw) = v.as_str() else { return .Err("$NAME: communityId must be a numeric Community ID.") }
+    let id = ground.text.trim(raw)
+    if !is_numeric_id(id) { return .Err("$NAME: communityId must be a numeric Community ID.") }
+    .Ok(.Some(id))
+}
+
+priv fn part_media_plan(d: core.sending.Draft, parts: u64) -> Result<Vec<Vec<u64>>, str> {
+    let .Some(v) = d.options.get_view("partMedia") else {
+        let plan: Vec<Vec<u64>> = []
+        for i in 0..parts {
+            if i == 0 { plan.push([j for j in 0..d.media.len()]) } else { plan.push([]) }
+        }
+        return .Ok(plan)
+    }
+    let .List { items } = v else { return .Err("$NAME: partMedia must be a list of media index lists, one per post in the thread.") }
+    if items.len() > parts {
+        return .Err("$NAME: partMedia has ${items.len()} entries, more than the $parts ${if parts == 1 { "post" } else { "posts" }} in this thread.")
+    }
+    let plan: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(parts)
+    let used: Vec<u64> = []
+    for entry in items.view_of() {
+        let .List { items: indices } = entry else { return .Err("$NAME: partMedia entries must be lists of non-negative media indices.") }
+        let card: Vec<u64> = []
+        for elem in indices.view_of() {
+            let .Number { value } = elem else { return .Err("$NAME: partMedia entries must be lists of non-negative media indices.") }
+            if !ground.text.is_digits(value.text) { return .Err("$NAME: partMedia entries must be lists of non-negative media indices.") }
+            let .Some(idx) = ground.text.count(value.text) else { return .Err("$NAME: partMedia index ${value.text} is out of range.") }
+            if idx >= d.media.len() {
+                return .Err("$NAME: partMedia index $idx is out of range for ${d.media.len()} media ${if d.media.len() == 1 { "file" } else { "files" }}.")
+            }
+            if used.contains(idx) {
+                return .Err("$NAME: partMedia attaches media index $idx more than once.")
+            }
+            used.push(idx)
+            card.push(idx)
+        }
+        plan.push(card)
+    }
+    for _ in items.len()..parts { plan.push([]) }
+    .Ok(plan)
+}
+
+priv fn parse_options(d: core.sending.Draft, parts: u64) -> Result<ParsedOptions, str> {
+    let quote_tweet_id = match parse_quote_id(d.options) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let reply_settings = match parse_reply_settings(d.options) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let community_id = match parse_community_id(d.options) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let part_media = match part_media_plan(d, parts) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    .Ok(ParsedOptions {
+        quote_tweet_id, reply_settings, community_id
+        for_super_followers_only: opt_bool(d.options, "subscribersOnly")
+        share_with_followers: opt_bool(d.options, "shareWithFollowers")
+        part_media
+    })
+}
 
 priv fn text_problem(text: str, limit: u64, called: str) -> Option<str> needs { ground.text.Icu } {
     let n = size(text)
@@ -58,26 +176,34 @@ priv fn text_problem(text: str, limit: u64, called: str) -> Option<str> needs { 
     if has_hidden_mark(text) { .Some("There is a hidden mark in $called that $NAME refuses. Type the text again instead of pasting it.") } else { .None }
 }
 
-pub fn problem(d: core.sending.Draft) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Env, std.sys.Fs } {
-    if about().odd_option(d.options, ["longPosts", "longVideo", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
-    if d.options.get_view("thread") is .Some(t) && !is_thread(t) { return .Some("A thread is a list of texts, one for each post after the first.") }
-    if ground.text.trim(d.text) == "" && d.media.is_empty() { return .Some("This post has no text, no picture and no video.") }
-    let posts = thread(d)
-    for i in 0..posts.len() {
-        let called = if posts.len() > 1 { "post ${i + 1} of the thread" } else { "this text" }
-        if text_problem(posts[i], if is_on(d, "longPosts") { LONG_LETTERS } else { LETTERS }, called) is .Some(wrong) { return .Some(wrong) }
+priv fn card_media_problem(d: core.sending.Draft, media: [core.sending.Media]) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if media.is_empty() { return .None }
+    if media.len() > 1 && media.any({ m => m.mime == "image/gif" }) { return .Some("$NAME takes one GIF alone, without other pictures.") }
+    if !core.parts.has_video(media) {
+        return core.parts.picture_problem(NAME, media, core.parts.Pictures { most: 20, types: ["image/jpeg", "image/png", "image/webp", "image/gif"], bytes: 5_000_000, alt: .Some(1000) })
     }
-    if d.media.len() > 1 && d.media.any({ m => m.mime == "image/gif" }) { return .Some("$NAME takes one GIF alone, without other pictures.") }
-    if !core.parts.has_video(d.media) {
-        return core.parts.picture_problem(NAME, d.media, core.parts.Pictures { most: 20, types: ["image/jpeg", "image/png", "image/webp", "image/gif"], bytes: 5_000_000, alt: .Some(1000) })
-    }
-    if d.media.len() > 1 { return .Some("$NAME takes one video alone, without pictures or other files.") }
-    if d.media[0].alt != "" && !is_on(d, "without_descriptions") { return .Some("$NAME has no place for the description of a video. Set without_descriptions to true to post without it.") }
+    if media.len() > 1 { return .Some("$NAME takes one video alone, without pictures or other files.") }
+    if media[0].alt != "" && !is_on(d, "without_descriptions") { return .Some("$NAME has no place for the description of a video. Set without_descriptions to true to post without it.") }
     let long = is_on(d, "longVideo")
-    core.parts.video_problem(NAME, d.media, core.parts.Videos {
+    core.parts.video_problem(NAME, media, core.parts.Videos {
         types: ["video/mp4", "video/quicktime"], bytes: if long { 16_000_000_000 } else { 512_000_000 }, seconds: .Some(if long { 21_600.0 } else { 1200.0 }), least_seconds: 0.5
         hint: if long { "" } else { " With X Premium, set longVideo to true." }
     })
+}
+
+pub fn problem(d: core.sending.Draft) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    if about().odd_option(d.options, ["longPosts", "longVideo", "without_descriptions", "subscribersOnly", "shareWithFollowers", "atomicRollback"]) is .Some(wrong) { return .Some(wrong) }
+    if d.options.get_view("thread") is .Some(t) && !is_thread(t) { return .Some("A thread is a list of texts, one for each post after the first.") }
+    let posts = thread(d)
+    let parsed = match parse_options(d, posts.len()) { .Ok(v) => v, .Err(wrong) => return .Some(wrong) }
+    if ground.text.trim(d.text) == "" && parsed.part_media[0].is_empty() { return .Some("This post has no text, no picture and no video.") }
+    for i in 0..posts.len() {
+        let called = if posts.len() > 1 { "post ${i + 1} of the thread" } else { "this text" }
+        if text_problem(posts[i], if is_on(d, "longPosts") { LONG_LETTERS } else { LETTERS }, called) is .Some(wrong) { return .Some(wrong) }
+        let card_media: Vec<core.sending.Media> = [d.media[idx].clone() for idx in parsed.part_media[i]]
+        if card_media_problem(d, card_media) is .Some(wrong) { return .Some(wrong) }
+    }
+    .None
 }
 
 // --- What an answer means
@@ -117,7 +243,16 @@ struct After { in_reply_to_tweet_id: str }
 @derive(std.Json)
 struct Files { media_ids: Vec<str> }
 @derive(std.Json)
-struct Post { text: str, @std.Json(omit_empty) reply: Option<After>, @std.Json(omit_empty) media: Option<Files> }
+struct Post {
+    text: str
+    @std.Json(omit_empty) reply: Option<After> = .None
+    @std.Json(omit_empty) media: Option<Files> = .None
+    @std.Json(omit_empty) quote_tweet_id: Option<str> = .None
+    @std.Json(omit_empty) reply_settings: Option<str> = .None
+    @std.Json(omit_empty) community_id: Option<str> = .None
+    @std.Json(omit_empty) for_super_followers_only: Option<bool> = .None
+    @std.Json(omit_empty) share_with_followers: Option<bool> = .None
+}
 
 /// The key lets X recognise the same post again, for apps where X has turned that on. X does not promise it, so a post
 /// that may be out is never sent again.
@@ -141,23 +276,65 @@ pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent>
     let answer = put(mut s, job) catch { stopped => stopped.sent.clone() }
     .{ answer, renewed: core.steps.changed(job.account, s.account) }
 }
+
 /// The files first: they cannot be seen before a post shows them. Then one post after the other, each an answer to the
-/// one before it.
+/// one before it. If a later post fails terminally and `atomicRollback` is not explicitly `false`, already-published
+/// thread posts are deleted in reverse order so no half-thread leaks silently.
 priv fn put(mut s: Session, job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
     let d = job.draft
-    if core.parts.unready(NAME, d.media) is .Some(sent) { fail core.steps.Stopped { sent: sent.clone() } }
-    let files: Vec<str> = []
-    for m in d.media { files.push(if m.mime.starts_with("video/") { video(mut s, m)? } else { picture(mut s, m)? }) }
     let posts = thread(d)
+    let parsed = match parse_options(d, posts.len()) { .Ok(v) => v, .Err(wrong) => fail core.steps.no(wrong) }
+    let used_media: Vec<core.sending.Media> = []
+    let seen_idx: Vec<u64> = []
+    for indices in parsed.part_media {
+        for idx in indices {
+            if seen_idx.contains(idx) { continue }
+            seen_idx.push(idx)
+            used_media.push(d.media[idx].clone())
+        }
+    }
+    if core.parts.unready(NAME, used_media) is .Some(sent) { fail core.steps.Stopped { sent: sent.clone() } }
+    let uploaded: Vec<str> = Vec.filled<str>(d.media.len(), "")
+    for indices in parsed.part_media {
+        for idx in indices {
+            if uploaded[idx] != "" { continue }
+            let m = d.media[idx]
+            uploaded[idx] = if m.mime.starts_with("video/") { video(mut s, m)? } else { picture(mut s, m)? }
+        }
+    }
+    let atomic_rollback = !core.parts.is_off(d.options, "atomicRollback")
     let out: Vec<str> = []
     for i in 0..posts.len() {
+        let card_ids: Vec<str> = [uploaded[idx].clone() for idx in parsed.part_media[i]]
         let post = Post {
-            text: posts[i].clone(), reply: if i == 0 { .None } else { .Some(After { in_reply_to_tweet_id: out[i - 1].clone() }) }
-            media: if i > 0 || files.is_empty() { .None } else { .Some(Files { media_ids: files.clone() }) }
+            text: posts[i].clone()
+            reply: if i == 0 { .None } else { .Some(After { in_reply_to_tweet_id: out[i - 1].clone() }) }
+            media: if card_ids.is_empty() { .None } else { .Some(Files { media_ids: card_ids }) }
+            quote_tweet_id: if i == 0 { parsed.quote_tweet_id.clone() } else { .None }
+            reply_settings: if i == 0 { parsed.reply_settings.clone() } else { .None }
+            community_id: if i == 0 { parsed.community_id.clone() } else { .None }
+            for_super_followers_only: if i == 0 { parsed.for_super_followers_only } else { .None }
+            share_with_followers: if i == 0 { parsed.share_with_followers } else { .None }
         }
         let sent = publish(mut s, post, "${job.key} $i") catch { stopped => stopped.sent.clone() }
         if sent is .Out { id, .. } { out.push(id.clone()); continue }
-        if i > 0 { return .MayBeOut { detail: "$i of ${posts.len()} posts of this thread are out, from ${page(job.account, out[0])}. Post ${i + 1} stopped it: ${sent.why()} Do not send the whole thread again." } }
+        if i > 0 {
+            if atomic_rollback && sent is .No { detail, later, sign_in } {
+                let rolled = take_down_with(mut s, out)
+                if rolled is .None {
+                    let count = out.len()
+                    return .No {
+                        detail: "Post ${i + 1} of ${posts.len()} failed: $detail Rolled back $count earlier ${if count == 1 { "post" } else { "posts" }} cleanly."
+                        later, sign_in
+                    }
+                }
+                let .Some(cannot) = rolled else { return .MayBeOut { detail: "$i of ${posts.len()} posts of this thread are out, from ${page(job.account, out[0])}. Post ${i + 1} stopped it: $detail Do not send the whole thread again." } }
+                return .MayBeOut {
+                    detail: "$i of ${posts.len()} posts of this thread were sent from ${page(job.account, out[0])}. Post ${i + 1} failed: $detail Automatic rollback could not remove all earlier posts: ${cannot.detail} Do not send the whole thread again."
+                }
+            }
+            return .MayBeOut { detail: "$i of ${posts.len()} posts of this thread are out, from ${page(job.account, out[0])}. Post ${i + 1} stopped it: ${sent.why()} Do not send the whole thread again." }
+        }
         return if posts.len() > 1 && sent is .MayBeOut { detail } { .MayBeOut { detail: "$detail The rest of the thread was not sent." } } else { sent.clone() }
     }
     .Out { id: std.text.join(out, ","), url: .Some(page(job.account, out[0])) }
@@ -170,11 +347,7 @@ pub fn look_up(job: core.platforms.Job) -> core.platforms.Found {
     .NobodyKnows { detail: "$NAME charges for looking a post up, so I did not. Look at https://x.com/${job.account.fact("handle")}." }
 }
 
-/// A thread keeps all its ids, so all of it goes, the last post first. One that is gone already counts as gone.
-pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> needs { core.steps.Sends } {
-    let s = Session { account: a.clone() }
-    let ids = id.split(",")
-    let answer: Option<core.platforms.Cannot> = .None
+priv fn take_down_with(mut s: Session, ids: [str]) -> Option<core.platforms.Cannot> needs { core.steps.Sends } {
     for i in 0..ids.len() {
         let one = ids[ids.len() - 1 - i]
         let why = try {
@@ -183,22 +356,46 @@ pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Optio
             ""
         } catch { stopped => stopped.sent.why() }
         if why == "" { continue }
-        answer = .Some(.{ detail: "${if i > 0 { "$i of ${ids.len()} posts of this thread are gone. " } else { "" }}$why" })
-        break
+        return .Some(.{ detail: "${if i > 0 { "$i of ${ids.len()} posts of this thread are gone. " } else { "" }}$why" })
     }
+    .None
+}
+
+/// A thread keeps all its ids, so all of it goes, the last post first. One that is gone already counts as gone.
+pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> needs { core.steps.Sends } {
+    let s = Session { account: a.clone() }
+    let ids = id.split(",")
+    let answer = take_down_with(mut s, ids)
     .{ answer, renewed: core.steps.changed(a, s.account) }
 }
+
+priv fn opt_count(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(n) = core.shape.number(v, key) else { return .None }
+    if n >= 0.0 && n < 1.0e15 { .Some(n.to_u64()) } else { .None }
+}
+priv fn first_some(a: Option<u64>, b: Option<u64>) -> Option<u64> { if a is .Some(_) { a } else { b } }
 
 /// For a thread, what people did with its first post.
 pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Told<core.platforms.Reading> needs { core.steps.Sends } fails { core.platforms.Cannot } {
     let s = Session { account: a.clone() }
     let reading: core.platforms.Reading = try {
-        let came = s.ask(core.calls.Ask { method: "GET", url: "${api()}/2/tweets/${core.calls.escaped(id.split(",")[0])}?tweet.fields=public_metrics" })?
+        let came = s.ask(core.calls.Ask { method: "GET", url: "${api()}/2/tweets/${core.calls.escaped(id.split(",")[0])}?tweet.fields=public_metrics,non_public_metrics" })?
         if came is .Reply { reply } && (reply.status == 404 || (came.done() is .Some(_) && core.calls.field(reply.json, ["data", "id"]) is .None)) { fail core.steps.no("$NAME no longer has this post.") }
-        let n = core.shape.child(core.shape.child(done(came)?.json, "data"), "public_metrics")
+        let data = core.shape.child(done(came)?.json, "data")
+        let n = core.shape.child(data, "public_metrics")
+        let non_pub = core.shape.child(data, "non_public_metrics")
         // X's pages say retweet_count, and its newer description of the same answer says repost_count.
         let again = std.num.max(core.shape.count(n, "repost_count"), core.shape.count(n, "retweet_count"))
-        .{ likes: .Some(core.shape.count(n, "like_count")), replies: .Some(core.shape.count(n, "reply_count")), reposts: .Some(again + core.shape.count(n, "quote_count")), views: .Some(core.shape.count(n, "impression_count")) }
+        let views = first_some(opt_count(n, "impression_count"), opt_count(non_pub, "impression_count")) ?? 0
+        .{
+            likes: .Some(core.shape.count(n, "like_count"))
+            replies: .Some(core.shape.count(n, "reply_count"))
+            reposts: .Some(again + core.shape.count(n, "quote_count"))
+            views: .Some(views)
+            bookmarks: first_some(opt_count(n, "bookmark_count"), opt_count(non_pub, "bookmark_count"))
+            profile_clicks: first_some(opt_count(non_pub, "user_profile_clicks"), opt_count(n, "user_profile_clicks"))
+            link_clicks: first_some(opt_count(non_pub, "url_link_clicks"), opt_count(n, "url_link_clicks"))
+        }
     } catch { stopped => fail stopped.cannot() }
     .{ answer: reading, renewed: core.steps.changed(a, s.account) }
 }

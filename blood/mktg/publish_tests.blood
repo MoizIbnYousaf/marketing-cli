@@ -1,0 +1,98 @@
+/// Unit tests for `mktg publish` Typefully CLI parity (`--list-integrations`, `--cancel`, `--sync`).
+namespace mktg.publish
+
+shareable service PubMock {
+    fn calls() -> Vec<str>
+    fn push(line: str)
+}
+
+layer PubMock.Live(): PubMock {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn calls() -> Vec<str> { log.with_mutex({ v => v.clone() }) }
+    fn push(line: str) { log.with_mutex({ mut v => v.push(line.clone()) }) }
+}
+
+layer TypefullyCliLine: core.calls.Line needs { PubMock } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        PubMock.push("${r.method} ${r.url}")
+        if r.url == "https://api.typefully.com/v2/social-sets" && r.method == "GET" {
+            return core.senders.json(200, "{\"results\":[{\"id\":284858,\"name\":\"Harbor\",\"username\":\"harbor\"}]}")
+        }
+        if r.url.starts_with("https://api.typefully.com/v2/social-sets/284858/drafts?") && r.method == "GET" {
+            return core.senders.json(200, "{\"results\":[{\"id\":101,\"status\":\"scheduled\",\"draft_title\":\"Queued\",\"scheduled_date\":\"2031-03-01T09:00:00Z\",\"private_url\":\"https://typefully.com/t/101\"},{\"id\":102,\"status\":\"published\",\"draft_title\":\"Shipped\",\"published_at\":\"2026-12-20T17:30:00Z\",\"private_url\":\"https://typefully.com/t/102\",\"x_published_url\":\"https://x.com/harbor/status/555\"}]}")
+        }
+        if r.url == "https://api.typefully.com/v2/social-sets/284858/drafts/101" && r.method == "GET" {
+            return core.senders.json(200, "{\"id\":\"101\",\"status\":\"scheduled\",\"scheduled_date\":\"2031-03-01T09:00:00Z\"}")
+        }
+        if r.url == "https://api.typefully.com/v2/social-sets/284858/drafts/101" && r.method == "DELETE" {
+            return core.senders.json(204, "")
+        }
+        core.senders.json(404, "{\"message\":\"Not found\"}")
+    }
+}
+
+priv fn call_for(cwd: str, flags: Vec<(str, Vec<str>)>, argv: Vec<str>) -> mktg.call.Call {
+    let m: Map<str, Vec<str>> = Map.new()
+    for (k, v) in flags { m.insert(k.clone(), v.clone()) }
+    mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: cwd.clone(), argv: argv.clone() }, flags: m, words: [] }
+}
+
+test "mktg publish --adapter typefully supports --list-integrations, --sync, and --cancel with yes-gate parity" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, PubMock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-pub-tf")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/proj"
+        let home = "${tmp.path()}/home"
+        std.sys.Fs.make_dir_all("$root/.typefully")?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write("$root/.typefully/config.json", std.bytes.of_str("{\"apiKey\":\"tf_cli_secret_123456\",\"defaultSocialSetId\":284858}"))?
+
+        provide {
+            TypefullyCliLine, core.calls.Kept
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("STUDIO_PORT", "9")])?)
+            core.Place.At(root.clone(), home.clone())
+            core.platforms.Direct(std.sys.Env.snapshot())
+        } {
+            // 1. --list-integrations lists Typefully social sets using config.json fallback.
+            let list_done = run(call_for(root, [("--adapter", ["typefully"]), ("--list-integrations", [])], ["publish", "--adapter", "typefully", "--list-integrations"]))?
+            assert list_done.exit == 0
+            let list_json = ground.js.parse(list_done.json)?
+            assert core.shape.said(list_json, "adapter") == "typefully"
+            let ints = core.shape.list(list_json, "integrations")
+            assert ints.len() == 1 && core.calls.field(ints[0], ["id"]) == .Some("284858")
+
+            // 2. --sync returns drafts and published permalinks cleanly as JSON.
+            let sync_done = run(call_for(root, [("--adapter", ["typefully"]), ("--sync", [])], ["publish", "--adapter", "typefully", "--sync"]))?
+            assert sync_done.exit == 0
+            let sync_json = ground.js.parse(sync_done.json)?
+            assert core.shape.said(sync_json, "adapter") == "typefully"
+            assert core.shape.said(sync_json, "socialSetId") == "284858"
+            assert core.shape.count(sync_json, "count") == 2
+            assert core.shape.list(sync_json, "drafts").len() == 2
+            let pub_links = core.shape.list(sync_json, "published")
+            assert pub_links.len() == 1 && core.shape.said(pub_links[0], "draftId") == "102"
+            assert core.shape.said(pub_links[0], "xPublishedUrl") == "https://x.com/harbor/status/555"
+
+            // 3. --cancel dry-run does not call DELETE.
+            let dry_done = run(call_for(root, [("--adapter", ["typefully"]), ("--cancel", ["101"])], ["publish", "--adapter", "typefully", "--cancel", "101"]))?
+            assert dry_done.exit == 0
+            let dry_json = ground.js.parse(dry_done.json)?
+            assert core.shape.said(dry_json, "adapter") == "typefully" && core.shape.said(dry_json, "status") == "skipped" && core.shape.yes(dry_json, "dryRun")
+            assert !PubMock.calls().view_of().any({ l => l.starts_with("DELETE ") })
+
+            // 4. --cancel --confirm without human yes refuses with NEEDS_YES (parity with Postiz cancel).
+            let need_yes = try run(call_for(root, [("--adapter", ["typefully"]), ("--cancel", ["101"]), ("--confirm", [])], ["publish", "--adapter", "typefully", "--cancel", "101", "--confirm"]))
+            assert need_yes is .Err(r) && r.code == "NEEDS_YES"
+            assert !PubMock.calls().view_of().any({ l => l.starts_with("DELETE ") })
+
+            // 5. --cancel with --yes-by / --said passes the yes gate and deletes the draft.
+            let cancelled = run(call_for(root, [
+                ("--adapter", ["typefully"]), ("--cancel", ["101"]), ("--yes-by", ["Moiz"]), ("--said", ["yes, cancel draft 101"])
+            ], ["publish", "--adapter", "typefully", "--cancel", "101", "--yes-by", "Moiz", "--said", "yes, cancel draft 101"]))?
+            assert cancelled.exit == 0
+            let cancel_json = ground.js.parse(cancelled.json)?
+            assert core.shape.said(cancel_json, "status") == "cancelled" && !core.shape.yes(cancel_json, "dryRun")
+            assert PubMock.calls().view_of().any({ l => l == "DELETE https://api.typefully.com/v2/social-sets/284858/drafts/101" })
+        }
+    }
+}

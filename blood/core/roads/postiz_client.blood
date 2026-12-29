@@ -120,7 +120,26 @@ pub fn checked(mut d: Door, base: str, say: |No| -> str from { say }) -> Checked
         step = "integrations"
         out.providers = channels(mut d)?
         let n = [c.clone() for c in out.providers.view_of() if !core.shape.yes(c, "disabled")].len()
-        out.checks.push(step_done(step, n > 0, if n > 0 { "$n active Postiz provider${if n == 1 { "" } else { "s" }} connected." } else { "Postiz is reachable, but no active providers are connected yet." }))
+        let warnings: Vec<str> = []
+        for c in out.providers.view_of() {
+            let needs_refresh = core.shape.yes(c, "refreshNeeded")
+            let needs_reconnect = core.shape.yes(c, "reconnectSuggested")
+            if !needs_refresh && !needs_reconnect { continue }
+            let reasons: Vec<str> = []
+            if needs_refresh { reasons.push("refreshNeeded") }
+            if needs_reconnect { reasons.push("reconnectSuggested") }
+            let provider = core.shape.said(c, "identifier")
+            let raw_name = ground.text.first_units(ground.text.trim(ground.rx.of(r"[\p{Cc}\p{Cf}]", "gu").replace_all(core.shape.said(c, "name"), { _ => " " })), 60)
+            let label = if raw_name == "" { provider } else if provider == "" { raw_name } else { "$raw_name ($provider)" }
+            warnings.push("$label (${std.text.join(reasons, ", ")})")
+        }
+        let base_detail = if n > 0 { "$n active Postiz provider${if n == 1 { "" } else { "s" }} connected." } else { "Postiz is reachable, but no active providers are connected yet." }
+        let detail = if warnings.is_empty() {
+            base_detail
+        } else {
+            "$base_detail Warning: ${warnings.len()} channel${if warnings.len() == 1 { "" } else { "s" }} need reconnect or token refresh: ${std.text.join(warnings, ", ")}."
+        }
+        out.checks.push(step_done(step, n > 0 && warnings.is_empty(), detail))
         out.configured = true
         return out
     } catch { no => say(no) }

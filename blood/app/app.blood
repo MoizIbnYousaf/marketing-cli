@@ -33,6 +33,14 @@ pub enum Msg {
     Video { what: VideoMsg }
     /// Writes a new post directly as the person.
     NewPost { what: NewPostMsg }
+    /// Multi-card thread composer interactions.
+    Composer { what: ComposerMsg }
+    /// Offset-anchored review comment thread interactions.
+    Comments { what: CommentsMsg }
+    /// Post growth engagement rules interactions.
+    Engagements { what: EngagementsMsg }
+    /// Calendar Queue / Flex view slot swap and Undo rollback.
+    CalendarQueue { what: CalendarQueueMsg }
     /// First-start guided set-up cards on Home.
     Setup { what: SetupMsg }
     /// Dedicated Review Stage triage, markup, and feedback actions.
@@ -327,6 +335,12 @@ pub struct Studio {
     video: VideoState = VideoState {}
     /// A new post being written directly by the person in Marketing Studio.
     new_post: Option<NewPostDraft> = .None
+    /// Offset-anchored review comments desk keyed by post id.
+    comments: CommentsDesk = CommentsDesk.new()
+    /// Post growth automations desk keyed by post id.
+    engagements: EngagementsDesk = EngagementsDesk.new()
+    /// Calendar Queue / Flex schedule rules and slot-swap undo history.
+    calendar_queue: CalendarQueueDesk = CalendarQueueDesk.new()
     /// First-start guided set-up state for the three Home cards.
     setup: SetupDesk = SetupDesk {}
     /// Dedicated Review Stage state (deck, markup callouts, swipe offset, media carousel).
@@ -472,6 +486,10 @@ pub fn on(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StopVideo => s.stop_video()
         .Video { what } => s.on_video(what)
         .NewPost { what } => s.on_new_post(what)
+        .Composer { what } => s.on_composer(what)
+        .Comments { what } => s.on_comments(what)
+        .Engagements { what } => s.on_engagements(what)
+        .CalendarQueue { what } => s.on_calendar_queue(what)
         .Setup { what } => s.on_setup(what, mut cmds)
         .Review { what } => s.on_review(what, mut cmds)
         .Phone { what } => s.on_phone(what, mut cmds)

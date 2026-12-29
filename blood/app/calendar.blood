@@ -5,6 +5,104 @@ namespace studio
 /// What stands on the open page, worked out once for each drawing.
 pub struct Laid { span: Span, today: std.time.Date, on: Map<str, Vec<u64>> }
 
+/// A weekly IANA timezone queue slot rule (`queue_schedule_rules`).
+pub struct QueueSlotRule {
+    weekday: str
+    hour: u64
+    minute: u64
+    iana_timezone: str = "America/New_York"
+    jitter_minutes: u64 = 4
+    enabled: bool = true
+}
+
+/// Projected virtual Evergreen slot inside a calendar window.
+pub struct EvergreenGhost {
+    post_id: u64
+    title: str
+    day: std.time.Date
+    interval_days: i64
+}
+
+/// Snapshot of a slot swap so the user can Undo immediately.
+pub struct SwapSnapshot {
+    first_id: u64
+    first_due: Option<str>
+    second_id: u64
+    second_due: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum CalendarQueueMsg {
+    Swap { first: u64, second: u64 }
+    UndoSwap
+    ToggleJitter
+}
+
+pub struct CalendarQueueDesk {
+    rules: Vec<QueueSlotRule> = [
+        QueueSlotRule { weekday: "mon", hour: 9, minute: 0, iana_timezone: "America/New_York", jitter_minutes: 4 }
+        QueueSlotRule { weekday: "wed", hour: 13, minute: 30, iana_timezone: "America/New_York", jitter_minutes: 4 }
+        QueueSlotRule { weekday: "fri", hour: 10, minute: 0, iana_timezone: "America/New_York", jitter_minutes: 4 }
+    ]
+    jitter_enabled: bool = true
+    last_swap: Option<SwapSnapshot> = .None
+}
+
+pub fn CalendarQueueDesk.new() -> CalendarQueueDesk { CalendarQueueDesk {} }
+
+pub fn Studio.on_calendar_queue(mut s: Studio, move msg: CalendarQueueMsg) {
+    match move msg {
+        .ToggleJitter => s.calendar_queue.jitter_enabled = !s.calendar_queue.jitter_enabled
+        .Swap { first, second } => {
+            let i1 = s.home.posts.find_index({ p => p.id == first })
+            let i2 = s.home.posts.find_index({ p => p.id == second })
+            if i1 is .Some(a) && i2 is .Some(b) {
+                let d1 = s.home.posts[a].due_at.clone()
+                let d2 = s.home.posts[b].due_at.clone()
+                s.calendar_queue.last_swap = .Some(SwapSnapshot { first_id: first, first_due: d1.clone(), second_id: second, second_due: d2.clone() })
+                s.home.posts[a].due_at = d2.clone()
+                s.home.posts[b].due_at = d1.clone()
+                if d2 is .Some(iso1) { s.decide(.Move { post: first, due_at: iso1 }, .None) }
+                if d1 is .Some(iso2) { s.decide(.Move { post: second, due_at: iso2 }, .None) }
+            }
+        }
+        .UndoSwap => {
+            let .Some(snap) = s.calendar_queue.last_swap.clone() else { return }
+            if s.home.posts.find_index({ p => p.id == snap.first_id }) is .Some(a) {
+                s.home.posts[a].due_at = snap.first_due.clone()
+                if snap.first_due is .Some(iso1) { s.decide(.Move { post: snap.first_id, due_at: iso1 }, .None) }
+            }
+            if s.home.posts.find_index({ p => p.id == snap.second_id }) is .Some(b) {
+                s.home.posts[b].due_at = snap.second_due.clone()
+                if snap.second_due is .Some(iso2) { s.decide(.Move { post: snap.second_id, due_at: iso2 }, .None) }
+            }
+            s.calendar_queue.last_swap = .None
+        }
+    }
+}
+
+/// Projects virtual Evergreen repeat ghost slots inside `[today, today + window_days)` for posts with `interval_in_days`.
+pub fn project_evergreen_ghosts(posts: Vec<Post>, clock: Clock, window_days: i64) -> Vec<EvergreenGhost> {
+    let today = clock.today()
+    let end_day = std.time.add_days(today, window_days)
+    let out: Vec<EvergreenGhost> = []
+    for p in posts {
+        let .Some(step) = p.interval_in_days else { continue }
+        if step < 1 { continue }
+        let .Some(due) = p.due() else { continue }
+        let cursor = std.time.add_days(clock.day_of(due), step)
+        let guard: u64 = 0
+        while is_before(cursor, end_day) && guard < 16 {
+            if !is_before(cursor, today) {
+                out.push(EvergreenGhost { post_id: p.id, title: p.title.clone(), day: cursor, interval_days: step })
+            }
+            cursor = std.time.add_days(cursor, step)
+            guard += 1
+        }
+    }
+    out
+}
+
 /// So many posts of a day are drawn at once.
 const OF_A_DAY: u64 = 20
 /// The middle column of Week view, wider than forms so preview cards and thumbnails breathe.
@@ -12,19 +110,30 @@ const WEEK_COLUMN: f32 = 760.0
 
 pub fn calendar(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side: bool) {
     let today = s.clock.today()
-    let span = span_of(at, today)
+    let is_queue = at == "queue"
+    let span = span_of(if is_queue { "" } else { at }, today)
     let laid = Laid { span: span.clone(), today, on: by_day(s.home.posts, s.clock, span.days) }
     let this_month = month_key(span.month ?? span.days[0])
     v.col("calendar", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         bar(s, mut v, has_side) { mut v =>
-            let is_month = span.month is .Some(_)
-            sections(mut v, s.look, [Section { name: "Week", to: "/calendar", is_here: !is_month }, Section { name: "Month", to: "/calendar/$this_month", is_here: is_month }])
+            let is_month = !is_queue && span.month is .Some(_)
+            sections(mut v, s.look, [
+                Section { name: "Week", to: "/calendar", is_here: !is_month && !is_queue }
+                Section { name: "Month", to: "/calendar/$this_month", is_here: is_month }
+                Section { name: "Queue / Flex", to: "/calendar/queue", is_here: is_queue }
+            ])
             v.space()
-            tool(mut v, s.look, if is_month { "The month before" } else { "The week before" }, studio.signs.LEFT, 18.0, .Some(.Go { to: "/calendar/${span.before}" }))
-            button(mut v, s.look, Act { key: "today", name: "Today", msg: .Go { to: if is_month { "/calendar/${month_key(today)}" } else { "/calendar" } } })
-            tool(mut v, s.look, if is_month { "The next month" } else { "The next week" }, studio.signs.RIGHT, 18.0, .Some(.Go { to: if span.after == day_key(today) { "/calendar" } else { "/calendar/${span.after}" } }))
+            if !is_queue {
+                tool(mut v, s.look, if is_month { "The month before" } else { "The week before" }, studio.signs.LEFT, 18.0, .Some(.Go { to: "/calendar/${span.before}" }))
+                button(mut v, s.look, Act { key: "today", name: "Today", msg: .Go { to: if is_month { "/calendar/${month_key(today)}" } else { "/calendar" } } })
+                tool(mut v, s.look, if is_month { "The next month" } else { "The next week" }, studio.signs.RIGHT, 18.0, .Some(.Go { to: if span.after == day_key(today) { "/calendar" } else { "/calendar/${span.after}" } }))
+            }
         }
-        if s.home.has_posts && span.month is .Some(first) { month(s, mut v, laid, first, room) }
+        if is_queue {
+            week_page(mut v, room) { mut v, column =>
+                if s.home.has_posts { queue_flex_view(s, mut v, laid, column) } else { unread(s, mut v) }
+            }
+        } else if s.home.has_posts && span.month is .Some(first) { month(s, mut v, laid, first, room) }
             else {
                 week_page(mut v, room) { mut v, column =>
                     if s.home.has_posts { week(s, mut v, laid, column) } else { unread(s, mut v) }
@@ -252,7 +361,8 @@ priv fn due_row(s: Studio, mut v: ui.View<Msg>, post: Post, is_adrift: bool, roo
     let copy_w = std.f32.max(what_w - (if side_thumb { WEEK_THUMB_W + 14.0 } else { 0.0 }), 24.0)
     let stands_w = v.measure_text(stands, ui.Font.sized(12.0, TEXT)) + 16.0
     let pills_room = std.f32.max(what_w - stands_w - 10.0, 40.0)
-    let shape = v.style(ui.Style { bg: .Some(card_bg(look)), hover_bg: .Some(card_hover(look)), border: .Some(look.line), hover_border: .Some(look.line_strong), border_w: 1.0, radius: 10.0 })
+    let is_planned = post.status == .Planned
+    let shape = v.style(ui.Style { bg: .Some(if is_planned { look.paper } else { card_bg(look) }), hover_bg: .Some(card_hover(look)), border: .Some(if is_planned { look.ink_3 } else { look.line }), hover_border: .Some(look.line_strong), border_w: 1.0, radius: 10.0 })
     v.row("post-${post.id}", ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets.xy(pad_x, pad_y) }) { mut v =>
         if post.can_change() { v.on_drag { ev => .Some(.Drag { post: post.id, ev }) } }
         v.on_click(.Go { to: "/posts/${post.id}" })
@@ -294,7 +404,109 @@ priv fn pick(s: Studio, mut v: ui.View<Msg>, post: Post, when: str, wide: ui.Siz
 
 /// Its time stands beside it, so this says only what the time does not.
 pub fn Post.beside_time(p: Post, clock: Clock) -> str {
-    match p.status { .Scheduled => if p.is_stuck() { "Not sent yet" } else { "Approved" }, .Posted => "Went out", _ => p.state(clock) }
+    match p.status {
+        .Planned => "Planned"
+        .Publishing => "Publishing"
+        .Scheduled => if p.is_stuck() { "Not sent yet" } else { "Approved" }
+        .Posted => "Went out"
+        _ => p.state(clock)
+    }
+}
+
+priv fn format_slot_time(hour: u64, minute: u64) -> str {
+    let h12 = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let mm = if minute < 10 { "0$minute" } else { "$minute" }
+    let ampm = if hour < 12 { "AM" } else { "PM" }
+    "$h12:$mm $ampm"
+}
+
+/// Queue / Flex view: weekly IANA slot schedule + +/-4m natural jitter badge,
+/// Planned (inert) vs Scheduled (sealed) items, Evergreen ghost slots, and slot swap with Undo.
+priv fn queue_flex_view(s: Studio, mut v: ui.View<Msg>, _l: Laid, column: f32) {
+    let look = s.look
+    let q = s.calendar_queue
+    let tz = if q.rules.len() > 0 { q.rules[0].iana_timezone.clone() } else { "America/New_York" }
+    top(mut v, look, "Queue / Flex", "Weekly posting slots", [Bit { text: "Timezone: $tz. Planned posts stay inert until approved; Scheduled posts carry your seal.", ink: look.ink_3 }], column)
+
+    // Weekly IANA queue slot schedule bar + +/-4m natural jitter toggle
+    let slot_box = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 12.0 })
+    v.col("queue-schedule", ui.Box { style: slot_box, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            words(mut v, "lbl", "Queue schedule ($tz)", STRONG, 13.5, look.ink)
+            v.space()
+            let jitter_lbl = if q.jitter_enabled { "+/-4m natural jitter" } else { "Exact slot time" }
+            pill(mut v, look, "jitter-badge", q.jitter_enabled, .CalendarQueue { what: .ToggleJitter }) { mut v =>
+                words(mut v, "j", jitter_lbl, STRONG, 12.0, look.ink)
+            }
+        }
+        v.row("slots", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for i in 0..q.rules.len() {
+                let r = q.rules[i]
+                let pill_st = v.style(ui.Style { corners: .Capsule, bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0 })
+                v.row("slot-$i", ui.Box { style: pill_st, w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    words(mut v, "s", "${capital(r.weekday)} ${format_slot_time(r.hour, r.minute)}", STRONG, 12.0, look.ink_2)
+                }
+            }
+        }
+    }
+
+    if q.last_swap is .Some(_) {
+        v.spacer("swap-gap", .Fill, .Fixed(10.0))
+        v.row("swap-undo-bar", ui.Box { style: slot_box, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            words(mut v, "msg", "Swapped slot times.", STRONG, 13.0, look.ink)
+            v.space()
+            button(mut v, look, Act { key: "undo-swap", name: "Undo swap", msg: .CalendarQueue { what: .UndoSwap }, is_small: true, is_go: true })
+        }
+    }
+
+    // Active queued posts (Planned, Scheduled, Publishing, NeedsYou with due dates)
+    let queued = [p.clone() for p in s.home.posts if p.due_at is .Some(_) && (p.status == .Scheduled || p.status == .Planned || p.status == .Publishing || p.status == .NeedsYou)]
+    queued.sort_by(by_due)
+    v.spacer("after-rules", .Fill, .Fixed(18.0))
+    v.col("queued-posts", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        if queued.len() == 0 {
+            small(mut v, "empty", "No posts in the queue yet. Schedule or plan a post to fill upcoming slots.", look.ink_3)
+        }
+        for i in 0..queued.len() {
+            let p = queued[i]
+            let is_planned = p.status == .Planned
+            let is_sealed = p.status == .Scheduled
+            let badge_txt = if is_planned { "Planned (inert)" } else if is_sealed { "Scheduled (sealed)" } else { p.beside_time(s.clock) }
+            let card_st = v.style(ui.Style { bg: .Some(if is_planned { look.paper } else { card_bg(look) }), border: .Some(if is_planned { look.ink_3 } else { look.line }), border_w: 1.0, radius: 10.0 })
+            v.col("qpost-${p.id}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    words(mut v, "when", p.when(s.clock), STRONG, 12.5, look.ink_2)
+                    words(mut v, "badge", badge_txt, STRONG, 12.0, if is_sealed { look.up } else { look.ink_3 })
+                    v.space()
+                    if i + 1 < queued.len() {
+                        let next_id = queued[i + 1].id
+                        button(mut v, look, Act { key: "swap-${p.id}", name: "Swap with next", msg: .CalendarQueue { what: .Swap { first: p.id, second: next_id } }, is_small: true, is_quiet: true })
+                    }
+                    button(mut v, look, Act { key: "open-${p.id}", name: "Open", msg: .Go { to: "/posts/${p.id}" }, is_small: true, is_quiet: true })
+                }
+                words(mut v, "title", p.title, STRONG, 14.0, look.ink)
+            }
+        }
+    }
+
+    // Evergreen ghost slots projected in the next 14 days
+    let ghosts = project_evergreen_ghosts(s.home.posts, s.clock, 14)
+    if ghosts.len() > 0 {
+        v.spacer("before-ghosts", .Fill, .Fixed(18.0))
+        v.col("evergreen-ghosts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            words(mut v, "hdr", "Evergreen ghost slots (next 14 days)", STRONG, 13.5, look.ink_2)
+            for i in 0..ghosts.len() {
+                let g = ghosts[i]
+                let gst = v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 })
+                v.row("ghost-$i", ui.Box { style: gst, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                    words(mut v, "day", dated(g.day), STRONG, 12.5, look.ink_2)
+                    words(mut v, "title", g.title, TEXT, 13.0, look.ink)
+                    v.space()
+                    small(mut v, "tag", "Evergreen · every ${g.interval_days}d", look.ink_3)
+                }
+            }
+        }
+    }
 }
 
 priv fn without_day(s: Studio, mut v: ui.View<Msg>, of: Vec<u64>, column: f32) {

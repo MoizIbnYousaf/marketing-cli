@@ -75,7 +75,7 @@ pub fn Studio.rules_of(s: Studio, post: Post) -> Vec<Rule> { [r.clone() for r in
 
 pub fn Post.signal(p: Post, now: std.time.Timestamp) -> Signal {
     if p.needs_person(now) || p.is_stuck() { return .Wait }
-    match p.status { .Working => .New, .Scheduled | .Posted => .Good, _ => .Off }
+    match p.status { .Working | .Publishing => .New, .Scheduled | .Posted => .Good, .Planned | _ => .Off }
 }
 
 /// What a line of the story says, and what it quotes.
@@ -115,6 +115,26 @@ priv fn steps(s: Studio, mut v: ui.View<Msg>, post: Post, events: Vec<Event>, wi
         step(s, mut v, "words", who, [Bit { text: "wrote this for ${platform_name(version.platform)}", ink: look.ink_3 }], version.updated_at ?? "", room, gap, false) { mut v => doc(s, mut v, post, version, room) }
     }
     step(s, mut v, "turn", if post.status == .Working { post.agent.clone() } else { "you" }, s.turn_of(post), "", room, gap, true) { mut v => turn_now(s, mut v, post, room) }
+    if !post.scratchpad.is_empty() || post.tags.len() > 0 {
+        v.col("post-meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+            if !post.scratchpad.is_empty() {
+                v.col("scratchpad", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 }), w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    words(mut v, "lbl", "Scratchpad", STRONG, 12.0, look.ink_2)
+                    small(mut v, "txt", post.scratchpad, look.ink_3)
+                }
+            }
+            if post.tags.len() > 0 {
+                let widths = [24.0 + v.measure_text("#${t}", ui.Font.sized(12.0, STRONG)) for t in post.tags]
+                wrapped(mut v, "tags", widths, 6.0, 6.0, wide) { mut v, i =>
+                    v.row("tag-$i", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        words(mut v, "t", "#${post.tags[i]}", STRONG, 11.5, look.ink_2)
+                    }
+                }
+            }
+        }
+    }
+    comments_panel(s, mut v, post, wide)
+    engagements_panel(s, mut v, post, wide)
 }
 
 /// One of them: who, what they did, when, and what it was.
@@ -167,7 +187,8 @@ priv fn doc(s: Studio, mut v: ui.View<Msg>, post: Post, version: Version, room: 
             let is_copied = s.copied == .Some(text.clone())
             tool(mut v, look, if is_copied { "Copied" } else { "Copy" }, if is_copied { studio.signs.CHECK } else { studio.signs.COPY }, 16.0, .Some(.Copy { text: text.clone() }))
             v.space()
-            words(mut v, "long", "${std.utf16.utf8_to_utf16(text).len()} characters", TEXT, 13.0, look.ink_3)
+            let count_text = if version.platform == "x" { "X: ${x_counter_label(text)}" } else { "${std.utf16.utf8_to_utf16(text).len()} characters" }
+            words(mut v, "long", count_text, TEXT, 13.0, if version.platform == "x" && x_is_over_limit(text) { look.bad } else { look.ink_3 })
         }
     }
     underlined(s, mut v, post, version, room)
@@ -190,6 +211,8 @@ fn Studio.turn_of(s: Studio, post: Post) -> Vec<Bit> {
     let ink = s.look.ink_3
     let said: str = match post.status {
         .Working => if s.is_worked_on(post) { post.doing.clone() ?? "replying..." } else { "starts on this when it runs next" }
+        .Planned => "can edit, approve, or change its planned date. Planned posts never auto-publish."
+        .Publishing => "is publishing now"
         .Scheduled => "can still change it or say something"
         .Posted => "can say something about it"
         .Idea => "can ask for it with a word below"

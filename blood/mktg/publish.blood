@@ -5,15 +5,21 @@ namespace mktg.publish
 pub bundle Way = { core.Place, core.gate.Asking, core.publishing.Sends }
 
 const CANCEL: str = "Try: mktg publish --adapter postiz --cancel <post-id> --json"
+const CANCEL_TYPEFULLY: str = "Try: mktg publish --adapter typefully --cancel <draft-id> --json"
+const SYNC_TYPEFULLY: str = "Try: mktg publish --adapter typefully --sync --json"
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
     let by = adapter(c)?
     if c.has("--list-adapters") {
         let all: Vec<Adapter> = []
-        for r in core.publishing.ROADS { all.push(.{ name: r.id.clone(), env_var: r.key.clone(), configured: if r.key is .Some(k) { std.sys.Env.var_non_empty(k) is .Some(_) } else { true } }) }
+        for r in core.publishing.ROADS {
+            let configured = if r.id == "typefully" { core.typefully.resolve_key(c.shared.cwd) is .Some(_) } else if r.key is .Some(k) { std.sys.Env.var_non_empty(k) is .Some(_) } else { true }
+            all.push(.{ name: r.id.clone(), env_var: r.key.clone(), configured })
+        }
         return done(Adapters { adapters: all })
     }
     if c.has("--cancel") { return cancel(c, by)? }
+    if c.has("--sync") { return sync(c, by)? }
     if c.has("--diagnose") {
         if by is .Some(name) && name != "postiz" { fail unsupported(.{ flag: "--diagnose", by: name.clone(), which: "postiz", attempt: "Try: mktg publish --adapter postiz --diagnose --json" }) }
         let d = core.postiz_client.ours()
@@ -22,8 +28,12 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
     if c.has("--list-integrations") {
         return match by {
             .Some("postiz") => done(Channels { adapter: "postiz", integrations: core.postiz_client.listed()? })
-            .Some(name) => fail unsupported(.{ flag: "--list-integrations", by: name.clone(), which: "postiz", attempt: "Try: mktg publish --adapter postiz --list-integrations --json" })
-            .None => fail core.invalid("--list-integrations requires --adapter <name>", ["Try: mktg publish --adapter postiz --list-integrations --json"])
+            .Some("typefully") => {
+                let key = typefully_key(c.shared.cwd)?
+                done(Channels { adapter: "typefully", integrations: core.typefully.list_social_sets(key)? })
+            }
+            .Some(name) => fail unsupported(.{ flag: "--list-integrations", by: name.clone(), which: "postiz, typefully", attempt: "Try: mktg publish --adapter postiz --list-integrations --json" })
+            .None => fail core.invalid("--list-integrations requires --adapter <name>", ["Try: mktg publish --adapter postiz --list-integrations --json", "Try: mktg publish --adapter typefully --list-integrations --json"])
         }
     }
     campaign(c, by)?
@@ -54,8 +64,9 @@ priv fn is_dry(c: mktg.call.Call) -> bool { c.shared.dry || !(c.has("--confirm")
 // --- Taking one back
 
 priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
-    let name = by ?? fail core.invalid("--cancel requires --adapter postiz", [CANCEL])
-    if name != "postiz" { fail unsupported(.{ flag: "--cancel", by: name.clone(), which: "postiz", attempt: CANCEL.clone() }) }
+    let name = by ?? fail core.invalid("--cancel requires --adapter postiz or --adapter typefully", [CANCEL, CANCEL_TYPEFULLY])
+    if name == "typefully" { return cancel_typefully(c)? }
+    if name != "postiz" { fail unsupported(.{ flag: "--cancel", by: name.clone(), which: "postiz, typefully", attempt: CANCEL.clone() }) }
     let ids = c.each("--cancel")
     if ids.len() != 1 || ids[0] == "" { fail core.invalid("--cancel needs exactly one Postiz post id", ["The id is adapters[].results[].remoteId in the publish result"]) }
     let (id, root) = (ids[0].clone(), c.shared.cwd.clone())
@@ -76,8 +87,99 @@ priv fn cancel(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { W
     given.came(back.detail)
     ended(back)
 }
+
+priv fn cancel_typefully(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let ids = c.each("--cancel")
+    if ids.len() != 1 || ids[0] == "" { fail core.invalid("--cancel needs exactly one Typefully draft id", ["The id is adapters[].results[].remoteId in the publish result"]) }
+    let (id, root) = (ids[0].clone(), c.shared.cwd.clone())
+    let set = core.typefully.resolve_set(root) ?? ""
+    if is_dry(c) { return ended_typefully(core.typefully.cancel_draft(root, set, id, false)) }
+
+    let stopped: Option<core.typefully.CancelResult> = .None
+    let given = core.gate.Ask { place: .Project { root: root.clone() }, subject: "cancel $id", kind: .Changes, say: "Shall I take this draft off Typefully?", about: ["Draft $id off Typefully"] }.granted(c.yes(), { =>
+        let plan = core.typefully.cancel_draft(root, set, id, false)
+        if plan.status == .Failed {
+            stopped = .Some(plan.clone())
+            return .Err(core.invalid(plan.detail, []))
+        }
+        let parts: Map<str, str> = Map.new()
+        parts.insert("plan", plan.detail.clone())
+        .Ok(core.gate.Seen { leaves: [.{ what: "draft $id", parts }] })
+    }) catch { r => { if stopped is .Some(plan) { return ended_typefully(plan) }; fail r } }
+    let back = core.typefully.cancel_draft(root, set, id, true)
+    given.came(back.detail)
+    ended_typefully(back)
+}
+
 /// As for an item that failed: the whole answer, and exit 4.
 priv fn ended(b: core.postiz_posts.Back) -> mktg.output.Done { .{ json: std.json.encode(b.clone()), exit: if b.status == .Failed { 4 } else { 0 } } }
+priv fn ended_typefully(b: core.typefully.CancelResult) -> mktg.output.Done { .{ json: std.json.encode(b.clone()), exit: if b.status == .Failed { 4 } else { 0 } } }
+
+// --- Syncing read-back drafts and permalinks
+
+priv fn typefully_key(root: str) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    core.typefully.resolve_key(root) ?? fail core.Refusal {
+        code: "TYPEFULLY_AUTH", exit: 3, message: "TYPEFULLY_API_KEY is not set"
+        fixes: ["Set TYPEFULLY_API_KEY or configure ~/.config/typefully/config.json", "Run: mktg catalog info typefully --json"]
+    }
+}
+
+priv fn sync(c: mktg.call.Call, by: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let name = by ?? fail core.invalid("--sync requires --adapter typefully", [SYNC_TYPEFULLY])
+    if name != "typefully" { fail unsupported(.{ flag: "--sync", by: name.clone(), which: "typefully", attempt: SYNC_TYPEFULLY.clone() }) }
+    let key = typefully_key(c.shared.cwd)?
+    let set = if core.typefully.resolve_set(c.shared.cwd) is .Some(found) {
+        found
+    } else {
+        let sets = core.typefully.list_social_sets(key)?
+        if sets.is_empty() { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No Typefully social sets found for this API key", fixes: ["Create a social set in Typefully first"] } }
+        let first = core.calls.field(sets[0], ["id"]) ?? ""
+        if sets.len() == 1 && first != "" { first } else { fail core.invalid("Account has ${sets.len()} social sets; set TYPEFULLY_SOCIAL_SET_ID or defaultSocialSetId in .typefully/config.json", [SYNC_TYPEFULLY]) }
+    }
+    let drafts = core.typefully.list_drafts(set, key)?
+    let published: Vec<Permalink> = []
+    for d in drafts.view_of() {
+        let status = core.shape.said(d, "status")
+        let x_url = non_empty(d, "x_published_url")
+        let li_url = non_empty(d, "linkedin_published_url")
+        let th_url = non_empty(d, "threads_published_url")
+        let bs_url = non_empty(d, "bluesky_published_url")
+        let ma_url = non_empty(d, "mastodon_published_url")
+        let has_live = x_url is .Some(_) || li_url is .Some(_) || th_url is .Some(_) || bs_url is .Some(_) || ma_url is .Some(_)
+        if status != "published" && !has_live { continue }
+        published.push(Permalink {
+            draft_id: core.calls.field(d, ["id"]) ?? "", status
+            title: non_empty(d, "draft_title"), private_url: non_empty(d, "private_url"), published_at: non_empty(d, "published_at")
+            x_published_url: x_url, linkedin_published_url: li_url, threads_published_url: th_url, bluesky_published_url: bs_url, mastodon_published_url: ma_url
+        })
+    }
+    done(Synced { social_set_id: set, count: drafts.len(), drafts, published })
+}
+
+priv fn non_empty(v: std.json.Value, key: str) -> Option<str> {
+    match core.shape.text(v, key) {
+        .Some(t) if ground.text.trim(t) != "" => .Some(t)
+        _ => .None
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Synced { adapter: str = "typefully", social_set_id: str, count: u64, drafts: Vec<std.json.Value>, published: Vec<Permalink> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Permalink {
+    draft_id: str, status: str
+    @std.Json(omit_empty) title: Option<str> = .None
+    @std.Json(omit_empty) private_url: Option<str> = .None
+    @std.Json(omit_empty) published_at: Option<str> = .None
+    @std.Json(omit_empty) x_published_url: Option<str> = .None
+    @std.Json(omit_empty) linkedin_published_url: Option<str> = .None
+    @std.Json(omit_empty) threads_published_url: Option<str> = .None
+    @std.Json(omit_empty) bluesky_published_url: Option<str> = .None
+    @std.Json(omit_empty) mastodon_published_url: Option<str> = .None
+}
 
 // --- A campaign
 

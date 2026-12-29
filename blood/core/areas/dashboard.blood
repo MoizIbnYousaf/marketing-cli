@@ -107,6 +107,15 @@ pub struct PlatformSummary {
     pub replies: i64
     pub reposts: i64
     pub views: i64
+    /// Honest per-platform measured metrics: `.None` (`null` in JSON) when never measured vs `.Some(0)` when measured zero.
+    pub likes_measured: Option<i64> = .None
+    pub replies_measured: Option<i64> = .None
+    pub reposts_measured: Option<i64> = .None
+    pub views_measured: Option<i64> = .None
+    pub bookmarks_measured: Option<i64> = .None
+    pub profile_clicks_measured: Option<i64> = .None
+    pub link_clicks_measured: Option<i64> = .None
+    pub observed_metrics: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -155,6 +164,12 @@ pub struct Snapshot {
     pub total_replies: i64
     pub total_reposts: i64
     pub total_views: i64
+    /// Honest totals across measured platforms: `.None` (`null` in JSON) until at least one reading exists.
+    pub measured_likes: Option<i64> = .None
+    pub measured_replies: Option<i64> = .None
+    pub measured_reposts: Option<i64> = .None
+    pub measured_views: Option<i64> = .None
+    pub measured_bookmarks: Option<i64> = .None
 }
 
 priv struct BaselinePoint { platform: str, day: str, value: i64 }
@@ -339,7 +354,7 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
             platforms[idx].posted += 1
         } else if dstate == "failed" || status == "failed" {
             platforms[idx].failed += 1
-        } else if status == "scheduled" {
+        } else if status == "scheduled" || status == "publishing" {
             platforms[idx].scheduled += 1
         } else if status == "needs_you" {
             platforms[idx].needs_you += 1
@@ -353,7 +368,7 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         let n = p_rows.int(i, "n").to_u64()
         match p_rows.text(i, "status") {
             "posted" => posts_out = n
-            "scheduled" => posts_scheduled = n
+            "scheduled" | "publishing" => posts_scheduled += n
             "needs_you" => posts_waiting = n
             "failed" => posts_failed = n
             _ => {}
@@ -371,7 +386,8 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     }
 
     let (total_likes, total_replies, total_reposts, total_views): (i64, i64, i64, i64) = (0, 0, 0, 0)
-    let res_rows = core.sql.rows("SELECT post_id, platform, LOWER(metric) AS metric, value, measured_at, auto FROM post_results ORDER BY measured_at ASC, rowid ASC", [])?
+    let (measured_likes, measured_replies, measured_reposts, measured_views, measured_bookmarks): (Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>) = (.None, .None, .None, .None, .None)
+    let res_rows = core.sql.rows("SELECT post_id, platform, part_index, LOWER(metric) AS metric, value, measured_at, auto FROM post_results ORDER BY measured_at ASC, rowid ASC", [])?
     let fallback_followers: Vec<BaselinePoint> = []
     let observed_metrics: Vec<str> = []
     let latest_metrics: ground.by_name.ByName<LatestPostMetric> = ground.by_name.ByName.new()
@@ -382,15 +398,19 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         if plat.trim() == "" { continue }
         let idx = add_platform(mut platforms, plat)
         let post_id = res_rows.int(i, "post_id")
+        let part_idx = res_rows.int(i, "part_index")
         let canonical = canonical_metric(res_rows.text(i, "metric"))
-        if ["likes", "replies", "reposts", "views"].any({ key => key == canonical }) && !observed_metrics.contains(canonical) { observed_metrics.push(canonical.clone()) }
+        if ["likes", "replies", "reposts", "views", "bookmarks", "profile_clicks", "link_clicks"].any({ key => key == canonical }) {
+            if !observed_metrics.contains(canonical) { observed_metrics.push(canonical.clone()) }
+            if !platforms[idx].observed_metrics.contains(canonical) { platforms[idx].observed_metrics.push(canonical.clone()) }
+        }
         let raw_val = res_rows.real(i, "value")
         let val = std.f64.round(raw_val).to_i64()
         let measured_at = res_rows.text(i, "measured_at")
         let auto = res_rows.int(i, "auto")
         let day = day_of_sql(measured_at)
-        let series_key = "$post_id/${platforms[idx].platform}/$canonical"
-        if canonical is "likes" | "replies" | "reposts" | "views" {
+        let series_key = "$post_id/${platforms[idx].platform}/$part_idx/$canonical"
+        if canonical is "likes" | "replies" | "reposts" | "views" | "bookmarks" | "profile_clicks" | "link_clicks" {
             let replace = match latest_metrics.lookup(series_key) {
                 .None => true
                 .Some(prev) => measured_at > prev.measured_at || (measured_at == prev.measured_at && auto <= prev.auto)
@@ -414,20 +434,74 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     }
     for (_, cur) in latest_metrics.entries() {
         match cur.metric {
-            "likes" => { platforms[cur.platform_idx].likes += cur.value; total_likes += cur.value }
-            "replies" => { platforms[cur.platform_idx].replies += cur.value; total_replies += cur.value }
-            "reposts" => { platforms[cur.platform_idx].reposts += cur.value; total_reposts += cur.value }
-            "views" => { platforms[cur.platform_idx].views += cur.value; total_views += cur.value }
+            "likes" => {
+                platforms[cur.platform_idx].likes += cur.value
+                platforms[cur.platform_idx].likes_measured = .Some((platforms[cur.platform_idx].likes_measured ?? 0) + cur.value)
+                total_likes += cur.value
+                measured_likes = .Some((measured_likes ?? 0) + cur.value)
+            }
+            "replies" => {
+                platforms[cur.platform_idx].replies += cur.value
+                platforms[cur.platform_idx].replies_measured = .Some((platforms[cur.platform_idx].replies_measured ?? 0) + cur.value)
+                total_replies += cur.value
+                measured_replies = .Some((measured_replies ?? 0) + cur.value)
+            }
+            "reposts" => {
+                platforms[cur.platform_idx].reposts += cur.value
+                platforms[cur.platform_idx].reposts_measured = .Some((platforms[cur.platform_idx].reposts_measured ?? 0) + cur.value)
+                total_reposts += cur.value
+                measured_reposts = .Some((measured_reposts ?? 0) + cur.value)
+            }
+            "views" => {
+                platforms[cur.platform_idx].views += cur.value
+                platforms[cur.platform_idx].views_measured = .Some((platforms[cur.platform_idx].views_measured ?? 0) + cur.value)
+                total_views += cur.value
+                measured_views = .Some((measured_views ?? 0) + cur.value)
+            }
+            "bookmarks" => {
+                platforms[cur.platform_idx].bookmarks_measured = .Some((platforms[cur.platform_idx].bookmarks_measured ?? 0) + cur.value)
+                measured_bookmarks = .Some((measured_bookmarks ?? 0) + cur.value)
+            }
+            "profile_clicks" => {
+                platforms[cur.platform_idx].profile_clicks_measured = .Some((platforms[cur.platform_idx].profile_clicks_measured ?? 0) + cur.value)
+            }
+            "link_clicks" => {
+                platforms[cur.platform_idx].link_clicks_measured = .Some((platforms[cur.platform_idx].link_clicks_measured ?? 0) + cur.value)
+            }
             _ => {}
         }
     }
     let engagement_daily_status = if has_daily_delta { "known" } else { "not known" }
 
-    // 5. Follower baselines from metric_baselines (primary source), newest first per platform.
-    let base_rows = core.sql.rows("SELECT platform, group_name, baseline_value, computed_at FROM metric_baselines WHERE LOWER(metric) = 'followers' AND baseline_value >= 0 ORDER BY computed_at DESC, id DESC", [])?
+    // 5. Follower baselines from follower_snapshots + metric_baselines, newest first per platform.
     let recorded: std.BTreeSet<str> = std.BTreeSet.new()
     let samples: std.BTreeSet<str> = std.BTreeSet.new()
     let all_points: Vec<BaselinePoint> = []
+    let snap_rows = core.sql.rows("SELECT platform, day, followers, observed_at, source FROM follower_snapshots WHERE followers >= 0 ORDER BY day DESC, observed_at DESC", [])?
+    for i in 0..snap_rows.rows.len() {
+        let plat = snap_rows.text(i, "platform")
+        if plat.trim() == "" { continue }
+        let idx = add_platform(mut platforms, plat)
+        // Duplicate insertions for the same platform across multiple days are expected.
+        let _known = recorded.insert(platforms[idx].platform.clone())
+        let val = snap_rows.int(i, "followers")
+        let day = snap_rows.text(i, "day")
+        if !samples.insert("${platforms[idx].platform}/$day") { continue }
+        all_points.push(BaselinePoint { platform: platforms[idx].platform.clone(), day: day.clone(), value: val })
+        if platforms[idx].followers is .None {
+            platforms[idx].followers = .Some(val)
+            platforms[idx].followers_at = if day == "" { .None } else { .Some(day) }
+            if (try std.time.parse_rfc3339(snap_rows.text(i, "observed_at"))) is .Ok(moment) {
+                platforms[idx].observed_at = .Some(ground.dates.iso(moment))
+            }
+            let src = snap_rows.text(i, "source")
+            if !src.is_empty() { platforms[idx].source = .Some(src) }
+        } else if platforms[idx].followers_before is .None {
+            platforms[idx].followers_before = .Some(val)
+        }
+    }
+
+    let base_rows = core.sql.rows("SELECT platform, group_name, baseline_value, computed_at FROM metric_baselines WHERE LOWER(metric) = 'followers' AND baseline_value >= 0 ORDER BY computed_at DESC, id DESC", [])?
     for i in 0..base_rows.rows.len() {
         let plat = base_rows.text(i, "platform")
         if plat.trim() == "" { continue }
@@ -612,6 +686,7 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
             search_clicks, search_clicks_before, ai_mentioned
             leads_total, leads_answered, leads_customers
             total_likes, total_replies, total_reposts, total_views
+            measured_likes, measured_replies, measured_reposts, measured_views, measured_bookmarks
         }
         follower_series
         engagement_series
@@ -619,4 +694,23 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         observed_metrics
         discovery
     }
+}
+
+/// Persisted daily follower snapshots across accounts or for one platform.
+pub fn follower_history(platform: Option<str> = .None, from_day: Option<str> = .None, to_day: Option<str> = .None) -> Vec<core.publishing_parity.FollowerSnapshot>
+    needs { ground.db.Db } fails { core.Refusal } {
+    core.publishing_parity.query_follower_snapshots(.None, platform, from_day, to_day)?
+}
+
+/// 7x24 UTC best-time engagement heatmap with honest `None` for unmeasured slots.
+pub fn engagement_heatmap(platform: Option<str> = .None) -> Vec<core.publishing_parity.HeatmapCell>
+    needs { ground.db.Db } fails { core.Refusal } {
+    core.publishing_parity.best_time_heatmap(platform)?
+}
+
+/// Rolling posting streak calendar (default 52 weeks ending today).
+pub fn posting_streak(today: Option<str> = .None, weeks: i64 = 52) -> core.publishing_parity.StreakSummary
+    needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let day = today ?? core.days.today()
+    core.publishing_parity.posting_streak(day, weeks)?
 }

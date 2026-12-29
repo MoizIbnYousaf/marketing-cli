@@ -3,7 +3,7 @@ namespace core.posts
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 @std.Json(rename_all: "snake_case")
-pub enum Status { Idea, Working, NeedsYou, Scheduled, Posted, Failed }
+pub enum Status { Idea, Working, NeedsYou, Planned, Scheduled, Publishing, Posted, Failed }
 
 /// Where one platform's version is. `Waiting`: approved, inside the time to take it back.
 @derive(std.Copy, std.Eq, std.Json, std.Show)
@@ -17,6 +17,32 @@ pub enum Needs { Retry, Look, Post, Connect }
 
 @derive(std.Eq, std.Json, std.Show)
 pub struct Media { pub path: str, pub kind: str, pub alt: str }
+
+/// One ordered thread or delayed-comment card on a post.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Part {
+    pub platform: str
+    pub part_index: i64
+    pub text: str = ""
+    pub delay_minutes: i64 = 0
+    pub media_ids: Vec<str> = []
+    pub quote_post_url: Option<str> = .None
+    pub hide_link_preview: bool = false
+    pub reply_settings: Option<str> = .None
+    pub community_id: Option<str> = .None
+    pub share_with_followers: bool = true
+    pub subscribers_only: bool = false
+    pub paid_partnership: bool = false
+    pub made_with_ai: bool = false
+    pub linkedin_reshare_urn: Option<str> = .None
+    pub provider_options_json: str = "{}"
+    pub part_state: str = "pending"
+    pub published_id: Option<str> = .None
+    pub published_url: Option<str> = .None
+    pub error_detail: Option<str> = .None
+    pub updated_at: str = ""
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -78,6 +104,18 @@ pub struct Post {
     pub can_undo: bool
     pub created_at: str
     pub updated_at: str
+    pub scratchpad: str = ""
+    pub social_set_id: Option<i64> = .None
+    pub local_schedule_wall: Option<str> = .None
+    pub schedule_tz: str = "UTC"
+    pub interval_in_days: Option<i64> = .None
+    pub cloud_id: Option<str> = .None
+    pub global_group_id: Option<str> = .None
+    pub conflict_of_id: Option<i64> = .None
+    pub approved_by: Option<str> = .None
+    pub seal_version: i64 = 1
+    pub tags: Vec<str> = []
+    pub parts: Vec<Part> = []
 }
 
 @derive(std.Eq, std.Json, std.Show)
@@ -116,6 +154,18 @@ pub struct New {
     pub why: Option<str> = .None
     pub checks: Vec<str> = []
     pub media: Vec<Media> = []
+    pub scratchpad: str = ""
+    pub social_set_id: Option<i64> = .None
+    pub local_schedule_wall: Option<str> = .None
+    pub schedule_tz: str = "UTC"
+    pub interval_in_days: Option<i64> = .None
+    pub cloud_id: Option<str> = .None
+    pub global_group_id: Option<str> = .None
+    pub conflict_of_id: Option<i64> = .None
+    pub approved_by: Option<str> = .None
+    pub seal_version: i64 = 1
+    pub tags: Vec<str> = []
+    pub parts: Vec<Part> = []
 }
 
 pub struct Update {
@@ -131,11 +181,24 @@ pub struct Update {
     pub why: Field<str> = .Same
     pub checks: Option<Vec<str>> = .None
     pub media: Option<Vec<Media>> = .None
+    pub scratchpad: Option<str> = .None
+    pub social_set_id: Field<i64> = .Same
+    pub local_schedule_wall: Field<str> = .Same
+    pub schedule_tz: Option<str> = .None
+    pub interval_in_days: Field<i64> = .Same
+    pub cloud_id: Field<str> = .Same
+    pub global_group_id: Field<str> = .Same
+    pub conflict_of_id: Field<i64> = .Same
+    pub approved_by: Field<str> = .Same
+    pub seal_version: Option<i64> = .None
+    pub tags: Option<Vec<str>> = .None
+    pub parts: Option<Vec<Part>> = .None
 }
 
 pub struct Report {
     pub agent: str, pub platform: str, pub state: State
     pub adapter: Option<str> = .None, pub detail: Option<str> = .None, pub url: Option<str> = .None
+    pub remote_id: Option<str> = .None
 }
 
 /// What the person says yes to: the `rev` and the names they saw. `said`: their words, when an agent

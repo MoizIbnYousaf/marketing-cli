@@ -6,7 +6,7 @@ pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails {
     for name in (a.text("status") ?? "").split(",") {
         if name == "" { continue }
         filter.statuses.push(std.json.decode<core.posts.Status>(std.json.encode(name)) catch { std.json.Bad { .. } =>
-            fail core.invalid("status is not one this API knows", ["Use idea, working, needs-you, scheduled, posted, failed, or several with commas"])
+            fail core.invalid("status is not one this API knows", ["Use idea, working, needs_you, planned, scheduled, publishing, posted, failed, or several with commas"])
         })
     }
     a.shown(std.json.encode(core.posts.list(filter)?))?
@@ -25,6 +25,22 @@ pub fn create(a: server.asked.Asked) -> http.Response needs { core.World } fails
     a.changed(201, std.json.encode(core.posts.create(new_in(a)?, a.dry)?))?
 }
 
+/// Atomic batch creation of 1..50 posts in one SQLite transaction (consumes 1 write rate-limit token).
+pub fn batch_create(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    let .Some(.List { items }) = a.body.get_view("posts") else {
+        fail server.body.wrong("posts", "posts must be an array of 1 to 50 post objects")
+    }
+    if items.len() == 0 || items.len() > 50 {
+        fail core.invalid("batch_create accepts between 1 and 50 posts (got ${items.len()})", ["Pass 1..50 posts in the posts array"])
+    }
+    let to_create: Vec<core.posts.New> = []
+    for item in items.view_of() {
+        to_create.push(new_from(agent, item)?)
+    }
+    a.changed(201, std.json.encode(core.publishing_parity.batch_create(to_create, a.dry)?))?
+}
+
 /// A new post written by the person in Marketing Studio (internal person-only path).
 pub fn create_by_person(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
     a.only_the_person("write a post as the person", "An agent creates a post with POST /api/posts and its own agent name")?
@@ -32,10 +48,36 @@ pub fn create_by_person(a: server.asked.Asked) -> http.Response needs { core.Wor
     a.changed(201, std.json.encode(post))?
 }
 priv fn new_in(a: server.asked.Asked) -> core.posts.New needs { core.World } fails { core.Refusal } {
-    let agent = a.agent()?
+    new_from(a.agent()?, a.body)?
+}
+priv fn new_from(agent: str, body: std.json.Value) -> core.posts.New fails { core.Refusal } {
+    let title = core.shape.said(body, "title")
+    if ground.text.trim(title).is_empty() { fail server.body.wrong("title", "title must be non-empty") }
+    let due_at = time_of(body, "dueAt")?
+    let versions = versions_of(body)? ?? []
+    for i in 0..versions.len() {
+        if ground.text.trim(versions[i].text).is_empty() {
+            fail server.body.wrong("versions.$i.text", "text must be non-empty")
+        }
+    }
     core.posts.New {
-        agent, title: a.must("title"), status: status_in(a) ?? .Working, versions: versions_in(a)? ?? [], due_at: set(a.time("dueAt")?)
-        skill: a.maybe("skill"), doing: a.maybe("doing"), why: a.maybe("why"), checks: a.texts("checks") ?? [], media: media_in(a) ?? []
+        agent: agent.clone()
+        title
+        status: status_of(core.shape.text(body, "status")) ?? .Working
+        versions
+        due_at: set(due_at)
+        skill: core.shape.text(body, "skill")
+        doing: core.shape.text(body, "doing")
+        why: core.shape.text(body, "why")
+        checks: texts_of(body, "checks") ?? []
+        media: media_of(body) ?? []
+        scratchpad: core.shape.text(body, "scratchpad") ?? ""
+        social_set_id: int_of(body, "socialSetId")
+        local_schedule_wall: core.shape.text(body, "localScheduleWall")
+        schedule_tz: core.shape.text(body, "scheduleTz") ?? "UTC"
+        interval_in_days: int_of(body, "intervalInDays")
+        tags: texts_of(body, "tags") ?? []
+        parts: parts_of(body) ?? []
     }
 }
 
@@ -66,6 +108,9 @@ pub fn update(a: server.asked.Asked) -> http.Response needs { core.Asks } fails 
     let post = core.posts.update(id, core.posts.Update {
         agent, rev: a.number("rev"), title: a.maybe("title"), status: status_in(a), versions: versions_in(a)?, due_at: a.time("dueAt")?
         skill: a.field("skill"), doing: a.field("doing"), why: a.field("why"), checks: a.texts("checks"), media: media_in(a)
+        scratchpad: a.maybe("scratchpad"), social_set_id: int_field(a.body, "socialSetId")
+        local_schedule_wall: a.field("localScheduleWall"), schedule_tz: a.maybe("scheduleTz")
+        interval_in_days: int_field(a.body, "intervalInDays"), tags: a.texts("tags"), parts: parts_of(a.body)
     }, a.dry)?
     a.changed(200, std.json.encode(post))?
 }
@@ -89,7 +134,10 @@ pub fn delivered(a: server.asked.Asked) -> http.Response needs { core.World } fa
     let id = a.id()?
     let agent = a.agent()?
     let state = std.json.decode<core.posts.State>(std.json.encode(a.must("state"))) catch { std.json.Bad { .. } => fail server.body.wrong("state", "Invalid input") }
-    let report = core.posts.Report { agent, platform: a.must("platform"), state, adapter: a.maybe("adapter"), detail: a.maybe("detail"), url: a.page("url")? }
+    let report = core.posts.Report {
+        agent, platform: a.must("platform"), state, adapter: a.maybe("adapter"), detail: a.maybe("detail")
+        url: a.page("url")?, remote_id: a.maybe("remoteId")
+    }
     a.changed(200, std.json.encode(core.posts.delivered(id, report, a.dry)?))?
 }
 
@@ -234,10 +282,40 @@ pub fn found(a: server.asked.Asked) -> http.Response needs { core.Asks } fails {
 // --- What a body holds of a post
 
 priv fn set(f: core.posts.Field<str>) -> Option<str> { match f { .To(t) => .Some(t.clone()), _ => .None } }
-priv fn status_in(a: server.asked.Asked) -> Option<core.posts.Status> { match a.maybe("status") ?? "" { "idea" => .Some(.Idea), "working" => .Some(.Working), _ => .None } }
+priv fn status_of(raw: Option<str>) -> Option<core.posts.Status> {
+    match raw ?? "" {
+        "idea" => .Some(.Idea)
+        "working" => .Some(.Working)
+        "planned" => .Some(.Planned)
+        _ => .None
+    }
+}
+priv fn status_in(a: server.asked.Asked) -> Option<core.posts.Status> { status_of(a.maybe("status")) }
 
-priv fn versions_in(a: server.asked.Asked) -> Option<Vec<core.posts.Draft>> fails { core.Refusal } {
-    let .Some(.List { items }) = a.body.get_view("versions") else { return .None }
+priv fn int_of(body: std.json.Value, key: str) -> Option<i64> {
+    if body.get_view(key) is .Some(v) && v.as_f64() is .Some(n) { .Some(n.to_i64()) } else { .None }
+}
+priv fn int_field(body: std.json.Value, key: str) -> core.posts.Field<i64> {
+    let .Some(v) = body.get_view(key) else { return .Same }
+    match v.as_f64() { .Some(n) => .To(n.to_i64()), .None => .Gone }
+}
+priv fn texts_of(body: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(.List { items }) = body.get_view(key) else { return .None }
+    let out: Vec<str> = []
+    for i in items.view_of() { out.push(i.as_str() ?? "") }
+    .Some(out)
+}
+priv fn time_of(body: std.json.Value, key: str) -> core.posts.Field<str> fails { core.Refusal } {
+    if body.get_view(key) is .None { return .Same }
+    match core.shape.text(body, key) {
+        .None => .Gone
+        .Some(t) => .To(ground.dates.iso(std.time.parse_rfc3339(t) catch { std.Malformed { .. } => fail server.body.wrong(key, "Invalid ISO datetime") }))
+    }
+}
+
+priv fn versions_in(a: server.asked.Asked) -> Option<Vec<core.posts.Draft>> fails { core.Refusal } { versions_of(a.body)? }
+priv fn versions_of(body: std.json.Value) -> Option<Vec<core.posts.Draft>> fails { core.Refusal } {
+    let .Some(.List { items }) = body.get_view("versions") else { return .None }
     let out: Vec<core.posts.Draft> = []
     let named = ground.rx.of("^[a-z]\\w{0,63}$$", "i")
     for i in 0..items.len() {
@@ -256,11 +334,42 @@ priv fn versions_in(a: server.asked.Asked) -> Option<Vec<core.posts.Draft>> fail
     .Some(out)
 }
 
-priv fn media_in(a: server.asked.Asked) -> Option<Vec<core.posts.Media>> {
-    let .Some(.List { items }) = a.body.get_view("media") else { return .None }
+priv fn media_in(a: server.asked.Asked) -> Option<Vec<core.posts.Media>> { media_of(a.body) }
+priv fn media_of(body: std.json.Value) -> Option<Vec<core.posts.Media>> {
+    let .Some(.List { items }) = body.get_view("media") else { return .None }
     let out: Vec<core.posts.Media> = []
     for m in items.view_of() {
         out.push(core.posts.Media { path: core.shape.said(m, "path"), kind: core.shape.said(m, "kind"), alt: core.shape.said(m, "alt") })
+    }
+    .Some(out)
+}
+
+pub fn parts_of(body: std.json.Value) -> Option<Vec<core.posts.Part>> {
+    let .Some(.List { items }) = body.get_view("parts") else { return .None }
+    let out: Vec<core.posts.Part> = []
+    for i in 0..items.len() {
+        let p = items[i]
+        let opt_json = match p.get_view("providerOptions") {
+            .Some(v) => ground.js.compact(v.to_owned())
+            .None => core.shape.text(p, "providerOptionsJson") ?? "{}"
+        }
+        out.push(core.posts.Part {
+            platform: core.shape.said(p, "platform")
+            part_index: int_of(p, "partIndex") ?? i.to_i64()
+            text: core.shape.said(p, "text")
+            delay_minutes: int_of(p, "delayMinutes") ?? 0
+            media_ids: texts_of(p, "mediaIds") ?? []
+            quote_post_url: core.shape.text(p, "quotePostUrl")
+            hide_link_preview: core.shape.yes(p, "hideLinkPreview")
+            reply_settings: core.shape.text(p, "replySettings")
+            community_id: core.shape.text(p, "communityId")
+            share_with_followers: match p.get_view("shareWithFollowers") { .Some(v) => v.as_bool() ?? true, .None => true }
+            subscribers_only: core.shape.yes(p, "subscribersOnly")
+            paid_partnership: core.shape.yes(p, "paidPartnership")
+            made_with_ai: core.shape.yes(p, "madeWithAi")
+            linkedin_reshare_urn: core.shape.text(p, "linkedinReshareUrn")
+            provider_options_json: opt_json
+        })
     }
     .Some(out)
 }

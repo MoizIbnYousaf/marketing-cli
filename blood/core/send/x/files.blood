@@ -15,6 +15,16 @@ priv fn id_in(r: core.calls.Reply) -> str needs { core.calls.Keys, ground.text.I
     core.calls.field(r.json, ["data", "id"]) ?? fail core.steps.Stopped { sent: failed(.Reply { reply: r.clone() }, true) }
 }
 
+priv fn processing_reason(work: std.json.Value) -> str needs { core.calls.Keys, ground.text.Icu } {
+    let err = core.shape.child(work, "error")
+    let msg = core.calls.said(core.shape.said(err, "message"))
+    let name = core.calls.said(core.shape.said(err, "name"))
+    if name != "" && msg != "" { "$name: ${ground.text.without_end(msg, ".")}" }
+    else if msg != "" { ground.text.without_end(msg, ".") }
+    else if name != "" { ground.text.without_end(name, ".") }
+    else { "" }
+}
+
 /// X works on a video or a GIF before a post can show it, and says when to ask again.
 priv fn wait(mut s: Session, id: str, what: str, first: std.json.Value, most_ms: i64, hint: str) needs { core.steps.Sends } fails { core.steps.Stopped } {
     let (json, until) = (first.clone(), core.steps.now_ms() + most_ms)
@@ -22,7 +32,11 @@ priv fn wait(mut s: Session, id: str, what: str, first: std.json.Value, most_ms:
         let work = core.shape.child(core.shape.child(json, "data"), "processing_info")
         let state = core.shape.said(work, "state")
         if state == "" || state == "succeeded" { return }
-        if state == "failed" { fail core.steps.no("$NAME could not read $what.$hint") }
+        if state == "failed" {
+            let why = processing_reason(work)
+            let detail = if why == "" { "$NAME could not read $what.$hint" } else { "$NAME could not read $what ($why).$hint" }
+            fail core.steps.no(detail)
+        }
         core.steps.pause(1000 * std.num.min(std.num.max(core.shape.count(work, "check_after_secs"), 1), 300))
         json = often(mut s, core.calls.Ask { method: "GET", url: core.steps.with_query("${api()}/2/media/upload", [("command", "STATUS"), ("media_id", id.clone())]) })?.json.clone()
     }

@@ -53,3 +53,41 @@ test "a video X cannot read, one it is never done with, and one that changed und
         } }
     }
 }
+
+test "processing_info errors surface clear sanitized reasons and thread cards upload mixed media cleanly" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x-files-ext")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let film = a_film(tmp.path(), 200)?
+        let pic = a_png(tmp.path(), "card0.png", "Steam rising from a cup")?
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            // processing_info.error surfaces clear reason while redacting secrets.
+            give(200, "{\"data\":{\"id\":\"88\"}}")
+            give(200, "{}")
+            give(200, "{\"data\":{\"processing_info\":{\"state\":\"failed\",\"error\":{\"code\":1,\"name\":\"InvalidMedia\",\"message\":\"Unsupported codec for a-token-of-harbor.\"}}}}")
+            assert core.calls.words(send(with(film)).answer) == "no: X could not read this video (InvalidMedia: Unsupported codec for [hidden]). Save it again as MP4, with H.264 for the picture and AAC for the sound."
+
+            // Multiple media items across thread cards: picture + alt text on card 0, video on card 2.
+            let before = core.calls.Desk.asked().len()
+            let job = core.senders.a_job(harbor(), core.senders.a_draft("First card", "{\"thread\":[\"Middle text\",\"Video card\"],\"partMedia\":[[0],[],[1]]}"))
+            job.draft.media = [pic, film]
+            // Card 0 picture upload + alt-text metadata
+            give(200, "{\"data\":{\"id\":\"p1\"}}")
+            give(200, "{}")
+            // Card 2 video initialize + append + finalize
+            give(200, "{\"data\":{\"id\":\"v2\"}}")
+            give(200, "{}")
+            give(200, "{\"data\":{\"id\":\"v2\",\"processing_info\":{\"state\":\"succeeded\"}}}")
+            // Three thread tweets
+            give(201, "{\"data\":{\"id\":\"100\"}}")
+            give(201, "{\"data\":{\"id\":\"101\"}}")
+            give(201, "{\"data\":{\"id\":\"102\"}}")
+            assert send(job).answer == .Out { id: "100,101,102", url: .Some("https://x.com/harbor/status/100") }
+            let calls = core.senders.after(before)
+            assert calls[1].contains("/2/media/metadata") && calls[1].contains("Steam rising from a cup")
+            assert calls[5].ends_with("{\"text\":\"First card\",\"media\":{\"media_ids\":[\"p1\"]}}")
+            assert calls[6].ends_with("{\"text\":\"Middle text\",\"reply\":{\"in_reply_to_tweet_id\":\"100\"}}")
+            assert calls[7].ends_with("{\"text\":\"Video card\",\"reply\":{\"in_reply_to_tweet_id\":\"101\"},\"media\":{\"media_ids\":[\"v2\"]}}")
+        } }
+    }
+}

@@ -13,6 +13,18 @@ pub struct Saved {
     pub undo: Option<str>, pub seal: Option<str>
     pub created_at: str, pub updated_at: str
     pub versions: Vec<SavedVersion>
+    pub scratchpad: str = ""
+    pub social_set_id: Option<i64> = .None
+    pub local_schedule_wall: Option<str> = .None
+    pub schedule_tz: str = "UTC"
+    pub interval_in_days: Option<i64> = .None
+    pub cloud_id: Option<str> = .None
+    pub global_group_id: Option<str> = .None
+    pub conflict_of_id: Option<i64> = .None
+    pub approved_by: Option<str> = .None
+    pub seal_version: i64 = 1
+    pub tags: Vec<str> = []
+    pub parts: Vec<Part> = []
 }
 
 @derive(std.Json)
@@ -53,7 +65,8 @@ pub fn SavedVersion.has_left(v: SavedVersion) -> bool {
 fn SavedVersion.can_cancel(v: SavedVersion, due_at: Option<str>, now: str) -> bool {
     if v.delivery.state != .HandedOver || v.delivery.reference is .None { return false }
     // Both times are written the same way, so the later one is the greater text.
-    v.delivery.adapter == .Some("direct") || (v.delivery.adapter == .Some("postiz") && due_at is .Some(due) && due > now)
+    let remote = v.delivery.adapter == .Some("postiz") || v.delivery.adapter == .Some("typefully")
+    v.delivery.adapter == .Some("direct") || (remote && due_at is .Some(due) && due > now)
 }
 
 fn Saved.shown(p: Saved, now: str) -> Post needs { core.Seal, core.Stock, core.Ways, ground.db.Db, ground.text.Icu } fails { core.Refusal } {
@@ -84,6 +97,12 @@ fn Saved.shown(p: Saved, now: str) -> Post needs { core.Seal, core.Stock, core.W
         approved_at: p.approved_at.clone(), leaves_at: p.leaves_at.clone(), can_hold: p.can_hold(now)
         can_undo: p.undo is .Some(_) && !p.versions.any({ v => v.has_left() })
         created_at: p.created_at.clone(), updated_at: p.updated_at.clone()
+        scratchpad: p.scratchpad.clone(), social_set_id: p.social_set_id
+        local_schedule_wall: p.local_schedule_wall.clone(), schedule_tz: p.schedule_tz.clone()
+        interval_in_days: p.interval_in_days, cloud_id: p.cloud_id.clone()
+        global_group_id: p.global_group_id.clone(), conflict_of_id: p.conflict_of_id
+        approved_by: p.approved_by.clone(), seal_version: p.seal_version
+        tags: p.tags.clone(), parts: p.parts.clone()
     }
 }
 
@@ -99,12 +118,24 @@ fn load(id: i64) -> Saved needs { ground.db.Db } fails { core.Refusal } {
     p
 }
 
+/// Columns read by [[post_from]]. Default empty JSON/text values are nulled in SQL so the common case
+/// avoids allocating temporary buffers in `ground.db.Rows`.
+const POST_SELECT: str = "id, title, status, due_at, rev, agent, skill, doing, why, say, question, NULLIF(choices, '[]') AS choices, NULLIF(checks, '[]') AS checks, NULLIF(media, '[]') AS media, approved_at, approved_rev, leaves_at, undo, seal, created_at, updated_at, NULLIF(scratchpad, '') AS scratchpad, social_set_id, local_schedule_wall, NULLIF(schedule_tz, 'UTC') AS schedule_tz, interval_in_days, cloud_id, global_group_id, conflict_of_id, approved_by, seal_version"
+
 /// `.None` when there is no such post, or none any more.
 fn there(id: i64) -> Option<Saved> needs { ground.db.Db } fails { core.Refusal } {
-    let found = core.sql.rows("SELECT * FROM posts WHERE id = ?", [.Int(id)])?
+    let found = core.sql.rows("SELECT $POST_SELECT, EXISTS(SELECT 1 FROM post_tags WHERE post_id = posts.id) AS has_tags, EXISTS(SELECT 1 FROM post_parts WHERE post_id = posts.id) AS has_parts FROM posts WHERE id = ?", [.Int(id)])?
     if found.rows.len() == 0 { return .None }
     let versions = core.sql.rows("SELECT * FROM post_versions WHERE post_id = ? ORDER BY position", [.Int(id)])?
-    .Some(post_from(found, 0, versions, 0, versions.rows.len()))
+    let tags: Vec<str> = if found.int(0, "has_tags") != 0 {
+        let tag_rows = core.sql.rows("SELECT slug FROM post_tags WHERE post_id = ? ORDER BY slug", [.Int(id)])?
+        [tag_rows.text(i, "slug") for i in 0..tag_rows.rows.len()]
+    } else { [] }
+    let parts: Vec<Part> = if found.int(0, "has_parts") != 0 {
+        let part_rows = core.sql.rows("SELECT * FROM post_parts WHERE post_id = ? ORDER BY platform, part_index", [.Int(id)])?
+        [part_from(part_rows, i) for i in 0..part_rows.rows.len()]
+    } else { [] }
+    .Some(post_from(found, 0, versions, 0, versions.rows.len(), move tags, move parts))
 }
 
 /// By date, posts without one last. A date filter leaves those out. Two questions, so ask inside one reading.
@@ -119,8 +150,10 @@ fn load_all(f: Filter) -> Vec<Saved> needs { ground.db.Db } fails { core.Refusal
     if f.from is .Some(at) { where.push("due_at >= ?"); values.push(.Text(at.clone())) }
     if f.to is .Some(at) { where.push("due_at < ?"); values.push(.Text(at.clone())) }
     let which = if where.len() > 0 { " WHERE ${std.text.join(where, " AND ")}" } else { "" }
-    let posts = core.sql.rows("SELECT * FROM posts$which ORDER BY due_at IS NULL, due_at, id", values)?
+    let posts = core.sql.rows("SELECT $POST_SELECT FROM posts$which ORDER BY due_at IS NULL, due_at, id", values)?
     let versions = core.sql.rows("SELECT * FROM post_versions WHERE post_id IN (SELECT id FROM posts$which) ORDER BY post_id, position", values)?
+    let tag_rows = core.sql.rows("SELECT post_id, slug FROM post_tags WHERE post_id IN (SELECT id FROM posts$which) ORDER BY post_id, slug", values)?
+    let part_rows = core.sql.rows("SELECT * FROM post_parts WHERE post_id IN (SELECT id FROM posts$which) ORDER BY post_id, platform, part_index", values)?
     // The versions of one post stand together.
     let from: std.Map<i64, (u64, u64)> = std.Map.new<i64, (u64, u64)>()
     let first: u64 = 0
@@ -129,32 +162,100 @@ fn load_all(f: Filter) -> Vec<Saved> needs { ground.db.Db } fails { core.Refusal
         if v > 0 && versions.int(v - 1, "post_id") != id { first = v }
         from.insert(id, (first, v + 1))
     }
+    let has_tags = tag_rows.rows.len() > 0
+    let tags_by: std.Map<i64, Vec<str>> = std.Map.new<i64, Vec<str>>()
+    if has_tags {
+        for i in 0..tag_rows.rows.len() {
+            let pid = tag_rows.int(i, "post_id")
+            let cur = tags_by.lookup(pid) ?? []
+            cur.push(tag_rows.text(i, "slug"))
+            tags_by.insert(pid, cur)
+        }
+    }
+    let has_parts = part_rows.rows.len() > 0
+    let parts_by: std.Map<i64, Vec<Part>> = std.Map.new<i64, Vec<Part>>()
+    if has_parts {
+        for i in 0..part_rows.rows.len() {
+            let pid = part_rows.int(i, "post_id")
+            let cur = parts_by.lookup(pid) ?? []
+            cur.push(part_from(part_rows, i))
+            parts_by.insert(pid, cur)
+        }
+    }
     let out: Vec<Saved> = []
     for i in 0..posts.rows.len() {
-        let (first, end) = from.lookup(posts.int(i, "id")) ?? (0, 0)
-        out.push(post_from(posts, i, versions, first, end))
+        let pid = posts.int(i, "id")
+        let (first, end) = from.lookup(pid) ?? (0, 0)
+        let tags: Vec<str> = if has_tags { tags_by.lookup(pid) ?? [] } else { [] }
+        let parts: Vec<Part> = if has_parts { parts_by.lookup(pid) ?? [] } else { [] }
+        out.push(post_from(posts, i, versions, first, end, move tags, move parts))
     }
     out
 }
 
+pub fn part_from(r: ground.db.Rows, i: u64) -> Part {
+    // Unparseable media_json falls back to empty list so a corrupted card does not hide the post.
+    let media_ids = ground.js.decoded<Vec<str>>(r.text(i, "media_json")) ?? []
+    Part {
+        platform: r.text(i, "platform")
+        part_index: r.int(i, "part_index")
+        text: r.text(i, "text")
+        delay_minutes: r.int(i, "delay_minutes")
+        media_ids
+        quote_post_url: r.maybe(i, "quote_post_url")
+        hide_link_preview: r.int(i, "hide_link_preview") != 0
+        reply_settings: r.maybe(i, "reply_settings")
+        community_id: r.maybe(i, "community_id")
+        share_with_followers: r.int(i, "share_with_followers") != 0
+        subscribers_only: r.int(i, "subscribers_only") != 0
+        paid_partnership: r.int(i, "paid_partnership") != 0
+        made_with_ai: r.int(i, "made_with_ai") != 0
+        linkedin_reshare_urn: r.maybe(i, "linkedin_reshare_urn")
+        provider_options_json: { let raw = r.text(i, "provider_options_json"); if raw.is_empty() { "{}" } else { raw } }
+        part_state: { let raw = r.text(i, "part_state"); if raw.is_empty() { "pending" } else { raw } }
+        published_id: r.maybe(i, "published_id")
+        published_url: r.maybe(i, "published_url")
+        error_detail: r.maybe(i, "error_detail")
+        updated_at: r.text(i, "updated_at")
+    }
+}
+
 /// Its versions are the rows from `first` to before `end` in `all`.
-priv fn post_from(r: ground.db.Rows, i: u64, all: ground.db.Rows, first: u64, end: u64) -> Saved {
+priv fn post_from(r: ground.db.Rows, i: u64, all: ground.db.Rows, first: u64, end: u64, move tags: Vec<str>, move parts: Vec<Part>) -> Saved {
     let id = r.int(i, "id")
     let status = word<Status>(r.text(i, "status"))
     // A yes covers the files too. Without this a person could say yes to a post whose pictures nobody can read.
-    let media = ground.js.decoded<Vec<Media>>(r.text(i, "media"))
+    let media: Option<Vec<Media>> = match r.maybe(i, "media") {
+        .Some(raw) => ground.js.decoded<Vec<Media>>(raw)
+        .None => .Some([])
+    }
     let versions: Vec<SavedVersion> = []
     for v in first..end { versions.push(version_from(all, v, status is .Some(_) && media is .Some(_))) }
+    let schedule_tz = match r.maybe(i, "schedule_tz") { .Some(t) if !t.is_empty() => t, _ => "UTC" }
+    let sv = r.int(i, "seal_version")
+    let choices: Vec<str> = match r.maybe(i, "choices") { .Some(raw) => ground.js.decoded<Vec<str>>(raw) ?? [], .None => [] }
+    let checks: Vec<str> = match r.maybe(i, "checks") { .Some(raw) => ground.js.decoded<Vec<str>>(raw) ?? [], .None => [] }
     Saved {
         id, title: r.text(i, "title"), status: status ?? .Failed, due_at: r.maybe(i, "due_at"), rev: r.int(i, "rev"), agent: r.text(i, "agent")
         skill: r.maybe(i, "skill"), doing: r.maybe(i, "doing"), why: r.maybe(i, "why"), say: r.maybe(i, "say")
         question: r.maybe(i, "question")
         // These two are only shown beside the post.
-        choices: ground.js.decoded<Vec<str>>(r.text(i, "choices")) ?? [], checks: ground.js.decoded<Vec<str>>(r.text(i, "checks")) ?? []
+        choices, checks
         media: media ?? []
         approved_at: r.maybe(i, "approved_at"), approved_rev: r.maybe_int(i, "approved_rev"), leaves_at: r.maybe(i, "leaves_at")
         undo: r.maybe(i, "undo"), seal: r.maybe(i, "seal")
         created_at: r.text(i, "created_at"), updated_at: r.text(i, "updated_at"), versions
+        scratchpad: r.text(i, "scratchpad")
+        social_set_id: r.maybe_int(i, "social_set_id")
+        local_schedule_wall: r.maybe(i, "local_schedule_wall")
+        schedule_tz
+        interval_in_days: r.maybe_int(i, "interval_in_days")
+        cloud_id: r.maybe(i, "cloud_id")
+        global_group_id: r.maybe(i, "global_group_id")
+        conflict_of_id: r.maybe_int(i, "conflict_of_id")
+        approved_by: r.maybe(i, "approved_by")
+        seal_version: if sv <= 0 { 1 } else { sv }
+        tags: move tags, parts: move parts
     }
 }
 
@@ -184,7 +285,7 @@ pub fn word<T: std.Json>(written: str) -> Option<T> { ground.js.decoded<T>(std.j
 
 /// In SQL: what [[post_from]] and [[version_from]] can read of a version `v` and its post `p`. Nothing else may leave,
 /// and nothing that can leave waits behind it.
-const KNOWN: str = "CASE WHEN json_valid(v.options) AND json_valid(p.media) THEN json_type(p.media) = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(p.media) f WHERE CASE f.type WHEN 'object' THEN json_type(f.value, '$$.path') IS NOT 'text' OR json_type(f.value, '$$.kind') IS NOT 'text' OR json_type(f.value, '$$.alt') IS NOT 'text' ELSE 1 END) ELSE 0 END AND p.status IN ('idea', 'working', 'needs_you', 'scheduled', 'posted', 'failed') AND (v.delivery_needs IS NULL OR v.delivery_needs IN ('retry', 'look', 'post', 'connect'))"
+const KNOWN: str = "CASE WHEN json_valid(v.options) AND json_valid(p.media) THEN json_type(p.media) = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(p.media) f WHERE CASE f.type WHEN 'object' THEN json_type(f.value, '$$.path') IS NOT 'text' OR json_type(f.value, '$$.kind') IS NOT 'text' OR json_type(f.value, '$$.alt') IS NOT 'text' ELSE 1 END) ELSE 0 END AND p.status IN ('idea', 'working', 'needs_you', 'planned', 'scheduled', 'publishing', 'posted', 'failed') AND (v.delivery_needs IS NULL OR v.delivery_needs IN ('retry', 'look', 'post', 'connect'))"
 
 /// The word that the database and the JSON use.
 fn name_of<T: std.Json>(x: T) -> str { std.json.decode<str>(std.json.encode(x)) ?? "" }
@@ -199,18 +300,50 @@ fn insert(p: Saved) -> i64 needs { ground.db.Db } fails { core.Refusal } {
 }
 
 fn save(id: i64, p: Saved) needs { ground.db.Db } fails { core.Refusal } {
-    let _ = core.sql.run("UPDATE posts SET title = ?, status = ?, due_at = ?, rev = ?, agent = ?, skill = ?, doing = ?, why = ?, say = ?, question = ?, choices = ?, checks = ?, media = ?, approved_at = ?, approved_rev = ?, leaves_at = ?, undo = ?, seal = ?, updated_at = ? WHERE id = ?", [
+    let tz = if p.schedule_tz.is_empty() { "UTC" } else { p.schedule_tz.clone() }
+    let sv = if p.seal_version <= 0 { 1 } else { p.seal_version }
+    let _ = core.sql.run("UPDATE posts SET title = ?, status = ?, due_at = ?, rev = ?, agent = ?, skill = ?, doing = ?, why = ?, say = ?, question = ?, choices = ?, checks = ?, media = ?, approved_at = ?, approved_rev = ?, leaves_at = ?, undo = ?, seal = ?, scratchpad = ?, social_set_id = ?, local_schedule_wall = ?, schedule_tz = ?, interval_in_days = ?, cloud_id = ?, global_group_id = ?, conflict_of_id = ?, approved_by = ?, seal_version = ?, updated_at = ? WHERE id = ?", [
         .Text(p.title.clone()), .Text(name_of(p.status)), core.sql.maybe(p.due_at), .Int(p.rev), .Text(p.agent.clone())
         core.sql.maybe(p.skill), core.sql.maybe(p.doing), core.sql.maybe(p.why), core.sql.maybe(p.say), core.sql.maybe(p.question)
         .Text(std.json.encode(p.choices)), .Text(std.json.encode(p.checks)), .Text(std.json.encode(p.media))
-        core.sql.maybe(p.approved_at), if p.approved_rev is .Some(n) { .Int(n) } else { .Null }, core.sql.maybe(p.leaves_at)
-        core.sql.maybe(p.undo), core.sql.maybe(p.seal), .Text(p.updated_at.clone()), .Int(id)
+        core.sql.maybe(p.approved_at), core.sql.maybe_int(p.approved_rev), core.sql.maybe(p.leaves_at)
+        core.sql.maybe(p.undo), core.sql.maybe(p.seal), .Text(p.scratchpad.clone()), core.sql.maybe_int(p.social_set_id)
+        core.sql.maybe(p.local_schedule_wall), .Text(tz), core.sql.maybe_int(p.interval_in_days)
+        core.sql.maybe(p.cloud_id), core.sql.maybe(p.global_group_id), core.sql.maybe_int(p.conflict_of_id)
+        core.sql.maybe(p.approved_by), .Int(sv), .Text(p.updated_at.clone()), .Int(id)
     ])?
     let marks: Vec<str> = []
     let keep: Vec<ground.db.Value> = [.Int(id)]
     for v in p.versions { marks.push("?"); keep.push(.Text(v.platform.clone())) }
     let _ = core.sql.run("DELETE FROM post_versions WHERE post_id = ? AND platform NOT IN (${std.text.join(marks, ",")})", keep)?
     for i in 0..p.versions.len() { save_version(id, i.to_i64(), p.versions[i])? }
+    // Sync post_tags if any tags are set or were cleared.
+    let _ = core.sql.run("DELETE FROM post_tags WHERE post_id = ?", [.Int(id)])?
+    for tag in p.tags {
+        let slug = std.text.ascii_lower_str(tag.trim())
+        if slug.is_empty() { continue }
+        let _ = core.sql.run("INSERT OR IGNORE INTO tags (slug, name, created_at) VALUES (?, ?, ?)", [.Text(slug.clone()), .Text(tag.clone()), .Text(p.updated_at.clone())])?
+        let _ = core.sql.run("INSERT OR IGNORE INTO post_tags (post_id, slug) VALUES (?, ?)", [.Int(id), .Text(slug)])?
+    }
+    // Sync post_parts cleanly.
+    let _ = core.sql.run("DELETE FROM post_parts WHERE post_id = ?", [.Int(id)])?
+    for part in p.parts { save_part(id, part, p.updated_at)? }
+}
+
+pub fn save_part(post_id: i64, part: Part, fallback_at: str) needs { ground.db.Db } fails { core.Refusal } {
+    let at = if part.updated_at.is_empty() { fallback_at.clone() } else { part.updated_at.clone() }
+    let opts = if part.provider_options_json.is_empty() { "{}" } else { part.provider_options_json.clone() }
+    let st = if part.part_state.is_empty() { "pending" } else { part.part_state.clone() }
+    let _ = core.sql.run("INSERT INTO post_parts (post_id, platform, part_index, text, delay_minutes, media_json, quote_post_url, hide_link_preview, reply_settings, community_id, share_with_followers, subscribers_only, paid_partnership, made_with_ai, linkedin_reshare_urn, provider_options_json, part_state, published_id, published_url, error_detail, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (post_id, platform, part_index) DO UPDATE SET text = excluded.text, delay_minutes = excluded.delay_minutes, media_json = excluded.media_json, quote_post_url = excluded.quote_post_url, hide_link_preview = excluded.hide_link_preview, reply_settings = excluded.reply_settings, community_id = excluded.community_id, share_with_followers = excluded.share_with_followers, subscribers_only = excluded.subscribers_only, paid_partnership = excluded.paid_partnership, made_with_ai = excluded.made_with_ai, linkedin_reshare_urn = excluded.linkedin_reshare_urn, provider_options_json = excluded.provider_options_json, part_state = excluded.part_state, published_id = excluded.published_id, published_url = excluded.published_url, error_detail = excluded.error_detail, updated_at = excluded.updated_at", [
+        .Int(post_id), .Text(part.platform.clone()), .Int(part.part_index), .Text(part.text.clone())
+        .Int(part.delay_minutes), .Text(std.json.encode(part.media_ids)), core.sql.maybe(part.quote_post_url)
+        .Int(if part.hide_link_preview { 1 } else { 0 }), core.sql.maybe(part.reply_settings)
+        core.sql.maybe(part.community_id), .Int(if part.share_with_followers { 1 } else { 0 })
+        .Int(if part.subscribers_only { 1 } else { 0 }), .Int(if part.paid_partnership { 1 } else { 0 })
+        .Int(if part.made_with_ai { 1 } else { 0 }), core.sql.maybe(part.linkedin_reshare_urn)
+        .Text(opts), .Text(st), core.sql.maybe(part.published_id), core.sql.maybe(part.published_url)
+        core.sql.maybe(part.error_detail), .Text(at)
+    ])?
 }
 
 /// Saves it as changed now, and shows it.

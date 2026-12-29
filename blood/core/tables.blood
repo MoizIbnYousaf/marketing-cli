@@ -59,11 +59,24 @@ priv fn here() needs { ground.db.Db, Steps } fails { ground.db.Error } {
 priv fn has(n: i64) -> bool needs { ground.db.Db } fails { ground.db.Error } { ground.db.Db.rows("SELECT 1 FROM schema_version WHERE version = ?", [.Int(n)])?.rows.len() > 0 }
 
 priv fn one(n: i64, step: str) needs { ground.db.Db } fails { ground.db.Error } {
+    if has(n)? { return }
+    // SQLite ignores PRAGMA foreign_keys = OFF inside a transaction, so toggle it outside
+    // BEGIN IMMEDIATE and unconditionally re-enable it after the transaction ends.
+    ground.db.Db.script("PRAGMA foreign_keys = OFF")?
+    defer {
+        // Restore foreign-key enforcement unconditionally after COMMIT or ROLLBACK; if the
+        // connection already errored, the caller receives the primary failure instead.
+        let _ = (try ground.db.Db.script("PRAGMA foreign_keys = ON")).ok()
+    }
     ground.db.Db.script("BEGIN IMMEDIATE")?
     let kept = false
     defer { if !kept { core.sql.back() } }
     if has(n)? { return }
     ground.db.Db.script(step)?
+    let broken = ground.db.Db.rows("PRAGMA foreign_key_check", [])?
+    if broken.rows.len() > 0 {
+        fail ground.db.Error.Constraint { why: "migration $n failed PRAGMA foreign_key_check (${broken.rows.len()} violation(s))" }
+    }
     ground.db.Db.script("COMMIT")?
     kept = true
 }

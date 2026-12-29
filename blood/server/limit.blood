@@ -1,5 +1,6 @@
 /// Sixty changes a minute for one caller, so a program that runs wild is stopped before it does harm. The person and
 /// the agents are counted apart: no agent can use up what the person has.
+/// Batch creation (`POST /api/posts/batch`, up to 50 posts in one transaction) counts as 1 write token per request.
 namespace server.limit
 
 const MOST: u64 = 60

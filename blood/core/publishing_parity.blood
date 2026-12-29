@@ -1,0 +1,1883 @@
+/// Clean-room publishing parity store over migration 017 tables:
+/// social sets, ordered multi-part thread cards, media asset reuse, DST-safe queue slots,
+/// tags, growth automations with 2-hour evergreen re-anchor grace, opt-out registry,
+/// anchored comment threads with strict <typ:comment-thread> XML serialization/parsing,
+/// SSRF-safe HMAC-SHA256 webhooks, follower snapshots, analytics aggregations,
+/// atomic batch post creation, and cloud sync bookkeeping.
+namespace core.publishing_parity
+
+// --- 1. Social Sets & Account Bindings
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SocialSet {
+    pub id: i64
+    pub cloud_id: Option<str>
+    pub slug: str
+    pub name: str
+    pub iana_timezone: str
+    pub expected_x_handle: Option<str>
+    pub natural_jitter_minutes: i64
+    pub monthly_quota: Option<i64>
+    pub quota_reset_day: i64
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub struct NewSocialSet {
+    pub cloud_id: Option<str> = .None
+    pub slug: str
+    pub name: str
+    pub iana_timezone: str = "America/New_York"
+    pub expected_x_handle: Option<str> = .None
+    pub natural_jitter_minutes: i64 = 0
+    pub monthly_quota: Option<i64> = .None
+    pub quota_reset_day: i64 = 1
+}
+
+pub struct SocialSetUpdate {
+    pub name: Option<str> = .None
+    pub iana_timezone: Option<str> = .None
+    pub expected_x_handle: core.posts.Field<str> = .Same
+    pub natural_jitter_minutes: Option<i64> = .None
+    pub monthly_quota: core.posts.Field<i64> = .Same
+    pub quota_reset_day: Option<i64> = .None
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SocialSetAccount {
+    pub social_set_id: i64
+    pub platform: str
+    pub account_id: str
+    pub handle: str
+    pub profile_url: str
+    pub status: str
+    pub refresh_needed: bool
+    pub updated_at: str
+}
+
+priv fn social_set_from(r: ground.db.Rows, i: u64) -> SocialSet {
+    SocialSet {
+        id: r.int(i, "id")
+        cloud_id: r.maybe(i, "cloud_id")
+        slug: r.text(i, "slug")
+        name: r.text(i, "name")
+        iana_timezone: r.text(i, "iana_timezone")
+        expected_x_handle: r.maybe(i, "expected_x_handle")
+        natural_jitter_minutes: r.int(i, "natural_jitter_minutes")
+        monthly_quota: r.maybe_int(i, "monthly_quota")
+        quota_reset_day: r.int(i, "quota_reset_day")
+        created_at: r.text(i, "created_at")
+        updated_at: r.text(i, "updated_at")
+    }
+}
+
+priv fn account_from(r: ground.db.Rows, i: u64) -> SocialSetAccount {
+    SocialSetAccount {
+        social_set_id: r.int(i, "social_set_id")
+        platform: r.text(i, "platform")
+        account_id: r.text(i, "account_id")
+        handle: r.text(i, "handle")
+        profile_url: r.text(i, "profile_url")
+        status: r.text(i, "status")
+        refresh_needed: r.int(i, "refresh_needed") != 0
+        updated_at: r.text(i, "updated_at")
+    }
+}
+
+pub fn create_social_set(input: NewSocialSet, dry: bool) -> SocialSet needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let slug = slugify_tag(input.slug)
+    let name = ground.text.trim(input.name)
+    if slug.is_empty() { fail core.invalid("social set slug is required", ["Provide a non-empty slug such as brand-main"]) }
+    if name.is_empty() { fail core.invalid("social set name is required", ["Provide a display name"]) }
+    if input.natural_jitter_minutes < 0 || input.natural_jitter_minutes > 15 {
+        fail core.invalid("natural_jitter_minutes must be between 0 and 15", ["Set jitter to 0..15"])
+    }
+    if input.quota_reset_day < 1 || input.quota_reset_day > 28 {
+        fail core.invalid("quota_reset_day must be between 1 and 28", ["Set quota_reset_day to 1..28"])
+    }
+    core.change<SocialSet, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let tz = if input.iana_timezone.trim().is_empty() { "America/New_York" } else { input.iana_timezone.trim().clone() }
+        let r = core.sql.rows("INSERT INTO social_sets (cloud_id, slug, name, iana_timezone, expected_x_handle, natural_jitter_minutes, monthly_quota, quota_reset_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *", [
+            core.sql.maybe(input.cloud_id), .Text(slug.clone()), .Text(name.clone()), .Text(tz), core.sql.maybe(input.expected_x_handle)
+            .Int(input.natural_jitter_minutes), core.sql.maybe_int(input.monthly_quota), .Int(input.quota_reset_day)
+            .Text(at.clone()), .Text(at)
+        ])?
+        social_set_from(r, 0)
+    }?
+}
+
+pub fn list_social_sets() -> Vec<SocialSet> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM social_sets ORDER BY id ASC", [])?
+    [social_set_from(r, i) for i in 0..r.rows.len()]
+}
+
+pub fn get_social_set(id: i64) -> SocialSet needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM social_sets WHERE id = ?", [.Int(id)])?
+    if r.rows.len() == 0 {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Social set $id does not exist", fixes: ["List available social sets first"] }
+    }
+    social_set_from(r, 0)
+}
+
+pub fn update_social_set(id: i64, patch: SocialSetUpdate, dry: bool) -> SocialSet needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    core.change<SocialSet, core.Refusal>(dry) { mut _told =>
+        let cur = get_social_set(id)?
+        let name = match patch.name { .Some(n) => ground.text.trim(n), .None => cur.name.clone() }
+        if name.is_empty() { fail core.invalid("social set name cannot be empty", ["Provide a non-empty name"]) }
+        let tz = match patch.iana_timezone { .Some(t) if !t.trim().is_empty() => t.trim().clone(), _ => cur.iana_timezone.clone() }
+        let handle: Option<str> = match patch.expected_x_handle { .Same => cur.expected_x_handle.clone(), .Gone => .None, .To(v) => .Some(v.clone()) }
+        let jitter = patch.natural_jitter_minutes ?? cur.natural_jitter_minutes
+        if jitter < 0 || jitter > 15 { fail core.invalid("natural_jitter_minutes must be between 0 and 15", ["Set jitter to 0..15"]) }
+        let quota: Option<i64> = match patch.monthly_quota { .Same => cur.monthly_quota, .Gone => .None, .To(v) => .Some(v) }
+        let reset = patch.quota_reset_day ?? cur.quota_reset_day
+        if reset < 1 || reset > 28 { fail core.invalid("quota_reset_day must be between 1 and 28", ["Set quota_reset_day to 1..28"]) }
+        let at = core.now()
+        let r = core.sql.rows("UPDATE social_sets SET name = ?, iana_timezone = ?, expected_x_handle = ?, natural_jitter_minutes = ?, monthly_quota = ?, quota_reset_day = ?, updated_at = ? WHERE id = ? RETURNING *", [
+            .Text(name), .Text(tz), core.sql.maybe(handle), .Int(jitter), core.sql.maybe_int(quota), .Int(reset), .Text(at), .Int(id)
+        ])?
+        social_set_from(r, 0)
+    }?
+}
+
+pub struct BindAccount {
+    pub social_set_id: i64
+    pub platform: str
+    pub account_id: str
+    pub handle: str = ""
+    pub profile_url: str = ""
+    pub status: str = "active"
+    pub refresh_needed: bool = false
+}
+
+pub fn bind_account(input: BindAccount, dry: bool = false) -> SocialSetAccount
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(input.status is "active" | "needs_reconnect" | "revoked") {
+        fail core.invalid("invalid account status \"${input.status}\"", ["Use active, needs_reconnect, or revoked"])
+    }
+    let plat = std.text.ascii_lower_str(input.platform.trim())
+    let aid = input.account_id.trim().clone()
+    if plat.is_empty() || aid.is_empty() {
+        fail core.invalid("platform and account_id are required", ["Provide both platform and account_id"])
+    }
+    core.change<SocialSetAccount, core.Refusal>(dry) { mut _told =>
+        let _exists = get_social_set(input.social_set_id)?
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO social_set_accounts (social_set_id, platform, account_id, handle, profile_url, status, refresh_needed, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (social_set_id, platform, account_id) DO UPDATE SET handle = excluded.handle, profile_url = excluded.profile_url, status = excluded.status, refresh_needed = excluded.refresh_needed, updated_at = excluded.updated_at RETURNING *", [
+            .Int(input.social_set_id), .Text(plat.clone()), .Text(aid.clone()), .Text(input.handle.clone()), .Text(input.profile_url.clone())
+            .Text(input.status.clone()), .Int(if input.refresh_needed { 1 } else { 0 }), .Text(at)
+        ])?
+        account_from(r, 0)
+    }?
+}
+
+pub fn list_social_set_accounts(social_set_id: i64) -> Vec<SocialSetAccount> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM social_set_accounts WHERE social_set_id = ? ORDER BY platform, account_id", [.Int(social_set_id)])?
+    [account_from(r, i) for i in 0..r.rows.len()]
+}
+
+// --- 2. Multi-Part Thread Cards (`post_parts`)
+
+pub fn replace_parts(post_id: i64, platform: str, parts: Vec<core.posts.Part>, dry: bool) -> Vec<core.posts.Part>
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let plat = std.text.ascii_lower_str(platform.trim())
+    if plat.is_empty() { fail core.invalid("platform is required", ["Use 'global' or a concrete platform id"]) }
+    if parts.len() > 50 { fail core.invalid("a thread may have at most 50 cards", ["Split into 50 or fewer parts"]) }
+    for i in 0..parts.len() {
+        let idx = parts[i].part_index
+        if idx < 0 || idx >= 50 { fail core.invalid("part_index $idx is out of range 0..49", ["Use indices 0..49"]) }
+        if parts[i].delay_minutes < 0 { fail core.invalid("delay_minutes cannot be negative", ["Use 0 or a positive minute delay"]) }
+    }
+    core.change<Vec<core.posts.Part>, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let _del = core.sql.run("DELETE FROM post_parts WHERE post_id = ? AND platform = ?", [.Int(post_id), .Text(plat.clone())])?
+        for p in parts {
+            let normalized = core.posts.Part { platform: plat.clone(), updated_at: at.clone(), ..p.clone() }
+            core.posts.save_part(post_id, normalized, at)?
+        }
+        told.tell(.PostChanged { id: post_id })
+        list_parts(post_id, .Some(plat.clone()))?
+    }?
+}
+
+pub fn list_parts(post_id: i64, platform: Option<str> = .None) -> Vec<core.posts.Part> needs { ground.db.Db } fails { core.Refusal } {
+    let r = match platform {
+        .Some(p) if !p.trim().is_empty() => core.sql.rows("SELECT * FROM post_parts WHERE post_id = ? AND platform = ? ORDER BY part_index ASC", [.Int(post_id), .Text(std.text.ascii_lower_str(p.trim()))])?
+        _ => core.sql.rows("SELECT * FROM post_parts WHERE post_id = ? ORDER BY platform ASC, part_index ASC", [.Int(post_id)])?
+    }
+    [core.posts.part_from(r, i) for i in 0..r.rows.len()]
+}
+
+/// Forks 'global' master thread cards into a concrete channel override, assigning a global_group_id if unset.
+pub fn fork_to_channel(post_id: i64, target_platform: str, dry: bool) -> Vec<core.posts.Part>
+    needs { ground.db.Db, ground.hash.CommonCrypto, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let target = std.text.ascii_lower_str(target_platform.trim())
+    if target.is_empty() || target == "global" {
+        fail core.invalid("target_platform must be a concrete channel id", ["Pass a platform such as x, linkedin, or bluesky"])
+    }
+    core.change<Vec<core.posts.Part>, core.Refusal>(dry) { mut told =>
+        let master = list_parts(post_id, .Some("global"))?
+        if master.is_empty() {
+            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Post $post_id has no global master parts to fork", fixes: ["Write 'global' parts first before forking to a channel"] }
+        }
+        let at = core.now()
+        let cur = core.sql.rows("SELECT global_group_id FROM posts WHERE id = ?", [.Int(post_id)])?
+        if cur.rows.len() > 0 && cur.maybe(0, "global_group_id") is .None {
+            let group_id = "grp_${ground.hash.random_hex(8)}"
+            let _u = core.sql.run("UPDATE posts SET global_group_id = ?, updated_at = ? WHERE id = ?", [.Text(group_id), .Text(at.clone()), .Int(post_id)])?
+        }
+        let _del = core.sql.run("DELETE FROM post_parts WHERE post_id = ? AND platform = ?", [.Int(post_id), .Text(target.clone())])?
+        for m in master {
+            let forked = core.posts.Part {
+                platform: target.clone()
+                part_state: "pending"
+                published_id: .None
+                published_url: .None
+                error_detail: .None
+                updated_at: at.clone()
+                ..m.clone()
+            }
+            core.posts.save_part(post_id, forked, at)?
+        }
+        told.tell(.PostChanged { id: post_id })
+        list_parts(post_id, .Some(target.clone()))?
+    }?
+}
+
+/// Persists a card's publish state and live remote ID immediately after that card completes.
+pub fn commit_part_published(post_id: i64, platform: str, part_index: i64, published_id: Option<str>, published_url: Option<str>, part_state: str, error_detail: Option<str> = .None, dry: bool = false) -> core.posts.Part
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(part_state is "pending" | "armed" | "confirmed" | "published" | "published_with_error" | "failed" | "rolled_back") {
+        fail core.invalid("invalid part_state \"$part_state\"", ["Use pending, armed, confirmed, published, published_with_error, failed, or rolled_back"])
+    }
+    let plat = std.text.ascii_lower_str(platform.trim())
+    core.change<core.posts.Part, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let r = core.sql.rows("UPDATE post_parts SET published_id = COALESCE(?, published_id), published_url = COALESCE(?, published_url), part_state = ?, error_detail = ?, updated_at = ? WHERE post_id = ? AND platform = ? AND part_index = ? RETURNING *", [
+            core.sql.maybe(published_id), core.sql.maybe(published_url), .Text(part_state.clone()), core.sql.maybe(error_detail)
+            .Text(at), .Int(post_id), .Text(plat.clone()), .Int(part_index)
+        ])?
+        if r.rows.len() == 0 {
+            fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Part $part_index on $plat for post $post_id does not exist", fixes: ["Create the part before committing publish state"] }
+        }
+        told.tell(.PostChanged { id: post_id })
+        core.posts.part_from(r, 0)
+    }?
+}
+
+// --- 3. Media Assets (`media_assets`)
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct MediaAsset {
+    pub id: str
+    pub social_set_id: Option<i64>
+    pub post_id: Option<i64>
+    pub platform: Option<str>
+    pub part_index: i64
+    pub sort_order: i64
+    pub local_path: Option<str>
+    pub r2_key: Option<str>
+    pub public_url: Option<str>
+    pub mime: str
+    pub bytes: i64
+    pub sha256: str
+    pub width: Option<i64>
+    pub height: Option<i64>
+    pub duration_ms: Option<i64>
+    pub alt_text: str
+    pub status: str
+    pub error_reason: Option<str>
+    pub platform_media_ids_json: str
+    pub expires_at: Option<str>
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub struct RegisterMedia {
+    pub id: str
+    pub social_set_id: Option<i64> = .None
+    pub post_id: Option<i64> = .None
+    pub platform: Option<str> = .None
+    pub part_index: i64 = 0
+    pub sort_order: i64 = 0
+    pub local_path: Option<str> = .None
+    pub r2_key: Option<str> = .None
+    pub public_url: Option<str> = .None
+    pub mime: str
+    pub bytes: i64
+    pub sha256: str
+    pub width: Option<i64> = .None
+    pub height: Option<i64> = .None
+    pub duration_ms: Option<i64> = .None
+    pub alt_text: str = ""
+    pub status: str = "ready"
+    pub expires_at: Option<str> = .None
+}
+
+priv fn media_from(r: ground.db.Rows, i: u64) -> MediaAsset {
+    MediaAsset {
+        id: r.text(i, "id")
+        social_set_id: r.maybe_int(i, "social_set_id")
+        post_id: r.maybe_int(i, "post_id")
+        platform: r.maybe(i, "platform")
+        part_index: r.int(i, "part_index")
+        sort_order: r.int(i, "sort_order")
+        local_path: r.maybe(i, "local_path")
+        r2_key: r.maybe(i, "r2_key")
+        public_url: r.maybe(i, "public_url")
+        mime: r.text(i, "mime")
+        bytes: r.int(i, "bytes")
+        sha256: r.text(i, "sha256")
+        width: r.maybe_int(i, "width")
+        height: r.maybe_int(i, "height")
+        duration_ms: r.maybe_int(i, "duration_ms")
+        alt_text: r.text(i, "alt_text")
+        status: r.text(i, "status")
+        error_reason: r.maybe(i, "error_reason")
+        platform_media_ids_json: r.text(i, "platform_media_ids_json")
+        expires_at: r.maybe(i, "expires_at")
+        created_at: r.text(i, "created_at")
+        updated_at: r.text(i, "updated_at")
+    }
+}
+
+pub fn register_media(input: RegisterMedia, dry: bool) -> MediaAsset needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if input.id.trim().is_empty() || input.mime.trim().is_empty() || input.sha256.trim().is_empty() {
+        fail core.invalid("media id, mime, and sha256 are required", ["Provide valid media metadata"])
+    }
+    if input.bytes <= 0 { fail core.invalid("media bytes must be positive", ["Pass the actual byte size of the file"]) }
+    if !(input.status is "pending" | "processing" | "ready" | "failed" | "deleted") {
+        fail core.invalid("invalid media status \"${input.status}\"", ["Use pending, processing, ready, failed, or deleted"])
+    }
+    core.change<MediaAsset, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO media_assets (id, social_set_id, post_id, platform, part_index, sort_order, local_path, r2_key, public_url, mime, bytes, sha256, width, height, duration_ms, alt_text, status, error_reason, platform_media_ids_json, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}', ?, ?, ?) RETURNING *", [
+            .Text(input.id.trim().clone()), core.sql.maybe_int(input.social_set_id), core.sql.maybe_int(input.post_id)
+            core.sql.maybe(input.platform), .Int(input.part_index), .Int(input.sort_order), core.sql.maybe(input.local_path)
+            core.sql.maybe(input.r2_key), core.sql.maybe(input.public_url), .Text(input.mime.trim().clone())
+            .Int(input.bytes), .Text(std.text.ascii_lower_str(input.sha256.trim()))
+            core.sql.maybe_int(input.width), core.sql.maybe_int(input.height), core.sql.maybe_int(input.duration_ms)
+            .Text(input.alt_text.clone()), .Text(input.status.clone()), core.sql.maybe(input.expires_at)
+            .Text(at.clone()), .Text(at)
+        ])?
+        media_from(r, 0)
+    }?
+}
+
+pub fn get_media(id: str) -> MediaAsset needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM media_assets WHERE id = ?", [.Text(id.clone())])?
+    if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Media asset $id does not exist", fixes: ["Upload or register the media asset first"] } }
+    media_from(r, 0)
+}
+
+pub fn update_media_alt(id: str, alt_text: str, dry: bool) -> MediaAsset needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    core.change<MediaAsset, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows("UPDATE media_assets SET alt_text = ?, updated_at = ? WHERE id = ? RETURNING *", [.Text(alt_text.clone()), .Text(core.now()), .Text(id.clone())])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Media asset $id does not exist", fixes: [] } }
+        media_from(r, 0)
+    }?
+}
+
+pub fn update_media_status(id: str, status: str, error_reason: Option<str>, dry: bool) -> MediaAsset needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(status is "pending" | "processing" | "ready" | "failed" | "deleted") {
+        fail core.invalid("invalid media status \"$status\"", ["Use pending, processing, ready, failed, or deleted"])
+    }
+    core.change<MediaAsset, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows("UPDATE media_assets SET status = ?, error_reason = ?, updated_at = ? WHERE id = ? RETURNING *", [
+            .Text(status.clone()), core.sql.maybe(error_reason), .Text(core.now()), .Text(id.clone())
+        ])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Media asset $id does not exist", fixes: [] } }
+        media_from(r, 0)
+    }?
+}
+
+pub fn cache_platform_media_id(id: str, platform: str, remote_media_id: str, expires_at: Option<str>, dry: bool) -> MediaAsset
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let plat = std.text.ascii_lower_str(platform.trim())
+    if plat.is_empty() || remote_media_id.trim().is_empty() {
+        fail core.invalid("platform and remote_media_id are required", ["Provide both platform and remote_media_id"])
+    }
+    core.change<MediaAsset, core.Refusal>(dry) { mut _told =>
+        let cur = get_media(id)?
+        // Parse our own stored cache map; default to empty object if blank.
+        let existing = ground.js.or_none(cur.platform_media_ids_json) ?? std.json.object().finish()
+        let entry = std.json.object()
+        entry.push("id", .Str { value: remote_media_id.trim().clone() })
+        if expires_at is .Some(exp) { entry.push("expiresAt", .Str { value: exp.clone() }) }
+        let updated = core.shape.with(existing, plat, entry.finish())
+        let json = canonical_json(updated)
+        let r = core.sql.rows("UPDATE media_assets SET platform_media_ids_json = ?, updated_at = ? WHERE id = ? RETURNING *", [
+            .Text(json), .Text(core.now()), .Text(id.clone())
+        ])?
+        media_from(r, 0)
+    }?
+}
+
+pub fn find_media_by_sha256(sha256: str) -> Option<MediaAsset> needs { ground.db.Db } fails { core.Refusal } {
+    let norm = std.text.ascii_lower_str(sha256.trim())
+    if norm.is_empty() { return .None }
+    let r = core.sql.rows("SELECT * FROM media_assets WHERE sha256 = ? AND status != 'deleted' ORDER BY updated_at DESC LIMIT 1", [.Text(norm)])?
+    if r.rows.len() == 0 { .None } else { .Some(media_from(r, 0)) }
+}
+
+// --- 4. Queue Schedule Rules & DST-Safe `next_free_slot`
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueRule {
+    pub id: i64
+    pub social_set_id: i64
+    pub platform: Option<str>
+    pub weekday: str
+    pub hour: i64
+    pub minute: i64
+    pub jitter_minutes: i64
+    pub tag_filter: Option<str>
+    pub enabled: bool
+}
+
+pub struct NewQueueRule {
+    pub social_set_id: i64
+    pub platform: Option<str> = .None
+    pub weekday: str
+    pub hour: i64
+    pub minute: i64
+    pub jitter_minutes: i64 = 0
+    pub tag_filter: Option<str> = .None
+    pub enabled: bool = true
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FreeSlot {
+    pub local_wall: str
+    pub schedule_tz: str
+    pub due_at_utc: str
+    pub rule_id: i64
+    pub jitter_applied: i64
+}
+
+priv fn queue_rule_from(r: ground.db.Rows, i: u64) -> QueueRule {
+    QueueRule {
+        id: r.int(i, "id")
+        social_set_id: r.int(i, "social_set_id")
+        platform: r.maybe(i, "platform")
+        weekday: r.text(i, "weekday")
+        hour: r.int(i, "hour")
+        minute: r.int(i, "minute")
+        jitter_minutes: r.int(i, "jitter_minutes")
+        tag_filter: r.maybe(i, "tag_filter")
+        enabled: r.int(i, "enabled") != 0
+    }
+}
+
+priv fn validate_queue_rule(weekday: str, hour: i64, minute: i64, jitter: i64) fails { core.Refusal } {
+    if !(weekday is "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun") {
+        fail core.invalid("invalid weekday \"$weekday\"", ["Use mon, tue, wed, thu, fri, sat, or sun"])
+    }
+    if hour < 0 || hour > 23 { fail core.invalid("hour $hour out of range 0..23", ["Use 0..23"]) }
+    if minute < 0 || minute > 59 { fail core.invalid("minute $minute out of range 0..59", ["Use 0..59"]) }
+    if jitter < 0 || jitter > 15 { fail core.invalid("jitter_minutes $jitter out of range 0..15", ["Use 0..15"]) }
+}
+
+pub fn add_queue_rule(input: NewQueueRule, dry: bool) -> QueueRule needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let wd = std.text.ascii_lower_str(input.weekday.trim())
+    validate_queue_rule(wd, input.hour, input.minute, input.jitter_minutes)?
+    core.change<QueueRule, core.Refusal>(dry) { mut _told =>
+        let _s = get_social_set(input.social_set_id)?
+        let r = core.sql.rows("INSERT INTO queue_schedule_rules (social_set_id, platform, weekday, hour, minute, jitter_minutes, tag_filter, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *", [
+            .Int(input.social_set_id), core.sql.maybe(input.platform), .Text(wd.clone()), .Int(input.hour), .Int(input.minute)
+            .Int(input.jitter_minutes), core.sql.maybe(input.tag_filter), .Int(if input.enabled { 1 } else { 0 })
+        ])?
+        queue_rule_from(r, 0)
+    }?
+}
+
+pub fn list_queue_rules(social_set_id: i64, platform: Option<str> = .None) -> Vec<QueueRule> needs { ground.db.Db } fails { core.Refusal } {
+    let r = match platform {
+        .Some(p) if !p.trim().is_empty() => core.sql.rows("SELECT * FROM queue_schedule_rules WHERE social_set_id = ? AND (platform IS NULL OR platform = ?) ORDER BY id ASC", [.Int(social_set_id), .Text(std.text.ascii_lower_str(p.trim()))])?
+        _ => core.sql.rows("SELECT * FROM queue_schedule_rules WHERE social_set_id = ? ORDER BY id ASC", [.Int(social_set_id)])?
+    }
+    [queue_rule_from(r, i) for i in 0..r.rows.len()]
+}
+
+@derive(std.Copy)
+pub struct QueueRuleUpdate {
+    pub hour: i64
+    pub minute: i64
+    pub jitter_minutes: i64 = 0
+    pub enabled: bool = true
+}
+
+pub fn update_queue_rule(id: i64, patch: QueueRuleUpdate, dry: bool = false) -> QueueRule
+    needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    validate_queue_rule("mon", patch.hour, patch.minute, patch.jitter_minutes)?
+    core.change<QueueRule, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows("UPDATE queue_schedule_rules SET hour = ?, minute = ?, jitter_minutes = ?, enabled = ? WHERE id = ? RETURNING *", [
+            .Int(patch.hour), .Int(patch.minute), .Int(patch.jitter_minutes), .Int(if patch.enabled { 1 } else { 0 }), .Int(id)
+        ])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Queue rule $id does not exist", fixes: [] } }
+        queue_rule_from(r, 0)
+    }?
+}
+
+pub fn delete_queue_rule(id: i64, dry: bool) needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    core.change<(), core.Refusal>(dry) { mut _told =>
+        let _d = core.sql.run("DELETE FROM queue_schedule_rules WHERE id = ?", [.Int(id)])?
+    }?
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Resolves a local wall-clock timestamp `YYYY-MM-DDTHH:MM:SS` in an IANA timezone to a DST-safe UTC timestamp
+/// and normalized local wall string. Spring-forward gaps advance past the nonexistent hour; fall-back picks
+/// the first occurrence.
+pub fn resolve_local_wall(local_wall: str, iana_tz: str) -> (std.time.Timestamp, str) needs { std.sys.Fs } fails { core.Refusal } {
+    let zone = ground.dates.load_zone(iana_tz) catch {
+        _ => fail core.invalid("unknown IANA timezone \"$iana_tz\"", ["Use a valid IANA timezone such as America/New_York or UTC"])
+    }
+    let wall_secs = if local_wall.len() == 16 { "$local_wall:00" } else { local_wall.clone() }
+    let as_utc = std.time.parse_rfc3339("${wall_secs}Z") catch {
+        std.Malformed { .. } => fail core.invalid("invalid local wall time \"$local_wall\"", ["Use YYYY-MM-DDTHH:MM:SS"])
+    }
+    let secs = as_utc.ns / 1_000_000_000
+    let zone_now = match zone.resolve_local(secs) {
+        .Unique(info) => info
+        .Ambiguous { earlier, .. } => earlier
+        .Gap { before, .. } => before
+    }
+    let resolved = std.time.Timestamp { ns: as_utc.ns - zone_now.offset_secs.to_i64() * 1_000_000_000 }
+    let dt = zone.date_time_at(resolved)
+    let actual_wall = "${std.time.format_date(dt.date)}T${two_digits(dt.time.hour.to_i64())}:${two_digits(dt.time.minute.to_i64())}:${two_digits(dt.time.second.to_i64())}"
+    (resolved, actual_wall)
+}
+
+/// Deterministic jitter in [-max_jitter, +max_jitter] minutes derived from SHA-256(seed).
+priv fn deterministic_jitter(seed: str, max_jitter: i64) -> i64 needs { ground.hash.CommonCrypto } {
+    if max_jitter <= 0 { return 0 }
+    let digest = ground.hash.sha256(std.bytes.of_str(seed))
+    // Parse first 8 hex digits into a positive integer for uniform deterministic modulo.
+    let val: u64 = 0
+    for i in 0..8u64 {
+        let c = digest.byte(i)
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_u64() } else { 0 }
+        val = val * 16 + d
+    }
+    let span = (max_jitter * 2 + 1).to_u64()
+    (val % span).to_i64() - max_jitter
+}
+
+/// Computes the next free DST-safe queue slot for `social_set_id` strictly after `from_utc`.
+pub fn next_free_slot(social_set_id: i64, platform: Option<str>, from_utc: str, apply_jitter: bool = true) -> Option<FreeSlot>
+    needs { ground.db.Db, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let set = get_social_set(social_set_id)?
+    let rules = [r.clone() for r in list_queue_rules(social_set_id, platform)? if r.enabled]
+    if rules.is_empty() { return .None }
+    let from_ts = std.time.parse_rfc3339(from_utc) catch {
+        std.Malformed { .. } => fail core.invalid("\"$from_utc\" is not a valid RFC 3339 timestamp", ["Pass UTC RFC 3339 time"])
+    }
+    let zone = ground.dates.load_zone(set.iana_timezone) catch {
+        _ => fail core.invalid("unknown IANA timezone \"${set.iana_timezone}\"", ["Update the social set timezone"])
+    }
+    // Load occupied instants for this social set so we never double-book a slot.
+    let occ_rows = core.sql.rows("SELECT due_at FROM posts WHERE social_set_id = ? AND status IN ('planned','scheduled','publishing') AND due_at IS NOT NULL", [.Int(social_set_id)])?
+    let occupied: Vec<i64> = []
+    for i in 0..occ_rows.rows.len() {
+        if ground.dates.moment(occ_rows.text(i, "due_at")) is .Some(t) { occupied.push(t.ns / 1_000_000_000) }
+    }
+
+    let start_local = zone.date_time_at(from_ts).date
+    let start_day = std.time.format_date(start_local)
+    let best: Option<(i64, FreeSlot)> = .None
+    for day_offset in 0..60i64 {
+        let day_str = core.days.add(start_day, day_offset)
+        let .Ok(d) = try std.time.parse_date(day_str) else { continue }
+        let wd = std.text.ascii_lower_str(std.time.weekday_long(std.time.weekday(d)))[0..3].clone()
+        for rule in rules {
+            if rule.weekday != wd { continue }
+            let raw_wall = "${day_str}T${two_digits(rule.hour)}:${two_digits(rule.minute)}:00"
+            let (base_ts, _) = resolve_local_wall(raw_wall, set.iana_timezone)?
+            let max_j = std.num.max(rule.jitter_minutes, set.natural_jitter_minutes)
+            let jitter = if apply_jitter && max_j > 0 { deterministic_jitter("${set.id}:${rule.id}:$raw_wall", max_j) } else { 0 }
+            let candidate_ns = base_ts.ns + jitter * 60 * 1_000_000_000
+            if candidate_ns <= from_ts.ns { continue }
+            let cand_secs = candidate_ns / 1_000_000_000
+            if occupied.any({ o => { let diff = o - cand_secs; diff >= -60 && diff <= 60 } }) { continue }
+            let cand_ts = std.time.Timestamp { ns: candidate_ns }
+            let dt = zone.date_time_at(cand_ts)
+            let final_wall = "${std.time.format_date(dt.date)}T${two_digits(dt.time.hour.to_i64())}:${two_digits(dt.time.minute.to_i64())}:${two_digits(dt.time.second.to_i64())}"
+            let slot = FreeSlot {
+                local_wall: final_wall
+                schedule_tz: set.iana_timezone.clone()
+                due_at_utc: ground.dates.iso(cand_ts)
+                rule_id: rule.id
+                jitter_applied: jitter
+            }
+            let replace = match best { .None => true, .Some((prev_ns, _)) => candidate_ns < prev_ns }
+            if replace { best = .Some((candidate_ns, slot)) }
+        }
+        if best is .Some(_) { break }
+    }
+    match best { .Some((_, slot)) => .Some(slot), .None => .None }
+}
+
+// --- 5. Tags & Post Tags (`tags`, `post_tags`)
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tag { pub slug: str, pub name: str, pub color: str, pub created_at: str }
+
+pub fn slugify_tag(name: str) -> str {
+    let low = std.text.ascii_lower_str(name.trim())
+    let out = std.bytes.Bytes.new()
+    let prev_dash = true
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        let alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if alnum {
+            out.push_byte(c)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte('-')
+            prev_dash = true
+        }
+    }
+    // ASCII-only buffer cannot fail UTF-8 decoding.
+    let s = out.to_str() ?? ""
+    if s.ends_with("-") { s[0..s.len() - 1].clone() } else { s }
+}
+
+pub fn upsert_tag(name: str, color: str = "", dry: bool = false) -> Tag needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let clean = ground.text.trim(name)
+    let slug = slugify_tag(clean)
+    if slug.is_empty() { fail core.invalid("tag name must contain at least one letter or digit", ["Use a readable tag name"]) }
+    core.change<Tag, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO tags (slug, name, color, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (slug) DO UPDATE SET name = excluded.name, color = CASE WHEN excluded.color != '' THEN excluded.color ELSE tags.color END RETURNING *", [
+            .Text(slug.clone()), .Text(clean.clone()), .Text(color.clone()), .Text(at)
+        ])?
+        Tag { slug: r.text(0, "slug"), name: r.text(0, "name"), color: r.text(0, "color"), created_at: r.text(0, "created_at") }
+    }?
+}
+
+pub fn list_tags() -> Vec<Tag> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT slug, name, color, created_at FROM tags ORDER BY slug ASC", [])?
+    [Tag { slug: r.text(i, "slug"), name: r.text(i, "name"), color: r.text(i, "color"), created_at: r.text(i, "created_at") } for i in 0..r.rows.len()]
+}
+
+pub fn set_post_tags(post_id: i64, tag_names: Vec<str>, dry: bool) -> Vec<str> needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let slugs: Vec<(str, str)> = []
+    for raw in tag_names {
+        let slug = slugify_tag(raw)
+        if slug.is_empty() { continue }
+        if !slugs.any({ pair => pair.0 == slug }) { slugs.push((slug, ground.text.trim(raw))) }
+    }
+    if slugs.len() > 10 {
+        fail core.invalid("a post may have at most 10 tags (got ${slugs.len()})", ["Trim the list to 10 or fewer tags"])
+    }
+    core.change<Vec<str>, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let _del = core.sql.run("DELETE FROM post_tags WHERE post_id = ?", [.Int(post_id)])?
+        for (slug, label) in slugs {
+            let _t = core.sql.run("INSERT OR IGNORE INTO tags (slug, name, color, created_at) VALUES (?, ?, '', ?)", [.Text(slug.clone()), .Text(label.clone()), .Text(at.clone())])?
+            let _pt = core.sql.run("INSERT INTO post_tags (post_id, slug) VALUES (?, ?)", [.Int(post_id), .Text(slug.clone())])?
+        }
+        told.tell(.PostChanged { id: post_id })
+        list_post_tags(post_id)?
+    }?
+}
+
+pub fn list_post_tags(post_id: i64) -> Vec<str> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT slug FROM post_tags WHERE post_id = ? ORDER BY slug ASC", [.Int(post_id)])?
+    [r.text(i, "slug") for i in 0..r.rows.len()]
+}
+
+// --- 6. Growth Automations (`post_engagements`) & Opt-Outs (`automation_opt_outs`)
+
+/// Default auto-unrepost delay: 12 hours in seconds.
+pub const DEFAULT_UNREPOST_SECONDS: i64 = 43_200
+/// Grace window for evergreen re-anchoring: 2 hours in seconds.
+pub const REANCHOR_GRACE_SECONDS: i64 = 7_200
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Engagement {
+    pub id: i64
+    pub cloud_id: Option<str>
+    pub parent_post_id: i64
+    pub child_post_id: Option<i64>
+    pub target_account_id: Option<str>
+    pub kind: str
+    pub offset_seconds: i64
+    pub threshold_metric: Option<str>
+    pub threshold_value: Option<i64>
+    pub max_polls: i64
+    pub polls_done: i64
+    pub unrepost_after_seconds: Option<i64>
+    pub follows_parent: bool
+    pub config_json: str
+    pub state: str
+    pub armed_at: Option<str>
+    pub executed_at: Option<str>
+    pub remote_id: Option<str>
+    pub updated_at: str
+}
+
+pub struct NewEngagement {
+    pub cloud_id: Option<str> = .None
+    pub parent_post_id: i64
+    pub child_post_id: Option<i64> = .None
+    pub target_account_id: Option<str> = .None
+    pub kind: str
+    pub offset_seconds: i64 = 0
+    pub threshold_metric: Option<str> = .None
+    pub threshold_value: Option<i64> = .None
+    pub max_polls: i64 = 3
+    pub unrepost_after_seconds: Option<i64> = .None
+    pub follows_parent: bool = true
+    pub config_json: str = "{}"
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ReanchorResult {
+    pub post_id: i64
+    pub reanchored: bool
+    pub skipped_intervals: i64
+    pub next_due_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct OptOut {
+    pub platform: str
+    pub account_external_id: str
+    pub sender_external_id: str
+    pub reason: str
+    pub created_at: str
+}
+
+priv fn engagement_from(r: ground.db.Rows, i: u64) -> Engagement {
+    Engagement {
+        id: r.int(i, "id")
+        cloud_id: r.maybe(i, "cloud_id")
+        parent_post_id: r.int(i, "parent_post_id")
+        child_post_id: r.maybe_int(i, "child_post_id")
+        target_account_id: r.maybe(i, "target_account_id")
+        kind: r.text(i, "kind")
+        offset_seconds: r.int(i, "offset_seconds")
+        threshold_metric: r.maybe(i, "threshold_metric")
+        threshold_value: r.maybe_int(i, "threshold_value")
+        max_polls: r.int(i, "max_polls")
+        polls_done: r.int(i, "polls_done")
+        unrepost_after_seconds: r.maybe_int(i, "unrepost_after_seconds")
+        follows_parent: r.int(i, "follows_parent") != 0
+        config_json: r.text(i, "config_json")
+        state: r.text(i, "state")
+        armed_at: r.maybe(i, "armed_at")
+        executed_at: r.maybe(i, "executed_at")
+        remote_id: r.maybe(i, "remote_id")
+        updated_at: r.text(i, "updated_at")
+    }
+}
+
+pub fn create_engagement(input: NewEngagement, dry: bool) -> Engagement needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(input.kind is "quote" | "auto_plug" | "auto_repost" | "first_comment" | "evergreen") {
+        fail core.invalid("invalid engagement kind \"${input.kind}\"", ["Use quote, auto_plug, auto_repost, first_comment, or evergreen"])
+    }
+    if input.offset_seconds < 0 || input.offset_seconds > 31_536_000 {
+        fail core.invalid("offset_seconds must be between 0 and 31536000", ["Set offset_seconds within one year"])
+    }
+    if input.threshold_metric is .Some(tm) && !(tm is "likes" | "reposts" | "replies") {
+        fail core.invalid("invalid threshold_metric \"$tm\"", ["Use likes, reposts, or replies"])
+    }
+    if input.threshold_value is .Some(tv) && tv < 1 {
+        fail core.invalid("threshold_value must be at least 1", ["Use a positive threshold"])
+    }
+    let unrepost: Option<i64> = match input.unrepost_after_seconds {
+        .Some(v) => .Some(v)
+        .None => if input.kind == "auto_repost" { .Some(DEFAULT_UNREPOST_SECONDS) } else { .None }
+    }
+    let cfg = if input.config_json.trim().is_empty() { "{}" } else { input.config_json.clone() }
+    core.change<Engagement, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO post_engagements (cloud_id, parent_post_id, child_post_id, target_account_id, kind, offset_seconds, threshold_metric, threshold_value, max_polls, unrepost_after_seconds, follows_parent, config_json, state, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?) RETURNING *", [
+            core.sql.maybe(input.cloud_id), .Int(input.parent_post_id), core.sql.maybe_int(input.child_post_id)
+            core.sql.maybe(input.target_account_id), .Text(input.kind.clone()), .Int(input.offset_seconds)
+            core.sql.maybe(input.threshold_metric), core.sql.maybe_int(input.threshold_value), .Int(input.max_polls)
+            core.sql.maybe_int(unrepost), .Int(if input.follows_parent { 1 } else { 0 }), .Text(cfg.clone()), .Text(at)
+        ])?
+        told.tell(.PostChanged { id: input.parent_post_id })
+        engagement_from(r, 0)
+    }?
+}
+
+pub fn list_engagements(parent_post_id: i64) -> Vec<Engagement> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM post_engagements WHERE parent_post_id = ? ORDER BY id ASC", [.Int(parent_post_id)])?
+    [engagement_from(r, i) for i in 0..r.rows.len()]
+}
+
+pub fn update_engagement_state(id: i64, state: str, remote_id: Option<str> = .None, dry: bool = false) -> Engagement
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(state is "waiting" | "armed" | "fired" | "cleaned" | "cancelled" | "failed") {
+        fail core.invalid("invalid engagement state \"$state\"", ["Use waiting, armed, fired, cleaned, cancelled, or failed"])
+    }
+    core.change<Engagement, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let armed: Option<str> = if state == "armed" { .Some(at.clone()) } else { .None }
+        let fired: Option<str> = if state == "fired" { .Some(at.clone()) } else { .None }
+        let r = core.sql.rows("UPDATE post_engagements SET state = ?, remote_id = COALESCE(?, remote_id), armed_at = COALESCE(?, armed_at), executed_at = COALESCE(?, executed_at), updated_at = ? WHERE id = ? RETURNING *", [
+            .Text(state.clone()), core.sql.maybe(remote_id), core.sql.maybe(armed), core.sql.maybe(fired), .Text(at), .Int(id)
+        ])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Engagement $id does not exist", fixes: [] } }
+        engagement_from(r, 0)
+    }?
+}
+
+pub fn delete_engagement(id: i64, dry: bool) needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    core.change<(), core.Refusal>(dry) { mut _told =>
+        let _d = core.sql.run("DELETE FROM post_engagements WHERE id = ?", [.Int(id)])?
+    }?
+}
+
+/// Re-anchors an evergreen post's next due_at using a 2-hour grace window so downtime never triggers
+/// catch-up rapid-fire storms.
+pub fn reanchor_interval(post_id: i64, now_utc: str, dry: bool) -> ReanchorResult
+    needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let now_ts = std.time.parse_rfc3339(now_utc) catch {
+        std.Malformed { .. } => fail core.invalid("\"$now_utc\" is not a valid RFC 3339 timestamp", ["Pass UTC RFC 3339 time"])
+    }
+    core.change<ReanchorResult, core.Refusal>(dry) { mut told =>
+        let r = core.sql.rows("SELECT due_at, interval_in_days FROM posts WHERE id = ?", [.Int(post_id)])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Post $post_id does not exist", fixes: [] } }
+        let .Some(interval_days) = r.maybe_int(0, "interval_in_days") else {
+            fail core.conflict("Post $post_id has no evergreen interval_in_days", "Set interval_in_days >= 1 first")
+        }
+        let .Some(due_str) = r.maybe(0, "due_at") else {
+            fail core.conflict("Post $post_id has no due_at to reanchor", "Set due_at first")
+        }
+        let due_ts = std.time.parse_rfc3339(due_str) catch {
+            std.Malformed { .. } => fail core.invalid("stored due_at \"$due_str\" is not valid RFC 3339", [])
+        }
+        let lag_secs = (now_ts.ns - due_ts.ns) / 1_000_000_000
+        if lag_secs <= REANCHOR_GRACE_SECONDS {
+            return ReanchorResult { post_id, reanchored: false, skipped_intervals: 0, next_due_at: due_str }
+        }
+        let step_secs = interval_days * 86_400
+        let jumps = (lag_secs / step_secs) + 1
+        let next_ns = due_ts.ns + jumps * step_secs * 1_000_000_000
+        let next_iso = ground.dates.iso(std.time.Timestamp { ns: next_ns })
+        let now_iso = ground.dates.iso(now_ts)
+        let _u = core.sql.run("UPDATE posts SET due_at = ?, last_reanchored_at = ?, updated_at = ? WHERE id = ?", [
+            .Text(next_iso.clone()), .Text(now_iso.clone()), .Text(now_iso), .Int(post_id)
+        ])?
+        told.tell(.PostChanged { id: post_id })
+        ReanchorResult { post_id, reanchored: true, skipped_intervals: jumps, next_due_at: next_iso }
+    }?
+}
+
+pub struct NewOptOut {
+    pub platform: str
+    pub account_external_id: str
+    pub sender_external_id: str
+    pub reason: str = "STOP"
+}
+
+pub fn add_opt_out(input: NewOptOut, dry: bool = false) -> OptOut
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let plat = std.text.ascii_lower_str(input.platform.trim())
+    let acct = input.account_external_id.trim().clone()
+    let sender = input.sender_external_id.trim().clone()
+    if plat.is_empty() || acct.is_empty() || sender.is_empty() {
+        fail core.invalid("platform, account_external_id, and sender_external_id are required", [])
+    }
+    core.change<OptOut, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO automation_opt_outs (platform, account_external_id, sender_external_id, reason, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (platform, account_external_id, sender_external_id) DO UPDATE SET reason = excluded.reason RETURNING *", [
+            .Text(plat.clone()), .Text(acct.clone()), .Text(sender.clone()), .Text(input.reason.clone()), .Text(at)
+        ])?
+        OptOut {
+            platform: r.text(0, "platform"), account_external_id: r.text(0, "account_external_id")
+            sender_external_id: r.text(0, "sender_external_id"), reason: r.text(0, "reason"), created_at: r.text(0, "created_at")
+        }
+    }?
+}
+
+pub fn is_opted_out(platform: str, account_external_id: str, sender_external_id: str) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT 1 FROM automation_opt_outs WHERE platform = ? AND account_external_id = ? AND sender_external_id = ? LIMIT 1", [
+        .Text(std.text.ascii_lower_str(platform.trim())), .Text(account_external_id.trim().clone()), .Text(sender_external_id.trim().clone())
+    ])?
+    r.rows.len() > 0
+}
+
+pub fn list_opt_outs(platform: str, account_external_id: str) -> Vec<OptOut> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM automation_opt_outs WHERE platform = ? AND account_external_id = ? ORDER BY created_at ASC", [
+        .Text(std.text.ascii_lower_str(platform.trim())), .Text(account_external_id.trim().clone())
+    ])?
+    [OptOut {
+        platform: r.text(i, "platform"), account_external_id: r.text(i, "account_external_id")
+        sender_external_id: r.text(i, "sender_external_id"), reason: r.text(i, "reason"), created_at: r.text(i, "created_at")
+    } for i in 0..r.rows.len()]
+}
+
+// --- 7. Review Comment Threads & Strict `<typ:comment-thread>` XML Protocol
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CommentMessage {
+    pub id: str
+    pub thread_id: str
+    pub author: str
+    pub text: str
+    pub created_at: str
+    pub updated_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CommentThread {
+    pub id: str
+    pub post_id: i64
+    pub platform: str
+    pub part_index: i64
+    pub anchor_start: Option<i64>
+    pub anchor_end: Option<i64>
+    pub selected_text: Option<str>
+    pub occurrence: i64
+    pub anchor_detached: bool
+    pub status: str
+    pub created_at: str
+    pub resolved_at: Option<str>
+    pub messages: Vec<CommentMessage> = []
+}
+
+pub struct NewCommentThread {
+    pub id: str
+    pub post_id: i64
+    pub platform: str
+    pub part_index: i64 = 0
+    pub anchor_start: Option<i64> = .None
+    pub anchor_end: Option<i64> = .None
+    pub selected_text: Option<str> = .None
+    pub occurrence: i64 = 0
+    pub author: str
+    pub message_id: str
+    pub text: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ParsedCommentMarker {
+    pub id: str
+    pub anchor_start: i64
+    pub anchor_end: i64
+    pub selected_text: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CommentParseResult {
+    pub plain_text: str
+    pub markers: Vec<ParsedCommentMarker>
+}
+
+pub fn is_valid_lowercase_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else {
+            let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+            if !hex { return false }
+        }
+    }
+    true
+}
+
+pub fn create_comment_thread(input: NewCommentThread, dry: bool) -> CommentThread needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !is_valid_lowercase_uuid(input.id) {
+        fail core.invalid("comment thread id must be a lowercase UUID", ["Provide a lowercase 36-char UUID"])
+    }
+    if input.author.trim().is_empty() || input.text.trim().is_empty() {
+        fail core.invalid("comment author and text are required", [])
+    }
+    core.change<CommentThread, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let _t = core.sql.run("INSERT INTO comment_threads (id, post_id, platform, part_index, anchor_start, anchor_end, selected_text, occurrence, anchor_detached, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'unresolved', ?)", [
+            .Text(input.id.clone()), .Int(input.post_id), .Text(std.text.ascii_lower_str(input.platform.trim())), .Int(input.part_index)
+            core.sql.maybe_int(input.anchor_start), core.sql.maybe_int(input.anchor_end), core.sql.maybe(input.selected_text)
+            .Int(input.occurrence), .Text(at.clone())
+        ])?
+        let _m = core.sql.run("INSERT INTO comment_messages (id, thread_id, author, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", [
+            .Text(input.message_id.clone()), .Text(input.id.clone()), .Text(input.author.clone()), .Text(input.text.clone())
+            .Text(at.clone()), .Text(at)
+        ])?
+        told.tell(.PostChanged { id: input.post_id })
+        let all = list_comment_threads(input.post_id, .Some(input.platform.clone()))?
+        for th in all { if th.id == input.id { return th.clone() } }
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Created thread could not be read back", fixes: [] }
+    }?
+}
+
+pub struct NewCommentReply {
+    pub thread_id: str
+    pub message_id: str
+    pub author: str
+    pub text: str
+}
+
+pub fn reply_comment_thread(input: NewCommentReply, dry: bool = false) -> CommentMessage
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if input.author.trim().is_empty() || input.text.trim().is_empty() {
+        fail core.invalid("reply author and text are required", [])
+    }
+    core.change<CommentMessage, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO comment_messages (id, thread_id, author, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *", [
+            .Text(input.message_id.clone()), .Text(input.thread_id.clone()), .Text(input.author.clone()), .Text(input.text.clone()), .Text(at.clone()), .Text(at)
+        ])?
+        CommentMessage {
+            id: r.text(0, "id"), thread_id: r.text(0, "thread_id"), author: r.text(0, "author"), text: r.text(0, "text")
+            created_at: r.text(0, "created_at"), updated_at: r.text(0, "updated_at")
+        }
+    }?
+}
+
+pub fn resolve_comment_thread(thread_id: str, status: str, dry: bool = false) -> CommentThread
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !(status is "resolved" | "unresolved") {
+        fail core.invalid("invalid comment thread status \"$status\"", ["Use resolved or unresolved"])
+    }
+    core.change<CommentThread, core.Refusal>(dry) { mut _told =>
+        let at = core.now()
+        let resolved_at: Option<str> = if status == "resolved" { .Some(at) } else { .None }
+        let r = core.sql.rows("UPDATE comment_threads SET status = ?, resolved_at = ? WHERE id = ? RETURNING *", [
+            .Text(status.clone()), core.sql.maybe(resolved_at), .Text(thread_id.clone())
+        ])?
+        if r.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Comment thread $thread_id does not exist", fixes: [] } }
+        let msgs = load_thread_messages(thread_id)?
+        thread_from(r, 0, msgs)
+    }?
+}
+
+priv fn load_thread_messages(thread_id: str) -> Vec<CommentMessage> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM comment_messages WHERE thread_id = ? ORDER BY created_at ASC, id ASC", [.Text(thread_id.clone())])?
+    [CommentMessage {
+        id: r.text(i, "id"), thread_id: r.text(i, "thread_id"), author: r.text(i, "author"), text: r.text(i, "text")
+        created_at: r.text(i, "created_at"), updated_at: r.text(i, "updated_at")
+    } for i in 0..r.rows.len()]
+}
+
+priv fn thread_from(r: ground.db.Rows, i: u64, messages: Vec<CommentMessage>) -> CommentThread {
+    CommentThread {
+        id: r.text(i, "id")
+        post_id: r.int(i, "post_id")
+        platform: r.text(i, "platform")
+        part_index: r.int(i, "part_index")
+        anchor_start: r.maybe_int(i, "anchor_start")
+        anchor_end: r.maybe_int(i, "anchor_end")
+        selected_text: r.maybe(i, "selected_text")
+        occurrence: r.int(i, "occurrence")
+        anchor_detached: r.int(i, "anchor_detached") != 0
+        status: r.text(i, "status")
+        created_at: r.text(i, "created_at")
+        resolved_at: r.maybe(i, "resolved_at")
+        messages: messages.clone()
+    }
+}
+
+pub fn list_comment_threads(post_id: i64, platform: Option<str> = .None) -> Vec<CommentThread> needs { ground.db.Db } fails { core.Refusal } {
+    let r = match platform {
+        .Some(p) if !p.trim().is_empty() => core.sql.rows("SELECT * FROM comment_threads WHERE post_id = ? AND platform = ? ORDER BY created_at ASC, id ASC", [.Int(post_id), .Text(std.text.ascii_lower_str(p.trim()))])?
+        _ => core.sql.rows("SELECT * FROM comment_threads WHERE post_id = ? ORDER BY created_at ASC, id ASC", [.Int(post_id)])?
+    }
+    let out: Vec<CommentThread> = []
+    for i in 0..r.rows.len() {
+        let tid = r.text(i, "id")
+        out.push(thread_from(r, i, load_thread_messages(tid)?))
+    }
+    out
+}
+
+/// Converts a Unicode codepoint offset into a UTF-8 byte offset inside `s`, returning `.None` if out of range.
+priv fn byte_at_scalar(s: str, target: i64) -> Option<u64> {
+    if target < 0 { return .None }
+    let idx: i64 = 0
+    let byte: u64 = 0
+    while byte < s.len() {
+        if idx == target { return .Some(byte) }
+        let c = std.text.scalar_at(s, byte)
+        byte += ground.text.width(c)
+        idx += 1
+    }
+    if idx == target { .Some(byte) } else { .None }
+}
+
+priv fn scalar_slice(s: str, start: i64, end: i64) -> Option<str> {
+    if start < 0 || end < start { return .None }
+    let b0 = byte_at_scalar(s, start)?
+    let b1 = byte_at_scalar(s, end)?
+    .Some(s[b0..b1].clone())
+}
+
+/// Detaches any comment thread anchor whose [anchor_start..anchor_end] no longer matches `selected_text`.
+pub fn detach_stale_anchors(post_id: i64, platform: str, part_index: i64, new_text: str, dry: bool) -> u64
+    needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let plat = std.text.ascii_lower_str(platform.trim())
+    core.change<u64, core.Refusal>(dry) { mut told =>
+        let r = core.sql.rows("SELECT id, anchor_start, anchor_end, selected_text FROM comment_threads WHERE post_id = ? AND platform = ? AND part_index = ? AND anchor_detached = 0", [
+            .Int(post_id), .Text(plat.clone()), .Int(part_index)
+        ])?
+        let detached: u64 = 0
+        for i in 0..r.rows.len() {
+            let (Some(a0), Some(a1), Some(sel)) = (r.maybe_int(i, "anchor_start"), r.maybe_int(i, "anchor_end"), r.maybe(i, "selected_text")) else { continue }
+            let still_matches = scalar_slice(new_text, a0, a1) == .Some(sel)
+            if !still_matches {
+                let _u = core.sql.run("UPDATE comment_threads SET anchor_detached = 1 WHERE id = ?", [.Text(r.text(i, "id"))])?
+                detached += 1
+            }
+        }
+        if detached > 0 { told.tell(.PostChanged { id: post_id }) }
+        detached
+    }?
+}
+
+/// Serializes non-detached anchored comment threads into `<typ:comment-thread id="uuid">...</typ:comment-thread>` markers.
+pub fn serialize_comment_markers(text: str, threads: Vec<CommentThread>) -> str {
+    let spans: Vec<(i64, i64, str)> = []
+    for th in threads {
+        if th.anchor_detached { continue }
+        let (Some(a0), Some(a1)) = (th.anchor_start, th.anchor_end) else { continue }
+        if a0 < 0 || a1 <= a0 { continue }
+        if byte_at_scalar(text, a1) is .None { continue }
+        spans.push((a0, a1, th.id.clone()))
+    }
+    if spans.is_empty() { return text.clone() }
+    spans.sort_by({ a, b => match a.0.cmp(b.0) { .Equal => a.1.cmp(b.1), ord => ord } })
+    let out = ""
+    let cursor: i64 = 0
+    for (a0, a1, id) in spans {
+        // Skip overlapping spans to keep serialized output strictly well-formed.
+        if a0 < cursor { continue }
+        let b_cur = byte_at_scalar(text, cursor) ?? text.len()
+        let b0 = byte_at_scalar(text, a0) ?? text.len()
+        let b1 = byte_at_scalar(text, a1) ?? text.len()
+        out.push(text[b_cur..b0])
+        out.push("<typ:comment-thread id=\"$id\">")
+        out.push(text[b0..b1])
+        out.push("</typ:comment-thread>")
+        cursor = a1
+    }
+    let tail = byte_at_scalar(text, cursor) ?? text.len()
+    out.push(text[tail..text.len()])
+    out
+}
+
+priv fn marker_error(subcode: str, detail: str) -> core.Refusal {
+    core.Refusal {
+        code: "MALFORMED_COMMENT_MARKER"
+        exit: 2
+        message: "Malformed comment marker ($subcode): $detail"
+        fixes: ["Fix the <typ:comment-thread id=\"uuid\">...</typ:comment-thread> markup or pass force_overwrite_comments"]
+    }
+}
+
+priv fn is_mention_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+}
+
+/// Checks whether a marker boundary at `boundary_byte` splits a `@mention` token inside `plain`.
+priv fn splits_mention(plain: str, boundary_byte: u64) -> bool {
+    if boundary_byte == 0 || boundary_byte >= plain.len() { return false }
+    let right = plain.byte(boundary_byte)
+    if !is_mention_char(right) { return false }
+    // Walk left across mention characters to see if they are directly preceded by '@'.
+    let cur = boundary_byte
+    while cur > 0 {
+        let prev = plain.byte(cur - 1)
+        if prev == '@' {
+            // '@' must be at start of text or preceded by whitespace/punctuation (not email 'a@b').
+            if cur - 1 == 0 { return true }
+            let before_at = plain.byte(cur - 2)
+            return !is_mention_char(before_at)
+        }
+        if !is_mention_char(prev) { return false }
+        cur -= 1
+    }
+    false
+}
+
+/// Strictly parses `<typ:comment-thread id="uuid">...</typ:comment-thread>` markers, validating all 8
+/// malformed subcodes: unbalanced, bad_uuid, bad_attr, bad_position, empty_span, mid_mention,
+/// depth_exceeded, count_exceeded.
+pub fn parse_comment_markers(marked_text: str) -> CommentParseResult fails { core.Refusal } {
+    let open_prefix = "<typ:comment-thread"
+    let close_prefix = "</typ:comment-thread"
+    let plain = ""
+    let plain_scalars: i64 = 0
+    let markers: Vec<ParsedCommentMarker> = []
+    let seen_ids: Vec<str> = []
+    let open_id: Option<str> = .None
+    let open_start_scalar: i64 = 0
+    let open_start_byte: u64 = 0
+    let pos: u64 = 0
+
+    while pos < marked_text.len() {
+        let rest = marked_text[pos..marked_text.len()]
+        if rest.starts_with(open_prefix) {
+            let after_name = pos + open_prefix.len()
+            if after_name < marked_text.len() {
+                let next_ch = marked_text.byte(after_name)
+                if next_ch != ' ' && next_ch != '\t' && next_ch != '\n' && next_ch != '>' && next_ch != '/' {
+                    fail marker_error("bad_attr", "unexpected tag name suffix")
+                }
+            }
+            let gt = ground.text.place_from(marked_text, ">", after_name)
+            let .Some(end_tag) = gt else { fail marker_error("unbalanced", "unclosed <typ:comment-thread opening tag") }
+            let inner_attr = marked_text[after_name..end_tag].trim()
+            if inner_attr.ends_with("/") { fail marker_error("empty_span", "self-closing comment marker has an empty span") }
+            // Check nested depth BEFORE attribute parsing or after? Validate depth_exceeded first when already inside one.
+            if open_id is .Some(_) { fail marker_error("depth_exceeded", "nested <typ:comment-thread> markers are not allowed") }
+            // Parse strictly: only `id="..."` attribute is permitted.
+            if !inner_attr.starts_with("id=\"") || !inner_attr.ends_with("\"") || inner_attr.len() < 5 {
+                fail marker_error("bad_attr", "only a single id=\"uuid\" attribute is allowed")
+            }
+            let raw_id = inner_attr[4..inner_attr.len() - 1].clone()
+            // Any extra quote inside means multiple attributes were passed (e.g. id="..." foo="bar").
+            if raw_id.contains("\"") { fail marker_error("bad_attr", "unexpected extra attributes on <typ:comment-thread>") }
+            if !is_valid_lowercase_uuid(raw_id) { fail marker_error("bad_uuid", "\"$raw_id\" is not a valid lowercase UUID") }
+            if seen_ids.contains(raw_id) { fail marker_error("bad_position", "duplicate comment thread id \"$raw_id\"") }
+            if markers.len() >= 50 { fail marker_error("count_exceeded", "at most 50 comment markers are allowed per card") }
+
+            open_id = .Some(raw_id)
+            open_start_scalar = plain_scalars
+            open_start_byte = plain.len()
+            pos = end_tag + 1
+            continue
+        }
+        if rest.starts_with(close_prefix) {
+            let after_name = pos + close_prefix.len()
+            let gt = ground.text.place_from(marked_text, ">", after_name)
+            let .Some(end_tag) = gt else { fail marker_error("unbalanced", "unclosed </typ:comment-thread closing tag") }
+            let extra = marked_text[after_name..end_tag].trim()
+            if !extra.is_empty() { fail marker_error("bad_attr", "closing </typ:comment-thread> must not contain attributes") }
+            let .Some(id) = open_id.clone() else { fail marker_error("unbalanced", "unexpected closing </typ:comment-thread> without matching opening tag") }
+            if plain_scalars <= open_start_scalar { fail marker_error("empty_span", "comment marker \"$id\" wraps zero characters") }
+            let selected = plain[open_start_byte..plain.len()].clone()
+            seen_ids.push(id.clone())
+            markers.push(ParsedCommentMarker {
+                id, anchor_start: open_start_scalar, anchor_end: plain_scalars, selected_text: selected
+            })
+            open_id = .None
+            pos = end_tag + 1
+            continue
+        }
+        let c = std.text.scalar_at(marked_text, pos)
+        let w = ground.text.width(c)
+        plain.push(marked_text[pos..pos + w])
+        plain_scalars += 1
+        pos += w
+    }
+    if open_id is .Some(id) {
+        fail marker_error("unbalanced", "unclosed <typ:comment-thread id=\"$id\">")
+    }
+    // Check mid_mention boundaries on the reconstructed plain text so both open and close boundaries are verified.
+    for m in markers {
+        let b0 = byte_at_scalar(plain, m.anchor_start) ?? 0
+        let b1 = byte_at_scalar(plain, m.anchor_end) ?? plain.len()
+        if splits_mention(plain, b0) || splits_mention(plain, b1) {
+            fail marker_error("mid_mention", "comment marker \"${m.id}\" splits an @mention token")
+        }
+    }
+    CommentParseResult { plain_text: plain, markers }
+}
+
+// --- 8. Webhooks, HMAC-SHA256 Signing & SSRF Validation
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Webhook {
+    pub id: i64
+    pub social_set_id: Option<i64>
+    pub url: str
+    pub secret_ref: str
+    pub events: Vec<str>
+    pub enabled: bool
+    pub consecutive_failures: i64
+    pub created_at: str
+}
+
+pub struct NewWebhook {
+    pub social_set_id: Option<i64> = .None
+    pub url: str
+    pub secret_ref: str
+    pub events: Vec<str> = ["draft.published", "draft.status_changed"]
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WebhookDelivery {
+    pub id: i64
+    pub webhook_id: i64
+    pub event: str
+    pub payload_json: str
+    pub attempts: i64
+    pub next_try_at: Option<str>
+    pub last_status: Option<i64>
+    pub delivered_at: Option<str>
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SignedWebhook {
+    pub timestamp: i64
+    pub body: str
+    pub signature: str
+}
+
+/// Recursively sorts JSON object keys and emits compact JSON matching webhook signing rules.
+pub fn canonical_json(v: std.json.Value) -> str {
+    ground.js.compact(sort_value(v))
+}
+
+priv fn sort_value(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            order.sort_by({ a, b => std.text.cmp(keys[a], keys[b]) })
+            let out = std.json.object()
+            for i in order { out.push(keys[i], sort_value(values[i])) }
+            out.finish()
+        }
+        .List { items } => {
+            let list: Vec<std.json.Value> = [sort_value(items[i]) for i in 0..items.len()]
+            ground.js.list(list)
+        }
+        other => other.clone()
+    }
+}
+
+/// Signs a webhook payload with HMAC-SHA256 over `{timestamp}.{canonical_compact_json}`.
+pub fn sign_webhook_payload(secret: str, timestamp: i64, payload: std.json.Value) -> SignedWebhook needs { ground.hash.CommonCrypto } {
+    let body = canonical_json(payload)
+    let signing_input = "$timestamp.$body"
+    let sig = ground.hash.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(signing_input))
+    SignedWebhook { timestamp, body, signature: sig }
+}
+
+priv fn parse_ipv4(host: str) -> Option<(u64, u64, u64, u64)> {
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let octets: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 3 || !ground.text.is_digits(p) { return .None }
+        let n = std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        if n > 255 { return .None }
+        octets.push(n)
+    }
+    .Some((octets[0], octets[1], octets[2], octets[3]))
+}
+
+priv fn is_private_ipv4(a: u64, b: u64, c: u64, _d: u64) -> bool {
+    // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8 (loopback)
+    if a == 0 || a == 10 || a == 127 { return true }
+    // 100.64.0.0/10 (CGNAT)
+    if a == 100 && b >= 64 && b <= 127 { return true }
+    // 169.254.0.0/16 (link-local / cloud metadata)
+    if a == 169 && b == 254 { return true }
+    // 172.16.0.0/12 (RFC1918)
+    if a == 172 && b >= 16 && b <= 31 { return true }
+    // 192.168.0.0/16 (RFC1918)
+    if a == 192 && b == 168 { return true }
+    // 192.0.0.0/24, 198.18.0.0/15 (benchmarking), multicast/reserved >= 224
+    if (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 224 { return true }
+    false
+}
+
+priv fn is_private_ipv6(host: str) -> bool {
+    let h = std.text.ascii_lower_str(host)
+    if !h.contains(":") { return false }
+    if h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1" || h == "0:0:0:0:0:0:0:0" { return true }
+    // ULA fc00::/7
+    if h.starts_with("fc") || h.starts_with("fd") { return true }
+    // Link-local fe80::/10
+    if h.starts_with("fe8") || h.starts_with("fe9") || h.starts_with("fea") || h.starts_with("feb") { return true }
+    // IPv4-mapped IPv6 ::ffff:...
+    if h.starts_with("::ffff:") {
+        let mapped = h[7..h.len()].clone()
+        if parse_ipv4(mapped) is .Some((a, b, c, d)) { return is_private_ipv4(a, b, c, d) }
+        return true
+    }
+    false
+}
+
+/// Validates a webhook URL against SSRF rules: HTTPS only, no loopback/private/link-local/metadata IPs,
+/// and no recursion against `own_host`.
+pub fn validate_webhook_url(url: str, own_host: Option<str> = .None) fails { core.Refusal } {
+    let trimmed = url.trim()
+    let after_scheme = if trimmed.starts_with("https://") { trimmed[8..trimmed.len()].clone() }
+        else { fail core.invalid("webhook URL must use https://", ["Use an external HTTPS endpoint"]) }
+    if after_scheme.is_empty() { fail core.invalid("webhook URL has no host", ["Provide a full https:// URL"]) }
+    // Split authority from path/query/fragment.
+    let auth_end = after_scheme.len()
+    for sep in ["/", "?", "#"] {
+        if ground.text.place(after_scheme, sep) is .Some(at) && at < auth_end { auth_end = at }
+    }
+    let authority = after_scheme[0..auth_end].clone()
+    if authority.contains("@") { fail core.invalid("webhook URL must not embed credentials", ["Pass secrets in HMAC headers, not the URL"]) }
+    let host = if authority.starts_with("[") {
+        let .Some(close_b) = ground.text.place(authority, "]") else { fail core.invalid("malformed IPv6 host in webhook URL", []) }
+        authority[1..close_b].clone()
+    } else if ground.text.place(authority, ":") is .Some(colon) {
+        authority[0..colon].clone()
+    } else {
+        authority.clone()
+    }
+    let low = std.text.ascii_lower_str(host.trim())
+    if low.is_empty() { fail core.invalid("webhook URL has an empty host", []) }
+    if low == "localhost" || low.ends_with(".localhost") || low.ends_with(".local") || low.ends_with(".internal") || low == "metadata.google.internal" {
+        fail core.invalid("webhook host \"$low\" is blocked by SSRF policy", ["Use a public external HTTPS host"])
+    }
+    if own_host is .Some(own) && !own.trim().is_empty() && low == std.text.ascii_lower_str(own.trim()) {
+        fail core.invalid("webhook host \"$low\" matches own server host (recursion blocked)", ["Point webhooks at an external receiver"])
+    }
+    if parse_ipv4(low) is .Some((a, b, c, d)) && is_private_ipv4(a, b, c, d) {
+        fail core.invalid("webhook IP \"$low\" is in a private or loopback range", ["Use a public external HTTPS host"])
+    }
+    if is_private_ipv6(low) {
+        fail core.invalid("webhook IPv6 host \"$low\" is in a private, loopback, or link-local range", ["Use a public external HTTPS host"])
+    }
+}
+
+priv fn webhook_from(r: ground.db.Rows, i: u64) -> Webhook {
+    Webhook {
+        id: r.int(i, "id")
+        social_set_id: r.maybe_int(i, "social_set_id")
+        url: r.text(i, "url")
+        secret_ref: r.text(i, "secret_ref")
+        // Unparseable events_json falls back to empty list so a single row cannot hide other webhooks.
+        events: ground.js.decoded<Vec<str>>(r.text(i, "events_json")) ?? []
+        enabled: r.int(i, "enabled") != 0
+        consecutive_failures: r.int(i, "consecutive_failures")
+        created_at: r.text(i, "created_at")
+    }
+}
+
+priv fn delivery_from(r: ground.db.Rows, i: u64) -> WebhookDelivery {
+    WebhookDelivery {
+        id: r.int(i, "id")
+        webhook_id: r.int(i, "webhook_id")
+        event: r.text(i, "event")
+        payload_json: r.text(i, "payload_json")
+        attempts: r.int(i, "attempts")
+        next_try_at: r.maybe(i, "next_try_at")
+        last_status: r.maybe_int(i, "last_status")
+        delivered_at: r.maybe(i, "delivered_at")
+    }
+}
+
+pub fn create_webhook(input: NewWebhook, own_host: Option<str> = .None, dry: bool = false) -> Webhook
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    validate_webhook_url(input.url, own_host)?
+    if input.secret_ref.trim().is_empty() { fail core.invalid("webhook secret_ref is required", []) }
+    core.change<Webhook, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows("INSERT INTO webhooks (social_set_id, url, secret_ref, events_json, enabled, consecutive_failures, created_at) VALUES (?, ?, ?, ?, 1, 0, ?) RETURNING *", [
+            core.sql.maybe_int(input.social_set_id), .Text(input.url.trim().clone()), .Text(input.secret_ref.trim().clone())
+            .Text(std.json.encode(input.events)), .Text(core.now())
+        ])?
+        webhook_from(r, 0)
+    }?
+}
+
+pub fn list_webhooks(social_set_id: Option<i64> = .None) -> Vec<Webhook> needs { ground.db.Db } fails { core.Refusal } {
+    let r = match social_set_id {
+        .Some(sid) => core.sql.rows("SELECT * FROM webhooks WHERE social_set_id = ? ORDER BY id ASC", [.Int(sid)])?
+        .None => core.sql.rows("SELECT * FROM webhooks ORDER BY id ASC", [])?
+    }
+    [webhook_from(r, i) for i in 0..r.rows.len()]
+}
+
+pub fn delete_webhook(id: i64, dry: bool) needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    core.change<(), core.Refusal>(dry) { mut _told =>
+        let _d = core.sql.run("DELETE FROM webhooks WHERE id = ?", [.Int(id)])?
+    }?
+}
+
+pub fn enqueue_webhook_delivery(webhook_id: i64, event: str, payload: std.json.Value, dry: bool) -> WebhookDelivery
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    core.change<WebhookDelivery, core.Refusal>(dry) { mut _told =>
+        let r = core.sql.rows("INSERT INTO webhook_deliveries (webhook_id, event, payload_json, attempts, next_try_at) VALUES (?, ?, ?, 0, ?) RETURNING *", [
+            .Int(webhook_id), .Text(event.clone()), .Text(canonical_json(payload)), .Text(core.now())
+        ])?
+        delivery_from(r, 0)
+    }?
+}
+
+/// Retry schedule: 5 retries spread across 1 hour (60s, 300s, 900s, 1800s, 3600s).
+const WEBHOOK_RETRY_SECS: [i64; 5] = [60, 300, 900, 1800, 3600]
+/// Auto-disable webhook after 100 consecutive delivery failures.
+pub const WEBHOOK_AUTO_DISABLE_THRESHOLD: i64 = 100
+
+pub struct DeliveryOutcome {
+    pub status_code: i64
+    pub succeeded: bool
+    pub now_utc: str
+}
+
+pub fn record_webhook_delivery_result(delivery_id: i64, outcome: DeliveryOutcome, dry: bool = false) -> (WebhookDelivery, Webhook)
+    needs { ground.db.Db, core.Live } fails { core.Refusal } {
+    let now_ts = std.time.parse_rfc3339(outcome.now_utc) catch {
+        std.Malformed { .. } => fail core.invalid("\"${outcome.now_utc}\" is not a valid RFC 3339 timestamp", [])
+    }
+    let now_iso = ground.dates.iso(now_ts)
+    core.change<(WebhookDelivery, Webhook), core.Refusal>(dry) { mut _told =>
+        let cur = core.sql.rows("SELECT * FROM webhook_deliveries WHERE id = ?", [.Int(delivery_id)])?
+        if cur.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Webhook delivery $delivery_id does not exist", fixes: [] } }
+        let webhook_id = cur.int(0, "webhook_id")
+        let next_attempts = cur.int(0, "attempts") + 1
+        let next_try: Option<str> = if outcome.succeeded || next_attempts > 5 { .None } else {
+            let delay = WEBHOOK_RETRY_SECS[(next_attempts - 1).to_u64()]
+            .Some(ground.dates.iso(std.time.Timestamp { ns: now_ts.ns + delay * 1_000_000_000 }))
+        }
+        let delivered_at: Option<str> = if outcome.succeeded { .Some(now_iso.clone()) } else { .None }
+        let dr = core.sql.rows("UPDATE webhook_deliveries SET attempts = ?, last_status = ?, next_try_at = ?, delivered_at = ? WHERE id = ? RETURNING *", [
+            .Int(next_attempts), .Int(outcome.status_code), core.sql.maybe(next_try), core.sql.maybe(delivered_at), .Int(delivery_id)
+        ])?
+        let wr = if outcome.succeeded {
+            core.sql.rows("UPDATE webhooks SET consecutive_failures = 0 WHERE id = ? RETURNING *", [.Int(webhook_id)])?
+        } else {
+            core.sql.rows("UPDATE webhooks SET consecutive_failures = consecutive_failures + 1, enabled = CASE WHEN consecutive_failures + 1 >= ? THEN 0 ELSE enabled END WHERE id = ? RETURNING *", [
+                .Int(WEBHOOK_AUTO_DISABLE_THRESHOLD), .Int(webhook_id)
+            ])?
+        }
+        (delivery_from(dr, 0), webhook_from(wr, 0))
+    }?
+}
+
+// --- 9. Follower Snapshots & Analytics Aggregations
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FollowerSnapshot {
+    pub social_set_id: Option<i64>
+    pub platform: str
+    pub account_id: str
+    pub day: str
+    pub followers: i64
+    pub observed_at: str
+    pub source: str
+}
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HeatmapCell {
+    /// 0 = Monday .. 6 = Sunday
+    pub weekday: i64
+    /// 0..23 UTC hour
+    pub hour: i64
+    pub post_count: u64
+    pub total_engagement: f64
+    /// Honest null when no posts were measured in this slot.
+    pub avg_engagement: Option<f64>
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct StreakDay {
+    pub day: str
+    pub count: u64
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct StreakSummary {
+    pub current_streak: u64
+    pub longest_streak: u64
+    pub total_posts: u64
+    pub active_days: u64
+    pub days: Vec<StreakDay>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PartFunnelRow {
+    pub part_index: i64
+    pub views: Option<f64>
+    pub likes: Option<f64>
+    pub replies: Option<f64>
+    pub reposts: Option<f64>
+    pub bookmarks: Option<f64>
+    pub profile_clicks: Option<f64>
+    pub link_clicks: Option<f64>
+    pub retention_pct: Option<f64>
+}
+
+pub fn record_follower_snapshot(social_set_id: Option<i64>, platform: str, account_id: str, day: str, followers: i64, source: str = "direct", dry: bool = false) -> FollowerSnapshot
+    needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if !core.days.is_day(day) { fail core.invalid("day \"$day\" must be YYYY-MM-DD", ["Use YYYY-MM-DD"]) }
+    if followers < 0 { fail core.invalid("followers cannot be negative", []) }
+    let plat = std.text.ascii_lower_str(platform.trim())
+    let aid = account_id.trim().clone()
+    if plat.is_empty() || aid.is_empty() { fail core.invalid("platform and account_id are required", []) }
+    core.change<FollowerSnapshot, core.Refusal>(dry) { mut told =>
+        let at = core.now()
+        let r = core.sql.rows("INSERT INTO follower_snapshots (social_set_id, platform, account_id, day, followers, observed_at, source) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (account_id, day) DO UPDATE SET social_set_id = excluded.social_set_id, platform = excluded.platform, followers = excluded.followers, observed_at = excluded.observed_at, source = excluded.source RETURNING *", [
+            core.sql.maybe_int(social_set_id), .Text(plat.clone()), .Text(aid.clone()), .Text(day.clone()), .Int(followers), .Text(at), .Text(source.clone())
+        ])?
+        told.tell(.ResultsChanged)
+        FollowerSnapshot {
+            social_set_id: r.maybe_int(0, "social_set_id"), platform: r.text(0, "platform"), account_id: r.text(0, "account_id")
+            day: r.text(0, "day"), followers: r.int(0, "followers"), observed_at: r.text(0, "observed_at"), source: r.text(0, "source")
+        }
+    }?
+}
+
+pub fn query_follower_snapshots(account_id: Option<str> = .None, platform: Option<str> = .None, from_day: Option<str> = .None, to_day: Option<str> = .None) -> Vec<FollowerSnapshot>
+    needs { ground.db.Db } fails { core.Refusal } {
+    let where: Vec<str> = []
+    let vals: Vec<ground.db.Value> = []
+    if account_id is .Some(a) && !a.trim().is_empty() { where.push("account_id = ?"); vals.push(.Text(a.trim().clone())) }
+    if platform is .Some(p) && !p.trim().is_empty() { where.push("platform = ?"); vals.push(.Text(std.text.ascii_lower_str(p.trim()))) }
+    if from_day is .Some(d) && !d.trim().is_empty() { where.push("day >= ?"); vals.push(.Text(d.trim().clone())) }
+    if to_day is .Some(d) && !d.trim().is_empty() { where.push("day <= ?"); vals.push(.Text(d.trim().clone())) }
+    let clause = if where.is_empty() { "" } else { " WHERE ${std.text.join(where, " AND ")}" }
+    let r = core.sql.rows("SELECT * FROM follower_snapshots$clause ORDER BY day ASC, account_id ASC", vals)?
+    [FollowerSnapshot {
+        social_set_id: r.maybe_int(i, "social_set_id"), platform: r.text(i, "platform"), account_id: r.text(i, "account_id")
+        day: r.text(i, "day"), followers: r.int(i, "followers"), observed_at: r.text(i, "observed_at"), source: r.text(i, "source")
+    } for i in 0..r.rows.len()]
+}
+
+priv fn weekday_index(d: std.time.Date) -> i64 {
+    match std.time.weekday_long(std.time.weekday(d)) {
+        "Monday" => 0, "Tuesday" => 1, "Wednesday" => 2, "Thursday" => 3, "Friday" => 4, "Saturday" => 5, _ => 6
+    }
+}
+
+/// Computes a 7x24 (168-cell) engagement heatmap grouped by UTC weekday (0=Mon..6=Sun) and hour (0..23).
+pub fn best_time_heatmap(platform: Option<str> = .None) -> Vec<HeatmapCell> needs { ground.db.Db } fails { core.Refusal } {
+    let counts: Vec<u64> = Vec.filled(168, 0)
+    let totals: Vec<f64> = Vec.filled(168, 0.0)
+    let p_filter = match platform {
+        .Some(p) if !p.trim().is_empty() => " AND LOWER(r.platform) = ?"
+        _ => ""
+    }
+    let vals: Vec<ground.db.Value> = match platform {
+        .Some(p) if !p.trim().is_empty() => [.Text(std.text.ascii_lower_str(p.trim()))]
+        _ => []
+    }
+    let sql = "WITH latest AS (SELECT post_id, LOWER(platform) AS platform, part_index, LOWER(metric) AS metric, value, ROW_NUMBER() OVER (PARTITION BY post_id, LOWER(platform), part_index, LOWER(metric) ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results), post_eng AS (SELECT r.post_id, r.platform, SUM(r.value) AS eng FROM latest r WHERE r.rn = 1 AND r.metric IN ('likes','replies','comments','reposts','shares','quotes','bookmarks')$p_filter GROUP BY r.post_id, r.platform) SELECT pe.eng, COALESCE(v.delivery_at, p.due_at, p.created_at) AS published_at FROM post_eng pe JOIN posts p ON p.id = pe.post_id LEFT JOIN post_versions v ON v.post_id = pe.post_id AND LOWER(v.platform) = pe.platform"
+    let rows = core.sql.rows(sql, vals)?
+    for i in 0..rows.rows.len() {
+        let .Some(ts) = ground.dates.moment(rows.text(i, "published_at")) else { continue }
+        let dt = std.time.utc(ts)
+        let wd = weekday_index(dt.date)
+        let hr = dt.time.hour.to_i64()
+        let idx = (wd * 24 + hr).to_u64()
+        counts[idx] += 1
+        totals[idx] += rows.real(i, "eng")
+    }
+    let out: Vec<HeatmapCell> = []
+    for wd in 0..7i64 {
+        for hr in 0..24i64 {
+            let idx = (wd * 24 + hr).to_u64()
+            let n = counts[idx]
+            let tot = totals[idx]
+            out.push(HeatmapCell {
+                weekday: wd, hour: hr, post_count: n, total_engagement: tot
+                avg_engagement: if n > 0 { .Some(tot / n.to_f64()) } else { .None }
+            })
+        }
+    }
+    out
+}
+
+/// Computes a rolling `weeks`-week (default 52-week = 364-day) posting streak calendar ending on `today`.
+pub fn posting_streak(today: str, weeks: i64 = 52) -> StreakSummary needs { ground.db.Db } fails { core.Refusal } {
+    if !core.days.is_day(today) { fail core.invalid("today \"$today\" must be YYYY-MM-DD", []) }
+    let span = if weeks < 1 { 52 } else { weeks } * 7
+    let start_day = core.days.add(today, -(span - 1))
+    let r = core.sql.rows("SELECT p.id, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent_at FROM posts p LEFT JOIN post_versions v ON v.post_id = p.id AND v.delivery_state = 'sent' WHERE p.status = 'posted' OR v.delivery_state = 'sent' GROUP BY p.id", [])?
+    let by_day: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
+    for i in 0..r.rows.len() {
+        let raw = r.text(i, "sent_at").trim()
+        let day = if raw.len() >= 10 { raw[0..10].clone() } else { "" }
+        if !core.days.is_day(day) { continue }
+        if core.days.is_after(start_day, day) || core.days.is_after(day, today) { continue }
+        by_day.insert(day.clone(), (by_day.lookup(day) ?? 0) + 1)
+    }
+    let days: Vec<StreakDay> = []
+    let (longest, run, total_posts, active_days): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for k in 0..span {
+        let d = core.days.add(start_day, k)
+        let n = by_day.lookup(d) ?? 0
+        days.push(StreakDay { day: d, count: n })
+        if n > 0 {
+            total_posts += n
+            active_days += 1
+            run += 1
+            if run > longest { longest = run }
+        } else {
+            run = 0
+        }
+    }
+    // Current streak counts consecutive active days ending on today (or yesterday if nothing posted today yet).
+    let current: u64 = 0
+    if days.len() > 0 {
+        let idx = days.len() - 1
+        if days[idx].count == 0 && idx > 0 && days[idx - 1].count > 0 { idx -= 1 }
+        loop {
+            if days[idx].count == 0 { break }
+            current += 1
+            if idx == 0 { break }
+            idx -= 1
+        }
+    }
+    StreakSummary { current_streak: current, longest_streak: longest, total_posts, active_days, days }
+}
+
+/// Computes per-thread-card analytics funnel with view retention relative to part 0.
+pub fn part_funnel(post_id: i64, platform: str) -> Vec<PartFunnelRow> needs { ground.db.Db } fails { core.Refusal } {
+    let plat = std.text.ascii_lower_str(platform.trim())
+    let sql = "WITH latest AS (SELECT part_index, LOWER(metric) AS metric, value, ROW_NUMBER() OVER (PARTITION BY part_index, LOWER(metric) ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results WHERE post_id = ? AND LOWER(platform) = ?) SELECT part_index, metric, value FROM latest WHERE rn = 1 ORDER BY part_index ASC, metric ASC"
+    let r = core.sql.rows(sql, [.Int(post_id), .Text(plat)])?
+    let rows: Vec<PartFunnelRow> = []
+    for i in 0..r.rows.len() {
+        let idx = r.int(i, "part_index")
+        let slot: Option<u64> = .None
+        for k in 0..rows.len() { if rows[k].part_index == idx { slot = .Some(k); break } }
+        let at = match slot {
+            .Some(k) => k
+            .None => {
+                rows.push(PartFunnelRow {
+                    part_index: idx, views: .None, likes: .None, replies: .None, reposts: .None
+                    bookmarks: .None, profile_clicks: .None, link_clicks: .None, retention_pct: .None
+                })
+                rows.len() - 1
+            }
+        }
+        let val = r.real(i, "value")
+        match r.text(i, "metric") {
+            "views" | "impressions" => rows[at].views = .Some(val)
+            "likes" => rows[at].likes = .Some(val)
+            "replies" | "comments" => rows[at].replies = .Some(val)
+            "reposts" | "shares" => rows[at].reposts = .Some(val)
+            "bookmarks" => rows[at].bookmarks = .Some(val)
+            "profile_clicks" => rows[at].profile_clicks = .Some(val)
+            "link_clicks" => rows[at].link_clicks = .Some(val)
+            _ => {}
+        }
+    }
+    let base_views: Option<f64> = .None
+    for row in rows { if row.part_index == 0 { base_views = row.views; break } }
+    if base_views is .Some(base) && base > 0.0 {
+        for i in 0..rows.len() {
+            if rows[i].views is .Some(v) { rows[i].retention_pct = .Some((v / base) * 100.0) }
+        }
+    }
+    rows
+}
+
+priv fn csv_escape(s: str) -> str {
+    if !s.contains(",") && !s.contains("\"") && !s.contains("\n") && !s.contains("\r") { return s.clone() }
+    "\"${s.replace("\"", "\"\"")}\""
+}
+
+priv fn csv_num(v: Option<f64>) -> str {
+    match v { .Some(n) => ground.js.float_text(n), .None => "" }
+}
+
+/// Formats latest per-part analytics into RFC 4180 CSV; unmeasured metrics stay blank (never fake 0).
+pub fn export_analytics_csv(platform: Option<str> = .None) -> str needs { ground.db.Db } fails { core.Refusal } {
+    let p_filter = match platform {
+        .Some(p) if !p.trim().is_empty() => " WHERE LOWER(r.platform) = ?"
+        _ => ""
+    }
+    let vals: Vec<ground.db.Value> = match platform {
+        .Some(p) if !p.trim().is_empty() => [.Text(std.text.ascii_lower_str(p.trim()))]
+        _ => []
+    }
+    let sql = "WITH latest AS (SELECT post_id, LOWER(platform) AS platform, part_index, LOWER(metric) AS metric, value, ROW_NUMBER() OVER (PARTITION BY post_id, LOWER(platform), part_index, LOWER(metric) ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results) SELECT r.post_id, p.title, r.platform, r.part_index, COALESCE(v.delivery_at, p.due_at, p.created_at) AS published_at, r.metric, r.value FROM latest r JOIN posts p ON p.id = r.post_id LEFT JOIN post_versions v ON v.post_id = r.post_id AND LOWER(v.platform) = r.platform WHERE r.rn = 1${if p_filter.is_empty() { "" } else { " AND LOWER(r.platform) = ?" }} ORDER BY r.post_id ASC, r.platform ASC, r.part_index ASC, r.metric ASC"
+    let rows = core.sql.rows(sql, vals)?
+    let lines: Vec<str> = ["post_id,title,platform,part_index,published_at,likes,replies,reposts,views,bookmarks,profile_clicks,link_clicks"]
+    let cur_key = ""
+    let (cur_pid, cur_title, cur_plat, cur_part, cur_pub): (i64, str, str, i64, str) = (0, "", "", 0, "")
+    let (likes, replies, reposts, views, bookmarks, pclicks, lclicks): (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>) = (.None, .None, .None, .None, .None, .None, .None)
+
+    for i in 0..rows.rows.len() {
+        let pid = rows.int(i, "post_id")
+        let plat = rows.text(i, "platform")
+        let part = rows.int(i, "part_index")
+        let key = "$pid/$plat/$part"
+        if !cur_key.is_empty() && key != cur_key {
+            lines.push("$cur_pid,${csv_escape(cur_title)},${csv_escape(cur_plat)},$cur_part,${csv_escape(cur_pub)},${csv_num(likes)},${csv_num(replies)},${csv_num(reposts)},${csv_num(views)},${csv_num(bookmarks)},${csv_num(pclicks)},${csv_num(lclicks)}")
+            likes = .None
+            replies = .None
+            reposts = .None
+            views = .None
+            bookmarks = .None
+            pclicks = .None
+            lclicks = .None
+        }
+        cur_key = key
+        cur_pid = pid
+        cur_title = rows.text(i, "title")
+        cur_plat = plat
+        cur_part = part
+        cur_pub = rows.text(i, "published_at")
+        let val = rows.real(i, "value")
+        match rows.text(i, "metric") {
+            "likes" => likes = .Some(val)
+            "replies" | "comments" => replies = .Some(val)
+            "reposts" | "shares" => reposts = .Some(val)
+            "views" | "impressions" => views = .Some(val)
+            "bookmarks" => bookmarks = .Some(val)
+            "profile_clicks" => pclicks = .Some(val)
+            "link_clicks" => lclicks = .Some(val)
+            _ => {}
+        }
+    }
+    if !cur_key.is_empty() {
+        lines.push("$cur_pid,${csv_escape(cur_title)},${csv_escape(cur_plat)},$cur_part,${csv_escape(cur_pub)},${csv_num(likes)},${csv_num(replies)},${csv_num(reposts)},${csv_num(views)},${csv_num(bookmarks)},${csv_num(pclicks)},${csv_num(lclicks)}")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+// --- 10. Atomic Batch Post Creation (up to 50 posts in ONE transaction)
+
+pub fn batch_create(posts: Vec<core.posts.New>, dry: bool) -> Vec<core.posts.Post> needs { core.World } fails { core.Refusal } {
+    if posts.is_empty() { fail core.invalid("batch_create requires at least 1 post", ["Pass between 1 and 50 posts"]) }
+    if posts.len() > 50 { fail core.invalid("batch_create supports at most 50 posts per call (got ${posts.len()})", ["Split the batch into chunks of 50"]) }
+    core.change<Vec<core.posts.Post>, core.Refusal>(dry) { mut told =>
+        let created: Vec<core.posts.Post> = []
+        for item in posts { created.push(core.posts.write(item, mut told)?) }
+        created
+    }?
+}
+
+// --- 11. Local Cloud Sync State (`cloud_sync_state`)
+
+pub fn get_sync_state(key: str) -> Option<str> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT value FROM cloud_sync_state WHERE key = ?", [.Text(key.clone())])?
+    if r.rows.len() == 0 { .None } else { .Some(r.text(0, "value")) }
+}
+
+pub fn set_sync_state(key: str, value: str, dry: bool) needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if key.trim().is_empty() { fail core.invalid("sync state key is required", []) }
+    core.change<(), core.Refusal>(dry) { mut _told =>
+        let _u = core.sql.run("INSERT INTO cloud_sync_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [
+            .Text(key.trim().clone()), .Text(value.clone()), .Text(core.now())
+        ])?
+    }?
+}
+
+pub fn all_sync_state() -> std.Map<str, str> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT key, value FROM cloud_sync_state ORDER BY key ASC", [])?
+    let out: std.Map<str, str> = std.Map.new<str, str>()
+    for i in 0..r.rows.len() { out.insert(r.text(i, "key"), r.text(i, "value")) }
+    out
+}

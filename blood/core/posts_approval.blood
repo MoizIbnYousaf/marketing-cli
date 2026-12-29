@@ -39,9 +39,131 @@ priv fn in_platform_order(versions: Vec<SavedVersion>) -> Vec<SavedVersion> {
     out
 }
 
+/// Canonical JSON text for seal_version = 2 covering cloud_id/id, social_set_id, rev,
+/// local_schedule_wall, schedule_tz, due_at, approved_at, approved_by, and ordered platforms
+/// with ordered post_parts and ordered media SHA-256 digests.
+/// Byte-for-byte parity with `cloud/src/seal.ts:sealV2Payload`.
+pub fn Saved.covered_v2(p: Saved) -> str needs { core.Place, ground.db.Db, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let post_ref_raw = match p.cloud_id { .Some(cid) if !cid.is_empty() => cid.clone(), _ => "${p.id}" }
+    let post_ref = std.json.encode(post_ref_raw)
+    let social_set_ref = social_set_ref_for(p.social_set_id)
+    let platforms: Vec<str> = []
+    for v in p.versions { if v.platform != "global" && !platforms.contains(v.platform) { platforms.push(v.platform.clone()) } }
+    for part in p.parts { if part.platform != "global" && !platforms.contains(part.platform) { platforms.push(part.platform.clone()) } }
+    platforms.sort_by({ a, b => std.text.cmp(a, b) })
+
+    let legacy_hashes: Vec<str> = [mark(m) ?? "" for m in p.media]
+    let platform_entries: Vec<str> = []
+    for plat in platforms {
+        let acct: Option<str> = .None
+        let ver_opt: Option<SavedVersion> = .None
+        for v in p.versions {
+            if v.platform == plat {
+                acct = v.leaves_as.clone()
+                ver_opt = .Some(v.clone())
+                break
+            }
+        }
+        let matching: Vec<Part> = [part.clone() for part in p.parts if part.platform == plat]
+        matching.sort_by({ a, b => a.part_index.cmp(b.part_index) })
+        let part_entries: Vec<str> = []
+        if matching.len() > 0 {
+            for part in matching {
+                let media_hashes: Vec<str> = []
+                for mid in part.media_ids { media_hashes.push(media_hash_for(mid)) }
+                let canonical_opts = canonical_options_json(part.provider_options_json)
+                part_entries.push("[${part.part_index},${std.json.encode(part.text)},${part.delay_minutes},${std.json.encode(media_hashes)},${std.json.encode(part.quote_post_url)},${if part.hide_link_preview { "true" } else { "false" }},${std.json.encode(part.reply_settings)},${std.json.encode(part.community_id)},${if part.subscribers_only { "true" } else { "false" }},${if part.paid_partnership { "true" } else { "false" }},${if part.made_with_ai { "true" } else { "false" }},${std.json.encode(part.linkedin_reshare_urn)},$canonical_opts]")
+            }
+        } else if ver_opt is .Some(v) {
+            let canonical_opts = if v.options is .Object { .. } { canonical_json_value(v.options) } else { "{}" }
+            part_entries.push("[0,${std.json.encode(v.text)},0,${std.json.encode(legacy_hashes)},null,false,null,null,false,false,false,null,$canonical_opts]")
+        }
+        platform_entries.push("[${std.json.encode(plat)},${std.json.encode(acct)},[${std.text.join(part_entries, ",")}]]")
+    }
+    "[\"studio-post-seal\",\"approval-v2\",$post_ref,${std.json.encode(social_set_ref)},${p.rev},${std.json.encode(p.local_schedule_wall)},${std.json.encode(p.schedule_tz)},${std.json.encode(p.due_at)},${std.json.encode(p.approved_at)},${std.json.encode(p.approved_by)},[${std.text.join(platform_entries, ",")}]]"
+}
+
+/// Resolves a local `social_sets.id` to its shared `cloud_id` string (falling back to `"${sid}"` when NULL).
+priv fn social_set_ref_for(social_set_id: Option<i64>) -> Option<str> needs { ground.db.Db } {
+    let .Some(sid) = social_set_id else { return .None }
+    let rows = ground.db.Db.rows("SELECT cloud_id FROM social_sets WHERE id = ?", [.Int(sid)]) catch {
+        ground.db.Error.Busy | ground.db.Error.Constraint { .. } | ground.db.Error.File { .. } | ground.db.Error.Other { .. } => return .Some("$sid")
+    }
+    if rows.rows.len() > 0 {
+        if rows.maybe(0, "cloud_id") is .Some(cid) && !cid.is_empty() { return .Some(cid) }
+    }
+    .Some("$sid")
+}
+
+/// Resolves a media_asset ID to its stored SHA-256 digest for v2 sealing.
+/// Falls back to the raw ID when no media_assets row is indexed so tamper checks still bind the ID.
+priv fn media_hash_for(media_id: str) -> str needs { ground.db.Db } {
+    let rows = ground.db.Db.rows("SELECT sha256 FROM media_assets WHERE id = ?", [.Text(media_id.clone())]) catch {
+        ground.db.Error.Busy | ground.db.Error.Constraint { .. } | ground.db.Error.File { .. } | ground.db.Error.Other { .. } => return media_id.clone()
+    }
+    if rows.rows.len() > 0 {
+        let h = rows.text(0, "sha256")
+        if !h.is_empty() { return h }
+    }
+    media_id.clone()
+}
+
+/// Recursive lexicographic-key canonical JSON encoder (UTF-8 / code-unit order at every depth,
+/// without JS array-index numeric-key-first reordering), matching `cloud/src/seal.ts:canonicalJson`.
+pub fn canonical_json_value(v: std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push_canonical_json(mut out, v)
+    out.to_str() ?? ""
+}
+
+priv fn push_canonical_json(mut out: std.bytes.Bytes, v: std.json.Value) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool { value } => out.push_str(if value { "true" } else { "false" })
+        .Number { value } => out.push_str(ground.js.number_text(value.text))
+        .Str { value } => std.json.push_str(mut out, value)
+        .List { items } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_canonical_json(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Object { keys, values } => {
+            let places = [i for i in 0..keys.len()]
+            places.sort_by({ a, b => match std.text.cmp(keys[a], keys[b]) { .Equal => a.cmp(b), other => other } })
+            // Keep the last value for duplicate keys, matching JSON.parse / Object.entries.
+            let unique: Vec<u64> = []
+            for i in places {
+                let n = unique.len()
+                if n > 0 && keys[unique[n - 1]] == keys[i] { unique[n - 1] = i } else { unique.push(i) }
+            }
+            out.push_byte('{')
+            for idx in 0..unique.len() {
+                if idx > 0 { out.push_byte(',') }
+                let i = unique[idx]
+                std.json.push_str(mut out, keys[i])
+                out.push_byte(':')
+                push_canonical_json(mut out, values[i])
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn canonical_options_json(raw: str) -> str {
+    match ground.js.or_none(raw) {
+        .Some(v) if v is .Object { .. } => canonical_json_value(v)
+        _ => "{}"
+    }
+}
+
 /// The person said yes to exactly this, on this computer.
-fn Saved.holds(p: Saved) -> bool needs { core.Place, core.Seal, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
-    p.approved_at is .Some(_) && p.approved_rev == .Some(p.rev) && core.Seal.holds(p.seal, p.covered())
+fn Saved.holds(p: Saved) -> bool needs { core.Place, core.Seal, ground.db.Db, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    if p.approved_at is .None || p.approved_rev != .Some(p.rev) { return false }
+    let payload = if p.seal_version >= 2 { p.covered_v2() } else { p.covered() }
+    core.Seal.holds(p.seal, payload)
 }
 
 /// One name for each yes: this post, under this yes, in this form.
@@ -90,6 +212,7 @@ fn Saved.clear_approval(mut p: Saved) {
         if v.delivery.state != .Failed { v.delivery = v.not_sent() }
     }
     p.approved_at = .None
+    p.approved_by = .None
     p.approved_rev = .None
     p.leaves_at = .None
     p.seal = .None
@@ -102,6 +225,7 @@ fn Saved.give_approval(mut p: Saved, at: str) needs { core.World } fails { core.
     p.choices = []
     p.doing = .None
     p.approved_at = .Some(at.clone())
+    if p.approved_by is .None { p.approved_by = .Some("studio:local") }
     for v in mut p.versions {
         if v.has_left() { continue }
         let adapter = core.rules.standing(v.platform)?.adapter
@@ -115,7 +239,14 @@ fn Saved.give_approval(mut p: Saved, at: str) needs { core.World } fails { core.
 fn Saved.keep_approval(mut p: Saved) needs { core.World } fails { core.Refusal } {
     p.approved_rev = .Some(p.rev)
     p.leaves_at = if p.versions.any({ v => v.waits() }) { .Some(window_end()?) } else { .None }
-    p.seal = .Some(core.Seal.make(p.covered()))
+    let use_v2 = p.seal_version >= 2 || p.parts.len() > 0 || p.cloud_id is .Some(_) || p.social_set_id is .Some(_) || p.local_schedule_wall is .Some(_)
+    if use_v2 {
+        p.seal_version = 2
+        p.seal = .Some(core.Seal.make(p.covered_v2()))
+    } else {
+        p.seal_version = 1
+        p.seal = .Some(core.Seal.make(p.covered()))
+    }
 }
 
 /// Every version is on its way, there, or has nowhere to go. A new yes would change nothing.
@@ -228,6 +359,7 @@ fn Saved.can_hold(p: Saved, now: str) -> bool { p.on_its_way(now) is .Some(w) &&
 /// Refuses a post that cannot go back to work as a whole. What waits in the outbox, or at a service that can cancel,
 /// comes back.
 fn Saved.may_be_held(p: Saved, now: str) fails { core.Refusal } {
+    if p.status == .Publishing { fail leaving_now() }
     if p.can_come_back(now) { return }
     if p.versions.any({ v => v.is_leaving() }) { fail leaving_now() }
     let plain = "Send the message without hold, and your CMO reads it"
@@ -258,10 +390,11 @@ fn Saved.not_perhaps_out(p: Saved, versions: Vec<SavedVersion>, not_out: Vec<Not
 }
 
 @derive(std.Copy, std.Eq)
-enum Part { Words, Date, Whole }
+priv enum ChangePart { Words, Date, Whole }
 
 /// Refuses what the person cannot change because it is no longer here.
-fn Saved.still_here(p: Saved, what: Part, platform: Option<str>, now: str) fails { core.Refusal } {
+fn Saved.still_here(p: Saved, what: ChangePart, platform: Option<str>, now: str) fails { core.Refusal } {
+    if p.status == .Publishing { fail leaving_now() }
     let gone: Vec<SavedVersion> = []
     for v in p.versions { if v.has_left() && (platform is .None || platform == .Some(v.platform.clone())) { gone.push(v.clone()) } }
     if gone.len() == 0 { return }
@@ -290,7 +423,7 @@ fn leaving_now() -> core.Refusal { core.conflict("This post is being handed over
 
 /// The same for an agent, which can go to the service itself.
 fn Saved.left_for_agent(p: Saved, now: str) -> core.Refusal {
-    if p.versions.any({ v => v.is_leaving() }) { return leaving_now() }
+    if p.status == .Publishing || p.versions.any({ v => v.is_leaving() }) { return leaving_now() }
     if p.versions.any({ v => v.is_unsure() }) {
         return core.conflict("This post may be out already, and only the person can say", "Ask them to look, and to answer in Studio")
     }
