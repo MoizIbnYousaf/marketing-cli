@@ -79,7 +79,7 @@ When nothing is connected, offer the first: it needs no other company.
 
 **Trigger:** "set up the accounts we post with"
 
-`mktg publish --adapter direct` posts to LinkedIn, X, Threads, Instagram, YouTube, Bluesky, Mastodon, Discord, Slack and Telegram with the person's own accounts. LinkedIn, X, Threads and Instagram go through their own hands: the page opens, and they press Post.
+`mktg publish --adapter direct` posts to LinkedIn, X, Threads, Instagram, YouTube, Bluesky, Mastodon, Discord, Slack and Telegram with the person's own accounts. LinkedIn, X, Threads and Instagram go through their own hands: the page opens, and they press Post. On a VM or inside Rex when driving a visible signed-in browser tab directly, follow `cmo` (`rules/terminal-browser.md` and `rules/studio-posts.md`) to keep `terminal-browser` upgraded, set up its skill, ask the user to log in, and reserve the outbox entry once before publishing.
 
 1. Read `mktg accounts --json`: `accounts` is what they connected, and each platform's `takes` and `options` say what a post there may hold. Connect a place when a post first needs it: `mktg accounts connect <place> --post <id> --json`, then say `next.say` and run `next.command`. Never ask for a password or key.
 2. Name the platforms in `metadata.platforms` and the approved time in `metadata.publish_at` (`now`, or a time with its zone). It is required: this route keeps no drafts, so leave a post out until its time is approved.

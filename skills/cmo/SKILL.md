@@ -6,6 +6,7 @@ allowed-tools:
   - Bash(curl *)
   - Bash(jq *)
   - Bash(rex block *)
+  - Bash(terminal-browser *)
 ---
 
 # /cmo: run the marketing
@@ -39,6 +40,8 @@ Use the pinned, SHA-256-verified local `blood-browser` companion across every ma
 2. **Free 20 ms local JS page reading ahead of Firecrawl:** run `mktg browser read <url> --json` to read any public JS-rendered page (competitor landing pages, pricing, cited AEO sources, lead sites) returning `{ url, title, markdown, links, metadata, status, waf_blocked }`, and `core.sources` automatically routes `.Page` fetches through `blood-browser` first. Firecrawl remains the automatic fallback when a page hits Cloudflare or another anti-bot WAF (`waf_blocked: true`). Never pass OAuth tokens, session cookies, or account secrets to `blood-browser` (public URLs only; private, loopback, and `file:` URLs are strictly blocked).
 3. **Zero-Chrome 20 ms social graphic and `/made` preview rendering:** render HTML social cards, carousel slides, and `/made` page previews cleanly at 20 ms without launching a full Chrome window, then verify them with `mktg show <file> --as <you> --json`.
 4. **SPA and Core Web Vitals audits:** run `mktg seo health --render` for rendered-DOM, JS hydration gap, LCP, and CLS audits alongside the fast crawler.
+
+**Visible signed-in browser (`terminal-browser`):** When a task needs a real signed-in browser inside the terminal (especially on a VM: Instagram Reels, YouTube Shorts, LinkedIn, account login, live visual checks, or local HTML review pages), keep `terminal-browser` (`https://github.com/zenbu-labs/terminal-browser`) up to date (`terminal-browser upgrade`), install its agent skill (`terminal-browser setup`), open the page beside the user (`terminal-browser open <url> --split right`), ask them to log in when needed, drive it visibly (`ls --json`, `webmcp`, `snapshot`, `click`/`fill`), and finish with `terminal-browser action done`. Follow `rules/terminal-browser.md`.
 
 Use `mktg seo opportunities`, `mktg seo cannibal`, `mktg seo local`, and `mktg seo report` (which writes a strict-CSP HTML report into `made/` for Studio) directly when SEO work comes up; scope-matched regressions and 2-day hysteresis search alerts surface in `mktg cmo brief`. For curated marketing examples and format inspiration, fetch `https://www.marketing-cli.com/inspo.json` when brainstorming campaigns or pages.
 
@@ -131,6 +134,7 @@ Ask one thing at a time and say what you would do. Never ask what a file or the 
 - `rules/playbooks.md`: whole recipes, such as a launch. `rules/campaign-review.md`: a campaign that already exists.
 - `rules/quality-gate.md`: checks before anything ships. `rules/sub-agents.md`: research or review by another agent.
 - `rules/publish-index.md`: where to publish, and what each status means.
+- `rules/terminal-browser.md`: installing/upgrading `terminal-browser` and its skill, asking the user to log in, and driving signed-in tabs safely.
 - `rules/ecosystem.md`: which outside tool, and what works without it.
 - `rules/brand-memory.md`, `rules/learning-loop.md`: what each brand file holds, how results feed the next move.
 - `rules/safety-and-recovery.md`: failures, rate limits, blocked claims.
