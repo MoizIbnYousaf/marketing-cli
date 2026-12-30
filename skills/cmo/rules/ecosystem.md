@@ -28,6 +28,7 @@ Three tools come first, each for its own job. This table is the one place that s
 | `remotion` | Programmatic React video rendering | `remotion-video` | `npx create-video@latest` (+ plugin at `https://remotion.dev/plugins`) |
 | `whisper-cli` + `yt-dlp` | Media download & transcription | `mktg transcribe` | `brew install whisper-cpp yt-dlp` (or your Linux package manager) |
 | `playwright-cli` / Chromium | Browser audits, email snapshots, HTML ads | `mktg email snapshot`, `page-cro` | `npm i -g @playwright/cli` |
+| `terminal-browser` | Visible signed-in browser inside a terminal/Rex pane (VM publishing, login handoff, HTML reviews) | `cmo` (`rules/terminal-browser.md`), `rules/studio-posts.md` | `brew install terminal-browser` (or `https://github.com/zenbu-labs/terminal-browser`), then `terminal-browser upgrade && terminal-browser setup` |
 | `gh` | GitHub CLI (releases, PRs, repo intel) | `startup-launcher`, dev workflows | `brew install gh` (or your Linux package manager) |
 | `higgsfield` | Multi-mode AI imagery, video, Marketing Studio | `higgsfield-generate` | `npm i -g @higgsfield/cli && higgsfield auth login` |
 
