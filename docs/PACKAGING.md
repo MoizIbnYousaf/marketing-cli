@@ -8,9 +8,9 @@ This document defines the multi-architecture release matrix, archive layout, ver
 
 | Target ID | OS / Arch | Runtime Requirements | Build Environment |
 | --- | --- | --- | --- |
-| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.25 |
-| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.25 |
-| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.25 |
+| `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.26 |
+| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.26 |
+| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.26 |
 
 All targets include the high-speed video engine (runtime `dlopen(libav*)` for zero-link in-process decoding when system FFmpeg libraries are present, with `ffmpeg` subprocess fallback, plus direct `z=0` Rex video compositing) and the built-in `/audio` remote companion page.
 
@@ -78,7 +78,7 @@ To keep `npm i -g marketing-cli` working seamlessly across macOS and Linux witho
   - `@moizibnyousaf/marketing-cli-darwin-arm64` (`os: ["darwin"]`, `cpu: ["arm64"]`)
   - `@moizibnyousaf/marketing-cli-linux-x64` (`os: ["linux"]`, `cpu: ["x64"]`)
   - `@moizibnyousaf/marketing-cli-linux-arm64` (`os: ["linux"]`, `cpu: ["arm64"]`)
-- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, runtime `rex/` files, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a thin Node shim (`bin/mktg.cjs`) that resolves the matching platform binary via `require.resolve("@moizibnyousaf/marketing-cli-<target>/bin/mktg")` and runs it via `spawnSync` with inherited stdio and exit code (falling back to a local `blood/bin/mktg` checkout build when present).
+- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, runtime `rex/` files, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a small shell launcher (`bin/mktg.sh`) that finds the platform binary inside or beside the package and replaces itself with it, so a call pays for no second program and signals reach `mktg` directly. When the binary is not there, it hands over to the Node shim (`bin/mktg.cjs`), which also searches with `require.resolve("@moizibnyousaf/marketing-cli-<target>/bin/mktg")` and falls back to a local `blood/bin/mktg` checkout build. `scripts/verify-bundle.mjs` runs the launcher in each layout.
 - If no matching platform package was installed (for example `--no-optional` or an unsupported architecture), the shim prints an actionable fix pointing to `install.sh`, GitHub Releases, or building from source with `./blood/check.sh`.
 
 ## Release Verification Checklist

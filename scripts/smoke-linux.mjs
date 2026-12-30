@@ -143,9 +143,12 @@ try {
     assert.match(web.headers.get("content-type"), /text\/html/);
     const html = await web.text();
     assert.ok(html.includes("<title>Marketing Studio</title>"));
-    assert.ok(html.includes('id="boot"'));
-    const assets = [...new Set([...html.matchAll(/(?:src|href)="(\/ui\/[^"]+)"/g)].map((m) => m[1]))];
-    for (const ext of ["css", "js", "woff2"]) assert.ok(assets.some((p) => p.endsWith("." + ext)));
+    assert.ok(html.includes('id="studio-root"'));
+    // The page is drawn on the server, so a wrong unit for text shows here: its largest words are 28 px.
+    const sizes = [...html.matchAll(/font-size:([\d.]+)px/g)].map((m) => Number(m[1]));
+    assert.ok(sizes.length > 0 && Math.max(...sizes) < 60, "Words are drawn too large: " + Math.max(...sizes) + " px");
+    const assets = [...new Set([...html.matchAll(/["'](\/ui\/[^"']+)["']/g)].map((m) => m[1]))];
+    for (const ext of ["js", "wasm", "ttf"]) assert.ok(assets.some((p) => p.endsWith("." + ext)), "The page loads no ." + ext);
     for (const asset of assets) {
       const file = await get(asset);
       assert.equal(file.status, 200);

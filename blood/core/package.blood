@@ -1,6 +1,7 @@
 Package {
     name: "core"
     deps: [
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "ground", source: .Path { path: "../ground" }, caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["core_tables_step", "core_undo_seconds", "core_page_*", "core_stock_*"], common: Link { c_sources: ["tables.c", "page/look.c", "words/stock.c"], include_dirs: ["."] } }

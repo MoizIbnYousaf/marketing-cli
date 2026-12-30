@@ -1,22 +1,11 @@
 /// `mktg`: the command, and Marketing Studio. Under the name `mktg-studio` it is only Studio.
+/// `studio.main` in `app/` is the one program that starts it.
 namespace mktg
-
-pub fn main() -> u8 {
-    provide {
-        std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
-        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.browser.Host.TerminalOnly, server.near.Near.Nobody, server.table.Inside
-    } {
-        ground.web.start()
-        run()
-    }
-}
 
 /// What Marketing Studio needs of the computer. The window holds one too, see `app/`.
 pub bundle Studio = { mktg.inside.Files, server.start.Computer }
 /// What a program that is `mktg` needs of it.
 pub bundle Computer = { Studio, mktg.place.Files, ground.p256.Security, ground.programs.Family, std.sys.ProcSys, std.sys.Tty, std.sys.Unix }
-
-pub fn run() -> u8 needs { Computer } { finish(begin()) }
 
 pub fn begin() -> mktg.shell.Next needs { Computer } {
     let cwd = here()
@@ -50,23 +39,10 @@ pub fn finish(next: mktg.shell.Next) -> u8 needs { Computer } {
             said.exit
         }
         .Studio { project, asked } => studio(project, asked)
-        .Pane { args } => {
-            // A separate CLI build delegates to the Studio built beside it.
-            // The installed combined binary handles this branch directly.
-            let program = server.place.real(std.os.self_path() ?? "")
-            let window = std.path.join(std.path.parent(program) ?? ".", "studio")
-            if !core.disk.is_file(window) || program == window {
-                let fix = if std.os.linux() {
-                    "Run scripts/install-linux.sh or ./blood/check.sh to install both."
-                } else {
-                    "Reinstall marketing-cli or run ./blood/check.sh to build both binaries."
-                }
-                std.sys.Stdio.eprintln("This CLI needs Marketing Studio beside it. $fix")
-                return 3
-            }
-            let argv: Vec<str> = [window]
-            for word in args { argv.push(word.clone()) }
-            mktg.place.become(argv, [])
+        .Pane { .. } => {
+            // `studio.main` opens the pane itself. Only a program without the window comes here.
+            std.sys.Stdio.eprintln("This program has no Marketing Studio in it. Install marketing-cli again.")
+            3
         }
         .Another { argv, set } => mktg.place.become(argv, set)
         .Beside { argv, set, asked } => asked.over(mktg.place.beside(argv, set))

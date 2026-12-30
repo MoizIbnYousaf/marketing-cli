@@ -781,7 +781,7 @@ static void hl_draw_text_run_locked(cairo_t *cr, HlWindow *win, const StudioText
                                     const uint8_t *text_bytes, uint64_t text_len,
                                     const StudioClipRect *clips, uint32_t clip_count) {
     if (tr->byte_len == 0u || (uint64_t)tr->byte_off + (uint64_t)tr->byte_len > text_len) return;
-    float size_pt = (float)tr->size_milli / 16.0f;
+    float size_pt = (float)tr->size_milli / STUDIO_SIZE_STEPS;
     if (!(size_pt > 0.5f)) return;
     HlFace *primary = hl_pick_face(win, tr->face);
     if (!primary || !primary->ft_face) return;
@@ -898,7 +898,7 @@ static void hl_draw_icon_run_locked(cairo_t *cr, HlWindow *win, const StudioIcon
     tr.clip = ic->clip;
     tr.byte_off = ic->byte_off;
     tr.byte_len = ic->byte_len;
-    tr.size_milli = ic->size_milli > 0u ? ic->size_milli : (uint16_t)lroundf(ic->rect[3] * 16.0f);
+    tr.size_milli = ic->size_milli > 0u ? ic->size_milli : (uint16_t)lroundf(ic->rect[3] * STUDIO_SIZE_STEPS);
     tr.face = 0u;
     tr.align = (uint8_t)(1u | SHL_RUN_TRIM_CAP | ((ic->kind & SHL_ICON_CLIP_INDEX) ? SHL_RUN_CLIP_INDEX : 0u));
     memcpy(tr.rgba, ic->rgba, 4);

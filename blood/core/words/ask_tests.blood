@@ -4,6 +4,10 @@ priv fn roots(text: str) -> str { std.text.join([w.root.clone() for w in core.as
 
 test "a word is found with its endings, and not inside another word" {
     assert roots("How do I get ppl to our newsletters? Our newsletter's sign-ups dropped") == "peopl newsletter signup drop"
+    // One word however it is written, and the letters alone are not that word.
+    for said in ["sign up", "Sign-Ups", "signed up", "signing-up"] { assert roots(said) == "signup" }
+    for said in ["voice over", "Voice-Overs"] { assert roots(said).starts_with("voiceover") }
+    assert roots("design signals") == "${roots("design")} ${roots("signals")}" && roots("the caf\u{e9}\u{2019}s menu") == roots("the caf\u{e9} menu")
     let story = core.ask.words("stories")[0].clone()
     assert story.count("a story, two stories, storied, storyteller, history") == 3
     let run = core.ask.words("running ads")[0].clone()

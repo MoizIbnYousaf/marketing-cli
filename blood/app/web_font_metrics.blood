@@ -161,7 +161,7 @@ impl ui.engine.TextSystem for WebText {
 
 pub fn WebText.split(t: WebText, run: ui.engine.TextRun, bytes: [u8], mut lines: Vec<ui.engine.TextRun>) {
     let r = std.simd.f32x4.to_array(run.rect)
-    let pt = run.size_milli.to_f32() / 16.0
+    let pt = size_in_points(run.size_milli)
     let high = pt * web_line_ratio(run.face)
     if pt <= 0.0 || r[3] <= high * 1.6 || run.align & ui.engine.RUN_TRIM_CAP != 0 {
         lines.push(run)

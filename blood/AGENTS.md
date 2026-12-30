@@ -59,7 +59,7 @@ mktg and Marketing Studio in Blood.
 
 ## Checks
 
-    export PATH="$HOME/.blood/bin:$PATH"      # 0.0.25, pinned in workspace.blood
+    export PATH="$HOME/.blood/bin:$PATH"      # 0.0.26, pinned in workspace.blood
     ./check.sh                                # all of the next three, with an empty home folder, and both programs built. `quick` builds nothing
     blood check                               # types, borrows, effects
     ./lint.sh                                 # nothing may come out

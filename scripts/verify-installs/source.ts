@@ -178,7 +178,7 @@ export const packNpm = (source: Source): PackedNpm => {
     }
     const bloodDir = join(dir, "blood");
     mkdirSync(join(bloodDir, "bin"), { recursive: true });
-    execFileSync("blood", ["build", "mktg.main", "-o", "bin/mktg"], { cwd: bloodDir, env, stdio: "pipe" });
+    execFileSync("blood", ["build", "studio.main", "-o", "bin/mktg"], { cwd: bloodDir, env, stdio: "pipe" });
     symlinkSync("mktg", join(bloodDir, "bin/mktg-studio"));
     binSource = join(bloodDir, "bin");
   }

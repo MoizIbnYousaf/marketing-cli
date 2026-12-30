@@ -641,7 +641,7 @@ priv fn apply_single_field_value(mut sess: BrowserSession, id: u64, val: str, no
         target,
         ui.FieldChange {
             operation: .Commit,
-            selection: ui.FieldSelection { anchor: 0u64, caret: old_len },
+            selection: ui.doc.Selection { anchor: 0u64, caret: old_len },
             text: val.clone(),
             time_ns: now_ns,
             basis: .None,

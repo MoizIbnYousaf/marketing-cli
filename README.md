@@ -416,7 +416,7 @@ Your files stay. [Deleting your data](PRIVACY.md#deleting-your-data) lists the f
 
 ## Run it from source
 
-Building from source requires Blood `0.0.25` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
+Building from source requires Blood `0.0.26` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
 
 ```bash
 git clone https://github.com/MoizIbnYousaf/marketing-cli.git
@@ -510,7 +510,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 ```text
 marketing-cli/
 ├── blood/
-│   ├── workspace.blood     Blood 0.0.25 workspace manifest
+│   ├── workspace.blood     Blood 0.0.26 workspace manifest
 │   ├── check.sh, lint.sh   build, test and lint entrypoints
 │   ├── ground/             OS, SQLite, HTTPS (libcurl), locks, time, desktop and FFI layer
 │   ├── core/               business rules, brand files, copy checks, outbox, accounts, yes-gate
@@ -554,7 +554,7 @@ The exit codes are in [`docs/EXIT_CODES.md`](docs/EXIT_CODES.md). Blood package 
 
 | Part | Version |
 |---|---|
-| Blood (CLI, Studio server and native window) | `0.0.25` |
+| Blood (CLI, Studio server and native window) | `0.0.26` |
 | System SQLite, libcurl, zlib, ICU and OS crypto | system libraries via `blood/ground/` |
 | Native macOS UI (AppKit / Metal) & Linux headless renderer (Cairo / Pango / litehtml) | `blood/app/` |
 | Node.js (optional, for `mktg tool` scripts and npm wrapper) | `>=20.9.0` |
@@ -774,7 +774,7 @@ git push origin main --follow-tags
 
 The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It verifies that the tag matches `package.json`, runs all repository hygiene and manifest guards, builds and tests native Blood binaries across the 3-target matrix (`darwin-arm64`, `linux-x64`, `linux-arm64`, installing Linux `apt` dependencies on Linux runners and failing fast if the `blood` toolchain is unavailable so an empty GitHub Release is never published), packages per-target `.tar.gz` archives with a combined `SHA256SUMS.txt` (`fail_on_unmatched_files: true`), and creates the GitHub release.
 
-Multi-arch npm staging (`@moizibnyousaf/marketing-cli-{darwin-arm64,linux-x64,linux-arm64}` plus `marketing-cli` via `bin/mktg.cjs`) runs only when all three platform packages are built and wired in `package.json#optionalDependencies` (see [`docs/PACKAGING.md`](docs/PACKAGING.md)). `package.json#prepublishOnly` runs `node scripts/verify-bundle.mjs` (not `./blood/check.sh`) so publishing from a single workstation cannot accidentally ship a single-architecture binary under the global `marketing-cli` package.
+Multi-arch npm staging (`@moizibnyousaf/marketing-cli-{darwin-arm64,linux-x64,linux-arm64}` plus `marketing-cli` via `bin/mktg.sh`) runs only when all three platform packages are built and wired in `package.json#optionalDependencies` (see [`docs/PACKAGING.md`](docs/PACKAGING.md)). `package.json#prepublishOnly` runs `node scripts/verify-bundle.mjs` (not `./blood/check.sh`) so publishing from a single workstation cannot accidentally ship a single-architecture binary under the global `marketing-cli` package.
 
 ```bash
 npm stage approve <stage-id>

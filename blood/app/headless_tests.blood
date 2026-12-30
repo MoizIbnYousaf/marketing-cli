@@ -171,6 +171,33 @@ test "headless linux pixel renderer draws frames, switches themes, supports 3x i
     }
 }
 
+test "words are drawn as large as the page asks" {
+    let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    for pt in [11.0f32, 13.5, 28.0] {
+        assert size_in_points(ui.engine.text_run(none, none, 0, 1, pt, TEXT, 0, 0, 0, 0, 255).size_milli) == pt
+        assert size_in_points(ui.engine.icon_run(none, none, 0, 1, pt, 0, 0, 0, 0, 0, 255).size_milli) == pt
+    }
+    if !std.os.linux() { return }
+    provide { HeadlessUi, std.sys.Host } {
+        HeadlessUi.set_scale(1.0)
+        let host = HeadlessUi.open(400, 100, std.bytes.of_str("Words").view_of(), 0)
+        assert host != 0
+        defer { let _ = HeadlessUi.close(host) }
+        let sh = CairoShell.new(host, ui.tokens.Theme.Dark)
+        let scene = ui.Scene.open<Msg>(100, 400.0, 100.0)
+        let _ = scene.step_with(hl_sample_studio(), mut sh, CAIRO_TEXT, { _, mut v => words(mut v, "words", "Approve post", TEXT, 20.0, hex(0xFFFFFF)) })
+        assert sh.flush() > 0
+        let pixels = Vec.zeroed_u8(400 * 100 * 4)
+        assert HeadlessUi.read_pixels(host, mut pixels.slice_mut(0, pixels.len())) == pixels.len()
+        let (left, right): (u64, u64) = (400, 0)
+        for y in 0u64..100 { for x in 0u64..400 {
+            if pixels[(y * 400 + x) * 4 + 1] > 128 { left = std.num.min(left, x); right = std.num.max(right, x) }
+        } }
+        let wide = HeadlessUi.measure_text(host, std.bytes.of_str("Approve post").view_of(), 20.0, TEXT.to_u64(), std.bytes.of_str("").view_of())
+        assert right > left && std.f64.abs((right - left).to_f64() - wide.to_f64()) < 5.0
+    }
+}
+
 test "the Rex readback equals a freshly cleared Cairo surface down to the last partial band" {
     if !std.os.linux() { return }
     provide { HeadlessUi, std.sys.Host } {

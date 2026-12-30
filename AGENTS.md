@@ -107,7 +107,7 @@ Implement the command handler in `blood/mktg/<command>.blood` returning `mktg.ou
 
 ## Local Development
 
-- Toolchain: **Blood `0.0.25`** (`export PATH="$HOME/.blood/bin:$PATH"`, pinned in `blood/workspace.blood`) and Clang 16+.
+- Toolchain: **Blood `0.0.26`** (`export PATH="$HOME/.blood/bin:$PATH"`, pinned in `blood/workspace.blood`) and Clang 16+.
 - First-time package fetch on a fresh clone: `(cd blood && blood pkg fetch)`.
 - Build, typecheck, lint, and tests: `./blood/check.sh` (or `./blood/check.sh quick` to run `blood check`, `./blood/lint.sh`, and `blood test` in an isolated temp `HOME` without linking binaries).
 - Package-scoped Blood tests: `(cd blood && blood test core)` (accepts package, file, or test name).

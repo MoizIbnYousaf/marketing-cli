@@ -46,7 +46,7 @@ jobs:
           /tmp/test-rex-shm
           rm -f /tmp/test-rex-shm
 
-      # Run Blood typecheck and lint automatically when Blood 0.0.25 is provisioned on PATH
+      # Run Blood typecheck and lint automatically when Blood 0.0.26 is provisioned on PATH
       # (or via BLOOD_ARCHIVE_URL).
       - name: Blood typecheck and lint (optional)
         if: env.BLOOD_ARCHIVE_URL != '' || hashFiles('blood/package.lock') != ''

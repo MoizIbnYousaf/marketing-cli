@@ -1,12 +1,12 @@
 #!/bin/sh
 # One-command Linux bootstrap for marketing-cli (Ubuntu/Debian/Fedora, x86_64 or arm64).
-# Installs verified Blood 0.0.25 and builds the native CLI and pixel Studio.
+# Installs verified Blood 0.0.26 and builds the native CLI and pixel Studio.
 set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD_VER="0.0.25"
-BLOOD_SHA256_X86_64="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
-BLOOD_SHA256_ARM64="68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+BLOOD_VER="0.0.26"
+BLOOD_SHA256_X86_64="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+BLOOD_SHA256_ARM64="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
 INSTALL_DIR="${MKTG_INSTALL_DIR:-$HOME/.local/bin}"
 
 if [ "$(uname -s)" != "Linux" ]; then

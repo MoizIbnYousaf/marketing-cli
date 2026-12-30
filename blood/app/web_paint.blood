@@ -695,7 +695,7 @@ priv fn emit_icon(
     let style = std.bytes.Bytes.with_capacity(160u64)
     push_pos(mut style, x, y, w, h)
     if !push_clip_style(mut style, x, y, w, h, cl) { return }
-    let pt = ic.size_milli.to_f32() / 16.0
+    let pt = size_in_points(ic.size_milli)
     style.push_str("font-family:\"InterStudio-signs\",\"InterStudio-text\",sans-serif;font-size:")
     push_px(mut style, if pt > 0.5 { pt } else { std.f32.min(w, h) })
     style.push_str("px;color:")
@@ -721,7 +721,7 @@ priv fn emit_text_run(
     let off = tr.byte_off.to_u64()
     let len = tr.byte_len.to_u64()
     if len == 0u64 || off + len > text_bytes.len() { return }
-    let pt = tr.size_milli.to_f32() / 16.0
+    let pt = size_in_points(tr.size_milli)
     if !(pt > 0.5) { return }
     let a = tr.rgba[3].to_f32() / 255.0
     if a <= 0.001 { return }
