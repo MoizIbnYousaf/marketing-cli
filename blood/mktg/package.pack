@@ -29835,6 +29835,28 @@ The limits change. `mktg accounts --json` has the ones that hold for sending fro
 | YouTube Shorts | A title of up to 100 letters | 9:16, up to 3 minutes |
 | Reddit | Title and as much text as it needs | Depends on the community |
 
+## Delivery files and covers for each place
+
+Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given.
+
+| Place | Video | Cover |
+|---|---|---|
+| Instagram Reels | `mktg media encode vertical.mp4 instagram.mp4 --preset vertical` | A 9:16 JPEG of at most 8 MB |
+| TikTok | `mktg media encode vertical.mp4 tiktok.mp4 --preset vertical` | Note the time of the cover frame for the cover picker |
+| YouTube Shorts | `mktg media encode vertical.mp4 shorts.mp4 --preset vertical` | A 9:16 image, recommended 2160x3840 |
+| YouTube long-form | `mktg media encode wide.mp4 youtube.mp4 --preset master` | A 16:9 image, recommended 3840x2160 |
+| X | `mktg media encode clip.mp4 x.mp4 --preset x` | Not needed |
+| LinkedIn | `mktg media encode clip.mp4 linkedin.mp4 --preset linkedin`, or `--preset vertical` for a vertical clip | Not needed |
+
+Cover frames from FFmpeg, where `2.5` is the second to take and the video is 1080x1920:
+
+```sh
+ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -q:v 2 instagram-cover.jpg
+ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -vf scale=2160:3840 shorts-thumbnail.jpg
+```
+
+Then run `mktg media check <file> --platform x`, `linkedin` or `vertical` on each video.
+
 ## LinkedIn
 
 People read it at work, between two other things. They like to see how somebody decided something, with the price of it. PDF slides suit steps: one thought on each, large enough for a phone. A link may stand in the post. When you want them to stay, say it all in the post and put the link in the first answer.
