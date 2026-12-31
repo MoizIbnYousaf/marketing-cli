@@ -82,6 +82,8 @@ Can nobody use it yet? Then BetaList and a page with an email field. The other p
 
 Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
+For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. The seeded rules, each with its source URL and the day it was read, are in [references/community-rules.md](references/community-rules.md). A live page still wins when it disagrees.
+
 Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 
 ## Step 3: Look at the Live Form
@@ -96,7 +98,7 @@ The guides in `references/platforms/` cover twelve places and are from March 202
 - Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
 - A comment in the owner's name is a draft. They change it until it sounds like them.
 
-`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new.
 
 ## Step 5: Execution Flow
 

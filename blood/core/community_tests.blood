@@ -1,0 +1,70 @@
+namespace core.community
+
+priv fn draft(title: str, body: str, at: str) -> Draft { .{ title: title.clone(), body: body.clone(), at: at.clone() } }
+
+priv fn rules_of(r: Report) -> str { std.text.join([i.rule.clone() for i in r.issues if i.severity == .Error], ",") }
+
+test "every seeded rule cites a source URL and the day it was verified" {
+    for c in all() {
+        assert c.sources.len() > 0 && c.rules.len() > 0
+        for s in c.sources { assert s.url.starts_with("https://") && s.verified == VERIFIED && s.says != "" }
+        for r in c.rules { assert r.source.starts_with("https://") && r.verified == VERIFIED && r.says != "" }
+    }
+    assert find("r/MacOS") is .Some(_) && find("Show HN") is .Some(c) && c.id == "hackernews"
+}
+
+test "r/MacOS allows a disclosed Saturday post and refuses Thursday, a bare link, and a missing disclosure" {
+    let ok = check("r/MacOS", .{
+        title: "A quieter way to tile windows", body: "I built this for macOS. It keeps the editor beside the docs.", at: "2027-01-02T12:00:00Z"
+    })?
+    assert ok.ok && ok.weekday == "Saturday"
+    let thursday = check("macos", draft("A quieter way to tile windows", "I built this for macOS.", "2026-12-31T12:00:00Z"))?
+    assert !thursday.ok && rules_of(thursday).contains("saturday-window")
+    let bare = check("r/MacOS", .{ title: "https://rice.example", body: "", url: .Some("https://rice.example"), at: "2027-01-02T12:00:00Z" })?
+    assert rules_of(bare).contains("no-link-only") && rules_of(bare).contains("disclose-developer")
+}
+
+test "r/mac bans promotion, r/macsetups bans app links, and r/commandline wants age and human text" {
+    let mac = check("r/mac", draft("My app", "I built a Mac app.", "2027-01-01T12:00:00Z"))?
+    assert !mac.ok && rules_of(mac).contains("no-promotion")
+    let setups = check("r/macsetups", .{ title: "Desk", body: "https://rice.example/app", at: "2027-01-02T12:00:00Z" })?
+    assert rules_of(setups).contains("no-app-links")
+    let young = check("r/commandline", .{
+        title: "ripgrep but smaller", body: "I made a CLI. Source: https://example.com", at: "2027-01-02T12:00:00Z"
+        project_days: .Some(10), ai_written: .Some(true)
+    })?
+    assert rules_of(young).contains("project-age") && rules_of(young).contains("no-ai-text")
+}
+
+test "r/unixporn wants two windows and two apps, and r/MacApps wants karma, age, labels, and a pile for window managers" {
+    let shot = check("r/unixporn", .{
+        title: "[Hyprland] rice", body: "Details in the comment.", at: "2027-01-02T12:00:00Z", windows: .Some(1), apps: .Some(1)
+    })?
+    assert rules_of(shot).contains("window-variety")
+    let tagged = check("unixporn", .{
+        title: "rice", body: "Details.", at: "2027-01-02T12:00:00Z", windows: .Some(2), apps: .Some(2)
+    })?
+    assert rules_of(tagged).contains("title-tag")
+    let apps = check("r/MacApps", .{
+        title: "Tile", body: "Problem: windows overlap.", at: "2027-01-02T12:00:00Z"
+        karma: .Some(20), account_days: .Some(10), category: .Some("window-manager")
+    })?
+    assert rules_of(apps).contains("account") && rules_of(apps).contains("pcp-trust") && rules_of(apps).contains("window-managers")
+}
+
+test "Show HN wants the title prefix, human text, and no vote ask" {
+    let bad = check("hn", .{ title: "BEST APP EVER!", body: "Please upvote this.", at: "2027-01-02T12:00:00Z", ai_written: .Some(true) })?
+    assert rules_of(bad).contains("show-hn-title") && rules_of(bad).contains("title-style") && rules_of(bad).contains("no-generated-text") && rules_of(bad).contains("no-vote-ask")
+    let ok = check("hackernews", .{ title: "Show HN: A tiling helper", body: "I built this so the editor stays beside the docs.", at: "2027-01-02T12:00:00Z" })?
+    assert ok.issues.any({ i => i.rule == "no-generated-text" && i.severity == .Warn })
+}
+
+test "list ranks closed communities last and names a window manager constraint" {
+    let listed = list(.Some("window-manager"))
+    assert listed.communities.len() == 7
+    assert listed.communities[listed.communities.len() - 1].fit == "closed" || listed.communities[listed.communities.len() - 2].fit == "closed"
+    let macapps = listed.communities.find({ c => c.id == "macapps" })
+    assert macapps is .Some(c) && c.fit == "constrained"
+    let macos = listed.communities[0]
+    assert macos.id == "macos" || macos.fit != "closed"
+}

@@ -745,6 +745,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |
 | `mktg lint` | `campaign`, `copy` | Check marketing copy, briefs, emails, ads and social calendars by fixed rules, without a model |
+| `mktg community` | `list`, `check` | Seeded Reddit and Hacker News launch rules, and a local check of one draft. Nothing is posted |
 | `mktg tool` | - | Run a small command for another marketing service, such as Google Search Console, Plausible, Dub or Resend |
 | `mktg teardown` | `like-yours`, `plan`, `run`, `save`, `build`, `propose` | Find brands like yours, take their marketing apart, see it on one canvas, and get what a plan needs |
 <!-- commands:end -->

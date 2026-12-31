@@ -73,6 +73,7 @@ Happy to answer questions about how it works or what we got wrong.
 - Don't coordinate friends to post supportive comments (community smells astroturfing).
 - Account that only posts own content gets flagged as promotional.
 - Reposting: OK if first post got little attention and it's been a year+. NOT OK if it had significant attention.
+- Write the post and the first comment yourself. HN guidelines ban generated text in posts and comments: https://news.ycombinator.com/newsguidelines.html (read 2026-12-31). Check a draft with `mktg community check <file> --to hn --json`.
 
 ## The Second-Chance Pool
 If your post doesn't gain traction but is genuinely good:

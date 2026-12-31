@@ -1,0 +1,32 @@
+namespace mktg.community
+
+test "community list and check stay local, cite sources, and fail a Thursday r/MacOS promo" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.text.Icu, mktg.place.Files, mktg.inside.Files } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-community")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(shop)?
+        ground.files.write_whole("$shop/draft.md", "# A quieter way to tile windows\nI built this for macOS. It keeps the editor beside the docs.\n")?
+        let flags: Map<str, Vec<str>> = Map.new()
+        flags.insert("--for", ["window-manager"])
+        let shared = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true }
+        let listed = run(mktg.call.Call { shared: shared.clone(), flags, words: ["list"] })?
+        let v = ground.js.parse(listed.json)?
+        assert core.shape.list(v, "communities").len() == 7
+        assert listed.display is .Some(text) && text.contains("r/MacOS") && !text.contains("\u{2014}")
+
+        let check_flags: Map<str, Vec<str>> = Map.new()
+        check_flags.insert("--to", ["r/MacOS"])
+        check_flags.insert("--at", ["2026-12-31T12:00:00Z"])
+        let bad = run(mktg.call.Call { shared: shared.clone(), flags: check_flags.clone(), words: ["check", "draft.md"] })?
+        assert bad.exit == 4
+        let report = ground.js.parse(bad.json)?
+        assert core.shape.yes(report, "ok") == false
+        assert bad.json.contains("saturday-window") && bad.json.contains("https://www.reddit.com/r/MacOS/comments/1rsxzup/new_policy_introducing_developer_saturday/")
+        assert bad.json.contains("2026-12-31")
+
+        check_flags.insert("--at", ["2027-01-02T12:00:00Z"])
+        let good = run(mktg.call.Call { shared, flags: check_flags, words: ["check", "draft.md"] })?
+        assert good.exit == 0 && core.shape.yes(ground.js.parse(good.json)?, "ok")
+    }
+}

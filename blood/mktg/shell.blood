@@ -28,7 +28,7 @@ pub enum Next {
 }
 
 /// The one list of what this program does itself. The rest is refused by its name, or goes to MKTG_REST.
-const HERE: [str; 44] = ["accounts", "ad", "aeo", "brand", "browser", "catalog", "cleanup", "cmo", "compete", "context", "doctor", "email", "grow", "index", "init", "leads", "lint", "list", "media", "notebook", "outbox", "plan", "publish", "release", "rex-plugin", "route", "run", "schema", "scorecard", "seo", "setup", "setup-rex", "ship-check", "show", "skill", "start", "status", "studio", "teardown", "tool", "transcribe", "update", "verify", "voice"]
+const HERE: [str; 45] = ["accounts", "ad", "aeo", "brand", "browser", "catalog", "cleanup", "cmo", "community", "compete", "context", "doctor", "email", "grow", "index", "init", "leads", "lint", "list", "media", "notebook", "outbox", "plan", "publish", "release", "rex-plugin", "route", "run", "schema", "scorecard", "seo", "setup", "setup-rex", "ship-check", "show", "skill", "start", "status", "studio", "teardown", "tool", "transcribe", "update", "verify", "voice"]
 
 priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server.table.Inside, Connecting, core.page_check.Scripts, core.calls.Calls, ground.p256.Signing, mktg.cmo.Computer, ground.names.Names, std.sys.Dns } fails { core.Refusal } {
     match name {
@@ -75,6 +75,7 @@ priv fn command(name: str, c: mktg.call.Call) -> mktg.output.Done needs { server
         "doctor" => mktg.doctor.run(c)?
         "index" => mktg.index.run(c)?
         "catalog" => mktg.catalog.run(c)?
+        "community" => mktg.community.run(c)?
         "compete" => mktg.compete.run(c)?
         "verify" => mktg.verify.run(c)?
         "ship-check" => mktg.ship_check.run(c)?

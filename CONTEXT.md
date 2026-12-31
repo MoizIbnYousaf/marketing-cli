@@ -126,6 +126,8 @@ mktg brand research check <slug> --strict --json
 mktg brand research blind-review-packet <slug> --json   # strips conclusion for unbiased review
 mktg lint campaign marketing/calendar.json --json        # local report with profile and date checks
 mktg lint copy <file...> --json                         # structural anti-slop & blacklist lint
+mktg community list --for window-manager --json         # seeded Reddit and HN places, ranked, with source URLs
+mktg community check draft.md --to r/MacOS --at 2027-01-02T12:00:00Z --json  # local pre-post check; nothing is posted
 ```
 
 ### Campaign Email Studio (no sending)
