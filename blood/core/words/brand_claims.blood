@@ -1,0 +1,67 @@
+/// What this brand may not say, what it no longer says, and what it must say: `brand/claims.md`.
+/// The market Claims Blacklist stays in `brand/landscape.md`. This file is the brand's own wording.
+namespace core.brand_claims
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Row {
+    pub phrase: str
+    pub why: str
+    pub replacement: str
+    /// Required rows only: empty means every piece of copy. Otherwise the phrase is needed when this trigger is there.
+    pub when: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct Book {
+    pub banned: Vec<Row> = []
+    pub retired: Vec<Row> = []
+    pub required: Vec<Row> = []
+}
+
+pub fn Book.count(b: Book) -> u64 { b.banned.len() + b.retired.len() + b.required.len() }
+
+/// The file of the project, or an empty book when it is not there.
+pub fn read(root: str) -> Book needs { std.sys.Fs } fails { core.Refusal } {
+    parse(core.project.read_text(root, "brand/claims.md")? ?? "")
+}
+
+pub fn parse(text: str) -> Book {
+    Book { banned: table(text, "Banned"), retired: table(text, "Retired"), required: table(text, "Required") }
+}
+
+/// Lower case, and every run of space as one space, so a line break in OCR still matches.
+pub fn flat(text: str) -> str needs { ground.text.Icu } {
+    ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.text.lower(text), { _ => " " }))
+}
+
+pub fn holds(text: str, phrase: str) -> bool needs { ground.text.Icu } {
+    let want = flat(phrase)
+    want != "" && flat(text).contains(want)
+}
+
+priv fn table(text: str, heading: str) -> Vec<Row> {
+    let section = ground.rx.of("## ${heading}\n([\\s\\S]*?)(?=\n## |\n*$)", "")
+    let .Some(found) = section.first(text, 0) else { return [] }
+    let out: Vec<Row> = []
+    let rows: u64 = 0
+    for line in found.text(text, 1).split("\n") {
+        if !ground.text.trim(line).starts_with("|") { continue }
+        rows += 1
+        if rows <= 2 { continue }
+        let parts: Vec<str> = line.split("|")
+        // The first and last pieces sit outside the pipes.
+        if parts.len() < 3 { continue }
+        let phrase = ground.text.trim(parts[1])
+        if phrase == "" || phrase.starts_with("<!--") { continue }
+        let head = std.text.ascii_lower_str(phrase)
+        if head is "phrase" | "claim" | "wrong claim" { continue }
+        out.push(Row {
+            phrase: phrase.clone()
+            why: if parts.len() > 2 { ground.text.trim(parts[2]) } else { "" }
+            replacement: if parts.len() > 3 { ground.text.trim(parts[3]) } else { "" }
+            when: if heading == "Required" && parts.len() > 4 { ground.text.trim(parts[4]) } else { "" }
+        })
+    }
+    out
+}

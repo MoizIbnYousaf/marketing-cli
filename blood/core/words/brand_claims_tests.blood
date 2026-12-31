@@ -1,0 +1,47 @@
+namespace core.brand_claims
+
+const PAGE: str = """
+# Brand claims
+
+## Banned
+| Phrase | Why | Say instead |
+|---|---|---|
+| Make your Mac yours | Too close to BetterTouchTool | Make RiceApple yours |
+| <!-- example --> | x | y |
+|  | empty | skip |
+
+## Retired
+| Claim | Why | Say instead |
+|---|---|---|
+| free beta | Pricing changed | free for a month, then $5/month |
+| waitlist | Pricing changed | free for a month, then $5/month |
+
+## Required
+| Phrase | Why | Say instead | When |
+|---|---|---|---|
+| Results not typical | Needed with a result | Results not typical | saved |
+| Music: | Credit the track | Music: | |
+"""
+
+test "the three tables of brand/claims.md, without their heads and examples" {
+    let book = parse(PAGE)
+    assert [r.phrase.clone() for r in book.banned] == ["Make your Mac yours"]
+    assert book.banned[0].why == "Too close to BetterTouchTool" && book.banned[0].replacement == "Make RiceApple yours"
+    assert [r.phrase.clone() for r in book.retired] == ["free beta", "waitlist"]
+    assert book.retired[0].replacement == "free for a month, then $5/month"
+    assert book.required.len() == 2 && book.required[0].when == "saved" && book.required[1].when == ""
+    assert book.count() == 5
+}
+
+test "a missing file is an empty book, and a line break still matches" {
+    provide { ground.text.Icu, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("claims")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert read(tmp.path())?.count() == 0
+        ground.files.make_folder("${tmp.path()}/brand", 0o777)?
+        ground.files.write_whole("${tmp.path()}/brand/claims.md", PAGE)?
+        assert read(tmp.path())?.banned[0].phrase == "Make your Mac yours"
+        assert holds("Make your Mac\nyours today", "Make your Mac yours")
+        assert !holds("Make your Mac truly yours", "Make your Mac yours")
+    }
+}

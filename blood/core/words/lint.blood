@@ -7,6 +7,9 @@ pub enum Rule {
     EmDash
     UnresolvedMarkers
     ClaimsBlacklist
+    BannedPhrase
+    RetiredClaim
+    MissingRequired
     RuledOutWord
     UnsupportedClaim
     UnattributedNumericClaims
@@ -27,7 +30,18 @@ pub fn Rule.stops(r: Rule) -> bool { r != .StockPhrase }
 pub fn Rule.name(r: Rule) -> str { std.json.encode(r).replace("\"", "") }
 
 @derive(std.Eq, std.Json, std.Show)
-pub struct Issue { pub file: str, pub line: u64, pub rule: Rule, pub severity: Severity, pub message: str, pub snippet: str }
+@std.Json(rename_all: "camelCase")
+pub struct Issue {
+    pub file: str, pub line: u64, pub rule: Rule, pub severity: Severity, pub message: str, pub snippet: str
+    @std.Json(omit_empty) pub phrase: Option<str> = .None
+    @std.Json(omit_empty) pub replacement: Option<str> = .None
+    @std.Json(omit_empty) pub location: Option<str> = .None
+    @std.Json(omit_empty) pub timestamp: Option<f64> = .None
+}
+
+/// One hit of what the brand or the market rules out.
+@derive(std.Eq, std.Show)
+pub struct Hit { pub rule: Rule, pub message: str, pub phrase: str, pub replacement: str }
 
 pub struct Options { pub strict: bool = false, pub status: Option<str> = .None }
 
@@ -50,28 +64,64 @@ pub fn blacklist(landscape: str) -> Vec<Vec<str>> {
     out
 }
 
-/// What no copy may say: claims that `brand/landscape.md` calls wrong, and words that the owner ruled out.
-pub struct Forbidden { priv claims: Vec<(str, str)>, priv words: Vec<(str, ground.rx.Pattern)> }
+/// What no copy may say: claims that `brand/landscape.md` calls wrong, words that the owner ruled out,
+/// and the brand's own banned, retired and required wording in `brand/claims.md`.
+pub struct Forbidden {
+    priv claims: Vec<(str, str)>, priv words: Vec<(str, ground.rx.Pattern)>
+    priv banned: Vec<core.brand_claims.Row>, priv retired: Vec<core.brand_claims.Row>, priv required: Vec<core.brand_claims.Row>
+}
 
 pub fn forbid(claims: [str], words: [str]) -> Forbidden needs { ground.text.Icu } {
-    Forbidden { claims: [(c.clone(), ground.text.lower(c)) for c in claims], words: [(w.clone(), core.edges.finder(w)) for w in words] }
+    Forbidden { claims: [(c.clone(), ground.text.lower(c)) for c in claims], words: [(w.clone(), core.edges.finder(w)) for w in words], banned: [], retired: [], required: [] }
+}
+
+pub fn Forbidden.with_brand(f: Forbidden, book: core.brand_claims.Book) -> Forbidden {
+    Forbidden { claims: f.claims.clone(), words: f.words.clone(), banned: book.banned.clone(), retired: book.retired.clone(), required: book.required.clone() }
 }
 
 /// What the project at `root` rules out. Read before every check of copy.
 pub fn forbidden(root: str) -> Forbidden needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
     let words = core.project.never_say(root)?
     let claims: Vec<str> = [row[0].clone() for row in blacklist(core.project.read_text(root, "brand/landscape.md")? ?? "")]
-    forbid(claims, words)
+    let base = forbid(claims, words)
+    base.with_brand(core.brand_claims.read(root)?)
+}
+/// What a text says of it, and why it may not. Required wording is checked on the whole text, not line by line.
+pub fn Forbidden.hits(f: Forbidden, text: str) -> Vec<Hit> needs { ground.text.Icu } {
+    let out: Vec<Hit> = []
+    let small = if f.claims.is_empty() { "" } else { ground.text.lower(text) }
+    for (claim, lower) in f.claims {
+        if small.contains(lower) { out.push(Hit { rule: .ClaimsBlacklist, message: "Matches Claims Blacklist entry: \"$claim\"", phrase: claim.clone(), replacement: "" }) }
+    }
+    for row in f.banned { if core.brand_claims.holds(text, row.phrase) { out.push(hit(.BannedPhrase, row, "Banned phrase")) } }
+    for row in f.retired { if core.brand_claims.holds(text, row.phrase) { out.push(hit(.RetiredClaim, row, "Retired claim")) } }
+    for (word, there) in f.words { if there.test(text) { out.push(Hit { rule: .RuledOutWord, message: "says \"$word\", which the owner ruled out. Reword it, or ask them", phrase: word.clone(), replacement: "" }) } }
+    out
+}
+pub fn Forbidden.missing(f: Forbidden, text: str) -> Vec<Hit> needs { ground.text.Icu } {
+    let out: Vec<Hit> = []
+    for row in f.required {
+        if row.when != "" && !core.brand_claims.holds(text, row.when) { continue }
+        if !core.brand_claims.holds(text, row.phrase) { out.push(hit(.MissingRequired, row, "Required wording is missing")) }
+    }
+    out
+}
+pub fn Forbidden.against(f: Forbidden, text: str) -> Vec<Hit> needs { ground.text.Icu } {
+    let out = f.hits(text)
+    for h in f.missing(text) { out.push(h.clone()) }
+    out
 }
 /// What a text says of it, and why it may not.
 pub fn Forbidden.in_text(f: Forbidden, text: str) -> Vec<(Rule, str)> needs { ground.text.Icu } {
-    let out: Vec<(Rule, str)> = []
-    let small = if f.claims.is_empty() { "" } else { ground.text.lower(text) }
-    for (claim, lower) in f.claims { if small.contains(lower) { out.push((Rule.ClaimsBlacklist, "Matches Claims Blacklist entry: \"$claim\"")) } }
-    for (word, there) in f.words { if there.test(text) { out.push((Rule.RuledOutWord, "says \"$word\", which the owner ruled out. Reword it, or ask them")) } }
-    out
+    [(h.rule, h.message.clone()) for h in f.against(text)]
 }
-pub fn Forbidden.count(f: Forbidden) -> u64 { f.claims.len() + f.words.len() }
+pub fn Forbidden.count(f: Forbidden) -> u64 { f.claims.len() + f.words.len() + f.banned.len() + f.retired.len() + f.required.len() }
+
+priv fn hit(rule: Rule, row: core.brand_claims.Row, lead: str) -> Hit {
+    let why = if row.why == "" { "" } else { ": ${row.why}" }
+    let instead = if row.replacement == "" { "" } else { ". Say instead: ${row.replacement}" }
+    Hit { rule, message: "$lead \"${row.phrase}\"$why$instead", phrase: row.phrase.clone(), replacement: row.replacement.clone() }
+}
 
 /// The patterns of all the rules, made once for a run.
 pub struct Rules {
@@ -102,7 +152,15 @@ pub fn rules() -> Rules {
 priv struct Page { file: str, line: u64 = 0, shown: str = "", said: Vec<Issue> = [], sentences: Sentences }
 
 priv fn Page.say(mut p: Page, rule: Rule, severity: Severity, message: str, about: str) {
-    p.said.push(Issue { file: p.file.clone(), line: p.line, rule, severity, message: message.clone(), snippet: ground.text.first_units(about, 120) })
+    p.said.push(Issue { file: p.file.clone(), line: p.line, rule, severity, message: message.clone(), snippet: ground.text.first_units(about, 120), phrase: .None, replacement: .None, location: .None, timestamp: .None })
+}
+priv fn Page.hit(mut p: Page, h: Hit, about: str) {
+    p.said.push(Issue {
+        file: p.file.clone(), line: p.line, rule: h.rule, severity: .Error, message: h.message.clone(), snippet: ground.text.first_units(about, 120)
+        phrase: if h.phrase == "" { .None } else { .Some(h.phrase.clone()) }
+        replacement: if h.replacement == "" { .None } else { .Some(h.replacement.clone()) }
+        location: .None, timestamp: .None
+    })
 }
 
 pub fn Rules.check(r: Rules, file: str, text: str, forbidden: Forbidden, options: Options) -> Vec<Issue>
@@ -125,6 +183,9 @@ pub fn Rules.check(r: Rules, file: str, text: str, forbidden: Forbidden, options
         r.proof(mut page, line)
         r.repeats(mut page)
     }
+    page.line = 1
+    page.shown = ""
+    for h in forbidden.missing(text) { page.hit(h, h.phrase) }
     page.said
 }
 
@@ -138,7 +199,7 @@ priv fn Rules.words(r: Rules, mut page: Page, line: str, sharp: Severity, forbid
         if !markers.contains(marker) { markers.push(marker) }
     }
     if markers.len() > 0 { page.say(.UnresolvedMarkers, sharp, "Unresolved marker(s): ${std.text.join(markers, ", ")}", shown) }
-    for (rule, why) in forbidden.in_text(line) { page.say(rule, .Error, why, shown) }
+    for h in forbidden.hits(line) { page.hit(h, shown) }
 }
 
 /// Claims without their source, and words that say nothing.

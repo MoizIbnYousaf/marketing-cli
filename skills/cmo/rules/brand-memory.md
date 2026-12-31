@@ -26,7 +26,7 @@
 | `assets.md` | append-only | never stale | None (dedupe log of shipped assets). |
 | `learnings.md` | append-only | never stale | None (informs future routing via `learning-loop.md`). |
 
-Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated).
+Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated). Companion claims: `brand/claims.md` (banned phrases, retired claims, required wording). `mktg lint copy` and `mktg lint media` read it.
 
 ## Readiness Ladders (Never Block at L0)
 

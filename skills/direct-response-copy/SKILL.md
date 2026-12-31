@@ -133,7 +133,7 @@ Taking out "seamless" and "unlock" is the small part. Text sounds like a machine
 
 ## Check it
 
-1. `mktg lint copy <file> --json`. It stops at long dashes and at a count or a result without a source. In a Markdown draft the source goes in an HTML comment at the end of the line, with the file or address it comes from (`orders.csv, 2 March`), where no reader sees it. With `--strict` it stops at each `[NEED]` that is left, too: run that before anything goes out.
+1. `mktg lint copy <file> --json`. It stops at long dashes, at a count or a result without a source, and at banned or retired wording in `brand/claims.md`. In a Markdown draft the source goes in an HTML comment at the end of the line, with the file or address it comes from (`orders.csv, 2 March`), where no reader sees it. With `--strict` it stops at each `[NEED]` that is left, too: run that before anything goes out.
 2. Go down the text with your list of facts. A claim that is not on it goes out.
 3. Read only the headlines and the buttons. Do they tell the whole story?
 4. Put a competitor's name in. When it still works, it is not finished.

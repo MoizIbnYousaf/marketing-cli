@@ -41,6 +41,7 @@ LLMs are blind past training cutoff. Before asserting anything about competitors
 | Rate limit (Postiz 429, hourly cap) | HTTP 429 + `Retry-After` | Report exact sent/waiting counts + reset time; route waiting items to `direct` where the account is connected, then Typefully, rest to `file`; preserve sent-markers for resume, and leave out of the re-run what went another way. |
 | Sent-marker / unconfirmed | `status: "skipped"` or `"Unconfirmed"` | Never auto-clear or re-send blindly. Show file/draft ID and let user check provider. |
 | Claims Blacklist hit | `mktg brand claims` / `mktg lint copy` | Refuse blacklisted claim; show approved alternative. |
+| Banned or retired brand wording | `brand/claims.md` / `mktg lint copy` / `mktg lint media` | Refuse the phrase; use the replacement from the table. Check covers and films too. |
 | Gate 3/4 fail | `content-reviewer` / `seo-analyst` < 8/10 | Loop back with exact Before/After fixes. |
 | Corrupt state file | JSON parse error | Back up `.bak` (except Postiz sent-marker: stop, exit 4, preserve!). |
 | Tool missing (`ffmpeg`, etc.) | `mktg doctor --json` | Show exact install command; never auto-install system tools. |

@@ -34,3 +34,4 @@ Design platform-native static graphics, quote cards, announcements, and carousel
 - [ ] Brand colors, real fonts, and exact logo clear space from `brand/creative-kit.md`.
 - [ ] Zero clipped descenders, broken glyphs, or AI-garbled text.
 - [ ] Claims checked against `brand/landscape.md` (`## Claims Blacklist`) / `mktg brand claims`.
+- [ ] On-screen text checked with `mktg lint media <file> --json` against `brand/claims.md`.

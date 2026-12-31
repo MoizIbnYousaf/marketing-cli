@@ -1,4 +1,4 @@
-/// `mktg lint copy <file...>`: the rules are [[core.lint]].
+/// `mktg lint copy <file...>`, `mktg lint campaign` and `mktg lint media`: the rules are [[core.lint]] and [[core.ocr]].
 namespace mktg.lint
 
 @derive(std.Json)
@@ -12,11 +12,40 @@ struct Report {
     issues: Vec<core.lint.Issue>
 }
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct MediaReport {
+    ok: bool
+    ocr: str
+    files_checked: Vec<str>
+    claims_checked: u64
+    error_count: u64
+    warning_count: u64
+    issues: Vec<MediaIssue>
+    warnings: Vec<str>
+    dry_run: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct MediaIssue {
+    file: str
+    location: str
+    @std.Json(omit_empty) timestamp: Option<f64> = .None
+    phrase: str
+    @std.Json(omit_empty) replacement: Option<str> = .None
+    rule: str
+    severity: core.lint.Severity
+    message: str
+    snippet: str
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, core.ocr.Tools, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
     match c.words.get_cloned(0) ?? "" {
         "copy" => copy(c)?
         "campaign" => campaign(c)?
-        _ => fail core.invalid("Usage: mktg lint <copy|campaign> <file...> [--strict] [--input <json>] [--json]", [])
+        "media" => media(c)?
+        _ => fail core.invalid("Usage: mktg lint <copy|campaign|media> <file...> [--strict] [--input <json>] [--json]", [])
     }
 }
 
@@ -50,16 +79,73 @@ priv fn copy(c: mktg.call.Call) -> mktg.output.Done needs { core.Stock, ground.t
     .{ json: std.json.encode(report) }
 }
 
+priv fn media(c: mktg.call.Call) -> mktg.output.Done needs { core.ocr.Tools, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let forbidden = core.lint.forbidden(c.shared.cwd)?
+    let files = c.rest()
+    if files.len() == 0 { fail core.invalid("Missing file path(s) for 'mktg lint media'", ["Usage: mktg lint media <file...> [--count 12] [--strict] [--json]"]) }
+    let count = frames(c)?
+    let ocr = if core.ocr.available() { "tesseract" } else { "unavailable" }
+    let report = MediaReport { ok: true, ocr: ocr.clone(), files_checked: [], claims_checked: forbidden.count(), error_count: 0, warning_count: 0, issues: [], warnings: [], dry_run: c.shared.dry }
+    if ocr == "unavailable" {
+        report.warnings.push("tesseract is not installed, so on-screen text was not read. Copy lint still checks brand/claims.md.")
+        if c.has("--strict") { fail core.missing("tesseract", ["Install Tesseract OCR, on a Mac with: brew install tesseract", "Without --strict, lint media reports that OCR was skipped"]) }
+    }
+    for file in files {
+        let path = at(c.shared.cwd, file)?
+        if !core.disk.is_file(path) { fail core.not_found("file: $file", ["Give its path from this folder, or a full one"]) }
+        if core.ocr.kind(path) == "" { fail core.invalid("'$file' is not a picture or a film that lint media can read", ["Use png, jpg, jpeg, webp, gif, tif, mp4, mov, mkv, webm or avi"]) }
+        report.files_checked.push(file.clone())
+        if c.shared.dry || ocr == "unavailable" { continue }
+        let seen = core.ocr.read(path, file, count)?
+        let whole: Vec<str> = []
+        for shot in seen {
+            whole.push(shot.text.clone())
+            for h in forbidden.hits(shot.text) { report.issues.push(issue(file, shot, h)) }
+        }
+        let joined = std.text.join(whole, "\n")
+        let last = if seen.len() > 0 { seen[seen.len() - 1].clone() } else { core.ocr.Seen { file: file.clone(), location: "image", timestamp: .None, text: "" } }
+        for h in forbidden.missing(joined) { report.issues.push(issue(file, last, h)) }
+    }
+    for i in report.issues { if i.severity == .Error { report.error_count += 1 } else { report.warning_count += 1 } }
+    report.ok = report.error_count == 0
+    if report.error_count > 0 {
+        let all: Vec<str> = []
+        for i in report.issues { all.push("${i.file} ${i.location} [${i.rule}] ${i.message}") }
+        fail core.Refusal { code: "LINT_FAILED", exit: 1, message: "Media lint failed with ${report.error_count} error(s) and ${report.warning_count} warning(s)", fixes: all }
+    }
+    .{ json: std.json.encode(report) }
+}
+
+priv fn issue(file: str, shot: core.ocr.Seen, h: core.lint.Hit) -> MediaIssue {
+    MediaIssue {
+        file: file.clone(), location: shot.location.clone(), timestamp: shot.timestamp, phrase: h.phrase.clone()
+        replacement: if h.replacement == "" { .None } else { .Some(h.replacement.clone()) }
+        rule: h.rule.name(), severity: .Error, message: h.message.clone(), snippet: ground.text.first_units(shot.text, 120)
+    }
+}
+
+priv fn frames(c: mktg.call.Call) -> u64 fails { core.Refusal } {
+    if !c.has("--count") { return 12 }
+    let text = ground.text.trim(c.text("--count") ?? "")
+    let n = ground.text.count(text) ?? fail core.invalid("Use a whole number for --count, from 1 to 24.", [])
+    if n < 1 || n > 24 { fail core.invalid("Use a whole number for --count, from 1 to 24.", []) }
+    n
+}
+
 priv fn field(v: std.json.Value, name: str) -> Option<str> { if v.get_view(name) is .Some(t) { t.as_str() } else { .None } }
 
 /// A full path may lead anywhere: the person or their agent typed it, and it is only read.
 priv fn read(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
     core.say.refuse_control(file, "file")?
-    let path = if file.starts_with("/") { std.path.normalize(file) } else {
-        ground.inside.path(cwd, file) catch { ground.inside.Outside { why } => fail core.invalid("Invalid path '$file': $why", []) }
-    }
+    let path = at(cwd, file)?
     let text = ground.files.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(file, core.disk.why(kind)) }
     text ?? fail core.not_found("file: $file", ["Give its path from this folder, or a full one"])
+}
+priv fn at(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(file, "file")?
+    if file.starts_with("/") { std.path.normalize(file) } else {
+        ground.inside.path(cwd, file) catch { ground.inside.Outside { why } => fail core.invalid("Invalid path '$file': $why", []) }
+    }
 }
 
 const LARGEST_CALENDAR: u64 = 65_536

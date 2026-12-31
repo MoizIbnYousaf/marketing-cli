@@ -125,7 +125,8 @@ mktg brand research init <slug> --question "..." --depth full --json
 mktg brand research check <slug> --strict --json
 mktg brand research blind-review-packet <slug> --json   # strips conclusion for unbiased review
 mktg lint campaign marketing/calendar.json --json        # local report with profile and date checks
-mktg lint copy <file...> --json                         # structural anti-slop & blacklist lint
+mktg lint copy <file...> --json                         # structural anti-slop, Claims Blacklist, and brand/claims.md
+mktg lint media <file...> --json                        # banned on-screen text in pictures and films, with timestamps
 ```
 
 ### Campaign Email Studio (no sending)
@@ -231,4 +232,4 @@ mktg tool --list --json                     # list 12 standalone MIT CLIs in too
 
 ## Brand Files (Contract in `brand/SCHEMA.md`)
 
-All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).
+All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companions: `cmo-preferences.md` (90d), `claims.md` (banned phrases, retired claims, required wording).
