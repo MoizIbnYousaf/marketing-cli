@@ -1,0 +1,85 @@
+namespace core.inventory
+
+priv fn open_shop(root: str) needs { ground.db.Db, ground.cmem.CMemory, core.tables.Steps } fails { core.Refusal } {
+    core.tables.bring_up()?
+}
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("core/inventory/$name")?
+}
+
+test "normalized import ranks by bookmarks per impression and leaves unknown unknown" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let posts = parse("x", fixture("normalized.json")?, "json")?
+            assert posts.len() == 4
+            assert posts[3].impressions is .None && posts[3].bookmarks is .None
+            let saved = import_posts("x", "file", "2026-12-31T12:00:00Z", posts, false)?
+            assert saved.imported == 4
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_metrics WHERE metric = 'impressions'", [])?.int(0, "n") == 3
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_metrics WHERE post_id = (SELECT id FROM inventory_posts WHERE remote_id = '1004') AND metric = 'impressions'", [])?.int(0, "n") == 0
+            assert core.sql.rows("SELECT value FROM inventory_metrics WHERE metric = 'bookmarks' AND post_id = (SELECT id FROM inventory_posts WHERE remote_id = '1003')", [])?.real(0, "value") == 0.0
+
+            let report = report(.Some("x"), .None, .Some("bookmarks-per-impression"))?
+            assert report.posts.len() == 4
+            assert report.posts[0].remote_id == "1001" && report.posts[0].rate is .Some(r) && r > 0.008 && r < 0.0082
+            assert report.posts[1].remote_id == "1002" && report.posts[1].rate is .Some(r) && r > 0.0073 && r < 0.0075
+            assert report.posts[2].remote_id == "1003" && report.posts[2].rate == .Some(0.0)
+            assert report.posts[3].remote_id == "1004" && report.posts[3].rate is .None
+            assert report.posts[3].metrics.impressions is .None && report.posts[3].metrics.bookmarks is .None
+            assert report.unknown == 1
+        }
+    }
+}
+
+test "an X archive leaves impressions unknown, and a dry run writes nothing" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-archive")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let posts = parse("x", fixture("x-archive.js")?, "json")?
+            assert posts.len() == 3 && posts[0].likes == .Some(40.0) && posts[0].impressions is .None
+            let preview = import_posts("x", "archive", "2026-12-31T12:00:00Z", posts, true)?
+            assert preview.dry_run == .Some(true)
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_posts", [])?.int(0, "n") == 0
+        }
+    }
+}
+
+test "X API JSON keeps a missing bookmark count unknown, never zero" {
+    provide { std.sys.Host } {
+        let posts = parse_api("x", ground.js.parse(fixture("x-api.json")?)?, "@riceapple")?
+        assert posts.len() == 2
+        assert posts[0].impressions == .Some(10000.0) && posts[0].bookmarks == .Some(81.0)
+        assert posts[1].impressions is .None && posts[1].bookmarks is .None && posts[1].likes == .Some(3.0)
+        assert posts[0].url == "https://x.com/riceapple/status/1001"
+    }
+}
+
+test "linking matches local files by name, and a clip already on LinkedIn is marked" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-link")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/marketing/video")?
+        for name in ["launch.mp4", "layouts.mp4", "rex.mp4", "unknown.mp4"] {
+            std.sys.Fs.write("${tmp.path()}/marketing/video/$name", std.sys.Fs.read("core/inventory/$name")?)?
+        }
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", "2026-12-31T12:00:00Z", parse("x", fixture("normalized.json")?, "json")?, false)?
+            let _ = import_posts("linkedin", "file", "2026-12-31T12:05:00Z", parse("linkedin", fixture("linkedin.json")?, "json")?, false)?
+            let linked = link_media(tmp.path(), "marketing/video", false)?
+            assert linked.matched >= 4
+            let launch = one("1001")?
+            assert launch.media[0].local_path == .Some("marketing/video/launch.mp4")
+            assert launch.media[0].sha256 is .Some(_)
+            assert launch.published_on.contains("x") && launch.published_on.contains("linkedin")
+            let rex = one("1003")?
+            assert rex.published_on == ["x"]
+        }
+    }
+}

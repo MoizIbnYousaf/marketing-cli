@@ -1,0 +1,614 @@
+/// Past posts and media, with metrics, so a clip can be ranked for reuse.
+/// Unknown stays unknown. A missing count is never stored as 0.
+namespace core.inventory
+
+pub const CHANNELS: [str; 5] = ["x", "instagram", "tiktok", "youtube", "linkedin"]
+pub const METRICS: [str; 8] = ["impressions", "views", "likes", "replies", "reposts", "bookmarks", "profile_visits", "link_clicks"]
+pub const RANKS: [str; 6] = ["bookmarks-per-impression", "impressions", "bookmarks", "likes", "views", "reposts"]
+const MOST_IMPORT: u64 = 8_000_000
+const MOST_TEXT: u64 = 8_000
+const MOST_ID: u64 = 80
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Media {
+    pub media_id: str
+    pub filename: str
+    pub sha256: Option<str>
+    pub local_path: Option<str>
+    pub kind: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Counts {
+    pub impressions: Option<f64> = .None
+    pub views: Option<f64> = .None
+    pub likes: Option<f64> = .None
+    pub replies: Option<f64> = .None
+    pub reposts: Option<f64> = .None
+    pub bookmarks: Option<f64> = .None
+    pub profile_visits: Option<f64> = .None
+    pub link_clicks: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Post {
+    pub id: i64
+    pub platform: str
+    pub remote_id: str
+    pub url: str
+    pub posted_at: str
+    pub text: str
+    pub account: str
+    pub source: str
+    pub captured_at: str
+    pub media: Vec<Media>
+    pub metrics: Counts
+    pub rate: Option<f64>
+    pub published_on: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub channel: Option<str>
+    pub since: Option<str>
+    pub rank_by: str
+    pub posts: Vec<Post>
+    pub unknown: u64
+    pub help: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Imported {
+    pub platform: str
+    pub source: str
+    pub captured_at: str
+    pub imported: u64
+    pub updated: u64
+    pub unknown_metrics: u64
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Linked {
+    pub matched: u64
+    pub unmatched: u64
+    pub files: u64
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+
+pub struct IncomingMedia {
+    pub media_id: str = ""
+    pub filename: str = ""
+    pub sha256: str = ""
+    pub kind: str = ""
+}
+
+pub struct Incoming {
+    pub remote_id: str
+    pub url: str = ""
+    pub posted_at: str = ""
+    pub text: str = ""
+    pub account: str = ""
+    pub media: Vec<IncomingMedia> = []
+    pub impressions: Option<f64> = .None
+    pub views: Option<f64> = .None
+    pub likes: Option<f64> = .None
+    pub replies: Option<f64> = .None
+    pub reposts: Option<f64> = .None
+    pub bookmarks: Option<f64> = .None
+    pub profile_visits: Option<f64> = .None
+    pub link_clicks: Option<f64> = .None
+}
+
+pub fn clean_channel(raw: str) -> str fails { core.Refusal } {
+    let name = std.text.ascii_lower_str(ground.text.trim(raw))
+    if name == "twitter" { return "x" }
+    if CHANNELS.any({ c => c == name }) { return name }
+    fail core.invalid("channel is x, instagram, tiktok, youtube or linkedin", ["mktg inventory --channel x --json"])
+}
+
+pub fn clean_rank(raw: Option<str>) -> str fails { core.Refusal } {
+    let name = std.text.ascii_lower_str(ground.text.trim(raw ?? "bookmarks-per-impression"))
+    let canon = name.replace("_", "-")
+    if RANKS.any({ r => r == canon }) { return canon }
+    fail core.invalid("rank-by is bookmarks-per-impression, impressions, bookmarks, likes, views or reposts", ["mktg inventory --rank-by bookmarks-per-impression --json"])
+}
+
+/// Read an export. X archive, X API JSON, and the shared post list all work. Other platforms take the shared list.
+pub fn parse(platform: str, text: str, kind: str) -> Vec<Incoming> fails { core.Refusal } {
+    let channel = clean_channel(platform)?
+    if text.len() > MOST_IMPORT { fail core.invalid("That file is too big for an inventory import", ["Keep it under 8 MB"]) }
+    let body = strip_archive(text)
+    if kind == "csv" { fail core.invalid("Inventory import takes JSON, an X archive, or --input", ["mktg inventory import --file marketing/posts.json --channel x --json"]) }
+    let v = ground.js.parse(body) catch { std.json.Bad { .. } => fail core.invalid("The inventory file cannot be read as JSON", ["Use an X archive tweets.js, X API JSON, or {\"posts\":[...]}"]) }
+    if channel == "x" {
+        if looks_like_archive(v) { return from_archive(v)? }
+        if v.get_view("data") is .Some(_) { return from_api(v, "") }
+    }
+    from_normalized(v, channel)?
+}
+
+pub fn parse_api(platform: str, page: std.json.Value, account: str) -> Vec<Incoming> fails { core.Refusal } {
+    let channel = clean_channel(platform)?
+    if channel != "x" { fail core.not_built("inventory import from the $channel API") }
+    from_api(page, account)
+}
+
+pub fn import_posts(platform: str, source: str, captured_at: str, posts: [Incoming], dry: bool) -> Imported needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let channel = clean_channel(platform)?
+    let at = clean_when(captured_at)?
+    let src = clean_source(source)?
+    if posts.len() == 0 { fail core.invalid("The import has no posts", ["Each post needs an id"]) }
+    core.change<Imported, core.Refusal>(dry) { mut told =>
+        let imported: u64 = 0
+        let updated: u64 = 0
+        let unknown: u64 = 0
+        for p in posts {
+            let (id, was) = upsert(channel, src, at, p)?
+            if was { updated += 1 } else { imported += 1 }
+            unknown += write_metrics(id, src, at, p)?
+            write_media(id, p)?
+            note_published(channel, p, at)?
+        }
+        told.tell(.ResultsChanged)
+        Imported { platform: channel.clone(), source: src.clone(), captured_at: at.clone(), imported, updated, unknown_metrics: unknown, dry_run: if dry { .Some(true) } else { .None } }
+    }?
+}
+
+pub fn link_media(root: str, folder: str, dry: bool) -> Linked needs { ground.db.Db, core.Live, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(folder, "--media")?
+    core.say.refuse_encoded(folder, "Use a plain path inside the project")?
+    let at = core.inside.find(root, folder) catch { core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project, such as marketing/video"]) }
+    if !core.disk.is_folder(at.full) { fail core.not_found("Folder $folder", ["mktg inventory link --media marketing/video --json"]) }
+    let files = core.disk.below(at.full)
+    core.change<Linked, core.Refusal>(dry) { mut told =>
+        let hashed: Vec<(str, str, str)> = []
+        for rel in files {
+            let path = "${at.full}/$rel"
+            let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+            hashed.push((std.path.file_name(rel) ?? rel.clone(), ground.hash.sha256(bytes), "$folder/$rel"))
+        }
+        let rows = core.sql.rows("SELECT id, post_id, media_id, filename, sha256 FROM inventory_media", [])?
+        let posts = core.sql.rows("SELECT id, remote_id FROM inventory_posts", [])?
+        let matched: u64 = 0
+        let unmatched: u64 = 0
+        for i in 0..rows.rows.len() {
+            let media_id = rows.text(i, "media_id")
+            let filename = rows.text(i, "filename")
+            let sha = rows.text(i, "sha256")
+            let post_id = rows.int(i, "post_id")
+            let remote = remote_of(posts, post_id)
+            let found = find_file(hashed, MediaWant { sha: sha.clone(), filename: filename.clone(), media_id: media_id.clone(), remote: remote.clone() })
+            if found is .Some((name, hash, path)) {
+                let _ = core.sql.run("UPDATE inventory_media SET filename = ?, sha256 = ?, local_path = ? WHERE id = ?",
+                    [.Text(if filename == "" { name.clone() } else { filename.clone() }), .Text(hash.clone()), .Text(path.clone()), .Int(rows.int(i, "id"))])?
+                let _ = core.sql.run("UPDATE inventory_published SET sha256 = ?, filename = ? WHERE remote_id = (SELECT remote_id FROM inventory_posts WHERE id = ?) AND platform = (SELECT platform FROM inventory_posts WHERE id = ?)",
+                    [.Text(hash.clone()), .Text(if filename == "" { name.clone() } else { filename.clone() }), .Int(post_id), .Int(post_id)])?
+                matched += 1
+            } else { unmatched += 1 }
+        }
+        told.tell(.ResultsChanged)
+        Linked { matched, unmatched, files: hashed.len(), dry_run: if dry { .Some(true) } else { .None } }
+    }?
+}
+
+pub fn report(channel: Option<str>, since: Option<str>, rank_by: Option<str>) -> Report needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let only: Option<str> = if channel is .Some(c) { .Some(clean_channel(c)?) } else { .None }
+    let rank = clean_rank(rank_by)?
+    let from: Option<str> = if since is .Some(s) && ground.text.trim(s) != "" { .Some(core.scorecard.since_day(.Some(s.clone()), core.days.today())?.1) } else { .None }
+    let posts = load(only, from, rank)?
+    let unknown: u64 = 0
+    for p in posts { if score(p, rank) is .None { unknown += 1 } }
+    Report {
+        channel: only, since: from, rank_by: rank, posts, unknown
+        help: [
+            "mktg inventory import --file marketing/posts.json --channel x --json"
+            "mktg inventory import --from api --channel x --dry-run --json"
+            "mktg inventory link --media marketing/video --json"
+            "mktg inventory --channel x --rank-by bookmarks-per-impression --json"
+        ]
+    }
+}
+
+pub fn one(id: str) -> Post needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    core.say.refuse_control(id, "id")?
+    let found = core.sql.rows("SELECT id FROM inventory_posts WHERE remote_id = ? OR CAST(id AS TEXT) = ? ORDER BY id LIMIT 1", [.Text(id.clone()), .Text(id.clone())])?
+    if found.rows.len() == 0 { fail core.not_found("Inventory post $id", ["mktg inventory --json"]) }
+    let all = load(.None, .None, "bookmarks-per-impression")?
+    for p in all { if p.id == found.int(0, "id") { return p.clone() } }
+    fail core.not_found("Inventory post $id", ["mktg inventory --json"])
+}
+
+// --- Parse
+
+priv fn strip_archive(text: str) -> str {
+    let trimmed = ground.text.trim(text)
+    if trimmed.starts_with("window.YTD.") {
+        let eq = trimmed.find("=") catch { NotFound { .. } => trimmed.len() }
+        if eq < trimmed.len() { return ground.text.trim(trimmed[eq + 1..trimmed.len()]) }
+    }
+    trimmed
+}
+
+priv fn looks_like_archive(v: std.json.Value) -> bool {
+    let items = if v is .List { core.shape.items(v) } else { [] }
+    items.len() > 0 && items[0].get_view("tweet") is .Some(_)
+}
+
+priv fn from_archive(v: std.json.Value) -> Vec<Incoming> fails { core.Refusal } {
+    let items = if v is .List { core.shape.items(v) } else { fail core.invalid("An X archive is a list of tweets", ["Use tweets.js from the X download"]) }
+    let out: Vec<Incoming> = []
+    for item in items {
+        let tweet = if item.get_view("tweet") is .Some(t) { t.to_owned() } else { item.clone() }
+        out.push(from_archive_tweet(tweet)?)
+    }
+    out
+}
+
+priv fn from_archive_tweet(tweet: std.json.Value) -> Incoming fails { core.Refusal } {
+    let id = first_text(core.shape.text(tweet, "id_str"), core.shape.text(tweet, "id")) ?? ""
+    if id == "" { fail core.invalid("An X archive tweet needs id_str", ["Use tweets.js from the X download"]) }
+    let media = archive_media(tweet)
+    Incoming {
+        remote_id: id.clone()
+        url: "https://x.com/i/status/$id"
+        posted_at: core.shape.said(tweet, "created_at")
+        text: first_text(core.shape.text(tweet, "full_text"), core.shape.text(tweet, "text")) ?? ""
+        media
+        likes: count_text(tweet, "favorite_count")
+        reposts: count_text(tweet, "retweet_count")
+        replies: count_text(tweet, "reply_count")
+        bookmarks: count_text(tweet, "bookmark_count")
+        impressions: first_num(count_text(tweet, "impression_count"), count_text(tweet, "impressions"))
+        views: count_text(tweet, "view_count")
+    }
+}
+
+priv fn archive_media(tweet: std.json.Value) -> Vec<IncomingMedia> {
+    let bag = if tweet.get_view("extended_entities") is .Some(e) { core.shape.list(e, "media") } else { core.shape.list(core.shape.child(tweet, "entities"), "media") }
+    let out: Vec<IncomingMedia> = []
+    for m in bag {
+        let id = first_text(core.shape.text(m, "id_str"), core.shape.text(m, "media_key")) ?? ""
+        let url = first_text(core.shape.text(m, "media_url_https"), core.shape.text(m, "media_url")) ?? ""
+        out.push(IncomingMedia { media_id: id, filename: file_of_url(url), kind: core.shape.said(m, "type") })
+    }
+    out
+}
+
+priv fn from_api(page: std.json.Value, account: str) -> Vec<Incoming> {
+    let media_by_key = api_media(page)
+    let handle = ground.text.trim(account).replace("@", "")
+    let out: Vec<Incoming> = []
+    for row in core.shape.list(page, "data") {
+        let id = core.shape.said(row, "id")
+        if id == "" { continue }
+        let metrics = core.shape.child(row, "public_metrics")
+        let keys = core.shape.texts(core.shape.child(row, "attachments"), "media_keys")
+        let media: Vec<IncomingMedia> = []
+        for key in keys {
+            let kind = media_by_key.lookup(key) ?? ""
+            media.push(IncomingMedia { media_id: key.clone(), kind })
+        }
+        let url = if handle == "" { "https://x.com/i/status/$id" } else { "https://x.com/$handle/status/$id" }
+        out.push(Incoming {
+            remote_id: id, url, posted_at: core.shape.said(row, "created_at")
+            text: first_text(core.shape.text(core.shape.child(row, "note_tweet"), "text"), core.shape.text(row, "text")) ?? ""
+            account: if handle == "" { "" } else { "@$handle" }
+            media
+            impressions: num(metrics, "impression_count")
+            likes: num(metrics, "like_count")
+            replies: num(metrics, "reply_count")
+            reposts: first_num(num(metrics, "repost_count"), num(metrics, "retweet_count"))
+            bookmarks: num(metrics, "bookmark_count")
+        })
+    }
+    out
+}
+
+priv fn api_media(page: std.json.Value) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for m in core.shape.list(core.shape.child(page, "includes"), "media") {
+        let key = core.shape.said(m, "media_key")
+        if key != "" { out.insert(key, core.shape.said(m, "type")) }
+    }
+    out
+}
+
+priv fn from_normalized(v: std.json.Value, channel: str) -> Vec<Incoming> fails { core.Refusal } {
+    let account = core.shape.said(v, "account")
+    let rows = if v is .List { core.shape.items(v) } else if v.get_view("posts") is .Some(_) { core.shape.list(v, "posts") } else { fail core.invalid("The file has no posts", ["Use {\"platform\":\"x\",\"posts\":[...]} or an X archive"]) }
+    let out: Vec<Incoming> = []
+    for row in rows { out.push(from_row(row, channel, account)?) }
+    out
+}
+
+priv fn from_row(row: std.json.Value, channel: str, account: str) -> Incoming fails { core.Refusal } {
+    let id = first_text(core.shape.text(row, "id"), first_text(core.shape.text(row, "remoteId"), core.shape.text(row, "remote_id"))) ?? ""
+    if id == "" { fail core.invalid("Each post needs an id", ["Use id, remoteId or remote_id"]) }
+    if ground.text.units(id) > MOST_ID { fail core.invalid("A post id is longer than $MOST_ID letters", []) }
+    let metrics = if row.get_view("metrics") is .Some(m) { m.to_owned() } else { row.clone() }
+    let media: Vec<IncomingMedia> = []
+    for m in core.shape.list(row, "media") {
+        media.push(IncomingMedia {
+            media_id: first_text(core.shape.text(m, "id"), first_text(core.shape.text(m, "mediaId"), core.shape.text(m, "media_id"))) ?? ""
+            filename: first_text(core.shape.text(m, "filename"), core.shape.text(m, "name")) ?? ""
+            sha256: first_text(core.shape.text(m, "sha256"), core.shape.text(m, "hash")) ?? ""
+            kind: first_text(core.shape.text(m, "kind"), core.shape.text(m, "type")) ?? ""
+        })
+    }
+    let given_url = first_text(core.shape.text(row, "url"), core.shape.text(row, "link")) ?? ""
+    Incoming {
+        remote_id: id.clone()
+        url: if given_url != "" { given_url } else if channel == "x" { "https://x.com/i/status/$id" } else { "" }
+        posted_at: first_text(core.shape.text(row, "postedAt"), first_text(core.shape.text(row, "posted_at"), core.shape.text(row, "created_at"))) ?? ""
+        text: first_text(core.shape.text(row, "text"), core.shape.text(row, "full_text")) ?? ""
+        account: first_text(core.shape.text(row, "account"), .Some(account.clone())) ?? ""
+        media
+        impressions: first_num(num(metrics, "impressions"), num(metrics, "impression_count"))
+        views: first_num(num(metrics, "views"), num(metrics, "view_count"))
+        likes: first_num(num(metrics, "likes"), first_num(num(metrics, "like_count"), num(metrics, "favorite_count")))
+        replies: first_num(num(metrics, "replies"), first_num(num(metrics, "comments"), num(metrics, "reply_count")))
+        reposts: first_num(num(metrics, "reposts"), first_num(num(metrics, "shares"), first_num(num(metrics, "repost_count"), num(metrics, "retweet_count"))))
+        bookmarks: first_num(num(metrics, "bookmarks"), first_num(num(metrics, "saves"), num(metrics, "bookmark_count")))
+        profile_visits: first_num(num(metrics, "profile_visits"), num(metrics, "profileVisits"))
+        link_clicks: first_num(num(metrics, "link_clicks"), num(metrics, "linkClicks"))
+    }
+}
+
+// --- Store
+
+priv fn upsert(platform: str, source: str, at: str, p: Incoming) -> (i64, bool) needs { ground.db.Db } fails { core.Refusal } {
+    core.say.refuse_control(p.remote_id, "id")?
+    core.say.refuse_control(p.url, "url")?
+    let text = if ground.text.units(p.text) > MOST_TEXT { ground.text.first_units(p.text, MOST_TEXT) } else { p.text.clone() }
+    let found = core.sql.rows("SELECT id FROM inventory_posts WHERE platform = ? AND remote_id = ?", [.Text(platform.clone()), .Text(p.remote_id.clone())])?
+    if found.rows.len() > 0 {
+        let id = found.int(0, "id")
+        let _ = core.sql.run("UPDATE inventory_posts SET url = ?, posted_at = ?, text = ?, account = ?, source = ?, captured_at = ? WHERE id = ?",
+            [.Text(p.url.clone()), .Text(p.posted_at.clone()), .Text(text), .Text(p.account.clone()), .Text(source.clone()), .Text(at.clone()), .Int(id)])?
+        return (id, true)
+    }
+    let _ = core.sql.run("INSERT INTO inventory_posts (platform, remote_id, url, posted_at, text, account, source, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [.Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(p.posted_at.clone()), .Text(text), .Text(p.account.clone()), .Text(source.clone()), .Text(at.clone())])?
+    let id = core.sql.rows("SELECT id FROM inventory_posts WHERE platform = ? AND remote_id = ?", [.Text(platform.clone()), .Text(p.remote_id.clone())])?.int(0, "id")
+    (id, false)
+}
+
+priv fn write_metrics(id: i64, source: str, at: str, p: Incoming) -> u64 needs { ground.db.Db } fails { core.Refusal } {
+    let unknown: u64 = 0
+    for (metric, value) in pairs(p) {
+        if value is .Some(n) {
+            if n < 0.0 { fail core.invalid("$metric cannot be below 0", ["Leave it out when nobody counted it"]) }
+            let _ = core.sql.run("INSERT INTO inventory_metrics (post_id, metric, value, captured_at, source) VALUES (?, ?, ?, ?, ?)",
+                [.Int(id), .Text(metric.clone()), .Real(n), .Text(at.clone()), .Text(source.clone())])?
+        } else { unknown += 1 }
+    }
+    unknown
+}
+
+priv fn write_media(id: i64, p: Incoming) -> () needs { ground.db.Db } fails { core.Refusal } {
+    let _ = core.sql.run("DELETE FROM inventory_media WHERE post_id = ?", [.Int(id)])?
+    for m in p.media {
+        core.say.refuse_control(m.filename, "filename")?
+        let _ = core.sql.run("INSERT INTO inventory_media (post_id, media_id, filename, sha256, kind) VALUES (?, ?, ?, ?, ?)",
+            [.Int(id), .Text(m.media_id.clone()), .Text(m.filename.clone()), .Text(m.sha256.clone()), .Text(m.kind.clone())])?
+    }
+}
+
+priv fn note_published(platform: str, p: Incoming, at: str) -> () needs { ground.db.Db } fails { core.Refusal } {
+    if p.media.len() == 0 {
+        let _ = core.sql.run("INSERT INTO inventory_published (platform, remote_id, url, noted_at) VALUES (?, ?, ?, ?)",
+            [.Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(at.clone())])?
+        return
+    }
+    for m in p.media {
+        let _ = core.sql.run("INSERT INTO inventory_published (sha256, filename, media_id, platform, remote_id, url, noted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [.Text(m.sha256.clone()), .Text(m.filename.clone()), .Text(m.media_id.clone()), .Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(at.clone())])?
+    }
+}
+
+priv fn load(channel: Option<str>, from: Option<str>, rank: str) -> Vec<Post> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let rows = core.sql.rows("SELECT id, platform, remote_id, url, posted_at, text, account, source, captured_at FROM inventory_posts ORDER BY id", [])?
+    let media = core.sql.rows("SELECT post_id, media_id, filename, sha256, local_path, kind FROM inventory_media ORDER BY id", [])?
+    let latest = core.sql.rows(
+        "SELECT post_id, metric, value FROM (SELECT post_id, metric, value, ROW_NUMBER() OVER (PARTITION BY post_id, metric ORDER BY captured_at DESC, id DESC) AS rn FROM inventory_metrics) WHERE rn = 1",
+        []
+    )?
+    let published = core.sql.rows("SELECT sha256, filename, media_id, platform FROM inventory_published", [])?
+    let out: Vec<Post> = []
+    for i in 0..rows.rows.len() {
+        let platform = rows.text(i, "platform")
+        if channel is .Some(c) && platform != c { continue }
+        let posted = rows.text(i, "posted_at")
+        if from is .Some(day) && !in_window(posted, day) { continue }
+        let id = rows.int(i, "id")
+        let counts = counts_of(latest, id)
+        let files = media_of(media, id)
+        let rate = rate_of(counts, rank)
+        out.push(Post {
+            id, platform: platform.clone(), remote_id: rows.text(i, "remote_id"), url: rows.text(i, "url")
+            posted_at: posted, text: rows.text(i, "text"), account: rows.text(i, "account")
+            source: rows.text(i, "source"), captured_at: rows.text(i, "captured_at")
+            media: files.clone(), metrics: counts, rate, published_on: published_on(published, files, platform)
+        })
+    }
+    sort_posts(mut out, rank)
+    out
+}
+
+priv fn sort_posts(mut posts: Vec<Post>, rank: str) {
+    posts.sort_by({ a, b =>
+        let left = score(a, rank)
+        let right = score(b, rank)
+        match (left, right) {
+            (.Some(x), .Some(y)) => if x > y { .Less } else if x < y { .Greater } else { std.text.cmp(a.remote_id, b.remote_id) }
+            (.Some(_), .None) => .Less
+            (.None, .Some(_)) => .Greater
+            _ => std.text.cmp(a.remote_id, b.remote_id)
+        }
+    })
+}
+
+priv fn score(p: Post, rank: str) -> Option<f64> {
+    if rank == "bookmarks-per-impression" { p.rate } else { metric_of(p.metrics, rank) }
+}
+
+priv fn rate_of(c: Counts, rank: str) -> Option<f64> {
+    if rank != "bookmarks-per-impression" { return metric_of(c, rank) }
+    let .Some(marks) = c.bookmarks else { return .None }
+    let .Some(seen) = c.impressions else { return .None }
+    if seen <= 0.0 { return .None }
+    .Some(marks / seen)
+}
+
+priv fn metric_of(c: Counts, rank: str) -> Option<f64> {
+    match rank {
+        "impressions" => c.impressions
+        "bookmarks" => c.bookmarks
+        "likes" => c.likes
+        "views" => c.views
+        "reposts" => c.reposts
+        _ => .None
+    }
+}
+
+priv fn counts_of(latest: ground.db.Rows, id: i64) -> Counts {
+    let c = Counts {}
+    for i in 0..latest.rows.len() {
+        if latest.int(i, "post_id") != id { continue }
+        let value = latest.real(i, "value")
+        match latest.text(i, "metric") {
+            "impressions" => c.impressions = .Some(value)
+            "views" => c.views = .Some(value)
+            "likes" => c.likes = .Some(value)
+            "replies" => c.replies = .Some(value)
+            "reposts" => c.reposts = .Some(value)
+            "bookmarks" => c.bookmarks = .Some(value)
+            "profile_visits" => c.profile_visits = .Some(value)
+            "link_clicks" => c.link_clicks = .Some(value)
+            _ => ()
+        }
+    }
+    c
+}
+
+priv fn media_of(rows: ground.db.Rows, id: i64) -> Vec<Media> {
+    let out: Vec<Media> = []
+    for i in 0..rows.rows.len() {
+        if rows.int(i, "post_id") != id { continue }
+        let sha = rows.text(i, "sha256")
+        let path = rows.text(i, "local_path")
+        out.push(Media {
+            media_id: rows.text(i, "media_id"), filename: rows.text(i, "filename")
+            sha256: if sha == "" { .None } else { .Some(sha) }
+            local_path: if path == "" { .None } else { .Some(path) }
+            kind: rows.text(i, "kind")
+        })
+    }
+    out
+}
+
+priv fn published_on(rows: ground.db.Rows, media: [Media], platform: str) -> Vec<str> {
+    let out: Vec<str> = [platform.clone()]
+    for m in media {
+        for i in 0..rows.rows.len() {
+            let same_hash = m.sha256 is .Some(h) && h != "" && rows.text(i, "sha256") == h
+            let same_name = m.filename != "" && rows.text(i, "filename") == m.filename
+            let same_id = m.media_id != "" && rows.text(i, "media_id") == m.media_id
+            if !(same_hash || same_name || same_id) { continue }
+            let place = rows.text(i, "platform")
+            if !out.contains(place) { out.push(place) }
+        }
+    }
+    out.sort()
+    out
+}
+
+struct MediaWant { sha: str, filename: str, media_id: str, remote: str }
+
+priv fn find_file(files: [(str, str, str)], want: MediaWant) -> Option<(str, str, str)> {
+    if want.sha != "" {
+        for f in files { if f.1 == want.sha { return .Some(f.clone()) } }
+    }
+    if want.filename != "" {
+        for f in files { if f.0 == want.filename { return .Some(f.clone()) } }
+    }
+    for f in files {
+        if want.media_id != "" && f.0.contains(want.media_id) { return .Some(f.clone()) }
+        if want.remote != "" && f.0.contains(want.remote) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn remote_of(posts: ground.db.Rows, id: i64) -> str {
+    for i in 0..posts.rows.len() { if posts.int(i, "id") == id { return posts.text(i, "remote_id") } }
+    ""
+}
+
+priv fn in_window(posted: str, from: str) -> bool needs { std.sys.Clock } {
+    let day = day_of(posted)
+    if day == "" { return true }
+    !core.days.is_after(from, day)
+}
+
+priv fn day_of(posted: str) -> str needs { std.sys.Clock } {
+    if posted.len() >= 10 && core.days.is_day(posted[0..10]) { return posted[0..10].clone() }
+    let months: [(str, str); 12] = [("Jan", "01"), ("Feb", "02"), ("Mar", "03"), ("Apr", "04"), ("May", "05"), ("Jun", "06"), ("Jul", "07"), ("Aug", "08"), ("Sep", "09"), ("Oct", "10"), ("Nov", "11"), ("Dec", "12")]
+    let parts = posted.split(" ")
+    if parts.len() >= 6 {
+        for (name, num) in months {
+            if parts[1] == name && parts[5].len() == 4 && parts[2].len() <= 2 {
+                let day = if parts[2].len() == 1 { "0${parts[2]}" } else { parts[2].clone() }
+                return "${parts[5]}-$num-$day"
+            }
+        }
+    }
+    core.days.of(posted)
+}
+
+priv fn pairs(p: Incoming) -> [(str, Option<f64>); 8] {
+    [
+        ("impressions", p.impressions), ("views", p.views), ("likes", p.likes), ("replies", p.replies)
+        ("reposts", p.reposts), ("bookmarks", p.bookmarks), ("profile_visits", p.profile_visits), ("link_clicks", p.link_clicks)
+    ]
+}
+
+priv fn clean_source(raw: str) -> str fails { core.Refusal } {
+    let source = ground.text.trim(raw)
+    if source == "" { return "file" }
+    core.say.refuse_control(source, "source")?
+    source
+}
+
+priv fn clean_when(raw: str) -> str needs { std.sys.Clock } fails { core.Refusal } {
+    let given = ground.text.trim(raw)
+    if given == "" { return core.now() }
+    if core.days.is_day(given) { return "${given}T00:00:00Z" }
+    let at = std.time.parse_rfc3339(given) catch { std.Malformed { .. } =>
+        fail core.invalid("captured_at is not a time", ["Use 2026-01-31 or 2026-01-31T09:00:00Z"])
+    }
+    ground.dates.iso(at)
+}
+
+priv fn num(row: std.json.Value, key: str) -> Option<f64> {
+    let .Some(v) = row.get_view(key) else { return .None }
+    if v is .Null { return .None }
+    if v.as_str() is .Some(s) { return ground.text.number(s) }
+    core.shape.number(row, key)
+}
+
+priv fn count_text(row: std.json.Value, key: str) -> Option<f64> { num(row, key) }
+
+priv fn first_num(a: Option<f64>, b: Option<f64>) -> Option<f64> { if a is .Some(_) { a } else { b } }
+priv fn first_text(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(s) && s != "" { .Some(s.clone()) } else { b.clone() } }
+
+priv fn file_of_url(url: str) -> str {
+    let path = url.split("?")[0]
+    std.path.file_name(path) ?? ""
+}
