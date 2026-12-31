@@ -315,14 +315,14 @@ test "runtime_mode_check flags pre-existing runtime directory looser than 0700" 
 }
 
 test "blood_browser_check stays calm optional when missing, passes on pinned version, and warns on version mismatch" {
-    let missing = blood_browser_check_from(.{ ok: false, health: .Missing, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .None, say: "missing" })
+    let missing = blood_browser_check_from(.{ ok: false, health: .Missing, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.14", installed_version: .None, say: "missing" })
     assert missing.status == .Optional && missing.is_for_later() && missing.fix == .Some("mktg browser install")
     assert ending([core.doctor.Check { name: "skills", status: .Pass, detail: "" }, missing], false, .None) == "Ready. 0 issues to fix."
 
-    let ready = blood_browser_check_from(.{ ok: true, health: .Ready, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .Some("0.1.12"), say: "ready" })
-    assert ready.status == .Pass && !ready.is_for_later() && ready.detail.contains("v0.1.12")
+    let ready = blood_browser_check_from(.{ ok: true, health: .Ready, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.14", installed_version: .Some("0.1.14"), say: "ready" })
+    assert ready.status == .Pass && !ready.is_for_later() && ready.detail.contains("v0.1.14")
 
-    let mismatch = blood_browser_check_from(.{ ok: false, health: .VersionMismatch, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.12", installed_version: .Some("0.1.0"), say: "mismatch" })
+    let mismatch = blood_browser_check_from(.{ ok: false, health: .VersionMismatch, path: "/tmp/bb", target: .Some("macos-arm64"), pinned_version: "0.1.14", installed_version: .Some("0.1.0"), say: "mismatch" })
     assert mismatch.status == .Warn && !mismatch.is_for_later() && mismatch.detail.contains("0.1.0") && mismatch.fix == .Some("mktg browser update")
 }
 
