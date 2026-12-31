@@ -136,6 +136,7 @@ Ask one thing at a time and say what you would do. Never ask what a file or the 
 - `rules/playbooks.md`: whole recipes, such as a launch. `rules/campaign-review.md`: a campaign that already exists.
 - `rules/quality-gate.md`: checks before anything ships. `rules/sub-agents.md`: research or review by another agent.
 - `rules/publish-index.md`: where to publish, and what each status means.
+- `rules/grok-bot.md`: when the CMO is a Grok Bot on its Linux computer.
 - `rules/terminal-browser.md`: installing/upgrading `terminal-browser` and its skill, asking the user to log in, and driving signed-in tabs safely.
 - `rules/ecosystem.md`: which outside tool, and what works without it.
 - `rules/brand-memory.md`, `rules/learning-loop.md`: what each brand file holds, how results feed the next move.

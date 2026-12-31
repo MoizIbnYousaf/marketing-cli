@@ -1,6 +1,6 @@
 # marketing-cli
 
-Your complete AI Chief Marketing Officer for Claude Code, Codex, Antigravity, Cursor, and Pi. It replaces Hootsuite, social inboxes, content calendars, and paid SEO/AEO tools with 43 marketing skills, a full-pixel native Blood Studio (with a Rex 1.1 custom block and inline video engine), native Open-SEO, AEO, and Local 7-band rank grids, and a pinned Blood Browser (`v0.1.12` with daily upstream sync). Nothing goes public, is sent to anybody, or costs money without your explicit approval.
+Your complete AI Chief Marketing Officer for Claude Code, Codex, Antigravity, Cursor, Pi, and Grok Bot. It replaces Hootsuite, social inboxes, content calendars, and paid SEO/AEO tools with 43 marketing skills, a full-pixel native Blood Studio (with a Rex 1.1 custom block and inline video engine), native Open-SEO, AEO, and Local 7-band rank grids, and a pinned Blood Browser (`v0.1.12` with daily upstream sync). Nothing goes public, is sent to anybody, or costs money without your explicit approval.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/home-dark.webp">
@@ -283,9 +283,25 @@ The last column says what was really tried. Installing was. **No run of the whol
 | Pi | `pi install npm:marketing-cli` | `pi update npm:marketing-cli` | `pi remove npm:marketing-cli` | Prepared, not tried in Pi |
 | Cline | `mktg update --host cline` | `mktg update --host cline` | `mktg cleanup --host cline --uninstall --confirm` | Copying is tested. Not tried in Cline |
 | Windsurf | `mktg update --host windsurf` | `mktg update --host windsurf` | `mktg cleanup --host windsurf --uninstall --confirm` | Copying is tested. Not tried in Windsurf |
+| Grok Bot | `mktg update --host grok-bot` | `mktg update --host grok-bot` | `mktg cleanup --host grok-bot --uninstall --confirm` | Copying is tested. Not tried as a Grok Bot session |
 <!-- apps:end -->
 
-Cline and Windsurf have no plugin for skills, so `mktg update --host <app>` copies the skills there. Do that again after every update of marketing-cli. Never add the plugin and copies to one app, or it shows every skill twice. `mktg doctor` says so when it happens.
+Cline, Windsurf and Grok Bot have no plugin installer for skills, so `mktg update --host <app>` copies the skills there. Do that again after every update of marketing-cli. Never add the plugin and copies to one app, or it shows every skill twice. `mktg doctor` says so when it happens.
+
+## Grok Bot
+
+A Grok Bot can be the CMO. It works on a Debian Linux computer with a shell, files, and a browser. Official guidance: [skills and routines](https://docs.grok.com/grok-bot/skills-routines-and-automations), [how Grok Bot works](https://docs.grok.com/grok-bot/how-grok-bot-works), [approvals](https://docs.grok.com/grok-bot/approvals-security-and-privacy), [the computer](https://docs.grok.com/grok-bot/computer-and-apps), [MCP](https://docs.grok.com/grok-bot/mcp), and the [SKILL.md format](https://docs.grok.com/build/agents-window/skills) Grok uses for packaged skills.
+
+```bash
+# On the Bot's computer, after mktg is installed
+mktg update --host grok-bot
+```
+
+That copies the 43 skills, including `/cmo`, into `~/.grok/skills/`. Each skill is a folder with `SKILL.md` and the frontmatter Grok expects: `name` matching the folder, and `description` saying when to use it. The plugin manifest is `.grok-plugin/plugin.json`. Use one route, plugin or copies, never both.
+
+The Bot runs `mktg` on that Linux computer. There is no launchd, no `pbcopy`, and no GUI clipboard. Hand-offs print the words and the link (`mktg outbox open <id> --dry-run --json`). A local schedule uses cron, a `systemd --user` timer, or a Grok Bot routine that runs `mktg outbox run --timer --json`.
+
+Nothing posts without the person's yes. The Bot shows the exact copy from `NEEDS_YES` (`error.yes.leaves`), waits for the person's own words, and only then runs `--yes-by` and `--said` with those words. A Grok Bot approval card is not that yes. The full flow is in [`skills/cmo/rules/grok-bot.md`](skills/cmo/rules/grok-bot.md).
 
 For a copy-paste prompt that installs and verifies marketing-cli inside any coding agent, see [`docs/AGENT-SETUP.md`](docs/AGENT-SETUP.md) (or run `mktg setup --prompt`).
 
@@ -304,6 +320,7 @@ Each of these finds a manifest in the repository. The ones that are not in the t
 | Pi, oh-my-pi | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |
 | Copilot CLI, Droid, Qwen, MiniMax | `.claude-plugin/plugin.json` |
 | Kimi, Grok, Devin | `.kimi-plugin/plugin.json`, `.grok-plugin/plugin.json`, `.devin-plugin/plugin.json` |
+| Grok Bot | `.grok-plugin/plugin.json`, or copies in `~/.grok/skills` from `mktg update --host grok-bot` |
 | Gemini CLI | `gemini-extension.json` |
 | Any other | `plugin.json` in the root |
 

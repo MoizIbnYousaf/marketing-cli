@@ -96,6 +96,8 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 A yes is good for one go and for exactly this. When a word, a picture, an account or the time changed, the answer says what, and you ask again. Never write a yes they did not give: their words stand in `marketing/yes.json`, which they can read. What they approved in Studio, or with `mktg grow approve` on this computer, is a yes already.
 
+On a Grok Bot, show that exact copy in the chat and wait for the person's own words. An Auto Review card is not this yes. Follow `grok-bot.md`.
+
 ## Failures & Native Notes
 - Listings (`--list-integrations`, `--native-list-posts`) never write; missing account returns `accountState: "missing"`.
 - Postiz 429 (hourly cap on creates): report exact sent/waiting counts and reset time, send the waiting items with `direct` where the account is connected, then Typefully, or `file` for the rest. Re-run same manifest after reset, without the items you sent another way: sent-markers only skip what Postiz accepted.
