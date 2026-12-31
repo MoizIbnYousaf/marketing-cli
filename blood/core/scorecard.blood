@@ -9,6 +9,7 @@ const CHANNELS: [str; 5] = ["x", "instagram", "tiktok", "youtube", "linkedin"]
 const METRICS: [str; 11] = [
     "impressions", "views", "avg_watch_time", "completion", "likes", "replies", "reposts", "saves", "profile_visits", "link_clicks", "follows"
 ]
+const RANKS: [str; 5] = ["completion", "avg_watch_time", "save_rate", "impressions", "views"]
 const MOST_FORMAT: u64 = 40
 const MOST_SOURCE: u64 = 80
 const MOST_IMPORT: u64 = 1_000_000
@@ -341,13 +342,20 @@ pub fn canon(metric: str) -> str {
     }
 }
 
+/// The first metric that three posts of one named format have. When no format has that many, the
+/// first metric anybody counted, so the report still says what it looked at.
 priv fn rank_metric(posts: [Counted]) -> Option<str> {
-    for p in posts { if p.completion is .Some(_) { return .Some("completion") } }
-    for p in posts { if p.avg_watch_time is .Some(_) { return .Some("avg_watch_time") } }
-    for p in posts { if save_rate(p) is .Some(_) { return .Some("save_rate") } }
-    for p in posts { if p.impressions is .Some(_) { return .Some("impressions") } }
-    for p in posts { if p.views is .Some(_) { return .Some("views") } }
-    .None
+    let first: Option<str> = .None
+    for metric in RANKS {
+        let having: Vec<str> = [p.format.clone() for p in posts if rank_of(p, .Some(metric.clone())) is .Some(_)]
+        if having.len() == 0 { continue }
+        for name in having {
+            let same: Vec<str> = [n.clone() for n in having if n == name]
+            if name != UNTAGGED && same.len() >= ENOUGH { return .Some(metric.clone()) }
+        }
+        if first is .None { first = .Some(metric.clone()) }
+    }
+    first
 }
 
 priv fn rank_of(p: Counted, rank: Option<str>) -> Option<f64> {
@@ -377,8 +385,8 @@ priv fn rank_values(posts: [Counted], rank: Option<str>) -> Vec<f64> {
 
 priv fn row_of(name: str, posts: [Counted], rank: Option<str>, account: Option<f64>) -> FormatRow {
     let mine: Vec<Counted> = [p.clone() for p in posts if p.format == name]
-    let counted_n: u64 = 0
-    for p in mine { if rank_of(p, rank) is .Some(_) || p.impressions is .Some(_) || p.views is .Some(_) || p.saves is .Some(_) { counted_n += 1 } }
+    // Only posts with the ranking number count towards a verdict.
+    let counted_n = rank_values(mine, rank).len()
     let metrics = Metrics {
         impressions: stat_of(mine, "impressions"), views: stat_of(mine, "views"), avg_watch_time: stat_of(mine, "avg_watch_time")
         completion: stat_of(mine, "completion"), likes: stat_of(mine, "likes"), replies: stat_of(mine, "replies")
