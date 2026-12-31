@@ -362,10 +362,18 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 
 `mktg` and Marketing Studio are built as native binaries in Blood for macOS (arm64) and Linux (x86_64 and arm64), with Studio's bundled fonts included. Node.js 20.9 or newer is only needed when running the standalone `mktg tool` scripts or installing via npm. Windows is not tested. See [`docs/PACKAGING.md`](docs/PACKAGING.md) for the release archive layout.
 
+**Linux:** prebuilt binaries need glibc 2.38 or newer (Ubuntu 24.04 or Debian 13 and later) and the runtime libraries listed in [`docs/PACKAGING.md`](docs/PACKAGING.md). libjpeg and ICU are linked into the binary, so Debian 13 does not need Ubuntu's `libjpeg.so.8` or ICU 74. If `mktg --version` cannot start, `install.sh` prints the missing libraries.
+
 **Direct install (zero Node.js):**
 
 ```bash
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
+```
+
+The installer in this repository is the source of truth. If the copy at marketing-cli.com differs, use:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/install.sh | sh
 ```
 
 Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.16.2` to pin a version).
@@ -741,6 +749,8 @@ bun scripts/check-brand-io.ts            # skill reads/writes match skills-manif
 sh -n install.sh                         # universal installer parses cleanly
 sh -n blood/check.sh                     # build/check script parses cleanly
 sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly
+sh scripts/check-linux-portable.sh blood/bin/mktg  # Linux binary has no libjpeg/ICU soname deps
+sh scripts/smoke-debian13.sh blood/bin/mktg        # mktg --version inside debian:13
 node --check rex/mktg-radar rex/mktg-radar-open  # Rex launcher scripts parse cleanly
 clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm
 ```

@@ -251,6 +251,17 @@ Blood and its browser scripts:
 | `blood/server/made.blood`, `blood/server/shut.blood` | `server.js` | Sandboxed Content-Security-Policy serving for generated pages |
 | `blood/core/requests_pictures.blood`, `blood/core/posts_media.blood` | `attachment-store.js` | Content-addressed picture attachments, magic-byte sniffing, owner-only permissions, and storage cap eviction |
 
+## libjpeg-turbo and ICU (Linux static link)
+
+Linux release binaries statically link these libraries so one build runs on
+current Debian and Ubuntu without distro-specific `libjpeg` or ICU sonames.
+The archives are built from pinned upstream sources by `blood/prepare-portable-libs.sh`.
+
+- libjpeg-turbo 3.1.2: https://github.com/libjpeg-turbo/libjpeg-turbo
+  - License: BSD-style libjpeg-turbo license (IJG, Modified BSD, and zlib terms)
+- ICU 76.1: https://github.com/unicode-org/icu
+  - License: Unicode License V3 (Copyright (c) 1991-2026 Unicode, Inc.)
+
 ## blood-browser (`context-dot-dev/blood-browser`)
 
 - Source: https://github.com/context-dot-dev/blood-browser (`v0.1.12`, commit `a14972a33970b607dfe22ae0657918fe6bc9c643`)

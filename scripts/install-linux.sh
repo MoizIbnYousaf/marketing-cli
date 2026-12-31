@@ -23,7 +23,7 @@ esac
 
 check_deps() {
     missing=""
-    for tool in clang clang++ ar ld.lld wasm-ld curl pkg-config meson ninja xz sha256sum; do
+    for tool in clang clang++ ar ld.lld wasm-ld curl pkg-config meson ninja cmake make xz sha256sum; do
         command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
     done
     [ -f /usr/include/litehtml/litehtml.h ] || missing="$missing liblitehtml-dev"
@@ -35,7 +35,7 @@ check_deps() {
     if [ -n "$missing" ]; then
         echo "Missing Linux build dependencies:$missing" >&2
         echo "On Ubuntu/Debian run:" >&2
-        echo "  sudo apt-get update && sudo apt-get install -y clang lld pkg-config curl meson ninja-build xz-utils g++ liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev libwebp-dev libjpeg-dev fonts-dejavu-core ffmpeg" >&2
+        echo "  sudo apt-get update && sudo apt-get install -y clang lld pkg-config curl meson ninja-build cmake make xz-utils g++ liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev libwebp-dev libjpeg-dev fonts-dejavu-core ffmpeg" >&2
         exit 1
     fi
 }
