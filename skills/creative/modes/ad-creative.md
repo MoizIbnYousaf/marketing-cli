@@ -27,7 +27,8 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 | Platform | Aspect / Size | Safe Zone & Rules |
 |---|---|---|
 | Meta Feed | `1080x1080` (1:1), `1080x1350` (4:5) | 4:5 wins vertical mobile real estate. Headline <= 40 chars, primary above fold <= 125 chars |
-| Reels / Stories / TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
+| Reels | `1080x1920` (9:16) | Keep top 14%, bottom 35%, and right 15% free of critical text/CTAs. [Meta's Reels ads guide](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf) reserves the bottom 35% |
+| Stories / TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
 | LinkedIn Single Image | `1200x1200` (1:1), `1200x627` (1.91:1) | High-contrast B2B clarity, intro <= 150 chars above fold |
 | Google Display / PMax | `1200x628`, `1200x1200`, `960x1200` | Supply clean text-free images separately from headlines/logos |
 | Google Search RSAs | Text only | Defer to the `ads` skill (its RSA output spec) |

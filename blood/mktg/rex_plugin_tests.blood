@@ -93,7 +93,7 @@ priv fn write_mock_studio(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.
         "        sock.sendall((json.dumps(obj, separators=(',', ':')) + '\\n').encode('utf-8'))"
         "    except OSError:"
         "        sys.exit(0)"
-        "send({'type': 'ready', 'version': '0.17.0', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
+        "send({'type': 'ready', 'version': '0.17.1', 'project': project, 'page': page, 'post_id': 0, 'theme': theme, 'sidebar': sidebar})"
         "buf = b''"
         "stream_sock = None"
         "detached = 0"
