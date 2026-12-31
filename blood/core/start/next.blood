@@ -23,7 +23,7 @@ pub fn step(root: str, home: str) -> Step needs { Looks } { setup(root, home).st
 /// welcomed back. `mid`: in the middle of the talk, where words they have just read are not said twice.
 struct Talk { first: Option<str> = .None, greet: bool = false, mid: bool = false }
 
-fn next_of(k: Known, talk: Talk) -> Setup needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+fn next_of(k: Known, talk: Talk) -> Setup needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let done: Vec<StepId> = []
     let id = StepId.Cmo
     for one in ORDER { if k.is_done(one) { done.push(one) } else { id = one; break } }
@@ -208,7 +208,7 @@ priv fn Known.is_this_you(k: Known) -> core.next.Step {
 }
 
 const NO_POSTS: str = "They say tomorrow, or want no posts at all: the same command with \"choice\":\"tomorrow\" or \"none\""
-priv fn Known.first_post(k: Known, talk: Talk) -> core.next.Step needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } {
+priv fn Known.first_post(k: Known, talk: Talk) -> core.next.Step needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let write = run(.FirstPost, "agent", BRAND)
     write.example = ground.js.of(OnlyPost {})
     let .Some(post) = k.post else {

@@ -84,7 +84,7 @@ pub fn problem_at(at: core.places.Place, road: core.places.Road, d: core.sending
 // --- What is answered
 
 /// For a place that has nothing under way.
-priv fn plain(mut s: Point) -> Answer needs { std.sys.Clock, std.sys.Env } {
+priv fn plain(mut s: Point) -> Answer needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.state == .Ready && s.post is .Some(p) { s.link = core.by_hand.window(s.place.id, p.draft.text) }
     .{
         connect: .None, state: s.state, place: s.place.id.clone(), name: s.place.name.clone(), road: s.road, post: if s.post is .Some(p) { .Some(p.id.clone()) } else { .None }

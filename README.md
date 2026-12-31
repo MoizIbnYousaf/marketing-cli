@@ -507,7 +507,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 3. The yes is written to `marketing/yes.json` before the first request.
 4. `blood/core/send/` hands it to one way out: `direct` (this computer), `mktg-native` (a local queue), `postiz`, `typefully`, `resend` or `file`.
 5. `direct` puts it in the outbox, `~/.mktg/send/outbox/`, with its own copy of every picture. The post is marked `sending` before the request leaves.
-6. Each item ends as `sent`, `queued-local`, `draft-external`, `written-file`, `failed` or `skipped`. Only `sent` counts as published. One failed item makes the exit code `4`.
+6. Each item ends as `sent`, `yours`, `queued-local`, `draft-external`, `written-file`, `failed` or `skipped`. Only `sent` counts as published. `yours` is a hand-off the person still posts. One failed item makes the exit code `4`.
 
 ### How a paid question is asked
 
@@ -667,7 +667,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg init` | - | Detect project, scaffold brand/, and name the command that adds the skills to each agent app, or run it with --plugins |
 | `mktg doctor` | - | Health checks for brand files, skills in each agent app, and CLI dependencies |
 | `mktg status` | - | Where this project stands, in one snapshot: brand files, skills, services, and what to do next |
-| `mktg setup` | - | Start every Claude Code session with `mktg status`, or print the universal agent setup prompt (`--prompt`) |
+| `mktg setup` | - | Wire marketing-cli into agent apps (plugins and the Claude session hook). To set up the marketing itself, run `mktg start` |
 | `mktg setup-rex` | - | Install the unified full-pixel Marketing Studio Rex 1.1 custom block (`com.moiz.mktg.studio`) and Rex 1.0.1 fallback without modifying `init.lua` |
 | `mktg list` | - | Show available skills with install status |
 | `mktg update` | - | Show how each agent app gets the skills and the command that updates it (--host), run those commands (--plugins), check npm for a newer mktg (--check), or upgrade it (--upgrade) |

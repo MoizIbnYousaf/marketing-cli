@@ -1,0 +1,30 @@
+/// Hand-off words: paste keys follow the computer, and a missing clipboard prints the post.
+namespace core.by_hand
+
+fn tiktok() -> core.places.Place fails { core.Refusal } { core.places.of("tiktok") ?? fail core.not_found("tiktok", []) }
+fn draft() -> core.sending.Draft {
+    .{ text: "A quiet cup by the harbor.", media: [.{ path: "clip.mp4", mime: "video/mp4", bytes: 12, sha256: "abc" }], options: std.json.object().finish() }
+}
+
+test "paste instructions use this computer's chord, and never claim a copy that cannot happen" {
+    provide { std.os.Libc, std.sys.Host } {
+        let place = tiktok()?
+        let d = draft()
+        let key = paste_key()
+        assert if std.os.macos() { key == "Cmd+V" } else { key == "Ctrl+V" }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/usr/bin:/bin")])?) } {
+            let said = words(place, d, true, .Some("https://www.tiktok.com/upload"))
+            assert said.contains("paste the words with $key")
+            assert !said.contains(if std.os.macos() { "Ctrl+V" } else { "Cmd+V" })
+            if can_copy() { assert said.contains("Your post is copied.") }
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/no-clipboard-tools")])?) } {
+            if !std.os.macos() {
+                assert !can_copy()
+                let said = words(place, d, true, .Some("https://www.tiktok.com/upload"))
+                assert said.contains("could not copy") && said.contains(d.text) && !said.contains("Your post is copied.")
+                assert said.contains("Ctrl+V") && !said.contains("Cmd+V")
+            }
+        }
+    }
+}

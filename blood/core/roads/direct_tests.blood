@@ -103,6 +103,19 @@ test "what changed after the person was asked is not sent, and a time that came 
     }
 }
 
+test "a hand-off post is yours, not the old local queue" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("direct-yours")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = shop(tmp.path())?
+        provide { std.sys.Env.Fixed(no_settings()) } {
+            let done = publish("$root/home", a_run(root, [an_item("A quiet cup by the harbor.", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}")], true), .None, { _ => () })
+            assert done.results[0].status == .Yours && done.queued_local == 0 && done.published == 0
+            assert posts(root)?.len() == 1 && posts(root)?[0].state == .Yours && posts(root)?[0].platform == "x"
+        }
+    }
+}
+
 test "a time is on time for five minutes, and never as if it were another" {
     provide { std.sys.Host } { provide { std.sys.Clock.Test } {
         std.sys.Clock.TestControl.advance(std.time.seconds(1_900_000_000))

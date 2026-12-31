@@ -40,7 +40,7 @@ struct Pasted { pasted: str }
 @derive(std.Json)
 struct Said { said: str }
 
-fn Point.next(s: Point) -> core.next.Step needs { std.sys.Clock, std.sys.Env } {
+fn Point.next(s: Point) -> core.next.Step needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let (place, name) = (s.place.name.clone(), if s.account is .Some(a) { a.name.clone() } else { "" })
     match s.state {
         .Ready => if s.post is .Some(p) { person(core.by_hand.words(s.place, p.draft, s.here, s.link), "mktg outbox open ${p.id} --json") }
