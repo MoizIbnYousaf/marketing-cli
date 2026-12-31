@@ -319,7 +319,7 @@ test "only the answer to this very sign-in is taken, whatever else is asked" {
 }
 
 test "every row leads on, in every state" {
-    provide { std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+    provide { std.sys.Host, std.sys.FsSys } {
         let place = core.places.of("bluesky") ?? core.places.PLACES[0].clone()
         for state in [State.Ready, .Waiting, .Paste, .Key, .Connected, .Refused, .Expired, .WrongAccount, .NotThisPost, .NeedsPerson, .Down] { for asks in ["", "address", "code"] { for tries in 0..3 { for slow in [false, true] {
             let s = Point {
@@ -378,6 +378,25 @@ test "a browser handoff and a connected app have different instructions and life
             }
             assert Desk.see().asked == 0 && Desk.see().opened.is_empty() && Desk.see().sent.is_empty()
         }
+    }
+}
+
+test "ways for X asks for the composer hand-off, not an account connection" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, Made } {
+        let tmp = std.r#test.TempDir.with_prefix("core-way-x")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let project = "$home/shop"
+        let .Some(at) = core.places.of("x") else { assert false; return }
+        let ways = core.ways.all(home, [at.clone()], project, .None)?
+        assert ways.ways[0].road == .Window && ways.ways[0].connected.is_none()
+        assert ways.next.command == .Some("mktg publish --json") && (ways.next.say ?? "").contains("themselves")
+        assert ways.next.command != .Some("mktg accounts connect x --json")
+        let all = core.ways.all(home, core.places.PLACES.to_vec(), project, .None)?
+        assert all.ways[0].place == "x" && all.next.command == .Some("mktg publish --json")
+        let bluesky = core.places.of("bluesky") ?? fail core.not_found("bluesky", [])
+        let direct = core.ways.all(home, [bluesky], project, .None)?
+        assert direct.ways[0].road == .Direct && direct.next.command == .Some("mktg accounts connect bluesky --json")
     }
 }
 

@@ -216,9 +216,11 @@ priv fn line(road: str, t: core.roads.Told) -> str { std.json.encode(Line { adap
 priv fn shown(r: core.publishing.Report, s: mktg.call.Shared) -> str {
     let out: Vec<str> = ["", "  ${s.bold("mktg publish")} ${s.dim("${r.campaign}, ${core.say.count(r.total_items, "item", "items")}")}", "  ${if r.dry_run { s.yellow("DRY RUN") } else { s.green("LIVE") }}", ""]
     for a in r.adapters {
-        let done = a.published + a.drafts + a.queued_local + a.written_files
+        let yours: u64 = 0
+        for t in a.results { if t.status == .Yours { yours += 1 } }
+        let done = a.published + a.drafts + a.queued_local + a.written_files + yours
         let sign = if a.failed > 0 { s.red("x") } else if done > 0 { s.green("\u{2713}") } else { s.yellow("~") }
-        out.push("  $sign ${s.bold(a.adapter)}: ${a.published} sent, ${a.drafts} drafts, ${a.queued_local} queued here, ${a.written_files} files, ${a.failed} failed, ${a.items - done - a.failed} skipped")
+        out.push("  $sign ${s.bold(a.adapter)}: ${a.published} sent, ${a.drafts} drafts, ${a.queued_local} queued here, ${yours} yours, ${a.written_files} files, ${a.failed} failed, ${a.items - done - a.failed} skipped")
         let there: Vec<str> = ["${t.item}" for t in a.results if t.is_there()]
         if !there.is_empty() { out.push("    ${s.dim("Sent before, and not sent again: item ${std.text.join(there, ", ")}")}") }
         for t in a.results { out.push("    ${if t.status == .Failed { s.red("!") } else { " " }} ${core.person.flat(t.detail)}") }

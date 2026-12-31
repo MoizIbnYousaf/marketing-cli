@@ -269,7 +269,33 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
                     let setup_tty = run(["setup"], "$at/shop")
-                    assert setup_tty is .Say(p) && p.exit == 0 && !p.text.contains("Nothing written.") && p.text.contains("mktg setup-rex") && p.text.contains("mktg cmo take --as claude")
+                    assert setup_tty is .Say(p) && p.exit == 0 && !p.text.contains("Nothing written.") && p.text.contains("mktg setup-rex") && p.text.contains("mktg cmo take --as claude") && p.text.contains("mktg start <your-site.com>")
+                    let help_setup = run(["--help"], "$at/shop")
+                    assert help_setup is .Say(h) && h.exit == 0 && h.text.contains("mktg start <your-site.com>")
+                }
+            }
+        }
+    }
+}
+
+test "mktg setup names mktg start, including on the first run" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("setup-start")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        ground.files.make_folder("$at/home", 0o777)?
+        let json = said_with(at, package, ["setup", "--json"])?
+        assert json.exit == 0 && core.shape.texts(json.v, "help").any({ h => h.contains("mktg start") })
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
+                provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    let first = run(["setup"], "$at/shop")
+                    assert first is .Say(p) && p.exit == 0 && p.text.contains("mktg start <your-site.com>")
+                    let help = run(["setup", "--help"], "$at/shop")
+                    assert help is .Say(h) && h.exit == 0 && h.text.contains("mktg start <your-site.com>")
                 }
             }
         }

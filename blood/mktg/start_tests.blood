@@ -31,6 +31,25 @@ test "the walk goes on only with their own words, and a yes counts for the very 
     }
 }
 
+test "an audience line may name an OS version, and a guessed count of people is still refused" {
+    provide { mktg.shell.Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("start-os")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        ground.files.write_whole("$at/shop/README.md", "# RiceApple\n\nMake your Mac yours. Free Mac beta for Apple Silicon and macOS 26 or later.\n")?
+        assert next_of(mktg.shell.said(at, ["start", ".", "--json"])?) == "brand"
+        let ok = "{\"oneLine\":\"Make your Mac yours (from: README.md)\",\"for\":\"Mac users on macOS 26+ (guess: the site names macOS 26 or later)\",\"sounds\":\"Plain and short (from: README.md)\",\"goal\":{\"outcome\":\"10 people try the beta (guess: a first number)\"},\"post\":{\"text\":\"Make your Mac yours.\",\"why\":\"People want their Mac to feel like theirs\"}}"
+        let fit = mktg.shell.said(at, ["start", "brand", "--input", ok, "--dry-run", "--json"])?
+        assert fit.exit == 0 && !ground.js.compact(fit.v).contains("guesses a number of people")
+        let bad = "{\"oneLine\":\"Make your Mac yours (from: README.md)\",\"for\":\"500 users of a Mac app (guess: a round number)\",\"sounds\":\"Plain and short (from: README.md)\",\"goal\":{\"outcome\":\"10 people try the beta (guess: a first number)\"},\"post\":{\"text\":\"Make your Mac yours.\",\"why\":\"People want their Mac to feel like theirs\"}}"
+        let no = mktg.shell.said(at, ["start", "brand", "--input", bad, "--dry-run", "--json"])?
+        assert no.exit == 2 && core.shape.texts(core.shape.child(no.v, "error"), "suggestions").any({ s => s.contains("guesses a number of people") })
+        let mixed = "{\"oneLine\":\"Make your Mac yours (from: README.md)\",\"for\":\"500 users on macOS 26+ (guess: a round number)\",\"sounds\":\"Plain and short (from: README.md)\",\"goal\":{\"outcome\":\"10 people try the beta (guess: a first number)\"},\"post\":{\"text\":\"Make your Mac yours.\",\"why\":\"People want their Mac to feel like theirs\"}}"
+        let still = mktg.shell.said(at, ["start", "brand", "--input", mixed, "--dry-run", "--json"])?
+        assert still.exit == 2 && core.shape.texts(core.shape.child(still.v, "error"), "suggestions").any({ s => s.contains("guesses a number of people") })
+    }
+}
+
 test "the week is refused with every fault in one answer, and before its time" {
     provide { mktg.shell.Machine } {
         let tmp = std.r#test.TempDir.with_prefix("week")?

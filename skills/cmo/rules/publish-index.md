@@ -30,7 +30,8 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 
 | Status | Meaning | Adapters |
 |---|---|---|
-| `queued-local` | Written to local `.mktg/native-publish/` queue. NOT posted externally. | `mktg-native` |
+| `queued-local` | Written to local `.mktg/native-publish/` queue, or a `direct` post waiting for a sign-in. NOT posted externally. | `mktg-native`; `direct` when every place of the item is `posts[].state` `sign-in` |
+| `yours` | In the outbox for the person to send themselves. NOT posted. | `direct` when every place of the item is `posts[].state` `yours` |
 | `draft-external` | Draft created on external service. NOT scheduled/sent. | `postiz` without `publish_at`; `postiz` or `typefully` when the service kept a draft |
 | `sent` | Confirmed sent/scheduled on external network. | `resend`; `direct` when it is out or waits in the outbox (`posts[].state` says which); `typefully` and `postiz` when the service has it scheduled, publishing, or published |
 | `written-file` | Exported to `.mktg/published/` on disk. | `file` |
@@ -82,7 +83,7 @@ Check the exact linked profile before uploading. For a new single-platform item 
 3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
 4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
 5. Pass on their yes, as below.
-6. Read every `adapters[].results[].status`; never say "posted" for `queued-local` or `draft-external`.
+6. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
 7. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
 
 ## Their yes

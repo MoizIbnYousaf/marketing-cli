@@ -130,15 +130,19 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
     } else if commands.is_empty() {
         let ready_note = if ready_names.len() > 0 { " (${mktg.apps.list(ready_names)})" } else { "" }
         lines.push(s.green("  Ready$ready_note."))
-        lines.push("  Next: run `mktg start <your-site.com>` in a project folder, or paste this into your agent:")
+        lines.push("  Next: paste this into your agent:")
         lines.push("  ${mktg.cmo.be_my_cmo(home)}")
     } else {
         lines.push(s.dim("  Run the next step below to finish connecting your agent apps."))
     }
+    // Plugin wiring is not the marketing set-up. That is always `mktg start`.
+    lines.push("  To set up the marketing itself, run `mktg start <your-site.com>` in a project folder.")
 
     let help = core.host_report.in_order(commands)
     if needs_rex && !help.contains("mktg setup-rex") { help.push("mktg setup-rex") }
     if old_files > 0 && !help.contains("mktg cleanup") { help.push("mktg cleanup") }
+    let start = if s.json { "mktg start <your-site.com> --json" } else { "mktg start <your-site.com>" }
+    if !help.contains(start) { help.push(start) }
     if s.json { help.push("mktg status --json") } else if !help.contains("mktg doctor") { help.push("mktg doctor") }
 
     let answer = Answer {
