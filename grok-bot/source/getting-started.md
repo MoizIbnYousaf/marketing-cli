@@ -18,6 +18,8 @@ On their yes, prefer the native binary:
 2. Read the file, then run `sh /tmp/mktg-install.sh --no-plugins`.
 3. Put `$HOME/.local/bin` on PATH if needed.
 4. Run `mktg doctor --json` and `mktg --version`.
+5. Copy the skills onto this computer with `mktg update --host grok-bot --json`. That is the copy route from marketing-cli's Grok Bot host support. Copy to `~/.grok/skills` only. Do not also copy into `~/.agents/skills`, or each skill shows twice.
+6. Read `skills/cmo/rules/grok-bot.md` (or the installed copy) before the first `mktg` command.
 
 If the native install cannot run, build from source. On Debian or Ubuntu the build needs the packages named in `scripts/install-linux.sh`: clang, lld, pkg-config, curl, meson, ninja-build, xz-utils, g++, and the listed `-dev` libraries, plus ffmpeg. Then `./scripts/install-linux.sh`.
 
@@ -44,7 +46,7 @@ Ask which channels they actually use. Offer the places marketing-cli knows: X, I
 For each channel they name, say how delivery works:
 
 - Bluesky, Mastodon, Discord, Telegram: connect once, then posts go out from this computer after their yes.
-- X, Threads, LinkedIn, Instagram, TikTok, Reddit, YouTube, and the other hand-off places: you draft, copy the words, and open the page. They press the last button, unless they already have their own app keys or Postiz.
+- X, Threads, LinkedIn, Instagram, TikTok, Reddit, YouTube, and the other hand-off places: you draft, print the words and the link in chat, and open the page. There is no clipboard on this Linux computer. They press the last button, unless they already have their own app keys or Postiz.
 
 Do not connect an account until they say yes to that connect. Connecting is a yes, same as posting.
 

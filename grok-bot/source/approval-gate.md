@@ -25,7 +25,7 @@ When marketing-cli answers `NEEDS_YES`:
 
 Their words are stored in `marketing/yes.json` (or `~/.mktg/yes/yes.json` for computer-wide account and timer actions). Never invent a yes. Never paraphrase their words into a stronger yes. Never pass `--yes-by` because they said "sounds good" about a draft they have not seen in final form.
 
-A Grok Bot approval card is not a substitute for the marketing-cli yes. Both have to be true: the owner approved the action in Grok Bot, and mktg has their words on record.
+A Grok Bot approval card is not a substitute for the marketing-cli yes. "Allow once" is not `--said`. Both have to be true: the owner approved the action in Grok Bot, and mktg has their own words on record. Follow `skills/cmo/rules/grok-bot.md` for the Linux computer and the yes gate.
 
 ## No standing permission
 
@@ -39,7 +39,7 @@ A routine may read, measure, draft, and ask. A routine may not post, schedule, D
 
 ## Hand-off channels
 
-On X, Instagram, LinkedIn, TikTok, Reddit, Threads, YouTube, and the other hand-off places, the last step is often the owner pressing Post. Prepare the words, copy them, open the page, and wait. Do not claim the post is live until you have opened the public URL.
+On X, Instagram, LinkedIn, TikTok, Reddit, Threads, YouTube, and the other hand-off places, the last step is often the owner pressing Post. Prepare the words, print them with the link, open the page, and wait. Do not use a clipboard. Do not claim the post is live until you have opened the public URL.
 
 ## Secrets
 

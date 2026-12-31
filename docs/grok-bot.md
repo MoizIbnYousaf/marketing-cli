@@ -28,7 +28,9 @@ Grok Bot imports a published template from a share link. This repository stores 
 3. When the bot matches the recipe, open its details, choose Share, then Create a copy. Publish the template and copy the link.
 4. The recipient opens the preview and chooses Add to Grok Bot. Adding a template copies the configuration. It does not copy the computer, logins, or chat history.
 
-On first chat, the imported bot runs the `getting-started` skill. It asks one question at a time: install `mktg`, `mktg start <site>`, channels, approval preferences, then cadence. After the answers it writes memories and creates the three draft-only routines.
+On first chat, the imported bot runs the `getting-started` skill. It asks one question at a time: install `mktg`, copy skills with `mktg update --host grok-bot`, `mktg start <site>`, channels, approval preferences, then cadence. After the answers it writes memories and creates the three draft-only routines.
+
+Grok Bot host support already lives in this repo: [`skills/cmo/rules/grok-bot.md`](../skills/cmo/rules/grok-bot.md) and `mktg update --host grok-bot`. The template packs playbooks from the same `SKILL.md` files that copy route installs, so the two stay in sync. After marketing-cli is on the computer, prefer the installed skill copies if they are newer.
 
 Until a public share link for this recipe exists, import is a local rebuild: paste or load the JSON into a bot you control, then share that bot.
 
@@ -72,7 +74,7 @@ marketing-cli never asks the owner to make a developer app for the common hand-o
 | Mastodon | Yes, after one connect. Posts after a yes. | | Limits depend on the server |
 | Discord | Yes, after one connect. Posts after a yes. | | 2000 letters |
 | Telegram | Yes, after one connect. Posts after a yes. | | 4096 letters |
-| X | Only with the owner's own app keys (`mktg accounts add x --with-key`). Each post can cost X API credits. | Default: opens X with the post filled in. The owner presses Post. | 280 letters. No standing permission. |
+| X | Only with the owner's own app keys (`mktg accounts add x --with-key`). Each post can cost X API credits. | Default: print the words and the link. The owner presses Post. | 280 letters. No standing permission. No clipboard on this Linux computer. |
 | Threads | Same as X: own keys, or hand-off. | Default hand-off | 500 letters |
 | LinkedIn | Hand-off unless the owner already has a posting path they chose | Words copied, page opened | |
 | Instagram | Hand-off. Needs a picture or video. | Words copied, page opened | |
@@ -117,7 +119,7 @@ A Grok Bot approval card and a marketing-cli yes are both required when both app
 - SEO and AEO: `seo-audit`, `seo-content`, `off-page-seo`, `ai-seo`, `openseo`
 - Competitors: `competitive-intel`, `landscape-scan`, `marketing-teardown`
 
-If a later change adds a native Grok Bot skill export under `grok-bot/exported-skills/`, the builder uses those files instead of `SKILL.md`.
+The packed `cmo` skill includes the pointer to `rules/grok-bot.md`. If a later change adds a native Grok Bot skill export under `grok-bot/exported-skills/`, the builder uses those files instead of `SKILL.md`.
 
 ## Rebuild and check
 
