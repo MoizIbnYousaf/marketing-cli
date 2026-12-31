@@ -49,20 +49,28 @@ priv fn check(c: mktg.call.Call, path: str) -> str needs { core.media.Tools } fa
     let sound = if probe.has_audio && (c.has("--check-audio") || c.has("--require-audio")) { core.loudness.heard(path) } else { core.loudness.Heard.NotAsked }
     let report = core.media.checked(probe, platform, mib * 1_048_576.0, sound, c.has("--require-audio"))
     if tall && place is .Some(p) {
-        let frame = if probe.video is .Some(v) { p.frame(v.width, v.height) } else { (p.width, p.height) }
-        for extra in core.delivery.extra(p, probe, frame) { report.checks.push(extra.clone()) }
+        for extra in core.delivery.extra(p, probe, .None) { report.checks.push(extra.clone()) }
         report.platform = p.id.clone()
         report = core.delivery.again(report)
     }
     std.json.encode(report)
 }
 
+/// The film's own folder when it stands in `marketing/video/<name>/`, and one with the name of the film otherwise.
+fn home_of(cwd: str, source: str) -> str {
+    let above = std.path.normalize(std.path.join(cwd, "marketing/video"))
+    if source.starts_with("$above/") {
+        let parts = source[above.len() + 1..source.len()].clone().split("/")
+        if parts.len() == 2 { return "marketing/video/${parts[0]}" }
+    }
+    "marketing/video/${core.transcribe.stem(source)}"
+}
+
 priv fn repurpose(c: mktg.call.Call, source: str) -> mktg.output.Done needs { core.media.Tools } fails { core.Refusal } {
     if c.has("--headline") { core.say.refuse_control(c.text("--headline") ?? "", "headline")? }
     if c.has("--caption") { core.say.refuse_control(c.text("--caption") ?? "", "caption")? }
     if c.has("--playlist") { core.say.refuse_control(c.text("--playlist") ?? "", "playlist")? }
-    let stem = core.transcribe.stem(source)
-    let out = c.at(c.text("--out") ?? "marketing/video/$stem")
+    let out = c.at(c.text("--out") ?? home_of(c.shared.cwd, source))
     let o = core.repurpose.Order {
         source: source.clone(), out: out.clone(), platforms: c.names("--platforms"), fit: c.text("--fit") ?? (if c.has("--fit") { "" } else { "blur" })
         headline: c.text("--headline") ?? "", caption: c.text("--caption") ?? "", playlist: c.text("--playlist") ?? ""

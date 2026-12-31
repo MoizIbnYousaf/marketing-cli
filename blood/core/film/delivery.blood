@@ -12,6 +12,11 @@ pub struct Cover { pub ratio: str, pub width: u64, pub height: u64 }
 @derive(std.Copy, std.Json, std.Show)
 pub struct Safe { pub top: f64, pub bottom: f64, pub left: f64, pub right: f64 }
 
+/// The sizes a place accepts, in pixels, and its shapes, as width by height.
+@derive(std.Copy, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Takes { pub min_side: u64 = 0, pub max_width: u64 = 0, pub max_height: u64 = 0, pub min_ratio: f64 = 0.0, pub max_ratio: f64 = 0.0 }
+
 /// One place a film can go.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -22,6 +27,8 @@ pub struct Place {
     pub shape: str
     pub width: u64
     pub height: u64
+    /// What it takes when the film comes from somewhere else: the shorter side, both sides, and width by height. 0: no limit that we know.
+    pub takes: Takes
     pub max_bytes: f64
     pub min_sec: f64
     pub max_sec: f64
@@ -94,21 +101,37 @@ pub fn Place.same_shape(p: Place, src_w: u64, src_h: u64) -> bool {
     std.f64.abs(a - b) / b <= 0.01
 }
 
-/// Extra checks on top of [[core.media.checked]]: shape, length, and the size this place takes.
-pub fn extra(p: Place, probe: core.media.Probe, frame: (u64, u64)) -> Vec<core.media.Check> {
+/// Why a film of this length cannot go there, or empty. 0 seconds: nobody knows how long it is.
+pub fn Place.length_trouble(p: Place, seconds: f64) -> str {
+    if seconds <= 0.0 || (seconds + 0.05 >= p.min_sec && (p.max_sec == 0.0 || seconds <= p.max_sec + 0.05)) { return "" }
+    "${p.name} takes ${ground.js.float_text(p.min_sec)} to ${ground.js.float_text(p.max_sec)} seconds, and this film is ${ground.js.float_text(seconds)}."
+}
+
+/// Extra checks on top of [[core.media.checked]]: shape, length, and the size this place takes. `frame`: exactly this
+/// size, for a film that was made here. Without it, any size that the place accepts.
+pub fn extra(p: Place, probe: core.media.Probe, frame: Option<(u64, u64)>) -> Vec<core.media.Check> {
     let all: Vec<core.media.Check> = []
-    let (want_w, want_h) = frame
-    if probe.video is .Some(v) {
+    if probe.video is .Some(stored) && frame is .None {
+        let v = stored.upright()
+        let t = p.takes
+        let small = std.num.min(v.width, v.height)
+        let size_ok = small > 0 && small >= t.min_side && (t.max_width == 0 || v.width <= t.max_width) && (t.max_height == 0 || v.height <= t.max_height)
+        all.push(failed("delivery-size", size_ok, "${v.width}x${v.height} (shorter side at least ${t.min_side}${if t.max_width > 0 { ", at most ${t.max_width} wide" } else { "" }}${if t.max_height > 0 { ", at most ${t.max_height} high" } else { "" }})"))
+        let ratio = if v.height > 0 { v.width.to_f64() / v.height.to_f64() } else { 0.0 }
+        let ratio_ok = ratio > 0.0 && ratio >= t.min_ratio * 0.99 && (t.max_ratio == 0.0 || ratio <= t.max_ratio * 1.01)
+        all.push(failed("delivery-aspect", ratio_ok, "aspect=${ground.js.float_text(core.media.cents(ratio))}${if t.max_ratio > 0.0 { " (${ground.js.float_text(core.media.cents(t.min_ratio))} to ${ground.js.float_text(core.media.cents(t.max_ratio))})" } else { "" }}"))
+        if p.shape == "tall" { all.push(warned("delivery-shape", p.same_shape(v.width, v.height), "${v.width}x${v.height} (9:16 fills the screen)")) }
+    } else if probe.video is .Some(v) && frame is .Some((want_w, want_h)) {
         let shape_ok = v.width == want_w && v.height == want_h
         all.push(failed("delivery-size", shape_ok, "${v.width}x${v.height} (want ${want_w}x${want_h})"))
         let ratio = if v.height > 0 { v.width.to_f64() / v.height.to_f64() } else { 0.0 }
         let want = want_w.to_f64() / want_h.to_f64()
         all.push(failed("delivery-aspect", want > 0.0 && std.f64.abs(ratio - want) / want <= 0.02, "aspect=${ground.js.float_text(core.media.cents(ratio))} (want ${ground.js.float_text(core.media.cents(want))})"))
-        if v.fps is .Some(n) { all.push(warned("delivery-fps", n <= p.max_fps + 0.05, "fps=${ground.js.float_text(n)} (max ${ground.js.float_text(p.max_fps)})")) }
     } else {
         all.push(failed("delivery-size", false, "no video stream"))
         all.push(failed("delivery-aspect", false, "no video stream"))
     }
+    if probe.video is .Some(v) && v.fps is .Some(n) { all.push(failed("delivery-fps", n <= p.max_fps + 0.05, "fps=${ground.js.float_text(n)} (max ${ground.js.float_text(p.max_fps)})")) }
     let seconds = probe.duration_sec ?? 0.0
     all.push(failed("delivery-duration", seconds + 0.05 >= p.min_sec && (p.max_sec == 0.0 || seconds <= p.max_sec + 0.05), "duration=${ground.js.float_text(seconds)}s (min ${ground.js.float_text(p.min_sec)}s, max ${ground.js.float_text(p.max_sec)}s)"))
     all.push(failed("delivery-bytes", probe.bytes.to_f64() <= p.max_bytes, "${ground.js.float_text(probe.mib)} MiB (limit ${ground.js.float_text(core.media.mib(p.max_bytes))} MiB)"))
@@ -121,16 +144,21 @@ pub fn again(r: core.media.Report) -> core.media.Report {
     core.media.Report { platform: r.platform.clone(), ok: errors == 0, error_count: errors, warning_count: warnings, probe: r.probe.clone(), checks: r.checks.clone() }
 }
 
-/// A caption stub that follows this place's norms. `said` is the person's own line, or empty.
+/// The text of the post and nothing else, cut to what this place takes: whoever posts it copies the whole file.
+/// `said` is the person's own line, or empty.
 pub fn caption(p: Place, said: str) -> str {
     let body = if said == "" { "[Write the first line here.]" } else { said.clone() }
-    let cut = clip(body, p.caption_letters)
+    "${clip(body, p.caption_letters)}\n"
+}
+
+/// How people write there. It stands in the manifest, never in the caption.
+pub fn advice(p: Place) -> str {
     match p.id {
-        "ig" => "$cut\n\nTwo or three tags that name the topic, or none.\n"
-        "tiktok" => "$cut\n\nThe video carries it. This text is for search. No pile of tags.\n"
-        "shorts" => "$cut\n"
-        "linkedin" => "$cut\n\nThe point stands in the first two lines, before more.\n"
-        _ => "$cut\n"
+        "ig" => "Two or three tags that name the topic, or none."
+        "tiktok" => "The video carries it. This text is for search. No pile of tags."
+        "shorts" => "A title of up to 100 letters. Tags sit in the description."
+        "linkedin" => "The point stands in the first two lines, before more."
+        _ => "No hashtags."
     }
 }
 
@@ -150,6 +178,7 @@ priv fn warned(name: str, pass: bool, detail: str) -> core.media.Check { core.me
 priv fn ig() -> Place {
     Place {
         id: "ig", name: "Instagram Reels", shape: "tall", width: 1_080, height: 1_920
+        takes: Takes { min_side: 720, max_width: 1_920, min_ratio: 9.0 / 16.0, max_ratio: 1.91 }
         max_bytes: 300.0 * 1_048_576.0, min_sec: 3.0, max_sec: 900.0, max_fps: 60.0
         caption_letters: 2_200, caption_kind: "caption", hashtags: "two or three that name the topic, or none", playlist: false
         covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }, Cover { ratio: "4:5", width: 1_080, height: 1_350 }, Cover { ratio: "3:4", width: 1_080, height: 1_440 }]
@@ -166,6 +195,7 @@ priv fn ig() -> Place {
 priv fn tiktok() -> Place {
     Place {
         id: "tiktok", name: "TikTok", shape: "tall", width: 1_080, height: 1_920
+        takes: Takes { min_side: 360, max_width: 4_096, max_height: 4_096 }
         max_bytes: 4_096.0 * 1_048_576.0, min_sec: 1.0, max_sec: 600.0, max_fps: 60.0
         caption_letters: 2_200, caption_kind: "caption", hashtags: "the text is for search; the video carries it", playlist: false
         covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }]
@@ -180,6 +210,7 @@ priv fn tiktok() -> Place {
 priv fn shorts() -> Place {
     Place {
         id: "shorts", name: "YouTube Shorts", shape: "tall", width: 1_080, height: 1_920
+        takes: Takes { max_ratio: 1.0 }
         max_bytes: 2_048.0 * 1_048_576.0, min_sec: 1.0, max_sec: 180.0, max_fps: 60.0
         caption_letters: 100, caption_kind: "title", hashtags: "a title of up to 100 letters; tags sit in the description", playlist: true
         covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }, Cover { ratio: "9:16-thumb", width: 2_160, height: 3_840 }]
@@ -195,6 +226,7 @@ priv fn shorts() -> Place {
 priv fn linkedin() -> Place {
     Place {
         id: "linkedin", name: "LinkedIn", shape: "kept", width: 1_920, height: 1_080
+        takes: Takes { min_side: 144, max_width: 4_096, max_height: 4_096, min_ratio: 1.0 / 2.4, max_ratio: 2.4 }
         // Organic help: 5 GB and 15 minutes. Sending from this computer takes 500 MB, so that is the cap here.
         max_bytes: 500.0 * 1_048_576.0, min_sec: 3.0, max_sec: 900.0, max_fps: 60.0
         caption_letters: 3_000, caption_kind: "post", hashtags: "none required; the first two lines carry the point", playlist: false
@@ -207,6 +239,7 @@ priv fn linkedin() -> Place {
 priv fn x() -> Place {
     Place {
         id: "x", name: "X", shape: "kept", width: 1_920, height: 1_080
+        takes: Takes {}
         max_bytes: 512.0 * 1_048_576.0, min_sec: 0.5, max_sec: 1_200.0, max_fps: 60.0
         caption_letters: 280, caption_kind: "post", hashtags: "none; X posts carry no hashtags", playlist: false
         covers: [Cover { ratio: "source", width: 0, height: 0 }]

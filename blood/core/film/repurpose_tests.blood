@@ -14,7 +14,7 @@ test "a dry plan lists the files and never mentions music" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let src = "${tmp.path()}/wide.mp4"
         make_clip(src)?
-        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "x"], fit: "blur", headline: "Look", caption: "Same beans.", playlist: "" }
+        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "x"], fit: "blur", headline: if has_filter("drawtext") { "Look" } else { "" }, caption: "Same beans.", playlist: "" }
         let plan = planned(o) catch { core.Refusal { message, .. } => { assert message == ""; return } }
         assert plan.dry_run && !plan.music && plan.audio == .Copied && plan.platforms == ["ig", "x"]
         assert plan.files.any({ f => f.ends_with("manifest.json") }) && plan.commands.len() == 2
@@ -30,7 +30,7 @@ test "repurpose writes per-platform files, copies AAC, and never adds music" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let src = "${tmp.path()}/wide.mp4"
         make_clip(src)?
-        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "shorts", "x"], fit: "blur", headline: "Look", caption: "Same beans.", playlist: "Launch" }
+        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "shorts", "x"], fit: "blur", headline: if has_filter("drawtext") { "Look" } else { "" }, caption: "Same beans.", playlist: "Launch" }
         let done = made(o) catch { core.Refusal { message, .. } => { assert message == ""; return } }
         assert done.ok && !done.music && done.audio == .Copied && done.platforms.len() == 3
         let ig = done.platforms[0].clone()
@@ -52,6 +52,92 @@ test "repurpose writes per-platform files, copies AAC, and never adds music" {
         assert core.disk.is_file(done.manifest)
         let again = try made(o)
         assert again is .Err(_)
+    }
+}
+
+/// A film of `size` and `rate` with so many seconds of picture and of sound.
+priv fn film(path: str, size: str, rate: u64, seconds: u64, sound: u64) needs { core.media.Tools } fails { std.sys.IoError } {
+    let ran = ground.programs.run("ffmpeg", [
+        "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=$size:rate=$rate:duration=$seconds", "-f", "lavfi", "-i", "sine=duration=$sound"
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", path.clone()
+    ], 60_000, .None)
+    if ran.code != .Some(0) { fail std.sys.IoError { kind: .Other { code: 1 }, path: path.clone() } }
+}
+priv fn has_tools() -> bool needs { core.media.Tools } { std.sys.which("ffmpeg", .BinaryOnly) is .Some(_) && std.sys.which("ffprobe", .BinaryOnly) is .Some(_) }
+priv fn order(source: str, out: str, platforms: Vec<str>) -> Order { Order { source: source.clone(), out: out.clone(), platforms: platforms.clone() } }
+
+test "a file that is there is never written over, whatever its name is" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if !has_tools() { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-kept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "${tmp.path()}/wide.mp4"
+        make_clip(src)?
+        ground.files.write_whole("${tmp.path()}/out/x/caption.txt", "mine")?
+        assert (try planned(order(src, "${tmp.path()}/out", ["x"]))) is .Err(r) && r.code == "CONFLICT"
+        assert (try made(order(src, "${tmp.path()}/out", ["x"]))) is .Err(r) && r.code == "CONFLICT"
+        assert core.disk.text_or_none("${tmp.path()}/out/x/caption.txt") == .Some("mine") && !core.disk.exists("${tmp.path()}/out/x/video.mp4")
+        // The film itself, under the name it would be written to. On a Mac VIDEO.mp4 is the same file.
+        let own = "${tmp.path()}/same/x/video.mp4"
+        ground.files.make_folder("${tmp.path()}/same/x", 0o755)?
+        make_clip(own)?
+        let before = std.sys.Fs.read(own)?
+        for name in ["video.mp4", "VIDEO.mp4"] {
+            if !core.disk.is_file("${tmp.path()}/same/x/$name") { continue }
+            assert (try made(order("${tmp.path()}/same/x/$name", "${tmp.path()}/same", ["x"]))) is .Err(r) && r.code == "CONFLICT"
+        }
+        assert std.sys.Fs.read(own)? == before
+    }
+}
+
+test "a film too long for one place is refused before any of them is made" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if !has_tools() { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-long")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "${tmp.path()}/long.mp4"
+        film(src, "64x36", 10, 200, 1)?
+        let out = "${tmp.path()}/out"
+        assert (try planned(order(src, out, ["x", "shorts"]))) is .Err(r) && r.exit == 2 && r.message.contains("YouTube Shorts takes 1 to 180")
+        assert (try made(order(src, out, ["x", "shorts"]))) is .Err(_) && !core.disk.exists(out)
+    }
+}
+
+test "a phone's film stays tall, 120 pictures a second become 60, and a late cover is the last picture" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if !has_tools() { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-phone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (lying, src) = ("${tmp.path()}/lying.mp4", "${tmp.path()}/take%03d.mp4")
+        film(lying, "640x360", 120, 2, 4)?
+        assert ground.programs.run("ffmpeg", ["-nostdin", "-v", "error", "-display_rotation", "90", "-i", lying.clone(), "-c", "copy", src.clone()], 30_000, .None).code == .Some(0)
+        let o = Order { cover_at: .Some(3.5), ..order(src, "${tmp.path()}/take%03d", ["x"]) }
+        let done = made(o) catch { core.Refusal { message, .. } => { assert message == ""; return } }
+        assert done.ok && done.platforms[0].fit == "scale" && done.platforms[0].probe.video is .Some(v) && v.width == 1_080 && v.height == 1_920 && v.fps == .Some(60.0)
+        assert done.platforms[0].covers[0].ratio == "9:16" && core.disk.is_file(done.platforms[0].covers[0].path)
+        assert core.disk.text_or_none(done.platforms[0].caption) == .Some("[Write the first line here.]\n") && done.platforms[0].note != ""
+    }
+}
+
+test "a headline stays between the free edges" {
+    let ig = core.delivery.named("ig") ?? { assert false; return }
+    let text = "We poured forty litres of cold brew down a sink"
+    let (size, lines) = laid_out(text, 1_080, ig.safe)
+    assert std.text.join(lines, " ") == text && lines.len() > 1 && lines.len() <= 3
+    for l in lines { assert ems(l) * size.to_f64() <= 1_080.0 * 0.88 }
+    let (small, one) = laid_out("W".repeat(48), 1_080, ig.safe)
+    assert one.len() == 1 && ems(one[0]) * small.to_f64() <= 1_080.0 * 0.88
+}
+
+test "a headline without drawtext is refused in the plan" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if !has_tools() || has_filter("drawtext") || font() is .None { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-headline")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "${tmp.path()}/wide.mp4"
+        make_clip(src)?
+        let refused = try planned(Order { headline: "Look", ..order(src, "${tmp.path()}/out", ["ig"]) })
+        assert refused is .Err(r) && r.code == "MISSING_DEPENDENCY" && r.fixes[0].contains("--headline")
     }
 }
 

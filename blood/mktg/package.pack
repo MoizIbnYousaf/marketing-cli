@@ -1477,7 +1477,9 @@
         "turn a webinar into short videos",
         "add captions to my video",
         "make my video vertical",
-        "check this video"
+        "check this video",
+        "repurpose this video",
+        "make reels tiktok and shorts from this video"
       ],
       "review_interval_days": 60,
       "version": "1.2.0",
@@ -8173,7 +8175,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 **Trigger:** "make a video", "product demo video", "turn slides into video", "video strategy". Led by `video-content`.
 | Ask shape | Chain |
 |---|---|
-| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability`) |
+| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability|repurpose`) |
 | Programmatic React / Remotion film | `remotion-video` (plus `video-content` post-process check) |
 | AI video / UGC / branded ad with avatar | `higgsfield-generate` (paid account; no AI-video fallback) |
 | HTML pitch deck / presentation | `frontend-slides` |
@@ -29837,7 +29839,7 @@ The limits change. `mktg accounts --json` has the ones that hold for sending fro
 
 ## Delivery files and covers for each place
 
-Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given.
+Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given. To write every place from one film, use `mktg media repurpose`.
 
 | Place | Video | Cover |
 |---|---|---|
@@ -29855,7 +29857,7 @@ ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -q:v 2 instagram-cover.jpg
 ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -vf scale=2160:3840 shorts-thumbnail.jpg
 ```
 
-Then run `mktg media check <file> --platform x`, `linkedin` or `vertical` on each video.
+Then run `mktg media check <file> --platform x`, `linkedin`, `vertical`, `ig`, `tiktok` or `shorts` on each video.
 
 ## LinkedIn
 
@@ -33224,7 +33226,7 @@ allowed-tools:
 
 # Video from recordings, slides and footage
 
-You turn material that exists into a video that can go out, and you check the finished file rather than your plan for it. ffmpeg does the cutting and `mktg media` the delivery, on this computer and for free.
+You turn material that exists into a video that can go out, and you check the finished file rather than your plan for it. ffmpeg cuts; `mktg media` delivers, here and for free.
 
 | What there is | Go to |
 |---|---|
@@ -33235,7 +33237,7 @@ You turn material that exists into a video that can go out, and you check the fi
 | Only an idea, or text and numbers that have to move | `remotion-video` |
 | Slides to present, and no video | `frontend-slides` |
 
-Needs `ffmpeg`. If `mktg doctor` says it is missing, give the person the install line it prints and stop there. Everything you make goes to `marketing/video/<name>/` (keep intermediate cuts, previews and frame samples under `marketing/video/<name>/.scratch/` so Made for you shows only the finished video). Never write over the original.
+Needs `ffmpeg`. If `mktg doctor` says it is missing, give the install line it prints and stop. Everything you make goes to `marketing/video/<name>/` (keep cuts, previews and samples under `marketing/video/<name>/.scratch/` so Made for you shows only the finished video). Never write over the original.
 
 ## Clips from a long recording
 
@@ -33289,9 +33291,11 @@ mktg media check final.mp4 --platform vertical --require-audio --json           
 
 `encode` writes a new file with the size, colors and loudness the platforms take. It does not crop: a wide video stays wide under `--preset vertical`.
 
+**Several places:** [references/repurpose.md](references/repurpose.md). Nothing is posted.
+
 A steady noise behind a voice, such as a fan or a hiss, goes before `encode`: `ffmpeg -i in.mp4 -af "highpass=f=80,afftdn=nr=20:nf=-35" -c:v copy quieter.mp4`. Play both: noise that is still there wants `nf=-25`, a voice that sounds under water wants `nr=10`. Music and other voices stay.
 
-Look at the frames, then go through "Look at the message first" in [references/edit-and-qa.md](references/edit-and-qa.md). A file that passes `check` can still say the wrong thing.
+Look at the frames, then "Look at the message first" in [references/edit-and-qa.md](references/edit-and-qa.md). A file that passes `check` can still say the wrong thing.
 
 ## Hand over
 
@@ -33481,7 +33485,7 @@ mktg media check final.mp4 --platform both --check-audio --json
 mktg media readability final.mp4 --json
 ```
 
-`--platform` is `x`, `linkedin`, `vertical`, `both` (X and LinkedIn) or `master`. `encode` and `loudnorm` aim at -14 LUFS with peaks under -1 dBTP and at most 50 MiB. A phone video in HDR needs `encode --tonemap`, or its colors turn gray.
+`--platform` is `x`, `linkedin`, `vertical`, `both` (X and LinkedIn), `master`, `ig`, `tiktok` or `shorts`. `encode` and `loudnorm` aim at -14 LUFS with peaks under -1 dBTP and at most 50 MiB. A phone video in HDR needs `encode --tonemap`, or its colors turn gray. For several places from one film, see [repurpose.md](repurpose.md).
 
 ## Report in four lines
 
@@ -33727,6 +33731,40 @@ Place one where a slide changes, and not on every change. The package has more: 
 - `calculateMetadata` for the length, from the number of slides
 
 Read colors and fonts from `brand/creative-kit.md` and keep them in one file, `src/brand.ts`. Without that file take them from the logo or the website, and show them to the person with the first still.
+
+=== skills/video-content/references/repurpose.md
+# One film, several places
+
+Use this when a finished film has to go to Instagram Reels, TikTok, YouTube Shorts, LinkedIn or X, and nobody should rebuild the ffmpeg by hand.
+
+The command reads the delivery table in the program. The same facts for a person sit in the social-campaign skill, under `references/platform-specs.md`. The page where you post has the last word.
+
+```bash
+mktg media repurpose marketing/video/<name>/final.mp4 --platforms ig,tiktok,shorts,linkedin,x --dry-run --json
+mktg media repurpose marketing/video/<name>/final.mp4 --platforms ig,tiktok,shorts,linkedin,x --json
+```
+
+`--dry-run` writes nothing. It refuses what the real run would refuse. Without it, each place gets a folder in the film's own `marketing/video/<name>/`. A film from anywhere else goes to `marketing/video/<file name>/`, and `--out` names another folder:
+
+- `video.mp4`, H.264, yuv420p, bt709, faststart
+- covers in the ratios that place uses
+- `caption.txt`, the text of the post and nothing else. How people write there is `note` in the manifest: follow it, never paste it
+- for Shorts, `title.txt` and `playlist.txt`
+
+`--fit blur` (the default) fills a different shape with a blurred copy of the picture. `--fit crop` takes the middle. `--headline` draws at most 48 letters on the covers, on up to three lines inside the safe zone. It needs FFmpeg with `drawtext`: on a Mac that is `brew install ffmpeg-full`, first in `PATH`. `--caption` is the text of each `caption.txt`. `--playlist` writes a name you already chose; the command does not pick a playlist.
+
+The original soundtrack is copied when it is already AAC. Any other soundtrack is re-encoded to AAC. Music is never added. A film from a phone is turned upright, and one with more frames a second than a place takes comes down to its limit. No file is ever overwritten, the source included: when one is there already, the run is refused.
+
+A film too long or too short for one of the places is refused before anything is made. Cut it first, or leave that place out.
+
+Then check and look:
+
+```bash
+mktg media check marketing/video/<name>/ig/video.mp4 --platform ig --json
+mktg media sample marketing/video/<name>/ig/video.mp4 --out marketing/video/<name>/.scratch/look --json
+```
+
+Look at the covers and the first seconds of each export. A file that passes `check` can still say the wrong thing. Posting stays the person's yes.
 
 === skills/video-content/references/slideshow-frameworks.md
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.

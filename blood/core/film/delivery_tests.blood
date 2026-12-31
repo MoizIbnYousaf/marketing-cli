@@ -23,7 +23,7 @@ test "caption stubs follow each place, and a long line is cut to the limit" {
     let ig = named("ig") ?? { assert false; return }
     let x = named("x") ?? { assert false; return }
     let shorts = named("shorts") ?? { assert false; return }
-    assert caption(ig, "").contains("Two or three tags")
+    assert caption(ig, "Same beans.") == "Same beans.\n" && advice(ig).contains("Two or three tags")
     assert caption(x, "Hello").contains("Hello") && !caption(x, "Hello").contains("#")
     assert title(shorts, "A short") == .Some("A short") && title(ig, "A short") is .None
     let long = "x".repeat(300)
@@ -33,6 +33,28 @@ test "caption stubs follow each place, and a long line is cut to the limit" {
 test "delivery checks name a wrong size, a short film, and a file that is too large" {
     let ig = named("ig") ?? { assert false; return }
     let p = core.media.told("/a.mp4", 400_000_000, .Some(true), ground.js.ours(r#"{"streams":[{"codec_type":"video","codec_name":"h264","width":640,"height":360,"pix_fmt":"yuv420p","r_frame_rate":"30/1","duration":"2"}],"format":{"format_name":"mov,mp4","duration":"2"}}"#))
-    let checks = extra(ig, p, (1_080, 1_920))
+    let checks = extra(ig, p, .Some((1_080, 1_920)))
     assert [c.name.clone() for c in checks if !c.pass] == ["delivery-size", "delivery-aspect", "delivery-duration", "delivery-bytes"]
+}
+
+priv fn seen(width: u64, height: u64, more: str) -> core.media.Probe {
+    core.media.told("/a.mp4", 1_000, .Some(true), ground.js.ours("{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":$width,\"height\":$height,\"pix_fmt\":\"yuv420p\",$more\"duration\":\"5\"}],\"format\":{\"format_name\":\"mov,mp4\",\"duration\":\"5\"}}"))
+}
+priv fn faults(id: str, p: core.media.Probe) -> Vec<str> {
+    let place = named(id) ?? { return ["no such place"] }
+    [c.name.clone() for c in extra(place, p, .None) if !c.pass && c.severity == .Error]
+}
+
+test "a film from elsewhere passes at any size the place accepts" {
+    assert faults("ig", seen(720, 1_280, "")).is_empty() && faults("ig", seen(1_080, 1_350, "")).is_empty()
+    assert faults("ig", seen(540, 960, "")) == ["delivery-size"] && faults("ig", seen(720, 1_600, "")) == ["delivery-aspect"]
+    assert faults("tiktok", seen(720, 1_280, "")).is_empty() && faults("tiktok", seen(320, 640, "")) == ["delivery-size"]
+    assert faults("shorts", seen(1_080, 1_080, "")).is_empty() && faults("shorts", seen(1_920, 1_080, "")) == ["delivery-aspect"]
+    // A phone writes a tall film lying down.
+    assert faults("shorts", seen(1_920, 1_080, "\"side_data_list\":[{\"rotation\":-90}],")).is_empty()
+}
+
+test "more pictures a second than the place takes is a fault" {
+    assert faults("ig", seen(1_080, 1_920, "\"r_frame_rate\":\"120/1\",")) == ["delivery-fps"]
+    assert faults("ig", seen(1_080, 1_920, "\"r_frame_rate\":\"60/1\",")).is_empty()
 }

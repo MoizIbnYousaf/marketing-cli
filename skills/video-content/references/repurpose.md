@@ -9,18 +9,18 @@ mktg media repurpose marketing/video/<name>/final.mp4 --platforms ig,tiktok,shor
 mktg media repurpose marketing/video/<name>/final.mp4 --platforms ig,tiktok,shorts,linkedin,x --json
 ```
 
-`--dry-run` writes nothing. Without it, each place gets a folder under `marketing/video/<name>/`:
+`--dry-run` writes nothing. It refuses what the real run would refuse. Without it, each place gets a folder in the film's own `marketing/video/<name>/`. A film from anywhere else goes to `marketing/video/<file name>/`, and `--out` names another folder:
 
 - `video.mp4`, H.264, yuv420p, bt709, faststart
 - covers in the ratios that place uses
-- `caption.txt`, a stub that follows that place's caption and hashtag norms
+- `caption.txt`, the text of the post and nothing else. How people write there is `note` in the manifest: follow it, never paste it
 - for Shorts, `title.txt` and `playlist.txt`
 
-`--fit blur` (the default) fills a different shape with a blurred copy of the picture. `--fit crop` takes the middle. `--headline` draws at most 48 letters on the covers, inside the safe zone. `--caption` fills the first line of each stub. `--playlist` writes a name you already chose; the command does not pick a playlist.
+`--fit blur` (the default) fills a different shape with a blurred copy of the picture. `--fit crop` takes the middle. `--headline` draws at most 48 letters on the covers, on up to three lines inside the safe zone. It needs FFmpeg with `drawtext`: on a Mac that is `brew install ffmpeg-full`, first in `PATH`. `--caption` is the text of each `caption.txt`. `--playlist` writes a name you already chose; the command does not pick a playlist.
 
-The original soundtrack is copied when it is already AAC. Any other soundtrack is re-encoded to AAC. Music is never added. The source file is never overwritten.
+The original soundtrack is copied when it is already AAC. Any other soundtrack is re-encoded to AAC. Music is never added. A film from a phone is turned upright, and one with more frames a second than a place takes comes down to its limit. No file is ever overwritten, the source included: when one is there already, the run is refused.
 
-A film longer than a place allows is refused for that run. Cut it first.
+A film too long or too short for one of the places is refused before anything is made. Cut it first, or leave that place out.
 
 Then check and look:
 
