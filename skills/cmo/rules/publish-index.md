@@ -7,6 +7,8 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
 mktg outbox --json          # what waits, what went out, needsYou[], timer
+mktg schedule list --json   # one ledger across every platform: planned, scheduled, published, failed, held
+mktg schedule recheck --json # lint and rights on everything not yet published
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
@@ -39,6 +41,8 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 | `skipped` | Dry-run preview or idempotency sent-marker hit. | all |
 
 Counts: `published` counts `sent` items ONLY. Staged work counts separately: `drafts`, `queuedLocal`, `writtenFiles`, plus `failed`. Any `failed` item exits `4` with full JSON on stdout (dry runs included).
+
+The project ledger is `mktg schedule`. Never call a row scheduled without `externalId`, and never call it published without `permalink`. A planned Typefully draft, a blocked upload, or a post the person still has to send stays `planned` or `held`.
 
 ## Posting from this computer (`direct`)
 

@@ -1,0 +1,93 @@
+namespace core.schedule
+
+priv fn ready(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.write_whole("$root/marketing/captions/short.md", "RiceApple ships on Monday.")?
+    ground.files.write_whole("$root/marketing/media/short.mp4", "video-bytes")?
+}
+
+priv fn want(id: str, platform: str, at: str) -> Wanted {
+    Wanted {
+        id: .Some(id.clone()), platform: .Some(platform.clone()), account: .Some("@riceapple"), caption: .Some("marketing/captions/short.md")
+        asset: .Some("marketing/media/short.mp4"), planned_at: .Some(at.clone()), timezone: .Some("America/Toronto")
+        state: .Some("planned"), external_id: .None, external_url: .None, permalink: .None, reason: .None, outbox_id: .None
+    }
+}
+
+test "planned is not scheduled, and scheduled needs an external id" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let planned = add(root, want("short-1", "youtube", "2027-01-04T15:00:00-05:00"), false)?
+        assert planned.state == .Planned && planned.external_id is .None
+        let bad = Wanted { state: .Some("scheduled"), ..want("short-2", "tiktok", "2027-01-04T16:00:00-05:00") }
+        let refused = try add(root, bad, false)
+        assert refused is .Err(e) && e.message.contains("external id")
+        let held = update(root, "short-1", Wanted { state: .Some("scheduled"), external_id: .Some("yt-123"), ..Wanted {} }, false)?
+        assert held.state == .Scheduled && held.external_id == .Some("yt-123")
+        let live = try update(root, "short-1", Wanted { state: .Some("published"), ..Wanted {} }, false)
+        assert live is .Err(e) && e.message.contains("permalink")
+        let done = update(root, "short-1", Wanted { state: .Some("published"), permalink: .Some("https://youtube.com/shorts/abc"), ..Wanted {} }, false)?
+        assert done.state == .Published
+    }
+}
+
+test "list filters by day and platform, and a dry run writes nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-list")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, want("yt-1", "youtube", "2027-01-04T15:00:00-05:00"), true)?
+        assert core.project.read_json(root, FILE)? is .None
+        let _ = add(root, want("yt-1", "youtube", "2027-01-04T15:00:00-05:00"), false)?
+        let _ = add(root, want("tt-1", "tiktok", "2027-01-05T12:00:00-05:00"), false)?
+        let day = list(root, "", .Some("2027-01-04"), .None, .None)?
+        assert day.entries.len() == 1 && day.entries[0].id == "yt-1"
+        let tiktok = list(root, "", .None, .Some("tiktok"), .None)?
+        assert tiktok.entries.len() == 1 && tiktok.entries[0].platform == "tiktok"
+    }
+}
+
+test "recheck finds a banned tagline and a drifted asset on unpublished items" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-recheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        ground.files.write_whole("$root/marketing/growth.json", "{\"version\":1,\"business\":{\"neverSay\":[\"best apple\"]},\"readings\":[],\"moves\":[]}")?
+        ground.files.write_whole("$root/marketing/captions/short.md", "The best apple in town.")?
+        let _ = add(root, want("tt-1", "tiktok", "2027-01-04T15:00:00-05:00"), false)?
+        ground.files.write_whole("$root/marketing/media/short.mp4", "changed-bytes")?
+        let r = recheck(root, true)?
+        assert !r.ok && r.needs_fixing.len() == 1
+        assert r.issues.any({ i => i.message.contains("best apple") || i.rule == "ruled-out-word" })
+        assert r.issues.any({ i => i.rule == "asset-drift" })
+        let v = verify(root, "")?
+        assert !v.ok && v.issues.any({ i => i.rule == "asset-drift" })
+    }
+}
+
+test "an outbox post updates the matching ledger row and never marks scheduled without an id" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("schedule-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        ready(root)?
+        let _ = add(root, Wanted { outbox_id: .Some("20270104-abcde12345"), ..want("x-1", "x", "2027-01-04T15:00:00Z") }, false)?
+        let post = core.sending.Post {
+            version: 1, id: "20270104-abcde12345", project: root.clone(), campaign: "launch", platform: "x"
+            account: core.sending.Name { id: "x:1", name: "@riceapple" }
+            draft: core.sending.Draft { text: "RiceApple ships on Monday.", media: [], options: std.json.object().finish() }
+            send_at: "2027-01-04T15:00:00Z", created_at: "2027-01-01T00:00:00Z", state: .Scheduled, next_try_at: .None, changed_at: "2027-01-01T00:00:00Z"
+        }
+        note_post(post)
+        let listed = list(root, "", .None, .None, .None)?
+        assert listed.entries[0].state == .Scheduled && listed.entries[0].external_id == .Some("20270104-abcde12345")
+        let sent = core.sending.Post { state: .Sent, url: .Some("https://x.com/riceapple/status/1"), remote_id: .Some("1"), ..post.clone() }
+        note_post(sent)
+        let after = list(root, "", .None, .None, .None)?
+        assert after.entries[0].state == .Published && after.entries[0].permalink == .Some("https://x.com/riceapple/status/1")
+    }
+}

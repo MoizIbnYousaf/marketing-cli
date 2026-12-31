@@ -260,7 +260,7 @@ pub fn Mine.post(m: Mine) -> Option<Post> needs { std.sys.Fs } { one(m.home, m.i
 
 /// Writes down what is new, and answers the post as it stands then. Whoever sends writes `Sending` first: a program
 /// that stops in the middle leaves that mark, and the next one asks a person instead of posting twice.
-pub fn Mine.change(m: Mine, edit: |mut Post| -> () from { edit }) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+pub fn Mine.change(m: Mine, edit: |mut Post| -> () from { edit }) -> Post needs { ground.files.Turns, std.sys.Fs } fails { core.Refusal } {
     let path = file_of(m.home, m.id)
     let was = ground.js.or_null(core.disk.text_or_none(path) ?? "")
     let p = post_of(was, m.id) ?? fail core.Refusal { code: "OUTBOX_REFUSED", exit: 4, message: unreadable(m.home, m.id), fixes: ["mktg outbox --json"] }
@@ -268,6 +268,7 @@ pub fn Mine.change(m: Mine, edit: |mut Post| -> () from { edit }) -> Post needs 
     p.changed_at = core.now()
     let next = honest(p)
     core.turns.put(path, written(was, next))?
+    core.schedule.note_post(next)
     next
 }
 
@@ -306,7 +307,7 @@ pub struct New { pub project: str, pub campaign: str, pub platform: str, pub acc
 
 /// Copies the files first, so what goes out is what was approved even when the project changes. Either all of it is
 /// there, or none.
-pub fn Adding.add(a: Adding, new: New) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+pub fn Adding.add(a: Adding, new: New) -> Post needs { ground.files.Turns, std.sys.Fs } fails { core.Refusal } {
     let now = core.now()
     let day = now.replace("-", "")
     let id = "${day[0..8]}-${ground.hash.random_hex(5)}"
@@ -319,7 +320,7 @@ pub fn Adding.add(a: Adding, new: New) -> Post needs { ground.files.Turns } fail
         }
     }
 }
-priv fn put_in(dir: str, id: str, new: New, now: str) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+priv fn put_in(dir: str, id: str, new: New, now: str) -> Post needs { ground.files.Turns, std.sys.Fs } fails { core.Refusal } {
     ground.files.make_folder(dir, 0o700) catch { std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind)) }
     let draft = new.draft.clone()
     for i in 0..draft.media.len() {
@@ -333,6 +334,7 @@ priv fn put_in(dir: str, id: str, new: New, now: str) -> Post needs { ground.fil
         draft, send_at: new.send_at.clone(), created_at: now.clone(), state: new.state, next_try_at: .None, changed_at: now.clone()
     }
     core.turns.put("$dir/post.json", "${ground.js.pretty(ground.js.of(post.clone()))}\n")?
+    core.schedule.note_post(post)
     post
 }
 priv fn extension(path: str) -> str { if std.path.extension_view(path) is .Some(e) { ".${std.text.ascii_lower_str(e.to_owned())}" } else { "" } }

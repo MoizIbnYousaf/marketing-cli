@@ -17,7 +17,7 @@
 - `blood/ground/`: OS, SQLite, HTTPS (libcurl), locks, time zones, regex, hashes, desktop, and C FFI layer
 - `blood/core/`: business rules, SQLite store, brand files (`blood/core/files/`), copy checks (`blood/core/words/`), accounts/outbox/yes-gate (`blood/core/send/`), publishing adapters (`blood/core/roads/`), SEO (`blood/core/seo/`, `blood/core/site/`), AEO (`blood/core/aeo/`), media/transcription (`blood/core/film/`), page checks (`blood/core/page/`)
 - `blood/server/`: Marketing Studio HTTP API (`:3001`), SSE live events, background workers, and sandboxed preview serving (`/shut/<token>/`)
-- `blood/mktg/`: CLI entrypoint, command dispatch (`blood/mktg/shell.blood`, `42` commands), and embedded packs (`inside.pack`, `package.pack`)
+- `blood/mktg/`: CLI entrypoint, command dispatch (`blood/mktg/shell.blood`, `43` commands), and embedded packs (`inside.pack`, `package.pack`)
 - `blood/app/`: native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
 - `skills/`: canonical `43` skills and `7` personas (`skills-manifest.json`)
 - `rex/`: portable Rex terminal integration (`mktg.lua`, `mktg_radar.lua`, `mktg-radar-open`, `setup-rex.sh`)

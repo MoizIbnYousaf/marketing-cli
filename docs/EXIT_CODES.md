@@ -24,6 +24,7 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | `mktg publish` | none: a failed item is a failure | Exit 4 with the full result as data whenever `failed>0`. This holds for a dry run too: an item that cannot be planned (missing key, unconnected provider, provider error on a read) would fail the same way on a real run. Items that succeeded in the same run are still reported (`published`, `drafts`, `queuedLocal`, `writtenFiles`) |
 | `mktg show` | the page has faults, or no window of Studio is open, so it was not opened for the person | `shown:false`, `next`, `look.faults[]`. `look.state:"unchecked"` with `look.why` when the check did not finish: then the page is shown |
 | `mktg compete` (bare) | tracked watch list | `urls[]`, `total`, `help[]` (offline; `mktg compete scan --json` performs the network scan) |
+| `mktg schedule verify` / `recheck` | dishonest states, drifted files, copy or rights faults | `ok:false`, `issues[]`. Exit 0 unless `--strict`, then exit 4 |
 
 ## A yes from the person
 
