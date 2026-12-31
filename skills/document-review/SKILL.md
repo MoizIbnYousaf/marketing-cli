@@ -18,6 +18,7 @@ Let the commands do the counting. They know the templates and how long each file
 mktg brand freshness --json           # each file: current, stale, template or missing, and who fixes it
 mktg brand evidence --strict --json   # claims marked as proven that name no source (exit 1 when there are any)
 mktg brand claims --json              # what may never be said, from landscape.md
+mktg brand truth check --json         # live site and copy against brand/product-truth.md, when that file exists
 ```
 
 No `brand/` folder, or everything is `template`? Then there is nothing to review. Say so in one sentence and offer `marketing-setup`.
@@ -65,7 +66,7 @@ A contradiction needs two quotes. "The tone feels different from the positioning
 
 A file can be one day old and wrong. So hold it against the world:
 
-1. **Their own site.** Read the home page and the prices with `firecrawl_scrape`, or the app's own page reader. Name, offer, price, for whom: does it say the same? This finds the most.
+1. **Their own site.** If `brand/product-truth.md` is there, run `mktg brand truth check --json` first: it fetches the source pages and names every place the site or a draft still says a retired price, offer or call to action. Then read the home page and the prices with `firecrawl_scrape`, or the app's own page reader, for anything the file does not cover. Name, offer, price, for whom: does it say the same? This finds the most.
 2. **Work since then.** What did `learnings.md`, `marketing/growth.json` and the newest texts in `marketing/` assume that the notes do not say?
 3. **Two or three claims about others,** the ones our positioning leans on. Open the page that is named as the source.
 

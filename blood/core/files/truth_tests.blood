@@ -1,0 +1,141 @@
+namespace core.truth
+
+const FILE_TEXT: str = """
+# Product Truth
+
+## Sources
+- https://rice.example/pricing
+- https://rice.example/
+
+## Pricing
+- Offer: free for a month, then $$5/month
+
+## Plans
+- Trial: free for a month
+- Pro: $$5/month
+
+## Platforms
+- macOS
+
+## Requirements
+- Apple Silicon, macOS 26 or later
+
+## Shipped
+- Desktop widgets
+
+## Retired
+- free beta, no time limit
+- Pro isn't for sale yet
+- Join the waitlist
+"""
+
+const LIVE_OK: str = "<title>Pricing</title><h1>RiceApple</h1><p>Free for a month, then $$5/month.</p><p>Pro is $$5/month. macOS. Apple Silicon, macOS 26 or later. Desktop widgets.</p>"
+const LIVE_OLD: str = "<title>Pricing</title><h1>RiceApple</h1><p>Free beta, no time limit.</p><p>Pro isn't for sale yet.</p><p>Join the waitlist.</p>"
+
+layer Pages: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        match r.url {
+            "https://rice.example/pricing" => core.calls.made(200, [("content-type", "text/html")], LIVE_OLD)
+            "https://rice.example/" => core.calls.made(200, [("content-type", "text/html")], LIVE_OLD)
+            "https://rice.example/ok" => core.calls.made(200, [("content-type", "text/html")], LIVE_OK)
+            _ => core.calls.made(404, [], "")
+        }
+    }
+}
+
+layer Cut: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { fail .Refused { why: "a test asked for ${r.url}" } }
+}
+
+layer Names: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        match host { "rice.example" => ["203.0.113.7"], _ => fail .NotFound { host: host.clone() } }
+    }
+}
+
+test "the truth file keeps sources, facts and retired claims" {
+    provide { ground.text.Icu } {
+        let t = parse(FILE_TEXT)
+        assert t.sources == ["https://rice.example/pricing", "https://rice.example/"]
+        assert t.pricing == ["free for a month, then $$5/month"]
+        assert t.retired.contains("free beta, no time limit") && t.retired.contains("Join the waitlist")
+        assert t.prices() == ["$$5"]
+        assert fold("Pro isn't for sale yet") == fold("Pro isn’t for sale yet")
+    }
+}
+
+test "a live page that still sells the old offer disagrees with the truth file" {
+    provide { ground.text.Icu } {
+        let t = parse(FILE_TEXT)
+        let faults = site_faults(t, [("https://rice.example/pricing", core.html.words(LIVE_OLD, 10_000))])
+        assert faults.view_of().any({ m => m.kind == .SiteRetired && m.says == "free beta, no time limit" })
+        assert faults.view_of().any({ m => m.kind == .SiteRetired && m.says == "Pro isn't for sale yet" })
+        assert faults.view_of().any({ m => m.kind == .SiteMissing && m.truth.contains("$$5/month") })
+        let ok = site_faults(t, [("https://rice.example/pricing", core.html.words(LIVE_OK, 10_000))])
+        assert ok.is_empty()
+    }
+}
+
+test "copy that still uses a retired claim or another price disagrees with the truth file" {
+    provide { ground.text.Icu } {
+        let t = parse(FILE_TEXT)
+        let faults = copy_faults(t, [
+            ("marketing/launch/reddit.md", "RiceApple is a free beta, no time limit. Join the waitlist."),
+            ("brand/positioning.md", "Pro is $$9/month after the trial."),
+            ("marketing/ok.md", "Free for a month, then $$5/month.")
+        ])
+        assert faults.view_of().any({ m => m.kind == .CopyRetired && m.at == "marketing/launch/reddit.md" && m.says == "Join the waitlist" })
+        assert faults.view_of().any({ m => m.kind == .CopyPrice && m.says == "$$9" })
+        assert !faults.view_of().any({ m => m.at == "marketing/ok.md" })
+    }
+}
+
+test "check reads the named pages and the drafts, and writes nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu } {
+        provide { Pages, std.sys.Dns = Names } {
+            let tmp = std.r#test.TempDir.with_prefix("truth")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            ground.files.write_whole("$root/$FILE", FILE_TEXT)?
+            ground.files.write_whole("$root/marketing/launch/reddit.md", "Join the waitlist for the free beta, no time limit.")?
+            ground.files.write_whole("$root/brand/landscape.md", "| free beta, no time limit | old | say the new offer |")?
+            let report = check(root, "", .{}, [])?
+            assert !report.ok && report.pages.len() == 2 && report.pages.view_of().all({ p => p.read })
+            assert report.mismatches.view_of().any({ m => m.kind == .SiteRetired })
+            assert report.mismatches.view_of().any({ m => m.kind == .CopyRetired && m.at == "marketing/launch/reddit.md" })
+            // landscape.md lists retired claims on purpose, so it is not copy.
+            assert !report.copy_files.contains("brand/landscape.md")
+            let dry = check(root, "", .{ dry: true }, [])?
+            assert dry.dry_run && dry.pages.view_of().all({ p => !p.read })
+            assert dry.mismatches.view_of().any({ m => m.kind == .CopyRetired })
+            assert !dry.mismatches.view_of().any({ m => m.kind == .SiteRetired || m.kind == .Unread })
+        }
+    }
+}
+
+test "offline check never asks a page, and a missing file is not found" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu, Cut } {
+        let tmp = std.r#test.TempDir.with_prefix("truth-offline")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let missing = try { let _ = read(root)?; false } catch { core.Refusal { code, .. } => code == "NOT_FOUND" }
+        assert missing
+        ground.files.write_whole("$root/$FILE", FILE_TEXT)?
+        ground.files.write_whole("$root/marketing/bio.md", "Pro isn't for sale yet.")?
+        let report = check(root, "", .{ offline: true }, [])?
+        assert report.offline && !report.ok
+        assert report.mismatches.view_of().any({ m => m.kind == .CopyRetired && m.says == "Pro isn't for sale yet" })
+        assert !report.mismatches.view_of().any({ m => m.kind == .Unread || m.kind == .SiteRetired })
+    }
+}
+
+test "a private source URL is refused before anything is fetched" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu, Cut } {
+        let tmp = std.r#test.TempDir.with_prefix("truth-url")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/$FILE", "# Product Truth\n\n## Sources\n- http://127.0.0.1:9/pricing\n\n## Pricing\n- $$5/month\n")?
+        let refused = try { let _ = check(root, "", .{}, [])?; false } catch { core.Refusal { code, .. } => code == "INVALID_ARGS" }
+        assert refused
+    }
+}
