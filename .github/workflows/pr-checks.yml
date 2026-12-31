@@ -34,6 +34,9 @@ jobs:
           node scripts/derive-counts.cjs --check
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
+          node scripts/build-grok-bot-template.mjs --check
+          node scripts/validate-grok-bot-template.mjs
+          node --test scripts/grok-bot-template.test.mjs
 
       - name: Script syntax checks
         run: |

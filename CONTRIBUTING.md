@@ -156,6 +156,9 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/derive-counts.cjs --check`
    - `node scripts/verify-bundle.mjs --source-only`
    - `bun scripts/check-brand-io.ts`
+   - `node scripts/build-grok-bot-template.mjs --check`
+   - `node scripts/validate-grok-bot-template.mjs`
+   - `node --test scripts/grok-bot-template.test.mjs`
 2. **Script syntax:**
    - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`
