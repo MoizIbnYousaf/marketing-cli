@@ -264,7 +264,7 @@ The archives are built from pinned upstream sources by `blood/prepare-portable-l
 
 ## blood-browser (`context-dot-dev/blood-browser`)
 
-- Source: https://github.com/context-dot-dev/blood-browser (`v0.1.12`, commit `a14972a33970b607dfe22ae0657918fe6bc9c643`)
+- Source: https://github.com/context-dot-dev/blood-browser (`v0.1.14`, commit `f0302b6f00984a7d9acc06bffe0abf56ca9d5ffa`)
 - License: MIT (Copyright (c) 2026 Context.dev and Blood Browser contributors), with component-level notices below
 - Integration Boundary: Pinned prebuilt companion binary downloaded on demand and SHA-256 verified against `blood/core/page/blood-browser.pin.json` into `~/.local/share/marketing-cli/bin/blood-browser`. Zero upstream source files are vendored into `marketing-cli`.
 

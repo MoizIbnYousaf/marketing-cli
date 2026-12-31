@@ -266,7 +266,7 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             }
             // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
             ground.files.make_folder("$at/home/.config/rex", 0o777)?
-            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.17.0\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.17.1\"}]}}")?
             ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
