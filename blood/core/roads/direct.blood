@@ -95,6 +95,7 @@ priv fn plan(home: str, project: str, campaign: str, item: core.roads.Item) -> P
     if about.len() > files.len() { fail no("metadata.mediaAlt describes more files than metadata.mediaPaths names.") }
     let media: Vec<core.sending.Media> = []
     for i in 0..files.len() { media.push(core.attached.ready(project, files[i], about.get_cloned(i) ?? "") catch { core.attached.No { why } => fail no(why) }) }
+    for f in files { if core.rights.problem(project, f, places, item.content) is .Some(why) { fail no(why) } }
 
     let posts: Vec<Planned> = []
     for id in places {

@@ -1,0 +1,50 @@
+/// `mktg rights`: the clearance of each picture, film and sound, kept by the hash of the file.
+/// Publish, the outbox and a scheduled send read the same record ([[core.rights]]).
+namespace mktg.rights
+
+const STEPS: [str; 3] = ["add", "list", "check"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let step = c.words.get_cloned(0) ?? "list"
+    if !STEPS.any({ s => s == step }) { fail core.invalid("Usage: mktg rights <add|list|check> [file] [--json]", ["mktg rights list --json", "mktg rights check clip.mp4 --platform instagram --json"]) }
+    match step {
+        "add" => add(c)?
+        "check" => check(c)?
+        _ => list(c)?
+    }
+}
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let all = core.rights.listed(c.shared.cwd)?
+    .{ json: std.json.encode(all), display: .Some(shown_list(all, c.shared)) }
+}
+
+priv fn add(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Say which file to record", ["mktg rights add clip.mp4 --input '{...}' --dry-run --json"]) }
+    let input = c.input()? ?? fail core.invalid("Pass the clearance with --input", ["mktg rights add $named --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"Ana\"}' --json"])
+    let saved = core.rights.add(c.shared.cwd, named, input, c.shared.dry)?
+    .{ json: std.json.encode(saved), display: .Some("  ${saved.path}: ${saved.sha256[0..12]}${if saved.dry_run { " (dry run)" } else { "" }}") }
+}
+
+priv fn check(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let .Some(named) = c.words.get_cloned(1) else { fail core.invalid("Say which file to check", ["mktg rights check clip.mp4 --platform instagram --json"]) }
+    let platform: Option<str> = if c.text("--platform") is .Some(p) { .Some(p) } else { .None }
+    let caption = c.text("--caption") ?? ""
+    let look = core.rights.check(c.shared.cwd, named, platform, caption)?
+    .{ json: std.json.encode(look), display: .Some(if look.ok { "  ${look.path} is cleared." } else { "  ${look.why ?? "Not cleared."}" }), exit: if look.ok { 0 } else { 4 } }
+}
+
+priv fn shown_list(all: core.rights.Listed, s: mktg.call.Shared) -> str {
+    if all.count == 0 { return "  No asset is in ${all.file} yet. Record one with mktg rights add <file> --input '{...}' --json" }
+    let out: Vec<str> = ["", "  ${s.bold("mktg rights")} ${s.dim("${core.say.count(all.count, "asset", "assets")}")}", ""]
+    for a in all.assets {
+        let hold = if a.holds.is_empty() { "" } else { " hold: ${a.holds[0].reason}" }
+        let places = if a.cleared_platforms.is_empty() { "none" } else { std.text.join(a.cleared_platforms, ", ") }
+        out.push("  ${a.path}  ${a.sha256[0..12]}  $places$hold")
+    }
+    out.push("")
+    std.text.join(out, "\n")
+}

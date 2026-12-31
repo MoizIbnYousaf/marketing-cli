@@ -83,14 +83,17 @@ test "what changed after the person was asked is not sent, and a time that came 
         let root = shop(tmp.path())?
         provide { std.sys.Clock.Test } { provide { std.sys.Env.Fixed(no_settings()) } {
             ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+            core.rights.allow(root, ["tea.gif"], ["bluesky", "mastodon"])?
             let at = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 60_000_000_000 })
             let items: Vec<core.roads.Item> = [an_item("Two new teas", "{\"platforms\":[\"bluesky\",\"mastodon\"],\"publish_at\":\"$at\",\"mediaPaths\":[\"tea.gif\"]}")]
             let look = publish("$root/home", a_run(root, items, false), .None, { _ => () })
             assert look.failed == 0 && look.results[0].yours == .Some([]) && look.results[0].detail.contains("as the account they connect.") && posts(root)?.is_empty()
             // The picture, the account, the words.
             ground.files.write_whole("$root/tea.gif", "GIF89a two")?
+            core.rights.allow(root, ["tea.gif"], ["bluesky", "mastodon"])?
             assert publish("$root/home", a_run(root, items, true), .Some(look.clone()), { _ => () }).results[0].detail.starts_with("This changed after the person was asked. By now: Would send at $at on Bluesky as @harbor.example.")
             ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+            core.rights.allow(root, ["tea.gif"], ["bluesky", "mastodon"])?
             let _ = core.accounts.save("$root/home", "mastodon", .{ id: "mastodon:1", name: "@harbor", keys: Map.new() })?
             assert publish("$root/home", a_run(root, items, true), .Some(look.clone()), { _ => () }).failed == 1 && posts(root)?.is_empty()
             let _ = core.accounts.remove("$root/home", "mastodon:1")?

@@ -14,6 +14,7 @@ depends-on: []
 allowed-tools:
   - Bash(mktg status *)
   - Bash(mktg media *)
+  - Bash(mktg rights *)
   - Bash(mktg transcribe *)
   - Bash(mktg show *)
   - Bash(mktg studio *)

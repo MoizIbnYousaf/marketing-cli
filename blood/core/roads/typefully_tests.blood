@@ -56,6 +56,7 @@ test "a post goes to Typefully once, and another time for it is said and not sen
         let file = "${tmp.path()}/.mktg/publish/winter-hours-typefully.json"
         std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
         std.sys.Fs.write("${tmp.path()}/notes.txt", std.bytes.of_str("words"))?
+        core.rights.allow(tmp.path(), ["cup.png"], ["x"])?
         provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
             // What goes wrong, whether it is a dry run, what is said, how many posts there are then, and how many calls it took.
             for (content, metadata, wrong, dry, says, there, calls) in [
@@ -205,6 +206,7 @@ test "per-part media, alt text, and optional v2 metadata fields map cleanly into
         defer std.r#test.TempDir.close_quiet(move tmp)
         std.sys.Fs.write("${tmp.path()}/a.png", std.bytes.of_str("png-a"))?
         std.sys.Fs.write("${tmp.path()}/b.pdf", std.bytes.of_str("%PDF-1.4\nb"))?
+        core.rights.allow(tmp.path(), ["a.png", "b.pdf"], ["x"])?
         provide { MockLine, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
             // Direct draft() with part_media_ids and optional X v2 metadata fields.
             let meta = "{\"platforms\":\"x, linkedin\",\"part_media_ids\":[[\"p0\"],[],[\"p2a\",\"p2b\"]],\"scratchpad_text\":\"Slot 4 notes\",\"reply_to_url\":\"https://x.com/u/status/1\",\"quote_post_url\":\"https://x.com/u/status/2\",\"hide_link_preview\":true,\"reply_settings\":\"following\",\"community_id\":\"comm-9\",\"share_with_followers\":false,\"paid_partnership\":true,\"made_with_ai\":false}"

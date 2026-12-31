@@ -80,11 +80,12 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 1. Generate platform-native copy (`social-campaign` Atomize Long-Form Content for long-form sources).
 2. Inspect adapters/integrations (above). Run `--diagnose` for Postiz before live drafting.
-3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
-4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
-5. Pass on their yes, as below.
-6. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
-7. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
+3. For every local picture or video, `mktg rights check <file> --platform <place> --caption "<the caption>" --json`. Record a missing clearance with `mktg rights add` first. A hold, a place it is not cleared for, or a credit missing from the caption stops the post.
+4. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
+5. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
+6. Pass on their yes, as below.
+7. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
+8. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
 
 ## Their yes
 

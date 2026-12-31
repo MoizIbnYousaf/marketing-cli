@@ -1,0 +1,230 @@
+/// What a project knows about the rights of a picture, a film or a sound: `marketing/assets/rights.json`.
+/// Each file is known by the hash of its bytes. A post that takes a file along may leave only when that
+/// hash is cleared for the place it goes to, is not on hold, and the caption has every credit the record asks for.
+namespace core.rights
+
+pub const FILE: str = "marketing/assets/rights.json"
+const AUDIO: [str; 5] = ["music", "sfx-only", "voice", "none", "unknown"]
+const PEOPLE: [str; 3] = ["none", "present", "unknown"]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Credit { pub what: str, pub license: str = "", pub credit: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Hold { pub reason: str, pub owner: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Asset {
+    pub path: str
+    pub audio: str = "unknown"
+    pub third_party: Vec<Credit> = []
+    pub people: str = "unknown"
+    @std.Json(omit_empty) pub people_note: str = ""
+    pub cleared_platforms: Vec<str> = []
+    pub holds: Vec<Hold> = []
+    pub cleared_by: str = ""
+    pub cleared_at: str = ""
+}
+
+@derive(std.Json)
+pub struct Book { pub version: i64 = 1, pub assets: ground.by_name.ByName<Asset> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Listed { pub file: str, pub assets: Vec<Shown>, pub count: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shown {
+    pub sha256: str, pub path: str, pub audio: str, pub people: str, pub cleared_platforms: Vec<str>
+    pub holds: Vec<Hold>, pub credits: Vec<str>, pub cleared_by: str, pub cleared_at: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Saved { pub sha256: str, pub path: str, pub asset: Asset, pub dry_run: bool, pub file: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Checked {
+    pub path: str, pub sha256: str, pub ok: bool, pub platform: Option<str>, pub credits: Vec<str>
+    pub missing_credits: Vec<str>, pub why: Option<str>, pub asset: Option<Asset>
+}
+
+/// The book as it stands. `.None` when the project has none yet.
+pub fn load(root: str) -> Option<Book> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, FILE)? else { return .None }
+    let book = std.json.decode<Book>(ground.js.compact(v)) catch { std.json.Bad { .. } => fail core.project.damaged(FILE) }
+    if book.version != 1 { fail core.project.damaged(FILE) }
+    .Some(book)
+}
+
+pub fn listed(root: str) -> Listed needs { std.sys.Fs } fails { core.Refusal } {
+    let assets: Vec<Shown> = []
+    if load(root)? is .Some(book) {
+        for (sha, asset) in book.assets.entries() { assets.push(shown(sha, asset)) }
+    }
+    Listed { file: FILE, assets: assets.clone(), count: assets.len() }
+}
+
+/// Record one file. The hash is of the bytes as they are now: a later change is another file.
+pub fn add(root: str, given: str, input: std.json.Value, dry: bool) -> Saved needs { ground.files.Turns, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let (path, sha) = hashed(root, given)?
+    let asset = parsed(input, path)?
+    core.project.in_turn(root, FILE, dry, { =>
+        let book = load(root)? ?? Book { version: 1, assets: ground.by_name.ByName.new() }
+        book.assets.insert(sha.clone(), asset.clone())
+        if !dry { core.project.write_json(root, FILE, std.json.encode(book))? }
+        Saved { sha256: sha.clone(), path: path.clone(), asset: asset.clone(), dry_run: dry, file: FILE }
+    })?
+}
+
+pub fn check(root: str, given: str, platform: Option<str>, caption: str) -> Checked needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let (path, sha) = hashed(root, given)?
+    let asset = if load(root)? is .Some(book) { book.assets.lookup(sha) } else { Option<Asset>.None }
+    let places: Vec<str> = if platform is .Some(p) && ground.text.trim(p) != "" { [p.clone()] } else { [] }
+    let why = why_not(path, asset, places, caption)
+    let credits = credits_of(asset)
+    let missing: Vec<str> = [c.clone() for c in credits.view_of() if !caption.contains(c)]
+    Checked { path, sha256: sha, ok: why is .None, platform: platform.clone(), credits, missing_credits: missing, why, asset }
+}
+
+/// Why this file may not go to these places with this caption. `.None` when it may.
+pub fn problem(root: str, given: str, platforms: [str], caption: str) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let hashed = hashed(root, given) catch { r => return if r.code == "NOT_FOUND" { .None } else { .Some(r.message) } }
+    let (path, sha) = hashed
+    let book = load(root) catch { r => return .Some(core.project.reason(r)) }
+    let asset = if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None }
+    why_not(path, asset, platforms, caption)
+}
+
+/// The same look, for a post already in the outbox: the copy there is known by the hash the yes covered.
+pub fn problem_hash(root: str, sha: str, path: str, platforms: [str], caption: str) -> Option<str> needs { std.sys.Fs } {
+    let book = load(root) catch { r => return .Some(core.project.reason(r)) }
+    let asset = if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None }
+    why_not(path, asset, platforms, caption)
+}
+
+/// A remote address has no bytes here to hash, so it cannot be cleared.
+pub fn problem_url(url: str) -> str { "$url has no file in this project to clear. Put the file in the project, record it with mktg rights add, and attach that file." }
+
+/// Credits the caption still needs, for a dry run to show.
+pub fn credits_for(root: str, given: str) -> Vec<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let hashed = hashed(root, given) catch { core.Refusal { .. } => return [] }
+    let (_, sha) = hashed
+    let book = load(root) catch { core.Refusal { .. } => return [] }
+    credits_of(if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None })
+}
+
+/// Tests that send a file write a clearance for it, the same record a person would add.
+pub fn allow(root: str, files: [str], platforms: [str]) needs { ground.files.Turns, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let places = std.json.encode(platforms.to_vec())
+    for f in files {
+        let input = ground.js.ours("{\"audio\":\"none\",\"people\":\"none\",\"clearedPlatforms\":$places,\"clearedBy\":\"test\"}")
+        let _ = add(root, f, input, false)?
+    }
+}
+
+// --- Reading a file and a record
+
+priv fn hashed(root: str, given: str) -> (str, str) needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(given, "path")?
+    core.say.refuse_encoded(given, "Use plain paths, not URL-encoded components")?
+    let at = core.inside.find(root, given) catch { core.inside.No { why, .. } => fail core.invalid("$given: $why", ["Use a path inside the project folder"]) }
+    if !core.disk.is_file(at.real) { fail core.not_found("asset: $given", ["mktg rights add $given --input '{...}' --json"]) }
+    let sha = core.attached.sum_of(at.real) catch { std.sys.IoError { kind, .. } => fail core.io(given, core.disk.why(kind)) }
+    (at.rel, sha)
+}
+
+priv fn parsed(input: std.json.Value, path: str) -> Asset needs { std.sys.Clock } fails { core.Refusal } {
+    if !(input is .Object { .. }) { fail core.invalid("Say the clearance as a JSON object", ["mktg rights add $path --input '{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"Ana\"}' --json"]) }
+    let audio = core.shape.said(input, "audio")
+    if !AUDIO.any({ a => a == audio }) { fail core.invalid("audio must be music, sfx-only, voice, none or unknown", []) }
+    let people = core.shape.said(input, "people")
+    if !PEOPLE.any({ p => p == people }) { fail core.invalid("people must be none, present or unknown", []) }
+    let third: Vec<Credit> = []
+    for one in core.shape.list(input, "thirdParty") {
+        let what = ground.text.trim(core.shape.said(one, "what"))
+        if what == "" { fail core.invalid("Each thirdParty entry needs what it is", []) }
+        core.say.refuse_control(what, "thirdParty.what")?
+        let license = core.shape.said(one, "license")
+        let credit = core.shape.said(one, "credit")
+        core.say.refuse_control(license, "thirdParty.license")?
+        core.say.refuse_control(credit, "thirdParty.credit")?
+        third.push(Credit { what, license, credit })
+    }
+    let platforms: Vec<str> = []
+    for p in core.shape.texts(input, "clearedPlatforms") {
+        let name = place(p)
+        if name == "" { fail core.invalid("clearedPlatforms names a place", []) }
+        if !platforms.contains(name) { platforms.push(name) }
+    }
+    let holds: Vec<Hold> = []
+    for one in core.shape.list(input, "holds") {
+        let reason = ground.text.trim(core.shape.said(one, "reason"))
+        let owner = ground.text.trim(core.shape.said(one, "owner"))
+        if reason == "" || owner == "" { fail core.invalid("Each hold needs a reason and an owner", []) }
+        core.say.refuse_control(reason, "holds.reason")?
+        core.say.refuse_control(owner, "holds.owner")?
+        holds.push(Hold { reason, owner })
+    }
+    let by = ground.text.trim(core.shape.said(input, "clearedBy"))
+    if platforms.len() > 0 && by == "" { fail core.invalid("Say who cleared it: clearedBy", []) }
+    core.say.refuse_control(by, "clearedBy")?
+    let note = core.shape.said(input, "peopleNote")
+    core.say.refuse_control(note, "peopleNote")?
+    Asset {
+        path: path.clone(), audio, third_party: third, people, people_note: note, cleared_platforms: platforms, holds
+        cleared_by: by.clone(), cleared_at: if by == "" { "" } else { core.now() }
+    }
+}
+
+priv fn why_not(path: str, asset: Option<Asset>, platforms: [str], caption: str) -> Option<str> {
+    let .Some(a) = asset else { return .Some("$path is not in $FILE. Record its clearance with mktg rights add $path --input '{...}' --json.") }
+    if a.holds.len() > 0 {
+        let h = a.holds[0].clone()
+        return .Some("$path is on hold: ${h.reason} (owner: ${h.owner}).")
+    }
+    if platforms.len() == 0 {
+        if a.cleared_platforms.is_empty() { return .Some("$path is not cleared for any place.") }
+    } else {
+        for p in platforms {
+            let want = place(p)
+            if want == "" { continue }
+            if !a.cleared_platforms.any({ c => place(c) == want }) {
+                let have = if a.cleared_platforms.is_empty() { "none" } else { std.text.join(a.cleared_platforms, ", ") }
+                return .Some("$path is not cleared for $want. It is cleared for $have.")
+            }
+        }
+    }
+    for c in credits_of(.Some(a.clone())) {
+        if !caption.contains(c) { return .Some("$path needs this credit in the caption: $c.") }
+    }
+    .None
+}
+
+priv fn credits_of(asset: Option<Asset>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(a) = asset else { return out }
+    for one in a.third_party { if ground.text.trim(one.credit) != "" && !out.contains(one.credit) { out.push(one.credit.clone()) } }
+    out
+}
+
+priv fn shown(sha: str, a: Asset) -> Shown {
+    Shown { sha256: sha.clone(), path: a.path.clone(), audio: a.audio.clone(), people: a.people.clone(), cleared_platforms: a.cleared_platforms.clone(), holds: a.holds.clone(), credits: credits_of(.Some(a.clone())), cleared_by: a.cleared_by.clone(), cleared_at: a.cleared_at.clone() }
+}
+
+/// Names that mean the same place. YouTube long-form and Shorts stay two places.
+pub fn place(name: str) -> str {
+    match std.text.ascii_lower_str(ground.text.trim(name)) {
+        "ig" | "instagram-standalone" => "instagram"
+        "yt" => "youtube"
+        "shorts" | "youtube_shorts" | "yt-shorts" => "youtube-shorts"
+        "tiktok-business" => "tiktok"
+        "linkedin-page" => "linkedin"
+        other => other
+    }
+}

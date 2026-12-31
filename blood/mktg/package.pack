@@ -8259,7 +8259,8 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 
 | Status | Meaning | Adapters |
 |---|---|---|
-| `queued-local` | Written to local `.mktg/native-publish/` queue. NOT posted externally. | `mktg-native` |
+| `queued-local` | Written to local `.mktg/native-publish/` queue, or a `direct` post waiting for a sign-in. NOT posted externally. | `mktg-native`; `direct` when every place of the item is `posts[].state` `sign-in` |
+| `yours` | In the outbox for the person to send themselves. NOT posted. | `direct` when every place of the item is `posts[].state` `yours` |
 | `draft-external` | Draft created on external service. NOT scheduled/sent. | `postiz` without `publish_at`; `postiz` or `typefully` when the service kept a draft |
 | `sent` | Confirmed sent/scheduled on external network. | `resend`; `direct` when it is out or waits in the outbox (`posts[].state` says which); `typefully` and `postiz` when the service has it scheduled, publishing, or published |
 | `written-file` | Exported to `.mktg/published/` on disk. | `file` |
@@ -8308,11 +8309,12 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 1. Generate platform-native copy (`social-campaign` Atomize Long-Form Content for long-form sources).
 2. Inspect adapters/integrations (above). Run `--diagnose` for Postiz before live drafting.
-3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
-4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
-5. Pass on their yes, as below.
-6. Read every `adapters[].results[].status`; never say "posted" for `queued-local` or `draft-external`.
-7. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
+3. For every local picture or video, `mktg rights check <file> --platform <place> --caption "<the caption>" --json`. Record a missing clearance with `mktg rights add` first. A hold, a place it is not cleared for, or a credit missing from the caption stops the post.
+4. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
+5. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
+6. Pass on their yes, as below.
+7. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
+8. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
 
 ## Their yes
 
@@ -8430,6 +8432,7 @@ LLMs are blind past training cutoff. Before asserting anything about competitors
 ## Content & Legal Safety
 - Never fabricate quotes, testimonials, statistics, or legal approval (`legalApproval: "not-claimed"` default).
 - Flag copyright, trademark, music-license, or likeness items for human review.
+- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. `mktg publish` and the outbox refuse a file that is missing, on hold, not cleared for that place, or whose credit is not in the caption.
 
 ## Error Recovery Matrix
 
@@ -29708,6 +29711,13 @@ Run `mktg lint campaign marketing/calendar.json --json` on the batch. Check the 
 
 Match each visual to its post. Open original assets first. A new video needs its own opening, action, payoff and sound plan. Label excerpts and staged demonstrations accurately. Use authentic product UI and check privacy, rights and what ships with the product. Keep personal wallpapers or custom settings distinct from default assets. Preserve a good attachment when the copy alone needs changing.
 
+Before a post with a picture or a video goes out, record its clearance and check it:
+```bash
+mktg rights add <file> --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who>"}' --dry-run --json
+mktg rights check <file> --platform instagram --caption "<the caption>" --json
+```
+Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox.
+
 For an effects-only export, use `mktg media encode input.mov social.mp4 --audio-file effects.wav --dry-run --json`, then encode and check with `mktg media check social.mp4 --require-audio --json`. Inspect action frames and listen to the export. Report automated playback separately from visual inspection.
 
 ## 5. Apply only authorized changes
@@ -33213,6 +33223,7 @@ depends-on: []
 allowed-tools:
   - Bash(mktg status *)
   - Bash(mktg media *)
+  - Bash(mktg rights *)
   - Bash(mktg transcribe *)
   - Bash(mktg show *)
   - Bash(mktg studio *)
@@ -33472,6 +33483,15 @@ Four things stop a video. Each finding has a time and says what is there:
 Give at most three fixes, the worst first, then look again at the new file. More than three at once hides the one that matters. Give no score: a video with one false claim is not "8 out of 10", it stays here.
 
 What looks odd and stops nothing goes in one line at the end, for the person to decide. Rights to music, faces and brands are the person's to confirm. Never say that something is legally fine.
+
+Record the finished file before it is staged:
+
+```bash
+mktg rights add marketing/video/<name>/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok"],"clearedBy":"<who>"}' --dry-run --json
+mktg rights check marketing/video/<name>/final.mp4 --platform instagram --caption "<the caption>" --json
+```
+
+`audio` is `music`, `sfx-only`, `voice`, `none` or `unknown`. Name each third-party element with its license and credit line, whether people appear, the places it is cleared for, and any hold with its reason and owner. A new export is a new hash: record it again. `mktg publish` and the outbox refuse a file that is missing from `marketing/assets/rights.json`, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places.
 
 ## Measure it
 

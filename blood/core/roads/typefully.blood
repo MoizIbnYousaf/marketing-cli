@@ -318,6 +318,8 @@ priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> co
     let files: Vec<core.typefully_media.Ready> = []
     let paths: Vec<str> = if item.text("media_paths") is .Some(only) { [only] } else { core.shape.texts(item.metadata, "media_paths") }
     for p in paths { files.push(core.typefully_media.ready(r.root, p)?) }
+    let destinations = places(item)
+    for p in paths { if core.rights.problem(r.root, p, destinations, item.content) is .Some(why) { fail No { why } } }
     let sums: Vec<str> = [f.sum.clone() for f in files.view_of()]
     let part_paths = part_lists(item.metadata, "part_media_paths")
     let part_files: Vec<Vec<core.typefully_media.Ready>> = []
@@ -327,6 +329,7 @@ priv fn one(r: core.roads.Run, i: u64, key: str, mut book: core.book.Book) -> co
         let row_sums: Vec<str> = []
         for p in row.view_of() {
             let ready = core.typefully_media.ready(r.root, p)?
+            if core.rights.problem(r.root, p, destinations, item.content) is .Some(why) { fail No { why } }
             row_sums.push(ready.sum.clone())
             row_files.push(ready)
         }

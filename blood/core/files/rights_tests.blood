@@ -1,0 +1,62 @@
+namespace core.rights
+
+test "a file is known by its hash, a hold blocks every place, and a credit must stand in the caption" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("rights")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/clip.mp4", "launch film")?
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("not in")
+        let input = ground.js.ours("{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\",\"tiktok\",\"youtube-shorts\"],\"clearedBy\":\"Ana\",\"thirdParty\":[{\"what\":\"Omarchy theme\",\"license\":\"MIT\",\"credit\":\"Omarchy themes, MIT\"}]}")
+        let saved = add(root, "clip.mp4", input, false)?
+        assert saved.sha256 == ground.hash.sha256(std.bytes.of_str("launch film")) && !saved.dry_run
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("Omarchy themes, MIT")
+        assert problem(root, "clip.mp4", ["instagram"], "Hello. Omarchy themes, MIT") is .None
+        assert problem(root, "clip.mp4", ["youtube"], "Hello. Omarchy themes, MIT") is .Some(why) && why.contains("not cleared for youtube")
+        assert problem(root, "clip.mp4", ["instagram-standalone"], "Hello. Omarchy themes, MIT") is .None
+        let held = ground.js.ours("{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\"],\"clearedBy\":\"Ana\",\"holds\":[{\"reason\":\"Rex art is not cleared\",\"owner\":\"Moiz\"}]}")
+        let _ = add(root, "clip.mp4", held, false)?
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("on hold")
+        let look = check(root, "clip.mp4", .Some("instagram"), "Hello")?
+        assert !look.ok && look.why is .Some(_)
+        ground.files.write_whole("$root/clip.mp4", "another cut")?
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("not in")
+    }
+}
+
+test "publish refuses a picture that is not cleared for the place it goes to" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("rights-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/home")?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let _ = core.accounts.save("$root/home", "bluesky", .{ id: "bluesky:1", name: "@harbor.example", keys: Map.new() })?
+        ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+        let item = core.roads.Item { content: "Two new teas", metadata: ground.js.or_null("{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaPaths\":[\"tea.gif\"]}") }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let blocked = core.direct.publish("$root/home", .{ root: root.clone(), campaign: "launch", items: [item.clone()], confirm: false }, .None, { _ => () })
+            assert blocked.failed == 1 && blocked.results[0].detail.contains("not in marketing/assets/rights.json")
+            allow(root, ["tea.gif"], ["bluesky"])?
+            let open = core.direct.publish("$root/home", .{ root: root.clone(), campaign: "launch", items: [item], confirm: false }, .None, { _ => () })
+            assert open.failed == 0
+        }
+    }
+}
+
+test "a dry run writes nothing, and a later add replaces the record of the same bytes" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("rights-dry")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/still.png", "a still")?
+        let input = ground.js.ours("{\"audio\":\"none\",\"people\":\"none\",\"clearedPlatforms\":[\"x\"],\"clearedBy\":\"Ana\"}")
+        let preview = add(root, "still.png", input, true)?
+        assert preview.dry_run && load(root)? is .None
+        let _ = add(root, "still.png", input, false)?
+        assert listed(root)?.count == 1
+        let again = ground.js.ours("{\"audio\":\"none\",\"people\":\"present\",\"peopleNote\":\"hands only\",\"clearedPlatforms\":[\"x\",\"linkedin\"],\"clearedBy\":\"Ana\"}")
+        let _ = add(root, "still.png", again, false)?
+        let all = listed(root)?
+        assert all.count == 1 && all.assets[0].people == "present" && all.assets[0].cleared_platforms.len() == 2
+    }
+}

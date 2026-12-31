@@ -168,6 +168,25 @@ test "what is not the thing they said yes to, or comes too late, does not leave"
     }
 }
 
+test "a scheduled picture leaves only after its hash is cleared for that place" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Harbor } {
+        let tmp = std.r#test.TempDir.with_prefix("core-run-rights")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        signed_in(home, "x")?
+        std.sys.Fs.make_dir_all("$home/shop")?
+        ground.files.write_whole("$home/shop/tea.png", "a picture")?
+        let with_picture = to(home, "x", "Tea", in_hours(0))
+        with_picture.draft.media = [Media { path: "$home/shop/tea.png", mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }]
+        let p = put(home, with_picture)?
+        let ran = run(home, .None, false)?
+        assert Town.sends() == 0 && ran.changed.len() == 1
+        assert (one(home, p.id) ?? p).detail is .Some(why) && why.contains("not in marketing/assets/rights.json")
+        core.rights.allow("$home/shop", ["tea.png"], ["x"])?
+        assert retry(home, p.id, .None, .None)?.state == .Sent && Town.sends() == 1
+    }
+}
+
 /// A place that looks into the outbox while it is asked. `out`: only when the post says by then that it is being sent.
 layer Witness(home: str): core.platforms.Platforms needs { std.sys.Fs } {
     fn problem(_: str, _: Draft, _: Option<core.accounts.Account>) -> Option<str> { .None }

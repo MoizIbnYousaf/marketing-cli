@@ -1,0 +1,37 @@
+namespace mktg.rights
+
+test "rights add, list and check follow the file hash, and a dry run writes nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-rights")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(shop)?
+        ground.files.write_whole("$shop/clip.mp4", "launch film")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            let flags: Map<str, Vec<str>> = Map.new()
+            flags.insert("--input", ["{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\",\"tiktok\"],\"clearedBy\":\"Ana\"}"])
+            let dry = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true, input: .Some("{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\",\"tiktok\"],\"clearedBy\":\"Ana\"}") }
+            let preview = run(mktg.call.Call { shared: dry, flags: flags.clone(), words: ["add", "clip.mp4"] })?
+            assert ground.js.parse(preview.json)?.get_view("dryRun") is .Some(_)
+            assert core.rights.load(shop)? is .None
+
+            let live = mktg.call.Shared { json: true, cwd: shop.clone(), dry: false, input: .Some("{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\",\"tiktok\"],\"clearedBy\":\"Ana\"}") }
+            let saved = run(mktg.call.Call { shared: live, flags: flags.clone(), words: ["add", "clip.mp4"] })?
+            let v = ground.js.parse(saved.json)?
+            assert core.shape.said(v, "path") == "clip.mp4"
+
+            let listed = run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone() }, flags: Map.new(), words: [] })?
+            assert core.shape.count(ground.js.parse(listed.json)?, "count") == 1
+
+            let check_flags: Map<str, Vec<str>> = Map.new()
+            check_flags.insert("--platform", ["youtube"])
+            let refused = run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone() }, flags: check_flags, words: ["check", "clip.mp4"] })?
+            assert refused.exit == 4 && core.shape.yes(ground.js.parse(refused.json)?, "ok") == false
+
+            let ok_flags: Map<str, Vec<str>> = Map.new()
+            ok_flags.insert("--platform", ["instagram"])
+            let ok = run(mktg.call.Call { shared: mktg.call.Shared { json: true, cwd: shop.clone() }, flags: ok_flags, words: ["check", "clip.mp4"] })?
+            assert ok.exit == 0 && core.shape.yes(ground.js.parse(ok.json)?, "ok")
+        }
+    }
+}

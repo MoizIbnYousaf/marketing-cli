@@ -58,6 +58,7 @@ test "an item goes to Postiz once, and every answer says what is known and what 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let file = "${tmp.path()}/.mktg/publish/winter-hours-postiz.json"
         std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
+        core.rights.allow(tmp.path(), ["cup.png"], ["instagram"])?
         provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
             // What goes wrong with each call, whether it is a dry run, what is said, and how many there are then.
             for (content, metadata, wrong, dry, says, there) in [
@@ -72,8 +73,8 @@ test "an item goes to Postiz once, and every answer says what is known and what 
                 ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", "", true, "skipped: [dry-run] would schedule for $LATER_THERE on: harbor.one (instagram) with 1 media upload(s). Filled in: post_type \"post\"", 0)
                 ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"gone.png\"}", "", false, "failed: Media upload failed for gone.png: Media file not found. Nothing was sent.", 0)
                 ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", " refused", false, "failed: Media upload failed for cup.png: Postiz rejected request (HTTP 403): Not with [hidden].", 0)
-                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"http://192.168.1.4/cup.png\"}", "", false, "failed: Media upload failed for http://192.168.1.4/cup.png: that is no address on the open web. Nothing was sent.", 0)
-                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"https://harbor.example/cup.png\"}", "  refused", false, "failed: Postiz refused it (HTTP 403): Not with [hidden]. Nothing was sent.", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"http://192.168.1.4/cup.png\"}", "", false, "failed: http://192.168.1.4/cup.png has no file in this project to clear.", 0)
+                ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaUrl\":\"https://harbor.example/cup.png\"}", "  refused", false, "failed: https://harbor.example/cup.png has no file in this project to clear.", 0)
                 ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"$LATER\",\"mediaPath\":\"cup.png\"}", "", false, "sent: Scheduled on Postiz for $LATER_THERE on harbor.one (instagram) (post ", 1)
                 ("three", "{\"providers\":[\"ig1\"],\"publish_at\":\"now\",\"mediaPath\":\"cup.png\"}", "", false, "failed: This item is already with Postiz for $LATER_THERE (post ", 1)
                 ("four", "{\"platforms\":[\"x\"],\"publish_at\":\"next-free-slot\"}", "", false, "sent: Scheduled on Postiz for 2033-05-18T03:33:20.000Z on Harbor (x) (post ", 1)

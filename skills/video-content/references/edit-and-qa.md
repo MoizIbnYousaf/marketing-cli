@@ -51,6 +51,15 @@ Give at most three fixes, the worst first, then look again at the new file. More
 
 What looks odd and stops nothing goes in one line at the end, for the person to decide. Rights to music, faces and brands are the person's to confirm. Never say that something is legally fine.
 
+Record the finished file before it is staged:
+
+```bash
+mktg rights add marketing/video/<name>/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok"],"clearedBy":"<who>"}' --dry-run --json
+mktg rights check marketing/video/<name>/final.mp4 --platform instagram --caption "<the caption>" --json
+```
+
+`audio` is `music`, `sfx-only`, `voice`, `none` or `unknown`. Name each third-party element with its license and credit line, whether people appear, the places it is cleared for, and any hold with its reason and owner. A new export is a new hash: record it again. `mktg publish` and the outbox refuse a file that is missing from `marketing/assets/rights.json`, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places.
+
 ## Measure it
 
 ```bash

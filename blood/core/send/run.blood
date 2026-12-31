@@ -184,6 +184,7 @@ priv fn Mine.may_leave(m: Mine, p: Post) -> core.accounts.Account needs { ground
     let account = core.accounts.of(all, p.account.id) ?? fail No { why: "${p.account.name} is no longer connected on ${core.places.name(p.platform)}. Connect it again, then try again." }
     for f in p.draft.media {
         if sum_of(f.path) != .Some(f.sha256.clone()) { fail No { why: "The file ${std.path.file_name(f.path) ?? f.path} is gone or was changed since the yes, so nothing was sent." } }
+        if core.rights.problem_hash(p.project, f.sha256, std.path.file_name(f.path) ?? f.path, [p.platform.clone()], p.draft.text) is .Some(why) { fail No { why: "$why Nothing was sent." } }
     }
     account
 }

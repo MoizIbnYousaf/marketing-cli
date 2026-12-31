@@ -151,6 +151,14 @@ mktg media encode clip.mov demo.mp4 --audio-file effects.wav --dry-run --json
 mktg media check demo.mp4 --require-audio --json
 ```
 
+### Asset rights and clearance
+```bash
+mktg rights list --json
+mktg rights add marketing/video/launch/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok","youtube-shorts"],"clearedBy":"Ana"}' --dry-run --json
+mktg rights check marketing/video/launch/final.mp4 --platform youtube --caption "Launch film" --json
+```
+The register is `marketing/assets/rights.json`, keyed by the hash of the file. `mktg publish`, the outbox and a scheduled send refuse a local file that is missing, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places.
+
 ### The Brand's Voice (ElevenLabs, the person's own characters)
 ```bash
 mktg voice --json                                                     # connected? characters left? which voice?

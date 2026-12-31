@@ -45,6 +45,8 @@ priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) ->
     }
 
     let (paths, urls) = core.postiz_plan.media(item)
+    for f in paths { if core.rights.problem(r.root, f, plan.providers(), item.content) is .Some(why) { fail No { why: "$why Nothing was sent." } } }
+    for url in urls { fail No { why: "${core.rights.problem_url(url)} Nothing was sent." } }
     if !r.confirm {
         let n = paths.len() + urls.len()
         let files = if n == 0 { "" } else { " with $n media upload(s)" }
