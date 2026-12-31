@@ -62,6 +62,8 @@ sha256_file() {
     fi
 }
 
+# Everything runs from main, called on the last line, so a download that stops halfway runs nothing.
+main() {
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-plugins)
@@ -293,16 +295,19 @@ esac
 
 if [ "$NO_PLUGINS" != "1" ]; then
     say "connecting marketing-cli plugins to detected agent apps..."
-    if ! "${BIN_DIR}/mktg" update --plugins; then
+    if ! "${BIN_DIR}/mktg" update --plugins </dev/null; then
         say "plugin registration did not finish cleanly; run \`mktg update --plugins\` to inspect."
     fi
 fi
 
 if [ "$WITH_BROWSER" = "1" ]; then
     say "installing pinned blood-browser binary..."
-    if ! "${BIN_DIR}/mktg" browser install; then
+    if ! "${BIN_DIR}/mktg" browser install </dev/null; then
         say "blood-browser install did not finish cleanly; run \`mktg browser doctor\` to inspect."
     fi
 fi
 
 say 'Next: restart your agent app and say: "Set up marketing for my-site.com"'
+}
+
+main "$@"
