@@ -64,3 +64,7 @@ Harbor Coffee is made up. The source is its article about the cold brew ratio.
 > *(from: the table. Needed: the price on the menu today)*
 
 They have nothing in common but the source. Whoever sees all three learned three things.
+
+## YouTube long-form
+
+Use 16:9, for example 1920x1080 or 3840x2160. Don't add padding or black bars to the video itself: YouTube's player adapts to the shape of each video ([YouTube resolution and aspect ratios](https://support.google.com/youtube/answer/6375112?hl=en)). YouTube recommends an MP4 with H.264 video and AAC-LC audio, at the frame rate it was recorded ([recommended upload encoding](https://support.google.com/youtube/answer/1722171?hl=en)). The custom thumbnail is 16:9, recommended 3840x2160 and at least 640 pixels wide ([YouTube thumbnails](https://support.google.com/youtube/answer/72431?hl=en)).
