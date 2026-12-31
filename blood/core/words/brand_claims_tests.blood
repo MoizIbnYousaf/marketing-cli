@@ -1,0 +1,67 @@
+namespace core.brand_claims
+
+const PAGE: str = """
+# Brand claims
+
+## Banned
+| Phrase | Why | Say instead |
+|---|---|---|
+| Make your Mac yours | Too close to BetterTouchTool | Make RiceApple yours |
+| <!-- example --> | x | y |
+|  | empty | skip |
+
+## Retired
+| Claim | Why | Say instead |
+|---|---|---|
+| free beta | Pricing changed | free for a month, then $5/month |
+| waitlist | Pricing changed | free for a month, then $5/month |
+
+## Required
+| Phrase | Why | Say instead | When |
+|---|---|---|---|
+| Results not typical | Needed with a result | Results not typical | saved |
+| Music: | Credit the track | Music: | |
+"""
+
+test "the three tables of brand/claims.md, without their heads and examples" {
+    let book = parse(PAGE)
+    assert [r.phrase.clone() for r in book.banned] == ["Make your Mac yours"]
+    assert book.banned[0].why == "Too close to BetterTouchTool" && book.banned[0].replacement == "Make RiceApple yours"
+    assert [r.phrase.clone() for r in book.retired] == ["free beta", "waitlist"]
+    assert book.retired[0].replacement == "free for a month, then $5/month"
+    assert book.required.len() == 2 && book.required[0].when == "saved" && book.required[1].when == ""
+    assert book.count() == 5
+}
+
+test "a missing file is an empty book, and a line break still matches" {
+    provide { ground.text.Icu, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("claims")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert read(tmp.path())?.count() == 0
+        ground.files.make_folder("${tmp.path()}/brand", 0o777)?
+        ground.files.write_whole("${tmp.path()}/brand/claims.md", PAGE)?
+        assert read(tmp.path())?.banned[0].phrase == "Make your Mac yours"
+        assert holds("Make your Mac\nyours today", "Make your Mac yours")
+        assert !holds("Make your Mac truly yours", "Make your Mac yours")
+    }
+}
+
+test "line ends of Windows change nothing, and a file without a row is refused" {
+    provide { ground.text.Icu, std.os.Libc, std.sys.Host } {
+        assert parse(PAGE.replace("\n", "\r\n")) == parse(PAGE)
+        assert parse("## Banned phrases\n| Phrase | Why | Say instead |\n|---|---|---|\n| hello | a | b |\n").banned.len() == 1
+        let tmp = std.r#test.TempDir.with_prefix("claims-empty")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/brand/claims.md", "# Brand claims\n\n- never say waitlist\n")?
+        assert try { let _ = read(tmp.path())?; false } catch { core.Refusal { code, .. } => code == "INVALID_ARGS" }
+    }
+}
+
+test "a phrase stands on its own, and either kind of apostrophe is the same" {
+    provide { ground.text.Icu } {
+        assert holds("Pro isn\u{2019}t free", "Pro isn't free") && holds("Pro isn't free", "Pro isn\u{2019}t free")
+        assert holds("Now $$5.", "$$5") && holds("US$$5 a month", "$$5") && holds("Music:Foo", "Music:")
+        for text in ["Costs $$50", "Costs $$5.50", "Costs $$5,000"] { assert !holds(text, "$$5") }
+        assert !holds("Freedom", "free") && !holds("anything", " ")
+    }
+}

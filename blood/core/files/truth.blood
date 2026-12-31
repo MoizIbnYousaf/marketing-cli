@@ -1,11 +1,18 @@
 /// What is true of the product now, and whether the live site and the copy still say it.
 /// The file is `brand/product-truth.md`. Pages named there are read with [[core.fetch]], the same door as compete.
+/// Retired phrases have one owner, the Retired table of `brand/claims.md`: [[core.brand_claims]].
 namespace core.truth
 
 pub const FILE: str = "brand/product-truth.md"
 const MOST_PAGE: u64 = 200_000
 const MOST_COPY: u64 = 400
-const SKIP: [str; 3] = ["brand/product-truth.md", "brand/SCHEMA.md", "brand/landscape.md"]
+/// The brand files that say our own offer. The others are notes: rivals and their prices, lessons, what may not be said.
+const BRAND_COPY: [str; 2] = ["brand/positioning.md", "brand/voice-profile.md"]
+/// Folders and files of `marketing/` that hold plans, options and reports. Nobody outside reads them.
+const NOTE_FOLDERS: [str; 7] = ["pricing", "seo", "attribution", "research", "references", "competitors", "leads"]
+const NOTE_FILES: [str; 8] = ["plan.md", "strategy.md", "report.md", "audit-report.md", "program.md", "launch-tracker.md", "checklist.md", "growth.md"]
+/// What `mktg` writes for itself lies beside these as JSON.
+const JSON_COPY: [str; 3] = ["calendar.json", "week.json", "ad-pack.json"]
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -21,7 +28,7 @@ pub struct Truth {
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 @std.Json(rename_all: "kebab-case")
-pub enum Kind { SiteRetired, SiteMissing, SitePrice, CopyRetired, CopyPrice, Unread }
+pub enum Kind { SiteRetired, SiteMissing, SitePrice, CopyRetired, CopyPrice, Unread, OutboxUnread }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -67,10 +74,15 @@ pub fn read(root: str) -> Truth needs { ground.text.Icu, std.sys.Fs } fails { co
     let .Some(text) = core.project.read_text(root, FILE)? else {
         fail core.not_found(FILE, ["Write $FILE with Sources, Pricing, Plans, Platforms, Requirements, Shipped and Retired", "mktg brand truth --json"])
     }
-    parse(text)
+    if core.pages.sections(FILE, text).view_of().any({ s => ground.text.lower(ground.text.trim(s.title)).starts_with("retired") }) {
+        fail core.invalid("$FILE has a Retired section, which is not read", ["Move each phrase to the table under ## Retired in ${core.brand_claims.FILE}: | Claim | Why | Say instead |", "Then take the Retired section out of $FILE"])
+    }
+    let t = parse(text)
+    t.retired = [r.phrase.clone() for r in core.brand_claims.read(root)?.retired]
+    t
 }
 
-/// Headings name the parts. A bullet under one of them is one fact, or one retired phrase.
+/// Headings name the parts. A bullet under one of them is one fact.
 pub fn parse(text: str) -> Truth needs { ground.text.Icu } {
     let t = Truth {}
     for s in core.pages.sections(FILE, text) {
@@ -81,7 +93,6 @@ pub fn parse(text: str) -> Truth needs { ground.text.Icu } {
         else if name == "platforms" { t.platforms = facts(s.text) }
         else if name == "requirements" { t.requirements = facts(s.text) }
         else if name == "shipped" || name == "shipped features" { t.shipped = facts(s.text) }
-        else if name == "retired" || name == "retired claims" { t.retired = facts(s.text) }
     }
     t
 }
@@ -112,28 +123,56 @@ priv fn url_of(line: str) -> Option<str> {
     .Some(found.text(line, 0))
 }
 
-/// Letters that compare: small, one kind of apostrophe, one space between words.
-pub fn fold(text: str) -> str needs { ground.text.Icu } {
-    let t = ground.text.lower(text).replace("\u{2019}", "'").replace("\u{2018}", "'").replace("\u{201c}", "\"").replace("\u{201d}", "\"")
-    ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(t, { _ => " " }))
+priv fn holds(hay: str, needle: str) -> bool needs { ground.text.Icu } {
+    let n = core.brand_claims.fold(needle)
+    n != "" && core.brand_claims.fold(hay).contains(n)
 }
 
-priv fn holds(hay: str, needle: str) -> bool needs { ground.text.Icu } {
-    let n = fold(needle)
-    n != "" && fold(hay).contains(n)
+/// The retired phrases that a text still says.
+priv fn retired_in(t: Truth, finders: [ground.rx.Pattern], text: str) -> Vec<str> needs { ground.text.Icu } {
+    let folded = core.brand_claims.fold(text)
+    [t.retired[i].clone() for i in 0..t.retired.len() if finders[i].test(folded)]
 }
+priv fn Truth.finders(t: Truth) -> Vec<ground.rx.Pattern> needs { ground.text.Icu } { [core.brand_claims.finder(p) for p in t.retired] }
 
 /// Amounts of money in plain text, written as compete writes them: "$5", "1299€".
 pub fn prices_in(text: str) -> Vec<str> {
-    let amount = core.compete.amount_of_money()
-    let space = ground.rx.of(r"\s", "g")
     let out: Vec<str> = []
+    for p in priced(text) { if !out.contains(p.amount) { out.push(p.amount.clone()) } }
+    out
+}
+
+/// `period`: what the amount is paid for, "month" or "year", and empty when the text does not say.
+@derive(std.Eq)
+struct Price { amount: str, period: str }
+priv fn Price.shown(p: Price) -> str { if p.period == "" { p.amount.clone() } else { "${p.amount}/${p.period}" } }
+/// A text that names no period says nothing against one that does.
+priv fn Price.fits(p: Price, others: [Price]) -> bool { others.any({ o => o.amount == p.amount && (o.period == "" || p.period == "" || o.period == p.period) }) }
+
+const PERIOD: str = r"^\s*(?:(?:/|per\b)\s*(?:user|seat|person|member)\b\s*)?(?:(?:/|(?:per|an?|each|every)\b)\s*(month|mo|year|yr|annum|week|wk|day)\b|(monthly|yearly|annually|weekly|daily)\b)"
+priv fn priced(text: str) -> Vec<Price> {
+    let (amount, space, period) = (core.compete.amount_of_money(), ground.rx.of(r"\s", "g"), ground.rx.of(PERIOD, "i"))
+    let out: Vec<Price> = []
     for f in amount.all(text) {
-        let one = space.replace_all(f.text(text, 0), { _ => "" })
+        let .Some(at) = f.at(0) else { continue }
+        let rest = ground.text.first_units(text[at.hi..text.len()], 40)
+        let said = if period.first(rest, 0) is .Some(p) { std.text.ascii_lower_str("${p.text(rest, 1)}${p.text(rest, 2)}") } else { "" }
+        let one = Price {
+            amount: space.replace_all(f.text(text, 0), { _ => "" })
+            period: match said { "month" | "mo" | "monthly" => "month", "year" | "yr" | "annum" | "yearly" | "annually" => "year", "week" | "wk" | "weekly" => "week", "day" | "daily" => "day", _ => "" }
+        }
         if out.len() < 200 && !out.contains(one) { out.push(one) }
     }
     out
 }
+
+/// The prices of the file with their periods.
+priv fn Truth.offers(t: Truth) -> Vec<Price> {
+    let out: Vec<Price> = []
+    for lines in [t.pricing.clone(), t.plans.clone()] { for line in lines { for p in priced(line) { if !out.contains(p) { out.push(p.clone()) } } } }
+    out
+}
+priv fn listed(prices: [Price]) -> str { std.text.join([p.shown() for p in prices], ", ") }
 
 pub fn Truth.prices(t: Truth) -> Vec<str> {
     let out: Vec<str> = []
@@ -150,12 +189,21 @@ priv fn current(t: Truth) -> Vec<str> {
     out
 }
 
-/// Copy of this project: brand notes, marketing drafts, and posts of this folder that still wait.
-pub fn copies(root: str, home: str, extra: [str]) -> Vec<(str, str)> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+/// Whether a file is copy, or a note that may name a rival's price or a phrase that is ruled out.
+priv fn is_copy(file: str) -> bool {
+    if file.starts_with("brand/") { return BRAND_COPY.any({ f => f == file }) }
+    if !file.starts_with("marketing/") { return false }
+    let parts = std.text.ascii_lower_str(file).split("/")
+    let name = parts[parts.len() - 1].clone()
+    if NOTE_FOLDERS.any({ f => parts.view_of().any({ p => p == f }) }) || NOTE_FILES.any({ f => f == name }) { return false }
+    !name.ends_with(".json") || JSON_COPY.any({ f => f == name })
+}
+
+/// Copy of this project: what the brand says of itself, marketing drafts, and every file that was named.
+pub fn copies(root: str, extra: [str]) -> Vec<(str, str)> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
     let out: Vec<(str, str)> = []
     for file in core.known.files(root) {
-        if SKIP.any({ s => s == file }) { continue }
-        if !(file.starts_with("brand/") || file.starts_with("marketing/")) { continue }
+        if !is_copy(file) { continue }
         if out.len() >= MOST_COPY { break }
         if core.disk.text_or_none("$root/$file") is .Some(text) { out.push((file.clone(), text)) }
     }
@@ -168,19 +216,28 @@ pub fn copies(root: str, home: str, extra: [str]) -> Vec<(str, str)> needs { gro
         let .Some(text) = text else { fail core.not_found("file: $file", ["Give its path from this folder, or a full one"]) }
         if !out.view_of().any({ c => c.0 == file }) { out.push((file.clone(), text)) }
     }
-    if home != "" {
-        let folder = ground.files.real(root)
-        let posts = core.sending.read(home) catch { core.Refusal { .. } => core.sending.Read { posts: [], damaged: [] } }
-        for p in posts.posts {
-            if ground.files.real(p.project) != folder { continue }
-            if p.state is .Sent | .Cancelled { continue }
-            let name = "outbox:${p.id}"
-            let text = if p.draft.title is .Some(title) && title != "" { "$title\n${p.draft.text}" } else { p.draft.text.clone() }
-            out.push((name, text))
-        }
-    }
     out
 }
+
+/// The posts of this folder that still wait, and what of the outbox could not be read. That is no agreement.
+priv fn waiting(root: str, home: str) -> (Vec<(str, str)>, Vec<Mismatch>) needs { std.sys.Fs } {
+    let (out, wrong): (Vec<(str, str)>, Vec<Mismatch>) = ([], [])
+    if home == "" { return (out, wrong) }
+    let folder = ground.files.real(root)
+    let read = core.sending.read(home) catch { core.Refusal { message, .. } => {
+        wrong.push(unread("outbox", message, "Make the outbox readable, then check again"))
+        return (out, wrong)
+    } }
+    for id in read.damaged { wrong.push(unread("outbox:$id", "the post cannot be read", "Look at this post with mktg outbox. Nobody can say what it holds, or for which project")) }
+    for p in read.posts {
+        if ground.files.real(p.project) != folder { continue }
+        if p.state is .Sent | .Cancelled { continue }
+        let text = if p.draft.title is .Some(title) && title != "" { "$title\n${p.draft.text}" } else { p.draft.text.clone() }
+        out.push(("outbox:${p.id}", text))
+    }
+    (out, wrong)
+}
+priv fn unread(at: str, why: str, fix: str) -> Mismatch { .{ kind: .OutboxUnread, at: at.clone(), says: why.clone(), truth: "a waiting post", fix: fix.clone() } }
 
 priv fn look(url: str, invented: str) -> (Page, str) needs { Reads } {
     core.say.refuse_control(url, "URL") catch { r => return (.{ url: url.clone(), read: false, why: .Some(r.message) }, "") }
@@ -197,21 +254,20 @@ priv fn page_text(html: str) -> str { core.html.words(html, MOST_PAGE) }
 priv fn site_faults(t: Truth, pages: [(str, str)]) -> Vec<Mismatch> needs { ground.text.Icu } {
     let out: Vec<Mismatch> = []
     let all = std.text.join([p.1.clone() for p in pages], "\n")
-    let allowed = t.prices()
+    let (allowed, finders) = (t.offers(), t.finders())
     for (url, text) in pages {
-        for phrase in t.retired {
-            if holds(text, phrase) {
-                out.push(.{
-                    kind: .SiteRetired, at: url.clone(), says: phrase.clone(), truth: "retired"
-                    fix: "Change the live page so it no longer says \"$phrase\", or take that line out of Retired if it is true again"
-                })
-            }
+        for phrase in retired_in(t, finders, text) {
+            out.push(.{
+                kind: .SiteRetired, at: url.clone(), says: phrase.clone(), truth: "retired"
+                fix: "Change the live page so it no longer says \"$phrase\", or take that row out of Retired in ${core.brand_claims.FILE} if it is true again"
+            })
         }
         if allowed.len() > 0 {
-            for price in prices_in(text) {
-                if !allowed.contains(price) {
+            for p in priced(text) {
+                if !p.fits(allowed) {
+                    let price = if allowed.view_of().any({ o => o.amount == p.amount }) { p.shown() } else { p.amount.clone() }
                     out.push(.{
-                        kind: .SitePrice, at: url.clone(), says: price.clone(), truth: std.text.join(allowed, ", ")
+                        kind: .SitePrice, at: url.clone(), says: price.clone(), truth: listed(allowed)
                         fix: "The live page names $price, which $FILE does not. Update the page or the truth file"
                     })
                 }
@@ -219,10 +275,11 @@ priv fn site_faults(t: Truth, pages: [(str, str)]) -> Vec<Mismatch> needs { grou
         }
     }
     if pages.len() > 0 {
+        let there = priced(all)
         for fact in current(t) {
             if holds(all, fact) { continue }
-            let needed = prices_in(fact)
-            if needed.len() > 0 && needed.view_of().all({ p => prices_in(all).contains(p) }) { continue }
+            let needed = priced(fact)
+            if needed.len() > 0 && needed.view_of().all({ p => p.fits(there) }) { continue }
             out.push(.{
                 kind: .SiteMissing, at: t.sources.get_cloned(0) ?? FILE, says: "not on the live pages", truth: fact.clone()
                 fix: "Put \"$fact\" on a source page, or change $FILE if that is no longer true"
@@ -234,21 +291,20 @@ priv fn site_faults(t: Truth, pages: [(str, str)]) -> Vec<Mismatch> needs { grou
 
 priv fn copy_faults(t: Truth, copies: [(str, str)]) -> Vec<Mismatch> needs { ground.text.Icu } {
     let out: Vec<Mismatch> = []
-    let allowed = t.prices()
+    let (allowed, finders) = (t.offers(), t.finders())
     for (file, text) in copies {
-        for phrase in t.retired {
-            if holds(text, phrase) {
-                out.push(.{
-                    kind: .CopyRetired, at: file.clone(), says: phrase.clone(), truth: "retired"
-                    fix: "Take \"$phrase\" out of $file. $FILE says that claim is retired"
-                })
-            }
+        for phrase in retired_in(t, finders, text) {
+            out.push(.{
+                kind: .CopyRetired, at: file.clone(), says: phrase.clone(), truth: "retired"
+                fix: "Take \"$phrase\" out of $file. ${core.brand_claims.FILE} says that claim is retired"
+            })
         }
         if allowed.len() > 0 {
-            for price in prices_in(text) {
-                if !allowed.contains(price) {
+            for p in priced(text) {
+                if !p.fits(allowed) {
+                    let price = if allowed.view_of().any({ o => o.amount == p.amount }) { p.shown() } else { p.amount.clone() }
                     out.push(.{
-                        kind: .CopyPrice, at: file.clone(), says: price.clone(), truth: std.text.join(allowed, ", ")
+                        kind: .CopyPrice, at: file.clone(), says: price.clone(), truth: listed(allowed)
                         fix: "$file names $price, which $FILE does not. Change the copy or the truth file"
                     })
                 }
@@ -269,7 +325,9 @@ pub fn check(root: str, home: str, how: How, extra: [str]) -> Report needs { Rea
         if !url.starts_with("http://") && !url.starts_with("https://") { fail core.invalid("URL must start with http:// or https://", ["$url"]) }
         let _ = core.public.url(url) catch { core.public.Closed { why } => fail core.invalid(why, ["Use a public https address"]) }
     }
-    let copies = copies(root, home, extra)?
+    let copies = copies(root, extra)?
+    let (posts, unread) = waiting(root, home)
+    for p in posts { copies.push(p.clone()) }
     let copy_files = [c.0.clone() for c in copies]
     let pages: Vec<Page> = []
     let texts: Vec<(str, str)> = []
@@ -295,6 +353,7 @@ pub fn check(root: str, home: str, how: How, extra: [str]) -> Report needs { Rea
         }
         for m in site_faults(t, texts) { mismatches.push(m.clone()) }
     }
+    for m in unread { mismatches.push(m.clone()) }
     for m in copy_faults(t, copies) { mismatches.push(m.clone()) }
     let ok = mismatches.is_empty()
     let summary = if how.dry { "Would fetch ${t.sources.len()} page(s) and read ${copy_files.len()} copy file(s). Copy was checked; the site was not." }

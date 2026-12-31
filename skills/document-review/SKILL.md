@@ -66,7 +66,7 @@ A contradiction needs two quotes. "The tone feels different from the positioning
 
 A file can be one day old and wrong. So hold it against the world:
 
-1. **Their own site.** If `brand/product-truth.md` is there, run `mktg brand truth check --json` first: it fetches the source pages and names every place the site or a draft still says a retired price, offer or call to action. Then read the home page and the prices with `firecrawl_scrape`, or the app's own page reader, for anything the file does not cover. Name, offer, price, for whom: does it say the same? This finds the most.
+1. **Their own site.** If `brand/product-truth.md` is there, run `mktg brand truth check --json` first: it fetches the source pages and names every place the site or a draft still says an old price, or an offer or call to action that `brand/claims.md` lists as retired. Then read the home page and the prices with `firecrawl_scrape`, or the app's own page reader, for anything the file does not cover. Name, offer, price, for whom: does it say the same? This finds the most.
 2. **Work since then.** What did `learnings.md`, `marketing/growth.json` and the newest texts in `marketing/` assume that the notes do not say?
 3. **Two or three claims about others,** the ones our positioning leans on. Open the page that is named as the source.
 

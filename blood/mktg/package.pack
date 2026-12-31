@@ -7577,7 +7577,7 @@ Decision conditions:
 | `assets.md` | append-only | never stale | None (dedupe log of shipped assets). |
 | `learnings.md` | append-only | never stale | None (informs future routing via `learning-loop.md`). |
 
-Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated).
+Companion config: `brand/cmo-preferences.md` (written by `/cmo` when they said so, 90d, non-templated). Companion facts: `brand/product-truth.md` (pricing, plans, platforms and requirements, shipped features, and the source URLs) and `brand/claims.md` (retired claims, under `## Retired`: `Claim | Why | Say instead`). After a price, plan or offer changes, update both and run `mktg brand truth check --json`.
 
 ## Readiness Ladders (Never Block at L0)
 
@@ -16713,6 +16713,7 @@ Let the commands do the counting. They know the templates and how long each file
 mktg brand freshness --json           # each file: current, stale, template or missing, and who fixes it
 mktg brand evidence --strict --json   # claims marked as proven that name no source (exit 1 when there are any)
 mktg brand claims --json              # what may never be said, from landscape.md
+mktg brand truth check --json         # live site and copy against brand/product-truth.md, when that file exists
 ```
 
 No `brand/` folder, or everything is `template`? Then there is nothing to review. Say so in one sentence and offer `marketing-setup`.
@@ -16760,7 +16761,7 @@ A contradiction needs two quotes. "The tone feels different from the positioning
 
 A file can be one day old and wrong. So hold it against the world:
 
-1. **Their own site.** Read the home page and the prices with `firecrawl_scrape`, or the app's own page reader. Name, offer, price, for whom: does it say the same? This finds the most.
+1. **Their own site.** If `brand/product-truth.md` is there, run `mktg brand truth check --json` first: it fetches the source pages and names every place the site or a draft still says an old price, or an offer or call to action that `brand/claims.md` lists as retired. Then read the home page and the prices with `firecrawl_scrape`, or the app's own page reader, for anything the file does not cover. Name, offer, price, for whom: does it say the same? This finds the most.
 2. **Work since then.** What did `learnings.md`, `marketing/growth.json` and the newest texts in `marketing/` assume that the notes do not say?
 3. **Two or three claims about others,** the ones our positioning leans on. Open the page that is named as the source.
 
@@ -19285,6 +19286,7 @@ The result is `brand/landscape.md`. Its `## Claims Blacklist` is read by a progr
 1. Read what is there: `brand/positioning.md`, `competitors.md`, `audience.md`, `learnings.md`. None is needed. Without them, ask what it is, who buys it and who else they look at, in one message.
 2. `mktg init` writes `brand/landscape.md` as a blank form, so a file that is there may still be empty. `mktg brand freshness --json` says `template` for it: that is a first run. Without the CLI, it is blank when every value is still a hint in an HTML comment.
 3. **Filled in?** Keep it and work on it: test every blocked claim again, since rivals close and prices move, add what is new, and say what changed before you replace the file. Under 14 days old and they ask about one claim: test that one only.
+4. **Our own offer.** `brand/landscape.md` is the market. What is true of this product now lives in `brand/product-truth.md`. When a price, plan, platform or call to action changed, update that file, put the old words under `## Retired` in `brand/claims.md`, and run `mktg brand truth check --json` before you treat a launch draft as ready.
 
 ## The Core Job
 
@@ -23472,7 +23474,7 @@ Find a price this product can ask, show what it rests on, and give the owner one
 ## On Activation
 
 1. Read `marketing/pricing/strategy.md` if present: what was decided, and why. Go on from there.
-2. Read `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own price page.
+2. Read `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own price page. When the owner has settled the offer, write it in `brand/product-truth.md` with the live URLs, put the old offer under `## Retired` in `brand/claims.md`, and run `mktg brand truth check --json` so drafts and the site cannot keep the old price.
 3. Pick the part that was asked for:
 
 | They say | Go to |
@@ -31971,6 +31973,7 @@ Check before fixing a launch date. Any **no** moves the date or drops this to a 
 - Signup and payment work end-to-end on a phone with a real address.
 - The primary outcome metric is tracked (`conversion-tracking`).
 - There is real proof (a consented customer quote, measured result, or live product demo); otherwise state honestly that it is new (never write "loved by hundreds").
+- The live site and the launch drafts say the same offer. Write `brand/product-truth.md` and run `mktg brand truth check --json`. A pricing page that still says the old beta, or a draft that still asks people to join a closed waitlist, moves the date.
 
 ### 3. Channels (Owned, Rented, Borrowed) & Five Launch Steps
 
