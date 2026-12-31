@@ -251,6 +251,15 @@ mktg publish --adapter typefully --confirm --json
 
 It never holds for anything that costs money, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
 
+## Grok Bot
+
+A shareable Grok Bot template lives in [`grok-bot/cmo.template.json`](grok-bot/cmo.template.json). Import it as a CMO that runs from `mktg cmo brief`, drafts for the channels marketing-cli supports, and waits for your yes. Routines only draft and ask. [How to import it, what to connect, costs, and limits](docs/grok-bot.md).
+
+```bash
+node scripts/build-grok-bot-template.mjs --check
+node scripts/validate-grok-bot-template.mjs
+```
+
 ## Agent apps
 
 One folder of skills serves every app, and each app adds it with its own plugin installer. `mktg update` prints the lines below for the apps on your computer. `mktg update --plugins` runs them. Restart the app afterwards.

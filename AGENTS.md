@@ -48,6 +48,7 @@ One canonical `skills/` directory feeds the manifests of every agent app, with n
 - Thin runtime adapters: `.opencode/plugins/marketing-cli.js`, `.pi/extensions/marketing-cli.ts` (`package.json#pi`).
 - One route per app: its own plugin installer. Copying skills with `mktg update --host <app>` is only for an app without plugins. The apps `mktg` knows are in `blood/core/setup/hosts.blood` and `blood/core/files/plugins.blood`.
 - Keep manifest counts and versions in lockstep via `node scripts/derive-counts.cjs --check` and `node scripts/verify-bundle.mjs --source-only`.
+- Grok Bot CMO template: `grok-bot/cmo.template.json`, rebuilt with `node scripts/build-grok-bot-template.mjs` and checked with `node scripts/validate-grok-bot-template.mjs`. Import and channel notes: `docs/grok-bot.md`.
 
 ## Personas (7)
 
