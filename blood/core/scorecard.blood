@@ -1,0 +1,677 @@
+/// Per-format results of posts: tag a post, record what it brought, and say which formats to keep.
+/// Unknown stays unknown. A format is judged only after three counted posts.
+namespace core.scorecard
+
+pub const UNTAGGED: str = "untagged"
+pub const ENOUGH: u64 = 3
+pub const SUGGESTED: [str; 8] = ["desktop-demo", "before-after", "tip", "comparison", "thread", "meme", "reply", "untagged"]
+const CHANNELS: [str; 5] = ["x", "instagram", "tiktok", "youtube", "linkedin"]
+const METRICS: [str; 11] = [
+    "impressions", "views", "avg_watch_time", "completion", "likes", "replies", "reposts", "saves", "profile_visits", "link_clicks", "follows"
+]
+const MOST_FORMAT: u64 = 40
+const MOST_SOURCE: u64 = 80
+const MOST_IMPORT: u64 = 1_000_000
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Stat {
+    pub median: Option<f64>
+    pub mean: Option<f64>
+    pub counted: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Named {
+    pub id: i64
+    pub title: str
+    pub value: Option<f64>
+    pub metric: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FormatRow {
+    pub format: str
+    pub posts: u64
+    pub counted: u64
+    pub metrics: Metrics
+    pub save_rate: Option<f64>
+    pub completion: Option<f64>
+    pub best: Option<Named>
+    pub worst: Option<Named>
+    pub confidence: str
+    pub verdict: str
+    pub line: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Metrics {
+    pub impressions: Stat
+    pub views: Stat
+    pub avg_watch_time: Stat
+    pub completion: Stat
+    pub likes: Stat
+    pub replies: Stat
+    pub reposts: Stat
+    pub saves: Stat
+    pub profile_visits: Stat
+    pub link_clicks: Stat
+    pub follows: Stat
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub channel: Option<str>
+    pub since: str
+    pub from: str
+    pub account_median: Option<f64>
+    pub rank_by: Option<str>
+    pub formats: Vec<FormatRow>
+    pub suggested: Vec<str>
+    pub missing: Option<str>
+    pub lines: Vec<str>
+    pub help: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Tagged {
+    pub id: i64
+    pub format: str
+    pub before: str
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Recorded {
+    pub post: i64
+    pub platform: str
+    pub source: str
+    pub captured_at: str
+    pub written: Vec<str>
+    pub unknown: Vec<str>
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Imported {
+    pub recorded: u64
+    pub skipped: u64
+    pub rows: Vec<Recorded>
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+
+pub struct Snapshot {
+    pub post: i64
+    pub platform: str
+    pub source: str
+    pub captured_at: str
+    pub impressions: Option<f64> = .None
+    pub views: Option<f64> = .None
+    pub avg_watch_time: Option<f64> = .None
+    pub completion: Option<f64> = .None
+    pub likes: Option<f64> = .None
+    pub replies: Option<f64> = .None
+    pub reposts: Option<f64> = .None
+    pub saves: Option<f64> = .None
+    pub profile_visits: Option<f64> = .None
+    pub link_clicks: Option<f64> = .None
+    pub follows: Option<f64> = .None
+}
+
+struct Counted {
+    id: i64, title: str, format: str, platform: str
+    impressions: Option<f64>, views: Option<f64>, avg_watch_time: Option<f64>, completion: Option<f64>
+    likes: Option<f64>, replies: Option<f64>, reposts: Option<f64>, saves: Option<f64>
+    profile_visits: Option<f64>, link_clicks: Option<f64>, follows: Option<f64>
+}
+
+/// A short name: small letters, digits and hyphens. Empty becomes `untagged`.
+pub fn clean_format(raw: str) -> str fails { core.Refusal } {
+    core.say.refuse_control(raw, "format")?
+    let trimmed = ground.text.trim(raw)
+    if trimmed == "" { return UNTAGGED.clone() }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let slug = ground.rx.of(r"[\s_]+", "g").replace_all(lower, { _ => "-" })
+    let slug = ground.rx.of(r"-{2,}", "g").replace_all(slug, { _ => "-" })
+    let slug = ground.text.trim(slug).replace("--", "-")
+    if slug.starts_with("-") || slug.ends_with("-") { fail core.invalid("format cannot start or end with a hyphen", ["Use a name such as desktop-demo or thread"]) }
+    if ground.text.units(slug) > MOST_FORMAT { fail core.invalid("format is longer than $MOST_FORMAT letters", ["Use a short name such as tip or comparison"]) }
+    if !ground.rx.of(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", "").test(slug) {
+        fail core.invalid("format is a short name of letters, digits and hyphens", ["Suggested: ${std.text.join(SUGGESTED.to_vec(), ", ")}"])
+    }
+    slug
+}
+
+pub fn clean_channel(raw: str) -> str fails { core.Refusal } {
+    let name = std.text.ascii_lower_str(ground.text.trim(raw))
+    if CHANNELS.any({ c => c == name }) { return name }
+    fail core.invalid("channel is x, instagram, tiktok, youtube or linkedin", ["mktg scorecard --channel x --json"])
+}
+
+/// `30d`, `7d`, or a day `2026-01-31`. Empty is 30 days.
+pub fn since_day(raw: Option<str>, today: str) -> (str, str) fails { core.Refusal } {
+    let given = ground.text.trim(raw ?? "30d")
+    if given == "" { return ("30d", core.days.add(today, -30)) }
+    if core.days.is_day(given) { return (given.clone(), given) }
+    if given.ends_with("d") {
+        let n = ground.text.count(given[0..given.len() - 1]) ?? 0
+        if n >= 1 && n <= 3650 { return (given.clone(), core.days.add(today, -(n.to_i64()))) }
+    }
+    fail core.invalid("--since is a number of days such as 30d, or a day such as 2026-01-31", ["mktg scorecard --since 30d --json"])
+}
+
+pub fn tag(id: i64, format: str, dry: bool) -> Tagged needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let name = clean_format(format)?
+    core.change<Tagged, core.Refusal>(dry) { mut told =>
+        let found = core.sql.rows("SELECT id, COALESCE(NULLIF(format, ''), 'untagged') AS format FROM posts WHERE id = ?", [.Int(id)])?
+        if found.rows.len() == 0 { fail core.not_found("Post $id", ["mktg studio read posts --json"]) }
+        let before = found.text(0, "format")
+        let _ = core.sql.run("UPDATE posts SET format = ?, updated_at = ? WHERE id = ?", [.Text(name.clone()), .Text(core.now()), .Int(id)])?
+        told.tell(.PostChanged { id })
+        Tagged { id, format: name.clone(), before, dry_run: if dry { .Some(true) } else { .None } }
+    }?
+}
+
+pub fn record(snap: Snapshot, dry: bool) -> Recorded needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    let saved = core.change<Recorded, core.Refusal>(dry) { mut told => write_snap(snap, mut told)? }?
+    if dry { .{ dry_run: .Some(true), ..saved } } else { saved }
+}
+
+priv fn write_snap(snap: Snapshot, mut told: core.Told) -> Recorded needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    if core.sql.rows("SELECT id FROM posts WHERE id = ?", [.Int(snap.post)])?.rows.len() == 0 {
+        fail core.not_found("Post ${snap.post}", ["mktg studio read posts --json"])
+    }
+    let platform = clean_channel(snap.platform)?
+    let source = clean_source(snap.source)?
+    let at = clean_when(snap.captured_at)?
+    let written: Vec<str> = []
+    let unknown: Vec<str> = []
+    for (metric, value) in pairs(snap) {
+        if value is .Some(n) {
+            if n < 0.0 { fail core.invalid("$metric cannot be below 0", ["Leave it out when nobody counted it"]) }
+            if metric == "completion" && n > 100.0 { fail core.invalid("completion is a percent from 0 to 100", ["Leave it out when nobody counted it"]) }
+            let _ = core.sql.run(
+                "INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto, source) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                [.Int(snap.post), .Text(platform.clone()), .Text(metric.clone()), .Real(n), .Text(at.clone()), .Text(source.clone())]
+            )?
+            written.push(metric.clone())
+        } else { unknown.push(metric.clone()) }
+    }
+    if written.len() == 0 { fail core.invalid("Nothing was counted. Leave a number out when nobody knows it; do not write 0", ["mktg scorecard record --post ${snap.post} --channel $platform --impressions 1900 --source hand --json"]) }
+    told.tell(.ResultsChanged)
+    told.tell(.PostChanged { id: snap.post })
+    Recorded { post: snap.post, platform, source, captured_at: at, written, unknown, dry_run: .None }
+}
+
+pub fn import_text(text: str, kind: str, dry: bool) -> Imported needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    if text.len() > MOST_IMPORT { fail core.invalid("That file is too big for a metrics import", ["Keep it under 1 MB"]) }
+    let snaps = if kind == "json" { from_json(text)? } else { from_csv(text)? }
+    if snaps.len() == 0 { fail core.invalid("The file has no counted rows", ["Each row needs a post id and at least one number"]) }
+    core.change<Imported, core.Refusal>(dry) { mut told =>
+        let rows: Vec<Recorded> = []
+        for s in snaps { rows.push(write_snap(s, mut told)?) }
+        Imported { recorded: rows.len(), skipped: 0, rows, dry_run: if dry { .Some(true) } else { .None } }
+    }?
+}
+
+pub fn report(channel: Option<str>, since: Option<str>) -> Report needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let today = core.days.today()
+    let (since_word, from) = since_day(since, today)?
+    let only: Option<str> = if channel is .Some(c) { .Some(clean_channel(c)?) } else { .None }
+    let posts = counted(from, only)?
+    let rank = rank_metric(posts)
+    let account = median_of(rank_values(posts, rank))
+    let names: Vec<str> = []
+    for p in posts {
+        if !names.any({ n => n == p.format }) { names.push(p.format.clone()) }
+    }
+    names.sort_by({ a, b => std.text.cmp(a, b) })
+    let formats: Vec<FormatRow> = []
+    for name in names { formats.push(row_of(name, posts, rank, account)) }
+    let missing = missing_of(posts, formats)
+    let lines = lines_of(formats, missing)
+    Report {
+        channel: only, since: since_word, from, account_median: account, rank_by: rank
+        formats, suggested: SUGGESTED.to_vec(), missing, lines
+        help: [
+            "mktg scorecard --channel x --since 30d --json"
+            "mktg scorecard tag <id> desktop-demo --json"
+            "mktg scorecard record --post <id> --channel x --impressions 1900 --saves 12 --source hand --json"
+            "mktg scorecard import --file metrics.csv --json"
+        ]
+    }
+}
+
+/// One or two lines for the daily brief. Empty when there is nothing to say.
+pub fn brief_lines(root: str) -> Vec<str> needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = core.studio.file(root)
+    if !core.disk.is_file(path) { return [] }
+    let got = (try {
+        provide { ground.db.Db.Reading(path) } {
+            if !has_format()? { return [] }
+            report(.None, .Some("30d"))?
+        }
+    }).ok()
+    let .Some(r) = got else { return [] }
+    if r.formats.len() == 0 { return [] }
+    r.lines.clone()
+}
+
+priv fn has_format() -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT 1 FROM pragma_table_info('posts') WHERE name = 'format'", [])?.rows.len() > 0
+}
+
+priv fn counted(from: str, channel: Option<str>) -> Vec<Counted> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let has = has_format()?
+    let format_sql = if has { "COALESCE(NULLIF(p.format, ''), 'untagged')" } else { "'untagged'" }
+    let posts = core.sql.rows(
+        "SELECT p.id, p.title, $format_sql AS format, COALESCE(MIN(v.delivery_at), p.due_at, p.updated_at) AS sent FROM posts p LEFT JOIN post_versions v ON v.post_id = p.id AND v.delivery_state = 'sent' WHERE p.status = 'posted' OR v.delivery_state = 'sent' GROUP BY p.id ORDER BY p.id",
+        []
+    )?
+    let latest = core.sql.rows(
+        "SELECT post_id, platform, metric, value FROM (SELECT post_id, platform, metric, value, ROW_NUMBER() OVER (PARTITION BY post_id, platform, metric ORDER BY measured_at DESC, auto ASC, rowid DESC) AS rn FROM post_results) WHERE rn = 1",
+        []
+    )?
+    let out: Vec<Counted> = []
+    for i in 0..posts.rows.len() {
+        let sent = core.days.of(posts.text(i, "sent"))
+        if sent != "" && core.days.is_after(from, sent) { continue }
+        let id = posts.int(i, "id")
+        let row = empty_count(id, posts.text(i, "title"), posts.text(i, "format"))
+        for j in 0..latest.rows.len() {
+            if latest.int(j, "post_id") != id { continue }
+            let platform = std.text.ascii_lower_str(latest.text(j, "platform"))
+            if channel is .Some(c) && platform != c { continue }
+            row.platform = platform
+            put(mut row, canon(latest.text(j, "metric")), latest.real(j, "value"))
+        }
+        if channel is .Some(_) && row.platform == "" { continue }
+        out.push(row)
+    }
+    out
+}
+
+priv fn empty_count(id: i64, title: str, format: str) -> Counted {
+    .{
+        id, title: core.say.one_line(title, 80), format: if format == "" { UNTAGGED.clone() } else { format.clone() }, platform: ""
+        impressions: .None, views: .None, avg_watch_time: .None, completion: .None
+        likes: .None, replies: .None, reposts: .None, saves: .None
+        profile_visits: .None, link_clicks: .None, follows: .None
+    }
+}
+
+priv fn put(mut row: Counted, metric: str, value: f64) {
+    match metric {
+        "impressions" => row.impressions = add(row.impressions, value)
+        "views" => row.views = add(row.views, value)
+        "avg_watch_time" => row.avg_watch_time = .Some(value)
+        "completion" => row.completion = .Some(value)
+        "likes" => row.likes = add(row.likes, value)
+        "replies" => row.replies = add(row.replies, value)
+        "reposts" => row.reposts = add(row.reposts, value)
+        "saves" => row.saves = add(row.saves, value)
+        "profile_visits" => row.profile_visits = add(row.profile_visits, value)
+        "link_clicks" => row.link_clicks = add(row.link_clicks, value)
+        "follows" => row.follows = add(row.follows, value)
+        _ => {}
+    }
+}
+
+priv fn add(now: Option<f64>, value: f64) -> Option<f64> { .Some((now ?? 0.0) + value) }
+
+pub fn canon(metric: str) -> str {
+    let name = std.text.ascii_lower_str(ground.text.trim(metric)).replace("-", "_")
+    match name {
+        "bookmark" | "bookmarks" | "save" | "saves" => "saves"
+        "follow" | "follows" | "followers" => "follows"
+        "completion_pct" | "completion_percent" | "completion_rate" | "avg_view_percentage" => "completion"
+        "watch_time" | "avg_watch_time" | "average_watch_time" | "average_view_duration" => "avg_watch_time"
+        "profile_clicks" | "profile_visit" | "profile_visits" => "profile_visits"
+        "clicks" | "link_click" | "link_clicks" => "link_clicks"
+        "shares" | "repost" | "reposts" => "reposts"
+        "comments" | "reply" | "replies" => "replies"
+        other => other.clone()
+    }
+}
+
+priv fn rank_metric(posts: [Counted]) -> Option<str> {
+    for p in posts { if p.completion is .Some(_) { return .Some("completion") } }
+    for p in posts { if p.avg_watch_time is .Some(_) { return .Some("avg_watch_time") } }
+    for p in posts { if save_rate(p) is .Some(_) { return .Some("save_rate") } }
+    for p in posts { if p.impressions is .Some(_) { return .Some("impressions") } }
+    for p in posts { if p.views is .Some(_) { return .Some("views") } }
+    .None
+}
+
+priv fn rank_of(p: Counted, rank: Option<str>) -> Option<f64> {
+    match rank {
+        .Some("completion") => p.completion
+        .Some("avg_watch_time") => p.avg_watch_time
+        .Some("save_rate") => save_rate(p)
+        .Some("impressions") => p.impressions
+        .Some("views") => p.views
+        _ => .None
+    }
+}
+
+priv fn save_rate(p: Counted) -> Option<f64> {
+    let .Some(saves) = p.saves else { return .None }
+    let seen: Option<f64> = if p.impressions is .Some(n) { .Some(n) } else { p.views }
+    let .Some(n) = seen else { return .None }
+    if n <= 0.0 { return .None }
+    .Some(saves / n)
+}
+
+priv fn rank_values(posts: [Counted], rank: Option<str>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for p in posts { if rank_of(p, rank) is .Some(n) { out.push(n) } }
+    out
+}
+
+priv fn row_of(name: str, posts: [Counted], rank: Option<str>, account: Option<f64>) -> FormatRow {
+    let mine: Vec<Counted> = [p.clone() for p in posts if p.format == name]
+    let counted_n: u64 = 0
+    for p in mine { if rank_of(p, rank) is .Some(_) || p.impressions is .Some(_) || p.views is .Some(_) || p.saves is .Some(_) { counted_n += 1 } }
+    let metrics = Metrics {
+        impressions: stat_of(mine, "impressions"), views: stat_of(mine, "views"), avg_watch_time: stat_of(mine, "avg_watch_time")
+        completion: stat_of(mine, "completion"), likes: stat_of(mine, "likes"), replies: stat_of(mine, "replies")
+        reposts: stat_of(mine, "reposts"), saves: stat_of(mine, "saves"), profile_visits: stat_of(mine, "profile_visits")
+        link_clicks: stat_of(mine, "link_clicks"), follows: stat_of(mine, "follows")
+    }
+    let rates: Vec<f64> = []
+    for p in mine { if save_rate(p) is .Some(n) { rates.push(n) } }
+    let save = median_of(rates)
+    let completion = metrics.completion.median
+    let (best, worst) = ends(mine, rank)
+    let confidence = if counted_n < ENOUGH { "needs-more" } else { "enough" }
+    let format_median = median_of(rank_values(mine, rank))
+    let verdict = verdict_of(counted_n, format_median, account)
+    let line = line_of(name, counted_n, format_median, account, rank, verdict)
+    .{ format: name.clone(), posts: mine.len(), counted: counted_n, metrics, save_rate: save, completion, best, worst, confidence, verdict, line }
+}
+
+priv fn verdict_of(counted: u64, format_median: Option<f64>, account: Option<f64>) -> str {
+    if counted < ENOUGH { return "too-early" }
+    let (.Some(mine), .Some(all)) = (format_median, account) else { return "too-early" }
+    if all <= 0.0 { return "keep" }
+    if mine >= all * 1.3 { "make-more" }
+    else if mine < all { if counted < 5 { "test-more" } else { "retire" } }
+    else { "keep" }
+}
+
+priv fn line_of(name: str, counted: u64, format_median: Option<f64>, account: Option<f64>, rank: Option<str>, verdict: str) -> str {
+    let label = name.replace("-", " ")
+    if counted < ENOUGH {
+        return "$label: ${core.say.count(counted, "counted post", "counted posts")}, too early to judge. Keep it in the rotation"
+    }
+    let metric = rank ?? "results"
+    let .Some(mine) = format_median else { return "$label: $counted posts, and the $metric is still unknown" }
+    let shown = show_n(mine, metric)
+    if verdict == "make-more" {
+        let times = if account is .Some(all) && all > 0.0 { ", ${times_of(mine / all)} the account median" } else { "" }
+        return "$label: median $shown $metric over $counted posts$times, make more"
+    }
+    if verdict == "test-more" { return "$label: $counted posts, below median, test 2 more before retiring" }
+    if verdict == "retire" { return "$label: median $shown $metric over $counted posts, below the account median, retire this format" }
+    "$label: median $shown $metric over $counted posts, keep it in the rotation"
+}
+
+priv fn all_formats(formats: [FormatRow], pred: |FormatRow| -> bool) -> bool {
+    for f in formats { if !pred(f) { return false } }
+    true
+}
+
+priv fn missing_of(posts: [Counted], formats: [FormatRow]) -> Option<str> {
+    if posts.len() == 0 { return .Some("No posted results in this window, so no format can be judged") }
+    if all_formats(formats, { f => f.counted == 0 }) { return .Some("Posts are there, and nobody counted what they brought. Record impressions, watch time or saves") }
+    if all_formats(formats, { f => f.format == UNTAGGED }) { return .Some("Posts have no format tag yet. Tag them, then count again") }
+    if all_formats(formats, { f => f.confidence != "enough" }) { return .Some("Each format has fewer than 3 counted posts, so there is no verdict yet") }
+    .None
+}
+
+priv fn lines_of(formats: [FormatRow], missing: Option<str>) -> Vec<str> {
+    if missing is .Some(why) && all_formats(formats, { f => f.confidence != "enough" }) { return [why.clone()] }
+    let ready: Vec<FormatRow> = [f.clone() for f in formats if f.confidence == "enough" && f.format != UNTAGGED]
+    ready.sort_by({ a, b =>
+        let av: i64 = if a.verdict == "make-more" { 0 } else if a.verdict == "retire" { 1 } else if a.verdict == "test-more" { 2 } else { 3 }
+        let bv: i64 = if b.verdict == "make-more" { 0 } else if b.verdict == "retire" { 1 } else if b.verdict == "test-more" { 2 } else { 3 }
+        if av == bv { std.text.cmp(a.format, b.format) } else if av < bv { .Less } else { .Greater }
+    })
+    let out: Vec<str> = []
+    for f in ready {
+        if out.len() == 2 { break }
+        if f.verdict == "make-more" || f.verdict == "test-more" || f.verdict == "retire" { out.push(f.line.clone()) }
+    }
+    if out.len() == 0 {
+        for f in ready {
+            if out.len() == 2 { break }
+            if f.verdict == "keep" { out.push(f.line.clone()) }
+        }
+    }
+    if out.len() == 0 && missing is .Some(why) { out.push(why.clone()) }
+    out
+}
+
+priv fn ends(posts: [Counted], rank: Option<str>) -> (Option<Named>, Option<Named>) {
+    let best: Option<Named> = .None
+    let worst: Option<Named> = .None
+    let best_n = 0.0
+    let worst_n = 0.0
+    for p in posts {
+        let .Some(n) = rank_of(p, rank) else { continue }
+        if best is .None || n > best_n {
+            best = .Some(Named { id: p.id, title: p.title.clone(), value: .Some(n), metric: rank.clone() })
+            best_n = n
+        }
+        if worst is .None || n < worst_n {
+            worst = .Some(Named { id: p.id, title: p.title.clone(), value: .Some(n), metric: rank.clone() })
+            worst_n = n
+        }
+    }
+    (best, worst)
+}
+
+priv fn stat_of(posts: [Counted], metric: str) -> Stat {
+    let values: Vec<f64> = []
+    for p in posts { if metric_of(p, metric) is .Some(n) { values.push(n) } }
+    Stat { median: median_of(values), mean: mean_of(values), counted: values.len() }
+}
+
+priv fn metric_of(p: Counted, metric: str) -> Option<f64> {
+    match metric {
+        "impressions" => p.impressions, "views" => p.views, "avg_watch_time" => p.avg_watch_time, "completion" => p.completion
+        "likes" => p.likes, "replies" => p.replies, "reposts" => p.reposts, "saves" => p.saves
+        "profile_visits" => p.profile_visits, "link_clicks" => p.link_clicks, "follows" => p.follows
+        _ => .None
+    }
+}
+
+pub fn median_of(values: [f64]) -> Option<f64> {
+    if values.len() == 0 { return .None }
+    let sorted = values.to_vec()
+    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let n = sorted.len()
+    if n % 2 == 1 { .Some(sorted[n / 2]) } else { .Some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0) }
+}
+
+pub fn mean_of(values: [f64]) -> Option<f64> {
+    if values.len() == 0 { return .None }
+    let total = 0.0
+    for n in values { total += n }
+    .Some(total / values.len().to_f64())
+}
+
+priv fn show_n(n: f64, metric: str) -> str {
+    if metric == "save_rate" { return "${ground.js.float_text(std.f64.round(n * 1000.0) / 10.0)}%" }
+    if metric == "completion" { return "${ground.js.float_text(std.f64.round(n * 10.0) / 10.0)}%" }
+    if n >= 1000.0 {
+        let k = std.f64.round(n / 100.0) / 10.0
+        return "${ground.js.float_text(k)}k"
+    }
+    core.say.commas(n)
+}
+
+priv fn times_of(n: f64) -> str { "${ground.js.float_text(std.f64.round(n * 10.0) / 10.0)}x" }
+
+priv fn pairs(s: Snapshot) -> [(str, Option<f64>); 11] {
+    [
+        ("impressions", s.impressions), ("views", s.views), ("avg_watch_time", s.avg_watch_time), ("completion", s.completion)
+        ("likes", s.likes), ("replies", s.replies), ("reposts", s.reposts), ("saves", s.saves)
+        ("profile_visits", s.profile_visits), ("link_clicks", s.link_clicks), ("follows", s.follows)
+    ]
+}
+
+priv fn clean_source(raw: str) -> str fails { core.Refusal } {
+    let source = ground.text.trim(raw)
+    if source == "" { return "hand" }
+    core.say.refuse_control(source, "source")?
+    if ground.text.units(source) > MOST_SOURCE { fail core.invalid("source is longer than $MOST_SOURCE letters", ["Name where the number was read, such as hand or x-analytics"]) }
+    source
+}
+
+priv fn clean_when(raw: str) -> str needs { std.sys.Clock } fails { core.Refusal } {
+    let given = ground.text.trim(raw)
+    if given == "" { return core.now() }
+    if core.days.is_day(given) { return "${given}T00:00:00Z" }
+    let at = std.time.parse_rfc3339(given) catch { std.Malformed { .. } =>
+        fail core.invalid("captured_at is not a time", ["Use 2026-01-31 or 2026-01-31T09:00:00Z"])
+    }
+    ground.dates.iso(at)
+}
+
+priv fn from_json(text: str) -> Vec<Snapshot> fails { core.Refusal } {
+    let v = ground.js.parse(text) catch { std.json.Bad { .. } => fail core.invalid("The JSON import cannot be read", ["Send an array of rows, or {\"rows\":[...]}"]) }
+    let rows = if v is .List { items } { core.shape.items(v) } else { core.shape.list(v, "rows") }
+    let out: Vec<Snapshot> = []
+    for row in rows { out.push(snap_of(row)?) }
+    out
+}
+
+priv fn snap_of(row: std.json.Value) -> Snapshot fails { core.Refusal } {
+    let post = first_num(core.shape.number(row, "post"), first_num(core.shape.number(row, "post_id"), core.shape.number(row, "id")))
+    let .Some(id) = post else { fail core.invalid("Each row needs a post id", ["Use post, post_id or id"]) }
+    let platform = first_text(core.shape.text(row, "channel"), core.shape.text(row, "platform")) ?? "x"
+    Snapshot {
+        post: id.to_i64(), platform
+        source: core.shape.text(row, "source") ?? "hand"
+        captured_at: first_text(core.shape.text(row, "captured_at"), first_text(core.shape.text(row, "capturedAt"), core.shape.text(row, "measured_at"))) ?? ""
+        impressions: num(row, "impressions"), views: num(row, "views")
+        avg_watch_time: first_num(num(row, "avg_watch_time"), first_num(num(row, "avgWatchTime"), num(row, "watch_time")))
+        completion: first_num(num(row, "completion"), num(row, "completion_pct"))
+        likes: num(row, "likes"), replies: first_num(num(row, "replies"), num(row, "comments"))
+        reposts: first_num(num(row, "reposts"), num(row, "shares"))
+        saves: first_num(num(row, "saves"), num(row, "bookmarks"))
+        profile_visits: first_num(num(row, "profile_visits"), num(row, "profileVisits"))
+        link_clicks: first_num(num(row, "link_clicks"), num(row, "linkClicks"))
+        follows: num(row, "follows")
+    }
+}
+
+/// Missing and null stay unknown. A written 0 is a real 0.
+priv fn num(row: std.json.Value, key: str) -> Option<f64> {
+    let .Some(v) = row.get_view(key) else { return .None }
+    if v is .Null { return .None }
+    core.shape.number(row, key)
+}
+
+priv fn from_csv(text: str) -> Vec<Snapshot> fails { core.Refusal } {
+    let lines = csv_lines(text)
+    if lines.len() < 2 { fail core.invalid("The CSV needs a header and at least one row", ["post_id,platform,impressions,views,likes,saves,source,captured_at"]) }
+    let header: Vec<str> = [canon_header(h) for h in lines[0]]
+    let out: Vec<Snapshot> = []
+    for i in 1..lines.len() {
+        if lines[i].view_of().all({ c => ground.text.trim(c) == "" }) { continue }
+        out.push(csv_row(header, lines[i], i + 1)?)
+    }
+    out
+}
+
+priv fn first_num(a: Option<f64>, b: Option<f64>) -> Option<f64> { if a is .Some(_) { a } else { b } }
+priv fn first_text(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(t) { .Some(t.clone()) } else { b.clone() } }
+
+priv fn csv_row(header: [str], cells: [str], line: u64) -> Snapshot fails { core.Refusal } {
+    let id_text = {
+        let post = cell_of(header, cells, "post")
+        if post != "" { post } else {
+            let pid = cell_of(header, cells, "post_id")
+            if pid != "" { pid } else { cell_of(header, cells, "id") }
+        }
+    }
+    let .Some(id) = ground.text.count(id_text) else { fail core.invalid("Line $line has no post id", ["Use post_id"]) }
+    let channel = cell_of(header, cells, "channel")
+    let platform_cell = cell_of(header, cells, "platform")
+    let source = cell_of(header, cells, "source")
+    let captured = cell_of(header, cells, "captured_at")
+    Snapshot {
+        post: id.to_i64()
+        platform: if channel != "" { channel } else if platform_cell != "" { platform_cell } else { "x" }
+        source: if source == "" { "hand" } else { source }
+        captured_at: if captured != "" { captured } else { cell_of(header, cells, "measured_at") }
+        impressions: csv_num(cell_of(header, cells, "impressions"), "impressions", line)?
+        views: csv_num(cell_of(header, cells, "views"), "views", line)?
+        avg_watch_time: csv_num(cell_of(header, cells, "avg_watch_time"), "avg_watch_time", line)?
+        completion: csv_num(cell_of(header, cells, "completion"), "completion", line)?
+        likes: csv_num(cell_of(header, cells, "likes"), "likes", line)?
+        replies: csv_num(cell_of(header, cells, "replies"), "replies", line)?
+        reposts: csv_num(cell_of(header, cells, "reposts"), "reposts", line)?
+        saves: csv_num(cell_of(header, cells, "saves"), "saves", line)?
+        profile_visits: csv_num(cell_of(header, cells, "profile_visits"), "profile_visits", line)?
+        link_clicks: csv_num(cell_of(header, cells, "link_clicks"), "link_clicks", line)?
+        follows: csv_num(cell_of(header, cells, "follows"), "follows", line)?
+    }
+}
+
+/// An empty cell is unknown, never 0.
+priv fn cell_of(header: [str], cells: [str], name: str) -> str {
+    for i in 0..header.len() { if header[i] == name && i < cells.len() { return ground.text.trim(cells[i]) } }
+    ""
+}
+
+priv fn csv_num(raw: str, name: str, line: u64) -> Option<f64> fails { core.Refusal } {
+    if raw == "" { return .None }
+    let .Some(n) = ground.text.number(raw) else { fail core.invalid("Line $line: $name is not a number", ["Leave the cell empty when nobody counted it"]) }
+    .Some(n)
+}
+
+priv fn canon_header(h: str) -> str {
+    let name = std.text.ascii_lower_str(ground.text.trim(h)).replace("-", "_").replace(" ", "_")
+    match name {
+        "postid" => "post_id"
+        "capturedat" => "captured_at"
+        other => canon(other)
+    }
+}
+
+priv fn csv_lines(text: str) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = ""
+    let quoted = false
+    let bytes = text
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i..i + 1]
+        if quoted {
+            if c == "\"" {
+                if i + 1 < bytes.len() && bytes[i + 1..i + 2] == "\"" { cell.push("\""); i += 1 }
+                else { quoted = false }
+            } else { cell.push(c) }
+        } else if c == "\"" { quoted = true }
+        else if c == "," { row.push(cell); cell = "" }
+        else if c == "\n" || c == "\r" {
+            if c == "\r" && i + 1 < bytes.len() && bytes[i + 1..i + 2] == "\n" { i += 1 }
+            row.push(cell); cell = ""
+            rows.push(row); row = []
+        } else { cell.push(c) }
+        i += 1
+    }
+    if cell != "" || row.len() > 0 { row.push(cell); rows.push(row) }
+    rows
+}

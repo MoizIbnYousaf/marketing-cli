@@ -54,6 +54,9 @@ static const char keep_numbers[] = {
 static const char publishing_parity[] = {
 #embed "tables/017_publishing_parity.sql" suffix(, 0)
 };
+static const char format_scorecard[] = {
+#embed "tables/018_format_scorecard.sql" suffix(, 0)
+};
 #else
 #define EMBED_CSTR(sym, path) \
     __asm__(".section .rodata\n.balign 8\n" #sym ":\n.incbin \"" path "\"\n.byte 0\n.previous\n"); \
@@ -75,9 +78,10 @@ EMBED_CSTR(stream, "tables/014_stream.sql")
 EMBED_CSTR(seo_aeo, "tables/015_seo_aeo.sql")
 EMBED_CSTR(keep_numbers, "tables/016_keep_numbers.sql")
 EMBED_CSTR(publishing_parity, "tables/017_publishing_parity.sql")
+EMBED_CSTR(format_scorecard, "tables/018_format_scorecard.sql")
 #endif
 
-static const char *const steps[] = {first, activity, rate_limits, posts, delivery_ref, direct, cmo, leaves_as, talk, talk_pictures, handed_in, asked_at_rev, per_day, stream, seo_aeo, keep_numbers, publishing_parity};
+static const char *const steps[] = {first, activity, rate_limits, posts, delivery_ref, direct, cmo, leaves_as, talk, talk_pictures, handed_in, asked_at_rev, per_day, stream, seo_aeo, keep_numbers, publishing_parity, format_scorecard};
 
 // Step `n`, counted from 1 as the files are. 0 after the last one.
 uint64_t core_tables_step(uint64_t n) {

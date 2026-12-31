@@ -1,0 +1,45 @@
+namespace mktg.scorecard
+
+test "scorecard json is a snapshot of formats, unknown metrics stay null, and a dry run writes nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, mktg.place.Files, mktg.inside.Files, core.Stock.None } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-scorecard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shop = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(shop)?
+        std.sys.Fs.make_dir_all("${tmp.path()}/home")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "${tmp.path()}/home")])?), mktg.place.At(.Some(tmp.path().clone()), "$shop/mktg", "", "") } {
+            provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
+                for i in 1..=3 {
+                    let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, format, created_at, updated_at) VALUES (?, ?, 'posted', 'cmo', 'desktop-demo', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')",
+                        [.Int(i.to_i64()), .Text("Demo $i")])?
+                    let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_at, updated_at) VALUES (?, 'x', 0, 'Words', 'agent', 'sent', '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z')", [.Int(i.to_i64())])?
+                    let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto, source) VALUES (?, 'x', 'impressions', ?, '2026-12-21T10:00:00Z', 0, 'hand')",
+                        [.Int(i.to_i64()), .Real(1800.0 + i.to_f64() * 100.0)])?
+                    let _ = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto, source) VALUES (?, 'x', 'saves', ?, '2026-12-21T10:00:00Z', 0, 'hand')",
+                        [.Int(i.to_i64()), .Real(20.0 + i.to_f64())])?
+                }
+            }
+            let flags: Map<str, Vec<str>> = Map.new()
+            flags.insert("--channel", ["x"])
+            flags.insert("--since", ["2026-11-01"])
+            let shared = mktg.call.Shared { json: true, cwd: shop.clone(), dry: false }
+            let done = run(mktg.call.Call { shared, flags, words: [] })?
+            let v = ground.js.parse(done.json)?
+            assert core.shape.said(v, "channel") == "x" && core.shape.said(v, "since") == "2026-11-01"
+            let formats = core.shape.list(v, "formats")
+            assert formats.len() == 1 && core.shape.said(formats[0], "format") == "desktop-demo"
+            assert core.shape.said(formats[0], "confidence") == "enough"
+            let likes = core.shape.child(core.shape.child(formats[0], "metrics"), "likes")
+            assert core.shape.child(likes, "median") is .Null
+            assert core.shape.number(core.shape.child(core.shape.child(formats[0], "metrics"), "impressions"), "median") is .Some(_)
+            assert done.display is .Some(text) && text.contains("desktop-demo") && !text.contains("\u{2014}")
+
+            let dry = mktg.call.Shared { json: true, cwd: shop.clone(), dry: true }
+            let preview = run(mktg.call.Call { shared: dry, flags: Map.new(), words: ["tag", "1", "thread"] })?
+            assert ground.js.parse(preview.json)?.get_view("dryRun") is .Some(_)
+            provide { core.tables.Kept(core.tables.file(shop)), core.Live.Nobody } {
+                assert core.sql.rows("SELECT format FROM posts WHERE id = 1", [])?.text(0, "format") == "desktop-demo"
+            }
+        }
+    }
+}

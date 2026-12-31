@@ -1,0 +1,128 @@
+/// `mktg scorecard`: which formats work, from the posts and the numbers already in marketing.db.
+namespace mktg.scorecard
+
+const STEPS: [str; 3] = ["tag", "record", "import"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, core.tables.Steps } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? ""
+    if what != "" && !STEPS.any({ s => s == what }) {
+        fail core.invalid("mktg scorecard does not know '$what'", ["mktg scorecard [--channel x] [--since 30d] --json", "mktg scorecard tag <id> desktop-demo --json"])
+    }
+    let db = core.studio.file(c.shared.cwd)
+    provide { core.tables.Kept(db), core.Live.Nobody, core.Place.At(c.shared.cwd.clone(), mktg.place.home()) } {
+        match what {
+            "tag" => tag(c)?
+            "record" => record(c)?
+            "import" => import_file(c)?
+            _ => show(c)?
+        }
+    }
+}
+
+priv fn show(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let channel: Option<str> = if c.text("--channel") is .Some(name) { .Some(name) } else { .None }
+    let report = core.scorecard.report(channel, c.text("--since"))?
+    .{ json: std.json.encode(report), display: .Some(table(report, c.shared)) }
+}
+
+priv fn tag(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    c.no_more_than(3)?
+    let id = post_id(c.words.get_cloned(1) ?? "")?
+    let input = c.input()?
+    let format = c.words.get_cloned(2) ?? (if input is .Some(v) { core.shape.text(v, "format") ?? "" } else { "" })
+    if format == "" { fail core.invalid("Say the format after the post id", ["mktg scorecard tag $id desktop-demo --json"]) }
+    let tagged = core.scorecard.tag(id, format, c.shared.dry)?
+    .{ json: std.json.encode(tagged), display: .Some("  Post ${tagged.id}: ${tagged.before} -> ${tagged.format}${if tagged.dry_run is .Some(_) { " (dry run)" } else { "" }}") }
+}
+
+priv fn record(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, core.Live, std.sys.Clock } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let snap = from_call(c)?
+    let saved = core.scorecard.record(snap, c.shared.dry)?
+    .{ json: std.json.encode(saved), display: .Some("  Post ${saved.post} on ${saved.platform}: ${std.text.join(saved.written, ", ")}. Unknown stays unknown.") }
+}
+
+priv fn import_file(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, core.Live, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let (text, kind) = import_text(c)?
+    let saved = core.scorecard.import_text(text, kind, c.shared.dry)?
+    .{ json: std.json.encode(saved), display: .Some("  Recorded ${saved.recorded} ${if saved.recorded == 1 { "row" } else { "rows" }}. Unknown stays unknown.") }
+}
+
+priv fn from_call(c: mktg.call.Call) -> core.scorecard.Snapshot fails { core.Refusal } {
+    let input = c.input()?
+    let post = if c.text("--post") is .Some(raw) { post_id(raw)? } else if input is .Some(v) { (core.shape.number(v, "post") ?? (core.shape.number(v, "postId") ?? 0.0)).to_i64() } else { 0 }
+    if post <= 0 { fail core.invalid("Say which post with --post", ["mktg scorecard record --post 7 --channel x --impressions 1900 --source hand --json"]) }
+    let platform = c.text("--channel") ?? (if input is .Some(v) { core.shape.text(v, "channel") ?? (core.shape.text(v, "platform") ?? "x") } else { "x" })
+    core.scorecard.Snapshot {
+        post, platform
+        source: c.text("--source") ?? (if input is .Some(v) { core.shape.text(v, "source") ?? "hand" } else { "hand" })
+        captured_at: c.text("--captured-at") ?? (if input is .Some(v) { core.shape.text(v, "capturedAt") ?? (core.shape.text(v, "captured_at") ?? "") } else { "" })
+        impressions: flag_num(c, "--impressions", input, "impressions")?
+        views: flag_num(c, "--views", input, "views")?
+        avg_watch_time: flag_num(c, "--avg-watch-time", input, "avgWatchTime")?
+        completion: flag_num(c, "--completion", input, "completion")?
+        likes: flag_num(c, "--likes", input, "likes")?
+        replies: flag_num(c, "--replies", input, "replies")?
+        reposts: flag_num(c, "--reposts", input, "reposts")?
+        saves: flag_num(c, "--saves", input, "saves")?
+        profile_visits: flag_num(c, "--profile-visits", input, "profileVisits")?
+        link_clicks: flag_num(c, "--link-clicks", input, "linkClicks")?
+        follows: flag_num(c, "--follows", input, "follows")?
+    }
+}
+
+priv fn flag_num(c: mktg.call.Call, flag: str, input: Option<std.json.Value>, key: str) -> Option<f64> fails { core.Refusal } {
+    if c.text(flag) is .Some(raw) {
+        let .Some(n) = ground.text.number(raw) else { fail core.invalid("$flag is not a number", ["Leave $flag out when nobody counted it"]) }
+        return .Some(n)
+    }
+    if input is .Some(v) {
+        if v.get_view(key) is .Some(x) && !(x is .Null) { return core.shape.number(v, key) }
+        let snake = key.replace("WatchTime", "_watch_time").replace("Visits", "_visits").replace("Clicks", "_clicks")
+        if v.get_view(snake) is .Some(x) && !(x is .Null) { return core.shape.number(v, snake) }
+    }
+    .None
+}
+
+priv fn import_text(c: mktg.call.Call) -> (str, str) needs { std.sys.Fs, std.os.Libc } fails { core.Refusal } {
+    if c.shared.input is .Some(_) {
+        let .Some(v) = c.any_input("Invalid --input JSON: ", ["mktg scorecard import --input - --json"])? else { fail core.invalid("Send the rows with --input or --file", []) }
+        return (ground.js.compact(v), "json")
+    }
+    let path = c.text("--file") ?? fail core.invalid("Say the file with --file, or send JSON with --input", ["mktg scorecard import --file metrics.csv --json"])
+    core.say.refuse_control(path, "--file")?
+    core.say.refuse_encoded(path, "Use a plain path inside the project")?
+    let at = core.inside.find(c.shared.cwd, path) catch { core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project, such as marketing/metrics.csv"]) }
+    let opened = core.inside.open(c.shared.cwd, at) catch {
+        core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project"])
+        _ => fail core.invalid("The file $path cannot be read", ["mktg scorecard import --file $path --json"])
+    } ?? fail core.not_found("File $path", ["mktg scorecard import --file $path --json"])
+    let file = ground.files.all_of(move opened) catch { std.sys.IoError { .. } => fail core.invalid("The file $path cannot be read", ["mktg scorecard import --file $path --json"]) }
+    let text = file.shown()
+    let kind = if path.ends_with(".json") { "json" } else { "csv" }
+    (text, kind)
+}
+
+priv fn post_id(raw: str) -> i64 fails { core.Refusal } {
+    let .Some(n) = ground.text.count(raw) else { fail core.invalid("The post id is a whole number", ["mktg studio read posts --json"]) }
+    if n == 0 { fail core.invalid("The post id is a whole number", ["mktg studio read posts --json"]) }
+    n.to_i64()
+}
+
+priv fn table(r: core.scorecard.Report, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg scorecard")} ${s.dim("- ${r.since}, from ${r.from}${if r.channel is .Some(c) { ", $c" } else { "" }}")}"]
+    if r.formats.len() == 0 { lines.push("  ${s.dim(r.missing ?? "No posted results in this window.")}") }
+    for f in r.formats {
+        let median = if f.metrics.impressions.median is .Some(n) { " impressions ${core.say.commas(n)}" } else if f.completion is .Some(n) { " completion ${ground.js.float_text(n)}%" } else { "" }
+        lines.push("  ${s.green(">")} ${f.format}${" ".repeat(if f.format.len() >= 16 { 1 } else { 16 - f.format.len() })} ${f.posts} posts  ${f.confidence}$median")
+        lines.push("     ${s.dim(f.line)}")
+    }
+    if r.lines.len() > 0 {
+        lines.push("")
+        for line in r.lines { lines.push("  $line") }
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
