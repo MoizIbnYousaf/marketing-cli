@@ -9,8 +9,8 @@ This document defines the multi-architecture release matrix, archive layout, ver
 | Target ID | OS / Arch | Runtime Requirements | Build Environment |
 | --- | --- | --- | --- |
 | `darwin-arm64` | macOS 15+ Apple Silicon | Native AppKit / Metal (desktop window, full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero Node/Bun required) | macOS arm64 host + Blood 0.0.26 |
-| `linux-x64` | Linux x86-64-v3 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU) | Linux x86_64 host + Blood 0.0.26 |
-| `linux-arm64` | Linux aarch64 (glibc 2.27+) | Headless static-linked Cairo/Pango/litehtml (full-pixel `com.moiz.mktg.studio` Rex 1.1 block, `mktg studio --rex`, `/audio` companion; zero X11/Wayland/GPU, `BLOOD_CPU=generic`) | Linux arm64 host + Blood 0.0.26 |
+| `linux-x64` | Linux x86-64 (glibc 2.38+, as built on Ubuntu 24.04) | Headless static-linked Cairo/Pango/litehtml plus static libjpeg-turbo and ICU. Runtime shared libraries: Pango, GLib, HarfBuzz, Pixman, Fontconfig, FreeType, libpng, libwebp, libcurl, SQLite, Brotli, OpenSSL, libstdc++. No distro `libjpeg.so.8` or ICU 74 requirement. Full-pixel Studio, zero X11/Wayland/GPU. | Linux x86_64 host + Blood 0.0.26 |
+| `linux-arm64` | Linux aarch64 (glibc 2.38+, as built on Ubuntu 24.04) | Same runtime as `linux-x64`, with `BLOOD_CPU=generic`. | Linux arm64 host + Blood 0.0.26 |
 
 All targets include the high-speed video engine (runtime `dlopen(libav*)` for zero-link in-process decoding when system FFmpeg libraries are present, with `ffmpeg` subprocess fallback, plus direct `z=0` Rex video compositing) and the built-in `/audio` remote companion page.
 
@@ -55,6 +55,23 @@ ldd blood/bin/studio | grep -Ei 'not found|lib(X11|Xext|xcb|Xrender|wayland|vulk
 
 The command must produce zero matches so Linux servers without desktop libraries run full-pixel Studio inside Rex out of the box (including `com.moiz.mktg.studio` custom blocks and standalone `mktg studio --rex`). In-process video decoding loads `libav*` via `dlopen` at runtime rather than hard-linking it, keeping `ldd` clean even on minimal hosts.
 
+The same build also fails if `readelf -d` still lists `libjpeg.so*` or `libicu*`. Those sonames are not portable: Ubuntu 24.04 ships `libjpeg.so.8` and ICU 74, while Debian 13 ships `libjpeg.so.62` and ICU 76. `blood/prepare-portable-libs.sh` builds pinned static archives so one Linux release runs on both.
+
+### Linux runtime requirements
+
+Prebuilt Linux binaries need:
+
+- glibc 2.38 or newer (Ubuntu 24.04+, Debian 13+)
+- Shared libraries: `libpangoft2-1.0.so.0`, `libpango-1.0.so.0`, `libglib-2.0.so.0`, `libharfbuzz.so.0`, `libpixman-1.so.0`, `libfontconfig.so.1`, `libfreetype.so.6`, `libpng16.so.16`, `libwebp.so.7`, `libcurl.so.4`, `libsqlite3.so.0`, `libbrotlidec.so.1`, `libcrypto.so.3`, `libstdc++.so.6`
+
+On Debian/Ubuntu:
+
+```sh
+sudo apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0t64 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16t64 libwebp7 libcurl4t64 libsqlite3-0 libbrotli1 libstdc++6
+```
+
+`libjpeg` and ICU are linked into the binary. `install.sh` runs `mktg --version` after install and stops with the missing library names if the host cannot start it.
+
 ## Distribution Channels
 
 ### 1. Direct Installer (`install.sh`) and Homebrew (Primary, Zero Node/Bun)
@@ -63,7 +80,7 @@ The command must produce zero matches so Linux servers without desktop libraries
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
 ```
 
-- Root [`install.sh`](../install.sh) (also served at `https://www.marketing-cli.com/install.sh`) detects `uname -sm` (`Darwin arm64`, `Linux x86_64`, `Linux aarch64`), fetches `SHA256SUMS.txt` and `marketing-cli-v<version>-<target>.tar.gz` from GitHub Releases (latest by default, or pinned via `MKTG_VERSION` / `--version`), verifies the SHA-256 digest before extracting, installs atomically into `~/.local/share/marketing-cli`, symlinks `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns on `PATH` shadowing, and runs `mktg update --plugins` (pass `--no-plugins` to skip).
+- Root [`install.sh`](../install.sh) is the source of truth. The copy served at `https://www.marketing-cli.com/install.sh` must match it (`scripts/check-install-sh-hosted.sh`). Until the website copy is updated, install from the repository file: `curl -fsSL https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/install.sh | sh`. The installer detects `uname -sm` (`Darwin arm64`, `Linux x86_64`, `Linux aarch64`), fetches `SHA256SUMS.txt` and `marketing-cli-v<version>-<target>.tar.gz` from GitHub Releases (latest by default, or pinned via `MKTG_VERSION` / `--version`), verifies the SHA-256 digest before extracting, installs atomically into `~/.local/share/marketing-cli`, symlinks `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns on `PATH` shadowing, runs `mktg --version` to confirm the binary starts, and runs `mktg update --plugins` (pass `--no-plugins` to skip).
 - Homebrew formula (`MoizIbnYousaf/tap/mktg`) references the same verified release archives and SHA-256 digests per platform bottle.
 
 ### 2. Multi-Arch npm Package (Thin Launcher + Platform `optionalDependencies`)
@@ -89,4 +106,6 @@ Before cutting a public tag:
 2. Run all 6 repository CI guards (`check-versions`, `check-em-dash`, `check-json-duplicates`, `check-hidden-content`, `derive-counts --check`, `verify-bundle`).
 3. Verify `blood check`, `./blood/lint.sh`, and `./blood/check.sh` on macOS arm64 and Linux (x86_64 and arm64).
 4. Verify `mktg --version --json`, `mktg setup-rex --dry-run --json`, `mktg studio --rex --dry-run --json`, `scripts/smoke-setup-rex.py`, and `scripts/smoke-rex-block.py` (scratch Rex 1.1 E2E for `com.moiz.mktg.studio`) from each extracted archive in a fresh disposable `HOME`.
-5. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.
+5. On Linux, run `scripts/check-linux-portable.sh` and `scripts/smoke-debian13.sh` against the extracted `mktg` binary.
+6. Confirm `scripts/check-install-sh-hosted.sh` succeeds, or publish the repository `install.sh` to marketing-cli.com.
+7. Publish release tarballs and `SHA256SUMS.txt` first; stage npm packages only after fresh-host install tests pass on both macOS and Linux.

@@ -1,6 +1,8 @@
 // Cross-platform OS boundary for blood/ground (macOS + Linux).
-// Keeps every cryptographic hash, P-256 signing, Brotli decode, DNS lookup,
-// and ICU call on the host OS's own vetted libraries.
+// Keeps every cryptographic hash, P-256 signing, Brotli decode, and DNS lookup
+// on the host OS's own vetted libraries. Linux ICU is linked from the pinned
+// static archives in ground/.portable so the binary does not depend on a distro
+// ICU soname (Ubuntu 24.04 uses ICU 74; Debian 13 uses ICU 76).
 #if defined(__linux__)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -320,7 +322,7 @@ int32_t ground_dns_query(const char *name, int32_t dclass, int32_t type, uint8_t
 #endif
 }
 
-// --- ICU wrappers (resolves Linux versioned symbols automatically via headers) ---
+// --- ICU wrappers (Linux uses the pinned static ICU headers and archives) ---
 
 #if defined(__APPLE__)
 extern const void *unorm2_getNFCInstance(int32_t *err);

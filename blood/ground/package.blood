@@ -18,6 +18,10 @@ Package {
         ]
         common: Link { c_sources: ["sys.c"], libs: ["curl", "sqlite3"] }
         macos: Link { libs: ["compression", "icucore", "resolv"], frameworks: ["CoreFoundation", "Security"] }
-        linux: Link { libs: ["crypto", "brotlidec", "icuuc", "icui18n", "resolv"] }
+        linux: Link {
+            include_dirs: [".portable/icu/include"]
+            lib_dirs: [".portable"]
+            libs: ["crypto", "brotlidec", "studio_icui18n", "studio_icuuc", "studio_icudata", "stdc++", "resolv"]
+        }
     }
 }

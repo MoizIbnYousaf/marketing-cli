@@ -66,7 +66,11 @@ jobs:
           bun scripts/check-brand-io.ts
           sh -n install.sh
           sh -n blood/check.sh
+          sh -n blood/prepare-portable-libs.sh
           sh -n scripts/install-linux.sh
+          sh -n scripts/check-linux-portable.sh
+          sh -n scripts/smoke-debian13.sh
+          sh -n scripts/check-install-sh-hosted.sh
           sh -n bin/mktg.sh
           node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar rex/mktg-radar-open
 
@@ -110,7 +114,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ca-certificates clang lld pkg-config curl meson ninja-build xz-utils g++ \
+            ca-certificates clang lld pkg-config curl meson ninja-build cmake make xz-utils g++ \
             liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev \
             libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev \
             libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev \
@@ -204,6 +208,9 @@ jobs:
           node scripts/verify-bundle.mjs
           node bin/mktg.cjs --version --json
           sh bin/mktg.sh --version --json
+          if [ "$PLATFORM" = "linux" ]; then
+            sh scripts/check-linux-portable.sh blood/bin/mktg
+          fi
 
       - name: Package release archive and platform npm package
         env:
@@ -240,6 +247,10 @@ jobs:
             HOME="$SMOKE_HOME" "${SMOKE_DIR}/${STAGE}/bin/mktg" --version --json
             HOME="$SMOKE_HOME" "${SMOKE_DIR}/${STAGE}/bin/mktg" studio --rex --dry-run --json
           )
+          if [ "$PLATFORM" = "linux" ]; then
+            sh scripts/check-linux-portable.sh "${SMOKE_DIR}/${STAGE}/bin/mktg"
+            sh scripts/smoke-debian13.sh "${SMOKE_DIR}/${STAGE}/bin/mktg"
+          fi
 
           PKG_DIR="platform-packages/${TARGET}"
           mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/Resources/fonts"

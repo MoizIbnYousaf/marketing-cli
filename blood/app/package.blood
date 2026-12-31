@@ -22,7 +22,7 @@ Package {
         macos: Link { c_sources: ["views.m", "screens.m", "editor.m", "date.m", "brand.m", "pictures.m", "leads.m", "made.m", "video_inline.m", "headless_mac_stub.c", "rex_shm.c"], libs: ["z"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "WebKit", "UniformTypeIdentifiers", "ImageIO", "QuartzCore", "AVFoundation", "CoreMedia", "CoreVideo", "Accelerate"] }
         linux: Link {
             c_sources: ["headless_ui.c", "linux_views.c", "rex_shm.c"]
-            include_dirs: ["."]
+            include_dirs: [".", ".renderer/jpeg/include", ".renderer/icu/include"]
             c_flags: [
                 "-I/usr/include/cairo",
                 "-I/usr/include/pango-1.0",
@@ -54,11 +54,12 @@ Package {
                 "freetype",
                 "png16",
                 "webp",
-                "jpeg",
+                "studio_jpeg",
                 "nanosvg",
                 "nanosvgrast",
-                "icui18n",
-                "icuuc",
+                "studio_icui18n",
+                "studio_icuuc",
+                "studio_icudata",
                 "m",
                 "pthread",
             ]
