@@ -1,0 +1,252 @@
+/// One film into the files each place takes: a reframed MP4, covers, a caption stub, and a manifest.
+/// The original sound is copied when it is already AAC. Music is never added. FFmpeg does the work.
+/// Specs come from [[core.delivery]]. Checks come from [[core.media.checked]] plus [[core.delivery.extra]].
+namespace core.repurpose
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Sound { Copied, Reencoded, None }
+
+pub struct Order {
+    pub source: str, pub out: str, pub platforms: Vec<str>, pub fit: str = "blur"
+    pub headline: str = "", pub caption: str = "", pub playlist: str = ""
+    pub cover_at: Option<f64> = .None, pub tonemap: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CoverMade { pub ratio: str, pub path: str, pub width: u64, pub height: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct One {
+    pub platform: str, pub name: str, pub video: str, pub caption: str, pub title: Option<str>, pub playlist: Option<str>
+    pub covers: Vec<CoverMade>, pub audio: Sound, pub fit: str, pub ok: bool, pub checks: Vec<core.media.Check>, pub probe: core.media.Probe
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Plan {
+    pub source: str, pub out: str, pub fit: str, pub dry_run: bool, pub music: bool, pub audio: Sound
+    pub platforms: Vec<str>, pub files: Vec<str>, pub commands: Vec<Vec<str>>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Done {
+    pub source: str, pub out: str, pub manifest: str, pub fit: str, pub music: bool, pub audio: Sound
+    pub ok: bool, pub platforms: Vec<One>
+}
+
+pub fn Order.faults(o: Order) -> Vec<str> {
+    let out: Vec<str> = []
+    if !core.delivery.FITS.any({ f => f == o.fit }) { out.push("Use --fit blur or crop.") }
+    if o.cover_at is .Some(n) && !(n >= 0.0 && std.f64.is_finite(n)) { out.push("Use a --cover-at of 0 or more seconds.") }
+    if o.headline != "" && ground.text.units(o.headline) > 48 { out.push("Use a --headline of at most 48 letters.") }
+    if o.out == o.source { out.push("Choose an output folder different from the source file.") }
+    out
+}
+
+pub fn planned(o: Order) -> Plan needs { core.media.Tools } fails { core.Refusal } {
+    let faults = o.faults()
+    if faults.len() > 0 { fail core.invalid(std.text.join(faults, " "), []) }
+    let places = core.delivery.chosen(o.platforms)?
+    let input = looked_at(o.source)?
+    let .Some(video) = input.video.clone() else { fail core.invalid("The input has no video stream.", []) }
+    if input.is_hdr && !o.tonemap { fail core.Refusal { code: "HDR_TONEMAP_REQUIRED", exit: 2, message: "This input needs conversion to SDR.", fixes: ["Use --tonemap with zscale and tonemap available."] } }
+    if o.headline != "" && font() is .None { fail core.missing("a font for --headline", ["Install DejaVu, Liberation, or Arial, or leave --headline out."]) }
+    let sound = sound_of(input)
+    let files: Vec<str> = [std.path.join(o.out, "manifest.json")]
+    let commands: Vec<Vec<str>> = []
+    let names: Vec<str> = []
+    for p in places {
+        names.push(p.id.clone())
+        let (w, h) = p.frame(video.width, video.height)
+        let folder = std.path.join(o.out, p.id)
+        files.push(std.path.join(folder, "video.mp4"))
+        files.push(std.path.join(folder, "caption.txt"))
+        if p.id == "shorts" { files.push(std.path.join(folder, "title.txt")); files.push(std.path.join(folder, "playlist.txt")) }
+        for c in covers_of(p, w, h) { files.push(std.path.join(folder, "cover-${c.ratio}.jpg")) }
+        commands.push(called(video_args(o, input, p, w, h, sound, std.path.join(folder, "video.mp4"))))
+    }
+    Plan { source: o.source.clone(), out: o.out.clone(), fit: o.fit.clone(), dry_run: true, music: false, audio: sound, platforms: names, files, commands }
+}
+
+pub fn made(o: Order) -> Done needs { core.media.Tools } fails { core.Refusal } {
+    let plan = planned(o)?
+    let manifest = std.path.join(o.out, "manifest.json")
+    if core.disk.exists(manifest) { fail core.conflict("Output already exists.", "Choose a new --out folder.") }
+    let input = looked_at(o.source)?
+    let video = input.video.clone() ?? fail core.invalid("The input has no video stream.", [])
+    let places = core.delivery.chosen(o.platforms)?
+    ground.files.make_folder(o.out, 0o755) catch { std.sys.IoError { kind, .. } => fail core.io(o.out, core.disk.why(kind)) }
+    let ones: Vec<One> = []
+    let ok = true
+    for p in places {
+        let one = one_place(o, input, video, p)?
+        if !one.ok { ok = false }
+        ones.push(one)
+    }
+    let done = Done { source: o.source.clone(), out: o.out.clone(), manifest: manifest.clone(), fit: o.fit.clone(), music: false, audio: plan.audio, ok, platforms: ones }
+    ground.files.write_whole(manifest, std.json.encode(done)) catch { std.sys.IoError { kind, .. } => fail core.io(manifest, core.disk.why(kind)) }
+    done
+}
+
+priv fn one_place(o: Order, input: core.media.Probe, video: core.media.Picture, p: core.delivery.Place) -> One needs { core.media.Tools } fails { core.Refusal } {
+    let (w, h) = p.frame(video.width, video.height)
+    let folder = std.path.join(o.out, p.id)
+    ground.files.make_folder(folder, 0o755) catch { std.sys.IoError { kind, .. } => fail core.io(folder, core.disk.why(kind)) }
+    let seconds = input.duration_sec ?? video.duration_sec ?? 0.0
+    if seconds > 0.0 && (seconds + 0.05 < p.min_sec || (p.max_sec > 0.0 && seconds > p.max_sec + 0.05)) {
+        fail core.invalid("${p.name} takes ${ground.js.float_text(p.min_sec)} to ${ground.js.float_text(p.max_sec)} seconds, and this film is ${ground.js.float_text(seconds)}.", ["Cut it with the video-content skill, then run this again."])
+    }
+    let sound = sound_of(input)
+    let out = std.path.join(folder, "video.mp4")
+    ran(video_args(o, input, p, w, h, sound, out))?
+    let probe = looked_at(out)?
+    if probe.has_audio != (sound != .None) { fail failed("Unexpected output audio streams.", "Check input streams.") }
+    if sound == .Copied && input.audio is .Some(a) && probe.audio is .Some(b) && a.codec != b.codec {
+        fail failed("The original audio was not copied.", "Re-run, or encode the soundtrack to AAC first.")
+    }
+    let report = core.media.checked(probe, p.id, p.max_bytes, .NotAsked, false)
+    for c in core.delivery.extra(p, probe, (w, h)) { report.checks.push(c.clone()) }
+    report.platform = p.id.clone()
+    report = core.delivery.again(report)
+    let at = cover_time(o, seconds)
+    let covers: Vec<CoverMade> = []
+    for c in covers_of(p, w, h) {
+        let path = std.path.join(folder, "cover-${c.ratio}.jpg")
+        ran(cover_args(o, out, c, p.safe, at, path))?
+        covers.push(CoverMade { ratio: c.ratio.clone(), path, width: c.width, height: c.height })
+    }
+    let caption_path = std.path.join(folder, "caption.txt")
+    write(caption_path, core.delivery.caption(p, o.caption))?
+    let title = core.delivery.title(p, o.caption)
+    if title is .Some(t) { write(std.path.join(folder, "title.txt"), "$t\n")? }
+    let playlist: Option<str> = if p.playlist {
+        let path = std.path.join(folder, "playlist.txt")
+        let line = if o.playlist == "" { "Choose a playlist in YouTube Studio. This command does not pick one.\n" } else { "${o.playlist}\n" }
+        write(path, line)?
+        .Some(path)
+    } else { .None }
+    One {
+        platform: p.id.clone(), name: p.name.clone(), video: out, caption: caption_path, title: if title is .Some(_) { .Some(std.path.join(folder, "title.txt")) } else { .None }
+        playlist, covers, audio: sound, fit: fit_of(o, p, video), ok: report.ok, checks: report.checks, probe: report.probe
+    }
+}
+
+priv fn covers_of(p: core.delivery.Place, w: u64, h: u64) -> Vec<core.delivery.Cover> {
+    let out: Vec<core.delivery.Cover> = []
+    for c in p.covers {
+        if c.width == 0 { out.push(core.delivery.Cover { ratio: ratio_of(w, h), width: w, height: h }) }
+        else { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn ratio_of(w: u64, h: u64) -> str {
+    if w == h { "1:1" } else if w > h { "16:9" } else { "9:16" }
+}
+
+priv fn fit_of(o: Order, p: core.delivery.Place, video: core.media.Picture) -> str {
+    if p.same_shape(video.width, video.height) { "scale" } else { o.fit.clone() }
+}
+
+priv fn sound_of(input: core.media.Probe) -> Sound {
+    if input.audio is .Some(a) { if a.codec == "aac" { .Copied } else { .Reencoded } } else { .None }
+}
+
+priv fn cover_time(o: Order, seconds: f64) -> f64 {
+    if o.cover_at is .Some(n) { std.f64.min(n, std.f64.max(0.0, seconds - 0.05)) }
+    else if seconds > 2.0 { 1.0 } else { 0.0 }
+}
+
+priv fn video_args(o: Order, input: core.media.Probe, p: core.delivery.Place, w: u64, h: u64, sound: Sound, to: str) -> Vec<str> {
+    let args: Vec<str> = ["-nostdin", "-v", "error", "-y", "-i", o.source.clone()]
+    let fit = fit_of(o, p, input.video.clone() ?? core.media.Picture { codec: "", width: 1, height: 1, pix_fmt: "", fps: .None, color_space: .None, color_primaries: .None, color_transfer: .None, bit_depth: .None, rotation: .None, duration_sec: .None })
+    if fit == "blur" {
+        add(mut args, ["-filter_complex", blur_graph(input.is_hdr && o.tonemap, w, h), "-map", "[v]", "-map", "0:a:0?"])
+    } else {
+        add(mut args, ["-map", "0:v:0", "-map", "0:a:0?", "-vf", scale_graph(input.is_hdr && o.tonemap, w, h, fit)])
+    }
+    add(mut args, ["-c:v", "libx264", "-profile:v", "high", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"])
+    add(mut args, ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
+    if sound == .None { args.push("-an") }
+    else if sound == .Copied { add(mut args, ["-c:a", "copy"]) }
+    else { add(mut args, ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]) }
+    add(mut args, ["-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart+write_colr", to.clone()])
+    args
+}
+
+priv fn scale_graph(hdr: bool, w: u64, h: u64, fit: str) -> str {
+    let all: Vec<str> = []
+    if hdr { for f in TONEMAP { all.push(f.clone()) } }
+    if fit == "crop" {
+        all.push("scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos")
+        all.push("crop=${w}:${h}")
+    } else {
+        all.push("scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos")
+        all.push("pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2")
+    }
+    all.push("setsar=1")
+    all.push("format=yuv420p")
+    all.push("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+    std.text.join(all, ",")
+}
+
+priv fn blur_graph(hdr: bool, w: u64, h: u64) -> str {
+    let start = if hdr { "${std.text.join([t.clone() for t in TONEMAP], ",")}," } else { "" }
+    "[0:v]${start}split[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h},boxblur=20:1[bg2];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos[fg2];[bg2][fg2]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
+}
+
+const TONEMAP: [str; 5] = ["zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709", "tonemap=tonemap=mobius:desat=1", "zscale=t=bt709:m=bt709:r=tv"]
+
+priv fn cover_args(o: Order, video: str, c: core.delivery.Cover, safe: core.delivery.Safe, at: f64, to: str) -> Vec<str> needs { std.sys.Fs } {
+    let args: Vec<str> = ["-nostdin", "-v", "error", "-y", "-ss", ground.js.float_text(at), "-i", video.clone(), "-frames:v", "1"]
+    let vf = "scale=${c.width}:${c.height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${c.width}:${c.height}"
+    if o.headline != "" {
+        let font = font() ?? ""
+        let size = std.num.max(28u64, c.width / 18)
+        let y = "h*${ground.js.float_text(safe.top + 0.04)}"
+        vf = "$vf,drawtext=fontfile=${font}:text='${escaped(o.headline)}':x=(w-text_w)/2:y=$y:fontsize=${size}:fontcolor=white:borderw=3:bordercolor=black"
+    }
+    add(mut args, ["-vf", vf, "-q:v", "3", to.clone()])
+    args
+}
+
+priv fn escaped(text: str) -> str {
+    text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\u{2019}").replace("%", "\\%")
+}
+
+const FONTS: [str; 6] = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"
+    "/System/Library/Fonts/Supplemental/Arial.ttf"
+    "/Library/Fonts/Arial.ttf"
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
+]
+
+pub fn font() -> Option<str> needs { std.sys.Fs } {
+    for p in FONTS { if core.disk.is_file(p) { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn looked_at(path: str) -> core.media.Probe needs { core.media.Tools } fails { core.Refusal } {
+    core.media.probe(path) catch { core.media.Unread { why } => fail core.io(path, "Error: $why") }
+}
+
+priv fn ran(args: Vec<str>) needs { core.media.Tools } fails { core.Refusal } {
+    let ran = ground.programs.heard("ffmpeg", args, core.media.PASS_MS, { _ => () })
+    if ran.code == .Some(0) { return }
+    let why = if ran.timed_out { "it took longer than ${core.media.PASS_MS / 60_000} minutes" } else { ground.programs.last_of(ran.err, 350) }
+    fail failed("FFmpeg failed. $why", "Verify the input and FFmpeg build.")
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { core.Refusal } {
+    ground.files.write_whole(path, text) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) }
+}
+
+priv fn called(args: Vec<str>) -> Vec<str> { let all: Vec<str> = ["ffmpeg"]; for a in args { all.push(a.clone()) }; all }
+priv fn add(mut to: Vec<str>, more: [str]) { for m in more { to.push(m.clone()) } }
+priv fn failed(message: str, fix: str) -> core.Refusal { core.Refusal { code: "FFMPEG_ERROR", exit: 4, message: message.clone(), fixes: [fix.clone()] } }

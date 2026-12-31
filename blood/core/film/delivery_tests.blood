@@ -1,0 +1,38 @@
+namespace core.delivery
+
+test "aliases name the five places, and an unknown name is refused" {
+    assert alias("instagram") == "ig" && alias("youtube") == "shorts" && alias("twitter") == "x"
+    assert named("reels") is .Some(p) && p.id == "ig" && p.width == 1_080 && p.height == 1_920
+    assert named("none") is .None
+    let all = chosen([]) catch { core.Refusal { .. } => { assert false; return } }
+    assert all.len() == 5 && all[0].id == "ig"
+    let two = chosen(["ig", "instagram", "shorts"]) catch { core.Refusal { .. } => { assert false; return } }
+    assert two.len() == 2 && two[1].id == "shorts"
+    let bad = try chosen(["myspace"])
+    assert bad is .Err(_)
+}
+
+test "a tall place keeps 9:16, and a kept place follows the source" {
+    let ig = named("ig") ?? { assert false; return }
+    assert ig.frame(1_920, 1_080) == (1_080, 1_920) && !ig.same_shape(1_920, 1_080) && ig.same_shape(1_080, 1_920)
+    let x = named("x") ?? { assert false; return }
+    assert x.frame(1_920, 1_080) == (1_920, 1_080) && x.frame(1_080, 1_920) == (1_080, 1_920) && x.frame(1_080, 1_080) == (1_080, 1_080)
+}
+
+test "caption stubs follow each place, and a long line is cut to the limit" {
+    let ig = named("ig") ?? { assert false; return }
+    let x = named("x") ?? { assert false; return }
+    let shorts = named("shorts") ?? { assert false; return }
+    assert caption(ig, "").contains("Two or three tags")
+    assert caption(x, "Hello").contains("Hello") && !caption(x, "Hello").contains("#")
+    assert title(shorts, "A short") == .Some("A short") && title(ig, "A short") is .None
+    let long = "x".repeat(300)
+    assert ground.text.units(caption(x, long).split("\n")[0]) == 280
+}
+
+test "delivery checks name a wrong size, a short film, and a file that is too large" {
+    let ig = named("ig") ?? { assert false; return }
+    let p = core.media.told("/a.mp4", 400_000_000, .Some(true), ground.js.ours(r#"{"streams":[{"codec_type":"video","codec_name":"h264","width":640,"height":360,"pix_fmt":"yuv420p","r_frame_rate":"30/1","duration":"2"}],"format":{"format_name":"mov,mp4","duration":"2"}}"#))
+    let checks = extra(ig, p, (1_080, 1_920))
+    assert [c.name.clone() for c in checks if !c.pass] == ["delivery-size", "delivery-aspect", "delivery-duration", "delivery-bytes"]
+}

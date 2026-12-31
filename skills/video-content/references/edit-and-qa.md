@@ -59,7 +59,7 @@ mktg media check final.mp4 --platform both --check-audio --json
 mktg media readability final.mp4 --json
 ```
 
-`--platform` is `x`, `linkedin`, `vertical`, `both` (X and LinkedIn) or `master`. `encode` and `loudnorm` aim at -14 LUFS with peaks under -1 dBTP and at most 50 MiB. A phone video in HDR needs `encode --tonemap`, or its colors turn gray.
+`--platform` is `x`, `linkedin`, `vertical`, `both` (X and LinkedIn), `master`, `ig`, `tiktok` or `shorts`. `encode` and `loudnorm` aim at -14 LUFS with peaks under -1 dBTP and at most 50 MiB. A phone video in HDR needs `encode --tonemap`, or its colors turn gray. For several places from one film, see [repurpose.md](repurpose.md).
 
 ## Report in four lines
 

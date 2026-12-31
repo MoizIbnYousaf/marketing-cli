@@ -15,7 +15,7 @@ The limits change. `mktg accounts --json` has the ones that hold for sending fro
 
 ## Delivery files and covers for each place
 
-Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given.
+Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given. To write every place from one film, use `mktg media repurpose`.
 
 | Place | Video | Cover |
 |---|---|---|
@@ -33,7 +33,7 @@ ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -q:v 2 instagram-cover.jpg
 ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -vf scale=2160:3840 shorts-thumbnail.jpg
 ```
 
-Then run `mktg media check <file> --platform x`, `linkedin` or `vertical` on each video.
+Then run `mktg media check <file> --platform x`, `linkedin`, `vertical`, `ig`, `tiktok` or `shorts` on each video.
 
 ## LinkedIn
 

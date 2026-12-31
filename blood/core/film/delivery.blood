@@ -1,0 +1,219 @@
+/// What each place takes of a film: the size, the length, the covers, the caption, and the room the
+/// interface covers. The numbers come from the pages named on each place. The skill page
+/// `skills/social-campaign/references/platform-specs.md` is the same facts for a person to read.
+/// `mktg media check` and `mktg media repurpose` both read this table and nothing else.
+namespace core.delivery
+
+/// One cover or thumbnail, in pixels.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Cover { pub ratio: str, pub width: u64, pub height: u64 }
+
+/// How much of each edge to leave free of a headline, as a share of the picture.
+@derive(std.Copy, std.Json, std.Show)
+pub struct Safe { pub top: f64, pub bottom: f64, pub left: f64, pub right: f64 }
+
+/// One place a film can go.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Place {
+    pub id: str
+    pub name: str
+    /// `tall` is 9:16. `kept` follows the source: wide stays wide, tall stays tall, square stays square.
+    pub shape: str
+    pub width: u64
+    pub height: u64
+    pub max_bytes: f64
+    pub min_sec: f64
+    pub max_sec: f64
+    pub max_fps: f64
+    pub caption_letters: u64
+    /// What the caption file is for: a caption, a title, or a post.
+    pub caption_kind: str
+    pub hashtags: str
+    pub playlist: bool
+    pub covers: Vec<Cover>
+    pub safe: Safe
+    pub sources: Vec<str>
+}
+
+pub const IDS: [str; 5] = ["ig", "tiktok", "shorts", "linkedin", "x"]
+pub const FITS: [str; 2] = ["blur", "crop"]
+
+/// `.None` when the name is not one of these places.
+pub fn named(given: str) -> Option<Place> {
+    let id = alias(given)
+    match id {
+        "ig" => .Some(ig())
+        "tiktok" => .Some(tiktok())
+        "shorts" => .Some(shorts())
+        "linkedin" => .Some(linkedin())
+        "x" => .Some(x())
+        _ => .None
+    }
+}
+
+pub fn alias(given: str) -> str {
+    match given {
+        "instagram" | "reel" | "reels" | "ig" => "ig"
+        "tiktok" | "tt" => "tiktok"
+        "shorts" | "youtube" | "yt" | "youtube-shorts" => "shorts"
+        "linkedin" | "li" => "linkedin"
+        "x" | "twitter" => "x"
+        _ => given.clone()
+    }
+}
+
+pub fn all() -> Vec<Place> { [ig(), tiktok(), shorts(), linkedin(), x()] }
+
+/// The places named, in the order given. An empty list is every place. A name nobody knows is a refusal.
+pub fn chosen(names: [str]) -> Vec<Place> fails { core.Refusal } {
+    if names.len() == 0 { return all() }
+    let out: Vec<Place> = []
+    for n in names {
+        let .Some(p) = named(n) else { fail core.invalid("Unknown platform: $n", ["Use one of: ig, tiktok, shorts, linkedin, x"]) }
+        if !out.any({ q => q.id == p.id }) { out.push(p) }
+    }
+    out
+}
+
+/// Width and height of the film this place gets. `kept` follows the source.
+pub fn Place.frame(p: Place, src_w: u64, src_h: u64) -> (u64, u64) {
+    if p.shape == "tall" { return (p.width, p.height) }
+    if src_w == 0 || src_h == 0 { return (p.width, p.height) }
+    if src_w == src_h { (1_080, 1_080) }
+    else if src_w > src_h { (1_920, 1_080) }
+    else { (1_080, 1_920) }
+}
+
+/// True when the source is already the shape this place wants, within a hundredth.
+pub fn Place.same_shape(p: Place, src_w: u64, src_h: u64) -> bool {
+    let (w, h) = p.frame(src_w, src_h)
+    if src_w == 0 || src_h == 0 || w == 0 || h == 0 { return false }
+    let a = src_w.to_f64() / src_h.to_f64()
+    let b = w.to_f64() / h.to_f64()
+    std.f64.abs(a - b) / b <= 0.01
+}
+
+/// Extra checks on top of [[core.media.checked]]: shape, length, and the size this place takes.
+pub fn extra(p: Place, probe: core.media.Probe, frame: (u64, u64)) -> Vec<core.media.Check> {
+    let all: Vec<core.media.Check> = []
+    let (want_w, want_h) = frame
+    if probe.video is .Some(v) {
+        let shape_ok = v.width == want_w && v.height == want_h
+        all.push(failed("delivery-size", shape_ok, "${v.width}x${v.height} (want ${want_w}x${want_h})"))
+        let ratio = if v.height > 0 { v.width.to_f64() / v.height.to_f64() } else { 0.0 }
+        let want = want_w.to_f64() / want_h.to_f64()
+        all.push(failed("delivery-aspect", want > 0.0 && std.f64.abs(ratio - want) / want <= 0.02, "aspect=${ground.js.float_text(core.media.cents(ratio))} (want ${ground.js.float_text(core.media.cents(want))})"))
+        if v.fps is .Some(n) { all.push(warned("delivery-fps", n <= p.max_fps + 0.05, "fps=${ground.js.float_text(n)} (max ${ground.js.float_text(p.max_fps)})")) }
+    } else {
+        all.push(failed("delivery-size", false, "no video stream"))
+        all.push(failed("delivery-aspect", false, "no video stream"))
+    }
+    let seconds = probe.duration_sec ?? 0.0
+    all.push(failed("delivery-duration", seconds + 0.05 >= p.min_sec && (p.max_sec == 0.0 || seconds <= p.max_sec + 0.05), "duration=${ground.js.float_text(seconds)}s (min ${ground.js.float_text(p.min_sec)}s, max ${ground.js.float_text(p.max_sec)}s)"))
+    all.push(failed("delivery-bytes", probe.bytes.to_f64() <= p.max_bytes, "${ground.js.float_text(probe.mib)} MiB (limit ${ground.js.float_text(core.media.mib(p.max_bytes))} MiB)"))
+    all
+}
+
+pub fn again(r: core.media.Report) -> core.media.Report {
+    let (errors, warnings) = (0u64, 0u64)
+    for c in r.checks { if !c.pass { if c.severity == .Error { errors += 1 } else { warnings += 1 } } }
+    core.media.Report { platform: r.platform.clone(), ok: errors == 0, error_count: errors, warning_count: warnings, probe: r.probe.clone(), checks: r.checks.clone() }
+}
+
+/// A caption stub that follows this place's norms. `said` is the person's own line, or empty.
+pub fn caption(p: Place, said: str) -> str {
+    let body = if said == "" { "[Write the first line here.]" } else { said.clone() }
+    let cut = clip(body, p.caption_letters)
+    match p.id {
+        "ig" => "$cut\n\nTwo or three tags that name the topic, or none.\n"
+        "tiktok" => "$cut\n\nThe video carries it. This text is for search. No pile of tags.\n"
+        "shorts" => "$cut\n"
+        "linkedin" => "$cut\n\nThe point stands in the first two lines, before more.\n"
+        _ => "$cut\n"
+    }
+}
+
+pub fn title(p: Place, said: str) -> Option<str> {
+    if p.id != "shorts" { return .None }
+    let line = if said == "" { "[Title, up to 100 letters]" } else { said.clone() }
+    .Some(clip(line, 100))
+}
+
+priv fn clip(text: str, most: u64) -> str {
+    if ground.text.units(text) <= most { text.clone() } else { ground.text.first_units(text, most) }
+}
+
+priv fn failed(name: str, pass: bool, detail: str) -> core.media.Check { core.media.Check { name: name.clone(), pass, detail: detail.clone(), severity: .Error } }
+priv fn warned(name: str, pass: bool, detail: str) -> core.media.Check { core.media.Check { name: name.clone(), pass, detail: detail.clone(), severity: .Warn } }
+
+priv fn ig() -> Place {
+    Place {
+        id: "ig", name: "Instagram Reels", shape: "tall", width: 1_080, height: 1_920
+        max_bytes: 300.0 * 1_048_576.0, min_sec: 3.0, max_sec: 900.0, max_fps: 60.0
+        caption_letters: 2_200, caption_kind: "caption", hashtags: "two or three that name the topic, or none", playlist: false
+        covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }, Cover { ratio: "4:5", width: 1_080, height: 1_350 }, Cover { ratio: "3:4", width: 1_080, height: 1_440 }]
+        // Meta Reels ads: keep 14% top, 35% bottom, 6% each side free. The 4:5 and 3:4 covers are the feed and the profile grid.
+        safe: Safe { top: 0.14, bottom: 0.35, left: 0.06, right: 0.06 }
+        sources: [
+            "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media"
+            "https://help.instagram.com/1038071743007909"
+            "https://www.facebook.com/business/ads-guide/update/video/instagram-reels"
+        ]
+    }
+}
+
+priv fn tiktok() -> Place {
+    Place {
+        id: "tiktok", name: "TikTok", shape: "tall", width: 1_080, height: 1_920
+        max_bytes: 4_096.0 * 1_048_576.0, min_sec: 1.0, max_sec: 600.0, max_fps: 60.0
+        caption_letters: 2_200, caption_kind: "caption", hashtags: "the text is for search; the video carries it", playlist: false
+        covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }]
+        safe: Safe { top: 0.14, bottom: 0.20, left: 0.06, right: 0.15 }
+        sources: [
+            "https://developers.tiktok.com/doc/content-posting-api-media-transfer-guide"
+            "https://www.tiktok.com/support/faq_detail?id=7581820704895703564"
+        ]
+    }
+}
+
+priv fn shorts() -> Place {
+    Place {
+        id: "shorts", name: "YouTube Shorts", shape: "tall", width: 1_080, height: 1_920
+        max_bytes: 2_048.0 * 1_048_576.0, min_sec: 1.0, max_sec: 180.0, max_fps: 60.0
+        caption_letters: 100, caption_kind: "title", hashtags: "a title of up to 100 letters; tags sit in the description", playlist: true
+        covers: [Cover { ratio: "9:16", width: 1_080, height: 1_920 }, Cover { ratio: "9:16-thumb", width: 2_160, height: 3_840 }]
+        safe: Safe { top: 0.14, bottom: 0.20, left: 0.06, right: 0.15 }
+        sources: [
+            "https://support.google.com/youtube/answer/15424877"
+            "https://support.google.com/youtube/answer/12779649"
+            "https://support.google.com/youtube/answer/72431"
+        ]
+    }
+}
+
+priv fn linkedin() -> Place {
+    Place {
+        id: "linkedin", name: "LinkedIn", shape: "kept", width: 1_920, height: 1_080
+        // Organic help: 5 GB and 15 minutes. Sending from this computer takes 500 MB, so that is the cap here.
+        max_bytes: 500.0 * 1_048_576.0, min_sec: 3.0, max_sec: 900.0, max_fps: 60.0
+        caption_letters: 3_000, caption_kind: "post", hashtags: "none required; the first two lines carry the point", playlist: false
+        covers: [Cover { ratio: "source", width: 0, height: 0 }]
+        safe: Safe { top: 0.08, bottom: 0.08, left: 0.08, right: 0.08 }
+        sources: ["https://www.linkedin.com/help/linkedin/answer/a554265"]
+    }
+}
+
+priv fn x() -> Place {
+    Place {
+        id: "x", name: "X", shape: "kept", width: 1_920, height: 1_080
+        max_bytes: 512.0 * 1_048_576.0, min_sec: 0.5, max_sec: 1_200.0, max_fps: 60.0
+        caption_letters: 280, caption_kind: "post", hashtags: "none; X posts carry no hashtags", playlist: false
+        covers: [Cover { ratio: "source", width: 0, height: 0 }]
+        safe: Safe { top: 0.06, bottom: 0.06, left: 0.06, right: 0.06 }
+        sources: [
+            "https://docs.x.com/x-api/media/quickstart/best-practices"
+            "https://raw.githubusercontent.com/xdevplatform/docs/main/x-api/media/quickstart/best-practices.mdx"
+        ]
+    }
+}

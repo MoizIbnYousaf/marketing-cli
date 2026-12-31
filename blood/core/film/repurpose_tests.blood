@@ -1,0 +1,66 @@
+namespace core.repurpose
+
+test "an order names every fault at once" {
+    let o = Order { source: "/a.mp4", out: "/a.mp4", platforms: [], fit: "spin", headline: "x".repeat(49), caption: "", playlist: "", cover_at: .Some(-1.0) }
+    assert o.faults().len() == 4
+    let good = Order { source: "/a.mp4", out: "/out", platforms: ["ig"], fit: "blur", headline: "", caption: "", playlist: "" }
+    assert good.faults().is_empty()
+}
+
+test "a dry plan lists the files and never mentions music" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if std.sys.which("ffmpeg", .BinaryOnly) is .None || std.sys.which("ffprobe", .BinaryOnly) is .None { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-plan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "${tmp.path()}/wide.mp4"
+        make_clip(src)?
+        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "x"], fit: "blur", headline: "Look", caption: "Same beans.", playlist: "" }
+        let plan = planned(o) catch { core.Refusal { message, .. } => { assert message == ""; return } }
+        assert plan.dry_run && !plan.music && plan.audio == .Copied && plan.platforms == ["ig", "x"]
+        assert plan.files.any({ f => f.ends_with("manifest.json") }) && plan.commands.len() == 2
+        assert plan.commands[0].any({ a => a.contains("boxblur") })
+        assert !core.disk.exists("${tmp.path()}/out/manifest.json")
+    }
+}
+
+test "repurpose writes per-platform files, copies AAC, and never adds music" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        if std.sys.which("ffmpeg", .BinaryOnly) is .None || std.sys.which("ffprobe", .BinaryOnly) is .None { return }
+        let tmp = std.r#test.TempDir.with_prefix("repurpose-made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "${tmp.path()}/wide.mp4"
+        make_clip(src)?
+        let o = Order { source: src.clone(), out: "${tmp.path()}/out", platforms: ["ig", "shorts", "x"], fit: "blur", headline: "Look", caption: "Same beans.", playlist: "Launch" }
+        let done = made(o) catch { core.Refusal { message, .. } => { assert message == ""; return } }
+        assert done.ok && !done.music && done.audio == .Copied && done.platforms.len() == 3
+        let ig = done.platforms[0].clone()
+        assert ig.platform == "ig" && ig.covers.len() == 3 && ig.audio == .Copied
+        let .Some(v) = ig.probe.video else { assert false; return }
+        assert v.width == 1_080 && v.height == 1_920 && v.codec == "h264" && v.pix_fmt == "yuv420p"
+        assert v.color_space == .Some("bt709") && v.color_primaries == .Some("bt709") && v.color_transfer == .Some("bt709")
+        let .Some(a) = ig.probe.audio else { assert false; return }
+        assert a.codec == "aac"
+        assert core.disk.is_file("${tmp.path()}/out/ig/cover-9:16.jpg")
+        assert core.disk.is_file("${tmp.path()}/out/ig/cover-4:5.jpg")
+        assert core.disk.is_file("${tmp.path()}/out/ig/cover-3:4.jpg")
+        assert (core.disk.text_or_none("${tmp.path()}/out/ig/caption.txt") ?? "").contains("Same beans.")
+        assert core.disk.is_file("${tmp.path()}/out/shorts/cover-9:16-thumb.jpg")
+        assert (core.disk.text_or_none("${tmp.path()}/out/shorts/playlist.txt") ?? "").contains("Launch")
+        let x = done.platforms[2].clone()
+        let .Some(xv) = x.probe.video else { assert false; return }
+        assert xv.width == 1_920 && xv.height == 1_080
+        assert core.disk.is_file(done.manifest)
+        let again = try made(o)
+        assert again is .Err(_)
+    }
+}
+
+priv fn make_clip(path: str) needs { core.media.Tools } fails { std.sys.IoError } {
+    let ran = ground.programs.run("ffmpeg", [
+        "-nostdin", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.clone()
+    ], 30_000, .None)
+    if ran.code != .Some(0) { fail std.sys.IoError { kind: .Other { code: 1 }, path: path.clone() } }
+}

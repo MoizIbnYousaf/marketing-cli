@@ -735,7 +735,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg notebook` | `look`, `write`, `answer`, `done` | The CMO's Notebook: how the marketing is going, the gaps that wait for a yes, and what each sentence rests on |
 | `mktg studio` | `do`, `read` | Open Marketing Studio in the browser: the screens and their API, on one port of this computer |
 | `mktg show` | - | Show the person a page, a picture or a video you made, inside the open Studio |
-| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` | Inspect, validate, encode, loudness-normalize, and sample video assets with ffprobe/ffmpeg |
+| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability`, `repurpose` | Inspect, validate, encode, loudness-normalize, sample, and repurpose video assets with ffprobe/ffmpeg |
 | `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Manage versioned HTML email templates under brand/email-templates/ and run static/visual/copy QA |
 | `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |

@@ -65,7 +65,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 **Trigger:** "make a video", "product demo video", "turn slides into video", "video strategy". Led by `video-content`.
 | Ask shape | Chain |
 |---|---|
-| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability`) |
+| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability|repurpose`) |
 | Programmatic React / Remotion film | `remotion-video` (plus `video-content` post-process check) |
 | AI video / UGC / branded ad with avatar | `higgsfield-generate` (paid account; no AI-video fallback) |
 | HTML pitch deck / presentation | `frontend-slides` |
