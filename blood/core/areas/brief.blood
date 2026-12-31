@@ -32,6 +32,8 @@ pub struct Brief {
     pub asked: Vec<Asked>
     /// Every part. `next` holds only the first step that is not in `today`.
     pub areas: Vec<Area>
+    /// One or two lines on which formats to make more of, or that the numbers are missing. Empty when there is nothing to say.
+    @std.Json(omit_empty) pub formats: Vec<str> = []
 }
 
 const MOST_ASKED: u64 = 5
@@ -51,7 +53,7 @@ pub fn all(root: str, home: str) -> Vec<Area> needs { Reads } {
 
 pub fn brief(root: str, home: str) -> Brief needs { Reads } {
     let (steps, areas) = in_brief(all(root, home), setup(root, home))
-    .{ project: core.say.one_line(core.start.name(root), 80), date: core.days.today(), today: steps, asked: provide { core.Place.At(root, home) } { asked(root) }, areas }
+    .{ project: core.say.one_line(core.start.name(root), 80), date: core.days.today(), today: steps, asked: provide { core.Place.At(root, home) } { asked(root) }, areas, formats: core.scorecard.brief_lines(root) }
 }
 
 pub fn in_brief(areas: [Area], lead: Option<TodayStep>) -> (Vec<TodayStep>, Vec<Area>) needs { std.sys.Clock } {

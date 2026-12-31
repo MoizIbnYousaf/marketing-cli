@@ -28,6 +28,7 @@ OS=$(uname -s)
 if [ "$OS" = Linux ]; then
     . ./linux-env.sh
     ./prepare-renderer.sh
+    ./prepare-portable-libs.sh
 fi
 blood check
 ./lint.sh
@@ -57,6 +58,12 @@ if [ "$OS" = Linux ]; then
     linked=$(ldd "$stage/studio")
     if printf '%s\n' "$linked" | grep -Ei 'not found|lib(X11|Xext|xcb|Xrender|wayland|vulkan|wgpu|GLX|EGL|OpenGL|GLES|GL\.)|\.framework/'; then
         echo 'Studio on Linux must link without a desktop display or GPU.' >&2
+        exit 1
+    fi
+    needed=$(readelf -d "$stage/studio" | awk '/NEEDED/ { print $NF }' | tr -d '[]')
+    if printf '%s\n' "$needed" | grep -E 'libjpeg\.so|libicu'; then
+        echo 'Linux release binaries must statically link libjpeg and ICU so one build runs on current Debian and Ubuntu.' >&2
+        printf '%s\n' "$needed" >&2
         exit 1
     fi
     echo 'ok: headless Studio dependencies'

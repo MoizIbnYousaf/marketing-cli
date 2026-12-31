@@ -71,12 +71,14 @@ mktg grow <step> --input - --json < in.json  # same, from stdin (text with apost
 ```bash
 mktg init --yes --json                       # blank brand/ files + the plugin command for each agent app. The set-up needs neither
 mktg update --host all --dry-run --json      # what each agent app needs to have the current skills (--plugins does it)
-mktg setup --json                            # install Claude Code SessionStart hook (use --host all for status)
+mktg setup --json                            # wire plugins into agent apps. Marketing set-up is mktg start, not this
+mktg start <site> --json                     # set up the marketing for a site, a folder or one sentence
 mktg doctor --json --fields passed,checks
 mktg status --json --fields health,brandSummary,integrations,nextActions
 mktg index status --json                     # compiled .mktg/index.json health
 mktg index query "<term>" --json             # look a word up in brand/, the plan, teardowns, .seo/, .aeo/, emails, research
 mktg cmo brief --json                        # what matters today (at most three things), then where every part of the marketing stands
+mktg scorecard --channel x --since 30d --json # which formats work: median, save rate, completion, and a verdict only after 3 counted posts
 mktg route "<any question>" --json           # how: the skill, the part to read, the command, the Studio action, what this project knows, which outside tool
 ```
 
@@ -183,7 +185,7 @@ mktg outbox --json                                                   # what wait
 mktg outbox open <id> --json                                         # one they send themselves: its page opens, with the words in it or copied
 mktg outbox cancel <id> --confirm --json                             # keep a waiting post from going out
 ```
-Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
+Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `yours` (direct hand-off, the person posts it) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
 
 ### Their Yes
 Nothing goes public, is sent to people, changes an account or costs money without a yes that covers exactly that. `publish`, `outbox`, `tool`, `teardown run`, `voice say`, `transcribe --with elevenlabs` and `release` then exit 2 with `NEEDS_YES` and do nothing. Show the person all of `error.yes.leaves`, ask `error.yes.say`, and run `error.yes.command` with their name and their own words. Never make up a yes. It is good for one go: when anything changed, the answer says what, and you ask again. `marketing/yes.json` keeps what was agreed.

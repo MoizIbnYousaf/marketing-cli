@@ -177,9 +177,10 @@ priv fn deliver(home: str, i: u64, plan: Plan, has_timer: bool) -> core.roads.To
     let words: Vec<str> = []
     for n in 0..after.len() { words.push(sentence(after[n], plan.posts[n], has_timer)) }
     let is_bad = after.any({ p => !(p.state is .Sent | .Scheduled | .Sending | .Yours | .SignIn) })
+    let handoff = after.view_of().all({ p => p.state == .Yours })
     let waits = after.view_of().all({ p => p.state is .Yours | .SignIn })
     core.roads.Told {
-        item: i, status: if is_bad { .Failed } else if waits { .QueuedLocal } else { .Sent }, detail: std.text.join(words, " ")
+        item: i, status: if is_bad { .Failed } else if handoff { .Yours } else if waits { .QueuedLocal } else { .Sent }, detail: std.text.join(words, " ")
         posts: .Some([shown(p) for p in after]), remote_id: if after.len() == 1 { .Some(after[0].id.clone()) } else { .None }
     }
 }

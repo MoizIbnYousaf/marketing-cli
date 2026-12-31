@@ -50,7 +50,7 @@ Less needs no yes: `timer.set`, `seo.weekly` and `aeo.weekly` with `{"on":false}
 Only the person, in Studio: a sign-in or a key (`account.connect`), posts that go out by themselves (`rule.auto`), a higher `source.limit`, and what they have seen (`made.seen`, `changes.seen`). Open the page for them with `screen.open`.
 
 ## Mirror vs Hide
-- **Mirror:** artifact-producing skill runs, brand writes, publish outcomes (using exact CLI status enum: `queued-local`, `draft-external`, `sent`, `written-file`, `failed`, `skipped`), scans, next actions.
+- **Mirror:** artifact-producing skill runs, brand writes, publish outcomes (using exact CLI status enum: `queued-local`, `yours`, `draft-external`, `sent`, `written-file`, `failed`, `skipped`), scans, next actions.
 - **Hide:** read-only checks (`status`, `doctor`, `list`, `schema`), `--dry-run` previews, scratch work, failed probes.
 
 ## Failure Handling & Boundaries

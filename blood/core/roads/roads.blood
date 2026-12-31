@@ -10,7 +10,7 @@ pub bundle Goes = { core.calls.Calls, ground.files.Turns, ground.text.Icu, std.s
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 @std.Json(rename_all: "kebab-case")
-pub enum Status { Sent, DraftExternal, QueuedLocal, WrittenFile, Failed, Skipped }
+pub enum Status { Sent, DraftExternal, QueuedLocal, Yours, WrittenFile, Failed, Skipped }
 
 pub struct Item { pub content: str, pub metadata: std.json.Value }
 /// A name in the item's metadata with something in it.

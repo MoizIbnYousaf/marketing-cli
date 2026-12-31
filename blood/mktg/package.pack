@@ -6611,6 +6611,8 @@ The step from the area `plan` is the growth loop. `mktg grow --json` gives it: `
 
 Read `rules/grow.md` before your first `focus`, `move` or `measure`.
 
+**Formats, not single posts.** Tag each draft with `format` (`post.create` / `post.update`, or `mktg scorecard tag`). Record counts with `mktg scorecard record` or `import`. Then `mktg scorecard --json`. Judge by watch time, completion and saves before likes. Keep a rotation. Do not retire a format on one or two posts. The daily brief adds one or two lines when a format has at least three counted posts. If the numbers are missing, the brief says so. Never invent them.
+
 ## One part feeds the next
 
 Nothing you learn stays in one part. When you find what is on the left, do what is on the right, or say yes or no to it with them.
@@ -6672,7 +6674,7 @@ Ask one thing at a time and say what you would do. Never ask what a file or the 
 - `rules/safety-and-recovery.md`: failures, rate limits, blocked claims.
 - `references/analytics-guide.md`: what to measure, names for events, campaign links. Setting up the tags is `conversion-tracking`.
 - `rules/cli-runtime-index.md`: how to look up a command. `rules/studio-api-index.md`: Studio's API.
-
+- `mktg scorecard --json`: which formats work, once posts are tagged and counted.
 === skills/cmo/references/ai-slop-patterns.md
 # AI Slop Pattern Reference
 
@@ -7906,6 +7908,7 @@ Compare it with this owner's own usual, never with a number from outside.
    | Better in both | What this one did that the others did not. Try that once more |
 
 4. Views come from X, Threads, Instagram and YouTube only. Elsewhere, compare the reactions. A number that is missing is unknown, not zero. `NO_RESULTS` often means the person posted it by hand: ask them what they see on the platform.
+5. For short-form and X, judge the format, not one post: `mktg scorecard --json`. Prefer watch time, completion and saves over likes. Keep a rotation. A format with fewer than three counted posts has no verdict. Do not retire it on one or two posts.
 
 ### When a lesson becomes a rule
 
@@ -7916,7 +7919,6 @@ It needs three different posts behind it, each named in the lesson, and the owne
 **Trigger:** "where were we", "where did we leave off", "catch me up"
 
 `mktg cmo brief --json` first, always. Tell the owner in three lines: the goal and today's number, what is out and when its result is due, and the first thing in `today`. Offer nothing else until they answer.
-
 === skills/cmo/rules/learning-loop.md
 # Learning Loop: Compounding Across Sessions
 
@@ -8534,13 +8536,13 @@ One agent at a time is the CMO, from any app, and the work stays when the agent 
 
 **Trigger:** "write a post for tomorrow", "draft a post for our accounts"
 
-1. **Look back, then write.** Read the last five posts on that platform, what is planned around the date (`mktg studio read 'posts?status=posted,scheduled,needs_you&from=<day>&to=<day>' --json`) and the agreed lessons in `brand/learnings.md`, and start from what did better than their usual once there are enough posts to say that (`rules/grow.md`, "Why one post did well or badly"). When another post makes the same promise within about three days, say something clearly different or move the date; a series the owner planned is the exception. Then `post.create` with `title`, `versions` (one per platform, in that platform's own words), `dueAt` with a time zone, `why` in one sentence, and `checks` for what you really checked. A version can have `options`, see below.
+1. **Look back, then write.** Read the last five posts on that platform, what is planned around the date (`mktg studio read 'posts?status=posted,scheduled,needs_you&from=<day>&to=<day>' --json`) and the agreed lessons in `brand/learnings.md`, and start from what did better than their usual once there are enough posts to say that (`rules/grow.md`, "Why one post did well or badly"). When another post makes the same promise within about three days, say something clearly different or move the date; a series the owner planned is the exception. Then `post.create` with `title`, `versions` (one per platform, in that platform's own words), `dueAt` with a time zone, `why` in one sentence, `format` (desktop-demo, before-after, tip, comparison, thread, meme, reply, or another short name), and `checks` for what you really checked. A version can have `options`, see below. Change the format later with `post.update` or `mktg scorecard tag`.
 2. **Show progress.** `post.note` with `kind` and `text`. The screen prints your name first, so write "checked the opening hours", not "Checked the opening hours."
 3. **Mark it ready.** `post.ready`. The `why` stands on the post, so send `message` only to say more than that, such as what you changed: it stands there instead. When only the person knows the answer, use `post.ask` with `question` and up to four `choices` instead. Send `askBecause` when they must see it even on a platform they set to auto. A `BAD_INPUT` says why the post cannot go out, such as too many letters: fix that and mark it ready again. They have not seen it. `versions[].stock` names what they see underlined, phrases people know from AI: say each another way first, and leave a real quote.
 4. **Keep listening** with `mktg cmo listen --as <you> --json`. Feedback on a post comes there, with the post in `about.post`. How to wait, and when to stop: `rules/talk.md`.
 5. **Act on it.** Read `GET /api/posts/:id`, change it with `post.words` or `post.update` and the `rev` you read, and `post.ready` again. A picture that mktg drew for it is drawn again with `mktg start week --input - --json` and `{"agent":"<you>","post":7,"picture":{"layout":"statement","text":"<few words>"}}`. `post.ready` is refused while nothing has changed since they asked: when the post should stay as it is, answer them why first. Then answer in one short sentence, with the `next` that `listen` gave you.
 6. **Learn.** In the post's `events`, an `edited` event from `you` has `change.before` and `change.after`: the clearest sign of how they want to sound. A word they took out goes to `mktg grow avoid`, the rule behind the change to `mktg brand append-learning`, the same change twice to `brand/voice-profile.md`.
-7. **Measure.** Studio reads likes, replies, reposts and views itself for a post this computer sent, for a week (`GET /api/post-results`). Days later, `result.add` with any other number you read yourself, such as sign-ups, and `result.learned` with what it taught and what you changed because of it.
+7. **Measure.** Studio reads likes, replies, reposts and views itself for a post this computer sent, for a week (`GET /api/post-results`). Days later, `result.add` with any other number you read yourself, such as sign-ups, and `result.learned` with what it taught and what you changed because of it. For which formats to make more of, tag the post and run `mktg scorecard --json`. Leave a number out when nobody counted it.
 
 ## Options
 
@@ -8612,7 +8614,6 @@ Once a service has a post that Studio cannot take back (`canHold` is false), cha
 **Trigger:** "take a post down", "there is a mistake in a post that is out"
 
 `mktg outbox take-down <id>` deletes a post that this computer sent, in public, and asks for their yes every time. A post that a service sent is deleted on the platform, by them. When only a word is wrong, ask first whether they would rather correct it there.
-
 === skills/cmo/rules/sub-agents.md
 # Sending Research or Review to Another Agent
 

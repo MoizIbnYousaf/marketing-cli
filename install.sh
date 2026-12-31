@@ -1,4 +1,6 @@
 #!/bin/sh
+# Source of truth for the marketing-cli installer. The copy served at
+# https://www.marketing-cli.com/install.sh must match this file.
 # Universal zero-Node installer for marketing-cli (macOS arm64, Linux x86_64, Linux arm64).
 # Downloads a verified GitHub Release tarball + SHA256SUMS.txt, extracts atomically to
 # ~/.local/share/marketing-cli, symlinks mktg / mktg-studio / studio into ~/.local/bin,
@@ -22,6 +24,7 @@ Install marketing-cli (native CLI + Marketing Studio) without Node.js.
 Options:
   --version <ver>   Install a specific release version (e.g. 0.16.2 or v0.16.2)
   --dir <path>      Install directory (default: ~/.local/share/marketing-cli)
+  --install-dir <path>  Same as --dir
   --bin-dir <path>  Symlink directory (default: ~/.local/bin)
   --no-plugins      Skip running `mktg update --plugins` after install
   --with-browser    Also install the pinned blood-browser binary (`mktg browser install`)
@@ -78,13 +81,13 @@ while [ "$#" -gt 0 ]; do
             VERSION="${1#--version=}"
             shift
             ;;
-        --dir)
-            [ "$#" -ge 2 ] || die "--dir requires a value"
+        --dir|--install-dir)
+            [ "$#" -ge 2 ] || die "$1 requires a value"
             INSTALL_DIR="$2"
             shift 2
             ;;
-        --dir=*)
-            INSTALL_DIR="${1#--dir=}"
+        --dir=*|--install-dir=*)
+            INSTALL_DIR="${1#*=}"
             shift
             ;;
         --bin-dir)
@@ -246,7 +249,23 @@ link_bin mktg
 link_bin mktg-studio
 link_bin studio
 
-RAW_VER="$("${BIN_DIR}/mktg" --version 2>/dev/null || true)"
+if ! RAW_VER="$("${BIN_DIR}/mktg" --version 2>"${TMP_DIR}/mktg-version.err")"; then
+    printf 'mktg: error: the installed binary failed to start.\n' >&2
+    if [ -s "${TMP_DIR}/mktg-version.err" ]; then
+        cat "${TMP_DIR}/mktg-version.err" >&2
+    fi
+    if command -v ldd >/dev/null 2>&1; then
+        missing="$(ldd "${INSTALL_DIR}/bin/mktg" 2>/dev/null | awk '/not found/ { print $1 }' || true)"
+        if [ -n "$missing" ]; then
+            printf 'mktg: missing shared libraries:\n' >&2
+            printf '%s\n' "$missing" | sed 's/^/  /' >&2
+        fi
+    fi
+    printf 'mktg: Linux needs glibc and the runtime libraries listed in docs/PACKAGING.md.\n' >&2
+    printf 'mktg: On Debian/Ubuntu: sudo apt-get install -y libpangoft2-1.0-0 libpango-1.0-0 libglib2.0-0t64 libharfbuzz0b libpixman-1-0 libfontconfig1 libfreetype6 libpng16-16t64 libwebp7 libcurl4t64 libsqlite3-0 libbrotli1 libstdc++6\n' >&2
+    printf 'mktg: Then run: %s --version\n' "${BIN_DIR}/mktg" >&2
+    exit 1
+fi
 PARSED_VER="$(printf '%s' "$RAW_VER" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 if [ -z "$PARSED_VER" ]; then
     PARSED_VER="$(printf '%s' "$RAW_VER" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9A-Za-z._+-]*\).*/\1/p')"

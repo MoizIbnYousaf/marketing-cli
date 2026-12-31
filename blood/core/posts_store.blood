@@ -25,6 +25,7 @@ pub struct Saved {
     pub seal_version: i64 = 1
     pub tags: Vec<str> = []
     pub parts: Vec<Part> = []
+    pub format: str = "untagged"
 }
 
 @derive(std.Json)
@@ -102,7 +103,7 @@ fn Saved.shown(p: Saved, now: str) -> Post needs { core.Seal, core.Stock, core.W
         interval_in_days: p.interval_in_days, cloud_id: p.cloud_id.clone()
         global_group_id: p.global_group_id.clone(), conflict_of_id: p.conflict_of_id
         approved_by: p.approved_by.clone(), seal_version: p.seal_version
-        tags: p.tags.clone(), parts: p.parts.clone()
+        tags: p.tags.clone(), parts: p.parts.clone(), format: p.format.clone()
     }
 }
 
@@ -120,7 +121,7 @@ fn load(id: i64) -> Saved needs { ground.db.Db } fails { core.Refusal } {
 
 /// Columns read by [[post_from]]. Default empty JSON/text values are nulled in SQL so the common case
 /// avoids allocating temporary buffers in `ground.db.Rows`.
-const POST_SELECT: str = "id, title, status, due_at, rev, agent, skill, doing, why, say, question, NULLIF(choices, '[]') AS choices, NULLIF(checks, '[]') AS checks, NULLIF(media, '[]') AS media, approved_at, approved_rev, leaves_at, undo, seal, created_at, updated_at, NULLIF(scratchpad, '') AS scratchpad, social_set_id, local_schedule_wall, NULLIF(schedule_tz, 'UTC') AS schedule_tz, interval_in_days, cloud_id, global_group_id, conflict_of_id, approved_by, seal_version"
+const POST_SELECT: str = "id, title, status, due_at, rev, agent, skill, doing, why, say, question, NULLIF(choices, '[]') AS choices, NULLIF(checks, '[]') AS checks, NULLIF(media, '[]') AS media, approved_at, approved_rev, leaves_at, undo, seal, created_at, updated_at, NULLIF(scratchpad, '') AS scratchpad, social_set_id, local_schedule_wall, NULLIF(schedule_tz, 'UTC') AS schedule_tz, interval_in_days, cloud_id, global_group_id, conflict_of_id, approved_by, seal_version, COALESCE(NULLIF(format, ''), 'untagged') AS format"
 
 /// `.None` when there is no such post, or none any more.
 fn there(id: i64) -> Option<Saved> needs { ground.db.Db } fails { core.Refusal } {
@@ -256,6 +257,7 @@ priv fn post_from(r: ground.db.Rows, i: u64, all: ground.db.Rows, first: u64, en
         approved_by: r.maybe(i, "approved_by")
         seal_version: if sv <= 0 { 1 } else { sv }
         tags: move tags, parts: move parts
+        format: { let raw = r.text(i, "format"); if raw.is_empty() { "untagged" } else { raw } }
     }
 }
 
@@ -302,7 +304,7 @@ fn insert(p: Saved) -> i64 needs { ground.db.Db } fails { core.Refusal } {
 fn save(id: i64, p: Saved) needs { ground.db.Db } fails { core.Refusal } {
     let tz = if p.schedule_tz.is_empty() { "UTC" } else { p.schedule_tz.clone() }
     let sv = if p.seal_version <= 0 { 1 } else { p.seal_version }
-    let _ = core.sql.run("UPDATE posts SET title = ?, status = ?, due_at = ?, rev = ?, agent = ?, skill = ?, doing = ?, why = ?, say = ?, question = ?, choices = ?, checks = ?, media = ?, approved_at = ?, approved_rev = ?, leaves_at = ?, undo = ?, seal = ?, scratchpad = ?, social_set_id = ?, local_schedule_wall = ?, schedule_tz = ?, interval_in_days = ?, cloud_id = ?, global_group_id = ?, conflict_of_id = ?, approved_by = ?, seal_version = ?, updated_at = ? WHERE id = ?", [
+    let _ = core.sql.run("UPDATE posts SET title = ?, status = ?, due_at = ?, rev = ?, agent = ?, skill = ?, doing = ?, why = ?, say = ?, question = ?, choices = ?, checks = ?, media = ?, approved_at = ?, approved_rev = ?, leaves_at = ?, undo = ?, seal = ?, scratchpad = ?, social_set_id = ?, local_schedule_wall = ?, schedule_tz = ?, interval_in_days = ?, cloud_id = ?, global_group_id = ?, conflict_of_id = ?, approved_by = ?, seal_version = ?, format = ?, updated_at = ? WHERE id = ?", [
         .Text(p.title.clone()), .Text(name_of(p.status)), core.sql.maybe(p.due_at), .Int(p.rev), .Text(p.agent.clone())
         core.sql.maybe(p.skill), core.sql.maybe(p.doing), core.sql.maybe(p.why), core.sql.maybe(p.say), core.sql.maybe(p.question)
         .Text(std.json.encode(p.choices)), .Text(std.json.encode(p.checks)), .Text(std.json.encode(p.media))
@@ -310,7 +312,7 @@ fn save(id: i64, p: Saved) needs { ground.db.Db } fails { core.Refusal } {
         core.sql.maybe(p.undo), core.sql.maybe(p.seal), .Text(p.scratchpad.clone()), core.sql.maybe_int(p.social_set_id)
         core.sql.maybe(p.local_schedule_wall), .Text(tz), core.sql.maybe_int(p.interval_in_days)
         core.sql.maybe(p.cloud_id), core.sql.maybe(p.global_group_id), core.sql.maybe_int(p.conflict_of_id)
-        core.sql.maybe(p.approved_by), .Int(sv), .Text(p.updated_at.clone()), .Int(id)
+        core.sql.maybe(p.approved_by), .Int(sv), .Text(if p.format.is_empty() { "untagged" } else { p.format.clone() }), .Text(p.updated_at.clone()), .Int(id)
     ])?
     let marks: Vec<str> = []
     let keep: Vec<ground.db.Value> = [.Int(id)]

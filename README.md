@@ -45,7 +45,22 @@ Every session begins with the same question: what matters today? You can ask it 
 mktg cmo brief
 ```
 
-It names at most three things, why each matters and whose turn it is. Below that it says where every part of the marketing stands. It reads files and uses no network.
+It names at most three things, why each matters and whose turn it is. Below that it says where every part of the marketing stands. When enough posts are tagged and counted, it also says which formats to make more of, and which to keep in the rotation. It reads files and uses no network.
+
+## Format scorecard
+
+A CMO running short-form and X content needs to know which formats work, not only which single post did well. Tag each post, record what it brought, then read the scorecard.
+
+```bash
+mktg scorecard tag 7 desktop-demo --json
+mktg scorecard record --post 7 --channel x --impressions 1900 --saves 12 --completion 61 --source hand --json
+mktg scorecard import --file marketing/metrics.csv --json
+mktg scorecard --channel x --since 30d --json
+```
+
+Suggested format names: `desktop-demo`, `before-after`, `tip`, `comparison`, `thread`, `meme`, `reply`. Any other short name is kept. A post with no tag is `untagged`.
+
+Judge a format by watch time, completion and saves before likes. Unknown stays unknown, never 0. A format needs at least three counted posts before any verdict. One or two weak posts are not enough to retire it: keep it in the rotation and test more.
 
 | The CMO does it | Only you can |
 |---|---|
@@ -379,10 +394,18 @@ The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, 
 
 `mktg` and Marketing Studio are built as native binaries in Blood for macOS (arm64) and Linux (x86_64 and arm64), with Studio's bundled fonts included. Node.js 20.9 or newer is only needed when running the standalone `mktg tool` scripts or installing via npm. Windows is not tested. See [`docs/PACKAGING.md`](docs/PACKAGING.md) for the release archive layout.
 
+**Linux:** prebuilt binaries need glibc 2.38 or newer (Ubuntu 24.04 or Debian 13 and later) and the runtime libraries listed in [`docs/PACKAGING.md`](docs/PACKAGING.md). libjpeg and ICU are linked into the binary, so Debian 13 does not need Ubuntu's `libjpeg.so.8` or ICU 74. If `mktg --version` cannot start, `install.sh` prints the missing libraries.
+
 **Direct install (zero Node.js):**
 
 ```bash
 curl -fsSL https://www.marketing-cli.com/install.sh | sh
+```
+
+The installer in this repository is the source of truth. If the copy at marketing-cli.com differs, use:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/install.sh | sh
 ```
 
 Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.16.2` to pin a version).
@@ -516,7 +539,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 3. The yes is written to `marketing/yes.json` before the first request.
 4. `blood/core/send/` hands it to one way out: `direct` (this computer), `mktg-native` (a local queue), `postiz`, `typefully`, `resend` or `file`.
 5. `direct` puts it in the outbox, `~/.mktg/send/outbox/`, with its own copy of every picture. The post is marked `sending` before the request leaves.
-6. Each item ends as `sent`, `queued-local`, `draft-external`, `written-file`, `failed` or `skipped`. Only `sent` counts as published. One failed item makes the exit code `4`.
+6. Each item ends as `sent`, `yours`, `queued-local`, `draft-external`, `written-file`, `failed` or `skipped`. Only `sent` counts as published. `yours` is a hand-off the person still posts. One failed item makes the exit code `4`.
 
 ### How a paid question is asked
 
@@ -676,7 +699,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg init` | - | Detect project, scaffold brand/, and name the command that adds the skills to each agent app, or run it with --plugins |
 | `mktg doctor` | - | Health checks for brand files, skills in each agent app, and CLI dependencies |
 | `mktg status` | - | Where this project stands, in one snapshot: brand files, skills, services, and what to do next |
-| `mktg setup` | - | Start every Claude Code session with `mktg status`, or print the universal agent setup prompt (`--prompt`) |
+| `mktg setup` | - | Wire marketing-cli into agent apps (plugins and the Claude session hook). To set up the marketing itself, run `mktg start` |
 | `mktg setup-rex` | - | Install the unified full-pixel Marketing Studio Rex 1.1 custom block (`com.moiz.mktg.studio`) and Rex 1.0.1 fallback without modifying `init.lua` |
 | `mktg list` | - | Show available skills with install status |
 | `mktg update` | - | Show how each agent app gets the skills and the command that updates it (--host), run those commands (--plugins), check npm for a newer mktg (--check), or upgrade it (--upgrade) |
@@ -708,6 +731,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
 | `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave`, `doubt`, `sure` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), doubt tracking (doubt, sure), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
+| `mktg scorecard` | `tag`, `record`, `import` | Which post formats work: tag a post, record what it brought, and read median and mean by format. Unknown stays unknown. A format is judged only after three counted posts |
 | `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |
@@ -758,6 +782,8 @@ bun scripts/check-brand-io.ts            # skill reads/writes match skills-manif
 sh -n install.sh                         # universal installer parses cleanly
 sh -n blood/check.sh                     # build/check script parses cleanly
 sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly
+sh scripts/check-linux-portable.sh blood/bin/mktg  # Linux binary has no libjpeg/ICU soname deps
+sh scripts/smoke-debian13.sh blood/bin/mktg        # mktg --version inside debian:13
 node --check rex/mktg-radar rex/mktg-radar-open  # Rex launcher scripts parse cleanly
 clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm
 ```

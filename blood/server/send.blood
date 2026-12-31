@@ -100,6 +100,7 @@ pub fn of_a_service(adapter: str, said: server.command.Said) -> core.Answer {
             else { .Kept { reference: core.shape.said(r, "remoteId"), detail, url: .None, needs: .None } }
         "draft-external" => .NotSent { detail: "It is only a draft on $service. Schedule it there, or it will not go out." }
         "queued-local" => .NoAccount { detail: "$service only keeps a copy on this computer. Nothing sends it." }
+        "yours" => .Kept { reference: core.shape.said(r, "remoteId"), detail, url: .None, needs: .Some(.Post) }
         "written-file" => .NoAccount { detail: "$service only keeps a copy on this computer. Nothing sends it." }
         "failed" => {
             if ground.rx.of("API key missing|_API_KEY", "").test(detail) { .NoAccount { detail: "$service is not connected. Add its key in Settings." } }
