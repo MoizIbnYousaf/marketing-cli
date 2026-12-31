@@ -66,7 +66,7 @@ Before a post with a picture or a video goes out, record its clearance and check
 mktg rights add <file> --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who>"}' --dry-run --json
 mktg rights check <file> --platform instagram --caption "<the caption>" --json
 ```
-Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox.
+Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox. Without `marketing/assets/rights.json` they only warn.
 
 For an effects-only export, use `mktg media encode input.mov social.mp4 --audio-file effects.wav --dry-run --json`, then encode and check with `mktg media check social.mp4 --require-audio --json`. Inspect action frames and listen to the export. Report automated playback separately from visual inspection.
 

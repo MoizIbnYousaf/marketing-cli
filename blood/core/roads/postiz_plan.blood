@@ -3,12 +3,26 @@
 /// https://docs.postiz.com/public-api/providers
 namespace core.postiz_plan
 
-pub struct Channel { pub provider: str, pub id: str, pub label: str, settings: Option<std.json.Value> = .None }
+pub struct Channel { pub provider: str, pub id: str, pub label: str, settings: Option<std.json.Value> = .None, short: bool = false }
 /// `at`: "now", "next-free-slot" or a time in UTC. A draft has none. `filled_in`: what nobody chose and is usual there.
 pub struct Plan { pub channels: Vec<Channel>, pub at: Option<str>, pub filled_in: Vec<str> }
 pub struct No { pub why: str }
 
 pub fn Plan.providers(p: Plan) -> Vec<str> { [c.provider.clone() for c in p.channels.view_of()] }
+/// The same, as a clearance names them.
+pub fn Plan.places(p: Plan) -> Vec<str> { [if c.short { "youtube-shorts" } else { c.provider.clone() } for c in p.channels.view_of()] }
+pub fn Plan.has_short(p: Plan) -> bool { p.channels.view_of().any({ c => c.short }) }
+/// Pictures that the settings name by their address, such as a thumbnail.
+pub fn Plan.web(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in p.channels.view_of() { if c.settings is .Some(s) { pictures(s, mut out) } }
+    out
+}
+priv fn pictures(v: std.json.Value, mut out: Vec<str>) {
+    if core.shape.text(v, "path") is .Some(at) && core.address.is_web(at) { out.push(at) }
+    for (_, one) in core.shape.members(v) { pictures(one, mut out) }
+    for one in core.shape.items(v) { pictures(one, mut out) }
+}
 pub fn Plan.ids(p: Plan) -> Vec<str> { [c.id.clone() for c in p.channels.view_of()] }
 pub fn Plan.labels(p: Plan) -> str { let all: Vec<str> = [c.label.clone() for c in p.channels.view_of()]; std.text.join(all, ", ") }
 
@@ -195,6 +209,9 @@ priv fn passed(raw: std.json.Value, asked: Vec<str>, mut channels: Vec<Channel>)
         for i in 0..channels.len() {
             if channels[i].provider != name && channels[i].id != name && asked[i] != name { continue }
             is_used = true
+            // Ours and not Postiz's: which clearance the film needs.
+            if channels[i].provider == "youtube" && core.shape.yes(value, "short") { channels[i].short = true }
+            if channels[i].provider == "youtube" { value = core.shape.picked(value, [n.clone() for n in core.shape.names(value) if n != "short"].view_of()) }
             channels[i].settings = .Some(if channels[i].settings is .Some(s) { core.shape.merged(s, value) } else { value.clone() })
         }
         if !is_used { fail No { why: "metadata.settings names $name, and this item does not go there." } }

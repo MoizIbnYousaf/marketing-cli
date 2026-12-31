@@ -157,7 +157,7 @@ mktg rights list --json
 mktg rights add marketing/video/launch/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok","youtube-shorts"],"clearedBy":"Ana"}' --dry-run --json
 mktg rights check marketing/video/launch/final.mp4 --platform youtube --caption "Launch film" --json
 ```
-The register is `marketing/assets/rights.json`, keyed by the hash of the file. `mktg publish`, the outbox and a scheduled send refuse a local file that is missing, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places.
+The register is `marketing/assets/rights.json`, keyed by the hash of the file, or by the address of one on the web. Without it publishing warns and goes on. Once it exists, `mktg publish`, the outbox and a scheduled send refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places: `metadata.settings.youtube.short: true` says that it is a Short. See `docs/rights.md`.
 
 ### The Brand's Voice (ElevenLabs, the person's own characters)
 ```bash

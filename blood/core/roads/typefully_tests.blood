@@ -72,6 +72,8 @@ test "a post goes to Typefully once, and another time for it is said and not sen
                 ("two", "{\"social_set_id\":7}", "broken", false, "failed: Unconfirmed: check Typefully before retrying. HTTP 503: {\"message\":\"Oops [hidden]\"}", 1, 1)
                 ("two", "{\"social_set_id\":7}", "", false, "failed: Unconfirmed: a request at ", 1, 0)
                 ("three", "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}", "", false, "sent: Typefully accepted it and is publishing it now", 1, 5)
+                ("four", "{\"media_ids\":[\"m-1\"]}", "", true, "failed: typefully:m-1 has no file in this project to clear.", 0, 1)
+                ("four", "{\"social_set_id\":7,\"part_media_ids\":[[\"m-2\"]]}", "", false, "failed: typefully:m-2 has no file in this project to clear.", 0, 0)
                 ("four", "{\"media_paths\":[\"notes.txt\"]}", "", true, "failed: Unsupported media extension '.txt'", 0, 0)
                 ("four", "{\"media_paths\":[\"../cup.png\"]}", "", true, "failed: Invalid media path '../cup.png':", 0, 0)
                 ("four", "{\"media_paths\":[\"/etc/hosts\"]}", "", true, "failed: Invalid media path '/etc/hosts':", 0, 0)
@@ -85,6 +87,13 @@ test "a post goes to Typefully once, and another time for it is said and not sen
                 assert core.roads.lines(told).starts_with(says) && core.roads.times("\"$content\"") == there && core.roads.Away.see().lines.len() == calls
                 assert told.results[0].is_there() == says.starts_with("skipped: already-sent")
             }
+            // It is out, so a hold that came later does not make a failure of it.
+            let held = ground.js.ours("{\"audio\":\"none\",\"people\":\"none\",\"clearedPlatforms\":[\"x\"],\"clearedBy\":\"test\",\"holds\":[{\"reason\":\"Look again\",\"owner\":\"Rosa\"}]}")
+            let _ = core.rights.add(tmp.path(), "cup.png", held, false)?
+            core.roads.goes_wrong([""], 0, file)
+            let out = "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}"
+            assert core.roads.lines(core.roads.go("typefully", core.roads.a_run(tmp.path(), [core.roads.an_item("three", out)], true))).starts_with("skipped: already-sent on ")
+            assert core.roads.lines(core.roads.go("typefully", core.roads.a_run(tmp.path(), [core.roads.an_item("seven", out)], true))).starts_with("failed: cup.png is on hold")
         }
     } }
 }

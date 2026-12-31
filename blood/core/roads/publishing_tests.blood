@@ -129,3 +129,22 @@ test "resend emails never allow standing yes and external metadata paths are ign
         }
     }
 }
+
+test "without a register a campaign goes on and says what nobody cleared" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("publishing-rights")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+        let _ = core.accounts.save("$root/home", "bluesky", .{ id: "bluesky:1", name: "@harbor.example", keys: Map.new() })?
+        provide { core.calls.Kept, std.sys.Env.Fixed(settings()?) } {
+            let c = read(root, "{\"items\":[{\"adapter\":\"direct\",\"content\":\"Tea\",\"metadata\":{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaPaths\":[\"tea.gif\"]}}]}")?
+            let look = c.dry({ _, _ => () })
+            assert look.failed == 0 && look.warnings.any({ w => w.contains("tea.gif") && w.contains("no marketing/assets/rights.json yet") })
+            // It still leaves only with their yes.
+            assert no((try c.send(alone(), { _, _ => () }))).starts_with("NEEDS_YES")
+            core.rights.allow(root, ["tea.gif"], ["bluesky"])?
+            assert !c.dry({ _, _ => () }).warnings.any({ w => w.contains("rights.json") })
+        }
+    }
+}

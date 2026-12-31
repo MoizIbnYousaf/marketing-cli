@@ -318,7 +318,8 @@ priv fn one(r: core.roads.Run, i: u64) -> core.roads.Told needs { Keeps } fails 
     let to = named(channels(r.root) catch { why => fail no(core.project.reason(why)) }, item)?
     let (kind, date) = (kind_of(item)?, date_of(item)?)
     let places = std.text.join([c.identifier.clone() for c in to], ", ")
-    let ids: Vec<str> = [c.identifier.clone() for c in to]
+    let settings = core.shape.child(item.metadata, "settings")
+    let ids: Vec<str> = [core.rights.place_of(c.identifier, core.shape.child(settings, c.identifier)) for c in to]
     if media(item) is .Some(files) { for f in files { if core.rights.problem(r.root, f, ids, item.content) is .Some(why) { fail no(why) } } }
     if !r.confirm { return core.roads.Told { item: i, status: .Skipped, detail: "[dry-run] would write ${kind.word()} to native backend \u{2192} $places", post_type: .Some(kind.word()) } }
     let now = core.now()

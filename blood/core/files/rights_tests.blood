@@ -6,7 +6,9 @@ test "a file is known by its hash, a hold blocks every place, and a credit must 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         ground.files.write_whole("$root/clip.mp4", "launch film")?
-        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("not in")
+        // Nobody keeps a register here yet, so nothing is held up.
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .None && !is_kept(root)
+        assert !check(root, "clip.mp4", .Some("instagram"), "Hello")?.enforced
         let input = ground.js.ours("{\"audio\":\"sfx-only\",\"people\":\"none\",\"clearedPlatforms\":[\"instagram\",\"tiktok\",\"youtube-shorts\"],\"clearedBy\":\"Ana\",\"thirdParty\":[{\"what\":\"Omarchy theme\",\"license\":\"MIT\",\"credit\":\"Omarchy themes, MIT\"}]}")
         let saved = add(root, "clip.mp4", input, false)?
         assert saved.sha256 == ground.hash.sha256(std.bytes.of_str("launch film")) && !saved.dry_run
@@ -18,7 +20,12 @@ test "a file is known by its hash, a hold blocks every place, and a credit must 
         let _ = add(root, "clip.mp4", held, false)?
         assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("on hold")
         let look = check(root, "clip.mp4", .Some("instagram"), "Hello")?
-        assert !look.ok && look.why is .Some(_)
+        assert !look.ok && look.why is .Some(_) && look.enforced
+        // A record that forgets the hold does not lift it. One that says so does.
+        assert core.no((try add(root, "clip.mp4", input, false))).contains("on hold")
+        assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("on hold")
+        let lifted = add(root, "clip.mp4", core.shape.with(input, "holds", ground.js.list([])), false)?
+        assert lifted.asset.holds.is_empty()
         ground.files.write_whole("$root/clip.mp4", "another cut")?
         assert problem(root, "clip.mp4", ["instagram"], "Hello") is .Some(why) && why.contains("not in")
     }
@@ -34,6 +41,10 @@ test "publish refuses a picture that is not cleared for the place it goes to" {
         ground.files.write_whole("$root/tea.gif", "GIF89a one")?
         let item = core.roads.Item { content: "Two new teas", metadata: ground.js.or_null("{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaPaths\":[\"tea.gif\"]}") }
         provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            // An upgrade alone holds nothing up. The first record in the register begins the check for every file.
+            assert core.direct.publish("$root/home", .{ root: root.clone(), campaign: "launch", items: [item.clone()], confirm: false }, .None, { _ => () }).failed == 0
+            ground.files.write_whole("$root/cup.gif", "GIF89a two")?
+            allow(root, ["cup.gif"], ["bluesky"])?
             let blocked = core.direct.publish("$root/home", .{ root: root.clone(), campaign: "launch", items: [item.clone()], confirm: false }, .None, { _ => () })
             assert blocked.failed == 1 && blocked.results[0].detail.contains("not in marketing/assets/rights.json")
             allow(root, ["tea.gif"], ["bluesky"])?
@@ -58,5 +69,52 @@ test "a dry run writes nothing, and a later add replaces the record of the same 
         let _ = add(root, "still.png", again, false)?
         let all = listed(root)?
         assert all.count == 1 && all.assets[0].people == "present" && all.assets[0].cleared_platforms.len() == 2
+    }
+}
+
+test "a picture that the platform fetches from the web is cleared by its address" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("rights-web")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/home")?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let _ = core.accounts.save("$root/home", "instagram", .{ id: "instagram:1", name: "@harbor", keys: Map.new() })?
+        let url = "https://harbor.example/tea.jpg"
+        let item = core.roads.Item { content: "Two new teas", metadata: ground.js.or_null("{\"platforms\":[\"instagram\"],\"publish_at\":\"now\",\"settings\":{\"instagram\":{\"picture_urls\":[\"$url\"]}}}") }
+        let r = core.roads.Run { root: root.clone(), campaign: "launch", items: [item], confirm: false }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            assert core.direct.publish("$root/home", r, .None, { _ => () }).failed == 0
+            ground.files.write_whole("$root/cup.gif", "GIF89a two")?
+            allow(root, ["cup.gif"], ["instagram"])?
+            let blocked = core.direct.publish("$root/home", r, .None, { _ => () })
+            assert blocked.failed == 1 && blocked.results[0].detail.contains("$url has no file in this project to clear")
+            allow(root, [url], ["instagram"])?
+            assert core.direct.publish("$root/home", r, .None, { _ => () }).failed == 0
+        }
+        // The same post in the outbox is looked at again before it leaves.
+        let draft = core.sending.Draft { text: "Tea", media: [], options: ground.js.or_null("{\"video_url\":\"https://harbor.example/other.mp4\"}") }
+        assert problem_of(root, "instagram", draft) is .Some(why) && why.contains("other.mp4")
+        assert core.no((try add(root, "https://harbor.example/a.jpg?signature=abc", ground.js.ours("{}"), true))).starts_with("EPHEMERAL_URL_REJECTED")
+    }
+}
+
+test "a Short is a place of its own, and only a film that is one may be called that" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("rights-short")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let short = ground.js.or_null("{\"short\":true}")
+        assert place_of("youtube", short) == "youtube-shorts" && place_of("youtube", .Null) == "youtube" && place_of("instagram", short) == "instagram"
+        ground.files.write_whole("$root/clip.mp4", "launch film")?
+        allow(root, ["clip.mp4"], ["youtube-shorts"])?
+        let sha = ground.hash.sha256(std.bytes.of_str("launch film"))
+        let draft = core.sending.Draft { text: "Tea", media: [.{ path: "$root/clip.mp4", mime: "video/mp4", bytes: 11, sha256: sha }], options: short }
+        assert problem_of(root, "youtube", draft) is .None
+        assert problem_of(root, "youtube", .{ options: .Null, ..draft.clone() }) is .Some(why) && why.contains("not cleared for youtube.") && why.contains("settings.youtube.short")
+        assert no_short("$root/clip.mp4", "clip.mp4") is .Some(why) && why.contains("cannot tell")
+        for (seconds, turned, fits) in [(60.0f64, true, true), (180.0, true, true), (181.0, true, false), (60.0, false, false)] {
+            ground.files.write_whole_bytes("$root/film.mp4", core.clips.film(.{ seconds, turned }))?
+            assert (no_short("$root/film.mp4", "film.mp4") is .None) == fits
+        }
     }
 }

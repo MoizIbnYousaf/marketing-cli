@@ -8309,7 +8309,7 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 1. Generate platform-native copy (`social-campaign` Atomize Long-Form Content for long-form sources).
 2. Inspect adapters/integrations (above). Run `--diagnose` for Postiz before live drafting.
-3. For every local picture or video, `mktg rights check <file> --platform <place> --caption "<the caption>" --json`. Record a missing clearance with `mktg rights add` first. A hold, a place it is not cleared for, or a credit missing from the caption stops the post.
+3. For every local picture or video, `mktg rights check <file> --platform <place> --caption "<the caption>" --json`. Record a missing clearance with `mktg rights add` first. Check a picture on the web by its address. A hold, a place it is not cleared for, or a credit missing from the caption stops the post. Without `marketing/assets/rights.json` publishing only warns. For a YouTube Short set `metadata.settings.youtube.short` to `true` and check `--platform youtube-shorts`.
 4. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
 5. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
 6. Pass on their yes, as below.
@@ -8432,7 +8432,7 @@ LLMs are blind past training cutoff. Before asserting anything about competitors
 ## Content & Legal Safety
 - Never fabricate quotes, testimonials, statistics, or legal approval (`legalApproval: "not-claimed"` default).
 - Flag copyright, trademark, music-license, or likeness items for human review.
-- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. `mktg publish` and the outbox refuse a file that is missing, on hold, not cleared for that place, or whose credit is not in the caption.
+- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. Once that file exists, `mktg publish` and the outbox refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. Never lift a hold (`"holds": []`) without its owner's word.
 
 ## Error Recovery Matrix
 
@@ -29716,7 +29716,7 @@ Before a post with a picture or a video goes out, record its clearance and check
 mktg rights add <file> --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who>"}' --dry-run --json
 mktg rights check <file> --platform instagram --caption "<the caption>" --json
 ```
-Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox.
+Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox. Without `marketing/assets/rights.json` they only warn.
 
 For an effects-only export, use `mktg media encode input.mov social.mp4 --audio-file effects.wav --dry-run --json`, then encode and check with `mktg media check social.mp4 --require-audio --json`. Inspect action frames and listen to the export. Report automated playback separately from visual inspection.
 

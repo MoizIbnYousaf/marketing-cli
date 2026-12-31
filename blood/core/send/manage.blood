@@ -381,9 +381,7 @@ pub fn take_down(home: str, id: str) -> Post needs { core.platforms.Platforms, g
 
 /// A file that is not cleared, or is on hold, does not go in front of the person either.
 priv fn held(p: Post) needs { std.sys.Fs } fails { core.Refusal } {
-    for f in p.draft.media {
-        if core.rights.problem_hash(p.project, f.sha256, std.path.file_name(f.path) ?? f.path, [p.platform.clone()], p.draft.text) is .Some(why) { fail refused(why) }
-    }
+    if core.rights.problem_of(p.project, p.platform, p.draft) is .Some(why) { fail refused(why) }
 }
 
 /// What people did with a post that is out, as far as the platform says.

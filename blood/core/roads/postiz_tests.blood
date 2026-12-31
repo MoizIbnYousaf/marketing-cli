@@ -269,3 +269,14 @@ test "checked warns when Postiz integrations report refreshNeeded or reconnectSu
         assert res.checks[2].detail.contains("Harbor Co (linkedin)") && res.checks[2].detail.contains("reconnectSuggested")
     }
 }
+
+test "a Short needs its own clearance, and Postiz never hears the word" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let there = core.shape.items(ground.js.or_null("[{\"id\":\"y\",\"identifier\":\"youtube\"}]"))
+        let settings = "{\"youtube\":{\"short\":true,\"tags\":[\"tea\"],\"thumbnail\":{\"id\":\"1\",\"path\":\"https://harbor.example/cover.jpg\"}}}"
+        let p = core.postiz_plan.plan(core.roads.an_item("Hi", "{\"platforms\":[\"youtube\"],\"publish_at\":\"now\",\"mediaPath\":\"a.mp4\",\"title\":\"Tea\",\"settings\":$settings}"), there)?
+        assert p.has_short() && p.places() == ["youtube-shorts"] && p.providers() == ["youtube"] && p.web() == ["https://harbor.example/cover.jpg"]
+        let sent = ground.js.compact(p.post("Hi", [], "2033-01-01T00:00:00.000Z"))
+        assert !sent.contains("\"short\"") && sent.contains("\"tags\"")
+    }
+}

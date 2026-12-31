@@ -1,6 +1,9 @@
 /// What a project knows about the rights of a picture, a film or a sound: `marketing/assets/rights.json`.
 /// Each file is known by the hash of its bytes. A post that takes a file along may leave only when that
 /// hash is cleared for the place it goes to, is not on hold, and the caption has every credit the record asks for.
+/// What lies on the web, or at Typefully, has no bytes here: it is known by its address, or as `typefully:<id>`.
+///
+/// A project without the file has not begun to keep one, so nothing is refused there and publishing only warns.
 namespace core.rights
 
 pub const FILE: str = "marketing/assets/rights.json"
@@ -50,7 +53,8 @@ pub struct Saved { pub sha256: str, pub path: str, pub asset: Asset, pub dry_run
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Checked {
-    pub path: str, pub sha256: str, pub ok: bool, pub platform: Option<str>, pub credits: Vec<str>
+    /// `enforced`: false while the project has no register, so publishing only warns.
+    pub path: str, pub sha256: str, pub ok: bool, pub enforced: bool, pub platform: Option<str>, pub credits: Vec<str>
     pub missing_credits: Vec<str>, pub why: Option<str>, pub asset: Option<Asset>
 }
 
@@ -70,12 +74,16 @@ pub fn listed(root: str) -> Listed needs { std.sys.Fs } fails { core.Refusal } {
     Listed { file: FILE, assets: assets.clone(), count: assets.len() }
 }
 
-/// Record one file. The hash is of the bytes as they are now: a later change is another file.
+/// Record one file. The hash is of the bytes as they are now: a later change is another file. A hold is lifted only by
+/// a record that says so with `holds: []`.
 pub fn add(root: str, given: str, input: std.json.Value, dry: bool) -> Saved needs { ground.files.Turns, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
     let (path, sha) = hashed(root, given)?
     let asset = parsed(input, path)?
     core.project.in_turn(root, FILE, dry, { =>
         let book = load(root)? ?? Book { version: 1, assets: ground.by_name.ByName.new() }
+        if book.assets.lookup(sha) is .Some(was) && was.holds.len() > 0 && input.get_view("holds") is .None {
+            fail core.conflict("$path is on hold: ${was.holds[0].reason} (owner: ${was.holds[0].owner}). This record does not mention the hold", "Keep it in holds, or lift it with \"holds\": [] once ${was.holds[0].owner} agrees")
+        }
         book.assets.insert(sha.clone(), asset.clone())
         if !dry { core.project.write_json(root, FILE, std.json.encode(book))? }
         Saved { sha256: sha.clone(), path: path.clone(), asset: asset.clone(), dry_run: dry, file: FILE }
@@ -84,32 +92,63 @@ pub fn add(root: str, given: str, input: std.json.Value, dry: bool) -> Saved nee
 
 pub fn check(root: str, given: str, platform: Option<str>, caption: str) -> Checked needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
     let (path, sha) = hashed(root, given)?
-    let asset = if load(root)? is .Some(book) { book.assets.lookup(sha) } else { Option<Asset>.None }
+    let book = load(root)?
+    let asset = if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None }
     let places: Vec<str> = if platform is .Some(p) && ground.text.trim(p) != "" { [p.clone()] } else { [] }
     let why = why_not(path, asset, places, caption)
     let credits = credits_of(asset)
     let missing: Vec<str> = [c.clone() for c in credits.view_of() if !caption.contains(c)]
-    Checked { path, sha256: sha, ok: why is .None, platform: platform.clone(), credits, missing_credits: missing, why, asset }
+    Checked { path, sha256: sha, ok: why is .None, enforced: book is .Some(_), platform: platform.clone(), credits, missing_credits: missing, why, asset }
 }
 
-/// Why this file may not go to these places with this caption. `.None` when it may.
+/// Whether the project keeps a register. A damaged one counts: [[problem]] then refuses.
+pub fn is_kept(root: str) -> bool needs { std.sys.Fs } { !((load(root) catch { core.Refusal { .. } => return true }) is .None) }
+
+/// Why this file, or this address, may not go to these places with this caption. `.None` when it may, and while the
+/// project has no register.
 pub fn problem(root: str, given: str, platforms: [str], caption: str) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
-    let hashed = hashed(root, given) catch { r => return if r.code == "NOT_FOUND" { .None } else { .Some(r.message) } }
-    let (path, sha) = hashed
-    let book = load(root) catch { r => return .Some(core.project.reason(r)) }
-    let asset = if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None }
-    why_not(path, asset, platforms, caption)
+    let .Some(book) = load(root) catch { r => return .Some(core.project.reason(r)) } else { return .None }
+    let (path, sha) = hashed(root, given) catch { r => return if r.code == "NOT_FOUND" { .None } else { .Some(r.message) } }
+    why_not(path, book.assets.lookup(sha), platforms, caption)
 }
 
-/// The same look, for a post already in the outbox: the copy there is known by the hash the yes covered.
-pub fn problem_hash(root: str, sha: str, path: str, platforms: [str], caption: str) -> Option<str> needs { std.sys.Fs } {
-    let book = load(root) catch { r => return .Some(core.project.reason(r)) }
-    let asset = if book is .Some(b) { b.assets.lookup(sha) } else { Option<Asset>.None }
-    why_not(path, asset, platforms, caption)
+/// The same look, for a post already in the outbox: the copy there is known by the hash the yes covered, and what the
+/// platform fetches itself by its address.
+pub fn problem_of(root: str, platform: str, draft: core.sending.Draft) -> Option<str> needs { std.sys.Fs } {
+    let .Some(book) = load(root) catch { r => return .Some(core.project.reason(r)) } else { return .None }
+    let to = [place_of(platform, draft.options)]
+    for f in draft.media {
+        if why_not(std.path.file_name(f.path) ?? f.path, book.assets.lookup(f.sha256), to, draft.text) is .Some(why) { return .Some(why) }
+    }
+    for url in web_of(draft.options) {
+        let key = named(url)
+        if why_not(key, book.assets.lookup(key), to, draft.text) is .Some(why) { return .Some(why) }
+    }
+    .None
 }
 
-/// A remote address has no bytes here to hash, so it cannot be cleared.
-pub fn problem_url(url: str) -> str { "$url has no file in this project to clear. Put the file in the project, record it with mktg rights add, and attach that file." }
+/// The pictures and films that a platform fetches from the web by itself, out of the settings for it.
+pub fn web_of(options: std.json.Value) -> Vec<str> {
+    let out = core.shape.texts(options, "picture_urls")
+    for name in ["video_url", "cover_url"] { if core.shape.text(options, name) is .Some(url) { out.push(url) } }
+    [url.clone() for url in out if ground.text.trim(url) != ""]
+}
+
+/// Where it goes, as a clearance names it: a Short is a place of its own.
+pub fn place_of(platform: str, options: std.json.Value) -> str {
+    if place(platform) == "youtube" && core.shape.yes(options, "short") { "youtube-shorts" } else { platform.clone() }
+}
+
+const SHORT_SECONDS: f64 = 180.0
+/// Why a film that is called a Short is none. A clearance for Shorts must not let a long film out.
+pub fn no_short(path: str, named: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let clip = core.clips.of(path)
+    if clip is .Some(c) && c.seconds is .Some(long) && c.size is .Some(size) {
+        if long <= SHORT_SECONDS && size.width <= size.height { return .None }
+        return .Some("$named is no Short: a Short is upright or square and at most three minutes long. Leave out short.")
+    }
+    .Some("$named does not say how long and how large it is, so mktg cannot tell that it is a Short.")
+}
 
 /// Credits the caption still needs, for a dry run to show.
 pub fn credits_for(root: str, given: str) -> Vec<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
@@ -130,8 +169,17 @@ pub fn allow(root: str, files: [str], platforms: [str]) needs { ground.files.Tur
 
 // --- Reading a file and a record
 
+/// It has no bytes in this project.
+priv fn is_away(given: str) -> bool { core.address.is_web(given) || given.starts_with("typefully:") }
+/// The one way an address is written in the register.
+priv fn named(given: str) -> str { let url = core.address.href(given); if core.address.is_web(given) && url != "" { url } else { given.clone() } }
+
 priv fn hashed(root: str, given: str) -> (str, str) needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
     core.say.refuse_control(given, "path")?
+    if is_away(given) {
+        if core.address.is_passing(given) { fail core.Refusal { code: "EPHEMERAL_URL_REJECTED", exit: 2, message: "This address has a signature or a key in it, so it cannot be recorded or cleared.", fixes: ["Use a lasting public address, or a file in the project"] } }
+        return (named(given), named(given))
+    }
     core.say.refuse_encoded(given, "Use plain paths, not URL-encoded components")?
     let at = core.inside.find(root, given) catch { core.inside.No { why, .. } => fail core.invalid("$given: $why", ["Use a path inside the project folder"]) }
     if !core.disk.is_file(at.real) { fail core.not_found("asset: $given", ["mktg rights add $given --input '{...}' --json"]) }
@@ -183,7 +231,10 @@ priv fn parsed(input: std.json.Value, path: str) -> Asset needs { std.sys.Clock 
 }
 
 priv fn why_not(path: str, asset: Option<Asset>, platforms: [str], caption: str) -> Option<str> {
-    let .Some(a) = asset else { return .Some("$path is not in $FILE. Record its clearance with mktg rights add $path --input '{...}' --json.") }
+    let .Some(a) = asset else {
+        if is_away(path) { return .Some("$path has no file in this project to clear. Put the file in the project and attach that, or record the address itself in $FILE with mktg rights add ${core.say.shell_word(path)} --input '{...}' --json.") }
+        return .Some("$path is not in $FILE. Record its clearance with mktg rights add $path --input '{...}' --json.")
+    }
     if a.holds.len() > 0 {
         let h = a.holds[0].clone()
         return .Some("$path is on hold: ${h.reason} (owner: ${h.owner}).")
@@ -196,7 +247,8 @@ priv fn why_not(path: str, asset: Option<Asset>, platforms: [str], caption: str)
             if want == "" { continue }
             if !a.cleared_platforms.any({ c => place(c) == want }) {
                 let have = if a.cleared_platforms.is_empty() { "none" } else { std.text.join(a.cleared_platforms, ", ") }
-                return .Some("$path is not cleared for $want. It is cleared for $have.")
+                let hint = if want == "youtube" && a.cleared_platforms.any({ c => place(c) == "youtube-shorts" }) { " If this is a Short, say so: metadata.settings.youtube.short is true." } else { "" }
+                return .Some("$path is not cleared for $want. It is cleared for $have.$hint")
             }
         }
     }

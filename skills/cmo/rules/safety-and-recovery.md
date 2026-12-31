@@ -29,7 +29,7 @@ LLMs are blind past training cutoff. Before asserting anything about competitors
 ## Content & Legal Safety
 - Never fabricate quotes, testimonials, statistics, or legal approval (`legalApproval: "not-claimed"` default).
 - Flag copyright, trademark, music-license, or likeness items for human review.
-- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. `mktg publish` and the outbox refuse a file that is missing, on hold, not cleared for that place, or whose credit is not in the caption.
+- Record each picture, film and sound in `marketing/assets/rights.json` with `mktg rights add` before it goes out. Once that file exists, `mktg publish` and the outbox refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. Never lift a hold (`"holds": []`) without its owner's word.
 
 ## Error Recovery Matrix
 
