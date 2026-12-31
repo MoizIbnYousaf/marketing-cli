@@ -521,7 +521,7 @@ export async function handleMcpRequest(req: Request, ctx: McpContext): Promise<R
   if (rpc.method === "initialize") {
     return rpcOk(rpc.id, {
       protocolVersion: "2025-03-26",
-      serverInfo: { name: "mktg-cloud-mcp", version: "0.16.2" },
+      serverInfo: { name: "mktg-cloud-mcp", version: "0.17.0" },
       capabilities: { tools: {} },
     });
   }
