@@ -11,7 +11,7 @@ layer std.sys.Dns.Cut: std.sys.Dns {
 
 bundle Machine = {
     core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.p256.Security, ground.programs.Family, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, ground.names.Cut, server.table.Inside,
-    std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks
+    std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, core.limits.Data
 }
 struct Said { v: std.json.Value, exit: u8 }
 fn Said.code(s: Said) -> str { core.shape.said(core.shape.child(s.v, "error"), "code") }

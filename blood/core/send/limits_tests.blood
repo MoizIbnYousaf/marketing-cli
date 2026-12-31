@@ -1,0 +1,47 @@
+namespace core.limits
+
+test "the limits table loads, every fact has an https source, and unknown counts stay unknown" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, core.limits.Data } {
+        let t = table()?
+        assert t.last_verified == "2026-12-31"
+        assert t.places.len() >= 5
+        let yt = of("youtube")? ?? fail core.not_found("youtube", [])
+        let daily = yt.facts.find { f => f.id == "youtube.daily-uploads" }
+        assert daily is .Some(f) && f.count is .None && f.window_hours == .Some(24.0)
+        assert daily is .Some(f) && f.sources.any({ s => s.contains("10383400") })
+        let phone = yt.facts.find { f => f.id == "youtube.verification" }
+        assert phone is .Some(f) && f.say.contains("Phone verification")
+        let ig_web = (of("instagram")? ?? fail core.not_found("instagram", [])).facts.find { f => f.id == "instagram.web-schedule" }
+        assert ig_web is .Some(f) && f.supported == .Some(false)
+        let tt = (of("tiktok")? ?? fail core.not_found("tiktok", [])).facts.find { f => f.id == "tiktok.studio-schedule" }
+        assert tt is .Some(f) && f.supported == .Some(true)
+        let x = (of("x")? ?? fail core.not_found("x", [])).facts.find { f => f.id == "x.write-limit" }
+        assert x is .Some(f) && f.count == .Some(100.0)
+        let rd = (of("reddit")? ?? fail core.not_found("reddit", [])).facts.find { f => f.id == "reddit.eligibility" }
+        assert rd is .Some(f) && f.count is .None
+        for p in t.places { for f in p.facts { assert !f.sources.is_empty() && f.sources.all({ s => s.starts_with("https://") }) } }
+    }
+}
+
+test "ready refuses an Instagram reel scheduled on the web, and leaves a YouTube daily cap unknown until it is noted" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, core.limits.Data } {
+        let tmp = std.r#test.TempDir.with_prefix("core-limits")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let ig = ready(home, .{ place: "instagram", kind: "reel", when: "schedule", surface: "web", account: .None })?
+        assert ig.can == "no" && ig.why.any({ w => w.contains("instagram.com") || w.contains("Share") })
+        let app = ready(home, .{ place: "instagram", kind: "reel", when: "schedule", surface: "app", account: .None })?
+        assert app.can == "yes" || app.can == "unknown"
+        let yt = ready(home, .{ place: "youtube", kind: "short", when: "now", surface: "studio", account: .None })?
+        assert yt.can == "unknown" && yt.why.any({ w => w.contains("does not publish") })
+        let tt = ready(home, .{ place: "tiktok", kind: "video", when: "schedule", surface: "studio", account: .None })?
+        assert tt.can == "yes"
+        let rd = ready(home, .{ place: "reddit", kind: "post", when: "now", surface: "web", account: .None })?
+        assert rd.can == "unknown"
+        core.health.note(home, .{ place: "youtube", verified: .Some("phone"), hit: .Some(.{ kind: "daily-upload", said: "Daily upload limit reached. Upload more videos daily after a one-time verification or wait 24 hours.", reset_hours: .Some(24.0) }) }, false)?
+        let blocked = ready(home, .{ place: "youtube", kind: "short", when: "now", surface: "studio", account: .None })?
+        assert blocked.can == "no" && blocked.why.any({ w => w.contains("Daily upload limit reached") })
+        assert core.health.note(home, .{ place: "youtube", hit: .Some(.{ kind: "daily-upload", said: "x", reset_hours: .Some(24.0) }) }, true)?.dry_run
+        assert core.health.all(home)?.len() == 1
+    }
+}

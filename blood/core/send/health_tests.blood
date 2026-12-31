@@ -1,0 +1,23 @@
+namespace core.health
+
+test "a noted limit is kept, a dry run writes nothing, and a damaged file is refused" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-health")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        assert all(home)?.is_empty()
+        let dry = note(home, .{ place: "youtube", verified: .Some("phone"), missing_login: .Some(false) }, true)?
+        assert dry.dry_run && dry.health.verified == "phone"
+        assert all(home)?.is_empty()
+        let saved = note(home, .{
+            place: "youtube", verified: .Some("phone")
+            hit: .Some(.{ kind: "daily-upload", said: "Daily upload limit reached.", reset_hours: .Some(24.0) })
+        }, false)?
+        assert !saved.dry_run && saved.health.hits.len() == 1
+        assert of(home, "youtube", .None)? is .Some(s) && s.verified == "phone"
+        assert std.sys.Fs.stat(file(home))?.mode & 0o077 == 0
+        ground.files.write_whole(file(home), "{")?
+        assert core.no((try all(home))).starts_with("HEALTH_UNREADABLE")
+        assert core.no((try note(home, .{ place: "nowhere" }, true))).starts_with("INVALID_ARGS")
+    }
+}

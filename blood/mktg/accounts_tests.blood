@@ -37,7 +37,7 @@ fn call_for(cwd: str, words: Vec<str>, flags: Vec<(str, Vec<str>)>, dry: bool) -
 test "accounts add validates --expect-account before any sign-in and rejects wrong subcommands or formats" {
     provide {
         std.os.Libc, std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, core.Mac, core.Stock.None, mktg.inside.Files, ground.web.Curl, ground.web.MemoryFile, core.calls.Kept
-        Platforms.Quiet, SignIns.Fixed("instagram:1", "@harbor")
+        Platforms.Quiet, SignIns.Fixed("instagram:1", "@harbor"), core.limits.Data
     } {
         let tmp = std.r#test.TempDir.with_prefix("mktg-accounts-flag")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -68,6 +68,30 @@ test "accounts add validates --expect-account before any sign-in and rejects wro
                 assert needs is .Some(r) && r.code == "NEEDS_PERSON" && r.fixes[0].contains("--expect-account $identity")
             }
             assert core.accounts.all(home)?.is_empty()
+        }
+    }
+}
+
+test "accounts limits, ready, and note answer without posting" {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, core.Mac, core.Stock.None, mktg.inside.Files, ground.web.Curl, ground.web.MemoryFile, core.calls.Kept
+        Platforms.Quiet, SignIns.Fixed("instagram:1", "@harbor"), core.limits.Data
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-accounts-limits")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = "${tmp.path()}/home"
+        let project = "${tmp.path()}/shop"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?), mktg.place.At(.None, "$home/mktg", "", "") } {
+            let limits = run(call_for(project, ["limits", "youtube"], [], false))?
+            assert limits.json.contains("youtube.daily-uploads") && limits.json.contains("10383400")
+            let ready = run(call_for(project, ["ready", "instagram"], [("--kind", ["reel"]), ("--when", ["schedule"]), ("--surface", ["web"])], false))?
+            assert ready.json.contains("\"can\":\"no\"")
+            let dry = run(mktg.call.Call {
+                shared: mktg.call.Shared { json: true, dry: true, cwd: project.clone(), input: .Some("{\"place\":\"youtube\",\"verified\":\"phone\",\"hit\":{\"kind\":\"daily-upload\",\"said\":\"Daily upload limit reached.\"}}") }
+                flags: Map.new(), words: ["note", "youtube"]
+            })?
+            assert dry.json.contains("\"dryRun\":true")
+            assert core.health.all(home)?.is_empty()
         }
     }
 }

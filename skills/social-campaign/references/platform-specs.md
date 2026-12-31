@@ -1,6 +1,8 @@
 # What each place takes, and what people there expect
 
-The limits change. `mktg accounts --json` has the ones that hold for sending from this computer, and the page where you post has the last word.
+The limits change. `mktg accounts --json` has the ones that hold for sending from this computer. `mktg accounts limits --json` has the sourced upload, schedule, caption, and rate facts, each with its official page and a last-verified day. `mktg accounts ready <place> --json` answers whether this place can take the post now. The page where you post has the last word.
+
+A YouTube channel has a daily upload cap across Studio, the app, and the API. YouTube does not publish the number. Phone verification does not by itself lift it. After the cap, wait 24 hours. Instagram schedules Reels in the app, and the computer posting steps end at Share. TikTok Studio can schedule. X API writes have published rate limits. Reddit communities set their own karma and age bars, and Reddit does not publish those numbers.
 
 | Place | Text | Pictures and video |
 |---|---|---|

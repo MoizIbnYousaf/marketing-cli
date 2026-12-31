@@ -6,6 +6,8 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 ```bash
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
+mktg accounts limits --json # sourced caps, verification, scheduling by surface
+mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
@@ -52,6 +54,7 @@ Counts: `published` counts `sent` items ONLY. Staged work counts separately: `dr
 ```
 
 - **Before you write,** read `platforms[]` in `mktg accounts --json`: `takes` says what fits in one post, and `options` names everything `metadata.settings.<platform>` may hold. `--dry-run` checks the whole post and sends nothing.
+- **Before you post or schedule,** run `mktg accounts ready <place> --kind <post|reel|short|video> --when <now|schedule> --surface <studio|web|app|api|mktg> --json`. `can` is `yes`, `no`, or `unknown`. A number the platform does not publish stays unknown. If Studio or the API says a daily limit was reached, note it: `mktg accounts note <place> --input '{"hit":{"kind":"daily-upload","said":"<the words shown>"}}' --json`. Phone verification on YouTube does not by itself lift the daily upload cap. Instagram web cannot schedule Reels; TikTok Studio can schedule.
 - **Connect a place when a post first needs it**, one at a time: `mktg accounts connect <place> --post <id> --json`. Say `next.say`, then run `next.command`. The person presses once, here or in Studio (`place.connect`). Never ask for a password or key in chat, and never send them to a developer page. Only when they say that they have an app of their own there: `mktg accounts add <place> --with-key` in their own terminal.
 - **X, Threads, LinkedIn and Instagram** have a personal handoff through `outbox.open`. X and Threads open with the post in the composer, the other two get it copied, and the person presses Post. For a CMO working in Terminal Browser, follow "When a connector fails or the destination needs a browser" in `studio-posts.md` first. Use one handoff per delivery.
 - **With an app of their own** X takes money for every post, and for each part of a thread: say so first. Threads and Instagram then fetch pictures from the web: put the picture on the person's own site and give its address in `settings.<platform>.picture_urls`.

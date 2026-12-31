@@ -1,0 +1,154 @@
+/// What each place takes, with the official page for each fact. The table is `send/limits.json`, inside this program.
+/// A number nobody published stays unknown. Observed state of one account lives in [[core.health]].
+namespace core.limits
+
+pub shareable extern service Data {
+    fn start() -> u64 = "core_limits_start"
+    fn size() -> u64 = "core_limits_size"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Fact {
+    pub id: str
+    pub topic: str
+    pub say: str
+    pub count: Option<f64>
+    pub window_hours: Option<f64>
+    pub surfaces: Vec<str>
+    pub kinds: Vec<str>
+    pub supported: Option<bool>
+    pub sources: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Place { pub id: str, pub name: str, pub facts: Vec<Fact> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Table { pub last_verified: str, pub places: Vec<Place> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shown {
+    pub last_verified: str
+    pub places: Vec<Place>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Ready {
+    pub place: str
+    pub kind: str
+    pub when: str
+    pub surface: str
+    pub can: str
+    pub why: Vec<str>
+    pub facts: Vec<Fact>
+    pub health: Option<core.health.Seen>
+    pub last_verified: str
+    pub next: core.next.Step
+}
+
+/// The table inside this program. A broken table is a refusal: nobody should post from a silent empty list.
+pub fn table() -> Table needs { Data, ground.cmem.CMemory } fails { core.Refusal } {
+    let bytes = ground.cmem.bytes_at(Data.start(), Data.size())
+    let text = std.text.from_utf8_lossy(bytes)
+    let t = std.json.decode<Table>(text) catch { std.json.Bad { .. } => fail core.invalid("The limits table in this program cannot be read.", ["mktg accounts limits --json"]) }
+    if t.last_verified == "" || t.places.is_empty() { fail core.invalid("The limits table in this program is empty.", ["mktg accounts limits --json"]) }
+    for p in t.places {
+        if p.id == "" || p.facts.is_empty() { fail core.invalid("A place in the limits table has no facts.", ["mktg accounts limits --json"]) }
+        for f in p.facts {
+            if f.id == "" || f.say == "" || f.sources.is_empty() { fail core.invalid("A limits fact has no source.", ["mktg accounts limits --json"]) }
+            for s in f.sources { if !s.starts_with("https://") { fail core.invalid("A limits source is not an https URL.", ["mktg accounts limits --json"]) } }
+        }
+    }
+    t
+}
+
+pub fn of(id: str) -> Option<Place> needs { Data, ground.cmem.CMemory } fails { core.Refusal } {
+    for p in table()?.places { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn shown(place: Option<str>) -> Shown needs { Data, ground.cmem.CMemory } fails { core.Refusal } {
+    let t = table()?
+    if place is .Some(id) {
+        let one = of(id)? ?? fail core.invalid("mktg knows no limits for ${std.json.encode(id.clone())}.", ["Places: ${std.text.join([p.id.clone() for p in t.places], ", ")}"])
+        return .{ last_verified: t.last_verified.clone(), places: [one] }
+    }
+    .{ last_verified: t.last_verified.clone(), places: t.places.clone() }
+}
+
+/// What `ready` is asked: the place, the kind of post, now or schedule, and the surface.
+pub struct Ask { pub place: str, pub kind: str, pub when: str, pub surface: str, pub account: Option<str> }
+
+/// `when`: now or schedule. `surface`: studio, web, app, api, or mktg. `kind`: post, reel, short, or video.
+pub fn ready(home: str, ask: Ask) -> Ready needs { Data, ground.cmem.CMemory, std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
+    let (place, kind, when, surface, account) = (ask.place.clone(), ask.kind.clone(), ask.when.clone(), ask.surface.clone(), ask.account.clone())
+    let t = table()?
+    let one = of(place)? ?? fail core.invalid("mktg knows no limits for ${std.json.encode(place.clone())}.", ["mktg accounts limits --json"])
+    if !(when is "now" | "schedule") { fail core.invalid("--when is now or schedule.", ["mktg accounts ready $place --when now --json"]) }
+    if !(surface is "studio" | "web" | "app" | "api" | "mktg") { fail core.invalid("--surface is studio, web, app, api, or mktg.", ["mktg accounts ready $place --surface web --json"]) }
+    if !(kind is "post" | "reel" | "short" | "video") { fail core.invalid("--kind is post, reel, short, or video.", ["mktg accounts ready $place --kind short --json"]) }
+    let facts: Vec<Fact> = [f.clone() for f in one.facts if fits(f, kind, surface, when)]
+    let seen = core.health.of(home, place, account)?
+    let why: Vec<str> = []
+    let can = "yes"
+    if seen is .Some(h) {
+        if h.missing_login { why.push("This place has no working sign-in on this computer."); can = "no" }
+        for hit in h.hits {
+            if still(hit.reset_at) {
+                why.push("${hit.said} Reset estimate: ${hit.reset_at}.")
+                can = "no"
+            }
+        }
+        if place == "youtube" && h.verified == "phone" {
+            why.push("Phone verification is recorded. YouTube still applies a daily upload limit after that.")
+        }
+        if place == "youtube" && h.verified == "none" {
+            why.push("No verification is recorded. YouTube may raise a daily upload limit after verification, and still applies one.")
+            if can == "yes" { can = "unknown" }
+        }
+    }
+    if when == "schedule" {
+        let sched: Vec<Fact> = [f.clone() for f in facts if f.topic == "schedule"]
+        if sched.any({ f => f.supported == .Some(false) }) {
+            for f in sched { if f.supported == .Some(false) { why.push(f.say.clone()) } }
+            can = "no"
+        } else if sched.is_empty() {
+            why.push("No sourced schedule fact for this surface. Ask the page where you post.")
+            if can == "yes" { can = "unknown" }
+        }
+    }
+    if place == "youtube" && (kind == "short" || kind == "video") && can == "yes" && (seen is .None || (seen is .Some(h) && h.hits.is_empty())) {
+        why.push("YouTube does not publish the daily upload number. A new channel can hit it even after phone verification. If Studio says the daily upload limit is reached, wait 24 hours and note it with mktg accounts note.")
+        can = "unknown"
+    }
+    if place == "reddit" && can == "yes" {
+        why.push("Each community sets its own karma, age, and email bars. Reddit does not publish the numbers.")
+        can = "unknown"
+    }
+    if why.is_empty() { why.push("Nothing recorded stands in the way. The page where you post still has the last word.") }
+    let next = core.next.Step {
+        id: if can == "no" { "wait" } else { "ready" }
+        who: "agent"
+        say: .Some(why[0].clone())
+        do: []
+        example: .Null
+        question: .None
+        command: .Some(if can == "no" { "mktg accounts health --json" } else { "mktg accounts ready $place --kind $kind --when $when --surface $surface --json" })
+    }
+    .{ place: one.id.clone(), kind: kind.clone(), when: when.clone(), surface: surface.clone(), can, why, facts, health: seen, last_verified: t.last_verified.clone(), next }
+}
+
+priv fn fits(f: Fact, kind: str, surface: str, when: str) -> bool {
+    let kind_ok = f.kinds.is_empty() || f.kinds.contains(kind)
+    let surface_ok = f.surfaces.is_empty() || f.surfaces.contains(surface)
+    let topic_ok = when == "schedule" || f.topic != "schedule" || f.supported != .Some(false)
+    kind_ok && surface_ok && topic_ok
+}
+
+priv fn still(reset_at: str) -> bool needs { std.sys.Clock } {
+    ground.dates.moment(reset_at) is .Some(at) && at.ns > std.sys.Clock.wall().ns
+}

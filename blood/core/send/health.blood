@@ -1,0 +1,120 @@
+/// What was seen of each place on this computer: verification, a limit that was hit, a missing sign-in.
+/// The file is `~/.mktg/send/health.json`, beside the accounts, and only its owner reads it.
+namespace core.health
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Hit {
+    pub kind: str
+    pub hit_at: str
+    pub reset_at: str
+    pub said: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Seen {
+    pub place: str
+    pub account: Option<str>
+    pub verified: str
+    pub missing_login: bool
+    pub hits: Vec<Hit>
+    pub noted_at: str
+}
+
+@derive(std.Json)
+struct File { version: i64, places: Vec<Seen> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Note {
+    pub place: str
+    pub account: Option<str> = .None
+    pub verified: Option<str> = .None
+    pub missing_login: Option<bool> = .None
+    pub hit: Option<HitIn> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HitIn {
+    pub kind: str
+    pub said: str
+    pub reset_hours: Option<f64> = .None
+    pub hit_at: Option<str> = .None
+    pub reset_at: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Saved { pub health: Seen, pub dry_run: bool }
+
+pub fn file(home: str) -> str { "$home/.mktg/send/health.json" }
+
+pub fn all(home: str) -> Vec<Seen> needs { std.sys.Fs } fails { core.Refusal } {
+    let path = file(home)
+    let text = ground.files.read(path) catch { std.sys.IoError { .. } => fail unreadable("Could not read $path.") }
+    let .Some(json) = text else { return [] }
+    let f = std.json.decode<File>(json) catch { std.json.Bad { .. } => fail unreadable("$path is damaged, so account health cannot be used. Move it away and note again.") }
+    if f.version != 1 { fail unreadable("$path is damaged, so account health cannot be used. Move it away and note again.") }
+    f.places
+}
+
+pub fn of(home: str, place: str, account: Option<str>) -> Option<Seen> needs { std.sys.Fs } fails { core.Refusal } {
+    let all = all(home)?
+    if account is .Some(id) {
+        for s in all { if s.place == place && s.account == .Some(id.clone()) { return .Some(s.clone()) } }
+    }
+    for s in all { if s.place == place && (account is .None || s.account is .None || s.account == account) { return .Some(s.clone()) } }
+    .None
+}
+
+/// Write what was seen. `--dry-run` answers with the row and writes nothing.
+pub fn note(home: str, given: Note, dry: bool) -> Saved needs { ground.files.Turns, std.sys.Clock } fails { core.Refusal } {
+    if core.places.of(given.place) is .None { fail core.invalid("mktg knows no place called ${std.json.encode(given.place.clone())}.", ["mktg accounts limits --json"]) }
+    if given.verified is .Some(v) && !(v is "none" | "phone" | "advanced" | "unknown") {
+        fail core.invalid("verified is none, phone, advanced, or unknown.", ["mktg accounts note --input - --json"])
+    }
+    let now = core.now()
+    let before = of(home, given.place, given.account)?
+    let hits: Vec<Hit> = if before is .Some(b) { [h.clone() for h in b.hits if still(h.reset_at)] } else { [] }
+    if given.hit is .Some(h) {
+        if h.kind == "" || h.said == "" { fail core.invalid("A hit needs kind and said.", ["mktg accounts note --input - --json"]) }
+        let hit_at = if h.hit_at is .Some(t) { t.clone() } else { now.clone() }
+        let hours = h.reset_hours ?? 24.0
+        if hours <= 0.0 || hours > 168.0 { fail core.invalid("resetHours is a number of hours from more than 0 to 168.", ["mktg accounts note --input - --json"]) }
+        let reset_at = if h.reset_at is .Some(t) { t.clone() } else { later(hit_at, hours)? }
+        hits.push(.{ kind: h.kind.clone(), hit_at, reset_at, said: h.said.clone() })
+    }
+    let row = Seen {
+        place: given.place.clone()
+        account: if given.account is .Some(a) { .Some(a.clone()) } else if before is .Some(b) { b.account.clone() } else { .None }
+        verified: if given.verified is .Some(v) { v.clone() } else if before is .Some(b) { b.verified.clone() } else { "unknown" }
+        missing_login: given.missing_login ?? (if before is .Some(b) { b.missing_login } else { false })
+        hits
+        noted_at: now
+    }
+    if dry { return .{ health: row, dry_run: true } }
+    save(home, row.clone())?
+    .{ health: row, dry_run: false }
+}
+
+priv fn save(home: str, row: Seen) needs { ground.files.Turns } fails { core.Refusal } {
+    let path = file(home)
+    let turn = core.turns.hold_in_send(home, "health.json", core.turns.MOMENT_MS) catch { n => fail unreadable(n.why()) }
+    defer turn.release()
+    let kept: Vec<Seen> = [s.clone() for s in all(home)? if !(s.place == row.place && s.account == row.account)]
+    kept.push(row.clone())
+    core.turns.put(path, "${ground.js.pretty(ground.js.of(File { version: 1, places: kept }))}\n")?
+}
+
+priv fn still(reset_at: str) -> bool needs { std.sys.Clock } {
+    ground.dates.moment(reset_at) is .Some(at) && at.ns > std.sys.Clock.wall().ns
+}
+
+priv fn later(from: str, hours: f64) -> str fails { core.Refusal } {
+    let at = ground.dates.moment(from) ?? fail core.invalid("hitAt is a time such as 2026-12-31T10:00:00.000Z.", ["mktg accounts note --input - --json"])
+    ground.dates.iso(std.time.Timestamp { ns: at.ns + (hours * 3_600_000_000_000.0).to_i64() })
+}
+
+priv fn unreadable(why: str) -> core.Refusal { core.Refusal { code: "HEALTH_UNREADABLE", exit: 1, message: why.clone() } }
