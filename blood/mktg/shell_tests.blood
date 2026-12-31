@@ -100,15 +100,16 @@ test "setting up, watching, listing and adding write nothing on a dry run, and d
         let lines: [([str], str)] = [
             (["setup", "--host", "claude"], "shop/.claude/settings.json"), (["init", "--yes", "--skip-skills"], "shop/brand/voice-profile.md"), (["init", "-y", "--skip-skills", "{\"goal\":\"More cafes\"}"], "shop/marketing/growth.json"), (["compete", "watch", "https://harbor.example"], "shop/.mktg/compete/watchlist.json")
             (["index", "build"], "shop/.mktg/index.json"), (["update", "--host", "cline"], "home/.cline/skills/cmo/SKILL.md")
+            (["update", "--host", "grok-bot"], "home/.grok/skills/cmo/SKILL.md")
         ]
         for (line, file) in lines {
             let tmp = std.r#test.TempDir.with_prefix("dry")?
             defer std.r#test.TempDir.close_quiet(move tmp)
-            for d in ["shop", "home/.cline"] { ground.files.make_folder("${tmp.path()}/$d", 0o777)? }
+            for d in ["shop", "home/.cline", "home/.grok"] { ground.files.make_folder("${tmp.path()}/$d", 0o777)? }
             let dry = line.to_vec()
             dry.push("--dry-run")
             let first = said_with(tmp.path(), package, dry)?
-            let left = core.disk.names_or_none("${tmp.path()}/shop").len() + core.disk.names_or_none("${tmp.path()}/home/.cline").len()
+            let left = core.disk.names_or_none("${tmp.path()}/shop").len() + core.disk.names_or_none("${tmp.path()}/home/.cline").len() + core.disk.names_or_none("${tmp.path()}/home/.grok").len()
             let there = core.disk.is_file("${tmp.path()}/$file")
             let then = said_with(tmp.path(), package, line)?
             if first.exit != 0 || left > 0 || there || then.exit != 0 || !core.disk.is_file("${tmp.path()}/$file") { wrong.push("${std.text.join(line.to_vec(), " ")}: ${first.exit} $left ${then.exit} ${ground.js.compact(first.v)}") }
@@ -269,7 +270,33 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
                     let setup_tty = run(["setup"], "$at/shop")
-                    assert setup_tty is .Say(p) && p.exit == 0 && !p.text.contains("Nothing written.") && p.text.contains("mktg setup-rex") && p.text.contains("mktg cmo take --as claude")
+                    assert setup_tty is .Say(p) && p.exit == 0 && !p.text.contains("Nothing written.") && p.text.contains("mktg setup-rex") && p.text.contains("mktg cmo take --as claude") && p.text.contains("mktg start <your-site.com>")
+                    let help_setup = run(["--help"], "$at/shop")
+                    assert help_setup is .Say(h) && h.exit == 0 && h.text.contains("mktg start <your-site.com>")
+                }
+            }
+        }
+    }
+}
+
+test "mktg setup names mktg start, including on the first run" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("setup-start")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        ground.files.make_folder("$at/home", 0o777)?
+        let json = said_with(at, package, ["setup", "--json"])?
+        assert json.exit == 0 && core.shape.texts(json.v, "help").any({ h => h.contains("mktg start") })
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
+                provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    let first = run(["setup"], "$at/shop")
+                    assert first is .Say(p) && p.exit == 0 && p.text.contains("mktg start <your-site.com>")
+                    let help = run(["setup", "--help"], "$at/shop")
+                    assert help is .Say(h) && h.exit == 0 && h.text.contains("mktg start <your-site.com>")
                 }
             }
         }

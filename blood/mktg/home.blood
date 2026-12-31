@@ -10,6 +10,7 @@ struct View {
     today: Vec<core.areas.TodayStep>
     asked: Vec<core.areas.Asked>
     areas: Vec<core.areas.Area>
+    @std.Json(omit_empty) formats: Vec<str> = []
 }
 
 /// Never a refusal: unreadable files show up as broken areas with their repair step in `today`.
@@ -18,7 +19,7 @@ pub fn view(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here } {
     let b = core.areas.brief(s.cwd, home)
     let v = View {
         version: mktg.inside.version(mktg.inside.files()), cwd: short(s.cwd, home)
-        project: b.project.clone(), date: b.date.clone(), today: b.today.clone(), asked: b.asked.clone(), areas: b.areas.clone()
+        project: b.project.clone(), date: b.date.clone(), today: b.today.clone(), asked: b.asked.clone(), areas: b.areas.clone(), formats: b.formats.clone()
     }
     .{ json: std.json.encode(v), display: .Some(shown(v, b, s)) }
 }
@@ -44,6 +45,10 @@ pub fn render_brief(b: core.areas.Brief, s: mktg.call.Shared, show_all_areas: bo
         let step = b.today[i].clone()
         lines.push("  ${i + 1}. ${step.ask} ${s.dim(if step.who == "person" { "you" } else { "the CMO" })}")
         lines.push("     ${step.why}${if step.cost is .Some(cost) { ". $cost" } else { "" }}")
+    }
+    if b.formats.len() > 0 {
+        lines.append_move(["", s.bold("  Formats")])
+        for line in b.formats { lines.push("  $line") }
     }
     for (title, passed_on) in [("You asked for", false), ("Agents passed this on for you", true)] {
         let some: Vec<core.areas.Asked> = [a.clone() for a in b.asked if (a.passed_on_by is .Some(_)) == passed_on]

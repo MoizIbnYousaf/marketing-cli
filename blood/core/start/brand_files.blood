@@ -124,7 +124,7 @@ priv fn Checker.fault(c: Checker, key: str, text: str) -> Option<str> needs { gr
     match mark {
         .Nothing => .Some("end it with (from: <where>) or (guess: <why>)")
         .Guess { .. } if key == "proof" => .Some("a guess proves nothing. Leave it out, or say where it can be checked")
-        .Guess { .. } => if c.people.test(said) && c.reader.numbers.within(said).any({ n => n >= 10.0 }) { .Some("guesses a number of people. Leave the number out") } else { .None }
+        .Guess { .. } => if guessed_people(c, said) { .Some("guesses a number of people. Leave the number out") } else { .None }
         .From { place } => {
             // What stands on somebody else's page is theirs to answer for.
             if place.contains("://") && !c.own.any({ host => std.text.ascii_lower_str(place).contains(host) }) { return .None }
@@ -134,6 +134,17 @@ priv fn Checker.fault(c: Checker, key: str, text: str) -> Option<str> needs { gr
             .None
         }
     }
+}
+
+/// OS versions and other version numbers are not a guessed count of people.
+priv fn guessed_people(c: Checker, said: str) -> bool needs { ground.text.Icu } {
+    c.people.test(said) && c.reader.numbers.within(without_versions(said)).any({ n => n >= 10.0 })
+}
+priv fn without_versions(text: str) -> str {
+    let os = ground.rx.of(r"\b(?:macOS|Mac OS(?: X)?|iOS|iPadOS|watchOS|tvOS|visionOS|Android|Windows|Ubuntu|Debian|Fedora|ChromeOS|Chrome OS)\s+\d+(?:\.\d+)*(?:\s*\+| or later)?", "gi")
+    let named = ground.rx.of(r"\b(?:version|ver\.?)\s*v?\d+(?:\.\d+)*", "gi")
+    let short = ground.rx.of(r"\bv\d+(?:\.\d+)*\b", "gi")
+    os.replace_all(named.replace_all(short.replace_all(text, { _ => " " }), { _ => " " }), { _ => " " })
 }
 
 priv fn section(title: str, rows: Vec<str>) -> str { if rows.is_empty() { "" } else { "## $title\n\n${std.text.join(rows, "\n")}\n\n" } }

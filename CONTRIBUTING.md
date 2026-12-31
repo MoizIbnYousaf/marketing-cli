@@ -73,7 +73,7 @@ gemini-extension.json      Gemini CLI extension manifest
 .opencode/                 OpenCode runtime plugin adapter
 .pi/                       Pi runtime extension adapter
 .kimi-plugin/              Kimi plugin manifest
-.grok-plugin/              Grok plugin manifest
+.grok-plugin/              Grok plugin manifest. Grok Bot copies skills with `mktg update --host grok-bot`
 .devin-plugin/             Devin plugin manifest
 hooks/                     Host lifecycle hook definitions
 ```
@@ -160,13 +160,19 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/validate-grok-bot-template.mjs`
    - `node --test scripts/grok-bot-template.test.mjs`
 2. **Script syntax:**
+   - `sh -n install.sh`
    - `sh -n scripts/install-linux.sh`
+   - `sh -n scripts/check-install-sh-hosted.sh`
    - `node --check rex/mktg-radar-open`
-3. **Rex SHM C tests (ASan/UBSan):**
+3. **Linux release portability:**
+   - `sh scripts/check-linux-portable.sh blood/bin/mktg`
+   - `sh scripts/smoke-debian13.sh blood/bin/mktg` (needs Docker and a built Linux binary)
+   - `sh scripts/check-install-sh-hosted.sh` reports whether marketing-cli.com still serves this repo's `install.sh`
+4. **Rex SHM C tests (ASan/UBSan):**
    - `clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm`
-4. **Blood typecheck and lint** (when `blood` is provisioned on `PATH`):
+5. **Blood typecheck and lint** (when `blood` is provisioned on `PATH`):
    - `(cd blood && blood check && ./lint.sh)`
-5. **Plugin installation verification** (separate CI job):
+6. **Plugin installation verification** (separate CI job):
    - `claude plugin validate . --strict --profile directory`
    - `bun scripts/verify-installs.ts --host claude --plugin-only`
    - `bun scripts/verify-installs.ts --host codex --plugin-only`

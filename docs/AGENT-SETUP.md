@@ -1,6 +1,6 @@
 # Set up marketing-cli in this agent
 
-Copy and paste the prompt below into any coding agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or Pi) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
+Copy and paste the prompt below into any coding agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Pi, or Grok Bot) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
 
 You can also print this prompt from the terminal at any time:
 
@@ -19,7 +19,7 @@ Set up marketing-cli in this agent so we can run marketing workflows with the na
 
 2. Install the native plugin first for this host.
    - Prefer the host's own plugin installer (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or Pi).
-   - Only if this host has no plugin route, fall back to `mktg update --host <app>`.
+   - Only if this host has no plugin route, fall back to `mktg update --host <app>`. For Grok Bot that is `mktg update --host grok-bot`, then follow `skills/cmo/rules/grok-bot.md`.
    - Verify no duplicate skill copies were left behind.
 
 3. Never ask for passwords or API keys in chat.

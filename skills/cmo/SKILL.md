@@ -80,6 +80,8 @@ The step from the area `plan` is the growth loop. `mktg grow --json` gives it: `
 
 Read `rules/grow.md` before your first `focus`, `move` or `measure`.
 
+**Formats, not single posts.** Tag each draft with `format` (`post.create` / `post.update`, or `mktg scorecard tag`). Record counts with `mktg scorecard record` or `import`. Then `mktg scorecard --json`. Judge by watch time, completion and saves before likes. Keep a rotation. Do not retire a format on one or two posts. The daily brief adds one or two lines when a format has at least three counted posts. If the numbers are missing, the brief says so. Never invent them.
+
 ## One part feeds the next
 
 Nothing you learn stays in one part. When you find what is on the left, do what is on the right, or say yes or no to it with them.
@@ -134,9 +136,11 @@ Ask one thing at a time and say what you would do. Never ask what a file or the 
 - `rules/playbooks.md`: whole recipes, such as a launch. `rules/campaign-review.md`: a campaign that already exists.
 - `rules/quality-gate.md`: checks before anything ships. `rules/sub-agents.md`: research or review by another agent.
 - `rules/publish-index.md`: where to publish, and what each status means.
+- `rules/grok-bot.md`: when the CMO is a Grok Bot on its Linux computer.
 - `rules/terminal-browser.md`: installing/upgrading `terminal-browser` and its skill, asking the user to log in, and driving signed-in tabs safely.
 - `rules/ecosystem.md`: which outside tool, and what works without it.
 - `rules/brand-memory.md`, `rules/learning-loop.md`: what each brand file holds, how results feed the next move.
 - `rules/safety-and-recovery.md`: failures, rate limits, blocked claims.
 - `references/analytics-guide.md`: what to measure, names for events, campaign links. Setting up the tags is `conversion-tracking`.
 - `rules/cli-runtime-index.md`: how to look up a command. `rules/studio-api-index.md`: Studio's API.
+- `mktg scorecard --json`: which formats work, once posts are tagged and counted.

@@ -127,6 +127,7 @@ Compare it with this owner's own usual, never with a number from outside.
    | Better in both | What this one did that the others did not. Try that once more |
 
 4. Views come from X, Threads, Instagram and YouTube only. Elsewhere, compare the reactions. A number that is missing is unknown, not zero. `NO_RESULTS` often means the person posted it by hand: ask them what they see on the platform.
+5. For short-form and X, judge the format, not one post: `mktg scorecard --json`. Prefer watch time, completion and saves over likes. Keep a rotation. A format with fewer than three counted posts has no verdict. Do not retire it on one or two posts.
 
 ### When a lesson becomes a rule
 

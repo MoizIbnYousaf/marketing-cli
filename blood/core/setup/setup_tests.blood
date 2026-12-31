@@ -33,6 +33,8 @@ test "the apps are the ones of today's program, word for word" {
         }
         assert wrong == []
         assert core.hosts.asked(" CoDeX ") == .Some("codex") && core.hosts.asked("") is .None && core.hosts.asked("codex,claude") is .None && core.hosts.wrong().contains("auto")
+        let grok = core.hosts.find("grok-bot")
+        assert grok.route == .Copy && grok.copies == ".grok/skills" && grok.name == "Grok Bot" && grok.install == ["mktg update --host grok-bot"]
     }
 }
 
@@ -112,6 +114,21 @@ test "only what marketing-cli wrote, and nobody changed, goes or is written over
         ground.files.clear("$folder/old/note.md")
         let (gone, _) = core.cleanup.apply(c.ours, plan.remove)
         assert gone.len() == 1 && !core.cleanup.is_there("$folder/old") && core.disk.is_file("$folder/mine/SKILL.md")
+    }
+}
+
+test "Grok Bot gets the skills by the same copy route as the other apps without a plugin" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("grok-bot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let done = core.copies.copy(c.ours, c.home, ".grok/skills")?
+        assert done.updated == ["cmo", "seo"]
+        assert core.disk.text("${c.home}/.grok/skills/cmo/SKILL.md")? == .Some("# cmo 2\n")
+        assert core.disk.text("${c.home}/.grok/skills/cmo/rules/one.md")? == .Some("one\n")
+        assert core.copies.copy(c.ours, c.home, ".grok/skills")?.updated.is_empty()
+        let report = core.host_report.look(c.ours, c.home).of([core.hosts.find("grok-bot")])
+        assert report.len() == 1 && report[0].route == .Copy && report[0].state == .Ready
     }
 }
 

@@ -66,4 +66,4 @@ mktg and Marketing Studio in Blood.
     blood test core                           # one package; a file or a name works too
     blood build studio.main -o bin/studio && ln -f bin/studio bin/mktg && ln -sf mktg bin/mktg-studio   # one unified binary (argv[0] dispatches CLI vs Studio)
 
-On Linux, running `blood` directly outside `./check.sh` requires sourcing `. ./linux-env.sh` inside `blood/` (selects the headerless paths when desktop headers are installed). Run `./prepare-renderer.sh` once online to cache static headless Cairo/Pango so subsequent builds work offline with `STUDIO_OFFLINE=1 ./check.sh` and link with zero X11, Wayland, or GPU dependencies (`ldd bin/studio`).
+On Linux, running `blood` directly outside `./check.sh` requires sourcing `. ./linux-env.sh` inside `blood/` (selects the headerless paths when desktop headers are installed). Run `./prepare-renderer.sh` and `./prepare-portable-libs.sh` once online to cache static headless Cairo/Pango plus static libjpeg and ICU so subsequent builds work offline with `STUDIO_OFFLINE=1 ./check.sh` and link with zero X11, Wayland, GPU, `libjpeg.so*`, or `libicu*` dependencies (`ldd bin/studio`).

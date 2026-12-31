@@ -2,7 +2,14 @@
 /// Nothing here works a website. A page is opened, and the person presses.
 namespace core.by_hand
 
-const KEY: str = "Cmd+V"
+/// The paste chord of this computer. macOS uses Command; everywhere else uses Control.
+pub fn paste_key() -> str { if std.os.macos() { "Cmd+V" } else { "Ctrl+V" } }
+
+/// Whether this computer has a clipboard tool the hand-off can use.
+pub fn can_copy() -> bool needs { std.sys.Env, std.sys.Fs } {
+    if std.os.macos() { return true }
+    std.sys.which("wl-copy", .BinaryOnly) is .Some(_) || std.sys.which("xclip", .BinaryOnly) is .Some(_)
+}
 
 /// The place's own window, with the post in it.
 const WINDOWS: [(str, str); 3] = [("x", "https://x.com/intent/post?text="), ("threads", "https://www.threads.com/intent/post?text="), ("bluesky", "https://bsky.app/intent/compose?text=")]
@@ -15,27 +22,30 @@ pub fn window(place: str, text: str) -> Option<str> {
 /// they open it themselves.
 struct Hand { id: str, page: Option<str> = .None, presses: str, count: str }
 const HANDS: [Hand; 15] = [
-    Hand { id: "mastodon", presses: "start a new post, paste with $KEY, press **Post**", count: "four" }
-    Hand { id: "linkedin", page: .Some("https://www.linkedin.com/feed/"), presses: "press **Start a post**, paste with $KEY, press **Post**", count: "four" }
-    Hand { id: "instagram", page: .Some("https://www.instagram.com/"), presses: "press **Create**, then **Post**, drag the picture in, press **Next** twice, paste the words with $KEY, press **Share**", count: "seven" }
-    Hand { id: "discord", page: .Some("https://discord.com/channels/@me"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
-    Hand { id: "telegram", page: .Some("https://web.telegram.org/"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
-    Hand { id: "slack", page: .Some("https://app.slack.com/client"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
-    Hand { id: "whatsapp", page: .Some("https://web.whatsapp.com/"), presses: "the first time it shows a code, and you scan that with your phone. Then choose a chat, paste with $KEY, press Enter", count: "three" }
-    Hand { id: "facebook", page: .Some("https://www.facebook.com/"), presses: "start a new post, paste with $KEY, press **Post**", count: "four" }
-    Hand { id: "reddit", page: .Some("https://www.reddit.com/submit"), presses: "choose the community, paste with $KEY, press **Post**", count: "four" }
-    Hand { id: "substack", page: .Some("https://substack.com/home"), presses: "start a new post, paste with $KEY, and publish it", count: "four" }
-    Hand { id: "medium", page: .Some("https://medium.com/new-story"), presses: "paste with $KEY, press **Publish**", count: "four" }
-    Hand { id: "youtube", page: .Some("https://www.youtube.com/upload"), presses: "drag the video in, paste the words with $KEY, and publish it", count: "seven" }
-    Hand { id: "tiktok", page: .Some("https://www.tiktok.com/upload"), presses: "drag the video in, paste the words with $KEY, press **Post**", count: "seven" }
-    Hand { id: "pinterest", page: .Some("https://www.pinterest.com/pin-creation-tool/"), presses: "drag the picture in, paste the words with $KEY, press **Publish**", count: "seven" }
+    Hand { id: "mastodon", presses: "start a new post, paste with {paste}, press **Post**", count: "four" }
+    Hand { id: "linkedin", page: .Some("https://www.linkedin.com/feed/"), presses: "press **Start a post**, paste with {paste}, press **Post**", count: "four" }
+    Hand { id: "instagram", page: .Some("https://www.instagram.com/"), presses: "press **Create**, then **Post**, drag the picture in, press **Next** twice, paste the words with {paste}, press **Share**", count: "seven" }
+    Hand { id: "discord", page: .Some("https://discord.com/channels/@me"), presses: "open your channel, paste with {paste}, press Enter", count: "three" }
+    Hand { id: "telegram", page: .Some("https://web.telegram.org/"), presses: "open your channel, paste with {paste}, press Enter", count: "three" }
+    Hand { id: "slack", page: .Some("https://app.slack.com/client"), presses: "open your channel, paste with {paste}, press Enter", count: "three" }
+    Hand { id: "whatsapp", page: .Some("https://web.whatsapp.com/"), presses: "the first time it shows a code, and you scan that with your phone. Then choose a chat, paste with {paste}, press Enter", count: "three" }
+    Hand { id: "facebook", page: .Some("https://www.facebook.com/"), presses: "start a new post, paste with {paste}, press **Post**", count: "four" }
+    Hand { id: "reddit", page: .Some("https://www.reddit.com/submit"), presses: "choose the community, paste with {paste}, press **Post**", count: "four" }
+    Hand { id: "substack", page: .Some("https://substack.com/home"), presses: "start a new post, paste with {paste}, and publish it", count: "four" }
+    Hand { id: "medium", page: .Some("https://medium.com/new-story"), presses: "paste with {paste}, press **Publish**", count: "four" }
+    Hand { id: "youtube", page: .Some("https://www.youtube.com/upload"), presses: "drag the video in, paste the words with {paste}, and publish it", count: "seven" }
+    Hand { id: "tiktok", page: .Some("https://www.tiktok.com/upload"), presses: "drag the video in, paste the words with {paste}, press **Post**", count: "seven" }
+    Hand { id: "pinterest", page: .Some("https://www.pinterest.com/pin-creation-tool/"), presses: "drag the picture in, paste the words with {paste}, press **Publish**", count: "seven" }
     Hand { id: OWN_WORDS, page: .Some("https://news.ycombinator.com/submit"), presses: "type a title, add your link, press **submit**", count: "three" }
 ]
 /// Its rules want no words from a program. news.ycombinator.com/newsguidelines.html
 const OWN_WORDS: str = "hackernews"
 priv fn hand(place: str) -> Hand {
-    for h in HANDS { if h.id == place { return h.clone() } }
-    HANDS[0].clone()
+    for h in HANDS { if h.id == place { return with_paste(h) } }
+    with_paste(HANDS[0])
+}
+priv fn with_paste(h: Hand) -> Hand {
+    Hand { id: h.id.clone(), page: h.page.clone(), presses: h.presses.replace("{paste}", paste_key()), count: h.count.clone() }
 }
 
 priv fn has_film(d: core.sending.Draft) -> bool { d.media.any({ m => m.mime.starts_with("video/") }) }
@@ -44,12 +54,13 @@ priv fn is_copied(d: core.sending.Draft) -> bool { d.media.len() == 1 && !has_fi
 
 /// What the person hears before their post opens. `here`: a browser can open on this computer. `link`: the window with the
 /// post in it, for where it cannot.
-pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str {
+pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     let (name, files) = (place.name.clone(), if has_film(d) { "video" } else if d.media.len() > 1 { "pictures" } else { "picture" })
     let them = if d.media.len() > 1 { "them" } else { "it" }
+    let key = paste_key()
     if window(place.id, "") is .Some(_) {
         if here {
-            let picture = if d.media.is_empty() { "" } else if is_copied(d) { " Your picture is copied too: press $KEY before you post." } else { " The folder with your $files opens too: drag $them in before you post." }
+            let picture = if d.media.is_empty() { "" } else if is_copied(d) && can_copy() { " Your picture is copied too: press $key before you post." } else { " The folder with your $files opens too: drag $them in before you post." }
             return "I open $name with it now.$picture Nothing is out until you press **Post** there."
         }
         if link is .Some(l) { return "Open this on your phone or computer. Your post is already in it:\n\n$l\n\nNothing is out until you press **Post** there." }
@@ -60,11 +71,14 @@ pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: 
     }
     if !here { return "I cannot post to $name for you yet. Copy this, open $name on your phone or computer, and paste it there:\n\n${d.text}" }
     let dragged = if d.media.is_empty() { "" } else { " The folder with your $files opens too${if h.presses.contains("drag") { "" } else { ": drag $them in" }}." }
+    if !can_copy() {
+        return "I cannot post to $name for you yet, so this takes ${h.count} presses. I could not copy it on this computer. Copy these words, ${if h.page is .Some(_) { "then I open" } else { "open" }} $name: ${h.presses}.$dragged\n\n${d.text}"
+    }
     "I cannot post to $name for you yet, so this takes ${h.count} presses. Your post is copied. ${if h.page is .Some(_) { "I open" } else { "Open" }} $name: ${h.presses}.$dragged"
 }
 
 /// The same in a chat, where no button stands beside it.
-pub fn in_chat(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str {
+pub fn in_chat(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     let said = words(place, d, here, link)
     "$said${if said.ends_with(d.text) { "\n\n" } else { " " }}Then tell me \"done\", or what to change."
 }
@@ -143,7 +157,7 @@ pub fn has_screen() -> bool needs { std.sys.Env } {
 
 /// Puts the post in front of the person, as far as this computer can. Over a distance, and when `dry`, it only says where
 /// it goes.
-pub fn put_in_front(p: core.sending.Post, place: core.places.Place, dry: bool) -> Opened needs { std.sys.Clock, std.sys.Env, std.sys.Process } {
+pub fn put_in_front(p: core.sending.Post, place: core.places.Place, dry: bool) -> Opened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let (d, here, title) = (p.draft.clone(), has_screen(), p.draft.title.clone() ?? "")
     let own = window(place.id, d.text)
     let takes_title = place.id == "reddit" && title != ""

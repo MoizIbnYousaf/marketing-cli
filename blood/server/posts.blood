@@ -78,6 +78,7 @@ priv fn new_from(agent: str, body: std.json.Value) -> core.posts.New fails { cor
         interval_in_days: int_of(body, "intervalInDays")
         tags: texts_of(body, "tags") ?? []
         parts: parts_of(body) ?? []
+        format: core.shape.text(body, "format") ?? "untagged"
     }
 }
 
@@ -111,6 +112,7 @@ pub fn update(a: server.asked.Asked) -> http.Response needs { core.Asks } fails 
         scratchpad: a.maybe("scratchpad"), social_set_id: int_field(a.body, "socialSetId")
         local_schedule_wall: a.field("localScheduleWall"), schedule_tz: a.maybe("scheduleTz")
         interval_in_days: int_field(a.body, "intervalInDays"), tags: a.texts("tags"), parts: parts_of(a.body)
+        format: a.maybe("format")
     }, a.dry)?
     a.changed(200, std.json.encode(post))?
 }

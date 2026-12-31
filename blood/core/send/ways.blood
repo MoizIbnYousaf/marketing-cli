@@ -73,6 +73,12 @@ pub fn all(home: str, places: [core.places.Place], project: str, post: Option<co
     if sorted.get_view(0) is .Some(first) && first.road == .Direct && first.attention is .Some(why) {
         return .{ ways: sorted, next: .{ id: "connect", who: "agent", say: .Some(why.clone()), do: ["Check the intended account before connecting."], command: .Some("mktg accounts list --json") } }
     }
+    if sorted.get_view(0) is .Some(first) && first.connected is .None && first.road != .Direct {
+        // The default road is the composer or a hand-off: connecting an account is not the next step.
+        let command = if post is .Some(p) && p.platform == first.place { "mktg outbox open ${p.id} --json" } else { "mktg publish --json" }
+        let say = "${first.name} needs no account connected here. The person posts there themselves."
+        return .{ ways: sorted, next: .{ id: "hand-off", who: "agent", say: .Some(say), do: ["Take the first one that they use. One place is enough for now"], command: .Some(command) } }
+    }
     let command = if sorted.get_view(0) is .Some(first) { "mktg accounts connect ${first.place}${if post is .Some(p) { " --post ${p.id}" } else { "" }} --json" } else { "mktg accounts --json" }
     .{ ways: sorted, next: .{ id: "connect", who: "agent", say: .None, do: ["Take the first one that they use. One place is enough for now"], command: .Some(command) } }
 }

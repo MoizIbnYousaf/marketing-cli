@@ -132,7 +132,7 @@ pub fn send(a: server.asked.Asked) -> http.Response needs { Here } fails { core.
         for c in named { if c != "" && !channels.contains(c) { channels.push(c.clone()) } }
     }
     let first = if items.len() > 0 { core.shape.said(items[0], "content") } else { "" }
-    let accepted = count(v, "published") + count(v, "drafts") + count(v, "queuedLocal") + count(v, "writtenFiles")
+    let accepted = count(v, "published") + count(v, "drafts") + count(v, "queuedLocal") + count(v, "writtenFiles") + yours_of(v)
     let _ = core.sql.run("INSERT INTO publish_log (adapter, providers, content_preview, result, items_published, items_failed) VALUES (?, ?, ?, ?, ?, ?)", [
         .Text(by.clone()), if channels.len() > 0 { .Text(std.json.encode(channels)) } else { .Null }, .Text(ground.text.first_units(first, 280)), .Text(ground.js.compact(v)), .Int(accepted), .Int(count(v, "failed"))
     ])?
@@ -143,3 +143,10 @@ pub fn send(a: server.asked.Asked) -> http.Response needs { Here } fails { core.
 @std.Json(rename_all: "camelCase")
 struct Counts { adapter: str, published: i64, drafts: i64, queued_local: i64, written_files: i64, failed: i64 }
 priv fn count(v: std.json.Value, key: str) -> i64 { (core.shape.number(v, key) ?? 0.0).to_i64() }
+priv fn yours_of(v: std.json.Value) -> i64 {
+    let n: i64 = 0
+    for a in core.shape.list(v, "adapters") {
+        for r in core.shape.list(a, "results") { if core.shape.said(r, "status") == "yours" { n += 1 } }
+    }
+    n
+}

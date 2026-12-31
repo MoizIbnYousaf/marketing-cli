@@ -40,8 +40,17 @@ jobs:
 
       - name: Script syntax checks
         run: |
+          sh -n install.sh
           sh -n scripts/install-linux.sh
+          sh -n scripts/check-install-sh-hosted.sh
+          sh -n scripts/check-linux-portable.sh
+          sh -n scripts/smoke-debian13.sh
+          sh -n blood/prepare-portable-libs.sh
           node --check rex/mktg-radar-open
+
+      - name: Hosted install.sh matches the repository copy
+        continue-on-error: true
+        run: sh scripts/check-install-sh-hosted.sh
 
       - name: Compile and run Rex SHM C tests (ASan/UBSan)
         run: |
@@ -97,3 +106,65 @@ jobs:
       - name: Install the plugin in Codex
         if: success() || failure()
         run: bun scripts/verify-installs.ts --host codex --plugin-only
+
+  linux-debian13-smoke:
+    name: Linux binary starts on Debian 13
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates clang lld pkg-config curl meson ninja-build cmake make xz-utils g++ \
+            liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev \
+            libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev \
+            libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev \
+            libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev \
+            libwebp-dev libjpeg-dev fonts-dejavu-core
+
+      - name: Install Blood 0.0.26 toolchain
+        env:
+          BLOOD_VER: "0.0.26"
+          BLOOD_HOST: linux-x86_64
+          BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+        run: |
+          set -euo pipefail
+          INSTALL_DIR="$HOME/.local/blood"
+          ARCHIVE="blood-${BLOOD_VER}-${BLOOD_HOST}.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 3 "${BASE_URL}/${ARCHIVE}" -o "${tmp}/${ARCHIVE}"
+          curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (
+            cd "$tmp"
+            tr -d '\r' < SHA256SUMS.txt | awk -v file="${ARCHIVE}" '$2 == file { print }' > archive.sha256
+            sha256sum -c archive.sha256
+            printf '%s  %s\n' "${BLOOD_SHA256}" "${ARCHIVE}" > pinned.sha256
+            sha256sum -c pinned.sha256
+          )
+          mkdir -p "$HOME/.local" "${tmp}/extract"
+          tar -xzf "${tmp}/${ARCHIVE}" -C "${tmp}/extract"
+          chmod +x "${tmp}/extract/blood"
+          rm -rf "$INSTALL_DIR"
+          mv "${tmp}/extract" "$INSTALL_DIR"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+          "$INSTALL_DIR/blood" --version
+
+      - name: Build native Linux binary
+        run: |
+          export PATH="$HOME/.local/blood:$PATH"
+          export BLOOD_CC="$(command -v clang)"
+          (cd blood && blood pkg fetch && ./check.sh)
+          sh scripts/check-linux-portable.sh blood/bin/mktg
+
+      - name: Smoke test mktg --version on debian:13
+        run: sh scripts/smoke-debian13.sh blood/bin/mktg
