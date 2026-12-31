@@ -59,6 +59,7 @@ priv fn about(id: str, copies: str) -> Host {
         }
         "pi" => Host { name: "Pi", detect: [".pi"], agents: .Some(".pi/agent/agents"), install: ["pi install npm:marketing-cli"], update: ["pi update npm:marketing-cli"] }
         "windsurf" => copied(id, "Windsurf", ".codeium/windsurf")
+        "grok-bot" => copied(id, "Grok Bot", ".grok")
         _ => copied(id, "Cline", ".cline")
     }
     h.id = id.clone()

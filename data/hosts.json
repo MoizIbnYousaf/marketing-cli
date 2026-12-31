@@ -118,6 +118,19 @@
       "install": ["mktg update --host windsurf"],
       "update": ["mktg update --host windsurf"],
       "remove": ["mktg cleanup --host windsurf --uninstall --confirm"]
+    },
+    {
+      "id": "grok-bot",
+      "name": "Grok Bot",
+      "route": "copy",
+      "tried": "Copying is tested. Not tried as a Grok Bot session",
+      "detect": [".grok"],
+      "copies": ".grok/skills",
+      "agents": ".grok/agents",
+      "alsoReads": [".agents/skills"],
+      "install": ["mktg update --host grok-bot"],
+      "update": ["mktg update --host grok-bot"],
+      "remove": ["mktg cleanup --host grok-bot --uninstall --confirm"]
     }
   ]
 }
