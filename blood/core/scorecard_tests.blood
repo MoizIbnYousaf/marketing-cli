@@ -1,0 +1,130 @@
+namespace core.scorecard
+
+priv fn open_shop(root: str) needs { ground.db.Db, ground.cmem.CMemory, core.tables.Steps } fails { core.Refusal } {
+    core.tables.bring_up()?
+}
+
+test "median and mean skip nothing that was counted, and an empty list stays unknown" {
+    assert median_of([]) is .None && mean_of([]) is .None
+    assert median_of([1.0, 3.0, 2.0]) == .Some(2.0)
+    assert median_of([1.0, 3.0]) == .Some(2.0)
+    assert mean_of([2.0, 4.0]) == .Some(3.0)
+}
+
+test "a format name is cleaned, and a blank one is untagged" {
+    assert clean_format("")? == "untagged"
+    assert clean_format(" Desktop Demo ")? == "desktop-demo"
+    assert clean_format("before_after")? == "before-after"
+    let bad = (try clean_format("nope!")).err()
+    assert bad is .Some(r) && r.code == "INVALID_ARGS"
+}
+
+test "unknown metrics stay unknown, a written 0 is kept, and three posts are needed before a verdict" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-scorecard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody, core.Place.At(tmp.path(), tmp.path()) } {
+            open_shop(tmp.path())?
+            for i in 1..=5 {
+                let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, format, created_at, updated_at) VALUES (?, ?, 'posted', 'cmo', ?, '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')",
+                    [.Int(i.to_i64()), .Text("Post $i"), .Text(if i <= 3 { "desktop-demo" } else { "thread" })])?
+                let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_at, updated_at) VALUES (?, 'x', 0, 'Words', 'agent', 'sent', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')", [.Int(i.to_i64())])?
+            }
+            // Two demo clips counted, one left unknown. Threads counted with lower impressions.
+            let _ = record(Snapshot { post: 1, platform: "x", source: "hand", captured_at: "2026-12-02T10:00:00Z", impressions: .Some(2000.0), saves: .Some(40.0), likes: .Some(10.0) }, false)?
+            let _ = record(Snapshot { post: 2, platform: "x", source: "hand", captured_at: "2026-12-02T10:00:00Z", impressions: .Some(1800.0), saves: .Some(0.0) }, false)?
+            let _ = record(Snapshot { post: 4, platform: "x", source: "csv", captured_at: "2026-12-02T10:00:00Z", impressions: .Some(400.0), saves: .Some(2.0) }, false)?
+            let _ = record(Snapshot { post: 5, platform: "x", source: "csv", captured_at: "2026-12-02T10:00:00Z", impressions: .Some(500.0) }, false)?
+
+            let likes_unknown = core.sql.rows("SELECT COUNT(*) AS n FROM post_results WHERE post_id = 2 AND metric = 'likes'", [])?.int(0, "n")
+            assert likes_unknown == 0
+            assert core.sql.rows("SELECT value FROM post_results WHERE post_id = 2 AND metric = 'saves'", [])?.real(0, "value") == 0.0
+            assert core.sql.rows("SELECT source, measured_at FROM post_results WHERE post_id = 1 AND metric = 'impressions'", [])?.text(0, "source") == "hand"
+            assert core.sql.rows("SELECT measured_at FROM post_results WHERE post_id = 1 AND metric = 'impressions'", [])?.text(0, "measured_at").starts_with("2026-12-02T10:00:00")
+
+            let early = report(.Some("x"), .Some("2026-11-01"))?
+            let demo: Option<FormatRow> = .None
+            for f in early.formats { if f.format == "desktop-demo" { demo = .Some(f.clone()) } }
+            assert demo is .Some(f) && f.counted == 2 && f.confidence == "needs-more" && f.verdict == "too-early"
+            assert demo is .Some(f) && f.metrics.likes.counted == 1 && f.metrics.likes.median == .Some(10.0)
+            assert early.lines.any({ l => l.contains("too early") || l.contains("fewer than 3") || l.contains("no verdict") })
+
+            let _ = record(Snapshot { post: 3, platform: "x", source: "hand", captured_at: "2026-12-03T10:00:00Z", impressions: .Some(1900.0), saves: .Some(30.0), completion: .Some(62.0) }, false)?
+            let ready = report(.Some("x"), .Some("2026-11-01"))?
+            let demo2: Option<FormatRow> = .None
+            let thread_early = false
+            for f in ready.formats {
+                if f.format == "desktop-demo" { demo2 = .Some(f.clone()) }
+                if f.format == "thread" && f.verdict == "too-early" { thread_early = true }
+            }
+            assert demo2 is .Some(f) && f.counted == 3 && f.confidence == "enough"
+            assert demo2 is .Some(f) && f.best is .Some(_) && f.worst is .Some(_)
+            assert thread_early
+        }
+    }
+}
+
+test "csv import leaves empty cells unknown and json null stays unknown" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-scorecard-import")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Clip', 'posted', 'cmo', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')", [])?
+            let csv = "post_id,platform,impressions,likes,saves,source,captured_at\n1,x,1200,,4,sheet,2026-12-04T12:00:00Z\n"
+            let got = import_text(csv, "csv", false)?
+            assert got.recorded == 1 && got.rows[0].unknown.any({ m => m == "likes" }) && got.rows[0].written.any({ m => m == "impressions" })
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_results WHERE metric = 'likes'", [])?.int(0, "n") == 0
+            let json = "[{\"post\":1,\"channel\":\"x\",\"impressions\":1300,\"likes\":null,\"source\":\"hand\",\"captured_at\":\"2026-12-05T12:00:00Z\"}]"
+            let again = import_text(json, "json", false)?
+            assert again.recorded == 1
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM post_results WHERE metric = 'likes'", [])?.int(0, "n") == 0
+            assert core.sql.rows("SELECT value FROM post_results WHERE metric = 'impressions' ORDER BY measured_at DESC LIMIT 1", [])?.real(0, "value") == 1300.0
+        }
+    }
+}
+
+test "tag writes the format on the post" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-scorecard-tag")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (7, 'Clip', 'working', 'cmo', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')", [])?
+            let dry = tag(7, "Tip", true)?
+            assert dry.format == "tip" && dry.dry_run == .Some(true)
+            assert core.sql.rows("SELECT format FROM posts WHERE id = 7", [])?.text(0, "format") == "untagged"
+            let saved = tag(7, "Tip", false)?
+            assert saved.before == "untagged" && saved.format == "tip"
+            assert core.sql.rows("SELECT format FROM posts WHERE id = 7", [])?.text(0, "format") == "tip"
+        }
+    }
+}
+
+test "the brief says so when numbers are missing, and never invents a verdict" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-scorecard-brief")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody, core.Place.At(tmp.path(), tmp.path()) } {
+            open_shop(tmp.path())?
+            let empty = brief_lines(tmp.path())
+            assert empty.len() == 0
+            let today = core.days.today()
+            for i in 1..=3 {
+                let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, format, created_at, updated_at) VALUES (?, ?, 'posted', 'cmo', 'desktop-demo', ?, ?)",
+                    [.Int(i.to_i64()), .Text("Demo $i"), .Text("${today}T09:00:00Z"), .Text("${today}T09:00:00Z")])?
+                let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, delivery_at, updated_at) VALUES (?, 'x', 0, 'Words', 'agent', 'sent', ?, ?)",
+                    [.Int(i.to_i64()), .Text("${today}T10:00:00Z"), .Text("${today}T10:00:00Z")])?
+            }
+            let missing = brief_lines(tmp.path())
+            assert missing.len() == 1 && (missing[0].contains("nobody counted") || missing[0].contains("no verdict") || missing[0].contains("fewer than 3"))
+            for i in 1..=3 {
+                let _ = record(Snapshot { post: i.to_i64(), platform: "x", source: "hand", captured_at: "${today}T12:00:00Z", impressions: .Some(1900.0 + i.to_f64() * 10.0), saves: .Some(20.0) }, false)?
+            }
+            let ready = brief_lines(tmp.path())
+            assert ready.len() >= 1 && ready.len() <= 2
+            assert ready.any({ l => l.contains("desktop demo") && (l.contains("make more") || l.contains("keep it") || l.contains("rotation")) })
+            assert !ready.any({ l => l.contains("invent") })
+        }
+    }
+}

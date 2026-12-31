@@ -45,7 +45,22 @@ Every session begins with the same question: what matters today? You can ask it 
 mktg cmo brief
 ```
 
-It names at most three things, why each matters and whose turn it is. Below that it says where every part of the marketing stands. It reads files and uses no network.
+It names at most three things, why each matters and whose turn it is. Below that it says where every part of the marketing stands. When enough posts are tagged and counted, it also says which formats to make more of, and which to keep in the rotation. It reads files and uses no network.
+
+## Format scorecard
+
+A CMO running short-form and X content needs to know which formats work, not only which single post did well. Tag each post, record what it brought, then read the scorecard.
+
+```bash
+mktg scorecard tag 7 desktop-demo --json
+mktg scorecard record --post 7 --channel x --impressions 1900 --saves 12 --completion 61 --source hand --json
+mktg scorecard import --file marketing/metrics.csv --json
+mktg scorecard --channel x --since 30d --json
+```
+
+Suggested format names: `desktop-demo`, `before-after`, `tip`, `comparison`, `thread`, `meme`, `reply`. Any other short name is kept. A post with no tag is `untagged`.
+
+Judge a format by watch time, completion and saves before likes. Unknown stays unknown, never 0. A format needs at least three counted posts before any verdict. One or two weak posts are not enough to retire it: keep it in the rotation and test more.
 
 | The CMO does it | Only you can |
 |---|---|
@@ -691,6 +706,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
 | `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave`, `doubt`, `sure` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), doubt tracking (doubt, sure), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
+| `mktg scorecard` | `tag`, `record`, `import` | Which post formats work: tag a post, record what it brought, and read median and mean by format. Unknown stays unknown. A format is judged only after three counted posts |
 | `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |

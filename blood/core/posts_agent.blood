@@ -29,6 +29,7 @@ fn write(input: New, mut told: core.Told) -> Post needs { core.World } fails { c
         global_group_id: input.global_group_id.clone(), conflict_of_id: input.conflict_of_id
         approved_by: input.approved_by.clone(), seal_version: sv
         tags: input.tags.clone(), parts: input.parts.clone()
+        format: core.scorecard.clean_format(input.format)?
     }
     let id = insert(new)?
     let _ = tell(id, input.agent, "created", "wrote the post", .None, at, mut told)?
@@ -240,6 +241,7 @@ priv fn change_it(id: i64, seen: i64, input: Update, mut told: core.Told) -> (Sa
     p.approved_by = field(input.approved_by, p.approved_by)
     if input.seal_version is .Some(sv) && sv >= 1 { p.seal_version = sv }
     if input.tags is .Some(ts) { p.tags = ts.clone() }
+    if input.format is .Some(name) { p.format = core.scorecard.clean_format(name)? }
     if input.checks is .Some(checks) { p.checks = checks.clone() }
     if p.status == .Working { p.doing = field(input.doing, p.doing) }
     // One it still works on is handed in with ready.

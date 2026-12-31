@@ -77,6 +77,7 @@ mktg status --json --fields health,brandSummary,integrations,nextActions
 mktg index status --json                     # compiled .mktg/index.json health
 mktg index query "<term>" --json             # look a word up in brand/, the plan, teardowns, .seo/, .aeo/, emails, research
 mktg cmo brief --json                        # what matters today (at most three things), then where every part of the marketing stands
+mktg scorecard --channel x --since 30d --json # which formats work: median, save rate, completion, and a verdict only after 3 counted posts
 mktg route "<any question>" --json           # how: the skill, the part to read, the command, the Studio action, what this project knows, which outside tool
 ```
 

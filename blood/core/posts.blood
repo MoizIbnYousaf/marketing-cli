@@ -116,6 +116,8 @@ pub struct Post {
     pub seal_version: i64 = 1
     pub tags: Vec<str> = []
     pub parts: Vec<Part> = []
+    /// The kind of post: desktop-demo, before-after, tip, comparison, thread, meme, reply, or another short name. `untagged` until somebody says.
+    pub format: str = "untagged"
 }
 
 @derive(std.Eq, std.Json, std.Show)
@@ -166,6 +168,7 @@ pub struct New {
     pub seal_version: i64 = 1
     pub tags: Vec<str> = []
     pub parts: Vec<Part> = []
+    pub format: str = "untagged"
 }
 
 pub struct Update {
@@ -193,6 +196,7 @@ pub struct Update {
     pub seal_version: Option<i64> = .None
     pub tags: Option<Vec<str>> = .None
     pub parts: Option<Vec<Part>> = .None
+    pub format: Option<str> = .None
 }
 
 pub struct Report {

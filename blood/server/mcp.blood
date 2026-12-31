@@ -274,6 +274,7 @@ priv fn dispatch_tool(name: str, args: std.json.Value) -> std.json.Value needs {
                 interval_in_days: arg_i64(args, "intervalInDays")
                 tags: core.shape.texts(args, "tags")
                 parts: server.posts.parts_of(args) ?? []
+                format: core.shape.text(args, "format") ?? "untagged"
             }, false)?
             tool_text(std.json.encode(created))
         }
@@ -344,6 +345,7 @@ priv fn dispatch_tool(name: str, args: std.json.Value) -> std.json.Value needs {
                 versions: next_versions, scratchpad: core.shape.text(args, "scratchpad")
                 tags: if args.get_view("tags") is .Some(_) { .Some(core.shape.texts(args, "tags")) } else { .None }
                 parts: next_parts
+                format: core.shape.text(args, "format")
             }, false)?
             tool_text(std.json.encode(updated))
         }
@@ -368,6 +370,7 @@ priv fn dispatch_tool(name: str, args: std.json.Value) -> std.json.Value needs {
                     social_set_id: arg_i64(item, "socialSetId"), local_schedule_wall: core.shape.text(item, "localScheduleWall")
                     schedule_tz: core.shape.text(item, "scheduleTz") ?? "UTC", interval_in_days: arg_i64(item, "intervalInDays")
                     tags: core.shape.texts(item, "tags"), parts: server.posts.parts_of(item) ?? []
+                    format: core.shape.text(item, "format") ?? "untagged"
                 })
             }
             tool_text(std.json.encode(core.publishing_parity.batch_create(batch, false)?))
