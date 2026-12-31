@@ -25,6 +25,17 @@ Short, and like talking. X is fastest and forgives an unfinished thought. Thread
 
 The first slide or the first second decides. Write the text of each slide and say what is in the picture: `1: the two jars. "Same beans. One is undrinkable."` Six to ten slides are enough. The caption adds what the pictures cannot show. Two or three tags that name the topic, or none.
 
+An Instagram caption can have 2,200 letters. Instagram lets you use up to 5 hashtags on a post ([Instagram Help](https://help.instagram.com/351460621611097)), although the [publishing API docs](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media#reels-specs) still list 30.
+
+A reel sent through the API ([Meta's Reel specifications](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media#reels-specs)):
+
+- MP4 or MOV, with the moov atom at the front and no edit lists. H.264 or HEVC video, AAC audio at up to 48 kHz, mono or stereo.
+- 23 to 60 frames a second, at most 1920 pixels wide. 9:16 is recommended to avoid cropping.
+- 3 seconds to 15 minutes, at most 300 MB, variable bitrate up to 25 Mbps.
+- Cover: a JPEG in sRGB, at most 8 MB, 9:16 recommended. Any other shape is cropped to its middle 9:16, and a reel shared to the feed shows its middle square. Check the profile grid preview too, and keep the cover's text in the middle.
+
+For Reels ads, Meta says to keep the bottom 35% free of key elements, text and logos ([Meta Reels ads guide](https://www.facebook.com/gms_hub/share/reels_ads_guide_0823.pdf)). On 1080x1920 that is 672 pixels.
+
 ## TikTok, reels and Shorts
 
 Write a script: what is seen, what is said, what stands on the screen. The result first, how it was made after that. Speak as you would to one person. Many watch without sound, so the words stand on the screen too. 15 to 45 seconds for one thought. The rights to the music must cover a business account.

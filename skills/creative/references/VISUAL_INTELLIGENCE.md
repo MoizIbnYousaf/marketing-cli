@@ -45,5 +45,5 @@ Build every image prompt with 6 concrete blocks:
 - [ ] Zero AI-slop tells (symmetry, neon soup, plastic texture, warped hands, garbled glyphs).
 - [ ] Original brand logo, fonts, and palette preserved with proper clear space.
 - [ ] Lighting, contact shadows, and reflections are physically consistent.
-- [ ] Platform safe zones respected (especially Reels/TikTok bottom 20% + right 15%).
+- [ ] Platform safe zones respected (especially Reels bottom 35%, TikTok bottom 20%, and right 15% on both).
 - [ ] Claims and disclosures honest (`mktg brand claims` clean; `legalApproval: "not-claimed"`).
