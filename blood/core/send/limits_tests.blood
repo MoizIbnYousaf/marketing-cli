@@ -45,3 +45,65 @@ test "ready refuses an Instagram reel scheduled on the web, and leaves a YouTube
         assert core.health.all(home)?.len() == 1
     }
 }
+
+fn can(home: str, place: str, kind: str, when: str, surface: str, account: Option<str>) -> str needs { Data, ground.cmem.CMemory, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
+    ready(home, .{ place: place.clone(), kind: kind.clone(), when: when.clone(), surface: surface.clone(), account: account.clone() })?.can
+}
+
+test "ready says yes only for what it knows, and answers for a place without a table" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, core.limits.Data } {
+        let tmp = std.r#test.TempDir.with_prefix("core-limits-ready")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for (place, kind, when, surface, says) in [
+            // mktg cannot send there, now or later.
+            ("tiktok", "video", "now", "mktg", "no"), ("tiktok", "video", "schedule", "mktg", "no"), ("reddit", "post", "now", "mktg", "no"), ("whatsapp", "post", "now", "mktg", "no")
+            // Nothing is connected.
+            ("x", "post", "now", "mktg", "unknown"), ("x", "post", "schedule", "mktg", "unknown"), ("instagram", "reel", "schedule", "mktg", "unknown")
+            // mktg does not see the account there.
+            ("x", "post", "now", "web", "unknown"), ("instagram", "reel", "schedule", "app", "unknown"), ("x", "reel", "now", "web", "unknown")
+            // No table.
+            ("linkedin", "post", "now", "mktg", "unknown"), ("bluesky", "post", "schedule", "web", "unknown"), ("threads", "post", "now", "app", "unknown")
+        ] { assert can(home, place, kind, when, surface, .None)? == says }
+        assert ready(home, .{ place: "x", kind: "post", when: "now", surface: "mktg", account: .None })?.next.command == .Some("mktg accounts connect x --json")
+        assert core.no((try can(home, "nowhere", "post", "now", "web", .None))).starts_with("INVALID_ARGS")
+        // No step is without its command.
+        assert ready(home, .{ place: "linkedin", kind: "post", when: "now", surface: "mktg", account: .None })?.next.faults().is_empty()
+    }
+}
+
+test "ready looks at every connected account and at all that was noted of them" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, core.limits.Data } {
+        let tmp = std.r#test.TempDir.with_prefix("core-limits-accounts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let _ = core.accounts.save(home, "x", .{ id: "x:1", name: "@one", keys: Map.new() })?
+        let _ = core.accounts.save(home, "instagram", .{ id: "instagram:1", name: "@one", keys: Map.new() })?
+        assert can(home, "x", "post", "now", "mktg", .None)? == "yes" && can(home, "x", "post", "schedule", "mktg", .None)? == "yes"
+        assert can(home, "instagram", "reel", "schedule", "mktg", .None)? == "yes"
+        assert can(home, "x", "post", "now", "mktg", .Some("@other"))? == "no"
+        // Of two, they have to say which.
+        let _ = core.accounts.save(home, "x", .{ id: "x:2", name: "@two", sign_in_until: .Some("2020-01-01T00:00:00.000Z"), keys: Map.new() })?
+        assert can(home, "x", "post", "now", "mktg", .None)? == "unknown"
+        assert can(home, "x", "post", "now", "mktg", .Some("x:1"))? == "yes" && can(home, "x", "post", "now", "mktg", .Some("@two"))? == "no"
+        let hit = core.health.HitIn { kind: "rate", said: "Too many posts." }
+        let _ = core.health.note(home, .{ place: "x", account: .Some("x:1"), hit: .Some(hit.clone()) }, false)?
+        assert can(home, "x", "post", "now", "mktg", .Some("x:1"))? == "no" && can(home, "x", "post", "now", "mktg", .None)? == "no"
+        // On a page of the place, one account that is stopped says nothing of another.
+        let _ = core.health.note(home, .{ place: "tiktok", account: .Some("a"), verified: .Some("phone") }, false)?
+        let _ = core.health.note(home, .{ place: "tiktok", account: .Some("b"), hit: .Some(hit) }, false)?
+        for (who, says) in [(Option<str>.None, "unknown"), (Option<str>.Some("a"), "yes"), (Option<str>.Some("b"), "no")] { assert can(home, "tiktok", "video", "schedule", "studio", who)? == says }
+        // A limit that is over leaves YouTube as unknown as it was.
+        let past = core.health.HitIn { kind: "daily-upload", said: "x", hit_at: .Some("2020-01-01T00:00:00Z"), reset_at: .Some("2020-01-02T00:00:00Z") }
+        let _ = core.health.note(home, .{ place: "youtube", hit: .Some(past) }, false)?
+        assert can(home, "youtube", "short", "now", "studio", .None)? == "unknown"
+    }
+}
+
+test "a fact that was not read on its page says so" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, core.limits.Data } {
+        let open: Vec<str> = []
+        for p in table()?.places { for f in p.facts { if !f.verified { open.push(f.id.clone()) } } }
+        assert open == ["tiktok.studio-upload"]
+    }
+}

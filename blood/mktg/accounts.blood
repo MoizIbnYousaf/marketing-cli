@@ -176,7 +176,7 @@ priv fn limits(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs 
     let lines: Vec<str> = ["  Limits last verified ${shown.last_verified}."]
     for p in shown.places {
         lines.push("  ${c.shared.bold(p.name)}")
-        for f in p.facts { lines.push("    ${f.say}") }
+        for f in p.facts { lines.push("    ${f.say}${if f.verified { "" } else { " (not confirmed)" }}") }
     }
     .{ json: ground.js.compact(ground.js.of(shown)), display: .Some("\n${std.text.join(lines, "\n")}\n") }
 }
@@ -211,7 +211,7 @@ priv fn health(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs 
 
 priv fn note(c: mktg.call.Call, place: Option<str>) -> mktg.output.Done needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, ground.files.Turns } fails { core.Refusal } {
     let given = c.input()? ?? fail core.invalid("note needs what was seen, as JSON on --input.", ["mktg accounts note --input - --dry-run --json"])
-    let n = std.json.decode<core.health.Note>(ground.js.compact(given)) catch { std.json.Bad { .. } => fail core.invalid("note input is {place, account?, verified?, missingLogin?, hit?: {kind, said, resetHours?}}.", ["mktg accounts note --input - --json"]) }
+    let n = std.json.decode<core.health.Note>(ground.js.compact(given)) catch { std.json.Bad { .. } => fail core.invalid("note input is {place?, account?, verified?, missingLogin?, hit?: {kind, said, resetHours?, hitAt?, resetAt?}}.", ["mktg accounts note --input - --json"]) }
     if n.place == "" { n.place = if place is .Some(p) { p.clone() } else { "" } }
     if place is .Some(p) && n.place != "" && n.place != p { fail core.invalid("The place on the command and in --input differ.", ["mktg accounts note $p --input - --json"]) }
     if n.place == "" { fail core.invalid("Say which place.", ["mktg accounts note youtube --input - --json"]) }

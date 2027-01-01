@@ -28,7 +28,8 @@ struct File { version: i64, places: Vec<Seen> }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Note {
-    pub place: str
+    /// It may stand on the command instead.
+    pub place: str = ""
     pub account: Option<str> = .None
     pub verified: Option<str> = .None
     pub missing_login: Option<bool> = .None
@@ -60,12 +61,9 @@ pub fn all(home: str) -> Vec<Seen> needs { std.sys.Fs } fails { core.Refusal } {
     f.places
 }
 
+/// The row of this account, or the one of the place when no account is named.
 pub fn of(home: str, place: str, account: Option<str>) -> Option<Seen> needs { std.sys.Fs } fails { core.Refusal } {
-    let all = all(home)?
-    if account is .Some(id) {
-        for s in all { if s.place == place && s.account == .Some(id.clone()) { return .Some(s.clone()) } }
-    }
-    for s in all { if s.place == place && (account is .None || s.account is .None || s.account == account) { return .Some(s.clone()) } }
+    for s in all(home)? { if s.place == place && s.account == account { return .Some(s.clone()) } }
     .None
 }
 
@@ -76,45 +74,46 @@ pub fn note(home: str, given: Note, dry: bool) -> Saved needs { ground.files.Tur
         fail core.invalid("verified is none, phone, advanced, or unknown.", ["mktg accounts note --input - --json"])
     }
     let now = core.now()
-    let before = of(home, given.place, given.account)?
-    let hits: Vec<Hit> = if before is .Some(b) { [h.clone() for h in b.hits if still(h.reset_at)] } else { [] }
-    if given.hit is .Some(h) {
-        if h.kind == "" || h.said == "" { fail core.invalid("A hit needs kind and said.", ["mktg accounts note --input - --json"]) }
-        let hit_at = if h.hit_at is .Some(t) { t.clone() } else { now.clone() }
-        let hours = h.reset_hours ?? 24.0
-        if hours <= 0.0 || hours > 168.0 { fail core.invalid("resetHours is a number of hours from more than 0 to 168.", ["mktg accounts note --input - --json"]) }
-        let reset_at = if h.reset_at is .Some(t) { t.clone() } else { later(hit_at, hours)? }
-        hits.push(.{ kind: h.kind.clone(), hit_at, reset_at, said: h.said.clone() })
-    }
-    let row = Seen {
-        place: given.place.clone()
-        account: if given.account is .Some(a) { .Some(a.clone()) } else if before is .Some(b) { b.account.clone() } else { .None }
-        verified: if given.verified is .Some(v) { v.clone() } else if before is .Some(b) { b.verified.clone() } else { "unknown" }
-        missing_login: given.missing_login ?? (if before is .Some(b) { b.missing_login } else { false })
-        hits
-        noted_at: now
-    }
-    if dry { return .{ health: row, dry_run: true } }
-    save(home, row.clone())?
+    let hit: Option<Hit> = if given.hit is .Some(h) { .Some(hit_of(h, now)?) } else { .None }
+    if dry { return .{ health: row_of(home, given, hit, now)?, dry_run: true } }
+    // It is read inside the turn, so two notes at once both stay.
+    let turn = core.turns.hold_in_send(home, "health.json", core.turns.MOMENT_MS) catch { n => fail unreadable(n.why()) }
+    defer turn.release()
+    let row = row_of(home, given, hit, now)?
+    let kept: Vec<Seen> = [s.clone() for s in all(home)? if !(s.place == row.place && s.account == row.account)]
+    kept.push(row.clone())
+    core.turns.put(file(home), "${ground.js.pretty(ground.js.of(File { version: 1, places: kept }))}\n")?
     .{ health: row, dry_run: false }
 }
 
-priv fn save(home: str, row: Seen) needs { ground.files.Turns } fails { core.Refusal } {
-    let path = file(home)
-    let turn = core.turns.hold_in_send(home, "health.json", core.turns.MOMENT_MS) catch { n => fail unreadable(n.why()) }
-    defer turn.release()
-    let kept: Vec<Seen> = [s.clone() for s in all(home)? if !(s.place == row.place && s.account == row.account)]
-    kept.push(row.clone())
-    core.turns.put(path, "${ground.js.pretty(ground.js.of(File { version: 1, places: kept }))}\n")?
+priv fn row_of(home: str, given: Note, hit: Option<Hit>, now: str) -> Seen needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let before = of(home, given.place, given.account)?
+    let hits: Vec<Hit> = if before is .Some(b) { [h.clone() for h in b.hits if still(h.reset_at)] } else { [] }
+    if hit is .Some(h) { hits.push(h.clone()) }
+    Seen {
+        place: given.place.clone(), account: given.account.clone()
+        verified: if given.verified is .Some(v) { v.clone() } else if before is .Some(b) { b.verified.clone() } else { "unknown" }
+        missing_login: given.missing_login ?? (if before is .Some(b) { b.missing_login } else { false })
+        hits, noted_at: now.clone()
+    }
 }
 
-priv fn still(reset_at: str) -> bool needs { std.sys.Clock } {
-    ground.dates.moment(reset_at) is .Some(at) && at.ns > std.sys.Clock.wall().ns
+priv fn hit_of(h: HitIn, now: str) -> Hit fails { core.Refusal } {
+    let again: Vec<str> = ["mktg accounts note --input - --json"]
+    if h.kind == "" || h.said == "" { fail core.invalid("A hit needs kind and said.", again) }
+    let hit_at = h.hit_at.clone() ?? now.clone()
+    let hours = h.reset_hours ?? 24.0
+    if hours <= 0.0 || hours > 168.0 { fail core.invalid("resetHours is a number of hours from more than 0 to 168.", again) }
+    let from = ground.dates.moment(hit_at) ?? fail core.invalid("hitAt is a time such as 2026-12-31T10:00:00.000Z.", again)
+    let reset_at = h.reset_at.clone() ?? ground.dates.iso(std.time.Timestamp { ns: from.ns + (hours * 3_600_000_000_000.0).to_i64() })
+    if ground.dates.moment(reset_at) is .Some(to) && to.ns > from.ns { return Hit { kind: h.kind.clone(), hit_at, reset_at, said: h.said.clone() } }
+    fail core.invalid("resetAt is a time after hitAt, such as 2027-01-01T10:00:00.000Z.", again)
 }
 
-priv fn later(from: str, hours: f64) -> str fails { core.Refusal } {
-    let at = ground.dates.moment(from) ?? fail core.invalid("hitAt is a time such as 2026-12-31T10:00:00.000Z.", ["mktg accounts note --input - --json"])
-    ground.dates.iso(std.time.Timestamp { ns: at.ns + (hours * 3_600_000_000_000.0).to_i64() })
+/// Until its reset. One whose time cannot be read stays: nobody knows that it is over.
+pub fn still(reset_at: str) -> bool needs { std.sys.Clock } {
+    let .Some(at) = ground.dates.moment(reset_at) else { return true }
+    at.ns > std.sys.Clock.wall().ns
 }
 
 priv fn unreadable(why: str) -> core.Refusal { core.Refusal { code: "HEALTH_UNREADABLE", exit: 1, message: why.clone() } }

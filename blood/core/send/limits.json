@@ -64,7 +64,7 @@
         {
           "id": "youtube.shorts-length",
           "topic": "media",
-          "say": "A Short can be up to three minutes, with a square or vertical aspect ratio. Shorts over one minute with an active Content ID claim are blocked.",
+          "say": "A Short can be up to three minutes, with a square or vertical aspect ratio. A Short over one minute with any active copyright claim, also a manual one, is blocked.",
           "count": 3,
           "windowHours": null,
           "surfaces": ["studio", "app", "api"],
@@ -92,10 +92,10 @@
         {
           "id": "instagram.caption",
           "topic": "caption",
-          "say": "A caption takes at most 2,200 characters, 30 hashtags, and 20 @ tags.",
+          "say": "Through the API a caption takes at most 2,200 characters, 30 hashtags, and 20 @ tags.",
           "count": 2200,
           "windowHours": null,
-          "surfaces": ["app", "web", "api", "mktg"],
+          "surfaces": ["api", "mktg"],
           "kinds": ["post", "reel"],
           "supported": null,
           "sources": ["https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media"]
@@ -109,6 +109,7 @@
           "surfaces": ["app"],
           "kinds": ["post", "reel"],
           "supported": true,
+          "asks": "a public account",
           "sources": [
             "https://help.instagram.com/439971288310029/",
             "https://help.instagram.com/1043402509628629/"
@@ -149,9 +150,20 @@
           "say": "The Content Publishing guide tells apps that schedule posts to enforce the publishing rate limit themselves. The documented publish path creates a container and then publishes it. Native delayed publish is not a documented public parameter.",
           "count": null,
           "windowHours": null,
-          "surfaces": ["api", "mktg"],
+          "surfaces": ["api"],
           "kinds": ["post", "reel"],
           "supported": false,
+          "sources": ["https://developers.facebook.com/docs/instagram-platform/content-publishing"]
+        },
+        {
+          "id": "instagram.mktg-schedule",
+          "topic": "schedule",
+          "say": "This computer can hold a connected Instagram post in the outbox and publish it at the chosen time. The API publishing limit still applies when it is sent.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["post", "reel"],
+          "supported": true,
           "sources": ["https://developers.facebook.com/docs/instagram-platform/content-publishing"]
         }
       ]
@@ -163,7 +175,7 @@
         {
           "id": "tiktok.studio-schedule",
           "topic": "schedule",
-          "say": "TikTok Studio can upload, schedule, and edit posts, in the app and in a web browser at tiktok.com/tiktokstudio. Some features need criteria the account must meet, and some are not in every region. Check the upload screen for the schedule control.",
+          "say": "TikTok Studio can upload, schedule, and edit posts, in the app and in a web browser at tiktok.com/tiktokstudio. Which tools are there differs between the app and the web. Check the upload screen for the schedule control.",
           "count": null,
           "windowHours": null,
           "surfaces": ["studio", "web", "app"],
@@ -174,13 +186,17 @@
         {
           "id": "tiktok.studio-upload",
           "topic": "media",
-          "say": "A video uploaded in TikTok Studio on the web must be MP4 or WebM, 720x1280 or higher, up to 30 minutes, and under 10 GB.",
+          "say": "A video uploaded in TikTok Studio on the web must be MP4 or WebM, 720x1280 or higher, up to 30 minutes, and under 10 GB. TikTok's Creator Academy names 60 minutes, and the size could not be read on the page.",
           "count": 30,
           "windowHours": null,
           "surfaces": ["studio", "web"],
           "kinds": ["video"],
           "supported": null,
-          "sources": ["https://support.tiktok.com/en/using-tiktok/creating-videos/creator-tools-on-tiktok"]
+          "verified": false,
+          "sources": [
+            "https://support.tiktok.com/en/using-tiktok/creating-videos/creator-tools-on-tiktok",
+            "https://www.tiktok.com/creator-academy/article/power-of-tiktok-studio-web"
+          ]
         },
         {
           "id": "tiktok.mktg",

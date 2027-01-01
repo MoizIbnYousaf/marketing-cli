@@ -87,11 +87,12 @@ test "accounts limits, ready, and note answer without posting" {
             let ready = run(call_for(project, ["ready", "instagram"], [("--kind", ["reel"]), ("--when", ["schedule"]), ("--surface", ["web"])], false))?
             assert ready.json.contains("\"can\":\"no\"")
             let dry = run(mktg.call.Call {
-                shared: mktg.call.Shared { json: true, dry: true, cwd: project.clone(), input: .Some("{\"place\":\"youtube\",\"verified\":\"phone\",\"hit\":{\"kind\":\"daily-upload\",\"said\":\"Daily upload limit reached.\"}}") }
+                shared: mktg.call.Shared { json: true, dry: true, cwd: project.clone(), input: .Some("{\"verified\":\"phone\",\"hit\":{\"kind\":\"daily-upload\",\"said\":\"Daily upload limit reached.\"}}") }
                 flags: Map.new(), words: ["note", "youtube"]
             })?
             assert dry.json.contains("\"dryRun\":true")
             assert core.health.all(home)?.is_empty()
+            assert run(call_for(project, ["ready", "linkedin"], [], false))?.json.contains("\"can\":\"unknown\"")
         }
     }
 }

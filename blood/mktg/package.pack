@@ -8235,6 +8235,8 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 ```bash
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
+mktg accounts limits --json # sourced caps, verification, scheduling by surface
+mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
@@ -8259,7 +8261,8 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 
 | Status | Meaning | Adapters |
 |---|---|---|
-| `queued-local` | Written to local `.mktg/native-publish/` queue. NOT posted externally. | `mktg-native` |
+| `queued-local` | Written to local `.mktg/native-publish/` queue, or a `direct` post waiting for a sign-in. NOT posted externally. | `mktg-native`; `direct` when every place of the item is `posts[].state` `sign-in` |
+| `yours` | In the outbox for the person to send themselves. NOT posted. | `direct` when every place of the item is `posts[].state` `yours` |
 | `draft-external` | Draft created on external service. NOT scheduled/sent. | `postiz` without `publish_at`; `postiz` or `typefully` when the service kept a draft |
 | `sent` | Confirmed sent/scheduled on external network. | `resend`; `direct` when it is out or waits in the outbox (`posts[].state` says which); `typefully` and `postiz` when the service has it scheduled, publishing, or published |
 | `written-file` | Exported to `.mktg/published/` on disk. | `file` |
@@ -8280,6 +8283,7 @@ Counts: `published` counts `sent` items ONLY. Staged work counts separately: `dr
 ```
 
 - **Before you write,** read `platforms[]` in `mktg accounts --json`: `takes` says what fits in one post, and `options` names everything `metadata.settings.<platform>` may hold. `--dry-run` checks the whole post and sends nothing.
+- **Before you post or schedule,** run `mktg accounts ready <place> --kind <post|reel|short|video> --when <now|schedule> --surface <studio|web|app|api|mktg> --json`. `can` is `yes`, `no`, or `unknown`. On `unknown` read `why`, and ask the page or the person. Name the account with `--account` when several are connected. A number the platform does not publish stays unknown. If Studio or the API says a daily limit was reached, note it: `mktg accounts note <place> --input '{"hit":{"kind":"daily-upload","said":"<the words shown>"}}' --json`. Phone verification on YouTube does not by itself lift the daily upload cap. Instagram web cannot schedule Reels; TikTok Studio can schedule.
 - **Connect a place when a post first needs it**, one at a time: `mktg accounts connect <place> --post <id> --json`. Say `next.say`, then run `next.command`. The person presses once, here or in Studio (`place.connect`). Never ask for a password or key in chat, and never send them to a developer page. Only when they say that they have an app of their own there: `mktg accounts add <place> --with-key` in their own terminal.
 - **X, Threads, LinkedIn and Instagram** have a personal handoff through `outbox.open`. X and Threads open with the post in the composer, the other two get it copied, and the person presses Post. For a CMO working in Terminal Browser, follow "When a connector fails or the destination needs a browser" in `studio-posts.md` first. Use one handoff per delivery.
 - **With an app of their own** X takes money for every post, and for each part of a thread: say so first. Threads and Instagram then fetch pictures from the web: put the picture on the person's own site and give its address in `settings.<platform>.picture_urls`.
@@ -8311,7 +8315,7 @@ Check the exact linked profile before uploading. For a new single-platform item 
 3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
 4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
 5. Pass on their yes, as below.
-6. Read every `adapters[].results[].status`; never say "posted" for `queued-local` or `draft-external`.
+6. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
 7. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
 
 ## Their yes
@@ -29728,7 +29732,7 @@ When nothing is connected, offer the first: it needs no other company.
 
 `mktg publish --adapter direct` posts to LinkedIn, X, Threads, Instagram, YouTube, Bluesky, Mastodon, Discord, Slack and Telegram with the person's own accounts. LinkedIn, X, Threads and Instagram go through their own hands: the page opens, and they press Post. On a VM or inside Rex when driving a visible signed-in browser tab directly, follow `cmo` (`rules/terminal-browser.md` and `rules/studio-posts.md`) to keep `terminal-browser` upgraded, set up its skill, ask the user to log in, and reserve the outbox entry once before publishing.
 
-1. Read `mktg accounts --json`: `accounts` is what they connected, and each platform's `takes` and `options` say what a post there may hold. Connect a place when a post first needs it: `mktg accounts connect <place> --post <id> --json`, then say `next.say` and run `next.command`. Never ask for a password or key.
+1. Read `mktg accounts --json`: `accounts` is what they connected, and each platform's `takes` and `options` say what a post there may hold. Before a post or a schedule, run `mktg accounts ready <place> --json` and follow `can` and `why`. Limits and sources: `mktg accounts limits <place> --json`. Connect a place when a post first needs it: `mktg accounts connect <place> --post <id> --json`, then say `next.say` and run `next.command`. Never ask for a password or key.
 2. Name the platforms in `metadata.platforms` and the approved time in `metadata.publish_at` (`now`, or a time with its zone). It is required: this route keeps no drafts, so leave a post out until its time is approved.
 3. Preview with `mktg publish --adapter direct --dry-run --input '<manifest>' --json`, then use `--confirm`. It answers `NEEDS_YES` with all that would leave: show it, and run `error.yes.command` with their name and their own words. A post for later waits in the outbox and leaves only while this computer is awake, with Studio open or the timer on. `mktg outbox timer on` asks them for the timer.
 4. Read `mktg outbox --json` after a post was due, and tell them about everything in `needsYou`. `mktg outbox cancel <id> --confirm` keeps a waiting post from going out.
@@ -29822,7 +29826,9 @@ Use the brief to make routine writing and layout decisions. Ask for missing auth
 === skills/social-campaign/references/platform-specs.md
 # What each place takes, and what people there expect
 
-The limits change. `mktg accounts --json` has the ones that hold for sending from this computer, and the page where you post has the last word.
+The limits change. `mktg accounts --json` has the ones that hold for sending from this computer. `mktg accounts limits --json` has the sourced upload, schedule, caption, and rate facts, each with its official page and a last-verified day. `mktg accounts ready <place> --json` answers whether this place can take the post now. The page where you post has the last word.
+
+A YouTube channel has a daily upload cap across Studio, the app, and the API. YouTube does not publish the number. Phone verification does not by itself lift it. After the cap, wait 24 hours. Instagram schedules Reels in the app, and the computer posting steps end at Share. TikTok Studio can schedule. X API writes have published rate limits. Reddit communities set their own karma and age bars, and Reddit does not publish those numbers.
 
 | Place | Text | Pictures and video |
 |---|---|---|

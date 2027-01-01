@@ -1,5 +1,5 @@
 /// What each place takes, with the official page for each fact. The table is `send/limits.json`, inside this program.
-/// A number nobody published stays unknown. Observed state of one account lives in [[core.health]].
+/// A number nobody published stays unknown, and a fact that could not be read on its page says `verified: false`. Observed state of one account lives in [[core.health]].
 namespace core.limits
 
 pub shareable extern service Data {
@@ -18,6 +18,10 @@ pub struct Fact {
     pub surfaces: Vec<str>
     pub kinds: Vec<str>
     pub supported: Option<bool>
+    /// What the account must have for it, that mktg cannot see.
+    @std.Json(omit_empty) pub asks: Option<str> = .None
+    /// Whether `say` was read on its sources on the day of the table.
+    pub verified: bool = true
     pub sources: Vec<str>
 }
 
@@ -74,7 +78,7 @@ pub fn of(id: str) -> Option<Place> needs { Data, ground.cmem.CMemory } fails { 
 pub fn shown(place: Option<str>) -> Shown needs { Data, ground.cmem.CMemory } fails { core.Refusal } {
     let t = table()?
     if place is .Some(id) {
-        let one = of(id)? ?? fail core.invalid("mktg knows no limits for ${std.json.encode(id.clone())}.", ["Places: ${std.text.join([p.id.clone() for p in t.places], ", ")}"])
+        let one = of(id)? ?? fail core.invalid("mktg has no sourced limits for ${std.json.encode(id.clone())}.", ["Places: ${std.text.join([p.id.clone() for p in t.places], ", ")}"])
         return .{ last_verified: t.last_verified.clone(), places: [one] }
     }
     .{ last_verified: t.last_verified.clone(), places: t.places.clone() }
@@ -84,71 +88,140 @@ pub fn shown(place: Option<str>) -> Shown needs { Data, ground.cmem.CMemory } fa
 pub struct Ask { pub place: str, pub kind: str, pub when: str, pub surface: str, pub account: Option<str> }
 
 /// `when`: now or schedule. `surface`: studio, web, app, api, or mktg. `kind`: post, reel, short, or video.
-pub fn ready(home: str, ask: Ask) -> Ready needs { Data, ground.cmem.CMemory, std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
-    let (place, kind, when, surface, account) = (ask.place.clone(), ask.kind.clone(), ask.when.clone(), ask.surface.clone(), ask.account.clone())
+///
+/// `yes` needs a reason: a sourced fact that this surface can do it, or for mktg a connected account. Whatever mktg
+/// cannot see makes it `unknown`. A place that stands not in the table is `unknown` too, and no error.
+pub fn ready(home: str, ask: Ask) -> Ready needs { Data, ground.cmem.CMemory, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
+    let (place, kind, when, surface) = (ask.place.clone(), ask.kind.clone(), ask.when.clone(), ask.surface.clone())
     let t = table()?
-    let one = of(place)? ?? fail core.invalid("mktg knows no limits for ${std.json.encode(place.clone())}.", ["mktg accounts limits --json"])
+    if core.places.of(place) is .None { fail core.invalid("mktg knows no place called ${std.json.encode(place.clone())}.", ["Places: ${std.text.join([p.id.clone() for p in core.places.PLACES], ", ")}"]) }
     if !(when is "now" | "schedule") { fail core.invalid("--when is now or schedule.", ["mktg accounts ready $place --when now --json"]) }
     if !(surface is "studio" | "web" | "app" | "api" | "mktg") { fail core.invalid("--surface is studio, web, app, api, or mktg.", ["mktg accounts ready $place --surface web --json"]) }
     if !(kind is "post" | "reel" | "short" | "video") { fail core.invalid("--kind is post, reel, short, or video.", ["mktg accounts ready $place --kind short --json"]) }
-    let facts: Vec<Fact> = [f.clone() for f in one.facts if fits(f, kind, surface, when)]
-    let seen = core.health.of(home, place, account)?
-    let why: Vec<str> = []
-    let can = "yes"
-    if seen is .Some(h) {
-        if h.missing_login { why.push("This place has no working sign-in on this computer."); can = "no" }
-        for hit in h.hits {
-            if still(hit.reset_at) {
-                why.push("${hit.said} Reset estimate: ${hit.reset_at}.")
-                can = "no"
-            }
-        }
-        if place == "youtube" && h.verified == "phone" {
-            why.push("Phone verification is recorded. YouTube still applies a daily upload limit after that.")
-        }
-        if place == "youtube" && h.verified == "none" {
-            why.push("No verification is recorded. YouTube may raise a daily upload limit after verification, and still applies one.")
-            if can == "yes" { can = "unknown" }
-        }
+    let name = core.places.name(place)
+    let said = Said { can: "yes", why: [], command: .None }
+    let facts: Vec<Fact> = []
+    if of(place)? is .Some(one) {
+        facts = [f.clone() for f in one.facts if fits(f, kind, surface, when)]
+        said.of_facts(facts, when, surface)
+    } else { said.unknown("mktg has no sourced limits for $name. Ask the page where you post.", .Some("mktg accounts --json")) }
+    let seen: Vec<core.health.Seen> = [s.clone() for s in core.health.all(home)? if s.place == place]
+    let health = if surface == "mktg" { said.of_mktg(home, place, name, ask.account, seen)? } else { said.of_noted(seen, ask.account) }
+    if place == "youtube" {
+        if health is .Some(h) && h.verified == "phone" { said.why.push("Phone verification is recorded. YouTube still applies a daily upload limit after that.") }
+        if health is .Some(h) && h.verified == "none" { said.why.push("No verification is recorded. YouTube may raise a daily upload limit after verification, and still applies one.") }
+        said.unknown("YouTube does not publish the daily upload number. A new channel can hit it even after phone verification. If Studio says the daily upload limit is reached, wait 24 hours and note it with mktg accounts note.", .None)
     }
-    if when == "schedule" {
-        let sched: Vec<Fact> = [f.clone() for f in facts if f.topic == "schedule"]
-        if sched.any({ f => f.supported == .Some(false) }) {
-            for f in sched { if f.supported == .Some(false) { why.push(f.say.clone()) } }
-            can = "no"
-        } else if sched.is_empty() {
-            why.push("No sourced schedule fact for this surface. Ask the page where you post.")
-            if can == "yes" { can = "unknown" }
-        }
-    }
-    if place == "youtube" && (kind == "short" || kind == "video") && can == "yes" && (seen is .None || (seen is .Some(h) && h.hits.is_empty())) {
-        why.push("YouTube does not publish the daily upload number. A new channel can hit it even after phone verification. If Studio says the daily upload limit is reached, wait 24 hours and note it with mktg accounts note.")
-        can = "unknown"
-    }
-    if place == "reddit" && can == "yes" {
-        why.push("Each community sets its own karma, age, and email bars. Reddit does not publish the numbers.")
-        can = "unknown"
-    }
-    if why.is_empty() { why.push("Nothing recorded stands in the way. The page where you post still has the last word.") }
+    if place == "reddit" { said.unknown("Each community sets its own karma, age, and email bars. Reddit does not publish the numbers.", .None) }
+    if said.why.is_empty() { said.why.push("Nothing recorded stands in the way. The page where you post still has the last word.") }
     let next = core.next.Step {
-        id: if can == "no" { "wait" } else { "ready" }
+        id: if said.can == "no" { "wait" } else { "ready" }
         who: "agent"
-        say: .Some(why[0].clone())
+        say: .Some(said.why[0].clone())
         do: []
         example: .Null
         question: .None
-        command: .Some(if can == "no" { "mktg accounts health --json" } else { "mktg accounts ready $place --kind $kind --when $when --surface $surface --json" })
+        command: .Some(said.command.clone() ?? "mktg accounts limits $place --json")
     }
-    .{ place: one.id.clone(), kind: kind.clone(), when: when.clone(), surface: surface.clone(), can, why, facts, health: seen, last_verified: t.last_verified.clone(), next }
+    .{ place, kind, when, surface, can: said.can.clone(), why: said.why.clone(), facts, health, last_verified: t.last_verified.clone(), next }
+}
+
+/// The answer so far. It only gets worse: from yes to unknown to no. `command`: where the worst of it is looked at.
+struct Said { can: str, why: Vec<str>, command: Option<str> }
+
+priv fn Said.no(mut s: Said, why: str, command: Option<str>) {
+    if s.can != "no" {
+        // What stops it stands before what is only not known.
+        let rest = s.why.clone()
+        s.why = [why.clone()]
+        for w in rest { s.why.push(w.clone()) }
+        s.command = command.clone()
+        s.can = "no"
+    } else { s.why.push(why.clone()) }
+}
+priv fn Said.unknown(mut s: Said, why: str, command: Option<str>) {
+    if s.can == "no" { return }
+    s.why.push(why.clone())
+    if s.command is .None { s.command = command.clone() }
+    s.can = "unknown"
+}
+
+priv fn Said.of_facts(mut s: Said, facts: [Fact], when: str, surface: str) {
+    // mktg itself knows if it can post now, by its senders and accounts.
+    if when == "now" {
+        if facts.is_empty() { s.unknown("No sourced fact about this kind of post on this surface. Ask the page where you post.", .None) }
+        else if surface != "mktg" { s.unknown("mktg cannot see the account on that page. Nothing says that it may post there now.", .None) }
+        return
+    }
+    let all: Vec<Fact> = [f.clone() for f in facts if f.topic == "schedule" && f.supported is .Some(_)]
+    for f in all { if f.supported == .Some(false) { s.no(f.say, .None) } }
+    if all.is_empty() { s.unknown("No sourced schedule fact for this surface. Ask the page where you post.", .None) }
+    for f in all {
+        if !f.verified { s.unknown("Not confirmed on its official page: ${f.say}", .None) }
+        if f.asks is .Some(what) { s.unknown("It needs $what, and mktg cannot see that.", .None) }
+    }
+}
+
+/// From this computer: whether it can send there at all, and how the connected accounts stand.
+priv fn Said.of_mktg(mut s: Said, home: str, place: str, name: str, asked: Option<str>, seen: [core.health.Seen]) -> Option<core.health.Seen>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal }
+{
+    if core.senders.about(place) is .None {
+        s.no("This computer does not post to $name by itself. The person posts it there.", .None)
+        return s.of_noted(seen, asked)
+    }
+    let all: Vec<core.accounts.Account> = [a.clone() for a in core.accounts.all(home)? if a.platform == place]
+    let some: Vec<core.accounts.Account> = [a.clone() for a in all if asked is .None || asked == .Some(a.id.clone()) || asked == .Some(a.name.clone())]
+    let connect = "mktg accounts connect $place --json"
+    if some.is_empty() {
+        if asked is .Some(who) && !all.is_empty() { s.no("No $name account is called ${std.json.encode(who.clone())} here.", .Some("mktg accounts --json")) }
+        else { s.unknown("No $name account is connected on this computer. Until one is, a post waits in the outbox for the person.", .Some(connect)) }
+        return s.of_noted(seen, asked)
+    }
+    let worst: Option<core.health.Seen> = .None
+    let wrong: Vec<(str, str)> = []
+    for a in some {
+        if a.has_ended() { wrong.push(("The sign-in of ${a.name} has ended.", connect.clone())); continue }
+        for h in seen {
+            if !(h.account is .None || h.account == .Some(a.id.clone()) || h.account == .Some(a.name.clone())) { continue }
+            // They signed in again after it was noted.
+            let old = core.days.is_after(a.connected_at, h.noted_at)
+            if against(h, !old) is .Some(why) { worst = .Some(h.clone()); wrong.push(("${a.name}: $why", "mktg accounts health --json")); break }
+            if worst is .None { worst = .Some(h.clone()) }
+        }
+    }
+    if wrong.len() == some.len() { for (why, command) in wrong { s.no(why, .Some(command.clone())) } }
+    else {
+        for (why, command) in wrong { s.unknown(why, .Some(command.clone())) }
+        if some.len() > 1 { s.unknown("${some.len()} $name accounts are connected: ${std.text.join(["${a.name} (${a.id})" for a in some], ", ")}. Say which with --account.", .Some("mktg accounts --json")) }
+    }
+    worst
+}
+
+/// Anywhere else mktg only knows what was noted. Of several accounts, one that is stopped says nothing of the others.
+priv fn Said.of_noted(mut s: Said, seen: [core.health.Seen], asked: Option<str>) -> Option<core.health.Seen> needs { std.sys.Clock } {
+    let rows: Vec<core.health.Seen> = [h.clone() for h in seen if asked is .None || h.account is .None || h.account == asked]
+    let stops: Vec<core.health.Seen> = [h.clone() for h in rows if against(h, true) is .Some(_)]
+    let accounts: u64 = [h.place.clone() for h in rows if h.account is .Some(_)].len()
+    let all = asked is .Some(_) || stops.any({ h => h.account is .None }) || (!stops.is_empty() && stops.len() == accounts)
+    for h in stops {
+        let why = "${if h.account is .Some(a) { "$a: " } else { "" }}${against(h, true) ?? ""}"
+        if all { s.no(why, .Some("mktg accounts health --json")) } else { s.unknown(why, .Some("mktg accounts health --json")) }
+    }
+    if stops.is_empty() { rows.get_cloned(0) } else { stops.get_cloned(0) }
+}
+
+/// What stops it, of what was noted.
+priv fn against(h: core.health.Seen, login_counts: bool) -> Option<str> needs { std.sys.Clock } {
+    if h.missing_login && login_counts { return .Some("No working sign-in, as noted ${h.noted_at}.") }
+    for hit in h.hits { if core.health.still(hit.reset_at) { return .Some("${hit.said} Reset estimate: ${hit.reset_at}.") } }
+    .None
 }
 
 priv fn fits(f: Fact, kind: str, surface: str, when: str) -> bool {
     let kind_ok = f.kinds.is_empty() || f.kinds.contains(kind)
     let surface_ok = f.surfaces.is_empty() || f.surfaces.contains(surface)
-    let topic_ok = when == "schedule" || f.topic != "schedule" || f.supported != .Some(false)
+    // That a page cannot schedule says nothing about posting there now. What mktg does not do, it does not do now either.
+    let topic_ok = when == "schedule" || f.topic != "schedule" || f.supported != .Some(false) || surface == "mktg"
     kind_ok && surface_ok && topic_ok
-}
-
-priv fn still(reset_at: str) -> bool needs { std.sys.Clock } {
-    ground.dates.moment(reset_at) is .Some(at) && at.ns > std.sys.Clock.wall().ns
 }

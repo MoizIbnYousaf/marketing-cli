@@ -181,7 +181,7 @@ mktg publish --adapter <name> --confirm --input '<manifest>' --json   # answers 
 mktg publish --adapter postiz --cancel <remoteId> --confirm --json   # take back a scheduled post, with their yes
 mktg accounts --json                                                 # what is connected, and what each place takes
 mktg accounts limits [place] --json                                  # sourced upload, schedule, caption and rate limits
-mktg accounts ready <place> --kind short --when now --json           # can I post or schedule this now? posts nothing
+mktg accounts ready <place> --kind short --when now --json           # yes | no | unknown, for any place. posts nothing
 mktg accounts health --json                                          # noted verification, limits hit, missing sign-in
 mktg accounts note <place> --input - --dry-run --json                # write down what the platform showed
 mktg accounts connect <place> --json                                 # get one place ready, when a post first needs it
