@@ -12,7 +12,7 @@ mktg inventory import --file marketing/posts.json --channel x --json
 mktg inventory import --from api --channel x --dry-run --json
 ```
 
-`--file` reads a path inside the project. X accepts an archive `tweets.js`, X API JSON, or the shared list:
+`--file` reads a path inside the project, up to 100 MB. X accepts an archive `tweets.js`, X API JSON, or the shared list:
 
 ```json
 {
@@ -32,9 +32,11 @@ mktg inventory import --from api --channel x --dry-run --json
 }
 ```
 
-Instagram, TikTok, YouTube and LinkedIn use that same list. Their APIs are not in this version yet.
+The file says which `platform` it is from. `--channel` is for a file that does not, and one that differs is refused. Without either it is X. `capturedAt` is when the counts were read (`--captured-at` goes before it, and without both it is now). Counts of an older day are kept, and never replace newer ones.
 
-`--from api` reads the connected X timeline. `--dry-run` writes nothing and asks nobody.
+Instagram, TikTok, YouTube and LinkedIn use that same list. Their APIs are not in this version yet. Reposts of other people in an X archive or X API JSON are left out. Importing a post again keeps the files that were linked to it.
+
+`--from api` reads the connected X timeline, at most 500 posts. X charges for each post it reads ([X API pricing](https://docs.x.com/x-api/getting-started/pricing)), so it needs the person's yes: without one it answers `NEEDS_YES`, and `--yes-by` with `--said` passes it on. An export with `--file` costs nothing. `--dry-run` says the maximum as `mostPostsRead`, writes nothing and asks X nothing.
 
 ## Link and rank
 
@@ -44,6 +46,6 @@ mktg inventory --channel x --rank-by bookmarks-per-impression --json
 mktg inventory show 1001 --json
 ```
 
-Linking matches a local file by SHA-256, then filename, then a name that holds the media id or post id. Each post lists `publishedOn`: the platforms where that file or media id already went out.
+Linking matches a local file by SHA-256, then `<post id>-<filename>` as an X archive names it, then filename, then a name that holds the media id, or the post id when the post has one media. Two different files that fit equally are a guess, so none is linked and `ambiguous` counts it. Each post lists `publishedOn`: the platforms where that file or media id already went out. A filename counts there only while a hash is missing and no two different files have it, so link before you trust it.
 
-Default rank is bookmarks per impression. A post missing either count has `rate: null` and sorts last. A counted 0 is kept.
+Default rank is bookmarks per impression, and `rate` is that number under every ranking. A post missing either count has `rate: null`. One without the count it is ranked by sorts last. A counted 0 is kept.

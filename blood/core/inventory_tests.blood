@@ -83,3 +83,80 @@ test "linking matches local files by name, and a clip already on LinkedIn is mar
         }
     }
 }
+
+priv fn posts_of(channel: str, text: str) -> Vec<Incoming> fails { core.Refusal } { parse(channel, text, "json")? }
+const DAY: str = "2026-12-31T12:00:00Z"
+
+test "the same name is not the same file, and a name that two files have links nothing" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-names")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (path, text) in [("a/video.mp4", "one"), ("b/video.mp4", "two"), ("clip-2012.mp4", "three")] { ground.files.write_whole("${tmp.path()}/films/$path", text)? }
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", DAY, posts_of("x", "{\"posts\":[{\"id\":\"p\",\"media\":[{\"filename\":\"video.mp4\",\"sha256\":\"aaaa\"}]},{\"id\":\"n\",\"media\":[{\"filename\":\"video.mp4\"}]},{\"id\":\"12\",\"media\":[{\"id\":\"9\"}]}]}")?, false)?
+            let _ = import_posts("tiktok", "file", DAY, posts_of("tiktok", "{\"posts\":[{\"id\":\"q\",\"media\":[{\"filename\":\"video.mp4\",\"sha256\":\"bbbb\"}]}]}")?, false)?
+            assert one("p")?.published_on == ["x"] && one("q")?.published_on == ["tiktok"] && one("n")?.published_on == ["x"]
+            let linked = link_media(tmp.path(), "films", false)?
+            assert linked.matched == 0 && linked.unmatched == 4 && linked.ambiguous == 1
+            assert one("n")?.media[0].local_path is .None && one("12")?.media[0].local_path is .None
+        }
+    }
+}
+
+test "each picture of an archived post finds its own file, and stays linked when the post is read again" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for name in ["AAA", "BBB"] { ground.files.write_whole("${tmp.path()}/media/900-$name.jpg", name)? }
+        let archive = "[{\"tweet\":{\"id_str\":\"900\",\"full_text\":\"two\",\"extended_entities\":{\"media\":[{\"id_str\":\"11\",\"media_url_https\":\"https://a.example/AAA.jpg\"},{\"id_str\":\"12\",\"media_url_https\":\"https://a.example/BBB.jpg\"}]}}}]"
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", DAY, posts_of("x", archive)?, false)?
+            assert link_media(tmp.path(), "media", false)?.matched == 2
+            let seen = one("900")?
+            assert seen.media[0].local_path == .Some("media/900-AAA.jpg") && seen.media[1].local_path == .Some("media/900-BBB.jpg")
+            assert core.sql.rows("SELECT DISTINCT sha256 FROM inventory_published WHERE remote_id = '900'", [])?.rows.len() == 2
+            // The API has another way to write the same id, and no names.
+            let api = "{\"data\":[{\"id\":\"900\",\"text\":\"two\",\"attachments\":{\"media_keys\":[\"3_11\",\"3_12\"]}}]}"
+            for text in [archive.clone(), api, "{\"posts\":[{\"id\":\"900\",\"likes\":4}]}"] {
+                let _ = import_posts("x", "file", DAY, posts_of("x", text)?, false)?
+                let again = one("900")?
+                assert again.media.len() == 2 && again.media[0].local_path == .Some("media/900-AAA.jpg") && again.media[1].sha256 == seen.media[1].sha256 && again.media[1].filename == "BBB.jpg"
+            }
+        }
+    }
+}
+
+test "older counts never replace newer ones, and the rate is a rate under every ranking" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-old")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", "2026-12-30", posts_of("x", "{\"posts\":[{\"id\":\"1\",\"text\":\"new\",\"metrics\":{\"impressions\":900,\"bookmarks\":9}}]}")?, false)?
+            let _ = import_posts("x", "file", "2025-01-01", posts_of("x", "{\"posts\":[{\"id\":\"1\",\"text\":\"old\",\"metrics\":{\"impressions\":100,\"bookmarks\":5,\"likes\":2}}]}")?, false)?
+            let post = report(.None, .None, .Some("impressions"))?.posts[0].clone()
+            assert post.metrics.impressions == .Some(900.0) && post.metrics.likes == .Some(2.0) && post.text == "new" && post.rate == .Some(0.01)
+        }
+    }
+}
+
+test "a post list says its own platform and day, and another --channel is refused" {
+    let said = stated("{\"platform\":\"tiktok\",\"capturedAt\":\"2026-01-01\",\"posts\":[]}")
+    assert said.captured_at == .Some("2026-01-01") && channel_of(.None, said.platform)? == "tiktok" && channel_of(.Some("tiktok"), said.platform)? == "tiktok"
+    assert (try channel_of(.Some("x"), said.platform)) is .Err(r) && r.exit == 2
+    assert channel_of(.None, stated("window.YTD.tweets.part0 = []").platform)? == "x" && channel_of(.Some("twitter"), .None)? == "x"
+}
+
+test "somebody else's post that was passed on is no post of this account" {
+    let archive = posts_of("x", "[{\"tweet\":{\"id_str\":\"1\",\"full_text\":\"RT @famous: huge\",\"retweet_count\":\"99999\"}},{\"tweet\":{\"id_str\":\"2\",\"full_text\":\"mine\"}}]")?
+    assert archive.len() == 1 && archive[0].remote_id == "2"
+    let api = posts_of("x", "{\"data\":[{\"id\":\"3\",\"text\":\"huge\",\"referenced_tweets\":[{\"type\":\"retweeted\",\"id\":\"1\"}]},{\"id\":\"4\",\"text\":\"mine\"}]}")?
+    assert api.len() == 1 && api[0].remote_id == "4"
+}
+
+test "a whole archive of more than 8 MB is read" {
+    let text = "{\"posts\":[{\"id\":\"1\",\"text\":\"${"x".repeat(9_000_000)}\"}]}"
+    assert posts_of("x", text)?.len() == 1
+}

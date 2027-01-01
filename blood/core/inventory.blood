@@ -5,7 +5,8 @@ namespace core.inventory
 pub const CHANNELS: [str; 5] = ["x", "instagram", "tiktok", "youtube", "linkedin"]
 pub const METRICS: [str; 8] = ["impressions", "views", "likes", "replies", "reposts", "bookmarks", "profile_visits", "link_clicks"]
 pub const RANKS: [str; 6] = ["bookmarks-per-impression", "impressions", "bookmarks", "likes", "views", "reposts"]
-const MOST_IMPORT: u64 = 8_000_000
+/// A whole X archive of many years is tens of megabytes.
+const MOST_IMPORT: u64 = 100_000_000
 const MOST_TEXT: u64 = 8_000
 const MOST_ID: u64 = 80
 
@@ -70,6 +71,9 @@ pub struct Imported {
     pub imported: u64
     pub updated: u64
     pub unknown_metrics: u64
+    /// Only of a dry run that would ask a platform: the most posts it reads, and what that means.
+    @std.Json(omit_empty) pub most_posts_read: Option<u64> = .None
+    @std.Json(omit_empty) pub costs: Option<str> = .None
     @std.Json(omit_empty) pub dry_run: Option<bool> = .None
 }
 
@@ -78,6 +82,8 @@ pub struct Imported {
 pub struct Linked {
     pub matched: u64
     pub unmatched: u64
+    /// Of the unmatched: more than one file could be it, so none was taken.
+    pub ambiguous: u64
     pub files: u64
     @std.Json(omit_empty) pub dry_run: Option<bool> = .None
 }
@@ -123,7 +129,7 @@ pub fn clean_rank(raw: Option<str>) -> str fails { core.Refusal } {
 /// Read an export. X archive, X API JSON, and the shared post list all work. Other platforms take the shared list.
 pub fn parse(platform: str, text: str, kind: str) -> Vec<Incoming> fails { core.Refusal } {
     let channel = clean_channel(platform)?
-    if text.len() > MOST_IMPORT { fail core.invalid("That file is too big for an inventory import", ["Keep it under 8 MB"]) }
+    if text.len() > MOST_IMPORT { fail core.invalid("That file is too big for an inventory import", ["Keep it under 100 MB"]) }
     let body = strip_archive(text)
     if kind == "csv" { fail core.invalid("Inventory import takes JSON, an X archive, or --input", ["mktg inventory import --file marketing/posts.json --channel x --json"]) }
     let v = ground.js.parse(body) catch { std.json.Bad { .. } => fail core.invalid("The inventory file cannot be read as JSON", ["Use an X archive tweets.js, X API JSON, or {\"posts\":[...]}"]) }
@@ -132,6 +138,23 @@ pub fn parse(platform: str, text: str, kind: str) -> Vec<Incoming> fails { core.
         if v.get_view("data") is .Some(_) { return from_api(v, "") }
     }
     from_normalized(v, channel)?
+}
+
+/// What a post list says about itself. An X archive and X's own answers say nothing.
+pub struct Stated { pub platform: Option<str> = .None, pub captured_at: Option<str> = .None }
+
+pub fn stated(text: str) -> Stated {
+    let v = ground.js.or_null(strip_archive(text))
+    let at = first_text(core.shape.text(v, "capturedAt"), core.shape.text(v, "captured_at"))
+    Stated { platform: core.shape.text(v, "platform"), captured_at: at }
+}
+
+/// The channel that was named, or the one the file names, or X. Two that differ are a mistake that nobody should guess at.
+pub fn channel_of(named: Option<str>, said: Option<str>) -> str fails { core.Refusal } {
+    let given: Option<str> = if named is .Some(n) { .Some(clean_channel(n)?) } else { .None }
+    let file: Option<str> = if said is .Some(s) && ground.text.trim(s) != "" { .Some(clean_channel(s)?) } else { .None }
+    if given is .Some(g) && file is .Some(f) && g != f { fail core.invalid("The file says it is from $f, and --channel says $g", ["Leave --channel out", "Or correct \"platform\" in the file"]) }
+    given ?? file ?? "x"
 }
 
 pub fn parse_api(platform: str, page: std.json.Value, account: str) -> Vec<Incoming> fails { core.Refusal } {
@@ -144,7 +167,7 @@ pub fn import_posts(platform: str, source: str, captured_at: str, posts: [Incomi
     let channel = clean_channel(platform)?
     let at = clean_when(captured_at)?
     let src = clean_source(source)?
-    if posts.len() == 0 { fail core.invalid("The import has no posts", ["Each post needs an id"]) }
+    if posts.len() == 0 { fail core.invalid("The import has no posts", ["Each post needs an id. Reposts of other people are left out"]) }
     core.change<Imported, core.Refusal>(dry) { mut told =>
         let imported: u64 = 0
         let updated: u64 = 0
@@ -153,8 +176,10 @@ pub fn import_posts(platform: str, source: str, captured_at: str, posts: [Incomi
             let (id, was) = upsert(channel, src, at, p)?
             if was { updated += 1 } else { imported += 1 }
             unknown += write_metrics(id, src, at, p)?
-            write_media(id, p)?
-            note_published(channel, p, at)?
+            if is_newest(id, at)? {
+                write_media(id, p)?
+                note_published(id)?
+            }
         }
         told.tell(.ResultsChanged)
         Imported { platform: channel.clone(), source: src.clone(), captured_at: at.clone(), imported, updated, unknown_metrics: unknown, dry_run: if dry { .Some(true) } else { .None } }
@@ -166,35 +191,39 @@ pub fn link_media(root: str, folder: str, dry: bool) -> Linked needs { ground.db
     core.say.refuse_encoded(folder, "Use a plain path inside the project")?
     let at = core.inside.find(root, folder) catch { core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project, such as marketing/video"]) }
     if !core.disk.is_folder(at.full) { fail core.not_found("Folder $folder", ["mktg inventory link --media marketing/video --json"]) }
-    let files = core.disk.below(at.full)
+    // Before the change: nobody else waits for the store while large films are read.
+    let hashed: Vec<(str, str, str)> = []
+    for rel in core.disk.below(at.full) {
+        let bytes = std.sys.Fs.read("${at.full}/$rel") catch { std.sys.IoError { .. } => continue }
+        hashed.push((std.path.file_name(rel) ?? rel.clone(), ground.hash.sha256(bytes), "$folder/$rel"))
+    }
     core.change<Linked, core.Refusal>(dry) { mut told =>
-        let hashed: Vec<(str, str, str)> = []
-        for rel in files {
-            let path = "${at.full}/$rel"
-            let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
-            hashed.push((std.path.file_name(rel) ?? rel.clone(), ground.hash.sha256(bytes), "$folder/$rel"))
-        }
         let rows = core.sql.rows("SELECT id, post_id, media_id, filename, sha256 FROM inventory_media", [])?
         let posts = core.sql.rows("SELECT id, remote_id FROM inventory_posts", [])?
         let matched: u64 = 0
         let unmatched: u64 = 0
+        let ambiguous: u64 = 0
         for i in 0..rows.rows.len() {
             let media_id = rows.text(i, "media_id")
             let filename = rows.text(i, "filename")
             let sha = rows.text(i, "sha256")
             let post_id = rows.int(i, "post_id")
             let remote = remote_of(posts, post_id)
-            let found = find_file(hashed, MediaWant { sha: sha.clone(), filename: filename.clone(), media_id: media_id.clone(), remote: remote.clone() })
-            if found is .Some((name, hash, path)) {
+            let of_post: u64 = 0
+            for j in 0..rows.rows.len() { if rows.int(j, "post_id") == post_id { of_post += 1 } }
+            let found = find_file(hashed, MediaWant { sha: sha.clone(), filename: filename.clone(), media_id: bare(media_id), remote: remote.clone(), is_only: of_post == 1 })
+            if found is .One((name, hash, path)) {
                 let _ = core.sql.run("UPDATE inventory_media SET filename = ?, sha256 = ?, local_path = ? WHERE id = ?",
                     [.Text(if filename == "" { name.clone() } else { filename.clone() }), .Text(hash.clone()), .Text(path.clone()), .Int(rows.int(i, "id"))])?
-                let _ = core.sql.run("UPDATE inventory_published SET sha256 = ?, filename = ? WHERE remote_id = (SELECT remote_id FROM inventory_posts WHERE id = ?) AND platform = (SELECT platform FROM inventory_posts WHERE id = ?)",
-                    [.Text(hash.clone()), .Text(if filename == "" { name.clone() } else { filename.clone() }), .Int(post_id), .Int(post_id)])?
+                note_published(post_id)?
                 matched += 1
-            } else { unmatched += 1 }
+            } else {
+                unmatched += 1
+                if found is .Many { ambiguous += 1 }
+            }
         }
         told.tell(.ResultsChanged)
-        Linked { matched, unmatched, files: hashed.len(), dry_run: if dry { .Some(true) } else { .None } }
+        Linked { matched, unmatched, ambiguous, files: hashed.len(), dry_run: if dry { .Some(true) } else { .None } }
     }?
 }
 
@@ -246,9 +275,15 @@ priv fn from_archive(v: std.json.Value) -> Vec<Incoming> fails { core.Refusal } 
     let out: Vec<Incoming> = []
     for item in items {
         let tweet = if item.get_view("tweet") is .Some(t) { t.to_owned() } else { item.clone() }
-        out.push(from_archive_tweet(tweet)?)
+        if !is_repost(tweet) { out.push(from_archive_tweet(tweet)?) }
     }
     out
+}
+
+/// Somebody else's post, passed on. X counts the reposts of the original on it, and it is no clip of this account.
+priv fn is_repost(tweet: std.json.Value) -> bool {
+    core.shape.list(tweet, "referenced_tweets").any({ r => core.shape.said(r, "type") == "retweeted" })
+        || (first_text(core.shape.text(tweet, "full_text"), core.shape.text(tweet, "text")) ?? "").starts_with("RT @")
 }
 
 priv fn from_archive_tweet(tweet: std.json.Value) -> Incoming fails { core.Refusal } {
@@ -287,7 +322,7 @@ priv fn from_api(page: std.json.Value, account: str) -> Vec<Incoming> {
     let out: Vec<Incoming> = []
     for row in core.shape.list(page, "data") {
         let id = core.shape.said(row, "id")
-        if id == "" { continue }
+        if id == "" || is_repost(row) { continue }
         let metrics = core.shape.child(row, "public_metrics")
         let keys = core.shape.texts(core.shape.child(row, "attachments"), "media_keys")
         let media: Vec<IncomingMedia> = []
@@ -370,6 +405,8 @@ priv fn upsert(platform: str, source: str, at: str, p: Incoming) -> (i64, bool) 
     let found = core.sql.rows("SELECT id FROM inventory_posts WHERE platform = ? AND remote_id = ?", [.Text(platform.clone()), .Text(p.remote_id.clone())])?
     if found.rows.len() > 0 {
         let id = found.int(0, "id")
+        // Counts of an older day are kept beside the newer ones, and change nothing else.
+        if !is_newest(id, at)? { return (id, true) }
         let _ = core.sql.run("UPDATE inventory_posts SET url = ?, posted_at = ?, text = ?, account = ?, source = ?, captured_at = ? WHERE id = ?",
             [.Text(p.url.clone()), .Text(p.posted_at.clone()), .Text(text), .Text(p.account.clone()), .Text(source.clone()), .Text(at.clone()), .Int(id)])?
         return (id, true)
@@ -378,6 +415,10 @@ priv fn upsert(platform: str, source: str, at: str, p: Incoming) -> (i64, bool) 
         [.Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(p.posted_at.clone()), .Text(text), .Text(p.account.clone()), .Text(source.clone()), .Text(at.clone())])?
     let id = core.sql.rows("SELECT id FROM inventory_posts WHERE platform = ? AND remote_id = ?", [.Text(platform.clone()), .Text(p.remote_id.clone())])?.int(0, "id")
     (id, false)
+}
+
+priv fn is_newest(id: i64, at: str) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    core.sql.rows("SELECT captured_at FROM inventory_posts WHERE id = ?", [.Int(id)])?.text(0, "captured_at") <= at
 }
 
 priv fn write_metrics(id: i64, source: str, at: str, p: Incoming) -> u64 needs { ground.db.Db } fails { core.Refusal } {
@@ -393,24 +434,38 @@ priv fn write_metrics(id: i64, source: str, at: str, p: Incoming) -> u64 needs {
 }
 
 priv fn write_media(id: i64, p: Incoming) -> () needs { ground.db.Db } fails { core.Refusal } {
+    // An export without media says nothing about them, so what was known stays.
+    if p.media.len() == 0 { return }
+    let known = media_of(core.sql.rows("SELECT post_id, media_id, filename, sha256, local_path, kind FROM inventory_media WHERE post_id = ? ORDER BY id", [.Int(id)])?, id)
     let _ = core.sql.run("DELETE FROM inventory_media WHERE post_id = ?", [.Int(id)])?
     for m in p.media {
         core.say.refuse_control(m.filename, "filename")?
-        let _ = core.sql.run("INSERT INTO inventory_media (post_id, media_id, filename, sha256, kind) VALUES (?, ?, ?, ?, ?)",
-            [.Int(id), .Text(m.media_id.clone()), .Text(m.filename.clone()), .Text(m.sha256.clone()), .Text(m.kind.clone())])?
+        let was = was_known(known, m)
+        let sha = if m.sha256 != "" { m.sha256.clone() } else if was is .Some(k) && k.sha256 is .Some(known) { known.clone() } else { "" }
+        let name = if m.filename != "" { m.filename.clone() } else if was is .Some(k) { k.filename.clone() } else { "" }
+        let path = if was is .Some(k) && k.sha256 == .Some(sha.clone()) && k.local_path is .Some(at) { at.clone() } else { "" }
+        let _ = core.sql.run("INSERT INTO inventory_media (post_id, media_id, filename, sha256, local_path, kind) VALUES (?, ?, ?, ?, ?, ?)",
+            [.Int(id), .Text(m.media_id.clone()), .Text(name), .Text(sha), .Text(path), .Text(m.kind.clone())])?
     }
 }
 
-priv fn note_published(platform: str, p: Incoming, at: str) -> () needs { ground.db.Db } fails { core.Refusal } {
-    if p.media.len() == 0 {
-        let _ = core.sql.run("INSERT INTO inventory_published (platform, remote_id, url, noted_at) VALUES (?, ?, ?, ?)",
-            [.Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(at.clone())])?
-        return
-    }
-    for m in p.media {
-        let _ = core.sql.run("INSERT INTO inventory_published (sha256, filename, media_id, platform, remote_id, url, noted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [.Text(m.sha256.clone()), .Text(m.filename.clone()), .Text(m.media_id.clone()), .Text(platform.clone()), .Text(p.remote_id.clone()), .Text(p.url.clone()), .Text(at.clone())])?
-    }
+/// The one that was there before, by its id, else by its name. `.None` when two could be it.
+priv fn was_known(known: [Media], m: IncomingMedia) -> Option<Media> {
+    let by_id = [k.clone() for k in known if m.media_id != "" && bare(k.media_id) == bare(m.media_id)]
+    let all = if by_id.len() > 0 { by_id } else { [k.clone() for k in known if m.filename != "" && k.filename == m.filename && (m.media_id == "" || k.media_id == "")] }
+    if all.len() == 1 { .Some(all[0].clone()) } else { .None }
+}
+
+/// X's API writes `7_1234` for the media that its archive calls `1234`.
+priv fn bare(id: str) -> str {
+    let cut = ground.text.place(id, "_") ?? return id.clone()
+    if cut > 0 && ground.text.count(id[0..cut].clone()) is .Some(_) { id[cut + 1..id.len()].clone() } else { id.clone() }
+}
+
+/// Where the media of this post went out, from what is known about them now.
+priv fn note_published(id: i64) -> () needs { ground.db.Db } fails { core.Refusal } {
+    let _ = core.sql.run("DELETE FROM inventory_published WHERE EXISTS (SELECT 1 FROM inventory_posts p WHERE p.id = ? AND p.platform = inventory_published.platform AND p.remote_id = inventory_published.remote_id)", [.Int(id)])?
+    let _ = core.sql.run("INSERT INTO inventory_published (sha256, filename, media_id, platform, remote_id, url, noted_at) SELECT COALESCE(m.sha256, ''), COALESCE(m.filename, ''), COALESCE(m.media_id, ''), p.platform, p.remote_id, p.url, p.captured_at FROM inventory_posts p LEFT JOIN inventory_media m ON m.post_id = p.id WHERE p.id = ?", [.Int(id)])?
 }
 
 priv fn load(channel: Option<str>, from: Option<str>, rank: str) -> Vec<Post> needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
@@ -430,7 +485,7 @@ priv fn load(channel: Option<str>, from: Option<str>, rank: str) -> Vec<Post> ne
         let id = rows.int(i, "id")
         let counts = counts_of(latest, id)
         let files = media_of(media, id)
-        let rate = rate_of(counts, rank)
+        let rate = rate_of(counts)
         out.push(Post {
             id, platform: platform.clone(), remote_id: rows.text(i, "remote_id"), url: rows.text(i, "url")
             posted_at: posted, text: rows.text(i, "text"), account: rows.text(i, "account")
@@ -459,8 +514,8 @@ priv fn score(p: Post, rank: str) -> Option<f64> {
     if rank == "bookmarks-per-impression" { p.rate } else { metric_of(p.metrics, rank) }
 }
 
-priv fn rate_of(c: Counts, rank: str) -> Option<f64> {
-    if rank != "bookmarks-per-impression" { return metric_of(c, rank) }
+/// Bookmarks per impression, whatever the list is ranked by.
+priv fn rate_of(c: Counts) -> Option<f64> {
     let .Some(marks) = c.bookmarks else { return .None }
     let .Some(seen) = c.impressions else { return .None }
     if seen <= 0.0 { return .None }
@@ -514,12 +569,21 @@ priv fn media_of(rows: ground.db.Rows, id: i64) -> Vec<Media> {
     out
 }
 
+/// The same file, by its hash. A name counts only where a hash is missing, and only when no two different files have it:
+/// every other film is called `video.mp4`.
 priv fn published_on(rows: ground.db.Rows, media: [Media], platform: str) -> Vec<str> {
     let out: Vec<str> = [platform.clone()]
     for m in media {
+        let mine = m.sha256 ?? ""
+        let hashes: Vec<str> = if mine == "" { [] } else { [mine.clone()] }
         for i in 0..rows.rows.len() {
-            let same_hash = m.sha256 is .Some(h) && h != "" && rows.text(i, "sha256") == h
-            let same_name = m.filename != "" && rows.text(i, "filename") == m.filename
+            let hash = rows.text(i, "sha256")
+            if m.filename != "" && rows.text(i, "filename") == m.filename && hash != "" && !hashes.contains(hash) { hashes.push(hash) }
+        }
+        for i in 0..rows.rows.len() {
+            let hash = rows.text(i, "sha256")
+            let same_hash = mine != "" && hash == mine
+            let same_name = (mine == "" || hash == "") && hashes.len() < 2 && m.filename != "" && rows.text(i, "filename") == m.filename
             let same_id = m.media_id != "" && rows.text(i, "media_id") == m.media_id
             if !(same_hash || same_name || same_id) { continue }
             let place = rows.text(i, "platform")
@@ -530,20 +594,33 @@ priv fn published_on(rows: ground.db.Rows, media: [Media], platform: str) -> Vec
     out
 }
 
-struct MediaWant { sha: str, filename: str, media_id: str, remote: str }
+/// `is_only`: the post has no other media, so a file that carries the id of the post can only be this one.
+struct MediaWant { sha: str, filename: str, media_id: str, remote: str, is_only: bool }
+enum Match { One((str, str, str)), Many, Nothing }
 
-priv fn find_file(files: [(str, str, str)], want: MediaWant) -> Option<(str, str, str)> {
-    if want.sha != "" {
-        for f in files { if f.1 == want.sha { return .Some(f.clone()) } }
-    }
-    if want.filename != "" {
-        for f in files { if f.0 == want.filename { return .Some(f.clone()) } }
-    }
-    for f in files {
-        if want.media_id != "" && f.0.contains(want.media_id) { return .Some(f.clone()) }
-        if want.remote != "" && f.0.contains(want.remote) { return .Some(f.clone()) }
-    }
-    .None
+/// The surest sign first: the hash, `<post id>-<name>` as an X archive names its files, the name, then an id in the name.
+/// Two different files with the same sign are no match. A hash that is known never gives way to a name.
+priv fn find_file(files: [(str, str, str)], want: MediaWant) -> Match {
+    if want.sha != "" { return only([f.clone() for f in files if f.1 == want.sha]) }
+    let signs: [Vec<(str, str, str)>; 4] = [
+        [f.clone() for f in files if want.filename != "" && f.0 == "${want.remote}-${want.filename}"]
+        [f.clone() for f in files if want.filename != "" && f.0 == want.filename]
+        [f.clone() for f in files if holds(f.0, want.media_id)]
+        [f.clone() for f in files if want.is_only && holds(f.0, want.remote)]
+    ]
+    for found in signs { if found.len() > 0 { return only(found) } }
+    .Nothing
+}
+
+priv fn only(found: Vec<(str, str, str)>) -> Match {
+    if found.len() == 0 { return .Nothing }
+    if found.any({ f => f.1 != found[0].1 }) { .Many } else { .One(found[0].clone()) }
+}
+
+/// Whether an id stands in a name by itself: `12` is not in `clip-2012.mp4`.
+priv fn holds(name: str, id: str) -> bool {
+    if id == "" { return false }
+    " ${ground.rx.of("[^A-Za-z0-9]+", "g").replace_all(name, { _ => " " })} ".contains(" ${ground.rx.of("[^A-Za-z0-9]+", "g").replace_all(id, { _ => " " })} ")
 }
 
 priv fn remote_of(posts: ground.db.Rows, id: i64) -> str {
@@ -589,7 +666,7 @@ priv fn clean_source(raw: str) -> str fails { core.Refusal } {
 priv fn clean_when(raw: str) -> str needs { std.sys.Clock } fails { core.Refusal } {
     let given = ground.text.trim(raw)
     if given == "" { return core.now() }
-    if core.days.is_day(given) { return "${given}T00:00:00Z" }
+    if core.days.is_day(given) { return "${given}T00:00:00.000Z" }
     let at = std.time.parse_rfc3339(given) catch { std.Malformed { .. } =>
         fail core.invalid("captured_at is not a time", ["Use 2026-01-31 or 2026-01-31T09:00:00Z"])
     }

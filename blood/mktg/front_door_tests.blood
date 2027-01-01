@@ -266,3 +266,46 @@ test "package.pack bundles tools/clis for standalone mktg tool and place.own war
         assert warm == there && ms < 200
     }
 }
+
+layer Line.XTimeline: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.contains("/2/users/1/tweets?max_results=100&exclude=retweets") {
+            return .{ status: 200, headers: [], body: std.bytes.of_str("{\"data\":[{\"id\":\"900\",\"text\":\"New teas\",\"public_metrics\":{\"impression_count\":100,\"bookmark_count\":2}}],\"meta\":{}}") }
+        }
+        fail .Refused { why: "unexpected outbound call to ${r.url}" }
+    }
+}
+
+test "mktg inventory import --from api reads no post of X before the person says yes to the number" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-api")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        std.sys.Fs.make_dir_all("$at/shop")?
+        std.sys.Fs.make_dir_all("$at/home")?
+        let facts: Map<str, str> = Map.new()
+        for (name, fact) in [("user", "1"), ("handle", "harbor"), ("clientId", "app"), ("tokenUntil", "2099-01-01T00:00:00.000Z")] { facts.insert(name.clone(), fact.clone()) }
+        let keys: Map<str, std.Redacted<str>> = Map.new()
+        for name in ["token", "refresh"] { keys.insert(name.clone(), std.Redacted.new<str>("a-$name-of-harbor")) }
+        let _ = core.accounts.save("$at/home", "x", core.accounts.New {
+            id: "x:1", name: "@harbor", facts, keys
+        })?
+
+        let dry = said(at, ["inventory", "import", "--from", "api", "--dry-run", "--json"])?
+        assert dry.exit == 0 && core.shape.number(dry.v, "mostPostsRead") == .Some(500.0) && core.shape.said(dry.v, "costs").contains("charges")
+        let asked = said(at, ["inventory", "import", "--from", "api", "--json"])?
+        assert asked.exit == 2 && asked.code() == "NEEDS_YES"
+        let leaves = core.shape.list(core.shape.child(core.shape.child(asked.v, "error"), "yes"), "leaves")
+        assert leaves.len() == 1 && core.shape.said(core.shape.child(leaves[0], "parts"), "reads").contains("500 posts")
+
+        let read = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin")])?) } {
+            provide { core.Stock.None, Line.XTimeline, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                match run(["inventory", "import", "--from", "api", "--yes-by", "Sam", "--said", "yes, read my timeline", "--json"], "$at/shop") {
+                    .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                    _ => Said { v: .Null, exit: 255 }
+                }
+            }
+        }
+        assert read.exit == 0 && core.shape.number(read.v, "imported") == .Some(1.0)
+    }
+}

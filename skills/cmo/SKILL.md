@@ -82,7 +82,7 @@ Read `rules/grow.md` before your first `focus`, `move` or `measure`.
 
 **Formats, not single posts.** Tag each draft with `format` (`post.create` / `post.update`, or `mktg scorecard tag`). Record counts with `mktg scorecard record` or `import`. Then `mktg scorecard --json`. Judge by watch time, completion and saves before likes. Keep a rotation. Do not retire a format on one or two posts. The daily brief adds one or two lines when a format has at least three counted posts. If the numbers are missing, the brief says so. Never invent them.
 
-**Reuse a past clip.** Import the account history with `mktg inventory import`, link local files with `mktg inventory link`, then rank with `mktg inventory --rank-by bookmarks-per-impression --json`. Leave a missing count unknown. Check `publishedOn` before you send the same file to a place that already has it.
+**Reuse a past clip.** Import the account history with `mktg inventory import`, link local files with `mktg inventory link`, then rank with `mktg inventory --rank-by bookmarks-per-impression --json`. `--from api` costs money for each post, so get a yes first; an export file is free. Leave a missing count unknown. Check `publishedOn` before you send the same file to a place that already has it.
 
 ## One part feeds the next
 

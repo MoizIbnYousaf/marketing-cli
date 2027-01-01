@@ -24,7 +24,7 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 
 **Trigger:** "repurpose this", "atomize", "turn this article/podcast/video into social posts", "make posts out of this talk"
 
-When the source is a past post or clip, rank what already went out before you pick one: `mktg inventory import --file <export> --channel x --json`, then `mktg inventory link --media <folder> --json`, then `mktg inventory --channel x --rank-by bookmarks-per-impression --json`. A missing count stays unknown. Skip a clip whose `publishedOn` already names the destination.
+When the source is a past post or clip, rank what already went out before you pick one: `mktg inventory import --file <export> --channel x --json`, then `mktg inventory link --media <folder> --json`, then `mktg inventory --channel x --rank-by bookmarks-per-impression --json`. A missing count stays unknown, and a file that `link` calls ambiguous stays unlinked: ask which one it is. Skip a clip whose `publishedOn` already names the destination.
 
 1. **Get the source:** Read the file, scrape the URL (`firecrawl_scrape` or page reader), or transcribe audio/video locally with `mktg transcribe <file or link> --json`. If unnamed, take the newest file in `marketing/content/` and say which.
 2. **Pick at most 2 active platforms:** From the request, `brand/audience.md`, or `mktg accounts --json`. An unattended account hurts more than it helps.
