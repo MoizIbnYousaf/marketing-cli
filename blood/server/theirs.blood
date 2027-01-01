@@ -89,7 +89,7 @@ pub fn shows(name: str, a: server.asked.Asked) -> Vec<core.yes.Leaving> needs { 
             let grid_size = if cfg is .Some(c) { c.grid_size } else { (a.number("gridSize") ?? 5).to_u64() }
             let keyword = if cfg is .Some(c) { c.keyword.clone() } else { a.maybe("keyword") ?? "" }
             let points = grid_size * grid_size
-            let max_usd = core.money.clean(points.to_f64() * server.seo.LOCAL_MAPS_POINT_USD)
+            let max_usd = core.money.clean(points.to_f64() * core.seo.LOCAL_POINT_MOST)
             let parts: Map<str, str> = Map.new()
             parts.insert("grid", id)
             if keyword != "" { parts.insert("keyword", keyword) }

@@ -4,7 +4,7 @@ namespace studio
 
 priv fn json_question() -> str { "{\"id\":\"q1\",\"text\":\"What is the best coffee subscription?\",\"stage\":\"find\",\"buyer\":\"home brewer\"}" }
 priv fn json_settings() -> str { "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\",\"aliases\":[\"Harbor\"]},\"competitors\":[{\"name\":\"Bigroaster\",\"domain\":\"bigroaster.example\",\"aliases\":[]}],\"country\":\"US\",\"engines\":[\"chatgpt\",\"perplexity\"],\"questions\":[${json_question()}],\"by\":\"Dana Reed\",\"on\":\"2026-11-23\"}" }
-priv fn json_counts() -> str { "{\"counted\":69,\"read\":81,\"you\":{\"name\":\"Harbor Coffee\",\"named\":{\"n\":22,\"of\":69,\"low\":0.22,\"high\":0.43},\"cited\":{\"n\":6,\"of\":69,\"low\":0.04,\"high\":0.17},\"recommended\":{\"n\":16,\"of\":69,\"low\":0.14,\"high\":0.34},\"place\":1.26},\"competitors\":[{\"name\":\"Bigroaster\",\"named\":{\"n\":47,\"of\":69},\"cited\":{\"n\":33,\"of\":69},\"recommended\":{\"n\":36,\"of\":69},\"place\":1}],\"engines\":[{\"engine\":\"chatgpt\",\"named\":{\"n\":8,\"of\":25},\"cited\":{\"n\":2,\"of\":25},\"recommended\":{\"n\":6,\"of\":25}}],\"untracked\":[{\"name\":\"Mill & Moon\",\"answers\":14,\"questions\":8}],\"repeated\":{\"of\":11,\"mixed\":4},\"pages\":[{\"url\":\"https://coffeeblog.example/best\",\"title\":\"the list\",\"answers\":72,\"yours\":false,\"competitor\":null}],\"questions\":[{\"id\":\"q1\",\"text\":\"What is the best coffee subscription?\",\"stage\":\"find\",\"buyer\":\"home brewer\",\"cells\":[{\"engine\":\"chatgpt\",\"answers\":3,\"named\":1,\"recommended\":1,\"others\":[\"Bigroaster\",\"Mill & Moon\"]},{\"engine\":\"perplexity\",\"answers\":0,\"named\":0,\"recommended\":null,\"others\":[]}]}]}" }
+priv fn json_counts() -> str { "{\"counted\":69,\"read\":81,\"all_read\":true,\"you\":{\"name\":\"Harbor Coffee\",\"named\":{\"n\":22,\"of\":69,\"low\":0.22,\"high\":0.43},\"cited\":{\"n\":6,\"of\":69,\"low\":0.04,\"high\":0.17},\"recommended\":{\"n\":16,\"of\":69,\"low\":0.14,\"high\":0.34},\"place\":1.26},\"competitors\":[{\"name\":\"Bigroaster\",\"named\":{\"n\":47,\"of\":69},\"cited\":{\"n\":33,\"of\":69},\"recommended\":{\"n\":36,\"of\":69},\"place\":1}],\"engines\":[{\"engine\":\"chatgpt\",\"named\":{\"n\":8,\"of\":25},\"cited\":{\"n\":2,\"of\":25},\"recommended\":{\"n\":6,\"of\":25}}],\"untracked\":[{\"name\":\"Mill & Moon\",\"answers\":14,\"questions\":8}],\"repeated\":{\"of\":11,\"mixed\":4},\"pages\":[{\"url\":\"https://coffeeblog.example/best\",\"title\":\"the list\",\"answers\":72,\"yours\":false,\"competitor\":null}],\"questions\":[{\"id\":\"q1\",\"text\":\"What is the best coffee subscription?\",\"stage\":\"find\",\"buyer\":\"home brewer\",\"cells\":[{\"engine\":\"chatgpt\",\"answers\":3,\"named\":1,\"recommended\":1,\"others\":[\"Bigroaster\",\"Mill & Moon\"]},{\"engine\":\"perplexity\",\"answers\":0,\"named\":0,\"recommended\":null,\"others\":[]}]}]}" }
 priv fn json_fixes() -> str { "[{\"id\":\"closed/readers\",\"kind\":\"closed\",\"name\":\"Let Perplexity read harbor.example\",\"why\":\"robots.txt closes the site to it.\",\"do\":\"Open the site in robots.txt\",\"who\":\"person\",\"evidence\":[\"PerplexityBot\"],\"questions\":[\"q1\"],\"inPlan\":null}]" }
 
 /// AI answers with this about its questions, this about the last check, and this as the one next step.
@@ -28,7 +28,10 @@ test "what the engines did is said as on the web page" {
     assert now.headline() == "AI recommends you in 16 of 69 answers"
     let .Some(score) = now.score else { assert false; return }
     assert score.questions[0].picks("Harbor Coffee") == "Harbor Coffee, Bigroaster and Mill & Moon"
-    assert [c.mark().says() for c in score.questions[0].cells] == ["recommends you", "gave no answer"]
+    assert [c.says() for c in score.questions[0].cells] == ["recommends you", "gave no answer"]
+    // Nobody asked Perplexity, so it did not stay silent.
+    let waits = Cell { asked: false, ..score.questions[0].cells[1].clone() }
+    assert waits.says() == "was not asked" && QuestionScore { cells: [waits], ..score.questions[0].clone() }.picks("x") == "Not asked yet"
     let .Some(agreed) = now.program.agreed else { assert false; return }
     assert agreed.about() == "Harbor Coffee, United States. ChatGPT and Perplexity"
     assert now.fixes[0].is_wrong() && score.pages[0].whose(.None, "Harbor Coffee") == ""
@@ -262,10 +265,11 @@ test "AI answers draw for any answer, section and width" {
         let n = Count { n: much, of: [0.0f64, 3.0, much][t.pick(3)], low: some, high: some }
         let stage = ["learn", "find", "compare", "check", ""][t.pick(5)].clone()
         let brand = BrandName { name: odd.clone(), domain: odd.clone(), aliases: [odd.clone()] }
-        let who = Standing { name: odd.clone(), named: n, cited: n, recommended: n, place: some }
+        let who = Standing { name: odd.clone(), named: n, cited: n, recommended: n, place: some, first: if t.pick(2) == 0 { .None } else { .Some(n) } }
+        let split = Split { key: stage.clone(), answers: much, named: n, cited: n, recommended: n }
         let change = Change { before: n, is: ["up", "down", "noise", "too few"][t.pick(4)].clone() }
         let eng_id = ["claude", odd.clone()][t.pick(2)].clone()
-        let tr_status = ["comparable", "incomplete", "scope_changed", "no_previous", "no_data", odd.clone()][t.pick(6)].clone()
+        let tr_status = ["comparable", "incomplete", "scope_changed", "no_previous", "too_few", odd.clone()][t.pick(6)].clone()
         let rep_state = ["answered", "failed"][t.pick(2)].clone()
         let rep_key_pfx = ODD[t.pick(16)].clone()
         if s.aeo is .Some(now) {
@@ -275,21 +279,23 @@ test "AI answers draw for any answer, section and width" {
             if t.pick(3) == 0 { all.program.proposed = .Some(Proposed { competitors: [brand.clone()], country: odd.clone(), engines: [odd.clone()], questions: [q.clone() for _ in 0..t.pick(90)] }) }
             let _ = all.aside.insert("q1", odd.clone())
             all.check = if t.pick(3) == 0 { .None } else { .Some(LastCheck { on: when.clone(), asks: much, left: much, look: .Some(Seen { readers: [Reader { agent: odd.clone(), of: odd.clone(), does: odd.clone(), state: ["closed", "refused", "unsure", "open", ""][t.pick(5)].clone(), say: odd.clone() }], pages: [SeenPage { url: odd.clone(), read: true, names: [odd.clone()] }] }) }) }
-            all.score = if t.pick(4) == 0 { .None } else { .Some(Score { counted: much, read: much, you: who.clone(), competitors: [who.clone() for _ in 0..t.pick(4)], engines: [EngineStanding { engine: eng_id, named: n, cited: n, recommended: n }], untracked: [Stranger { name: odd.clone(), answers: much, questions: much }], repeated: Repeated { of: much, mixed: much }, pages: [CitedPage { url: odd.clone(), title: .Some(odd.clone()), answers: much, yours: false, competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } }], questions: [QuestionScore { id: "q1", text: odd.clone(), stage: stage.clone(), buyer: odd.clone(), cells: [Cell { engine: odd.clone(), answers: much, named: much, recommended: some, others: [odd.clone()] } for _ in 0..t.pick(20)] }] }) }
-            all.comparison = if t.pick(2) == 0 { .None } else { .Some(Comparison { days: much, named: change.clone(), cited: change.clone(), recommended: change.clone(), engines: [EngineChange { engine: odd.clone(), named: change.clone() }] }) }
+            all.score = if t.pick(4) == 0 { .None } else { .Some(Score { counted: much, read: much, you: who.clone(), competitors: [who.clone() for _ in 0..t.pick(4)], engines: [EngineStanding { engine: eng_id, named: n, cited: n, recommended: n, ways: [["claude-code", odd.clone()][t.pick(2)].clone()], searched: .Some(Searched { n: much, of: [0.0f64, much][t.pick(2)], unknown: much }) }], all_read: t.pick(2) == 0, nobody: .Some(n), by_stage: [split.clone() for _ in 0..t.pick(4)], by_buyer: [Split { key: odd.clone(), ..split.clone() } for _ in 0..t.pick(4)], untracked: [Stranger { name: odd.clone(), answers: much, questions: much }], repeated: Repeated { of: much, mixed: much }, pages: [CitedPage { url: odd.clone(), title: .Some(odd.clone()), answers: much, yours: false, competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } }], questions: [QuestionScore { id: "q1", text: odd.clone(), stage: stage.clone(), buyer: odd.clone(), cells: [Cell { engine: odd.clone(), answers: much, named: much, recommended: some, others: [odd.clone()] } for _ in 0..t.pick(20)] }] }) }
+            all.comparison = if t.pick(2) == 0 { .None } else { .Some(Comparison { days: much, named: change.clone(), cited: change.clone(), recommended: change.clone(), engines: [EngineChange { engine: odd.clone(), named: change.clone() }], models: [odd.clone() for _ in 0..t.pick(3)] }) }
+            all.also = [AeoNext { step: ["look", "ask", odd.clone()][t.pick(3)].clone(), say: odd.clone(), command: odd.clone() } for _ in 0..t.pick(4)]
             all.fixes = [Fix { id: "$i", kind: ["wrong", "closed", "page", ""][t.pick(4)].clone(), name: odd.clone(), why: odd.clone(), does: odd.clone(), who: odd.clone(), questions: [odd.clone()], evidence: [odd.clone(), "https://$odd"], in_plan: .Some(odd.clone()) } for i in 0..t.pick(4)]
             all.next = AeoNext { step: ["ask", "check", "read", "look", "fix", "wait", ""][t.pick(7)].clone(), say: odd.clone(), does: odd.clone() }
             all.busy = if t.pick(4) == 0 { .Some(["asking", "looking", ""][t.pick(3)].clone()) } else { .None }
             all.stopped = [Stop { engines: [odd.clone()], say: odd.clone(), fix: .Some(odd.clone()), link: .Some(["https://a.example", "javascript:x", ""][t.pick(3)].clone()) }]
             all.trouble = .Some(odd.clone())
             all.unread = much
-            all.trend = if t.pick(3) == 0 { .None } else { .Some(AeoTrendView { status: tr_status, coverage: much, matched_cells: t.pick(120), named_delta: some, cited_delta: some, recommended_delta: some }) }
+            all.trend = if t.pick(3) == 0 { .None } else { .Some(AeoTrendView { status: tr_status, coverage: much, matched_cells: t.pick(120), named_delta: some, cited_delta: some, recommended_delta: some, named_is: .Some(change.is.clone()), say: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } }) }
             all.fanout = [AeoFanoutRow { query: odd.clone(), count: t.pick(50), engines: ["chatgpt", "claude", odd.clone()] } for _ in 0..t.pick(4)]
             all.ownership = if t.pick(3) == 0 { .None } else { .Some(AeoOwnershipView { own: t.pick(50), competitor: t.pick(50), other: t.pick(50), gap_count: t.pick(20) }) }
-            all.claude_auto = t.pick(2) == 0
+            all.notes = [odd.clone() for _ in 0..t.pick(3)]
+            all.tries = [AeoTry { question: .Some("q1"), engine: odd.clone(), say: odd.clone() } for _ in 0..t.pick(2)]
             s.aeo = .Some(all)
         }
-        s.answers = .Some(Answers { question: "q1", answers: [Reply { key: "$rep_key_pfx-$i", engine: odd.clone(), at: when.clone(), state: rep_state.clone(), say: .Some(odd.clone()), judged: if t.pick(3) == 0 { .None } else { .Some(Judged { recommended: [Name { name: odd.clone() }], wrong: [Wrong { says: odd.clone(), truth: odd.clone(), from: .Some(odd.clone()) }] }) }, sources: [Cited { url: odd.clone(), title: .None }], names: [Name { name: odd.clone(), at: much }, Name { name: odd.clone(), at: 0.0 }], text: if t.pick(4) == 0 { .None } else { .Some(odd.clone()) }, fan_out_queries: [odd.clone() for _ in 0..t.pick(4)] } for i in 0..t.pick(4)] })
+        s.answers = .Some(Answers { question: "q1", answers: [Reply { key: "$rep_key_pfx-$i", engine: odd.clone(), at: when.clone(), state: rep_state.clone(), say: .Some(odd.clone()), judged: if t.pick(3) == 0 { .None } else { .Some(Judged { recommended: [Name { name: odd.clone() }], wrong: [Wrong { says: odd.clone(), truth: odd.clone(), from: .Some(odd.clone()) }], passed_over: .Some(odd.clone()) }) }, searched: if t.pick(3) == 0 { .None } else { .Some(t.pick(2) == 0) }, surface: .Some([odd.clone(), "app", "claude-code", ""][t.pick(4)].clone()), model: .Some(odd.clone()), sources: [Cited { url: odd.clone(), title: .None }], names: [Name { name: odd.clone(), at: much }, Name { name: odd.clone(), at: 0.0 }], text: if t.pick(4) == 0 { .None } else { .Some(odd.clone()) }, fan_out_queries: [odd.clone() for _ in 0..t.pick(4)] } for i in 0..t.pick(4)] })
         s.asking = match t.pick(5) { 0 => .Not, 1 => .OnPage, 2 => .No { why: odd.clone() }, _ => .Known { list: PriceList { say: odd.clone(), engines: [EnginePrice { name: odd.clone(), answers: much, can: i == 0, say: odd.clone() } for i in 0..t.pick(4)] } } }
         s.opened.insert("fix-0")
         s.is_yes_below = t.pick(2) == 0
@@ -300,54 +306,188 @@ test "AI answers draw for any answer, section and width" {
     }
 }
 
-priv fn aeo_v013_with(path: str, trend_json: str, claude_auto: bool) -> Studio {
+priv fn aeo_v013_with(path: str, trend_json: str) -> Studio {
     let settings = "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\",\"aliases\":[\"Harbor\"]},\"competitors\":[{\"name\":\"Bigroaster\",\"domain\":\"bigroaster.example\",\"aliases\":[]}],\"country\":\"US\",\"engines\":[\"chatgpt\",\"claude\",\"perplexity\"],\"questions\":[${json_question()}],\"by\":\"Dana Reed\",\"on\":\"2026-11-23\"}"
     let counts = json_counts().replace("\"engines\":[{\"engine\":\"chatgpt\",\"named\":{\"n\":8,\"of\":25},\"cited\":{\"n\":2,\"of\":25},\"recommended\":{\"n\":6,\"of\":25}}]", "\"engines\":[{\"engine\":\"chatgpt\",\"named\":{\"n\":8,\"of\":25},\"cited\":{\"n\":2,\"of\":25},\"recommended\":{\"n\":6,\"of\":25}},{\"engine\":\"claude\",\"named\":{\"n\":10,\"of\":25},\"cited\":{\"n\":4,\"of\":25},\"recommended\":{\"n\":8,\"of\":25}}]")
-    let extra = "\"score\":$counts,\"fixes\":${json_fixes()},\"check\":{\"on\":\"2026-12-23\",\"asks\":87,\"left\":0},\"trend\":$trend_json,\"fanout\":[{\"query\":\"best single origin coffee roasters\",\"count\":5,\"engines\":[\"chatgpt\",\"claude\",\"perplexity\"]},{\"query\":\"specialty coffee subscription review\",\"count\":3,\"engines\":[\"claude\"]}],\"ownership\":{\"own\":12,\"competitor\":20,\"other\":18,\"gap_count\":4},\"claude_auto\":${if claude_auto { "true" } else { "false" }},"
+    let extra = "\"score\":$counts,\"fixes\":${json_fixes()},\"check\":{\"on\":\"2026-12-23\",\"asks\":87,\"left\":0},\"trend\":$trend_json,\"fanout\":[{\"query\":\"best single origin coffee roasters\",\"count\":5,\"engines\":[\"chatgpt\",\"claude\",\"perplexity\"]},{\"query\":\"specialty coffee subscription review\",\"count\":3,\"engines\":[\"claude\"]}],\"ownership\":{\"own\":12,\"competitor\":20,\"other\":18,\"gap_count\":4},"
     answers_now(path, "\"agreed\":$settings,\"weekly\":true", extra, "fix")
 }
 
 test "GET /api/aeo decodes both legacy omitted payloads and full v0.13 additive fields" {
     let legacy = engines_said("/aeo")
     let .Some(old) = legacy.aeo else { assert false; return }
-    assert old.trend is .None && old.fanout.is_empty() && old.ownership is .None && !old.claude_auto
+    assert old.trend is .None && old.fanout.is_empty() && old.ownership is .None
 
-    let rich = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":0.94,\"matched_cells\":64,\"named_delta\":0.08,\"cited_delta\":0.04,\"recommended_delta\":0.12}", true)
+    let rich = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":0.94,\"matched_cells\":64,\"named_delta\":0.08,\"cited_delta\":0.04,\"recommended_delta\":0.12}")
     let .Some(now) = rich.aeo else { assert false; return }
     let .Some(tr) = now.trend else { assert false; return }
-    assert tr.is_comparable() && tr.coverage_pct() == 94 && tr.matched_cells == 64 && tr.pill_text() == "+12%"
+    assert tr.status == "comparable" && tr.matched_cells == 64 && now.changes().is_empty()
     assert now.fanout.len() == 2 && now.fanout[0].count == 5 && now.fanout[0].engines == ["chatgpt", "claude", "perplexity"]
     let .Some(own) = now.ownership else { assert false; return }
     assert own.own == 12 && own.competitor == 20 && own.other == 18 && own.gap_count == 4 && own.total() == 50
-    assert now.claude_auto
 }
 
-test "AEO trend pill gates deltas strictly on comparable 90% coverage in Day and Night" {
-    // Comparable (>=90% coverage) shows signed delta pill and breakdown.
+test "what a newer server says about AI answers is read, and what it leaves out is nothing" {
+    let old = std.json.decode<Score>("{\"counted\":5,\"read\":2,\"you\":${json_standing("")},\"competitors\":[],\"engines\":[],\"untracked\":[],\"repeated\":{\"of\":0,\"mixed\":0},\"pages\":[],\"questions\":[]}")?
+    assert !old.all_read && old.nobody is .None && old.by_stage.is_empty() && old.by_buyer.is_empty() && old.passed.is_empty() && old.you.first is .None && old.you.picks is .None
+    let you = std.json.decode<Standing>(json_standing(",\"first\":{\"n\":1,\"of\":5},\"picks\":{\"n\":2,\"of\":9}"))?
+    assert you.first is .Some(f) && f.part() == "1 of 5" && you.picks is .Some(p) && p.part() == "2 of 9"
+
+    let rich = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":1.0,\"matched_cells\":9,\"of\":9,\"named_is\":\"too few\",\"say\":\"No clear change\"},\"also\":[{\"step\":\"look\",\"who\":\"cmo\",\"say\":\"See whether AI can open your site.\",\"do\":\"\",\"read\":[],\"command\":\"mktg aeo look harbor.example --json\"}],\"sources\":[{\"domain\":\"reddit.com\",\"owner\":\"other\",\"name\":null,\"kind\":\"forum\",\"answers\":{\"n\":12,\"of\":40},\"engines\":[{\"engine\":\"claude\",\"answers\":{\"n\":2,\"of\":20}}],\"pages\":[]}],\"gaps\":[{\"question\":\"q1\",\"text\":\"Who roasts best?\",\"engine\":\"claude\",\"named\":[\"Bigroaster\"],\"cited\":[]}]")
+    let .Some(now) = rich.aeo else { assert false; return }
+    assert now.also.len() == 1 && now.also[0].step == "look" && now.sources.len() == 1 && now.sources[0].answers.part() == "12 of 40" && now.sources[0].name is .None && now.gaps[0].named == ["Bigroaster"]
+    assert now.trend is .Some(tr) && tr.of == .Some(9) && tr.named_is == .Some("too few") && tr.cited_is is .None
+}
+priv fn json_standing(more: str) -> str { "{\"name\":\"Harbor Coffee\",\"named\":{\"n\":2,\"of\":5},\"cited\":{\"n\":0,\"of\":5},\"recommended\":{\"n\":1,\"of\":2}$more}" }
+
+test "only the verdict of the comparison speaks, in points, and nothing else has a colour" {
     for theme in [Light.Day, Light.Night] {
-        let comp = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":0.95,\"matched_cells\":64,\"named_delta\":0.08,\"cited_delta\":-0.025,\"recommended_delta\":0.12}", true)
+        let comp = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":0.95,\"matched_cells\":64,\"of\":64,\"named_delta\":0.08,\"named_is\":\"noise\",\"cited_delta\":-0.025,\"cited_is\":\"down\",\"recommended_delta\":0.12,\"recommended_is\":\"up\",\"say\":\"64 of 67 answers stand side by side\"}")
         comp.look = look(theme)
         for w in [320.0f32, 480.0, 1280.0] { assert drawn(comp, w) == 1 }
         let said = all_said(comp, 1280.0)
-        assert said.contains("+12%") && said.contains("64 matched cells") && said.contains("95% coverage")
-        assert said.contains("Named +8%") && said.contains("Cited -2.5%")
+        assert said.contains("Recommended +12 points") && said.contains("Linked to -2.5 points") && said.contains("64 of 67 answers stand side by side")
+        // The names went up by 8 points, and that can be chance.
+        assert !said.contains("+8") && !said.contains("%")
     }
+    let noise = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":1.0,\"matched_cells\":40,\"named_delta\":0.25,\"named_is\":\"noise\",\"recommended_delta\":0.3,\"recommended_is\":\"too few\"}")
+    assert noise.aeo is .Some(now) && now.changes() == [("No clear change", "")]
+    assert !all_said(noise, 1280.0).contains("+")
 
-    // Incomplete (<90% coverage) strictly suppresses deltas even if non-null numbers were sent.
-    let inc = aeo_v013_with("/aeo", "{\"status\":\"incomplete\",\"coverage\":0.72,\"matched_cells\":40,\"named_delta\":0.25,\"cited_delta\":0.10,\"recommended_delta\":0.30}", true)
-    let inc_said = all_said(inc, 1280.0)
-    assert inc_said.contains("Incomplete (<90% coverage)") && inc_said.contains("72% matched")
-    assert !inc_said.contains("+30%") && !inc_said.contains("+25%")
+    // Too little to compare hides every number, also one that was sent.
+    for status in ["incomplete", "too_few"] {
+        let few = aeo_v013_with("/aeo", "{\"status\":\"$status\",\"coverage\":0.72,\"matched_cells\":4,\"named_delta\":0.25,\"named_is\":\"up\",\"recommended_delta\":0.30}")
+        let said = all_said(few, 1280.0)
+        assert said.contains("Too few to compare") && said.contains("Only 4 answers can be put side by side") && !said.contains("+") && !said.contains("The first check")
+    }
+    let apart = all_said(aeo_v013_with("/aeo", "{\"status\":\"scope_changed\",\"coverage\":1.0,\"matched_cells\":0,\"named_delta\":-0.15,\"say\":\"The earlier check was asked from US and this one from GB, so they are not compared\"}"), 1280.0)
+    assert apart.contains("Not compared with the check before") && apart.contains("from US and this one from GB") && !apart.contains("-15")
+    assert all_said(aeo_v013_with("/aeo", "{\"status\":\"no_previous\",\"coverage\":0.0,\"matched_cells\":0}"), 1280.0).contains("The first check, on")
+    let points: Vec<(f64, str)> = [(0.12, "+12 points"), (-0.045, "-4.5 points"), (0.01, "+1 point"), (0.0, "0 points"), (0.0 / 0.0, "0 points")]
+    for (delta, says) in points { assert format_trend_delta(delta) == says }
+}
 
-    // Scope changed strictly suppresses deltas.
-    let sc = aeo_v013_with("/aeo", "{\"status\":\"scope_changed\",\"coverage\":1.0,\"matched_cells\":0,\"named_delta\":-0.15,\"cited_delta\":null,\"recommended_delta\":-0.20}", false)
-    let sc_said = all_said(sc, 1280.0)
-    assert sc_said.contains("Scope changed") && !sc_said.contains("-20%") && !sc_said.contains("-15%")
+test "another model is a line beside the change, and hides none" {
+    let s = aeo_v013_with("/aeo", "{\"status\":\"comparable\",\"coverage\":1.0,\"matched_cells\":9}")
+    let .Some(now) = s.aeo else { assert false; return }
+    let then = Change { before: Count { n: 1.0, of: 9.0 }, is: "noise" }
+    now.comparison = .Some(Comparison { days: 7.0, named: Change { is: "up", ..then.clone() }, cited: then.clone(), recommended: then, engines: [], models: ["Claude answers with a newer model since 2026-12-16"] })
+    s.aeo = .Some(now)
+    let said = all_said(s, 1280.0)
+    // The trend did not say how it went, and the comparison did.
+    assert said.contains("Named up") && said.contains("Claude answers with a newer model since 2026-12-16.") && said.contains("Compared with 7 days before.")
+}
+
+priv fn half(key: str) -> Split { Split { key: key.clone(), answers: 30.0, named: Count { n: 4.0, of: 30.0 }, cited: Count { n: 0.0, of: 0.0 }, recommended: Count { n: 2.0, of: 30.0 } } }
+/// 9 of 60 answers name the person. Two kinds of question, two buyers, and Claude Code asked beside ChatGPT.
+priv fn read_so_far(read: u64) -> Studio {
+    let s = engines_said("/aeo")
+    let .Some(now) = s.aeo.clone() else { return s }
+    let .Some(score) = now.score.clone() else { return s }
+    let (named, rec, none) = (Count { n: 9.0, of: 60.0 }, Count { n: 3.0, of: read.to_f64() }, Count { n: 0.0, of: 0.0 })
+    let is_all = read == 60
+    now.score = .Some(Score {
+        counted: 60.0, read: read.to_f64(), all_read: is_all
+        you: Standing { named, recommended: rec, first: if is_all { .Some(Count { n: 1.0, of: 60.0 }) } else { .None }, ..score.you.clone() }
+        competitors: [Standing { named: none, cited: none, recommended: Count { n: 2.0, of: read.to_f64() }, place: .None, ..score.competitors[0].clone() }]
+        engines: [EngineStanding { engine: "claude", named, cited: none, recommended: rec, ways: ["claude-code"], searched: .Some(Searched { n: 12.0, of: 20.0, unknown: 5.0 }) }]
+        nobody: if is_all { .Some(Count { n: 41.0, of: 60.0 }) } else { .None }
+        by_stage: [half("learn"), half("find")], by_buyer: [half("home brewer"), half("cafe owner")]
+        ..score.clone()
+    })
+    s.aeo = .Some(now)
+    s
+}
+
+test "the page names no winner while answers are unread" {
+    let some = all_said(read_so_far(12), 1280.0)
+    assert some.contains("AI names you in 9 of 60 answers. 12 of 60 are read, so nobody knows yet whom it recommends.")
+    assert some.contains("Whom AI names") && !some.contains("Whom AI recommends") && !some.contains("Recommended first") && !some.contains("The answer picks no one") && !some.contains("Recommended, and not followed yet")
+    // The rival was followed after these answers came, so nobody looked for it.
+    assert some.contains("Not looked for") && !some.contains("0 of 0")
+    let all = all_said(read_so_far(60), 1280.0)
+    assert all.contains("AI recommends you in 3 of 60 answers") && all.contains("Whom AI recommends") && all.contains("Recommended first") && all.contains("1 of 60") && all.contains("41 of 60")
+    for said in [some, all] { assert said.contains("By kind of question") && said.contains("Learning how") && said.contains("By buyer") && said.contains("Cafe owner") }
+    for w in [320.0f32, 480.0, 1280.0] { assert drawn(read_so_far(12), w) == 1 && drawn(read_so_far(60), w) == 1 }
+}
+
+test "what Claude Code answered is called Claude Code in every part" {
+    let .Some(now) = read_so_far(60).aeo.clone() else { assert false; return }
+    assert now.called("claude") == "Claude Code" && now.called("chatgpt") == "ChatGPT"
+    now.gaps = [AeoGap { question: "q1", text: "Where do I get beans?", engine: "claude", named: ["Roast Lane"], cited: [] }]
+    assert now.missing()[0].2 == "Claude Code names Roast Lane"
+}
+
+test "an older check says how often AI recommends them, and not that nobody knows" {
+    let s = read_so_far(60)
+    let .Some(now) = s.aeo.clone() else { assert false; return }
+    let .Some(score) = now.score.clone() else { assert false; return }
+    now.score = .Some(Score { all_read: false, read: 0.0, ..score })
+    assert now.headline() == "AI recommends you in 3 of 60 answers. Whom else it recommends is not known."
+    // Nothing promises that reading would tell it.
+    s.aeo = .Some(now)
+    let said = all_said(s, 1280.0)
+    assert said.contains("did not keep whom else it recommends") && said.contains("It tells the buyer to pick you") && !said.contains("has read every answer") && !said.contains("read so far")
+}
+
+test "the next step that only the person can do says so, and promises no reading that cannot happen here" {
+    provide { OnTheShelf } {
+        let s = read_so_far(12)
+        let .Some(now) = s.aeo.clone() else { assert false; return }
+        now.next = std.json.decode<AeoNext>("{\"step\":\"read\",\"who\":\"person\",\"say\":\"48 answers are not read yet, and their words are on another computer.\",\"do\":\"\",\"read\":[],\"command\":\"mktg aeo read --json\"}")?
+        s.aeo = .Some(now.clone())
+        let away = all_said(s, 1280.0)
+        assert away.contains("their words are on another computer") && away.contains("on the computer where the answers came in") && !away.contains("Ask your CMO to read them")
+        now.next = AeoNext { step: "ask", who: "person", say: "The questions are agreed. Ask ChatGPT your 5 top questions in the app and paste the answers into one file.", command: "mktg aeo paste --engine chatgpt --json" }
+        s.aeo = .Some(now)
+        for w in [320.0f32, 1280.0] { assert drawn(s, w) == 1 }
+        assert spoken(s, 1280.0, 4_000.0).contains("button, Ask your CMO for the file")
+    }
+}
+
+test "an engine says how often it looked on the web, and is called what was asked" {
+    let said = all_said(read_so_far(60), 1280.0)
+    assert said.contains("Claude Code") && said.contains("Looked on the web in 12 of 20 answers, not known for 5")
+    assert Searched { n: 0.0, of: 0.0, unknown: 7.0 }.says() == "Nobody knows whether it looked on the web"
+    assert engine_name("copilot") == "Copilot Search in Bing"
+}
+
+test "an answer says what gave it, whether it looked, and what it has against you" {
+    let s = engines_said("/aeo/q1")
+    let same = "\"engine\":\"chatgpt\",\"at\":\"2026-12-23T10:42:53.422Z\",\"state\":\"answered\",\"say\":null,\"sources\":[],\"names\":[],\"text\":\"Take Bigroaster.\""
+    s.take_in(Said { ask: .Answers { question: "q1" }, status: 200, body: "{\"data\":{\"answers\":[{\"key\":\"chatgpt/q1-1\",$same,\"judged\":{\"on\":\"2026-12-23\",\"recommended\":[{\"name\":\"Bigroaster\",\"at\":5}],\"wrong\":[],\"passed_over\":\"Harbor ships slowly\"},\"searched\":false,\"surface\":\"cloro.chatgpt\"},{\"key\":\"chatgpt/q1-2\",$same,\"judged\":null,\"searched\":true,\"surface\":\"app\",\"model\":\"gpt-5\"},{\"key\":\"chatgpt/q1-3\",$same,\"judged\":null,\"searched\":null}]}}" })
+    let said = all_said(s, 1280.0)
+    assert said.contains("The answer says: \"Harbor ships slowly\"")
+    assert said.contains("Asked with cloro.chatgpt, model not known. Answered from memory.") && said.contains("Pasted from the app, model gpt-5.") && said.contains("Nobody wrote down what answered, model not known.")
+}
+
+test "what costs nothing stands on the page, and a report says where it is" {
+    provide { OnTheShelf } {
+        let s = engines_said("/aeo")
+        let .Some(now) = s.aeo.clone() else { assert false; return }
+        now.also = [AeoNext { step: "look", say: "See whether AI can open your site" }, AeoNext { step: "ask", say: "Ask ChatGPT your 5 top questions in the app.", command: "mktg aeo paste --engine chatgpt --json" }]
+        s.aeo = .Some(now)
+        let said = spoken(s, 1280.0, 4_000.0)
+        assert said.contains("button, Look now") && said.contains("button, Ask your CMO") && said.contains("button, Make the report")
+        let t = opened(s, 1280.0, 4_000.0)
+        press_on(mut t, mut s, under(aeo_column(""), ["free", "free-1", "ask"]))?
+        press_on(mut t, mut s, under(aeo_column(""), ["free", "free-2", "report"]))?
+        s.hand_over()
+        assert Shelf.has().asked == [ToAsk { text: "Ask ChatGPT your 5 top questions in the app: mktg aeo paste --engine chatgpt --json", page: "aeo" }]
+        assert s.told is .Some(told) && told.text == "The report is in Made." && told.press is .Some(press) && press.msg is .Go { to } && to == "/made/ai-report-1"
+        let deed = Decision.Aeo { what: .Report }.deed()
+        assert deed.name == "seo.report" && ground.js.compact(deed.input) == "{\"about\":\"ai\"}"
+        // It stands there before the first questions too, when Studio does not know the site and the CMO looks.
+        let first = spoken(answers_now("/aeo", "\"agreed\":null", "\"also\":[{\"step\":\"look\",\"say\":\"See whether the readers of AI can open your site.\",\"do\":\"\",\"command\":\"mktg aeo look harbor.example --json\"}],", "check"), 1280.0, 2_000.0)
+        assert first.contains("See whether the readers of AI can open your site., text") && first.contains("button, Ask your CMO") && !first.contains("button, Look now") && !first.contains("button, Make the report")
+        // Before anybody is asked there is nothing to report.
+        assert answers_now("/aeo", "\"agreed\":${json_settings()}", "", "ask").aeo is .Some(fresh) && fresh.free_today().is_empty()
+    }
 }
 
 test "AEO Pages tab renders proportional citation ownership bar and competitor gap count" {
     for theme in [Light.Day, Light.Night] {
-        let s = aeo_v013_with("/aeo/pages", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", true)
+        let s = aeo_v013_with("/aeo/pages", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}")
         s.look = look(theme)
         s.set_sidebar(false)
         for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
@@ -360,7 +500,7 @@ test "AEO Pages tab renders proportional citation ownership bar and competitor g
 
 test "AEO Questions tab renders LLM fan_out_queries panel and Answer page renders per-reply queries" {
     for theme in [Light.Day, Light.Night] {
-        let s = aeo_v013_with("/aeo/questions", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", true)
+        let s = aeo_v013_with("/aeo/questions", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}")
         s.look = look(theme)
         for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
         let said = all_said(s, 1280.0)
@@ -369,7 +509,7 @@ test "AEO Questions tab renders LLM fan_out_queries panel and Answer page render
     }
 
     // Virtualization check for 10,000 fanout rows.
-    let big = aeo_v013_with("/aeo/questions", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", true)
+    let big = aeo_v013_with("/aeo/questions", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}")
     if big.aeo is .Some(now) {
         let all = now.clone()
         all.fanout = [AeoFanoutRow { query: "fanout query $i", count: 2, engines: ["claude"] } for i in 0..10_000]
@@ -386,15 +526,44 @@ test "AEO Questions tab renders LLM fan_out_queries panel and Answer page render
     assert ans_said.contains("Searches run by engine") && ans_said.contains("best roast portland") && ans_said.contains("harbor coffee reviews")
 }
 
-test "AEO Claude automated badge appears when claude_auto is true and hides when false" {
-    let auto_on = aeo_v013_with("/aeo", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", true)
-    let on_said = all_said(auto_on, 1280.0)
-    assert on_said.contains("Claude") && on_said.contains("Auto") && on_said.contains("Claude runs automatically")
+test "Claude is said to run by itself only when the price list says that it can" {
+    let nothing = "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0}"
+    for (can, is_known) in [(true, true), (false, true), (true, false)] {
+        let s = aeo_v013_with("/aeo", nothing)
+        if is_known { s.asking = .Known { list: PriceList { say: "Up to 87 cents", engines: [EnginePrice { name: "ChatGPT", answers: 29.0, can: true, say: "" }, EnginePrice { name: "Claude", answers: 29.0, can, say: "No source" }] } } }
+        let said = all_said(s, 1280.0)
+        assert said.contains("Claude") && said.contains("Claude runs automatically") == (can && is_known) && said.contains("Auto") == (can && is_known)
+        let setup = aeo_v013_with("/aeo/setup", nothing)
+        setup.asking = s.asking.clone()
+        assert all_said(setup, 1280.0).contains("Claude runs automatically.") == (can && is_known)
+    }
+}
 
-    let auto_off = aeo_v013_with("/aeo", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", false)
-    let off_said = all_said(auto_off, 1280.0)
-    assert off_said.contains("Claude") && !off_said.contains("Claude runs automatically")
+test "a press agrees to the price and the check that were shown, and to nothing dearer" {
+    let body = "{\"data\":{\"say\":\"Up to $$1.20\",\"check\":\"2026-12-31\",\"prices\":[{\"name\":\"ChatGPT\",\"questions\":20,\"from\":[{}],\"say\":\"\"}],\"totals\":[{\"source\":\"treg\",\"most\":1.2}]}}"
+    assert Decision.Aeo { what: .Price }.word(200, body) is .Priced { list } && list.yes.check == "2026-12-31"
+    let ask = Decision.Aeo { what: .Ask { price: "Up to $$1.20", yes: .{ check: "2026-12-31", most: [.{ source: "treg", most: 1.2 }] } } }.deed()
+    assert ground.js.compact(ask.input) == "{\"check\":\"2026-12-31\",\"most\":{\"treg\":1.2}}"
+}
 
-    let setup_on = aeo_v013_with("/aeo/setup", "{\"status\":\"no_data\",\"coverage\":0.0,\"matched_cells\":0,\"named_delta\":null,\"cited_delta\":null,\"recommended_delta\":null}", true)
-    assert all_said(setup_on, 1280.0).contains("Claude runs automatically.")
+test "notes on the questions stand before the yes and stop nothing, and each kind of question says how the person does in it" {
+    let s = waits_for_yes()
+    assert !all_said(s, 1280.0).contains("Before you say yes")
+    let .Some(now) = s.aeo else { assert false; return }
+    let all = now.clone()
+    all.notes = ["3 of 20 questions name two brands"]
+    s.aeo = .Some(all)
+    for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
+    let said = all_said(s, 1280.0)
+    assert said.contains("Nothing here is wrong. You can agree as it is.") && said.contains("3 of 20 questions name two brands.") && said.contains("Agree to 21 questions")
+
+    let after = aeo_v013_with("/aeo/questions", "{\"status\":\"no_data\"}")
+    if after.aeo is .Some(then) && then.score is .Some(score) {
+        let stage = score.questions[0].stage.clone()
+        let part = Split { key: stage.clone(), answers: 12.0, named: Count { n: 5.0, of: 12.0 }, cited: Count { n: 0.0, of: 12.0 }, recommended: Count { n: 3.0, of: 12.0 } }
+        for (is_read, words) in [(true, "${stage_name(stage)}: 3 of 12 answers recommend you"), (false, "${stage_name(stage)}: 5 of 12 answers name you")] {
+            after.aeo = .Some(Aeo { score: .Some(Score { all_read: is_read, by_stage: [part.clone()], ..score.clone() }), ..then.clone() })
+            assert all_said(after, 1280.0).contains(words)
+        }
+    } else { assert false }
 }

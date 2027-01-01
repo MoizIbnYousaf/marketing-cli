@@ -153,7 +153,7 @@ Bundled for the **11 core universal and modern SaaS tools** (`thank-you-page`, `
 
 - **cmo** (its analytics guide) owns tracking plans, event naming, UTMs, and general GTM craft.
 - **page-cro** and **conversion-flow-cro** own improving conversion rate; **ab-testing** owns experiment rigor.
-- **ads** owns ad budget and campaign execution; **ai-seo** covers assistant visibility (mostly invisible to click attribution).
+- **ads** owns ad budget and campaign execution; **ai-seo** counts visits from assistants; this skill says what they are worth.
 - **marketing-loops** schedules recurring tracking-health checks using this audit flow.
 
 Adapted from `skills/conversion-tracking` in `coreyhaines31/marketingskills` (MIT, Copyright (c) 2025 Corey Haines). Detection snippets and GTM recipes derive from ConversionKit (MIT). Paid-partner placements were removed. See `THIRD_PARTY_NOTICES.md`.

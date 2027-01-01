@@ -67,6 +67,19 @@ priv fn Setup.problems(s: Setup) -> Vec<str> needs { ground.text.Icu } {
     out
 }
 
+/// What a person may want to change before the yes. None of it is wrong, and nothing waits for it.
+pub fn Setup.notes(s: Setup) -> Vec<str> needs { ground.text.Icu } {
+    let (find, two, out): (Finder, u64, Vec<str>) = (finder(s.everyone()), 0, [])
+    for q in s.questions { if find.within(q.text).len() > 1 { two += 1 } }
+    if two * 5 > s.questions.len() { out.push("$two of ${s.questions.len()} questions name two brands. They are asked and never counted, so they do not show whom AI picks by itself") }
+    let learning: Vec<str> = [q.text.clone() for q in s.questions if q.stage == .Learn]
+    let best = ground.rx.of(r"(?<![\p{L}\p{N}])best(?![\p{L}\p{N}])", "iu")
+    if !learning.is_empty() && learning.all({ text => best.test(text) }) {
+        out.push("Every question of a buyer who is still learning asks for the best one. Somebody who does not know the product yet describes the problem, and AI can answer that in another way")
+    }
+    out
+}
+
 /// When nobody says which matter most, it is the first ones close to a purchase.
 priv fn Setup.with_top(mut s: Setup) needs { ground.text.Icu } {
     if s.questions.any({ q => q.top }) { return }

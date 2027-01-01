@@ -20,6 +20,8 @@ pub struct Seo {
     near: Vec<FoundRow> = []
     places: Vec<Followed> = []
     ideas: Vec<Idea> = []
+    /// For which words only a part of the answers came.
+    @std.Json(rename: "idea_notes") idea_notes: Vec<str> = []
     links: Option<LinksIn> = .None
     links_before: Option<LinksBefore> = .None
     sides: Option<Sides> = .None
@@ -37,6 +39,8 @@ pub struct Seo {
     pages: Vec<SeoPageRow> = []
     regressions: Vec<SeoRegressionRow> = []
     opportunities: Vec<SeoOpportunityRow> = []
+    /// What to know about that list, a sentence each.
+    @std.Json(rename: "opportunity_notes") opportunity_notes: Vec<str> = []
     cannibal: Vec<SeoCannibalRow> = []
     alerts: Vec<SeoAlertRow> = []
     local: Option<SeoLocalGridView> = .None
@@ -75,7 +79,9 @@ pub struct SeoOpportunityRow {
     query: str = ""
     position: f64 = 0.0
     impressions: f64 = 0.0
-    business_value: f64 = 0.0
+    business_value: Option<f64> = .None
+    /// With its measure: "key event rate 8.0%". An older server does not say it.
+    business_say: str = ""
     score: u64 = 0
 }
 
@@ -100,10 +106,14 @@ pub struct SeoAlertRow {
 pub struct SeoLocalGridView {
     keyword: str = ""
     grid_size: u64 = 0
-    top3_percent: f64 = 0.0
+    /// Nothing: no point was read.
+    top3_percent: Option<f64> = .None
     average_rank: Option<f64> = .None
     found: u64 = 0
     total: u64 = 0
+    not_read: u64 = 0
+    /// Against the scan before, in one sentence.
+    change: Option<str> = .None
     points: Vec<SeoLocalPointView> = []
 }
 
@@ -114,6 +124,8 @@ pub struct SeoLocalPointView {
     rank: Option<u64> = .None
     band: str = "21+"
     top_competitor: Option<str> = .None
+    /// `false`: asking failed, so nobody knows who comes up there.
+    read: bool = true
 }
 
 @derive(std.Json)
@@ -154,7 +166,9 @@ pub struct FoundDay { on: str, clicks: f64 }
 pub struct FoundRow { words: str, place: f64, shown: Option<f64>, clicks: Option<f64>, volume: Option<f64> }
 /// `change` is "first", "up", "down", "same", "in" or "out".
 @derive(std.Json)
-pub struct Followed { words: str, place: Option<f64>, page: Option<str>, sites: Vec<str>, line: Vec<PlaceThen>, change: str, at: str }
+pub struct Followed { words: str, place: Option<f64>, page: Option<str>, sites: Vec<str>, line: Vec<PlaceThen>, change: str, at: str, overview: Option<OverviewThen> = .None, overview_say: str = "" }
+@derive(Copy, std.Json)
+pub struct OverviewThen { shown: bool }
 @derive(Copy, std.Json)
 pub struct PlaceThen { place: Option<f64> }
 @derive(std.Json)
@@ -409,8 +423,12 @@ pub fn Followed.moved(p: Followed) -> str {
     }
 }
 
-/// The page that comes up, or who does instead.
+/// The page that comes up, or who does instead, and the AI Overview when one was seen.
 pub fn Followed.where_to(p: Followed) -> str {
+    let out = p.page_or_first()
+    if !(p.overview is .Some(o) && o.shown) { out } else if out == "" { p.overview_say.clone() } else { "$out. ${p.overview_say}" }
+}
+priv fn Followed.page_or_first(p: Followed) -> str {
     if p.place is .Some(_) && p.page is .Some(page) { return path_of(page) }
     let mine = if p.page is .Some(page) { host(page) } else { "" }
     for site in p.sites { if p.page is .None || mine != site { return "First is $site" } }

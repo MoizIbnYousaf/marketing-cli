@@ -35,37 +35,15 @@ pub fn ready() -> core.sources.Ready needs { core.sources.Settings } fails { cor
     if key()? != "" { .Yes { left: .None } } else { .No { say: "No DataForSEO key", fix: .Some("If you have an account there, type its key in Studio, on the page Sources") } }
 }
 
-priv fn send_once(url: str, auth: str, input: std.json.Value) -> core.sources.Sent needs { core.calls.Calls, ground.text.Icu } {
-    let came = core.calls.Ask { url: url.clone(), headers: [("Authorization", "Basic $auth")], send: .Json { value: ground.js.list([input.clone()]) }, timeout_ms: WAIT_MS }.go()
+pub fn send(c: core.sources.Call) -> core.sources.Sent needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    let there = core.sources.Settings.of("DATAFORSEO_API_BASE")?
+    let base = ground.rx.of(r"\/+$", "").replace_all(if there == "" { HOME.clone() } else { there }, { _ => "" })
+    let came = core.calls.Ask { url: "$base${c.tool}", headers: [("Authorization", "Basic ${key()?}")], send: .Json { value: ground.js.list([c.input.clone()]) }, timeout_ms: WAIT_MS }.go()
     match came {
         .Reply { reply } => read(reply.status, reply.json)
         .NoAnswer { .. } => core.sources.unsure("DataForSEO did not answer in time")
         _ => core.sources.no("DataForSEO cannot be reached")
     }
-}
-
-priv fn sum_costs(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (.Some(x), .Some(y)) => .Some(core.money.clean(x + y))
-        (.Some(x), .None) => .Some(x)
-        (.None, .Some(y)) => .Some(y)
-        (.None, .None) => .None
-    }
-}
-
-pub fn send(c: core.sources.Call) -> core.sources.Sent needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
-    let there = core.sources.Settings.of("DATAFORSEO_API_BASE")?
-    let base = ground.rx.of(r"\/+$", "").replace_all(if there == "" { HOME.clone() } else { there }, { _ => "" })
-    let url = "$base${c.tool}"
-    let auth = key()?
-    let first = send_once(url, auth, c.input)
-    // Empirical GPT-5 fix: retry once when ChatGPT returned web_search=false despite requesting web_search=true.
-    let wants_retry = c.tool.contains("chat_gpt") && core.shape.yes(c.input, "web_search")
-    if wants_retry && first is .Done { data, cost } && core.ai_answers.should_retry_chatgpt_response(data) {
-        let second = send_once(url, auth, c.input)
-        if second is .Done { data: data2, cost: cost2 } { return .Done { data: data2, cost: sum_costs(cost, cost2) } }
-    }
-    first
 }
 
 /// What DataForSEO's own numbers mean, for the ones a person can do something about.
@@ -78,7 +56,16 @@ priv fn why(code: f64) -> Option<str> {
     .None
 }
 
-priv fn read(status: u16, answer: std.json.Value) -> core.sources.Sent needs { core.calls.Keys, ground.text.Icu } {
+/// Whether nothing after this answer can work either: it is about the key, the account or its money, and not about what
+/// was asked.
+pub fn is_shut(answer: std.json.Value) -> bool {
+    let task = core.searches.task_of(answer)
+    let code = core.shape.number(task, "status_code") ?? core.shape.number(answer, "status_code") ?? 0.0
+    code != 40_202.0 && why(code) is .Some(_)
+}
+
+/// What an answer of DataForSEO means, by its own number: 20000 is fine, and "no search results" is an answer too.
+pub fn read(status: u16, answer: std.json.Value) -> core.sources.Sent needs { core.calls.Keys, ground.text.Icu } {
     let task = core.searches.task_of(answer)
     let cost = core.shape.number(task, "cost")
     let from = if task.get_view("status_code") is .Some(_) { task } else { answer.clone() }

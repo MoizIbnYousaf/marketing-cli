@@ -1,5 +1,8 @@
-/// The pages behind the answers. Free: they are read from here, one a second per site, and only where robots.txt allows
-/// it.
+/// The pages behind the answers, those of the business too. Free: they are read from here, one a second per site, and only
+/// where robots.txt allows it.
+///
+/// That a page which AI still cites can be gone follows openaeo (MIT, Copyright (c) 2026 openaeo contributors),
+/// skills/openaeo/references/site-checks.md. Written anew in Blood. See THIRD_PARTY_NOTICES.md.
 namespace core.aeo
 
 /// The pages behind the most questions come first, and after this many the rest hardly matters.
@@ -7,6 +10,9 @@ const MOST_PAGES: u64 = 15
 /// A page with fewer letters needs a browser to show itself, so who is missing from it says nothing.
 const FEWEST_LETTERS: u64 = 600
 const MOST_LETTERS: u64 = 1_000_000
+/// Of the business's own pages that answers cite: how many are read, and how many of those also in the name of each reader.
+const MOST_OWN: u64 = 8
+const MOST_BY_READERS: u64 = 4
 
 priv fn last_change(html: str) -> Option<str> {
     for pattern in [r#""dateModified"\s*:\s*"(\d{4}-\d{2}-\d{2})"#, r#"article:modified_time"\s+content="(\d{4}-\d{2}-\d{2})"#, r#""datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})"#] {
@@ -18,13 +24,23 @@ priv fn unread_page(url: str) -> CitedPage { .{ url: url.clone(), read: false, n
 
 priv fn read_cited(url: str, brands: Vec<Brand>, mut v: core.site.visit.Visitor) -> CitedPage needs { core.site.visit.Web } {
     let .Some(got) = core.site.walk.one_page(url, mut v) else { return unread_page(url) }
-    let text = core.html.words(got.body, MOST_LETTERS)
+    let text = words_on(got.body)
     if ground.text.units(text) < FEWEST_LETTERS { return unread_page(url) }
-    let names: Vec<str> = [s.name.clone() for s in names_in(text, brands)]
+    let found = names_in(text, brands)
     let small = ground.text.lower(got.body)
-    for b in brands { if b.domain != "" && !names.contains(b.name) && small.contains(site_of(b.domain)) { names.push(b.name.clone()) } }
-    .{ url: url.clone(), read: true, names, updated: last_change(got.body) }
+    for b in brands {
+        // One that is only linked stands where its link stands, so the names keep the order of the page.
+        if b.domain == "" || found.any({ s => s.name == b.name }) { continue }
+        let .Some(at) = ground.text.place(small, site_of(b.domain)) else { continue }
+        found.push(.{ name: b.name.clone(), at: ground.text.units(words_on(before_tag(small, at))) })
+    }
+    found.sort_by({ a, b => a.at.cmp(b.at) })
+    .{ url: url.clone(), read: true, names: [s.name.clone() for s in found], updated: last_change(got.body) }
 }
+/// All the words that people see on a page, also in a very long paragraph: who is not among them is called missing.
+priv fn words_on(html: str) -> str { ground.text.first_units(core.site.page.glance(html, []).text, MOST_LETTERS) }
+/// The page up to the tag that `at` stands in.
+priv fn before_tag(html: str, at: u64) -> str { let end = at; while end > 0 && html.byte(end) != '<' { end -= 1 } ; html[0..end].clone() }
 
 /// Several sites side by side, and each of them gets one request a second.
 pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs { core.site.visit.Web, std.tasks.Tasks } {
@@ -47,18 +63,63 @@ pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs
     out
 }
 
+// --- The pages of the business itself
+
+fn OwnPage.new(url: str, state: str, status: u16, say: str) -> OwnPage { .{ url: url.clone(), state: state.clone(), status, noindex: false, no_snippet: false, say: say.clone() } }
+
+/// What became of a page of the business that AI cites. Only 404 and 410 mean that it is gone.
+priv fn own_page(p: Opened, b: Brand) -> OwnPage needs { ground.text.Icu } {
+    let .Some(got) = p.got else { return OwnPage.new(p.url, "unread", 0, p.why) }
+    if p.closes(core.site.visit.WHO) { return OwnPage.new(p.url, "unread", 0, "robots.txt does not let our own check in") }
+    if got.status is 404 | 410 && !got.refused { return OwnPage.new(p.url, "gone", got.status, "It answers ${got.status}") }
+    if got.refused { return OwnPage.new(p.url, "unread", got.status, "The site turned our own request away (${got.status})") }
+    if got.moved_to is .Some(_) { return OwnPage.new(p.url, "unread", got.status, "It sends people on more than twice") }
+    if !came(got) { return OwnPage.new(p.url, "unread", got.status, got.say.clone() ?? "It answers ${got.status}") }
+    let has_moved = got.address != p.url
+    if has_moved && !is_on(got.address, host_of(p.url)) && !is_on(got.address, b.domain) { return OwnPage.new(p.url, "unread", got.status, "It sends people to ${host_of(got.address)}") }
+    let out = OwnPage.new(p.url, "open", got.status, if has_moved { "It opens, at ${got.address}" } else { "It opens" })
+    if has_moved { out.moved_to = .Some(got.address.clone()) }
+    let page = core.site.page.glance(got.body, got.headers)
+    if page.hidden is .Some(word) { out.noindex = true; out.say.push(". It asks search engines to leave it out ($word)") }
+    if page.unquoted is .Some(word) { out.no_snippet = true; out.say.push(". It asks search engines to quote nothing of it ($word)") }
+    if page.kept_back > 0 { out.say.push(". It marks ${core.say.count(page.kept_back, "passage", "passages")} as not to be quoted") }
+    if ground.text.units(page.text) >= FEWEST_LETTERS {
+        // The title is read with the page.
+        let names_you = !names_in("${page.title}\n${page.text}", [b.clone()]).is_empty()
+        out.names_you = .Some(names_you)
+        if !names_you { out.say.push(". It does not name ${b.name}") }
+    } else { out.say.push(". Without a browser it shows too few words to say more") }
+    out
+}
+
+struct OwnLook { readers: Vec<Reader> = [], own: Vec<OwnPage> = [], moved: Option<str> = .None }
+/// The site as the readers of AI get it, and its pages that the answers cite, the ones behind the most questions first.
+priv fn look_at_own(run: Run, score: Score, s: Setup) -> OwnLook needs { core.site.visit.Web } {
+    if s.brand.domain == "" { return .{} }
+    let at = "https://${site_of(s.brand.domain)}/"
+    let o = OwnSite { home: at.clone(), v: core.site.visit.visitor(.None) }
+    let home = o.open(at)
+    let others: Vec<Opened> = []
+    for p in score.pages { if p.yours && others.len() < MOST_OWN && !core.site.address.same_page(p.url, at) { others.push(o.open(p.url)) } }
+    let (asked, citing): (Vec<core.sources.Engine>, Vec<core.sources.Engine>) = ([e.engine for e in score.engines], [])
+    for r in run.answered() { if !citing.contains(r.key.engine) && r.answer.cites(s.brand.domain) { citing.push(r.key.engine) } }
+    let own: Vec<OwnPage> = [own_page(home, s.brand)]
+    for p in others { own.push(own_page(p, s.brand)) }
+    .{ readers: o.readers(home, others.slice(0, std.num.min(MOST_BY_READERS, others.len())), asked, citing), own, moved: o.moved(home) }
+}
+
 /// Looks at the business's own site as the readers of AI do, and at who is named on the pages that the answers cite.
 pub fn look_around(root: str, run: Run, score: Score, s: Setup) -> Run needs { core.site.visit.Web, ground.files.Turns, std.tasks.Tasks } fails { core.Refusal } {
     let cited: Vec<str> = []
     // A front page is somebody's own, and nobody else gets on it.
     for p in score.pages { if cited.len() < MOST_PAGES && !p.yours && p.competitor is .None && path_of(p.url) != "/" { cited.push(p.url.clone()) } }
-    let (domain, brands) = (s.brand.domain.clone(), s.everyone())
-    let (readers, pages) = scope {
-        let readers = fork { if domain == "" { Vec<Reader>.new() } else { look_at_readers("https://${site_of(domain)}/", .None) } }
+    let brands = s.everyone()
+    let (site, pages) = scope {
+        let site = fork { look_at_own(run, score, s) }
         let pages = fork { look_at_pages(cited, brands) }
-        (readers.join_ok(), pages.join_ok())
+        (site.join_ok(), pages.join_ok())
     }
-    let look = Look { at: core.now(), readers, pages }
+    let look = Look { at: core.now(), readers: site.readers.clone(), pages, own: site.own.clone(), site_moved: site.moved.clone() }
     change_run(root, run, false, { mut now => now.look = .Some(look.clone()) })?
 }
 priv fn path_of(url: str) -> str { if core.site.address.read(url) is .Some(u) { u.path.clone() } else { "/" } }

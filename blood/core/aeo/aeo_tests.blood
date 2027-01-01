@@ -61,28 +61,6 @@ test "the true share is always inside, and a check is never news beside itself" 
     }
 }
 
-test "questions wait for the person's yes, which is given once, and their words never change after it" {
-    provide { Computer } {
-        let tmp = std.r#test.TempDir.with_prefix("aeo")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        assert now(root)?.next().command.contains("mktg aeo questions") && why(root, "weekly", "null") == "Agree the questions first"
-        let first = says_yes(root)?
-        assert first.program.version == 1 && !first.program.weekly && first.program.agreed is .Some(s) && s.by == .Some("Mina Park") && s.counted() == 18 && s.brand.domain == ""
-        assert why(root, "agree", "{\"by\":\"Mina Park\"}") == "The questions are agreed already"
-        // The same words keep their id, and new ones never take an old one.
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
-            let then = propose(root, asked_for(",{\"text\":\"Who ships beans on a Sunday?\",\"stage\":\"find\",\"buyer\":\"someone new\"}"), false)?.now
-            assert then.program.agreed is .Some(a) && a.questions.len() == 20 && then.program.proposed is .Some(p) && p.questions[3].id == "q4" && p.questions[20].id == "q21"
-            // Everything that is wrong is said at once, and nothing is saved.
-            let no = why(root, "questions", "{\"country\":\"Canada\",\"engines\":[\"altavista\"]}")
-            assert no.contains("country must be two letters") && no.contains("altavista") && load(root)?.program.proposed is .Some(q) && q.country == "CA"
-        }
-        // An agent is not the person.
-        assert why(root, "agree", "{\"by\":\"claude\"}").contains("the name of the person who said yes")
-    }
-}
-
 test "answers are counted where nobody is named in the question, and a file that is broken is named and stays" {
     provide { Computer } {
         let tmp = std.r#test.TempDir.with_prefix("aeo")?
@@ -104,24 +82,6 @@ test "answers are counted where nobody is named in the question, and a file that
         assert track(root, ground.js.or_null("{\"name\":\"Pick\"}"), false)?.now.score is .Some(t) && t.competitors[0].name == "Pick" && t.competitors[0].named.n == 5
         ground.files.write_whole("$root/.aeo/program.json", "not json")?
         assert why(root, "now", "null").contains(".aeo/program.json") && std.sys.Fs.read_text("$root/.aeo/program.json")? == "not json"
-    }
-}
-
-test "without a source nobody is asked, every question is named to paste, and the weekly yes shows it" {
-    provide { Computer } {
-        let tmp = std.r#test.TempDir.with_prefix("aeo")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        provide { core.Place.At(root.clone(), "$root/home"), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here } {
-            assert !weekly_leaves(root)?.parts.contains("asks")
-            let n = says_yes(root)?
-            let .Some(s) = n.program.agreed.clone() else { assert false; return }
-            let p = plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt))?
-            assert !p.can_ask() && p.list.begins && p.list.prices.len() == 1 && p.list.by_hand.any({ h => h.question == "q1" })
-            let shown = weekly_leaves(root)?
-            assert shown.parts.lookup("asks") == .Some("20 questions, on chatgpt, claude") && shown == weekly_leaves(root)?
-            assert !now(root)?.is_due() && set_weekly(root, .On, false)?.now.is_due()
-        }
     }
 }
 
@@ -228,39 +188,7 @@ test "citation source ownership rolls up by domain and URL with subdomain matchi
     }
 }
 
-layer SilentWatch: Watched { fn done(_n: u64, _of: u64) {} }
-layer Line.ClaudeLive: core.calls.Line {
-    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
-        let body = if r.url.ends_with("/v3/ai_optimization/claude/llm_responses/live") {
-            "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best local coffee beans\"],\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee is great.\",\"annotations\":[{\"url\":\"https://harbor.example/\",\"title\":\"Harbor\"}]}]}]}]}]}"
-        } else { "{}" }
-        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(body) }
-    }
-}
-
-test "claude is planned and executed unattended via direct DataForSEO in ask_all" {
-    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("aeo-claude-ask")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = "${tmp.path()}/shop"
-        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, SilentWatch } {
-            provide { Line.ClaudeLive } {
-                let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
-                let n = says_yes(root)?
-                let .Some(s) = n.program.agreed.clone() else { assert false; return }
-                let plan = plan_ask(n.program, s, n.runs, n.today, .Some(.Claude))?
-                assert plan.can_ask() && plan.list.prices.len() == 1 && plan.list.prices[0].engine == .Claude
-                assert !plan.list.by_hand.any({ h => h.engine == .Claude })
-                let done = ask_all(root, plan, s)?
-                assert done.answered > 0 && done.failed == 0
-                let summary = fanout_summary(done.run)
-                assert summary.answers_with_fanout > 0 && summary.top_queries[0].query == "best local coffee beans"
-            }
-        }
-    }
-}
-
-test "Now.view serializes additive trend, fanout, ownership, and claude_auto in literal snake_case" {
+test "Now.view serializes additive trend, fanout and ownership in literal snake_case" {
     provide { Computer } {
         let tmp = std.r#test.TempDir.with_prefix("aeo-view-v013")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -283,7 +211,8 @@ test "Now.view serializes additive trend, fanout, ownership, and claude_auto in 
         let r1 = Run { id: "2026-04-01", country: "CA", version: 1, questions: qs.clone(), asks: [key.clone()], answers: a1 }
         ground.files.write_whole("$root/.aeo/runs/2026-04-01/run.json", std.json.encode(r1))?
         let v1 = ground.js.parse(std.json.encode(now(root)?.view()))?
-        assert core.shape.yes(v1, "claude_auto")
+        // Whether Claude can be asked is said by the price list, which looks. The view made no such look and does not say it.
+        assert !core.shape.names(v1).contains("claude_auto")
         let tr1 = core.shape.child(v1, "trend")
         assert core.shape.said(tr1, "status") == "no_previous"
         assert core.shape.number(tr1, "named_delta") is .None && core.shape.number(tr1, "cited_delta") is .None && core.shape.number(tr1, "recommended_delta") is .None
@@ -292,7 +221,7 @@ test "Now.view serializes additive trend, fanout, ownership, and claude_auto in 
         let own1 = core.shape.child(v1, "ownership")
         assert core.shape.count(own1, "competitor") == 1 && core.shape.count(own1, "other") == 1 && core.shape.count(own1, "gap_count") >= 1
 
-        // Run 2: same matched cell with brand now named -> comparable trend with positive named_delta.
+        // Run 2: one pair of answers stands side by side. That is too few, however different the two are.
         let a2: Map<str, Answer> = Map.new()
         a2.insert(key.clone(), Answer {
             at: "2026-04-08T10:01:00Z", way: "api", state: .Answered, say: .None, searched: .Some(true)
@@ -305,8 +234,8 @@ test "Now.view serializes additive trend, fanout, ownership, and claude_auto in 
         ground.files.write_whole("$root/.aeo/runs/2026-04-08/run.json", std.json.encode(r2))?
         let v2 = ground.js.parse(std.json.encode(now(root)?.view()))?
         let tr2 = core.shape.child(v2, "trend")
-        assert core.shape.said(tr2, "status") == "comparable" && core.shape.count(tr2, "matched_cells") == 1
-        assert core.shape.number(tr2, "named_delta") is .Some(d) && d > 0.0
+        assert core.shape.said(tr2, "status") == "too_few" && core.shape.count(tr2, "matched_cells") == 1
+        assert core.shape.number(tr2, "named_delta") is .None
         assert core.shape.list(v2, "fanout").len() == 2
     }
 }

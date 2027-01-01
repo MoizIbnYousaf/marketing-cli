@@ -122,8 +122,11 @@ fn AeoDo.deed(what: AeoDo) -> Deed {
     match what {
         .Agree { without } => deed_of("aeo.agree", [("without", if without.len() > 0 { texts(without) } else { .Null })])
         .Price => Deed { is_dry: true, ..deed_of("aeo.ask", []) }
-        .Ask { .. } => deed_of("aeo.ask", [])
+        .Ask { yes, .. } => deed_of("aeo.ask", [
+            ("check", if yes.check == "" { .Null } else { a_text(yes.check) }), ("most", if yes.most.is_empty() { .Null } else { a_thing([(m.source.clone(), ground.js.ours(ground.js.float_text(m.most))) for m in yes.most]) })
+        ])
         .Look => deed_of("aeo.look", [])
+        .Report => deed_of("seo.report", [("about", a_text("ai"))])
         .Save { engine, question, text } => deed_of("aeo.save", [("answers", ground.js.list([a_thing([("engine", a_text(engine)), ("question", a_text(question)), ("way", a_text("pasted")), ("text", a_text(text))])]))])
         .Weekly { is_on } => deed_of("aeo.weekly", [("on", .Bool { value: is_on })])
         .Follow { name, domain } => deed_of("aeo.follow", [("name", a_text(name)), ("domain", if domain.is_empty() { .Null } else { a_text(domain) })])
@@ -239,7 +242,9 @@ priv struct Says { problem: Option<str> = .None, say: Option<str> = .None, said:
 priv struct PageThere { words: str = "", link: Option<str> = .None, opened: bool = false }
 
 @derive(std.Json)
-priv struct AskPrices { say: str, prices: Vec<OnePrice> }
+priv struct AskPrices { say: str, prices: Vec<OnePrice>, check: str = "", totals: Vec<OneTotal> = [] }
+@derive(std.Json)
+priv struct OneTotal { source: str, most: f64 }
 /// `from`: who can be asked now.
 @derive(std.Json)
 priv struct OnePrice { name: str, questions: f64, from: Vec<std.json.Value>, say: str }
@@ -267,9 +272,9 @@ pub fn Decision.word(what: Decision, status: u16, body: str) -> Word {
         }
         .AnswerGap { .. } => .Answered { say: says.say.clone() ?? "", woke: says.woke.clone() }
         .Aeo { what: .Price } => if (try std.json.decode<AskPrices>(data)).ok() is .Some(list) {
-            .Priced { list: PriceList { say: list.say.clone(), engines: [EnginePrice { name: p.name.clone(), answers: p.questions, can: p.from.len() > 0, say: p.say.clone() } for p in list.prices] } }
+            .Priced { list: PriceList { say: list.say.clone(), engines: [EnginePrice { name: p.name.clone(), answers: p.questions, can: p.from.len() > 0, say: p.say.clone() } for p in list.prices], yes: .{ check: list.check.clone(), most: [SourceMost { source: t.source.clone(), most: t.most } for t in list.totals] } } }
         } else { .No { why: UNREAD } }
-        .Seo { what: .AddExport { .. } } => .Data { body: data }
+        .Seo { what: .AddExport { .. } } | .Aeo { what: .Report } => .Data { body: data }
         .Aeo { .. } | .Seo { .. } => if (if says.say is .Some(_) { says.say.clone() } else { says.said.clone() }) is .Some(line) && line != "" { .Said { what: line } } else { .Kept { problem: .None } }
         .WouldDisconnect { .. } | .Connect { .. } | .Pasted { .. } | .CreatePost { .. } | .SetupBegin { .. } | .SetupAnswer { .. } | .SetupChange { .. } => .Data { body: data }
         .Leads { what: one } => if one.is_question() || one is .Export { .Data { body: data } } else { .Kept { problem: .None } }

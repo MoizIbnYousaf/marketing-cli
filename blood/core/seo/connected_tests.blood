@@ -1,0 +1,143 @@
+namespace core.seo
+
+const GOOGLE_AND_GA4: [(str, str); 4] = [("GSC_ACCESS_TOKEN", "made-up"), ("GSC_SITE_URL", "https://harbor.example/"), ("GA4_ACCESS_TOKEN", "made-up"), ("GA4_PROPERTY_ID", "123456")]
+
+fn console_pages() -> str { "{\"rows\":[{\"keys\":[\"https://harbor.example/pricing\"],\"clicks\":9,\"impressions\":900,\"position\":7.0},{\"keys\":[\"https://harbor.example/guide\"],\"clicks\":4,\"impressions\":500,\"position\":9.0}]}" }
+fn ga4_page(host: str, page: str) -> str { "{\"rows\":[{\"dimensionValues\":[{\"value\":\"$host\"},{\"value\":\"$page\"}],\"metricValues\":[{\"value\":\"40\"},{\"value\":\"30\"},{\"value\":\"60\"},{\"value\":\"0.7\"},{\"value\":\"0.3\"},{\"value\":\"0.05\"},{\"value\":\"2\"}]}]}" }
+/// The three answers that make one report.
+fn ga4_says(host: str, page: str) needs { core.calls.Desk } {
+    core.calls.Desk.says(ok_json("{\"rows\":[{\"metricValues\":[{\"value\":\"40\"},{\"value\":\"30\"}]}]}"))
+    core.calls.Desk.says(ok_json(ga4_page(host, page)))
+    core.calls.Desk.says(ok_json("{\"rows\":[]}"))
+}
+fn no_longer_valid() needs { core.calls.Desk } { core.calls.Desk.says(core.calls.made(401, [("content-type", "application/json")], "{\"error\":{\"message\":\"Token expired\"}}")) }
+/// What a source sells: how many people search for it in a month. Nobody counted how often Google showed the page.
+fn estimated(root: str) needs { std.sys.Fs, ground.files.Turns } fails { core.Refusal } {
+    FOUND.put(root, "2026-06-01T10:00:00.000Z", ground.js.of(Found {
+        at: "2026-06-01T10:00:00.000Z", source: "treg", counted: false, site: "https://harbor.example/", total: 2.0, clicks: .None, days: []
+        rows: [FoundRow { words: "coffee beans", place: 8.0, page: .Some("https://harbor.example/$page"), shown: .None, clicks: .None, volume: .Some(40_000.0), difficulty: .None } for page in ["beans", "decaf"]]
+    }))?
+}
+fn handed_in(root: str) needs { std.sys.Fs, ground.files.Turns } fails { core.Refusal } {
+    FOUND.put(root, "2026-05-12T10:00:00.000Z", ground.js.of(Found {
+        at: "2026-05-12T10:00:00.000Z", source: "Search Console", counted: true, site: "https://harbor.example/", total: 1.0, clicks: .Some(8.0), days: []
+        rows: [FoundRow { words: "coffee club", place: 8.0, page: .Some("https://harbor.example/club"), shown: .Some(700.0), clicks: .Some(8.0), volume: .None, difficulty: .None }]
+    }))?
+}
+
+test "the days that are asked for are 28 finished ones" {
+    provide { AnalyticsTestEnv } {
+        let (from, to) = finished_days()
+        assert to == core.days.add(core.days.today(), -3) && core.days.add(from, 27) == to
+    }
+}
+
+test "a source that failed is said with its reason, and the numbers of an older file with their day" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:"), std.sys.Env.Fixed(std.sys.EnvMap.from(GOOGLE_AND_GA4.to_vec())?) } {
+        core.tables.bring_up()?
+        let tmp = std.r#test.TempDir.with_prefix("seo-connected")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Both answer. The days are the finished ones, for both.
+        core.calls.Desk.says(ok_json(console_pages()))
+        ga4_says("www.harbor.example", "/pricing")
+        let both = find_opportunities(root, .None, .None, .None, 500, false)?
+        let (from, to) = finished_days()
+        assert core.calls.Desk.asked().len() == 4 && core.calls.Desk.asked().all({ a => a.contains(from) && a.contains(to) })
+        assert both.start_date == .Some(from) && both.end_date == .Some(to) && both.sources.all({ s => s.state == SOURCE_OK && s.says() is .None })
+        assert both.opportunities.len() == 1 && both.opportunities[0].url == "https://harbor.example/pricing"
+        // The other page is named, and its score is unknown.
+        assert both.unscored.len() == 1 && both.unscored[0].url == "https://harbor.example/guide" && both.unscored[0].impressions == 500.0
+
+        // The key to Search Console is not valid any more. The file that was handed in stands in, and says from when it is.
+        handed_in(root)?
+        no_longer_valid()
+        ga4_says("harbor.example", "/club")
+        let stale = find_opportunities(root, .None, .None, .None, 500, false)?
+        assert stale.opportunities.len() == 1 && stale.opportunities[0].normalized_key == "harbor.example/club"
+        let gsc = stale.sources[0].clone()
+        assert gsc.source == "gsc" && gsc.state == SOURCE_FAILED && gsc.say is .Some(why) && why.contains("rejected credentials (HTTP 401)") && gsc.instead_at == .Some("2026-05-12T10:00:00.000Z")
+        // Those numbers are not about the days that were asked for.
+        assert stale.start_date is .None && stale.end_date is .None
+        assert stale.warnings[0].contains("rejected credentials") && stale.warnings[0].contains("The numbers come from the saved file of May 12") && !stale.warnings.any({ w => w.contains("not connected") })
+
+        // GA4 fails: no score, and the pages are there with the reason.
+        core.calls.Desk.says(ok_json(console_pages()))
+        no_longer_valid()
+        let half = find_opportunities(root, .None, .None, .None, 500, false)?
+        assert half.opportunities.is_empty() && half.unscored.len() == 2 && half.sources[1].state == SOURCE_FAILED && half.sources[1].source == "ga4"
+        assert half.warnings.any({ w => w.contains("Google Analytics 4 rejected credentials") }) && half.warnings.any({ w => w.contains("They have no score") })
+        // The list from before stays, because this empty one comes from a failure.
+        let kept = ground.js.decoded<OpportunityReport>(core.disk.text_or_none("$root/$OPPORTUNITIES_FILE") ?? "")
+        assert kept is .Some(k) && k.opportunities.len() == 1 && k.opportunities[0].normalized_key == "harbor.example/club"
+
+        // A source that the person named says its error itself.
+        core.calls.Desk.says(ok_json(console_pages()))
+        no_longer_valid()
+        assert (try find_opportunities(root, .Some(.Ga4), .None, .None, 500, true)) is .Err(r) && r.code == "AUTH_FAILED"
+    } }
+}
+
+test "only when nothing answers is it a failure, and nothing connected is none" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:") } {
+        core.tables.bring_up()?
+        let tmp = std.r#test.TempDir.with_prefix("seo-nobody")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(GOOGLE_AND_GA4.to_vec())?) } {
+            no_longer_valid()
+            no_longer_valid()
+            let all_out = try find_opportunities(root, .None, .None, .None, 500, false)
+            assert all_out is .Err(r) && r.code == "AUTH_FAILED" && r.exit == 5 && r.message.starts_with("Nothing answered. Google Search Console rejected credentials") && r.message.contains("Google Analytics 4 rejected credentials") && !r.message.contains("secret")
+            no_longer_valid()
+            assert (try find_shared_searches(root, CannibalConfig {}, .None, .None, false)) is .Err(r) && r.code == "AUTH_FAILED"
+            // With the older file there is something to show.
+            handed_in(root)?
+            no_longer_valid()
+            let shared = find_shared_searches(root, CannibalConfig {}, .None, .None, false)?
+            assert shared.sources[0].state == SOURCE_FAILED && shared.warnings.len() == 1 && shared.warnings[0].contains("the saved file of May 12") && shared.start_date is .None && shared.end_date is .None
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let at = "$root/new"
+            let none = find_opportunities(at, .None, .None, .None, 500, true)?
+            assert none.opportunities.is_empty() && none.sources.len() == 2 && none.sources.all({ s => s.state == SOURCE_NOT_CONNECTED })
+            assert none.warnings == ["Google Search Console is not connected. Set GSC_ACCESS_TOKEN and GSC_SITE_URL.", "No analytics source is connected, so no page has a score. Set GA4_ACCESS_TOKEN and GA4_PROPERTY_ID, or the key of Plausible, PostHog or Umami."]
+            assert find_shared_searches(at, CannibalConfig {}, .None, .None, true)?.warnings == [none.warnings[0].clone()]
+        }
+    } }
+}
+
+test "an estimate of how many people search is no count of who saw a page" {
+    provide { AnalyticsTestEnv } { provide { core.calls.Line.Made, ground.db.Db.Open(":memory:"), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        core.tables.bring_up()?
+        let tmp = std.r#test.TempDir.with_prefix("seo-estimate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        estimated(root)?
+        let none = find_opportunities(root, .None, .None, .None, 500, true)?
+        assert none.unscored.is_empty() && none.sources[0].instead is .None && none.start_date is .None
+        assert none.warnings[0] == "Google Search Console is not connected. The saved numbers of treg are an estimate of how many people search, and not how often Google showed a page, so they do not stand in. Set GSC_ACCESS_TOKEN and GSC_SITE_URL."
+        let shared = find_shared_searches(root, CannibalConfig {}, .None, .None, true)?
+        assert shared.gsc.issues.is_empty() && shared.warnings == [none.warnings[0].clone()]
+        // What Google counted stands in, also when an estimate came after it.
+        handed_in(root)?
+        let counted = find_opportunities(root, .None, .None, .None, 500, true)?
+        assert counted.unscored.len() == 1 && counted.unscored[0].impressions == 700.0 && counted.unscored[0].clicks == 8.0 && counted.sources[0].instead_at == .Some("2026-05-12T10:00:00.000Z")
+    } }
+}
+
+test "pages that do not match are the likely reason, and another site is not the same page" {
+    let pages = [GscPageRow { page: "https://harbor.example/pricing", clicks: 9.0, impressions: 900.0, position: 7.0 }]
+    // The shop has a page of the same name, and that is another page.
+    let other = score_search_opportunities(pages, derive_ga4_organic_report("2026-01-01", "2026-01-28", 50, "{\"overview\":{},\"landingPages\":${ga4_page("shop.harbor.example", "/pricing")},\"daily\":{}}").landing_pages)
+    assert other.joined_count == 0 && other.unscored.len() == 1
+    assert other.warnings == ["1 of your pages stand at place 4 to 20, and none of them is among the landing pages of the analytics. So there is no score, and that is not the same as no opportunities. The likely reason is that the two count different addresses: Search Console is about harbor.example, and the analytics about shop.harbor.example"]
+    // A visit without a page is not a visit to the home page, and an answer of an older version has the page alone.
+    assert derive_ga4_organic_report("2026-01-01", "2026-01-28", 50, "{\"overview\":{},\"landingPages\":${ga4_page("harbor.example", "")},\"daily\":{}}").landing_pages.is_empty()
+    let old = "{\"overview\":{},\"landingPages\":{\"rows\":[{\"dimensionValues\":[{\"value\":\"/pricing?ref=a\"}],\"metricValues\":[{\"value\":\"4\"}]}]},\"daily\":{}}"
+    assert derive_ga4_organic_report("2026-01-01", "2026-01-28", 50, old).landing_pages[0].path_or_url == "/pricing?ref=a"
+    // Nothing at place 4 to 20 is an answer of its own.
+    let top = score_search_opportunities([GscPageRow { page: "https://harbor.example/", clicks: 9.0, impressions: 900.0, position: 1.2 }], [])
+    assert top.warnings == ["None of your pages stands at place 4 to 20, where a little work can move it up"]
+}

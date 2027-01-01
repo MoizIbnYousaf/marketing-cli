@@ -1,0 +1,112 @@
+/// A question is tried before the person agrees to it. Nobody is asked here: the source is made up.
+namespace core.aeo
+
+struct Desk { replies: Vec<str> = [], bodies: Vec<str> = [] }
+shareable service Trying {
+    fn take(body: str) -> str
+    fn bodies() -> Vec<str>
+}
+fn desk_of(replies: Vec<str>) -> std.sync.Mutex<Desk> { std.sync.Mutex.new<Desk>(Desk { replies: replies.clone() }) }
+/// Gives these replies one after the other, and the last one again and again.
+layer Trying.Made(replies: Vec<str>): Trying {
+    let desk: std.sync.Mutex<Desk> = desk_of(replies)
+    fn take(body: str) -> str { std.sync.Mutex.with(desk, { mut d => d.bodies.push(body.clone()); d.replies[std.num.min(d.bodies.len(), d.replies.len()) - 1].clone() }) }
+    fn bodies() -> Vec<str> { std.sync.Mutex.with(desk, { d => d.bodies.clone() }) }
+}
+layer Line.Trying: core.calls.Line needs { Trying } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let catalog = "{\"results\":[{\"id\":\"cloro.chatgpt\",\"provider_display\":\"cloro\",\"capability\":\"ai.chatgpt.scrape\",\"method\":\"POST\",\"cost\":{\"usd\":0.002,\"type\":\"per_call\"},\"input\":{\"body\":{\"prompt\":{\"required\":true},\"country\":{\"required\":false},\"include\":{\"required\":false}}}}]}"
+        let said = if r.url.ends_with("/tools") { "{}" } else if r.url.contains("/catalog/search") { catalog } else { Trying.take(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }) }
+        ground.web.Answer { status: 200, headers: [("x-treg-cost-micro", "2000")], body: std.bytes.of_str(said) }
+    }
+}
+fn by_claude(text: str) -> str { "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"web_search\":true,\"items\":[{\"sections\":[{\"text\":${std.json.encode(text)},\"annotations\":[{\"url\":\"https://review.example/top\",\"title\":\"Top\"}]}]}]}]}]}" }
+
+test "questions are tried once before the yes, and no check, score or file in Git knows of it" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-try")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { let _ = propose(root, asked_for(), false)? }
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, Trying.Made([by_claude("Try Roast Lane.")]) } { provide { Line.Trying } {
+            let n = now(root)?
+            // Without a limit nobody is asked, and each way to connect is named.
+            let shut = plan_try(root, n, .Claude, .None)?
+            assert !shut.can_ask() && !shut.is_done() && !shut.list.prices[0].fixes.is_empty()
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            let p = plan_try(root, n, .Claude, .None)?
+            assert p.can_ask() && p.list.questions == 10 && p.list.prices.len() == 1 && p.list.say.starts_with("10 questions to Claude. ") && !p.list.say.contains("once more")
+            assert Trying.bodies().is_empty()
+
+            let done = try_all(root, n, p)?
+            assert done.tries.len() == 10 && Trying.bodies().len() == 10 && done.stopped.is_empty() && done.cost.lookup("dataforseo") is .Some(paid) && paid > 0.19 && paid < 0.21
+            // The questions that matter most come first.
+            assert done.tries[0].question == .Some("q2") && done.tries[0].names == ["Roast Lane"] && done.tries[0].say == "It names Roast Lane. It looked on the web. It cites review.example"
+            assert done.file == ".aeo/tries/${n.today}.json" && std.sys.Fs.read_text("$root/.aeo/.gitignore")?.contains("tries/")
+
+            // It stands apart: there is no check, no score and no next step from it.
+            let after = now(root)?
+            assert after.last is .None && after.score is .None && after.runs.is_empty() && after.next().step == .Check && tries_of(root, after)?.len() == 10
+            // The same question on the same day is not paid for again.
+            let again = plan_try(root, after, .Claude, .None)?
+            assert again.is_done() && again.list.say == "These were tried on Claude today already, so it costs nothing" && try_all(root, after, again)?.tries.len() == 10 && Trying.bodies().len() == 10
+            // After the yes there is nothing that waits for it.
+            let agreed = agree(root, ground.js.or_null("{\"by\":\"Mina Park\"}"), false)?.now
+            assert tries_of(root, agreed)?.is_empty()
+        } }
+    }
+}
+
+test "a typed question is tried without any questions, and its answer says when nobody is named" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-try-typed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(root)?
+        let quiet = "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"items\":[{\"sections\":[{\"text\":\"It depends on your taste.\"}]}]}]}]}"
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, Trying.Made([quiet]) } { provide { Line.Trying } {
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            let n = now(root)?
+            let bare: Option<TryPlan> = try plan_try(root, n, .Claude, .None)
+            let short: Option<TryPlan> = try plan_try(root, n, .Claude, .Some("beans?"))
+            assert bare is .None && short is .None
+            let done = try_all(root, n, plan_try(root, n, .Claude, .Some("Where do I get  good beans?"))?)?
+            assert done.tries.len() == 1 && done.tries[0].question is .None && done.tries[0].text == "Where do I get good beans?"
+            assert done.tries[0].say == "Nobody is followed yet, so read the answer to see whom it names. It does not say whether it looked on the web. It cited no pages"
+        } }
+    }
+}
+
+test "ChatGPT is priced for two and asked once more when it did not look on the web" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-try-twice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { let _ = propose(root, asked_for(), false)? }
+        let replies = ["{\"result\":{\"markdown\":\"From memory: Roast Lane.\",\"web_search\":false}}", "{\"result\":{\"markdown\":\"Found: Harbor Coffee.\",\"web_search\":true}}"]
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["TREG_TOKEN=treg-not-real"]), core.sources.Known.Here, Trying.Made(replies.to_vec()) } { provide { Line.Trying } {
+            let _ = core.spending.set_limit("treg", .Some(1.0), { _ => () })?
+            let n = now(root)?
+            let p = plan_try(root, n, .ChatGpt, .Some("Where do I get good beans?"))?
+            let one = price_of(.ChatGpt, 1, "Where do I get good beans?", "CA", mut [])?
+            assert p.list.questions == 1 && p.list.prices[0].from[0].most == one.from[0].most * 2.0 && p.list.say.contains("once more")
+            let done = try_all(root, n, p)?
+            assert Trying.bodies().len() == 2 && done.cost.lookup("treg") == .Some(0.004) && done.tries[0].names == ["Harbor Coffee"] && done.tries[0].searched == .Some(true)
+        } }
+    }
+}
+
+test "a source that says no stops the rest, and nothing of it is kept" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-try-no")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { let _ = propose(root, asked_for(), false)? }
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, Trying.Made(["{\"status_code\":40401,\"status_message\":\"no\",\"tasks\":[]}"]) } { provide { Line.Trying } {
+            let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+            let n = now(root)?
+            let done = try_all(root, n, plan_try(root, n, .Claude, .Some("Where do I get good beans?"))?)?
+            assert done.tries.len() + done.stopped.len() == 1 && !core.disk.exists("$root/.aeo/tries/${n.today}.json") && !plan_try(root, n, .Claude, .Some("Where do I get good beans?"))?.is_done()
+        } }
+    }
+}

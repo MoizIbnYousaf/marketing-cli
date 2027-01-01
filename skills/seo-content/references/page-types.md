@@ -46,6 +46,19 @@ For all of them: the search words in the title and main heading, in normal langu
 - No customer in this group? Say how it would work, and do not suggest there is one.
 - Two audiences who would read the same page get one page.
 
+## The answer to one question: `/<question, as the site does it>`
+
+**Who:** they typed a whole question, into a search or into an AI app, and want it answered now.
+
+**First:** the answer, in the first lines, and for whom it is true.
+
+**Fields:** the question in the buyer's words (this is the title), the answer, for whom, price, limits, when another choice is better, checked on, next step.
+
+- More headings only for what the page really answers. A row of questions with one line each helps nobody.
+- See who is cited for it today: `mktg aeo answers <question> --json`, and the fix in `mktg aeo fixes --json`. Say what they leave out.
+- The address follows the pattern the site has already.
+- At most three at a time. Then ask the questions again with `ai-seo` before you write more.
+
 ## By place or by kind: `/<service>/<town>`, `/<category>`
 
 **Who:** they want it near them, or want to choose from a range.

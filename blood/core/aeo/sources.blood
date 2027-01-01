@@ -1,0 +1,118 @@
+/// Which sites the answers rest on, and where a competitor is named or cited and the business is not.
+namespace core.aeo
+
+@derive(std.Json, Copy)
+pub struct EngineAnswers { pub engine: core.sources.Engine, pub answers: Part }
+/// One site. `n`: the counted answers that cite it at least once. `of`: the counted answers, for an engine those of that
+/// engine.
+@derive(std.Json)
+pub struct SourceRow {
+    pub domain: str
+    pub owner: CitationOwner
+    /// Whose it is, when somebody followed owns it.
+    pub name: Option<str>
+    /// What kind of site it is, when its address says so.
+    pub kind: Option<str>
+    pub answers: Part
+    pub engines: Vec<EngineAnswers>
+    /// Three of its pages at most.
+    pub pages: Vec<str>
+}
+/// An answer that names or cites a competitor and not the business. `question` is the id, `text` its words.
+@derive(std.Json)
+pub struct GapRow { pub question: str, pub text: str, pub engine: core.sources.Engine, pub named: Vec<str>, pub cited: Vec<str> }
+
+const MOST_OF_A_SITE: u64 = 3
+
+/// The answers that count here: the first one of each engine to each question that names nobody. One of an older version
+/// may not say what it cites, and that is no "cites nothing".
+priv fn counted_once(run: Run, s: Setup) -> Vec<Row> needs { ground.text.Icu } {
+    let aside = asides(s)
+    [r.clone() for r in run.first_answers() if aside.of(run.questions.lookup(r.key.question) ?? "") is .None && r.answer.says_sources()]
+}
+/// How many answers that are. A share of them without this number says nothing.
+pub fn counted_answers(run: Run, s: Setup) -> u64 needs { ground.text.Icu } { counted_once(run, s).len() }
+
+/// The site an address is on: the whole of theirs for somebody followed, and the host for everybody else.
+priv fn source_of(url: str, s: Setup) -> (str, CitationOwner, Option<str>) needs { ground.text.Icu } {
+    let (owner, name) = citation_owner(url, s)
+    if owner == .Own { return (site_of(s.brand.domain), owner, name) }
+    if owner == .Competitor { for c in s.competitors { if name == .Some(c.name.clone()) { return (site_of(c.domain), owner, name) } } }
+    (host_of(url), owner, name)
+}
+
+struct OnSite { owner: CitationOwner, name: Option<str>, by: Vec<core.sources.Engine>, pages: std.BTreeMap<str, u64> }
+
+/// The sites behind the answers, the one behind the most of them first.
+pub fn sources_of(run: Run, s: Setup) -> Vec<SourceRow> needs { ground.text.Icu } {
+    let (rows, sites): (Vec<Row>, std.BTreeMap<str, OnSite>) = (counted_once(run, s), std.BTreeMap.new())
+    for r in rows {
+        let here: Vec<str> = []
+        for p in r.answer.sources {
+            let (domain, owner, name) = source_of(p.url, s)
+            if domain == "" { continue }
+            let one = sites.get_cloned(domain) ?? OnSite { owner, name, by: [], pages: std.BTreeMap.new() }
+            // However many of its pages an answer cites, it is one answer.
+            if !here.contains(domain) { here.push(domain.clone()); one.by.push(r.key.engine) }
+            one.pages.insert(p.url.clone(), (one.pages.get_cloned(p.url) ?? 0) + 1)
+            sites.insert(domain, one)
+        }
+    }
+    let engines = [e for e in ENGINES if rows.any({ r => r.key.engine == e })]
+    let out: Vec<SourceRow> = []
+    for domain in sites.keys_cloned() {
+        let .Some(one) = sites.get_cloned(domain) else { continue }
+        let (pages, places) = (one.pages.keys_cloned(), alphabet(one.pages.keys_cloned()))
+        pages.sort_by({ a, b => more_first(one.pages.get_cloned(a) ?? 0, one.pages.get_cloned(b) ?? 0, places, a, b) })
+        out.push(.{
+            domain: domain.clone(), owner: one.owner, name: one.name.clone()
+            kind: match one.owner { .Own => .Some("your site"), .Competitor => .Some("competitor"), .Other => kind_of(domain) }
+            answers: .{ n: one.by.len(), of: rows.len() }
+            engines: [EngineAnswers { engine: e, answers: .{ n: one.by.count({ b => b == e }), of: rows.count({ r => r.key.engine == e }) } } for e in engines]
+            pages: pages.slice(0, std.num.min(MOST_OF_A_SITE, pages.len()))
+        })
+    }
+    let order = alphabet([r.domain.clone() for r in out])
+    out.sort_by({ a, b => more_first(a.answers.n, b.answers.n, order, a.domain, b.domain) })
+    out
+}
+
+/// Where a competitor is named or cited and the business is neither, the questions that matter most first.
+pub fn gaps_of(run: Run, s: Setup) -> Vec<GapRow> needs { ground.text.Icu } {
+    let out = [GapRow { question: g.question_id.clone(), text: g.question_text.clone(), engine: g.engine, named: g.competitors_named.clone(), cited: g.competitors_cited.clone() } for g in competitor_gaps(run, s)]
+    let top = [q.id.clone() for q in s.questions if q.top]
+    out.sort_by({ a, b =>
+        let (x, y) = (if top.contains(a.question) { 0u64 } else { 1 }, if top.contains(b.question) { 0u64 } else { 1 })
+        if x != y { return x.cmp(y) }
+        let order = by_name(a.question, b.question)
+        if order != .Equal { order } else { place_of(a.engine).cmp(place_of(b.engine)) }
+    })
+    out
+}
+priv fn place_of(e: core.sources.Engine) -> u64 { for i in 0..ENGINES.len() { if ENGINES[i] == e { return i } } ; ENGINES.len() }
+
+/// In one or two sentences: the site of the business, and whoever is behind the most answers.
+pub fn says_sources(all: Vec<SourceRow>, of: u64, s: Setup) -> str {
+    if of == 0 { return "No answer counts yet." }
+    if all.is_empty() { return "The ${core.say.count(of, "answer names", "answers name")} no page that ${if of == 1 { "it rests" } else { "they rest" }} on." }
+    let (own, first): (Option<SourceRow>, Option<SourceRow>) = (.None, .None)
+    for r in all { if r.owner == .Own { own = .Some(r.clone()) } else if first is .None { first = .Some(r.clone()) } }
+    let out: Vec<str> = []
+    if own is .Some(r) { out.push("Your own site is behind ${r.answers.n} of ${core.say.count(of, "answer", "answers")}") }
+    else if s.brand.domain != "" { out.push("Your own site is behind none of ${core.say.count(of, "answer", "answers")}") }
+    if first is .Some(r) { out.push("${r.domain} is behind ${r.answers.n}${if out.is_empty() { " of ${core.say.count(of, "answer", "answers")}" } else { "" }}") }
+    "${std.text.join(out, ". ")}."
+}
+/// Every competitor was looked for in every answer that counts, so an answer without a name has none.
+pub fn is_searched_for_all(run: Run, s: Setup) -> bool needs { ground.text.Icu } {
+    let (aside, names) = (asides(s), [c.name.clone() for c in s.competitors])
+    [r.clone() for r in run.first_answers() if aside.of(run.questions.lookup(r.key.question) ?? "") is .None].all({ r => r.answer.was_sought_for_all(names) && r.answer.says_sources() })
+}
+/// "12 answers to 9 questions name or cite a competitor and not you." Answers and questions are two numbers. `is_known`:
+/// see [[is_searched_for_all]].
+pub fn says_gaps(all: Vec<GapRow>, is_known: bool = true) -> str {
+    if all.is_empty() && !is_known { return "Nobody looked for every competitor in these answers, so it is not known which of them name one without you." }
+    if all.is_empty() { return "No answer names or cites a competitor without you." }
+    let questions = once([g.question.clone() for g in all]).len()
+    "${core.say.count(all.len(), "answer", "answers")} to ${core.say.count(questions, "question", "questions")} ${if all.len() == 1 { "names or cites" } else { "name or cite" }} a competitor and not you."
+}

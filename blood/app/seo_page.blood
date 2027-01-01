@@ -17,7 +17,7 @@ pub fn search_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side:
         if has_sections {
             bar(s, mut v, has_side) { mut v =>
                 let stops = if s.seo is .Some(now) { now.stops() + now.regressions.len() } else { 0 }
-                let local_badge = if s.seo is .Some(now) && now.local is .Some(g) { local_solv_text(g.top3_percent) } else { "" }
+                let local_badge = if s.seo is .Some(now) && now.local is .Some(g) && g.top3_percent is .Some(share) { local_solv_text(share) } else { "" }
                 sections(mut v, s.look, [Section {
                     name: name.clone()
                     to: if to.is_empty() { "/seo" } else { "/seo/$to" }
@@ -117,7 +117,7 @@ priv fn searches_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
     if now.checking is .None { seo_next(s, mut v, now, room - 38.0) }
     where_you_come_up(s, mut v, now, room)
     if now.near.len() > 0 { almost_there(s, mut v, now, room) }
-    if now.opportunities.len() > 0 { search_opportunities(s, mut v, now, room) }
+    if now.opportunities.len() > 0 || now.opportunity_notes.len() > 0 { search_opportunities(s, mut v, now, room) }
     if now.cannibal.len() > 0 { keyword_cannibal(s, mut v, now, room) }
     found_for(s, mut v, now, room)
     worth_going_after(s, mut v, now, room)
@@ -161,6 +161,7 @@ priv fn search_opportunities(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32
         many_rows(s, mut v, "seo-opportunities", now.opportunities.len(), FIRST, TWO_LINES) { mut v, i =>
             an_opportunity(mut v, look, now.opportunities[i], i, room)
         }
+        for i in 0..std.num.min(now.opportunity_notes.len(), 8) { paragraph(mut v, "note-$i", ended(now.opportunity_notes[i]), look.ink_3) }
     }
 }
 
@@ -173,7 +174,7 @@ priv fn an_opportunity(mut v: ui.View<Msg>, look: Look, one: SeoOpportunityRow, 
     let label = if !one.query.trim().is_empty() { one.query.trim().clone() } else { path_of(one.url) }
     let pos_text = if std.f64.is_finite(one.position) && one.position > 0.0 { "Pos ${std.text.fmt_f64_fixed(std.f64.min(one.position, 999.9), 1)}" } else { "Pos --" }
     let meta: Vec<str> = [pos_text, "${much(one.impressions)} impr"]
-    if std.f64.is_finite(one.business_value) && one.business_value > 0.0 { meta.push("Value ${much(one.business_value)}") }
+    if !one.business_say.trim().is_empty() { meta.push(capital(one.business_say.trim())) } else if one.business_value is .Some(value) && std.f64.is_finite(value) && value > 0.0 { meta.push("Value ${much(value)}") }
     let path = path_of(one.url)
     if !path.is_empty() && path != label { meta.push(path) }
     let note = std.text.join(meta, " · ")
@@ -425,6 +426,7 @@ priv fn worth_going_after(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
                 }
             }
         }
+        for i in 0..std.num.min(now.idea_notes.len(), 3) { paragraph(mut v, "note-$i", ended(now.idea_notes[i]), look.ink_3) }
         if now.prices.ideas.can { line_to_send(s, mut v, Typing { what: IDEAS_FIELD, hint: "Such as coffee beans" }, "Find", false) }
         flow(mut v, "price", now.prices.ideas.bits(look), room, 13.0, LINE)
     }

@@ -33,13 +33,16 @@ pub struct LlmsTxt {
     pub malformed: bool = false
 }
 
+/// A file about the site that did not answer, so nobody knows what is in it. `file`: "robots.txt", "sitemap" or "llms.txt".
+pub struct Unread { pub file: str, pub address: str, pub status: u16, pub why: str }
+
 pub struct Walk {
     /// Where it began, after the site sent it on.
     pub start: str
     pub seen: Vec<Seen>
-    /// `.None` when the site has no robots.txt.
+    /// `.None` when the site has no robots.txt, and when it did not answer. Then it stands in `unread`.
     pub robots: Option<core.site.rules.Robots>
-    /// What the sitemap lists. `.None` when there is none.
+    /// What the sitemap lists. `.None` when there is none, and when it did not answer. Then it stands in `unread`.
     pub listed: Option<Vec<str>>
     /// Pages the site has and this did not read, because robots.txt closes them.
     pub closed: Vec<str>
@@ -47,7 +50,10 @@ pub struct Walk {
     pub stopped: Option<str>
     /// Site-level `/llms.txt` check result when inspected.
     pub llms_txt: Option<LlmsTxt> = .None
+    /// The files that are neither read nor missing.
+    pub unread: Vec<Unread> = []
 }
+pub fn Walk.did_not_read(w: Walk, file: str) -> bool { w.unread.any({ u => u.file == file }) }
 
 pub bundle Reads = { core.site.visit.Web, ground.cmem.CMemory, ground.hash.CommonCrypto }
 
@@ -77,52 +83,71 @@ priv struct Way {
 pub fn walk(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |u64, u64|) -> Walk needs { Reads } { walk_reading(start, most, mut visitor, told, { _ => }) }
 /// `reads` sees each answer as it came, for whoever wants more of a page than a [[core.site.page.Page]] keeps.
 pub fn walk_reading(start: str, most: u64, mut visitor: core.site.visit.Visitor, told: |u64, u64|, reads: |core.site.visit.Visit|) -> Walk needs { Reads } {
-    let robots = robots_of(start, mut visitor)
+    let (robots, unread) = read_robots(start, mut visitor)
     let w = Way {
         start: start.clone(), most, robots: robots.clone(), seen: [], clicks: std.BTreeMap.new()
         crawled: std.BTreeSet.new(), seen_keys: std.BTreeSet.new(), link_keys: std.BTreeSet.new()
         sitemap_keys: std.BTreeSet.new(), pending_sitemap: 0, link_queue: [], link_at: 0
         sitemap_queue: [], sitemap_at: 0, closed: std.BTreeSet.new(), home: start.clone()
     }
-    if !w.lets(start) { return Walk { start: start.clone(), seen: [], robots, listed: .None, closed: [start.clone()], stopped: .None } }
+    if !w.lets(start) { return Walk { start: start.clone(), seen: [], robots, listed: .None, closed: [start.clone()], stopped: .None, unread } }
     w.add_link(start, .Some(0))
     // Read the entry page (following any same-site start redirect) before fetching sitemaps or fanning out.
     w.read_home(mut visitor, told, reads)
     let is_there = w.seen.view_of().any({ s => s.address == w.home && s.status == 200 && !s.refused })
     // Without the first page there is no site to speak of, and the sitemap would only hide that.
-    if !is_there { return Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed: .None, closed: [], stopped: visitor.stopped() } }
+    if !is_there { return Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed: .None, closed: [], stopped: visitor.stopped(), unread } }
 
     // Discover sitemaps before exhausting budget on link traps so remaining_budget <= pending_sitemap can trigger.
     let named: Vec<str> = if robots is .Some(r) { [s.clone() for s in r.sitemaps if core.site.address.same_site(s, w.home)] } else { [] }
-    let listed = sitemaps(named, w.home, mut visitor)
-    if listed is .None && core.site.address.read(w.home) is .Some(u) { listed = sitemaps(["${core.site.address.origin(u)}/sitemap.xml"], w.home, mut visitor) }
+    let cut: Option<str> = .None
+    let listed = sitemaps(named, w.home, mut visitor, mut unread, mut cut)
+    if listed is .None && core.site.address.read(w.home) is .Some(u) {
+        let usual = "${core.site.address.origin(u)}/sitemap.xml"
+        if !named.contains(usual) { listed = sitemaps([usual], w.home, mut visitor, mut unread, mut cut) }
+    }
     if listed is .Some(all) { for a in all { w.add_sitemap(a) } }
 
     w.read_frontier(mut visitor, told, reads)
-    let llms: Option<LlmsTxt> = if visitor.stopped() is .None { .Some(llms_txt_of(w.home, mut visitor)) } else { .None }
+    let llms: Option<LlmsTxt> = if visitor.stopped() is .None { .Some(read_llms(w.home, mut visitor, mut unread)) } else { .None }
     let left = w.remaining_pending()
     let stopped = visitor.stopped()
     if stopped is .None && left > 0 { stopped = .Some("It read ${w.seen.len()} addresses, and $left more were waiting") }
-    Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed, closed: w.closed.to_vec_cloned(), stopped, llms_txt: llms }
+    if visitor.stopped() is .None && cut is .Some(why) { stopped = .Some(if stopped is .Some(first) { "$first. $why" } else { why.clone() }) }
+    Walk { start: w.home.clone(), seen: w.seen.clone(), robots, listed, closed: w.closed.to_vec_cloned(), stopped, llms_txt: llms, unread }
 }
 
 /// Whether its robots.txt lets Google open this address.
 pub fn Walk.lets_google(w: Walk, address: str) -> bool { if w.robots is .Some(r) { r.lets("googlebot", address) } else { true } }
 
 /// The rules of the site that `address` is on. A page in the place of the file is none.
-pub fn robots_of(address: str, mut visitor: core.site.visit.Visitor) -> Option<core.site.rules.Robots> needs { core.site.visit.Web } {
-    let .Some(u) = core.site.address.read(address) else { return .None }
+pub fn robots_of(address: str, mut visitor: core.site.visit.Visitor) -> Option<core.site.rules.Robots> needs { core.site.visit.Web } { read_robots(address, mut visitor).0 }
+/// The same, and with it that the file did not answer.
+priv fn read_robots(address: str, mut visitor: core.site.visit.Visitor) -> (Option<core.site.rules.Robots>, Vec<Unread>) needs { core.site.visit.Web } {
+    let .Some(u) = core.site.address.read(address) else { return (.None, []) }
     let file = visitor.visit("${core.site.address.origin(u)}/robots.txt")
     if file.moved_to is .Some(to) && core.site.address.same_site(to, address) { file = visitor.visit(to) }
-    if file.status != 200 || ground.text.trim(file.body).starts_with("<") { .None } else { .Some(core.site.rules.robots(file.body, address)) }
+    if not_read("robots.txt", "robots.txt", file) is .Some(no) { return (.None, [no]) }
+    (if file.status != 200 || ground.text.trim(file.body).starts_with("<") { .None } else { .Some(core.site.rules.robots(file.body, address)) }, [])
+}
+
+/// Only 404 and 410 say that a file is not there. After anything else nobody knows.
+priv fn not_read(file: str, name: str, got: core.site.visit.Visit) -> Option<Unread> {
+    if !got.refused && got.status is 200 | 404 | 410 { return .None }
+    let how = if got.status == 0 { ". ${got.say.clone() ?? "It did not answer"}" } else if got.status == 200 { ". The site wants to see a browser" } else if got.moved_to is .Some(_) { ". It sends people on to another address" } else { " (${got.status})" }
+    // Google takes an error of the server, and "too many", for a closed site. Other refusals it takes for no rules.
+    let and_then = if file == "robots.txt" && (got.status == 0 || got.status == 429 || got.status >= 500) { ". Google may stop crawling a site whose robots.txt does not answer" } else { "" }
+    .Some(Unread { file: file.clone(), address: got.address.clone(), status: got.status, why: "We could not read $name$how$and_then" })
 }
 
 /// Inspects `/llms.txt` at the origin of `address`: healthy iff HTTP 200 with non-empty `text/plain` or markdown body.
-pub fn llms_txt_of(address: str, mut visitor: core.site.visit.Visitor) -> LlmsTxt needs { core.site.visit.Web } {
+pub fn llms_txt_of(address: str, mut visitor: core.site.visit.Visitor) -> LlmsTxt needs { core.site.visit.Web } { let unread: Vec<Unread> = []; read_llms(address, mut visitor, mut unread) }
+priv fn read_llms(address: str, mut visitor: core.site.visit.Visitor, mut unread: Vec<Unread>) -> LlmsTxt needs { core.site.visit.Web } {
     let .Some(u) = core.site.address.read(address) else { return LlmsTxt { address: address.clone() } }
     let target = "${core.site.address.origin(u)}/llms.txt"
     let got = visitor.visit(target)
     if got.moved_to is .Some(to) && core.site.address.same_site(to, address) { got = visitor.visit(to) }
+    if not_read("llms.txt", "llms.txt", got) is .Some(no) { unread.push(no) }
     let raw_ct = got.header("content-type")
     let ct = std.text.ascii_lower_str(raw_ct)
     let trimmed = ground.text.trim(got.body)
@@ -268,22 +293,33 @@ priv fn Way.remaining_pending(w: Way) -> u64 {
     count
 }
 
-/// Every page the sitemaps in `first` list, and the ones those name. `.None` when none of them is a sitemap.
-priv fn sitemaps(first: Vec<str>, site: str, mut visitor: core.site.visit.Visitor) -> Option<Vec<str>> needs { core.site.visit.Web } {
+/// Every page the sitemaps in `first` list, and the ones those name. `.None` when none of them is a sitemap. `unread` gets
+/// each part that did not answer, and `cut` why not all of it was read.
+priv fn sitemaps(first: Vec<str>, site: str, mut visitor: core.site.visit.Visitor, mut unread: Vec<Unread>, mut cut: Option<str>) -> Option<Vec<str>> needs { core.site.visit.Web } {
     let waiting = first.clone()
     let listed: Vec<str> = []
     let listed_seen: std.BTreeSet<str> = std.BTreeSet.new()
     let found = false
+    let is_full = false
     let i: u64 = 0
-    while i < waiting.len() && i < MOST_SITEMAPS && listed.len() < MOST_LISTED && visitor.stopped() is .None {
+    while i < waiting.len() && i < MOST_SITEMAPS && !is_full && visitor.stopped() is .None {
         let got = visitor.visit(waiting[i])
         i += 1
         if got.moved_to is .Some(to) && core.site.address.same_site(to, site) { got = visitor.visit(to) }
+        if not_read("sitemap", if i <= first.len() { "your sitemap" } else { "a part of your sitemap" }, got) is .Some(no) { unread.push(no); continue }
         if got.status != 200 { continue }
-        let .Some(map) = core.site.rules.sitemap(got.body, got.address, MOST_LISTED) else { continue }
+        let .Some(map) = core.site.rules.sitemap(got.body, got.address, MOST_LISTED + 1) else { continue }
         found = true
-        for page in map.pages { if listed.len() < MOST_LISTED && core.site.address.same_site(page, site) && core.site.address.is_page(page) && listed_seen.insert(page.clone()) { listed.push(page.clone()) } }
+        for page in map.pages {
+            if !core.site.address.same_site(page, site) || !core.site.address.is_page(page) || listed_seen.contains(page) { continue }
+            if listed.len() == MOST_LISTED { is_full = true; break }
+            let _new = listed_seen.insert(page.clone())
+            listed.push(page.clone())
+        }
         for more in map.more { if core.site.address.same_site(more, site) && !waiting.contains(more) { waiting.push(more.clone()) } }
+    }
+    if visitor.stopped() is .None && (is_full || i < waiting.len()) {
+        cut = .Some(if is_full { "Your sitemap lists more than $MOST_LISTED addresses, and the rest was not looked at" } else { "Your sitemap has ${waiting.len()} files, and only the first $MOST_SITEMAPS were opened" })
     }
     if found { .Some(listed) } else { .None }
 }

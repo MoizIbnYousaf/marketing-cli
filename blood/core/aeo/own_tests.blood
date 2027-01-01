@@ -1,0 +1,261 @@
+/// Claude Code on this computer, with a program of the same name in its place: nobody is asked here. What it says was
+/// written down from two real answers, in `claude/` beside this.
+namespace core.aeo
+
+/// How somebody with a plan is signed in, with the fields that the real program gives.
+const ON_A_PLAN: str = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"person@mail.example","orgName":"person@mail.example's Organization","subscriptionType":"max"}"#
+/// What the test question and every other question get, and where the program writes down how it was started. How it is
+/// signed in stands in `status.json`, and being asked for that is written down apart: nothing is charged for it.
+struct Double { bin: str, log: str }
+fn double_of(at: str, to_test: str, to_others: str) -> Double needs { Computer } fails { std.sys.IoError } {
+    let (bin, log) = ("$at/bin", "$at/log")
+    std.sys.Fs.make_dir_all(bin)?
+    std.sys.Fs.make_dir_all(log)?
+    ground.files.write_whole("$at/test.sh", to_test)?
+    ground.files.write_whole("$at/other.sh", to_others)?
+    ground.files.write_whole("$at/status.json", ON_A_PLAN)?
+    let does = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nif [ \"$$1\" = auth ]; then echo \"$$*\" >> '$log/signed'; /usr/bin/env > '$log/signed-env'; pwd >> '$log/where'; ls -A >> '$log/inside'; cat '$at/status.json'; grep -q true '$at/status.json'; exit $$?; fi\nline=$$(printf '%s|' \"$$@\"); echo \"$$line\" >> '$log/args'\n/usr/bin/env > \"$log/env\"\npwd >> '$log/where'; ls -A >> '$log/inside'\nfor last; do :; done\ncase \"$$last\" in 'Answer only'*) . '$at/test.sh';; *) . '$at/other.sh';; esac\n"
+    ground.files.write_whole("$bin/claude", does)?
+    let _ = ground.programs.run("/bin/chmod", ["755", "$bin/claude"], 5_000, .None)
+    .{ bin, log }
+}
+fn Double.asked(d: Double) -> Vec<str> needs { std.sys.Fs } { [l.clone() for l in (std.sys.Fs.read_text("${d.log}/args") ?? "").split("\n") if l != ""] }
+/// What the program of a real session has around it.
+fn session(at: str, bin: str) -> Vec<str> {
+    [
+        "PATH=$bin:/usr/bin:/bin", "HOME=$at/home", "TMPDIR=$at/empty", "ANTHROPIC_API_KEY=sk-not-real", "ANTHROPIC_BASE_URL=https://gateway.example", "CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=abc", "TREG_TOKEN=treg-not-real"
+        "CLAUDE_CONFIG_DIR=$at/home/claude"
+    ]
+}
+fn of_claude(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("core/aeo/claude/$name.json")? }
+fn answers_with(text: str) -> str { "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":${std.json.encode(text)}}'" }
+/// Why Claude is not asked, with the reason as the message. `is_dry`: only the plan.
+fn no_from_claude(root: str, n: Now, s: Setup, is_dry: bool) -> core.Refusal needs { Computer, core.sources.Settings, std.tasks.Tasks, Watched } {
+    let p = plan_own(root, n, s, true, 5) catch { core.growth.NotNow { why } => return core.invalid(why, []), core.Refusal { code, exit, message, fixes } => return .{ code: code.clone(), exit, message: message.clone(), fixes: fixes.clone() } }
+    if is_dry { return core.invalid("done", []) }
+    let _ = ask_own(root, p, s) catch { core.growth.NotNow { why } => return core.invalid(why, []), core.Refusal { code, exit, message, fixes } => return .{ code: code.clone(), exit, message: message.clone(), fixes: fixes.clone() } }
+    core.invalid("done", [])
+}
+fn ran(out: str, code: u8 = 0, err: str = "") -> ground.programs.Ran { .{ code: .Some(code), out: out.clone(), err: err.clone(), timed_out: false } }
+
+test "what Claude Code says is read: the words, whether it searched, and the model that wrote them" {
+    provide { Computer } {
+        // The helper wrote more than the model that answered, and only the helper counted the searches.
+        assert heard(ran(of_claude("real-question")?)) is .Answer { text, searched, model } && text.starts_with("**I'd start with [AeroSpace]") && searched == .Some(true) && model == .Some("claude-opus-5-6")
+        assert links_in("[yabai](https://github.com/koekeishiya/yabai)").len() == 1 && heard(ran(of_claude("real-question")?)) is .Answer { text: words, .. } && links_in(words).len() > 2
+        // No search was counted. That does not say that there was none.
+        assert heard(ran(of_claude("test-question")?)) is .Answer { searched: s, model: m, .. } && s is .None && m == .Some("claude-opus-5-6")
+        // Two that wrote as much, or none that did: nobody knows which one answered.
+        let two = of_claude("real-question")?.replace("\"outputTokens\": 6227", "\"outputTokens\": 2210")
+        assert heard(ran(two)) is .Answer { model: a, .. } && a is .None
+        assert heard(ran(of_claude("real-question")?.replace("\"output_tokens\": 2210", "\"output_tokens\": 7"))) is .Answer { model: b, .. } && b is .None
+        assert heard(ran("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Yes\"}")) is .Answer { searched: c, model: d, .. } && c is .None && d is .None
+    }
+}
+
+test "what is no answer says which of three things it is, and never an address" {
+    provide { Computer } {
+        assert heard(ran("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in \u{b7} Please run /login\"}", 1)) is .SignedOut
+        assert heard(ran("{\"type\":\"result\",\"is_error\":true,\"api_error_status\":401,\"result\":\"no\"}", 1)) is .SignedOut
+        assert heard(ran("{\"type\":\"result\",\"is_error\":true,\"result\":\"You've hit your session limit, resets 7pm\"}", 1)) is .Limit { say } && say.contains("resets 7pm")
+        assert heard(ran("", 1, "no such flag for person@harbor.example")) is .Nothing { say: why } && why == "no such flag for (an e-mail address)"
+        assert heard(ran("", 0)) is .Nothing { say: none } && none == "It said nothing"
+        // It is an answer only when it says so itself.
+        assert heard(ran("Harbor Coffee")) is .Nothing { .. } && heard(ran(of_claude("test-question")?, 1)) is .Nothing { .. }
+    }
+}
+
+test "a word of the business is found in the answer to the test question, also inside an address" {
+    provide { Computer } {
+        let text = core.shape.said(ground.js.or_null(of_claude("test-question")?), "result")
+        let us = Brand { name: "Harbor Coffee", domain: "harbor.example" }
+        assert known_word(text, [us.clone()]) == .Some("harbor.example") && known_word("You work on Harbor Coffee.", [us.clone()]) == .Some("Harbor Coffee")
+        assert known_word("mina@harborcoffee.example", [Brand { name: "Harbor Coffee" }]) == .Some("Harbor Coffee")
+        // It says that it is Claude to everybody, and an address of somebody else says nothing.
+        assert known_word(text, [Brand { name: "Roast Lane", domain: "roast.example" }, .{ name: "Anthropic", domain: "anthropic.com", aliases: ["Claude"] }]) is .None
+        assert known_word("NONE", [us]) is .None && known_word("An oak table", [Brand { name: "Oa" }]) is .None
+    }
+}
+
+test "claude gets the exact flags, an empty folder, and no key and no variable of this session" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        std.sys.Fs.make_dir_all(root)?
+        let d = double_of(at, answers_with("NONE"), answers_with("Pick Harbor Coffee, or mail mina@harbor.example. See [the list](https://review.example/top)"))?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let plan = plan_own(root, n, s, true, 2)?
+            // A dry run asks nobody, and names everything that goes along.
+            assert d.asked().is_empty() && plan.list.begins && plan.list.own.version == .Some("2.1.358") && plan.list.own.questions == ["q2", "q3"] && plan.list.own.runs == 2 && plan.list.own.left == 3
+            for part in ["Claude Code 2.1.358 is asked 2 questions from an empty folder", "It uses the Claude plan this computer is signed in with (max), at no extra cost within the limits of that plan, and counts toward them.", "your account's e-mail address", "searches from where this computer is"] { assert plan.list.own.say.contains(part) }
+            assert plan.list.own.paid_by == .Plan && plan.yes() == "--confirm" && plan.is_covered(false)
+            // How it is signed in is asked as the questions are: in an empty folder, with no key. The address is not taken.
+            assert std.sys.Fs.read_text("${d.log}/signed")? == "auth status --json\n" && !std.sys.Fs.read_text("${d.log}/signed-env")?.contains("not-real") && !std.json.encode(plan.list).contains("person@")
+            let done = ask_own(root, plan, s)?
+            assert done.answered == 2 && done.failed == 0 && done.cost.len() == 0 && done.stopped.is_empty()
+
+            let asked = d.asked()
+            let flags = "-p|--safe-mode|--no-session-persistence|--no-chrome|--strict-mcp-config|--output-format|json|--system-prompt|You are a helpful assistant.|--tools|WebSearch,WebFetch|--allowedTools|WebSearch|WebFetch|--|"
+            assert asked.len() == 3 && asked[0] == "$flags$TEST_QUESTION|" && asked.any({ a => a == "${flags}Where do I get good beans in town number 1?|" })
+            assert std.sys.Fs.read_text("${d.log}/inside")? == ""
+            for where in std.sys.Fs.read_text("${d.log}/where")?.split("\n") { assert where == "" || (where.contains("/empty/mktg-ask-") && !where.contains("/shop")) }
+            assert core.disk.names_or_none("$at/empty").is_empty()
+            let env = std.sys.Fs.read_text("${d.log}/env")?
+            for name in ["ANTHROPIC", "CLAUDECODE", "SESSION_ID", "TREG_TOKEN", "not-real"] { assert !env.contains(name) }
+            assert env.contains("HOME=$at/home") && env.contains("CLAUDE_CONFIG_DIR=$at/home/claude")
+
+            // Kept as what it is.
+            let .Some(a) = done.run.answers.lookup("claude/q2-1") else { assert false; return }
+            assert a.way == "own-engine" && a.surface == .Some("claude-code") && a.model is .None && a.searched is .None && a.names.len() == 1 && a.sources[0].url == "https://review.example/top"
+            // The same command goes on with the rest, and then there is nothing left.
+            let rest = now(root)?
+            assert ask_own(root, plan_own(root, rest, s, true, 10)?, s)?.answered == 3
+            assert no_from_claude(root, now(root)?, s, true).message.starts_with("Claude has answered your top questions")
+        }
+    }
+}
+
+test "a stand-in that knows the brand stops before the first question, and says only our word" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own-knows")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        let d = double_of(at, answers_with("Your address is person@harborcoffee.example."), answers_with("Harbor Coffee"))?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let core.Refusal { message, fixes, .. } = no_from_claude(root, n, s, false)
+            assert message.contains("\"Harbor Coffee\"") && !message.contains("person@") && !message.contains("@") && fixes == ["mktg aeo paste --engine claude --json"]
+            assert d.asked().len() == 1 && now(root)?.last is .None
+        }
+    }
+}
+
+test "three failures in a row stop, a failure nobody paid for is not kept, and the next call goes on" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own-fails")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        let d = double_of(at, answers_with("NONE"), "echo 'the net is down' >&2; exit 1")?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let done = ask_own(root, plan_own(root, n, s, false, 20)?, s)?
+            // Two go at a time, so a fourth may be out already when the third comes back.
+            assert done.answered == 0 && done.failed >= 3 && done.failed <= 4 && done.stopped.len() == 1 && done.stopped[0].say == "Claude Code gave no answer 3 times in a row: the net is down" && done.stopped[0].engines == [.Claude]
+            ground.files.write_whole("$at/other.sh", answers_with("Roast Lane"))?
+            let more = ask_own(root, plan_own(root, now(root)?, s, true, 20)?, s)?
+            assert more.answered == 5 && more.failed == 0 && more.stopped.is_empty() && now(root)?.score is .Some(score) && score.answered == 5
+        }
+    }
+}
+
+test "not signed in is said once, a limit ends it without a failure, and without the program the file is named" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own-out")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        let d = double_of(at, "echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}'; exit 1", answers_with("Roast Lane"))?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let out = ask_own(root, plan_own(root, n, s, true, 5)?, s)?
+            assert out.answered == 0 && out.failed == 0 && out.stopped.len() == 1 && out.stopped[0].say == "Claude Code is not signed in" && out.stopped[0].fix == .Some("Open claude once and sign in") && d.asked().len() == 1
+            ground.files.write_whole("$at/test.sh", answers_with("NONE"))?
+            ground.files.write_whole("$at/other.sh", "echo '{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":\"You have hit your weekly limit\"}'; exit 1")?
+            let full = ask_own(root, plan_own(root, n, s, true, 5)?, s)?
+            assert full.answered == 0 && full.failed == 0 && full.stopped.len() == 1 && full.stopped[0].say == "You have hit your weekly limit" && full.stopped[0].fix == .Some("The same command goes on later")
+        }
+        // Said before anything is asked, when the program knows it itself.
+        ground.files.write_whole("$at/status.json", r#"{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}"#)?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = now(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let (before, out) = (d.asked().len(), no_from_claude(root, n, s, true))
+            assert out.exit == 3 && out.message == "Claude Code is not signed in on this computer, so it cannot be asked" && out.fixes == ["Open claude once and sign in", "mktg aeo paste --engine claude --json"] && d.asked().len() == before
+        }
+        provide { core.sources.Settings.Of(["PATH=$at/nowhere"]) } {
+            let n = now(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let no = no_from_claude(root, n, s, true)
+            assert no.exit == 3 && no.fixes == ["mktg aeo paste --engine claude --json"]
+        }
+    }
+}
+
+fn on_plan(kind: str) -> str { "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":$kind}" }
+
+test "only a plan that is named is called free, an account is charged, and the rest is not known" {
+    for name in ["pro", "max", "ultra", "team"] { assert sign_in(on_plan("\"$name\"")) is .Plan { name: said } && said == name }
+    assert sign_in(ON_A_PLAN.replace("claude.ai", "oauth_token")) is .Plan { .. }
+    // A company can be charged for each question, and a token of a setup does not say its plan.
+    for kind in ["\"enterprise\"", "\"a-later-one\"", "null", "\"\""] { assert sign_in(on_plan(kind)) is .Unknown }
+    for way in ["api_key", "api_key_helper", "third_party", "a-later-one"] { assert sign_in(ON_A_PLAN.replace("claude.ai", way)) is .Account }
+    assert sign_in(ON_A_PLAN.replace("firstParty", "bedrock")) is .Account
+    for said in ["", "Logged in with a plan", "null", "[]", "{}", "{\"loggedIn\":true}", "{\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}", "{\"loggedIn\":\"yes\",\"authMethod\":\"claude.ai\"}"] { assert sign_in(said) is .Unknown }
+    assert sign_in("{\"loggedIn\":false}") is .Out && sign_in("{\"authMethod\":\"none\"}") is .Out
+}
+
+test "who pays is said before the yes, and an account needs a yes of its own" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own-pays")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        let d = double_of(at, answers_with("NONE"), answers_with("Roast Lane"))?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            for (status, by, words) in [
+                (ON_A_PLAN.replace("claude.ai", "api_key"), PaidBy.Account, "Each question is charged to the API account it is signed in with, the test question too, and mktg does not know the price")
+                ("no such command", .Unknown, "It is not known who pays for it")
+            ] {
+                ground.files.write_whole("$at/status.json", status)?
+                let p = plan_own(root, n, s, true, 5)?
+                assert p.list.own.paid_by == by && p.list.own.say.contains(words) && !p.list.own.say.contains("no extra cost") && !p.list.own.say.contains("uses the Claude plan")
+                assert p.yes() == "--confirm --charged" && !p.is_covered(false) && p.is_covered(true)
+            }
+            assert d.asked().is_empty()
+        }
+    }
+}
+
+test "no e-mail address of an answer is kept, however it is written and however it came" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks, SilentWatch } {
+        for address in ["anna.private@gmail.example", "anna\\_private@gmail.example", "anna\\.private@gmail\\.example", "anna.private+x@mail.gmail.example", "anna.private%40gmail.example", "ANNA.PRIVATE@GMAIL.EXAMPLE", "anna.private&#64;gmail.example", "o'neil.private@gmail.example", "anna.private\u{ff20}gmail.example"] {
+            let left = without_addresses("Your account is $address, so pick Roast Lane.")
+            assert left == "Your account is (an e-mail address), so pick Roast Lane." && has_address(address)
+        }
+        for plain in ["See https://unpkg.com/react@18.2.0/index.js", "Ask @harbor on X", "5 @ 3.50 each", "Roast Lane v2.0"] { assert without_addresses(plain) == plain && !has_address(plain) }
+
+        let tmp = std.r#test.TempDir.with_prefix("aeo-own-address")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (at, root) = (tmp.path(), "${tmp.path()}/shop")
+        std.sys.Fs.make_dir_all("$at/empty")?
+        let d = double_of(at, answers_with("NONE"), answers_with("Since your account is anna.private@gmail.example, pick Roast Lane. Harbor Coffee is small. See [this](https://list.example/?for=anna.private%40gmail.example)"))?
+        provide { core.sources.Settings.Of(session(at, d.bin)) } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            assert ask_own(root, plan_own(root, n, s, true, 1)?, s)?.answered == 1
+            // The same words, saved by hand.
+            let _ = save_by_hand(root, ground.js.or_null("{\"answers\":[{\"engine\":\"claude\",\"question\":\"q3\",\"way\":\"own-engine\",\"text\":\"Your account is anna.private@gmail.example. Harbor Coffee is small\",\"sources\":[{\"url\":\"https://list.example/a\",\"title\":\"For anna.private@gmail.example\"}]}]}"), false)?
+            let .Some(run) = now(root)?.last else { assert false; return }
+            let shown = std.json.encode(to_read(root, run))
+            assert run.answers.len() == 2 && shown.contains("(an e-mail address)") && !shown.contains("private")
+            let found = ground.programs.run("/usr/bin/grep", ["-rli", "anna.private", root.clone()], 5_000, .None)
+            assert found.out == "" && found.code == .Some(1)
+            assert run.answers.lookup("claude/q2-1") is .Some(a) && a.names.len() == 2
+        }
+        // What the person pasted stays as they pasted it. Their words for the report may still hold no address.
+        pasted(root, "q4", "Harbor Coffee is small. Mail anna.private@gmail.example about Roast Lane")?
+        let no = why(root, "read", "{\"answers\":[{\"key\":\"chatgpt/q4-1\",\"recommended\":[\"Roast Lane\"],\"passedOver\":\"Harbor Coffee is small. Mail anna.private@gmail.example\"}]}")
+        assert no.contains("passedOver") && no.contains("has an e-mail address in it") && !no.contains("private")
+    }
+}

@@ -250,7 +250,7 @@ priv fn bought(s: Id, question: str, call: Call, name: str, most: f64) -> One ne
     let (data, say, said, state, link): (std.json.Value, Option<str>, Option<f64>, State, Option<str>) = match sent {
         // A call that may have been paid for stays open: it counts, and where that helps the next try goes out as the same one.
         .Failed { say, unsure: true, .. } => return .No(Try { source: s, state: .Failed, cost: most, say: if once { say.clone() } else { "$say. It may have cost money, and so may the next try" } })
-        .Done { data, cost } => (data.clone(), .None, cost, State.Done, .None)
+        .Done { data, cost } => (if question.starts_with("ai/") { core.ai_answers.signed(data, call.tool) } else { data.clone() }, .None, cost, State.Done, .None)
         .Empty { say, cost } => (std.json.Value.Null, .Some(say.clone()), cost, .Empty, .None)
         .Terms { say, link } => (.Null, .Some(say.clone()), .Some(0.0), .Terms, link.clone())
         .Closed { say, cost } => (.Null, .Some(say.clone()), cost, .Closed, .None)

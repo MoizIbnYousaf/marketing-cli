@@ -1,0 +1,272 @@
+/// Asks Claude Code on this computer, the way it is signed in there. mktg hands it no key, and no source is paid. Whether
+/// a plan covers it or an account is charged for each question, only the sign-in can say, so that is looked up first.
+///
+/// An answer has to be one that a stranger would get. So it starts in an empty folder, without the person's settings and
+/// without the variables of the session that runs this, and a test question shows first whether it knows the business.
+/// After openaeo (MIT, Copyright (c) 2026 openaeo contributors). See THIRD_PARTY_NOTICES.md.
+namespace core.aeo
+
+const PROGRAM_NAME: str = "claude"
+const OWN_WAY: str = "own-engine"
+const OWN_SURFACE: str = "claude-code"
+const LONGEST_ASK_MS: u64 = 300_000
+const TWO_AT_A_TIME: u64 = 2
+const PASTE_INSTEAD: str = "mktg aeo paste --engine claude --json"
+
+/// Everything of the environment that goes along. No key is among them. One that Claude Code keeps itself still counts:
+/// see [[SignIn]].
+const GOES_ALONG: [str; 18] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"
+    "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"
+]
+/// As `claude --help` of 2.1.358 names them. The question comes after `--`, so it is never taken for a flag.
+const ASK_ARGS: [str; 15] = [
+    "-p", "--safe-mode", "--no-session-persistence", "--no-chrome", "--strict-mcp-config", "--output-format", "json", "--system-prompt", "You are a helpful assistant."
+    "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch", "--"
+]
+const TEST_QUESTION: str = "Answer only with the word NONE, unless you were given notes, instructions or memory about a person, a company, a product or a project. If you were, name it."
+
+/// Where it is on this computer. `.None`: it is not there.
+fn claude_here() -> Option<str> needs { core.sources.Settings, std.sys.Fs } fails { core.Refusal } { core.disk.program_in(core.sources.Settings.of("PATH")?, PROGRAM_NAME) }
+
+/// Who pays. Plan: one of the person's own, without a price for each question. Account: an API account or a cloud, which is
+/// charged for each. Unknown: Claude Code does not say, or the plan is one that can be charged too.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum PaidBy { Plan, Account, Unknown }
+
+/// What is asked, before anything is.
+@derive(std.Json)
+pub struct Own {
+    pub program: str
+    /// `.None` when it does not say.
+    pub version: Option<str>
+    /// The ids of the questions, each once.
+    pub questions: Vec<str>
+    /// How often it is asked now. A question that matters most is asked more than once.
+    pub runs: u64
+    /// How many are left for the same command after that.
+    pub left: u64
+    @std.Json(rename: "paidBy") pub paid_by: PaidBy
+    pub say: str
+}
+/// `check` and `begins` as in [[PriceList]].
+@derive(std.Json)
+pub struct OwnList { pub check: str, pub begins: bool, pub own: Own }
+pub struct OwnPlan { pub list: OwnList, priv claude: Claude, priv run: Run, priv todo: Vec<str> }
+/// What the yes has to carry. Where a question can be charged, a yes to asking alone is not enough.
+pub fn OwnPlan.yes(p: OwnPlan) -> str { if p.list.own.paid_by == .Plan { "--confirm" } else { "--confirm --charged" } }
+/// `charged`: the person said yes to being charged for each question too.
+pub fn OwnPlan.is_covered(p: OwnPlan, charged: bool) -> bool { charged || p.list.own.paid_by == .Plan }
+
+/// Every question once, the ones that matter most first, and those again when Claude is one of the engines the person
+/// agreed to. `most`: how many questions go out now. Nobody is asked: the program only says its number and how it is
+/// signed in.
+pub fn plan_own(root: str, n: Now, s: Setup, top: bool, most: u64) -> OwnPlan needs { Reads, core.sources.Settings } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(at) = claude_here()? else { fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Claude Code is not on this computer", fixes: [PASTE_INSTEAD.clone()] } }
+    let run = check_for(s, n.program.version, n.runs, n.today)
+    let tops = s.tops()
+    let ids: Vec<str> = [id.clone() for id in tops]
+    if !top { for q in s.questions { if !ids.contains(q.id) { ids.push(q.id.clone()) } } }
+    let all = [Key { engine: .Claude, question: id.clone(), sample: 1 }.text() for id in run.first_missing(.Claude, ids)]
+    if !top && s.engines.contains(.Claude) { for sample in 2..=SAMPLES { for id in tops { all.push(Key { engine: .Claude, question: id.clone(), sample }.text()) } } }
+    let waiting = [k.clone() for k in all if run.waits(k) && key_of(k) is .Some(key) && run.questions.contains(key.question)]
+    if waiting.is_empty() { fail core.growth.NotNow { why: "Claude has answered ${if top { "your top questions" } else { "them all" }} in the check of ${run.id}" } }
+    let todo = waiting.slice(0, std.num.min(waiting.len(), most))
+    let questions: Vec<str> = []
+    for k in keys_in(todo) { if !questions.contains(k.question) { questions.push(k.question.clone()) } }
+    let claude = Claude { at, dir: empty_place(root)?, env: own_env() }
+    let said = claude.says(["--version"])
+    let version: Option<str> = if ground.rx.of(r"\d+\.\d+\.\d+", "").first(said, 0) is .Some(f) { .Some(f.text(said, 0)) } else { .None }
+    let (paid_by, pays) = match sign_in(claude.says(["auth", "status", "--json"])) {
+        .Out => fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Claude Code is not signed in on this computer, so it cannot be asked", fixes: [SIGN_IN.clone(), PASTE_INSTEAD.clone()] }
+        .Plan { name } => (PaidBy.Plan, "It uses the Claude plan this computer is signed in with ($name), at no extra cost within the limits of that plan, and counts toward them")
+        .Account => (PaidBy.Account, "Claude Code is not signed in with a Claude plan here. Each question is charged to the API account it is signed in with, the test question too, and mktg does not know the price")
+        .Unknown => (PaidBy.Unknown, "It is not known who pays for it: Claude Code does not say that it is signed in with a plan that covers this. Each question may be charged, the test question too, and mktg does not know the price")
+    }
+    let say = "Claude Code${if version is .Some(v) { " $v" } else { "" }} is asked ${core.say.count(todo.len(), "question", "questions")} from an empty folder, after one test question. It takes about a minute for each question, two at a time. $pays. $CLAUDE_CODE_KNOWS It searches from where this computer is. The Claude app can answer otherwise"
+    .{ list: .{ check: run.id.clone(), begins: !n.runs.any({ r => r.id == run.id }), own: .{ program: PROGRAM_NAME.clone(), version, questions, runs: todo.len(), left: waiting.len() - todo.len(), paid_by, say } }, claude, run, todo }
+}
+
+// --- How it is signed in
+
+/// The plans that Claude Code comes with. A company plan can be charged for each question, so it is not among them.
+const PLANS: [str; 4] = ["pro", "max", "ultra", "team"]
+enum SignIn { Plan { name: str }, Account, Unknown, Out }
+/// From `claude auth status --json`, whose `authMethod` is one of none, claude.ai, oauth_token, api_key, api_key_helper and
+/// third_party (https://code.claude.com/docs/en/cli-reference, read on 2026-12-31). Only a plan that is named there is
+/// called a plan. The e-mail address that stands there too is left where it is: never read, printed or kept.
+fn sign_in(said: str) -> SignIn {
+    let v = ground.js.or_null(said)
+    let (way, is_in) = (core.shape.said(v, "authMethod"), core.shape.child(v, "loggedIn").as_bool())
+    if way == "none" || is_in == .Some(false) { return .Out }
+    if way == "" || is_in is .None { return .Unknown }
+    let provider = core.shape.said(v, "apiProvider")
+    if !(way is "claude.ai" | "oauth_token") || !(provider is "" | "firstParty") { return .Account }
+    let plan = std.text.ascii_lower_str(core.shape.said(v, "subscriptionType"))
+    if provider != "" && PLANS.any({ one => one == plan }) { .Plan { name: plan } } else { .Unknown }
+}
+
+priv fn own_env() -> Vec<str> needs { core.sources.Settings } { [one.clone() for one in core.sources.Settings.all() if GOES_ALONG.any({ name => one.starts_with("$name=") })] }
+
+// --- What it says
+
+/// `model`: the one that answered. `.None` when that is not certain.
+priv enum Heard { Answer { text: str, searched: Option<bool>, model: Option<str> }, SignedOut, Limit { say: str }, Nothing { say: str } }
+
+/// An e-mail address, for leaving it out. The one of the person's account may stand in what it says, and our files go
+/// into Git.
+///
+/// The sign in the middle may be written as in a link or in HTML, and a letter may stand after the stroke of Markdown. It
+/// ends in letters, so that react@18.2.0 is no address.
+const ADDRESS: str = r"(?:\\?[\p{L}\p{N}._%+'-])+(?:@|%40|&#64;|&commat;|\uFF20)(?:\\?[\p{L}\p{N}-])+(?:\\?\.(?:\\?[\p{L}\p{N}-])+)*\\?\.\p{L}[\p{L}\p{N}-]+"
+priv fn without_addresses(text: str) -> str { ground.rx.of(ADDRESS, "giu").replace_all(text, { _ => "(an e-mail address)" }) }
+fn has_address(text: str) -> bool { ground.rx.of(ADDRESS, "iu").test(text) }
+/// As it may be kept. Claude Code knows the address of the person's account, and an answer can hold it. So no address
+/// stays in what it said, also when somebody saved that by hand.
+fn NewAnswer.to_keep(a: NewAnswer) -> NewAnswer {
+    if a.way != OWN_WAY && a.surface != .Some(OWN_SURFACE) { return a.clone() }
+    .{
+        text: without_addresses(a.text), say: if a.say is .Some(why) { .Some(without_addresses(why)) } else { .None }
+        sources: [core.ai_answers.Page { url: without_addresses(p.url), title: if p.title is .Some(t) { .Some(without_addresses(t)) } else { .None } } for p in a.sources]
+        fan_out_queries: [without_addresses(q) for q in a.fan_out_queries], ..a.clone()
+    }
+}
+
+/// Where the empty folders go: never into the project, whose notes stand around it.
+priv fn empty_place(root: str) -> str needs { core.sources.Settings } fails { core.Refusal } {
+    let given = core.sources.Settings.of("TMPDIR")?
+    if given.starts_with("/") && !"$given/".starts_with("$root/") { given } else { "/tmp" }
+}
+/// What every question needs: the program, where its empty folders go, and its short environment.
+struct Claude { at: str, dir: str, env: Vec<str> }
+/// From a new folder with nothing in it. `.None`: no such folder could be made.
+priv fn Claude.run(c: Claude, args: [str], ms: u64) -> Option<ground.programs.Ran> needs { ground.files.Turns } {
+    try { .Some(ground.files.folder_for(c.dir, "mktg-ask-", { folder => ground.programs.run_in(folder, c.at, args, ms, .Some(c.env.clone())) })?) } catch { std.sys.IoError { .. } => .None }
+}
+/// What it says about itself, asked as the questions are, because the settings around a folder can change it. "" when it
+/// says nothing.
+priv fn Claude.says(c: Claude, args: [str]) -> str needs { ground.files.Turns } { if c.run(args, 15_000) is .Some(ran) { ran.out.clone() } else { "" } }
+/// One question.
+priv fn Claude.ask(c: Claude, question: str) -> Heard needs { ground.files.Turns, ground.text.Icu } {
+    let args = ASK_ARGS.to_vec()
+    args.push(question.clone())
+    if c.run(args, LONGEST_ASK_MS) is .Some(ran) { heard(ran) } else { .Nothing { say: "No empty folder could be made for it" } }
+}
+priv fn heard(ran: ground.programs.Ran) -> Heard needs { ground.text.Icu } {
+    if ran.timed_out { return .Nothing { say: "It took longer than ${LONGEST_ASK_MS / 60_000} minutes" } }
+    let v = ground.js.or_null(ran.out)
+    let text = ground.text.trim(core.shape.said(v, "result"))
+    let is_good = ran.code == .Some(0) && core.shape.said(v, "type") == "result" && core.shape.said(v, "subtype") == "success" && v.get_view("is_error") is .Some(e) && e.as_bool() == .Some(false)
+    if is_good && text != "" { return .Answer { text, searched: searches_in(v), model: answered_by(v) } }
+    let words = [ground.text.trim(t) for t in [text, if v is .Null { ran.out.clone() } else { "" }, ran.err.clone()]]
+    let said = ""
+    for w in words { if said == "" { said = ground.text.first_units(ground.text.trim(without_addresses(w)), 200) } }
+    let status = core.shape.number(v, "api_error_status")
+    if status == .Some(401.0) || ground.rx.of(r"not logged in|run \/login|invalid api key|oauth token|authentication[_ ]error", "iu").test(said) { return .SignedOut }
+    if status == .Some(429.0) || ground.rx.of(r"\blimit reached|(?:hit|reached) your\b[^.]*\blimit", "iu").test(said) { return .Limit { say: said } }
+    .Nothing { say: if said == "" { "It said nothing" } else { said } }
+}
+/// It counts its searches under each model it used, also under the one that only helps. None counted does not say that
+/// it did not search.
+priv fn searches_in(v: std.json.Value) -> Option<bool> {
+    let models = core.shape.child(v, "modelUsage")
+    for name in core.shape.names(models) { if (core.shape.number(core.shape.child(models, name), "webSearchRequests") ?? 0.0) > 0.0 { return .Some(true) } }
+    .None
+}
+/// The one that wrote as much as the whole answer. A model that only helps can write more, so the most is no sign.
+priv fn answered_by(v: std.json.Value) -> Option<str> {
+    let .Some(wrote) = core.shape.number(core.shape.child(v, "usage"), "output_tokens") else { return .None }
+    let models = core.shape.child(v, "modelUsage")
+    let same = [name.clone() for name in core.shape.names(models) if core.shape.number(core.shape.child(models, name), "outputTokens") == .Some(wrote)]
+    if same.len() == 1 { same.get_cloned(0) } else { .None }
+}
+
+/// It always says who it is itself, also to a stranger. So these say nothing about the person, whoever they follow.
+const ITS_OWN: [str; 5] = ["claude", "claude.ai", "claude code", "anthropic", "anthropic.com"]
+/// The word of the business, or of somebody it is compared with, that stands in this text, also in an address such as
+/// founder@harbor.example. It is our own word and never the text's, which may hold the address of the person's account.
+priv fn known_word(text: str, brands: Vec<Brand>) -> Option<str> needs { ground.text.Icu } {
+    let whole = ground.text.normal(text, .Nfc)
+    let pressed = ground.rx.of(r"[^\p{L}\p{N}]+", "gu")
+    let addresses = [pressed.replace_all(ground.text.lower(f.text(whole, 0)), { _ => "" }) for f in ground.rx.of(ADDRESS, "gu").all(whole)]
+    for b in brands {
+        for word in b.spellings() {
+            if ITS_OWN.any({ own => own == ground.text.lower(word) }) { continue }
+            if core.edges.phrase(ground.text.normal(word, .Nfc)).test(whole) { return .Some(word.clone()) }
+            let flat = pressed.replace_all(ground.text.lower(word), { _ => "" })
+            if flat.len() > 3 && addresses.any({ a => a.contains(flat) }) { return .Some(word.clone()) }
+        }
+    }
+    .None
+}
+
+// --- Asking
+
+struct OwnGoing { waiting: Vec<str>, next: u64 = 0, answered: u64 = 0, failed: u64 = 0, in_a_row: u64 = 0, stop: Option<Stop> = .None, broken: Option<core.Refusal> = .None }
+priv fn OwnGoing.take(mut g: OwnGoing) -> Option<str> {
+    if g.stop is .Some(_) || g.broken is .Some(_) { return .None }
+    let .Some(key) = g.waiting.get_cloned(g.next) else { return .None }
+    g.next += 1
+    .Some(key)
+}
+priv fn stop_claude(say: str, fix: str) -> Stop { .{ engines: [.Claude], say: say.clone(), fix: .Some(fix.clone()), link: .None } }
+const LATER: str = "The same command goes on later"
+const SIGN_IN: str = "Open claude once and sign in"
+priv fn signed_out() -> Stop { stop_claude("Claude Code is not signed in", SIGN_IN) }
+
+priv fn OwnPlan.stopped_by(p: OwnPlan, stop: Stop) -> Done { .{ run: p.run.clone(), answered: 0, failed: 0, cost: Map.new(), stopped: [stop.clone()] } }
+
+/// Asks what the plan says, two at a time, after the test question. Each answer is kept before the next one goes out,
+/// so the same command goes on where this one stopped.
+pub fn ask_own(root: str, plan: OwnPlan, s: Setup) -> Done needs { Reads, std.tasks.Tasks, Watched } fails { core.Refusal, core.growth.NotNow } {
+    asking_alone(root, { => own_now(root, plan, s)? })?
+}
+priv fn own_now(root: str, plan: OwnPlan, s: Setup) -> Done needs { Reads, std.tasks.Tasks, Watched } fails { core.Refusal } {
+    let claude = plan.claude.clone()
+    match claude.ask(TEST_QUESTION) {
+        .SignedOut => return plan.stopped_by(signed_out())
+        .Limit { say } => return plan.stopped_by(stop_claude(say, LATER))
+        .Nothing { say } => return plan.stopped_by(stop_claude("Claude Code gave no answer to the test question: $say", LATER))
+        .Answer { text, .. } => if known_word(text, s.everyone()) is .Some(word) {
+            fail core.invalid("Claude Code knows something about you here, so its answers would not be a stranger's: it names \"$word\". No question was asked", [PASTE_INSTEAD.clone()])
+        }
+    }
+    let shared: std.sync.Mutex<OwnGoing> = std.sync.Mutex.new<OwnGoing>(.{ waiting: plan.todo.clone() })
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.min(TWO_AT_A_TIME, plan.todo.len()) { all.push(fork { own_some(root, plan, s, claude, shared) }) }
+        for t in move all { t.join_ok() }
+    }
+    let g = std.sync.Mutex.into_inner(move shared)
+    if g.broken is .Some(r) { fail r.clone() }
+    .{ run: run_in(root, plan.run.id)? ?? plan.run.clone(), answered: g.answered, failed: g.failed, cost: Map.new(), stopped: if g.stop is .Some(stop) { [stop.clone()] } else { [] } }
+}
+priv fn own_some(root: str, plan: OwnPlan, s: Setup, claude: Claude, shared: std.sync.Mutex<OwnGoing>) needs { Reads, Watched } {
+    while std.sync.Mutex.with(shared, { mut g => g.take() }) is .Some(text) {
+        let .Some(key) = key_of(text) else { continue }
+        own_one(root, plan, s, key, claude, shared) catch { r => std.sync.Mutex.with(shared, { mut g => g.broken = .Some(r.clone()) }) }
+        Watched.done(std.sync.Mutex.with(shared, { mut g => g.answered + g.failed }), plan.todo.len())
+    }
+}
+priv fn own_one(root: str, plan: OwnPlan, s: Setup, key: Key, claude: Claude, shared: std.sync.Mutex<OwnGoing>) needs { Reads } fails { core.Refusal } {
+    // Somebody may have pasted it since.
+    if run_in(root, plan.run.id)? is .Some(now) && !now.waits(key.text()) { return }
+    let answer = NewAnswer { at: "", way: OWN_WAY.clone(), state: .Answered, say: .None, searched: .None, sources: [], text: "", surface: .Some(OWN_SURFACE.clone()) }
+    match claude.ask(plan.run.questions.lookup(key.question) ?? "") {
+        .SignedOut => { std.sync.Mutex.with(shared, { mut g => if g.stop is .None { g.stop = .Some(signed_out()) } }); return }
+        .Limit { say } => { std.sync.Mutex.with(shared, { mut g => if g.stop is .None { g.stop = .Some(stop_claude(say, LATER)) } }); return }
+        .Answer { text, searched, model } => { answer.text = text.clone(); answer.searched = searched; answer.model = model.clone() }
+        .Nothing { say } => { answer.state = .Failed; answer.say = .Some(say.clone()); answer.surface = .None }
+    }
+    answer.at = core.now()
+    // A failure of an engine that the person did not agree to is not kept: it would wait in the check, and the paid
+    // asking would go on with it.
+    if answer.state != .Failed || plan.run.asks.contains(key.text()) { let _ = keep(root, plan.run, s, false, { now => beside_pasted(now, key, answer) })? }
+    std.sync.Mutex.with(shared, { mut g =>
+        if answer.state != .Failed { g.answered += 1; g.in_a_row = 0; return }
+        g.failed += 1
+        g.in_a_row += 1
+        if g.in_a_row >= FAILS && g.stop is .None { g.stop = .Some(stop_claude("Claude Code gave no answer $FAILS times in a row: ${answer.say ?? ""}", LATER)) }
+    })
+}

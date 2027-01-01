@@ -1,5 +1,10 @@
 /// When buyers ask AI, does it recommend this business? What `.aeo/` keeps about it, in files that the TypeScript
 /// program reads and writes too.
+///
+/// These files go into Git and are read by people on other versions. Never add a case to a stored enum (AnswerState, Door,
+/// Does, Stage). Add an optional field with a default. Tried with 0.17.1: it reads a file that has fields it does not know,
+/// and it calls one with a case it does not know damaged. When it saves, it leaves out the fields it does not know. So a
+/// field that is not there means unknown, and never no.
 namespace core.aeo
 
 /// Where the buyer is. A question about the business by name is asked to check facts, and is never counted.
@@ -73,7 +78,13 @@ pub struct WrongFact { pub says: str, pub truth: str, pub from: Option<str> }
 
 /// What a reader found that no rule can count.
 @derive(std.Json, Eq)
-pub struct Judged { pub on: str, pub recommended: Vec<Seen>, pub wrong: Vec<WrongFact> }
+pub struct Judged {
+    pub on: str
+    pub recommended: Vec<Seen>
+    pub wrong: Vec<WrongFact>
+    /// The answer's own words against the business or for another one, when it names the business and picks somebody else.
+    @std.Json(omit_empty) pub passed_over: Option<str> = .None
+}
 
 /// A failed or empty answer is a gap. It never counts as "not named".
 @derive(std.Json, Copy, Eq)
@@ -97,6 +108,15 @@ pub struct Answer {
     pub judged: Option<Judged>
     /// Internal web-search queries emitted by the LLM during retrieval. Omitted when empty for backward compatibility.
     @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
+    /// What answered, as the source names it: one of its tools, `app` or `claude-code`. `.None` when nobody wrote it down.
+    @std.Json(omit_empty) pub surface: Option<str> = .None
+    /// The model, when the provider itself says it. Never the one that was asked for. Most engines never say theirs.
+    @std.Json(omit_empty) pub model: Option<str> = .None
+    /// The names that were looked for in its words. Empty in an older file: nobody wrote it down. See [[runs_in]].
+    @std.Json(omit_empty) pub looked_for: Vec<str> = []
+    /// What the lines of 0.10.0 leave open about it: [[NO_NAMES]], [[NO_SOURCES]] or [[NO_OTHERS]]. That is unknown, and
+    /// never no.
+    @std.Json(omit_empty) pub unsaid: Vec<str> = []
 }
 
 /// What a reader that AI sends can do with the site. Closed: robots.txt says no. Refused: something in front of the
@@ -118,6 +138,10 @@ pub struct Reader {
     pub does: Does
     pub state: Door
     pub say: str
+    /// The pages that are closed to it, when the whole site is not.
+    @std.Json(omit_empty) pub paths: Vec<str> = []
+    /// How the page that it got differs from the one that we got. Only a hint.
+    @std.Json(omit_empty) pub differs: Option<str> = .None
 }
 /// A page the answers cite that is not theirs. Not `read`: it could not be, and `names` says nothing.
 @derive(std.Json)
@@ -128,8 +152,31 @@ pub struct CitedPage {
     /// The date it gives for its last change.
     pub updated: Option<str>
 }
+/// A page of the business that the answers cite. `state` is a text, so a newer version can say more: open, gone or unread.
+/// Of a page that is unread nothing else is known.
 @derive(std.Json)
-pub struct Look { pub at: str, pub readers: Vec<Reader>, pub pages: Vec<CitedPage> }
+pub struct OwnPage {
+    pub url: str
+    pub state: str
+    /// What the site answered last. 0 when it did not answer.
+    pub status: u16
+    @std.Json(omit_empty) pub moved_to: Option<str> = .None
+    /// It asks not to be found, or not to be quoted.
+    pub noindex: bool
+    pub no_snippet: bool
+    /// `.None` when there is too little text to tell.
+    @std.Json(omit_empty) pub names_you: Option<bool> = .None
+    pub say: str
+}
+@derive(std.Json)
+pub struct Look {
+    pub at: str
+    pub readers: Vec<Reader>
+    pub pages: Vec<CitedPage>
+    @std.Json(omit_empty) pub own: Vec<OwnPage> = []
+    /// The other domain that the front page sends everybody to.
+    @std.Json(omit_empty) pub site_moved: Option<str> = .None
+}
 
 /// One check.
 @derive(std.Json)

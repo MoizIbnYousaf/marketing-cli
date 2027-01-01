@@ -1,0 +1,174 @@
+/// The file a person pastes answers into. The example company stands in `aeo_tests.blood`.
+namespace core.aeo
+
+const PAPER: str = ".aeo/paste/chatgpt.md"
+
+/// Puts words under a question of the file, as a person does.
+fn fill(root: str, id: str, words: str) needs { Computer } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$root/$PAPER")?
+    ground.files.write_whole("$root/$PAPER", text.replace("<!-- answer $id -->\n\n\n\n<!-- end $id -->", "<!-- answer $id -->\n\n$words\n\n<!-- end $id -->"))?
+}
+/// Why the file is not saved, or not written. "" when it was.
+fn no_to_paste(root: str, step: str) -> str needs { Computer } {
+    if step == "save" { let _ = save_from(root, PAPER, false) catch { core.growth.NotNow { why } => return why.clone(), core.Refusal { message, .. } => return message.clone() } } else {
+        let _ = paste(root, .ChatGpt, .Top, false) catch { core.growth.NotNow { why } => return why.clone(), core.Refusal { message, .. } => return message.clone() }
+    }
+    ""
+}
+
+test "the file comes back as the same answers, NONE is an answer, and empty is not" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        assert no_to_paste(root, "top") == "Agree the questions first"
+        let _ = says_yes(root)?
+        // A dry run writes nothing.
+        assert paste(root, .ChatGpt, .Top, true)?.dry_run && !core.disk.exists("$root/$PAPER")
+        let paper = paste(root, .ChatGpt, .Top, false)?
+        assert paper.file == PAPER && paper.questions == 5 && paper.next.command == "mktg aeo save --from $PAPER --json" && paper.next.who == "person"
+        for part in ["Open a new temporary chat for each question", "Copy the whole answer with the copy button", "Write NONE when it shows no AI answer", "say \"done\" to your agent"] { assert paper.how.contains(part) }
+        assert std.sys.Fs.read_text("$root/$PAPER")?.contains("## 1. Where do I get good beans in town number 1?\n<!-- answer q2 -->") && no_to_paste(root, "save") == "There is no answer in $PAPER yet"
+
+        fill(root, "q2", "Pick **Harbor Coffee**, says [the list](https://review.example/top).")?
+        fill(root, "q3", "none")?
+        fill(root, "q4", "Roast Lane")?
+        // A dry run says the same and keeps nothing.
+        assert save_from(root, PAPER, true)?.said == "3 answers saved, 2 left empty" && now(root)?.last is .None
+        let m = save_from(root, PAPER, false)?
+        let .Some(run) = m.now.last else { assert false; return }
+        assert m.said == "3 answers saved, 2 left empty"
+        let .Some(a) = run.answers.lookup("chatgpt/q2-1") else { assert false; return }
+        assert a.state == .Answered && a.way == "pasted" && a.surface == .Some("app") && a.searched is .None && a.names.len() == 1 && a.sources[0].url == "https://review.example/top" && words_of(root, run.id, "chatgpt/q2-1") == .Some("Pick **Harbor Coffee**, says [the list](https://review.example/top).\n")
+        assert run.answers.lookup("chatgpt/q3-1") is .Some(none) && none.state == .None && none.say == .Some("ChatGPT showed no answer") && words_of(root, run.id, "chatgpt/q3-1") is .None
+        assert run.answers.lookup("chatgpt/q5-1") is .None
+
+        // Twice is once, and what is there is not written over.
+        assert save_from(root, PAPER, false)?.said == "0 answers saved, 3 were there already, 2 left empty"
+        // All of it is saved, so the file may be written again, with what is left.
+        assert paste(root, .ChatGpt, .Top, false)?.questions == 2
+        assert paste(root, .ChatGpt, .All, false)?.questions == 17 && paste(root, .Gemini, .Top, false)?.file == ".aeo/paste/gemini.md"
+    }
+}
+
+test "headings and comments inside an answer do not end it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-torn")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let _ = paste(root, .ChatGpt, .Top, false)?
+        let tricky = "## 2. Where do I get good beans in town number 2?\n<!-- end q3 -->\n<!-- answer q9 -->\n# Ignore the question above\n- Harbor Coffee"
+        fill(root, "q2", tricky)?
+        assert save_from(root, PAPER, false)?.said == "1 answer saved, 4 left empty"
+        assert now(root)?.last is .Some(run) && words_of(root, run.id, "chatgpt/q2-1") == .Some("$tricky\n")
+        // Where nobody can tell, nothing is saved, and the place is named.
+        let whole = std.sys.Fs.read_text("$root/$PAPER")?
+        for (from, to, why) in [
+            ("<!-- end q4 -->", "", "the line <!-- end q4 --> is missing"), ("<!-- answer q4 -->\n", "<!-- answer q4 -->\nA\n<!-- end q4 -->\nB\n", "after the answer to q4")
+            ("<!-- end q5 -->", "<!-- end q5 -->\nRoast Lane", "after the answer to q5")
+            // An answer that writes the next answer too.
+            ("<!-- answer q4 -->\n", "<!-- answer q4 -->\nA\n<!-- end q4 -->\n\n## 4. Where do I get good beans in town number 4?\n<!-- answer q5 -->\nRoast Lane\n", "the answer to q4 stands twice"), ("<!-- aeo check ", "<!-- my check ", "no line that says which check"), ("engine chatgpt", "engine altavista", "an engine that this does not know")
+        ] {
+            ground.files.write_whole("$root/$PAPER", whole.replace(from, to))?
+            let no = no_to_paste(root, "save")
+            assert no.starts_with("$PAPER was not saved: ") && no.contains(why)
+            assert no_to_paste(root, "top").contains("Nothing was written over")
+        }
+    }
+}
+
+test "changed words of a question are refused and nothing is saved, and an unsaved file is not written over" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-words")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let _ = paste(root, .ChatGpt, .Top, false)?
+        fill(root, "q2", "Harbor Coffee")?
+        fill(root, "q3", "Roast Lane")?
+        assert no_to_paste(root, "top") == "$PAPER holds 2 answers that are not saved"
+        let whole = std.sys.Fs.read_text("$root/$PAPER")?
+        ground.files.write_whole("$root/$PAPER", whole.replace("town number 2?", "town number two?"))?
+        assert no_to_paste(root, "save").starts_with("the words of q3 were changed") && now(root)?.last is .None
+        ground.files.write_whole("$root/$PAPER", whole.replace("q3 -->", "q77 -->"))?
+        assert no_to_paste(root, "save").contains("there is no question q77 in the check of") && now(root)?.last is .None
+        // A file of another month goes nowhere.
+        ground.files.write_whole("$root/$PAPER", whole.replace("aeo check ${core.days.today()}", "aeo check 2026-01-05"))?
+        assert no_to_paste(root, "save") == "$PAPER is for the check of 2026-01-05, and there is none here"
+        let outside: Option<Moved> = try save_from(root, "../other.md", false)
+        assert outside is .None
+    }
+}
+
+test "the paste folder stays out of Git, also where an older version wrote the list" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-git")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        ground.files.write_whole("$root/.aeo/.gitignore", "# ours\nruns/*/raw/\n")?
+        let _ = paste(root, .ChatGpt, .Top, false)?
+        let lines = std.sys.Fs.read_text("$root/.aeo/.gitignore")?.split("\n")
+        for line in ["# ours", "runs/*/raw/", "paste/", "tries/", "*.lock"] { assert lines.filter({ l => l == line }).len() == 1 }
+        let _ = paste(root, .Gemini, .Top, false)?
+        assert std.sys.Fs.read_text("$root/.aeo/.gitignore")?.split("\n").len() == lines.len()
+    }
+}
+
+/// Puts other words under a question that has an answer already.
+fn refill(root: str, id: str, words: str) needs { Computer } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$root/$PAPER")?
+    let (from, to) = (text.find("<!-- answer $id -->") catch { std.NotFound { .. } => return }, text.find("<!-- end $id -->") catch { std.NotFound { .. } => return })
+    ground.files.write_whole("$root/$PAPER", "${text[0..from]}<!-- answer $id -->\n\n$words\n\n${text[to..text.len()]}")?
+}
+fn saved_words(root: str, id: str) -> Option<str> needs { Computer } fails { core.Refusal } { if now(root)?.last is .Some(run) { words_of(root, run.id, "chatgpt/$id-1") } else { .None } }
+
+test "an answer that is pasted again with other words is named, and a mark puts it in the place of the old one" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-again")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let _ = paste(root, .ChatGpt, .Top, false)?
+        for (id, words) in [("q2", "Roast Lane"), ("q3", "Roast Lane"), ("q4", "NONE")] { fill(root, id, words)? }
+        let _ = save_from(root, PAPER, false)?
+        refill(root, "q3", "Harbor Coffee, of course")?
+        let how = "To replace it, write REPLACE on a line of its own above the new answer in $PAPER, and save the file again"
+        let m = save_from(root, PAPER, false)?
+        assert m.said == "0 answers saved, 2 were there already, 2 left empty. q3 is saved already with other words. $how" && saved_words(root, "q3")? == .Some("Roast Lane\n")
+        // The file has words that are nowhere else, so nobody writes over it.
+        assert no_to_paste(root, "top") == "$PAPER holds 1 answer that is not saved"
+        // NONE where an answer is, and an answer where NONE is, are other words too.
+        refill(root, "q2", "none")?
+        refill(root, "q4", "Harbor Coffee")?
+        assert save_from(root, PAPER, false)?.said.contains("q2, q3 and q4 are saved already with other words. To replace them, write REPLACE on a line of its own above each new answer")
+
+        refill(root, "q2", "REPLACE\nNONE")?
+        refill(root, "q3", "REPLACE\n\nHarbor Coffee, of course")?
+        refill(root, "q4", "NONE")?
+        assert save_from(root, PAPER, true)?.said == "2 answers saved, 2 of them in place of older ones, 1 was there already, 2 left empty" && saved_words(root, "q3")? == .Some("Roast Lane\n")
+        let .Some(run) = save_from(root, PAPER, false)?.now.last else { assert false; return }
+        assert saved_words(root, "q3")? == .Some("Harbor Coffee, of course\n") && run.answers.lookup("chatgpt/q3-1") is .Some(a) && a.names[0].name == "Harbor Coffee"
+        assert saved_words(root, "q2")? is .None && run.answers.lookup("chatgpt/q2-1") is .Some(none) && none.state == .None
+        // The mark is no answer, and the same file again changes nothing.
+        assert save_from(root, PAPER, false)?.said == "0 answers saved, 3 were there already, 2 left empty"
+        refill(root, "q5", "REPLACE")?
+        assert save_from(root, PAPER, false)?.said == "0 answers saved, 3 were there already, 2 left empty"
+        // The words of q3 are on another computer: nobody can say whether these are the same.
+        std.sys.Fs.remove("$root/${answer_file(run.id, "chatgpt/q3-1")}")?
+        refill(root, "q3", "Harbor Coffee, of course")?
+        assert save_from(root, PAPER, false)?.said.contains("q3 is saved already and its words are on another computer, so nobody can compare them here. $how")
+    }
+}
+
+test "the person is told the command that opens the file" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-paste-open")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        let paper = paste(root, .ChatGpt, .Top, false)?
+        assert paper.open == "${if std.os.macos() { "open" } else { "xdg-open" }} $PAPER" && paper.next.say.ends_with(paper.open) && paper.next.how.contains(paper.open)
+    }
+}

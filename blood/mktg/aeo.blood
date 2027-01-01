@@ -2,7 +2,7 @@
 /// step. The rules are in [[core.aeo]].
 namespace mktg.aeo
 
-const NAMES: [str; 11] = ["questions", "agree", "track", "ask", "save", "read", "look", "fixes", "compare", "answers", "fanout"]
+const NAMES: [str; 16] = ["questions", "try", "agree", "track", "ask", "paste", "save", "read", "look", "sources", "fixes", "brief", "compare", "report", "answers", "fanout"]
 const BARE: str = "mktg aeo --json"
 
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
@@ -27,20 +27,27 @@ priv fn command_for(step: str) -> str { "mktg aeo $step --input '${input_of(step
 priv fn go(c: mktg.call.Call, name: Option<str>, word: Option<str>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
     let root = c.shared.cwd
     if name is .Some(n) && !NAMES.any({ one => one == n }) { fail core.invalid("Unknown step '$n'", ["Steps: ${std.text.join(NAMES.to_vec(), ", ")}", "Run mktg aeo --json to see the next one"]) }
-    let now = core.aeo.now(root)?
-    let .Some(step) = name else { return show(c, now) }
+    let now = core.aeo.now_here(root)?
+    let .Some(step) = name else { return show(c, now)? }
+    if step == "save" && c.text("--from") is .Some(file) { return save_from(c, file)? }
     if input_of(step) != "" {
         if c.any_input("", [command_for(step)])? is .Some(given) { return save(c, step, given)? }
-        if step is "agree" | "track" | "save" { fail core.invalid("mktg aeo $step needs --input", [command_for(step)]) }
+        if step is "agree" | "track" | "save" { fail core.invalid("mktg aeo $step needs --input${if step == "save" { " or --from" } else { "" }}", if step == "save" { ["mktg aeo save --from .aeo/paste/<engine>.md --json", command_for(step)] } else { [command_for(step)] }) }
     }
     match step {
-        "questions" => .{ json: json(Questions { version: now.program.version, setup: now.program.agreed.clone(), proposed: now.program.proposed.clone() }) }
+        "questions" => .{ json: json(Questions { version: now.program.version, setup: now.program.agreed.clone(), proposed: now.program.proposed.clone(), notes: if now.program.proposed is .Some(s) { s.notes() } else { [] } }) }
         "read" => { let .Some(run) = now.last else { fail none_yet() } ; .{ json: json(core.aeo.to_read(root, run)), help: [command_for("read")] } }
+        "try" => try_them(c, now, word)?
+        "paste" => paste(c)?
         "ask" => ask(c, now)?
         "look" => if word is .Some(typed) { look_at(c, typed)? } else { look(c, now)? }
+        "sources" => sources(c, now)?
         "fixes" => fixes(now)
-        "compare" => .{ json: json(Compared { comparison: now.comparison.clone() }) }
+        "brief" => brief(c, now, word)?
+        "compare" => .{ json: json(Compared { comparison: now.comparison.clone(), why: now.why_no_comparison() }) }
+        "report" => report(c, now)?
         "fanout" => fanout(c, now)
+        "answers" if c.has("--gaps") => gaps(c, now)?
         _ => answers(root, now, word)?
     }
 }
@@ -49,41 +56,59 @@ priv fn none_yet() -> core.growth.NotNow { .{ why: "There are no answers yet" } 
 priv fn json<T: std.Json>(t: T) -> str { ground.js.compact(ground.js.of(t)) }
 
 @derive(std.Json)
-struct Questions { version: i64, setup: Option<core.aeo.Setup>, proposed: Option<core.aeo.Setup> }
+struct Questions { version: i64, setup: Option<core.aeo.Setup>, proposed: Option<core.aeo.Setup>, @std.Json(omit_empty) notes: Vec<str> = [] }
 @derive(std.Json)
-struct Compared { comparison: Option<core.aeo.Comparison> }
+struct Compared { comparison: Option<core.aeo.Comparison>, @std.Json(omit_empty) why: Option<str> }
 
 // --- Where it stands
 
 @derive(std.Json, Copy)
-struct Counts { asked: u64, answered: u64, @std.Json(rename: "none") silent: u64, failed: u64, counted: u64, read: u64 }
+@std.Json(rename_all: "camelCase")
+struct Counts { asked: u64, answered: u64, @std.Json(rename: "none") silent: u64, failed: u64, counted: u64, repeats: u64, read: u64, all_read: bool }
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct Stands {
     version: i64, check: Option<str> = .None, counts: Option<Counts> = .None, you: Option<core.aeo.Standing> = .None, competitors: Vec<core.aeo.Standing> = [], engines: Vec<core.aeo.OnEngine> = []
+    @std.Json(omit_empty) nobody: Option<core.aeo.Part> = .None, @std.Json(omit_empty) by_stage: Vec<core.aeo.Split> = [], @std.Json(omit_empty) by_buyer: Vec<core.aeo.Split> = [], @std.Json(omit_empty) passed: Vec<core.aeo.Passed> = []
     untracked: Vec<core.aeo.Untracked> = [], wrong: Vec<core.aeo.Wrong> = [], repeated: Option<core.aeo.Repeated> = .None, change: Option<str> = .None, fixes: Vec<str>, weekly: bool, next: core.aeo.Next
+    @std.Json(omit_empty) also: Vec<core.aeo.Next> = []
 }
-priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mktg.shell.Here } {
+priv fn show(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
     let next = now.next()
     let steps = core.areas.next_steps(c.shared.cwd, mktg.place.home(), .Some("aeo"))
     if steps.get_cloned(0) is .Some(top) {
-        if top.area != "aeo" || top.how != next.command {
-            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: top.why.clone(), command: top.how.clone(), ..next }
+        // The area names the same step in few words, and Studio's word for the yes to the questions is no command.
+        let is_same = top.area == "aeo" && (top.how == next.bare() || (next.step == .Check && top.how == "aeo.agree"))
+        if !is_same {
+            next = core.aeo.Next { who: top.who.clone(), say: top.ask.clone(), how: "Run the command and do what it says", why: .Some(top.why.clone()), command: top.how.clone(), step: if top.area != "aeo" { next.step } else if top.how.starts_with("mktg aeo fixes") { .Fix } else { .Ask }, ..next }
         }
     }
-    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone() }
+    let s = Stands { version: now.program.version, fixes: [], weekly: now.program.weekly, next: next.clone(), also: core.aeo.free_today(c.shared.cwd, now)? }
     for f in now.fixes { if s.fixes.len() < 3 { s.fixes.push(f.name.clone()) } }
-    if now.comparison is .Some(one) { s.change = .Some(one.say.clone()) }
+    // With an earlier check there is always a sentence about it, also when nothing can be put side by side.
+    if now.comparison is .Some(one) { s.change = .Some(one.say.clone()) } else if now.runs.len() > 1 { s.change = now.why_no_comparison() }
     if now.score is .Some(n) {
         s.check = .Some(n.id.clone())
-        s.counts = .Some(.{ asked: n.asked, answered: n.answered, silent: n.silent, failed: n.failed, counted: n.counted, read: n.read })
+        s.counts = .Some(.{ asked: n.asked, answered: n.answered, silent: n.silent, failed: n.failed, counted: n.counted, repeats: n.repeats, read: n.read, all_read: n.all_read })
         s.you = .Some(n.you.clone())
         s.competitors = n.competitors.clone()
         s.engines = n.engines.clone()
+        s.nobody = n.nobody
+        s.by_stage = n.by_stage.clone()
+        s.by_buyer = n.by_buyer.clone()
+        s.passed = n.passed.clone()
         s.untracked = n.untracked.clone()
         s.wrong = n.wrong.clone()
         s.repeated = .Some(n.repeated)
     }
-    .{ json: json(s), display: .Some(in_terminal(c, next)), help: [next.command.clone()] }
+    let help: Vec<str> = [next.command.clone()]
+    for one in s.also { help.push(one.command.clone()) }
+    .{ json: json(s), display: .Some("${in_terminal(c, next)}${for_nothing(c, s.also)}"), help }
+}
+/// What can be done beside it today, without a paid source.
+priv fn for_nothing(c: mktg.call.Call, also: Vec<core.aeo.Next>) -> str {
+    if also.is_empty() { return "" }
+    "\n  ${c.shared.bold("Or today, without a paid source")}\n${std.text.join(["  ${one.say}\n  ${c.shared.dim(one.bare())}\n" for one in also], "")}"
 }
 priv fn in_terminal(c: mktg.call.Call, next: core.aeo.Next) -> str {
     let title = if next.who == "person" { c.shared.yellow("Your turn") } else { c.shared.bold("Next") }
@@ -116,41 +141,120 @@ priv fn save(c: mktg.call.Call, step: str, given: std.json.Value) -> mktg.output
     saved(c, m.said, m.now)
 }
 
+/// What the person pasted into the file of `mktg aeo paste`.
+priv fn save_from(c: mktg.call.Call, file: str) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
+    if (c.shared.input ?? "") != "" { fail core.invalid("--from and --input do not go together", ["mktg aeo save --from ${core.say.shell_word(file)} --json"]) }
+    let m = core.aeo.save_from(c.shared.cwd, file, c.shared.dry)?
+    saved(c, m.said, m.now)
+}
+
+/// The engine that `--engine` names.
+priv fn engine_in(c: mktg.call.Call, instead: str) -> Option<core.sources.Engine> fails { core.Refusal } {
+    let .Some(name) = c.text("--engine") else { return .None }
+    .Some(core.aeo.engine_called(name) ?? fail core.invalid("\"${core.say.one_line(name, 80)}\" is not an engine this knows: ${core.aeo.engine_names()}", [instead.clone()]))
+}
+
+/// The questions for one engine, in a file for the person. Nobody is asked and nothing is paid.
+priv fn paste(c: mktg.call.Call) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(engine) = engine_in(c, "mktg aeo paste --engine chatgpt --json")? else { fail core.invalid("Say which engine the person asks: ${core.aeo.engine_names()}", ["mktg aeo paste --engine chatgpt --json"]) }
+    let p = core.aeo.paste(c.shared.cwd, engine, if c.has("--all") { .All } else { .Top }, c.shared.dry)?
+    let start = if p.dry_run { "Nothing was written (dry run). It would be" } else { "Here it is" }
+    .{ json: json(p), display: .Some("\n  $start: ${c.shared.bold(p.file)}\n  ${p.how}\n${in_terminal(c, p.next)}"), help: [p.next.command.clone()] }
+}
+
 // --- What costs money: the price first, with --dry-run
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct Asked { check: str, answered: u64, failed: u64, cost: Map<str, f64>, stopped: Vec<core.aeo.Stop>, by_hand: Vec<core.aeo.ByHand>, next: core.aeo.Next }
+struct Asked { check: str, answered: u64, failed: u64, cost: Map<str, f64>, stopped: Vec<core.aeo.Stop>, by_hand: Vec<core.aeo.ByHand>, by_hand_left: u64, @std.Json(omit_empty) own: Option<core.aeo.Own> = .None, next: core.aeo.Next }
 
 priv layer OnScreen(is_on: bool): core.aeo.Watched needs { std.sys.Stdio } {
     fn done(n: u64, of: u64) { if is_on { mktg.output.aside("  $n of $of") } }
 }
+
+const ASK_PRICE: str = "mktg aeo ask --dry-run --json"
+/// Nobody here can be paid, and these are the ways that need nobody.
+priv fn nobody_to_ask(now: core.aeo.Now, only: Option<core.sources.Engine>, prices: [core.aeo.Price]) -> Vec<str> needs { mktg.seo.Outside } fails { core.Refusal } {
+    let out = core.aeo.without_a_source(now, only)?
+    for p in prices { if p.fix is .Some(fix) { out.push(fix.clone()); break } }
+    out
+}
+/// The same engine and the same questions again, for a command that goes on.
+priv fn asked_for(c: mktg.call.Call, only: Option<core.sources.Engine>) -> str { "${if only is .Some(e) { " --engine ${core.aeo.id_of(e)}" } else { "" }}${if c.has("--top") { " --top" } else { "" }}" }
 
 priv fn ask(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
     let .Some(s) = now.program.agreed.clone() else { fail core.growth.NotNow { why: "Agree the questions first" } }
     if c.has("--due") && !now.is_due() {
         return saved(c, if now.program.weekly { "The weekly check is not due yet" } else { "The weekly check is off. mktg studio do aeo.weekly turns it on, with the person's yes" }, now)
     }
-    let (root, dry_run) = (c.shared.cwd.clone(), "mktg aeo ask --dry-run --json")
-    let only: Option<core.sources.Engine> = .None
-    if c.text("--engine") is .Some(name) {
-        only = core.aeo.engine_called(name)
-        if only is .None { fail core.invalid("\"${core.say.one_line(name, 80)}\" is not an engine this knows: ${core.aeo.engine_names()}", [dry_run]) }
-    }
-    let plan = core.aeo.plan_ask(now.program, s, now.runs, now.today, only)?
-    if c.shared.dry { return .{ json: json(plan.list), help: [if plan.can_ask() { "mktg aeo ask --confirm --json" } else { command_for("save") }] } }
-    if !c.has("--confirm") { fail core.invalid("${plan.list.say}. Say so to the person, then add --confirm", [dry_run, "mktg aeo ask --confirm --json"]) }
+    let (root, only) = (c.shared.cwd.clone(), engine_in(c, ASK_PRICE)?)
+    if c.text("--own") is .Some(program) { return ask_own(c, now, s, program, only)? }
+    if c.has("--charged") { fail core.invalid("--charged goes with --own. For the paid sources the yes names the sum, with --most", [ASK_PRICE.clone()]) }
+    if c.has("--limit") { fail core.invalid("--limit goes with --own. What is paid has a limit for each month instead, which the person sets in ${core.spending.WHERE_LIMITS}", ["mktg aeo ask --own claude --limit 5 --dry-run --json", ASK_PRICE.clone()]) }
+    let yes = core.aeo.Approved { most: if c.text("--most") is .Some(sums) { core.aeo.approved_from(sums)? } else { Map.new() }, check: c.text("--check") }
+    let plan = core.aeo.plan_ask(now.program, s, now.runs, now.today, only, c.has("--top"))?
+    let go_on = "mktg aeo ask${asked_for(c, only)} --confirm ${plan.list.yes()} --json"
+    if c.shared.dry { return .{ json: json(plan.list), help: if plan.can_ask() { [go_on] } else { nobody_to_ask(now, only, plan.list.prices)? } } }
+    if plan.list.left == 0 { fail core.growth.NotNow { why: "There is nothing left to ask here in the check of ${plan.list.check}" } }
+    if !plan.can_ask() { fail core.invalid("No paid source is connected for ${if only is .Some(_) { "this engine" } else { "these engines" }}, so nobody can be asked from here. Nothing was spent", nobody_to_ask(now, only, plan.list.prices)?) }
+    if !c.has("--confirm") { fail core.invalid("${plan.list.say}. Say so to the person, then add --confirm", [ASK_PRICE.clone(), go_on]) }
+    plan.within(yes, now.runs, now.today)?
     let done = provide { OnScreen(!c.shared.json) } { core.aeo.ask_all(root, plan, s)? }
-    let next = core.aeo.now(root)?.next()
-    .{ json: json(Asked { check: plan.list.check.clone(), answered: done.answered, failed: done.failed, cost: done.cost.clone(), stopped: done.stopped.clone(), by_hand: plan.list.by_hand.clone(), next: next.clone() }), help: [next.command.clone()] }
+    asked(root, plan.list.check, done, plan.list.by_hand, plan.list.by_hand_left, .None)?
+}
+/// What came of it, and the step after it.
+priv fn asked(root: str, check: str, done: core.aeo.Done, by_hand: Vec<core.aeo.ByHand>, more: u64, own: Option<core.aeo.Own>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
+    let next = core.aeo.now_here(root)?.next()
+    .{ json: json(Asked { check: check.clone(), answered: done.answered, failed: done.failed, cost: done.cost.clone(), stopped: done.stopped.clone(), by_hand: by_hand.clone(), by_hand_left: more, own: own.clone(), next: next.clone() }), help: [next.command.clone()] }
+}
+
+const MOST_OWN: u64 = 50
+const USUAL_OWN: u64 = 10
+/// With the program on this computer, the way it is signed in there. It waits for the person's yes. Where no plan of theirs
+/// is known to cover it, `--charged` says that they said yes to paying for each question too.
+priv fn ask_own(c: mktg.call.Call, now: core.aeo.Now, s: core.aeo.Setup, program: str, only: Option<core.sources.Engine>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
+    let engine: Option<core.sources.Engine> = if only is .Some(e) { .Some(e) } else { core.aeo.engine_called(program) }
+    if program != "claude" || engine != .Some(.Claude) {
+        fail core.invalid("Only claude can be asked this way. For the others: mktg aeo paste --engine <engine>", if engine is .Some(e) && e != .Claude { ["mktg aeo paste --engine ${core.aeo.id_of(e)} --json"] } else { ["mktg aeo ask --own claude --dry-run --json"] })
+    }
+    for paid in ["--most", "--check", "--due"] { if c.has(paid) { fail core.invalid("$paid is for the paid sources, and --own asks none of them", ["mktg aeo ask --own claude --dry-run --json"]) } }
+    let most = ground.text.count(c.text("--limit") ?? "$USUAL_OWN") ?? 0
+    if most < 1 || most > MOST_OWN { fail core.invalid("--limit must be a number from 1 to $MOST_OWN", ["mktg aeo ask --own claude --limit $USUAL_OWN --dry-run --json"]) }
+    let again = "mktg aeo ask --own claude${if c.has("--top") { " --top" } else { "" }}${if c.has("--limit") { " --limit $most" } else { "" }}"
+    let plan = core.aeo.plan_own(c.shared.cwd, now, s, c.has("--top"), most)?
+    let go_on = "$again ${plan.yes()} --json"
+    if c.shared.dry { return .{ json: json(plan.list), help: [go_on] } }
+    if !c.has("--confirm") || !plan.is_covered(c.has("--charged")) { fail core.invalid("${plan.list.own.say}. No question was asked. Say so to the person, then add ${plan.yes()}", ["$again --dry-run --json", go_on]) }
+    let done = provide { OnScreen(!c.shared.json) } { core.aeo.ask_own(c.shared.cwd, plan, s)? }
+    asked(c.shared.cwd, plan.list.check, done, [], 0, .Some(plan.list.own))?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TriedNow { engine: core.sources.Engine, file: str, tries: Vec<core.aeo.Tried>, cost: Map<str, f64>, stopped: Vec<core.aeo.Stop>, next: core.aeo.Next }
+/// A few questions once on one engine, before the person agrees to them. Nothing of it is counted.
+priv fn try_them(c: mktg.call.Call, now: core.aeo.Now, typed: Option<str>) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(engine) = engine_in(c, "mktg aeo try --engine chatgpt --dry-run --json")? else { fail core.invalid("Say which one engine to try them on: ${core.aeo.engine_names()}", ["mktg aeo try --engine chatgpt --dry-run --json"]) }
+    let root = c.shared.cwd
+    let again = "mktg aeo try ${if typed is .Some(words) { "${core.say.shell_word(words)} " } else { "" }}--engine ${core.aeo.id_of(engine)}"
+    let plan = core.aeo.plan_try(root, now, engine, typed)?
+    let connect: Vec<str> = []
+    for p in plan.list.prices { for fix in p.fixes { connect.push(fix.clone()) } }
+    if c.shared.dry { return .{ json: json(plan.list), help: if plan.is_done() || plan.can_ask() { ["$again --confirm --json"] } else { connect } } }
+    if !plan.is_done() {
+        if !plan.can_ask() { fail core.invalid("${plan.list.say}. Nobody was asked and nothing was spent", connect) }
+        if !c.has("--confirm") { fail core.invalid("${plan.list.say}. Say so to the person, then add --confirm", ["$again --dry-run --json", "$again --confirm --json"]) }
+    }
+    let done = provide { OnScreen(!c.shared.json) } { core.aeo.try_all(root, now, plan)? }
+    let next = now.next()
+    let lines = ["  ${t.text}\n  ${c.shared.dim(t.say)}" for t in done.tries]
+    .{ json: json(TriedNow { engine, file: done.file.clone(), tries: done.tries.clone(), cost: done.cost.clone(), stopped: done.stopped.clone(), next: next.clone() }), display: .Some("\n${std.text.join(lines, "\n\n")}\n${in_terminal(c, next)}"), help: [next.command.clone()] }
 }
 
 // --- What is behind the answers
 
 @derive(std.Json)
 struct Would { would: str }
-@derive(std.Json)
-struct SiteReaders { site: str, readers: Vec<core.aeo.Reader> }
 /// Only whether the readers of AI can open this one.
 priv fn look_at(c: mktg.call.Call, typed: str) -> mktg.output.Done needs { mktg.seo.Outside } fails { core.Refusal } {
     let address: Option<str> = core.site.address.typed(typed)
@@ -160,7 +264,7 @@ priv fn look_at(c: mktg.call.Call, typed: str) -> mktg.output.Done needs { mktg.
     let (host, is_near) = (core.site.address.place(u), core.site.address.is_local(u.host))
     if is_near && !c.has("--local") { fail core.invalid("$host is on your own computer or network", ["If it is yours and you mean it, add --local"]) }
     if c.shared.dry { return .{ json: json(Would { would: "Ask $host for one page in the name of each reader. Free" }) } }
-    .{ json: json(SiteReaders { site: at.clone(), readers: core.aeo.look_at_readers(at, if is_near { .Some(host) } else { .None }) }) }
+    .{ json: json(core.aeo.look_at_one(at, if is_near { .Some(host) } else { .None })) }
 }
 
 /// The site and the pages behind the answers, kept with the check.
@@ -178,11 +282,11 @@ priv fn look(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { m
 }
 
 @derive(std.Json)
-struct Fixes { fixes: Vec<core.aeo.Fix> }
+struct Fixes { fixes: Vec<core.aeo.Fix>, @std.Json(omit_empty) why: Option<str> }
 priv fn fixes(now: core.aeo.Now) -> mktg.output.Done {
     let help: Vec<str> = []
     if now.planned is .None { for f in now.fixes { if help.is_empty() && f.in_plan is .None && f.ready is .Some(m) { help.push(m.command()) } } }
-    .{ json: json(Fixes { fixes: now.fixes.clone() }), help }
+    .{ json: json(Fixes { fixes: now.fixes.clone(), why: now.why_no_fixes() }), help }
 }
 
 @derive(std.Json)
@@ -202,18 +306,19 @@ priv fn answers(root: str, now: core.aeo.Now, word: Option<str>) -> mktg.output.
 struct FanoutCli {
     summary: Option<core.aeo.FanoutSummary> = .None
     seed_keywords: Vec<str> = []
+    @std.Json(omit_empty) why: Option<str> = .None
 }
 
 priv fn fanout(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs { ground.text.Icu } {
     let limit = ground.text.count(c.text("--limit") ?? "25") ?? 25
     let .Some(run) = now.last else {
-        return .{ json: json(FanoutCli {}), display: .Some("No AEO checks recorded yet.") }
+        let why = "There are no answers yet"
+        return .{ json: json(FanoutCli { why: .Some(why.clone()) }), display: .Some("$why.") }
     }
     let summary = core.aeo.fanout_summary(run)
     let seeds = core.aeo.fanout_seed_keywords(run, limit)
-    let lines: Vec<str> = if summary.top_queries.is_empty() {
-        ["No LLM web-search fan-out queries recorded in ${run.id}."]
-    } else {
+    let why: Option<str> = if summary.top_queries.is_empty() { .Some("No engine said what it searched for in the check of ${run.id}") } else { .None }
+    let lines: Vec<str> = if why is .Some(say) { ["$say."] } else {
         let out: Vec<str> = ["Top LLM fan-out queries in ${run.id} (${summary.unique_queries} unique across ${summary.answers_with_fanout} answers):"]
         for i in 0..std.num.min(summary.top_queries.len(), limit) {
             let q = summary.top_queries[i]
@@ -222,5 +327,5 @@ priv fn fanout(c: mktg.call.Call, now: core.aeo.Now) -> mktg.output.Done needs {
         }
         out
     }
-    .{ json: json(FanoutCli { summary: .Some(summary), seed_keywords: seeds }), display: .Some(std.text.join(lines, "\n")) }
+    .{ json: json(FanoutCli { summary: .Some(summary), seed_keywords: seeds, why }), display: .Some(std.text.join(lines, "\n")) }
 }

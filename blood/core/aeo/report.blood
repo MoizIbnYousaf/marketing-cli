@@ -1,0 +1,483 @@
+/// The page about AI answers that a founder can act on. [[core.seo.report_html]] draws it. What to do comes before the
+/// tables, and the last words say what nobody checked. That order follows openaeo (MIT, Copyright (c) 2026 openaeo
+/// contributors), see THIRD_PARTY_NOTICES.md. The words are ours.
+namespace core.aeo
+
+const MOST_STEPS: u64 = 5
+const MOST_ROWS: u64 = 10
+/// So much of an answer stands in a table.
+const MOST_LETTERS_SAID: u64 = 240
+const NO_ENTRY: str = "-"
+const NOT_YET: str = "not known yet"
+const NOT_KNOWN: str = "not known"
+
+/// What the report on everything takes of it, each part ready to be put beside the parts of Search.
+pub struct AiPart {
+    pub metrics: Vec<core.seo.report_html.MetricCard>
+    pub moves: Vec<core.seo.report_html.Move>
+    pub tables: Vec<core.seo.report_html.Table>
+    pub methodology: Vec<str>
+    pub not_checked: Vec<str>
+}
+
+priv fn of_all(n: u64, of: u64) -> str { "$n of $of" }
+priv fn Count.said(c: Count) -> str { of_all(c.n, c.of) }
+priv fn Part.said(p: Part) -> str { of_all(p.n, p.of) }
+/// Where the true share is, for somebody who reads percent and not intervals.
+fn Count.range(c: Count) -> str {
+    let (.Some(low), .Some(high)) = (c.low, c.high) else { return "too few to say" }
+    "${std.f64.floor(low * 100.0).to_u64()} to ${std.f64.ceil(high * 100.0).to_u64()} of 100"
+}
+priv fn day_of(id: str) -> str { core.days.short(id[0..std.num.min(10, id.len())].clone()) }
+priv fn stage_said(key: str) -> str {
+    match key { "learn" => "Learning how", "find" => "Looking for the best one", "compare" => "Comparing", "check" => "About you by name", _ => key.clone() }
+}
+
+// --- Who answered
+
+const BY_CLAUDE_CODE: str = "Claude Code on this computer"
+/// How an answer came, as a founder would say it.
+priv fn Answer.came_through(a: Answer) -> str {
+    if a.surface == .Some(OWN_SURFACE) || a.way == OWN_WAY { return BY_CLAUDE_CODE.clone() }
+    if a.surface == .Some("app") || a.way == "pasted" { return "the app, pasted by hand" }
+    let source = if a.way == "openseo" { "OpenSEO" } else { a.way.clone() }
+    for s in ASK_FROM { if s.id() == a.way { source = s.name() } }
+    if a.surface is .Some(tool) { "$source ($tool)" } else { source }
+}
+/// What gave this answer. Claude Code is not the Claude app, which can answer otherwise, so one engine can have two names.
+fn Answer.said_by(a: Answer, e: core.sources.Engine) -> str { if a.came_through() == BY_CLAUDE_CODE { "Claude Code" } else { name_of(e) } }
+/// The same for the answer that stands under `key`.
+fn Run.said_by(run: Run, key: Key) -> str { if run.answers.lookup(key.text()) is .Some(a) { a.said_by(key.engine) } else { name_of(key.engine) } }
+/// The same for a key that came out of a file.
+fn Run.said_in(run: Run, key: str, e: core.sources.Engine) -> str { if key_of(key) is .Some(k) { run.said_by(k) } else { name_of(e) } }
+/// `sent`: somebody asked it at least one question. An answer that failed was asked for too.
+struct AskedThrough { engine: core.sources.Engine, name: str, ways: Vec<str>, models: Vec<str>, sent: bool }
+/// Every engine of the check, by the name of what answered.
+priv fn askers(run: Run, score: Score) -> Vec<AskedThrough> {
+    let rows = run.answered()
+    let out: Vec<AskedThrough> = []
+    for e in score.engines {
+        let on_it = [r.answer.clone() for r in rows if r.key.engine == e.engine]
+        let by = once([a.said_by(e.engine) for a in on_it])
+        let models: Vec<str> = []
+        for a in on_it { if a.model is .Some(m) { models.push(m.clone()) } }
+        out.push(.{ engine: e.engine, name: if by.len() == 1 { by[0].clone() } else { name_of(e.engine) }, ways: once([a.came_through() for a in on_it]), models: once(models), sent: run.rows().any({ r => r.key.engine == e.engine }) })
+    }
+    out
+}
+priv fn name_shown(asked: [AskedThrough], e: core.sources.Engine) -> str { for a in asked { if a.engine == e { return a.name.clone() } } ; name_of(e) }
+/// How many of the answers were asked for from the country of the set. A source is told it. Somebody who pastes, and Claude
+/// Code, ask from where they are.
+priv fn asked_there(run: Run) -> Part {
+    let rows = run.answered()
+    .{ n: rows.count({ r => ASK_FROM.any({ s => s.id() == r.answer.way }) }), of: rows.len() }
+}
+priv fn words_in(score: Score, id: str) -> str { for q in score.questions { if q.id == id { return q.text.clone() } } ; id.clone() }
+
+// --- The first lines
+
+/// Whom it recommends more often than the business, or as often. Somebody nobody follows is counted in another way and
+/// stands in the table.
+priv fn headline(score: Score, us: str) -> str {
+    if score.counted == 0 { return "No answer counts yet. Every question that was answered names $us or a competitor." }
+    if score.counted < FEWEST { return "Only ${if score.counted == 1 { "1 answer is" } else { "${score.counted} answers are" }} here. That is a story, not a number." }
+    let you = score.you.recommended
+    // An older check says it of them and of nobody else.
+    if !score.all_read && score.knows_you() { return "AI recommends $us in ${you.said()} answers. Whom else it recommends is not known." }
+    if !score.all_read { return "AI names $us in ${score.you.named.said()} answers. ${of_all(you.of, score.counted)} are read, so nobody knows yet whom it recommends." }
+    let (most, best): (u64, Vec<str>) = (0, [])
+    for c in score.competitors {
+        if c.recommended.n > most { most = c.recommended.n; best = [] }
+        if c.recommended.n == most { best.push(c.name.clone()) }
+    }
+    if best.is_empty() { return "AI recommends $us in ${you.said()} answers." }
+    if you.n == 0 && most == 0 { return "AI recommends neither $us nor anyone it is compared with, in ${you.of} answers." }
+    if most > you.n { "AI recommends $us in ${you.said()} answers, and ${in_a_row(best)} in $most." }
+    else if most == you.n { "AI recommends $us in ${you.said()} answers, as often as ${in_a_row(best)}." }
+    else { "AI recommends $us in ${you.said()} answers, more than anyone it is compared with." }
+}
+priv fn wrong_answers(score: Score) -> u64 { once([w.key.clone() for w in score.wrong]).len() }
+
+/// The fixes that are left. What the person refused, and what is out, is not put before them again.
+priv fn Now.fixes_left(n: Now) -> Vec<Fix> { [f.clone() for f in n.fixes if !core.proposals.is_over(f.in_plan)] }
+
+priv fn summary(n: Now, score: Score, us: str) -> str {
+    let out: Vec<str> = []
+    if score.counted >= FEWEST && score.nobody is .Some(p) && p.n > 0 { out.push("In ${p.said()} answers nobody is recommended, so that place is free.") }
+    let wrong = wrong_answers(score)
+    if wrong > 0 { out.push("${core.say.count(wrong, "answer says", "answers say")} something wrong about $us.") }
+    let left = n.fixes_left()
+    if !left.is_empty() { out.push(core.say.sentence("${if core.proposals.stands(left[0].in_plan) == core.proposals.IN_WORK { "Agreed and in work" } else { "Do this first" }}: ${left[0].name}")) }
+    std.text.join(out, " ")
+}
+
+/// Only what chance does not explain is news.
+priv fn moved(c: Option<Change>) -> (Option<str>, str) {
+    let .Some(change) = c else { return (.None, "neutral") }
+    match change.way {
+        .Up => (.Some("${change.before.said()} before"), "good")
+        .Down => (.Some("${change.before.said()} before"), "bad")
+        .Noise => (.Some("no clear change"), "neutral")
+        .TooFew => (.None, "neutral")
+    }
+}
+/// `on`: the day, for a page that holds numbers of other days too.
+priv fn cards(n: Now, score: Score, s: Setup, on: str) -> Vec<core.seo.report_html.MetricCard> {
+    let out: Vec<core.seo.report_html.MetricCard> = []
+    let day = if on == "" { "" } else { ", $on" }
+    let (named, recommended, cited): (Option<Change>, Option<Change>, Option<Change>) = if n.comparison is .Some(c) { (.Some(c.named), .Some(c.recommended), .Some(c.cited)) } else { (.None, .None, .None) }
+    let (then, tone) = moved(recommended)
+    if score.all_read || score.knows_you() { out.push(.{ label: "AI recommends you$day", value: score.you.recommended.said(), delta: then, tone }) }
+    else { out.push(.{ label: "AI recommends you$day", value: NOT_YET, delta: .Some("${of_all(score.you.recommended.of, score.counted)} answers are read") }) }
+    if score.you.first is .Some(p) { out.push(.{ label: "Recommended first$day", value: p.said() }) }
+    let (before, way) = moved(named)
+    out.push(.{ label: "AI names you$day", value: score.you.named.said(), delta: before, tone: way })
+    if s.brand.domain != "" && score.you.cited.of > 0 {
+        let (was, is) = moved(cited)
+        out.push(.{ label: "AI cites your site$day", value: score.you.cited.said(), delta: was, tone: is })
+    }
+    if score.nobody is .Some(p) { out.push(.{ label: "Nobody recommended$day", value: p.said() }) }
+    let wrong = wrong_answers(score)
+    if n.last is .Some(run) && run.is_from_before() { out.push(.{ label: "Wrong facts$day", value: NOT_KNOWN, delta: .Some("the older version did not keep it") }) }
+    else if score.read == 0 { out.push(.{ label: "Wrong facts$day", value: NOT_YET, delta: .Some("no answer is read") }) }
+    else { out.push(.{ label: "Wrong facts$day", value: of_all(wrong, score.read), delta: .Some("answers that were read"), tone: if wrong > 0 { "bad" } else { "neutral" } }) }
+    out
+}
+
+/// A question in its words, with who is there instead. None when `id` is no question of this check.
+priv fn asked_said(score: Score, id: str) -> Option<str> {
+    for q in score.questions {
+        if q.id != id { continue }
+        let there = most_named([q.clone()])
+        return .Some("Asked: \"${q.text}\"${if there.is_empty() { "" } else { " ${if are_read([q.clone()]) { "Picked instead" } else { "Named there" }}: ${in_a_row(there)}" }}")
+    }
+    .None
+}
+/// What a fix rests on, without the names that only files have.
+priv fn in_plain_words(evidence: str, run: Run, score: Score) -> str {
+    if key_of(evidence) is .Some(k) { return "${run.said_by(k)}, asked \"${words_in(score, k.question)}\"" }
+    asked_said(score, evidence) ?? evidence.clone()
+}
+priv fn steps(n: Now, run: Run, score: Score) -> Vec<core.seo.report_html.Move> {
+    let out: Vec<core.seo.report_html.Move> = []
+    for f in n.fixes_left() {
+        if out.len() == MOST_STEPS { break }
+        let many = if f.questions.is_empty() { "" } else { "Could move ${core.say.count(f.questions.len(), "question", "questions")}" }
+        out.push(.{
+            title: f.name.clone(), priority: if out.is_empty() { "P0" } else if out.len() < 3 { "P1" } else { "P2" }, impact: many
+            facts: once([in_plain_words(e, run, score) for e in f.evidence]), steps: [f.how.clone()], why: f.why.clone(), state: core.proposals.stands(f.in_plan)
+        })
+    }
+    out
+}
+
+// --- The tables
+
+priv fn who(run: Run, score: Score, s: Setup) -> core.seo.report_html.Table {
+    // A check of 0.10.0 says it of the business alone, and then the others are not known.
+    let (read, has_first): (bool, bool) = (score.all_read || score.knows_you(), score.you.first is .Some(_))
+    let headers: Vec<str> = ["Name"]
+    if read { headers.push("Recommended"); headers.push("Most likely between") }
+    if read && has_first { headers.push("Recommended first") }
+    headers.push("Named")
+    headers.push("Site cited")
+    let rows: Vec<Vec<str>> = []
+    let all: Vec<Standing> = [score.you.clone()]
+    all.append_cloned(score.competitors)
+    for i in 0..all.len() {
+        let one = all[i].clone()
+        let row: Vec<str> = [if i == 0 { "${one.name} (you)" } else { one.name.clone() }]
+        if read { let is_known = one.recommended.of > 0; row.push(if is_known { one.recommended.said() } else { NOT_KNOWN.clone() }); row.push(if is_known { one.recommended.range() } else { NO_ENTRY.clone() }) }
+        if read && has_first { row.push(if one.first is .Some(p) { p.said() } else { NO_ENTRY.clone() }) }
+        row.push(if one.named.of == 0 { "not looked for" } else { one.named.said() })
+        let has_site = s.everyone().any({ b => b.name == one.name && b.domain != "" })
+        row.push(if !has_site || one.cited.of == 0 { "no site" } else { one.cited.said() })
+        rows.push(row)
+    }
+    // Somebody nobody follows is known from the words of a reader alone, so only answers that were read can name them,
+    // further ones too.
+    let counted = [q.id.clone() for q in score.questions if q.not_counted is .None]
+    let given = run.answered().count({ r => r.answer.judged is .Some(_) && counted.contains(r.key.question) })
+    if score.all_read {
+        for u in score.untracked[0..std.num.min(MOST_ROWS, score.untracked.len())] {
+            let row: Vec<str> = ["${u.name} (not followed)", of_all(u.answers, given)]
+            while row.len() < headers.len() { row.push(NO_ENTRY.clone()) }
+            rows.push(row)
+        }
+    }
+    .{ title: if read { "Who AI recommends" } else { "Who AI names" }, headers, rows, numeric_cols: [i for i in 1..headers.len()], open: true }
+}
+
+priv fn searched_said(s: Option<Searched>) -> str {
+    let .Some(c) = s else { return "not known" }
+    if c.of == 0 { return "not known" }
+    "${of_all(c.n, c.of)}${if c.unknown > 0 { ", not known for ${c.unknown}" } else { "" }}"
+}
+priv fn by_engine(score: Score, s: Setup, asked: [AskedThrough]) -> core.seo.report_html.Table {
+    let has_site = s.brand.domain != ""
+    let headers: Vec<str> = ["Engine", "Asked through", "Looked on the web", "Recommended", "Named"]
+    if has_site { headers.push("Site cited") }
+    let rows: Vec<Vec<str>> = []
+    for e in score.engines {
+        if e.named.of == 0 { continue }
+        let ways: Vec<str> = []
+        for a in asked { if a.engine == e.engine { ways = a.ways.clone() } }
+        let row: Vec<str> = [name_shown(asked, e.engine), in_a_row(ways), searched_said(e.searched), if score.all_read || score.knows_you() { e.recommended.said() } else { NOT_YET }, e.named.said()]
+        if has_site { row.push(e.cited.said()) }
+        rows.push(row)
+    }
+    .{ title: "By engine", headers, rows, numeric_cols: [2, 3, 4, 5] }
+}
+priv fn in_parts(title: str, first: str, parts: [Split], score: Score, s: Setup) -> core.seo.report_html.Table {
+    let has_site = s.brand.domain != ""
+    let headers: Vec<str> = [first.clone(), "Recommended", "Named"]
+    if has_site { headers.push("Site cited") }
+    let rows: Vec<Vec<str>> = []
+    for p in parts {
+        let row: Vec<str> = [stage_said(p.key), if score.all_read || score.knows_you() { p.recommended.said() } else { NOT_YET }, p.named.said()]
+        if has_site { row.push(p.cited.said()) }
+        rows.push(row)
+    }
+    .{ title: title.clone(), headers, rows, numeric_cols: [1, 2, 3] }
+}
+
+/// The ones that matter most first. A question with an answer that nobody read is not lost, it is unknown.
+priv fn not_won(score: Score) -> core.seo.report_html.Table {
+    let lost: Vec<QuestionScore> = []
+    for top in [true, false] {
+        for q in score.questions {
+            let given = [c.clone() for c in q.cells if c.answers > 0]
+            if q.top == top && q.not_counted is .None && !given.is_empty() && given.all({ c => c.recommended == .Some(0) }) { lost.push(q.clone()) }
+        }
+    }
+    let rows: Vec<Vec<str>> = []
+    let shown = lost.slice(0, std.num.min(MOST_ROWS, lost.len()))
+    let has_words = score.passed.view_of().any({ p => shown.view_of().any({ q => q.id == p.question }) })
+    for q in shown {
+        let said = ""
+        for p in score.passed { if said == "" && p.question == q.id { said = "The answer says: \"${core.say.one_line(p.says, MOST_LETTERS_SAID)}\"" } }
+        let picked = most_named([q.clone()])
+        let row: Vec<str> = [q.text.clone(), if picked.is_empty() { "nobody" } else { in_a_row(picked) }]
+        if has_words { row.push(if said == "" { NO_ENTRY.clone() } else { said.clone() }) }
+        rows.push(row)
+    }
+    let cut = if lost.len() > rows.len() { ", the first ${rows.len()} of ${lost.len()}" } else { "" }
+    .{ title: "Questions you do not win$cut", headers: if has_words { ["Question", "Picked instead", "In the answer's words"] } else { ["Question", "Picked instead"] }, rows, open: true }
+}
+
+struct Mistake { says: str, truth: str, from: str, by: Vec<str>, keys: Vec<str> }
+/// One row for each mistake, with how many of the answers that were read make it. Answers that say the same are no second
+/// one.
+priv fn wrong_table(run: Run, score: Score) -> core.seo.report_html.Table {
+    let all: Vec<Mistake> = []
+    for w in score.wrong {
+        let one = Mistake { says: core.say.one_line(w.says, MOST_LETTERS_SAID), truth: w.truth.clone(), from: w.from.clone() ?? "not named", by: [run.said_in(w.key, w.engine)], keys: [w.key.clone()] }
+        if all.view_of().find_index({ m => m.says == one.says && m.truth == one.truth && m.from == one.from }) is .Some(at) { all[at].by.append_move(one.by); all[at].keys.append_move(one.keys) } else { all.push(one) }
+    }
+    .{
+        title: "What AI gets wrong", headers: ["The answer says", "What is true", "Engine", "Answers that say it", "The page it comes from"], numeric_cols: [3], open: true
+        rows: [[m.says.clone(), m.truth.clone(), in_a_row(once(m.by)), of_all(once(m.keys).len(), score.read), m.from.clone()] for m in all]
+    }
+}
+
+/// Yes, no, or that nobody could read it, which is never a no. Only of this page: another one of the same site says nothing
+/// about it.
+priv fn names_you(page: str, look: Option<Look>, us: str) -> str {
+    if look is .Some(l) { for p in l.pages { if p.read && p.url == page { return if p.names.contains(us) { "yes" } else { "no" } } } }
+    "not read"
+}
+priv fn rests_on(sources: [SourceRow], look: Option<Look>, us: str) -> core.seo.report_html.Table {
+    let rows: Vec<Vec<str>> = []
+    for r in sources[0..std.num.min(MOST_ROWS, sources.len())] {
+        let whose = match r.owner { .Own => "yours", .Competitor => r.name.clone() ?? "a competitor", .Other => r.kind.clone() ?? "not known" }
+        let page = r.pages.get_cloned(0) ?? NO_ENTRY.clone()
+        rows.push([r.domain.clone(), whose, r.answers.said(), page.clone(), if r.owner == .Own { NO_ENTRY.clone() } else { names_you(page, look, us) }])
+    }
+    .{ title: "What the answers rest on", headers: ["Site", "Whose", "Answers that cite it", "A page they cite", "Does that page name you?"], rows, numeric_cols: [2] }
+}
+
+/// One line for each question, with every engine that names somebody else and not the business.
+priv fn named_instead(gaps: [GapRow], run: Run) -> core.seo.report_html.Table {
+    let ids = once([g.question.clone() for g in gaps])
+    let (rows, has_pages): (Vec<Vec<str>>, bool) = ([], gaps.any({ g => !g.cited.is_empty() }))
+    for id in ids[0..std.num.min(MOST_ROWS, ids.len())] {
+        let (text, engines, names, pages): (str, Vec<str>, Vec<str>, Vec<str>) = ("", [], [], [])
+        for g in gaps { if g.question == id { text = g.text.clone(); engines.append_move([r.answer.said_by(g.engine) for r in run.first_answers() if r.key.engine == g.engine && r.key.question == id]); names.append_cloned(g.named); pages.append_cloned(g.cited) } }
+        let (who, where_from) = (once(names), once(pages))
+        let row: Vec<str> = [text, in_a_row(once(engines)), if who.is_empty() { NO_ENTRY } else { in_a_row(who) }]
+        if has_pages { row.push(if where_from.is_empty() { NO_ENTRY.clone() } else { std.text.join(where_from.slice(0, std.num.min(3, where_from.len())), ", ") }) }
+        rows.push(row)
+    }
+    let cut = if ids.len() > rows.len() { ", the first ${rows.len()} of ${ids.len()}" } else { "" }
+    .{ title: "Where a competitor is named or cited and you are not$cut", headers: if has_pages { ["Question", "Engines", "Who is named", "Whose site is cited"] } else { ["Question", "Engines", "Who is named"] }, rows }
+}
+
+/// Whether a reader gets in, and why that may not be known where the look itself does not say it. See [[Reader.door]].
+priv fn Reader.gets_in(r: Reader) -> (str, str) {
+    match r.door() {
+        .Open => ("yes", "")
+        .Closed => (if r.paths.is_empty() { "no" } else { "not every page" }, "")
+        .Refused => ("no", "")
+        .Unsure => ("not sure", match r.state { .Closed => " It opens a page because a person asked, so robots.txt may not hold it back.", .Refused => " Our address is not theirs, so the real one may still get in.", _ => "" })
+    }
+}
+priv fn doors(look: Look) -> core.seo.report_html.Table {
+    let rows: Vec<Vec<str>> = []
+    for r in look.readers {
+        if r.does != .Answers { continue }
+        let (can, because) = r.gets_in()
+        rows.push([r.of.clone(), r.agent.clone(), can, "${core.say.sentence(r.say)}$because${if r.differs is .Some(d) { " ${core.say.sentence(d)}" } else { "" }}"])
+    }
+    .{ title: "Can AI open your site", headers: ["For", "Its reader", "Gets in", "What was seen"], rows }
+}
+priv fn pages_cited_table(look: Look) -> core.seo.report_html.Table {
+    let rows: Vec<Vec<str>> = []
+    for p in look.own {
+        // What the look saw says already where it leads, and what it asks of search engines.
+        rows.push([p.url.clone(), match p.state { "open" => "yes", "gone" => "no, it is gone", _ => "not read" }, if p.names_you is .Some(yes) { if yes { "yes" } else { "no" } } else { "not read" }, if p.say == "" { "" } else { core.say.sentence(p.say) }])
+    }
+    .{ title: "Your pages that AI cites", headers: ["Page", "Opens", "Names you", "What was seen"], rows }
+}
+
+priv fn cell_said(c: Cell) -> str {
+    if !c.asked { return "not asked" }
+    if c.answers == 0 { return if c.say is .Some(why) { "no answer: ${core.say.one_line(why, 60)}" } else { "no answer" } }
+    "${if c.recommended is .Some(r) { "recommended ${of_all(r, c.answers)}, " } else { "" }}named ${of_all(c.named, c.answers)}${if c.recommended is .Some(_) { "" } else if c.unsaid.contains(NO_OTHERS) { ", whom else it recommends is not known" } else { ", not read" }}"
+}
+priv fn every_question(score: Score, asked: [AskedThrough]) -> core.seo.report_html.Table {
+    let headers: Vec<str> = ["Question", "Kind", "Counted"]
+    for e in score.engines { headers.push(name_shown(asked, e.engine)) }
+    let rows: Vec<Vec<str>> = []
+    for q in score.questions {
+        let row: Vec<str> = [q.text.clone(), stage_said(q.stage.name()), match q.not_counted { .None => "yes", .Some(.You) => "no, it names you", .Some(.Competitor) => "no, it names a competitor" }]
+        for c in q.cells { row.push(cell_said(c)) }
+        rows.push(row)
+    }
+    .{ title: "Every question", headers, rows }
+}
+
+// --- How it was measured, and what was not
+
+/// "the United States", as one says it after "from".
+priv fn country_after_from(code: str) -> str needs { ground.text.Icu } { "${if ground.text.takes_the(code) { "the " } else { "" }}${ground.text.country(code)}" }
+/// Which questions went out to whom, what answered, and with which model. Most engines never say theirs.
+priv fn how_asked(run: Run, score: Score, asked: [AskedThrough]) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    let gaps: Vec<str> = []
+    if score.silent > 0 { gaps.push("${score.silent} showed no AI answer") }
+    if score.failed > 0 { gaps.push("${score.failed} failed") }
+    let went = score.questions.count({ q => q.cells.any({ c => c.asked }) })
+    let what = if went == score.questions.len() { core.say.count(went, "question", "questions") } else { "${of_all(went, score.questions.len())} questions so far" }
+    out.push("The check of ${day_of(run.id)}: $what on ${in_a_row([a.name.clone() for a in asked if a.sent])}. ${of_all(score.answered, score.asked)} answers came${if gaps.is_empty() { "" } else { ", ${in_a_row(gaps)}" }}.")
+    let there = asked_there(run)
+    if run.country != "" {
+        let country = country_after_from(run.country)
+        out.push(if there.n == there.of { "All of them were asked from $country." } else if there.n == 0 { "None of them was asked from $country, because nobody set a country for them." }
+            else { "${there.said()} answers were asked from $country. Nobody set a country for the others." })
+    }
+    for a in asked {
+        if a.ways.is_empty() { continue }
+        out.push("${a.name}: answers came through ${in_a_row(a.ways)}. ${if a.models.is_empty() { "The model is not known." } else { "The model: ${in_a_row(a.models)}." }}")
+    }
+    out
+}
+/// Claude Code tells the model whose account it is, whatever folder it starts in.
+pub const CLAUDE_CODE_KNOWS: str = "Claude Code also knows your account's e-mail address and your kind of computer, so an answer can lean on them."
+
+/// `apart`: why an earlier check is not put beside this one.
+priv fn how_counted(run: Run, score: Score, asked: [AskedThrough], apart: Option<str>) -> Vec<str> needs { ground.text.Icu } {
+    let out = how_asked(run, score, asked)
+    let aside: u64 = 0
+    for q in score.questions { if q.not_counted is .Some(_) { aside += 1 } }
+    out.push("Only questions that name nobody are counted.${if aside > 0 { " ${core.say.count(aside, "question names", "questions name")} you or a competitor and ${if aside == 1 { "is" } else { "are" }} kept apart." } else { "" }}")
+    out.push("Each question counts once for each engine. Repeats are shown with the question.")
+    if score.all_read { out.push("\"Most likely between\" says where the true share is, 19 times out of 20. Few answers make it wide.") }
+    if score.all_read && !score.untracked.is_empty() { out.push("Names that nobody follows are counted in every answer that was read, repeats too.") }
+    out.push("One check is one day. It is not a trend.")
+    if apart is .Some(why) { out.push("$why.") }
+    if asked.any({ a => a.ways.contains(BY_CLAUDE_CODE) }) { out.push(CLAUDE_CODE_KNOWS.clone()) }
+    out
+}
+
+priv fn not_looked_at(run: Run, score: Score, s: Setup, asked: [AskedThrough]) -> Vec<str> {
+    let out: Vec<str> = []
+    let never = [name_of(e) for e in ENGINES if !asked.any({ a => a.engine == e && a.sent })]
+    if !never.is_empty() { out.push("${in_a_row(never)}. Nobody asked ${if never.len() == 1 { "it" } else { "them" }}.") }
+    for a in asked { if a.sent && a.ways.is_empty() { out.push("${a.name}. It was asked, and no answer came.") } }
+    if score.failed > 0 { out.push("${core.say.count(score.failed, "answer", "answers")} that failed. That does not say you are left out of ${if score.failed == 1 { "it" } else { "them" }}.") }
+    let here = score.answered + score.silent + score.failed
+    if score.asked > here { out.push("${of_all(score.asked - here, score.asked)} answers. Nobody has asked for them yet.") }
+    if run.is_from_before() { out.push("whom else the answers recommend, and what they get wrong. The older version that asked did not keep it.") }
+    else if score.answered > score.read { out.push("${of_all(score.answered - score.read, score.answered)} answers are not read yet, so nobody knows whom they recommend or what they get wrong.") }
+    if run.look is .Some(l) {
+        let unread = [p.url.clone() for p in l.pages if !p.read].len()
+        if unread > 0 { out.push("${of_all(unread, l.pages.len())} cited pages. ${if unread == 1 { "It could not be read, so nobody knows whether it names you." } else { "They could not be read, so nobody knows whether they name you." }}") }
+    } else { out.push("the pages behind the answers${if s.brand.domain == "" { "" } else { ", and whether AI can open your site" }}. Nobody has looked yet.") }
+    if asked.any({ a => a.ways.any({ w => w != "the app, pasted by hand" }) }) { out.push("the apps themselves. An answer through a source or Claude Code can differ from what the app shows.") }
+    out
+}
+
+// --- Put together
+
+/// `.None` while no question is answered.
+pub fn ai_part(n: Now, s: Setup) -> Option<AiPart> needs { ground.text.Icu } {
+    let (.Some(score), .Some(run)) = (n.score.clone(), n.last.clone()) else { return .None }
+    if score.answered == 0 { return .None }
+    let (asked, on) = (askers(run, score), day_of(run.id))
+    let metrics = cards(n, score, s, on)
+    let all = steps(n, run, score)
+    .Some(.{
+        metrics: [m.clone() for m in metrics if m.label.starts_with("AI recommends you") || m.label.starts_with("AI names you")]
+        moves: all.slice(0, std.num.min(3, all.len()))
+        tables: [core.seo.report_html.Table { title: "${t.title}, $on", ..t.clone() } for t in [who(run, score, s), wrong_table(run, score), rests_on(sources_of(run, s), run.look, s.brand.name)] if !t.rows.is_empty()]
+        methodology: how_asked(run, score, asked), not_checked: not_looked_at(run, score, s, asked)
+    })
+}
+
+/// The check before, in the words of the comparison, and whether it got worse.
+priv fn since_then(n: Now) -> (str, bool) {
+    let .Some(c) = n.comparison else { return ("", false) }
+    let out: Vec<str> = ["Compared with the check of ${day_of(c.before)}. ${core.say.sentence(c.say)}"]
+    if !c.moves.is_empty() { out.push("In between, this went out: ${in_a_row([m.name.clone() for m in c.moves])}. That does not prove a cause.") }
+    (std.text.join(out, " "), [c.named, c.recommended, c.cited].any({ one => one.way == .Down }))
+}
+
+/// What to do when no fix is left: what waits, or the day to ask again.
+priv fn when_done(n: Now, run: Run) -> str {
+    if n.unread > n.away { return "No fix is open. ${core.say.count(n.unread - n.away, "answer is", "answers are")} not read yet, and reading comes first." }
+    if n.away > 0 { return "No fix is open. ${core.say.count(n.away, "answer is", "answers are")} not read yet, and the words are on the computer that asked. Read them there first." }
+    if run.is_from_before() { return "No fix is open. This check is from an older version, which did not keep enough to find one. Ask the questions again." }
+    if run.look is .None { return "No fix is open. Look at the pages behind the answers next. It is free." }
+    let (from, to) = if n.program.weekly { (core.days.add(run.day(), WEEK), core.days.add(run.day(), WEEK)) } else { (core.days.add(run.day(), 2 * WEEK), core.days.add(run.day(), 4 * WEEK)) }
+    if core.days.is_after(n.today, to) { return "No fix is open. The last check is from ${day_of(run.id)}, so ask the same questions again now." }
+    "No fix is open. Ask the same questions again ${if from == to { "on ${day_of(from)}" } else { "between ${day_of(from)} and ${day_of(to)}" }}."
+}
+
+/// Every number in it is a number of the score.
+pub fn ai_report(n: Now, s: Setup) -> core.seo.report_html.Report needs { ground.text.Icu } fails { core.Refusal } {
+    let (.Some(score), .Some(run)) = (n.score.clone(), n.last.clone()) else { fail nothing_answered() }
+    if score.answered == 0 { fail nothing_answered() }
+    let (us, asked) = (s.brand.name.clone(), askers(run, score))
+    let (since, worse) = since_then(n)
+    let there = asked_there(run)
+    let tables: Vec<core.seo.report_html.Table> = [
+        who(run, score, s)
+        not_won(score)
+        wrong_table(run, score)
+        named_instead(gaps_of(run, s), run)
+        rests_on(sources_of(run, s), run.look, us)
+        by_engine(score, s, asked)
+        in_parts("By kind of question", "Kind", score.by_stage, score, s)
+        in_parts("By buyer", "Buyer", score.by_buyer, score, s)
+    ]
+    if run.look is .Some(l) { tables.push(doors(l)); tables.push(pages_cited_table(l)) }
+    tables.push(every_question(score, asked))
+    .{
+        title: "Does AI recommend $us?", site: if s.brand.domain == "" { "" } else { site_of(s.brand.domain) }, generated_at: core.days.short(n.today)
+        period: "Check of ${day_of(run.id)}${if run.country == "" || there.n < there.of { "" } else { ", asked from ${country_after_from(run.country)}" }}"
+        verdict_headline: headline(score, us), verdict_summary: summary(n, score, us), metrics: cards(n, score, s, "")
+        moves: steps(n, run, score), data_tables: tables, methodology: how_counted(run, score, asked, if n.runs.len() > 1 { n.why_no_comparison() } else { .None }), not_checked: not_looked_at(run, score, s, asked)
+        since, worse, nothing_to_do: when_done(n, run)
+    }
+}
+pub fn nothing_answered() -> core.Refusal { core.invalid("There are no answers yet", ["mktg aeo --json"]) }

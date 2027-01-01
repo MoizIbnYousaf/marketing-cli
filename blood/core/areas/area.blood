@@ -20,6 +20,8 @@ pub struct AreaNumber {
     pub at: str
     /// Every measurement that is kept, the oldest first. `.None` where only the last ones are.
     @std.Json(omit_empty) pub line: Option<Vec<core.growth.Point>> = .None
+    /// What the part says about the two numbers, when they alone would say too much: few answers differ by chance.
+    @std.Json(omit_empty) pub change: Option<Change> = .None
 }
 
 @derive(std.Json)

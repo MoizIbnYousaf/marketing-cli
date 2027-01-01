@@ -10,6 +10,7 @@ You find the sites that link to a project's competitors, sort them, and write `.
 
 ## Pick the source, first one that works
 
+0. **The pages AI answers rest on,** when `.aeo/` has a check. Take the cited pages of others from `mktg aeo sources --json` and `mktg aeo fixes --json` (kinds `page` and `low`). They are free, and buyers are sent there today. Then go on with the next source that works.
 1. **`mktg seo links <competitor> --json`**, when `mktg seo overview --json --fields prices` says links can be asked. Say the price with `--dry-run` first, and only go on with a yes from the caller. It gives real links with the page they come from, and no authority.
 2. **OpenSEO**, when `mktg seo status --json` says it is ready: `get_backlinks_overview`, `get_backlinks_profile`, `get_domain_overview`. Record the target's scope (domain, subdomains, subfolder or exact), and respect paging and limits. This one measures authority.
 3. **Ahrefs MCP**, if the owner connected one: `site-explorer-referring-domains`, `domain_rating >= 30 AND traffic_dofollow >= 100`.
@@ -28,7 +29,15 @@ Open the page (`firecrawl_scrape` with `formats: ["links"]`, or the host's page 
 | `guest_posts` | A live blog on this niche that takes outside writers |
 | skip | PR wires, paid networks, parked domains, sites that link to every company in the space |
 
-Keep authority 30 and up when it is measured. Write `"unknown"` when it is not. A site shared by two competitors is one entry with both in `competitor_uses`.
+**Say who wrote the page,** because that decides what to ask for:
+
+| Who | What to do |
+|---|---|
+| A competitor, or a seller of theirs | Never ask for a mention. Track it, ask for a correction of a wrong fact, or write an own comparison |
+| A directory or review site | Fill in its form. No letter |
+| A writer, a paper, a forum, a maker of videos | A letter to the person, with something for their readers |
+
+Keep authority 30 and up for pages from a source of links (1 to 3), when it is measured. A page that answers rest on stays, whatever its authority. Write `"unknown"` when nobody measured it. A site shared by two competitors is one entry with both in `competitor_uses`.
 
 ## Write `.seo/backlink-targets.json`
 
@@ -42,13 +51,16 @@ Keep authority 30 and up when it is measured. Write `"unknown"` when it is not. 
     { "domain": "g2.com", "dr": 88, "url_to_submit": "https://www.g2.com/products/new", "competitor_uses": ["competitor-1"] }
   ],
   "listicles": [
-    { "domain": "example.com", "dr": "unknown", "url": "https://example.com/best-tools", "topic": "Best tools 2026", "competitor_listed": "competitor-1", "author": "from the byline", "contact_hint": "from the about page" }
+    { "domain": "example.com", "dr": "unknown", "url": "https://example.com/best-tools", "topic": "Best tools 2026", "competitor_listed": "competitor-1", "author": "from the byline", "contact_hint": "from the about page", "cited_in_answers": "5 of 40", "state": "missing" }
   ],
   "guest_posts": [
     { "domain": "example.org/blog", "dr": "unknown", "topic_fit": "founder-led marketing", "submission_url": "https://example.org/write-for-us" }
   ]
 }
 ```
+
+- `cited_in_answers`: how many of the counted answers cite the page, such as `"5 of 40"`. `"unknown"` without a check.
+- `state`: `missing` (names others and not the project), `low` (names it after a competitor), `listed`, or `unread` when the page could not be opened.
 
 Never invent an authority score, an author or an address.
 

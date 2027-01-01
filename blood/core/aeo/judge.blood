@@ -2,26 +2,41 @@
 /// to be in the answer's own words.
 namespace core.aeo
 
-pub const READ_INPUT: str = r#"{"answers":[{"key":"<chatgpt/q1-1>","recommended":["<each brand the answer tells the buyer to pick, as the answer writes it. [] for nobody>"],"wrong":[{"says":"<the exact words of the answer>","truth":"<what is true, checked in brand/ or on the site, as a sentence you could publish>","from":"<the cited page it came from, or leave out>"}]}]}"#
+pub const READ_INPUT: str = r#"{"answers":[{"key":"<chatgpt/q1-1>","recommended":["<each brand the answer tells the buyer to pick, as the answer writes it. [] for nobody>"],"wrong":[{"says":"<the exact words of the answer>","truth":"<what is true, checked in brand/ or on the site, as a sentence you could publish>","from":"<the cited page it came from, or leave out>"}],"passedOver":"<the exact words of the answer that speak against the brand or for the other, or leave out>"}]}"#
 const AT_ONCE: u64 = 6
+/// Longer words are a whole part of an answer, and say nothing at a glance.
+const LONGEST_PASSED: u64 = 600
 
 @derive(std.Json)
 pub struct ToRead { pub key: str, pub question: str, pub text: str, pub sources: Vec<str> }
 /// The next few answers nobody has read, and how many there are. One whose words are on another computer is not among
 /// them.
+///
+/// First answers come before further ones, the questions that matter most before the others, and the engines take turns. So
+/// what is read first is what counts, and says something about every engine.
 @derive(std.Json)
 pub struct Unread { pub answers: Vec<ToRead>, pub left: u64 }
 pub fn to_read(root: str, run: Run) -> Unread needs { std.sys.Fs } {
-    let out = Unread { answers: [], left: 0 }
+    let (firsts, top): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    for r in run.first_answers() { let _ = firsts.insert(r.key.text()) }
+    // Only those are ever asked again.
+    for k in keys_in(run.asks) { if k.sample > 1 { let _ = top.insert(k.question.clone()) } }
+    let (waiting, turns): (Vec<Waiting>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
     for r in run.answered() {
         if r.answer.judged is .Some(_) { continue }
         let key = r.key.text()
         let .Some(text) = words_of(root, run.id, key) else { continue }
-        out.left += 1
-        if out.answers.len() < AT_ONCE { out.answers.push(.{ key, question: run.questions.lookup(r.key.question) ?? "", text, sources: [s.url.clone() for s in r.answer.sources] }) }
+        let group: u64 = (if firsts.contains(key) { 0 } else { 2 }) + (if top.contains(r.key.question) { 0 } else { 1 })
+        let on_it = "$group/${id_of(r.key.engine)}"
+        let turn = turns.get_cloned(on_it) ?? 0
+        turns.insert(on_it, turn + 1)
+        let sources: Vec<str> = [s.url.clone() for s in r.answer.sources]
+        waiting.push(.{ group, turn, engine: ENGINES.find_index({ e => e == r.key.engine }) ?? 0, answer: .{ key, question: run.questions.lookup(r.key.question) ?? "", text, sources } })
     }
-    out
+    waiting.sort_by({ a, b => if a.group != b.group { a.group.cmp(b.group) } else if a.turn != b.turn { a.turn.cmp(b.turn) } else { a.engine.cmp(b.engine) } })
+    .{ left: waiting.len(), answers: [w.answer.clone() for w in waiting.slice(0, std.num.min(waiting.len(), AT_ONCE))] }
 }
+struct Waiting { group: u64, turn: u64, engine: u64, answer: ToRead }
 
 /// Two texts that a reader takes for the same, whatever quotes and spaces stand in them.
 priv fn flat(text: str) -> str needs { ground.text.Icu } {
@@ -71,8 +86,16 @@ priv fn judged(root: str, run: Run, setup: Setup, input: std.json.Value, today: 
             wrong.push(.{ says, truth, from: page })
             f.leave()
         }
+        let passed: Option<str> = if f.has("passedOver") { .Some(f.words("passedOver", "the exact words of the answer")) } else { .None }
+        if is_there && passed is .Some(says) && says != "" {
+            let us = setup.brand
+            if names_in(plain, [us.clone()]).is_empty() || recommended.any({ s => s.name == us.name }) { f.wrong("passedOver", "is only for an answer that names the brand and does not recommend it") }
+            else if !flat(plain).contains(flat(says)) { f.wrong("passedOver", "is not in the answer. Copy its exact words from ${answer_file(run.id, key)}") }
+            else if has_address(says) { f.wrong("passedOver", "has an e-mail address in it, and these words go into the report. Copy the words without it") }
+            else if ground.text.units(says) > LONGEST_PASSED { f.wrong("passedOver", "is longer than $LONGEST_PASSED letters. Copy only the words that matter") }
+        }
         f.leave()
-        out.push((key, .{ on: today.clone(), recommended, wrong }))
+        out.push((key, .{ on: today.clone(), recommended, wrong, passed_over: passed }))
     }
     f.finish([])?
     out

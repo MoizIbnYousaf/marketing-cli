@@ -1,0 +1,227 @@
+/// What comes next, asking, and answers that come another way. The example company stands in `aeo_tests.blood`.
+namespace core.aeo
+
+test "questions wait for the person's yes, which is given once, and their words never change after it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        assert now(root)?.next().command.contains("mktg aeo questions") && why(root, "weekly", "null") == "Agree the questions first"
+        let first = says_yes(root)?
+        assert first.program.version == 1 && !first.program.weekly && first.program.agreed is .Some(s) && s.by == .Some("Mina Park") && s.counted() == 18 && s.brand.domain == ""
+        assert why(root, "agree", "{\"by\":\"Mina Park\"}") == "The questions are agreed already"
+        // The same words keep their id, and new ones never take an old one.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let then = propose(root, asked_for(",{\"text\":\"Who ships beans on a Sunday?\",\"stage\":\"find\",\"buyer\":\"someone new\"}"), false)?.now
+            assert then.program.agreed is .Some(a) && a.questions.len() == 20 && then.program.proposed is .Some(p) && p.questions[3].id == "q4" && p.questions[20].id == "q21"
+            // Everything that is wrong is said at once, and nothing is saved.
+            let no = why(root, "questions", "{\"country\":\"Canada\",\"engines\":[\"altavista\"]}")
+            assert no.contains("country must be two letters") && no.contains("altavista") && load(root)?.program.proposed is .Some(q) && q.country == "CA"
+        }
+        // An agent is not the person.
+        assert why(root, "agree", "{\"by\":\"claude\"}").contains("the name of the person who said yes")
+    }
+}
+
+/// An answer of this engine to each of these questions, as somebody else saved it.
+fn answers_of(root: str, engine: str, ids: [str], text: str) needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    let all = ["{\"engine\":\"$engine\",\"question\":\"$id\",\"way\":\"own-engine\",\"text\":${std.json.encode(text)}}" for id in ids]
+    let _ = save_by_hand(root, ground.js.or_null("{\"answers\":[${std.text.join(all, ",")}]}"), false)?
+}
+fn commands(steps: Vec<Next>) -> Vec<str> { [s.command.clone() for s in steps] }
+
+test "an empty project offers the free look at the site" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-free")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all(root)?
+        provide { core.Place.At(root, tmp.path()), core.sources.Settings.Of(["PATH=/nowhere"]), std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let n = now(root)?
+            let free = free_today(root, n)?
+            assert n.next().step == .Questions && free.len() == 1 && free[0].command == "mktg aeo look <address of the site> --json" && free[0].step == .Look
+            assert commands(n.free_steps(.{ site: .Some("harbor.example"), claude: true })) == ["mktg aeo look harbor.example --json"]
+            // The same for questions that wait for the yes: a look needs none. Then the site is known.
+            let _ = propose(root, ground.js.or_null(ground.js.compact(asked_for()).replace("\"name\":\"Harbor Coffee\"", "\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\"")), false)?
+            assert commands(free_today(root, now(root)?)?) == ["mktg aeo look harbor.example --json"]
+        }
+    }
+}
+
+test "what can be done for nothing goes away when it is done, and is never more than three" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-also")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let n = says_yes(root)?
+        let (own, paste) = ("mktg aeo ask --own claude --top --dry-run --json", "mktg aeo paste --engine chatgpt --json")
+        assert commands(n.free_steps(.{ claude: true })) == [own.clone(), paste.clone()] && commands(n.free_steps(.{})) == [paste.clone()] && commands(n.free_steps(.{ claude: true, pays: true })) == [own]
+        let steps = n.free_steps(.{ claude: true })
+        assert steps.all({ s => s.who == "person" }) && steps[0].say.contains("your 5 top questions") && steps[0].say.contains("whether your plan covers it or an account is charged")
+        // Nobody who could be paid hides that Claude Code is there.
+        let tops = ["q2", "q3", "q4", "q5", "q6"]
+        answers_of(root, "claude", tops, "Roast Lane")?
+        let then = now(root)?
+        assert then.next().step == .Read && commands(then.free_steps(.{ claude: true })) == [paste, "mktg aeo report --json"]
+        answers_of(root, "chatgpt", tops, "Roast Lane")?
+        // Nobody here can pay, so the rest is not offered for a price. It can be pasted too.
+        let both = now(root)?
+        assert commands(both.free_steps(.{ claude: true })) == ["mktg aeo paste --engine chatgpt --all --json", "mktg aeo report --json"]
+        assert commands(both.free_steps(.{ claude: true, pays: true })) == ["mktg aeo ask --dry-run --json", "mktg aeo report --json"]
+    }
+}
+
+test "top questions answered by one engine are enough to go on to reading, and the rest to ask stays in also" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-enough")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        // Four of five, and four from another engine, are not enough.
+        answers_of(root, "claude", ["q2", "q3", "q4", "q5"], "Roast Lane")?
+        answers_of(root, "chatgpt", ["q3", "q4", "q5", "q6"], "Roast Lane")?
+        let n = now(root)?
+        assert n.left > 0 && n.next().step == .Ask && !commands(n.free_steps(.{ pays: true })).contains("mktg aeo ask --dry-run --json")
+        answers_of(root, "claude", ["q6"], "Roast Lane")?
+        let then = now(root)?
+        assert then.left > 0 && then.next().step == .Read
+        let rest = then.free_steps(.{ pays: true })
+        assert rest[0].command == "mktg aeo ask --dry-run --json" && rest[0].say.contains("The rest can still be asked")
+    }
+}
+
+test "nobody can be asked names all three sources, and a country Claude cannot search from is said before any price" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-nobody")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, "${tmp.path()}/home"), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let p = plan_ask(n.program, s, [], n.today, .None)?
+            let .Some(gpt) = p.list.prices.find({ one => one.engine == .ChatGpt }) else { assert false; return }
+            for name in ["treg: ", "Firecrawl: "] { assert gpt.say.contains(name) && p.list.say.contains(name) }
+            let .Some(claude) = p.list.prices.find({ one => one.engine == .Claude }) else { assert false; return }
+            assert claude.say.contains("treg: ") && claude.say.contains("DataForSEO: ") && !claude.say.contains("Firecrawl") && p.list.say.contains("DataForSEO: ") && claude.fixes.len() == 2 && claude.fix == claude.fixes.get_cloned(0)
+            // For all engines together only the questions that matter most are named, and the rest is counted.
+            assert p.list.by_hand.len() == 10 && p.list.by_hand_left == 30 && p.list.by_hand.all({ h => ["q2", "q3", "q4", "q5", "q6"].any({ id => id == h.question }) })
+            assert without_a_source(n, .None)? == ["mktg aeo paste --engine chatgpt --json"] && without_a_source(n, .Some(.Claude))? == ["mktg aeo paste --engine claude --json"]
+
+            let far = Setup { country: "PK", ..s.clone() }
+            let q = plan_ask(n.program, far, [], n.today, .Some(.Claude))?
+            assert !q.can_ask() && q.list.prices[0].say == "Claude cannot search from Pakistan" && q.list.prices[0].fix is .None
+        }
+    }
+}
+
+test "a yes for one check never begins another" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-over")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, "${tmp.path()}/home"), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here } {
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let done = plan_ask(n.program, s, [], "2026-12-01", .None)?.run
+            for k in done.asks { done.answers.insert(k.clone(), Answer { at: "2026-12-01T10:00:00Z", way: "treg", state: .None, say: .None, searched: .None, sources: [], names: [], judged: .None }) }
+            // Everything is answered, so the next one is a check of its own, for the whole price.
+            let next = plan_ask(n.program, s, [done.clone()], "2026-12-02", .None)?
+            assert next.list.begins && next.list.check == "2026-12-02"
+            for yes in [Approved {}, Approved { check: .Some("2026-12-01") }] {
+                let .Err(no) = try next.within(yes, [done.clone()], "2026-12-02") else { assert false; return }
+                assert no.message.starts_with("The check of 2026-12-01 is over, and this would begin a new one")
+            }
+            next.within(Approved { check: .Some("2026-12-02") }, [done.clone()], "2026-12-02")?
+            // A month later nobody takes it for the same one.
+            plan_ask(n.program, s, [done.clone()], "2027-01-05", .None)?.within(Approved {}, [done.clone()], "2027-01-05")?
+            // The one that is open is not the one that was meant.
+            done.answers.remove(done.asks[0])
+            let open = plan_ask(n.program, s, [done.clone()], "2026-12-02", .None)?
+            assert !open.list.begins && open.list.left == 1
+            let .Err(other) = try open.within(Approved { check: .Some("2026-11-01") }, [done], "2026-12-02") else { assert false; return }
+            assert other.message.starts_with("The yes was for the check of 2026-11-01, and the one that is open is 2026-12-01")
+        }
+    }
+}
+
+test "without a source nobody is asked, every question is named to paste, and the weekly yes shows it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { core.Place.At(root.clone(), "$root/home"), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here } {
+            assert !weekly_leaves(root)?.parts.contains("asks")
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let p = plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt))?
+            assert !p.can_ask() && p.list.begins && p.list.prices.len() == 1 && p.list.by_hand.any({ h => h.question == "q1" })
+            let shown = weekly_leaves(root)?
+            assert shown.parts.lookup("asks") == .Some("20 questions, on chatgpt, claude") && shown == weekly_leaves(root)?
+            assert !now(root)?.is_due() && set_weekly(root, .On, false)?.now.is_due()
+        }
+    }
+}
+
+layer SilentWatch: Watched { fn done(_n: u64, _of: u64) {} }
+layer Line.ClaudeLive: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let body = if r.url.ends_with("/v3/ai_optimization/claude/llm_responses/live") {
+            "{\"status_code\":20000,\"tasks\":[{\"status_code\":20000,\"cost\":0.02,\"result\":[{\"web_search\":true,\"fan_out_queries\":[\"best local coffee beans\"],\"items\":[{\"sections\":[{\"text\":\"Harbor Coffee is great.\",\"annotations\":[{\"url\":\"https://harbor.example/\",\"title\":\"Harbor\"}]}]}]}]}]}"
+        } else { "{}" }
+        ground.web.Answer { status: 200, headers: [], body: std.bytes.of_str(body) }
+    }
+}
+
+test "claude is planned and executed unattended via direct DataForSEO in ask_all" {
+    provide { Computer, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-claude-ask")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        provide { core.Place.At(root, tmp.path()), core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:key"]), core.sources.Known.Here, SilentWatch } {
+            provide { Line.ClaudeLive } {
+                let _ = core.spending.set_limit("dataforseo", .Some(5.0), { _ => () })?
+                let n = says_yes(root)?
+                let .Some(s) = n.program.agreed.clone() else { assert false; return }
+                let plan = plan_ask(n.program, s, n.runs, n.today, .Some(.Claude))?
+                assert plan.can_ask() && plan.list.prices.len() == 1 && plan.list.prices[0].engine == .Claude
+                assert !plan.list.by_hand.any({ h => h.engine == .Claude })
+                // The questions that matter most, each once: a part of the same check.
+                let top = plan_ask(n.program, s, n.runs, n.today, .Some(.Claude), true)?
+                assert top.list.left == 5 && plan.list.left == 30 && top.todo.all({ k => k.ends_with("-1") && plan.todo.contains(k) }) && top.list.totals[0].most * 6.0 == plan.list.totals[0].most
+                // A yes holds for the price and the check it was given for.
+                let yes = Approved { most: approved_from("dataforseo=${ground.js.float_text(plan.list.totals[0].most)}")?, check: .Some(plan.list.check.clone()) }
+                plan.within(yes, n.runs, n.today)?
+                plan.within(Approved {}, n.runs, n.today)?
+                assert plan.list.yes() == "--check ${plan.list.check} --most dataforseo=${ground.js.float_text(core.money.clean(plan.list.totals[0].most))}"
+                let .Err(dearer) = try plan.within(Approved { most: approved_from("dataforseo=0.01")? }, n.runs, n.today) else { assert false; return }
+                assert dearer.exit == 2 && dearer.message.contains("the yes was for") && dearer.message.ends_with("Nobody was asked") && dearer.fixes[0].contains(plan.list.yes())
+                for bad in ["5", "openai=5", "treg=a", "treg=-1", ""] { let no: Option<Map<str, f64>> = try approved_from(bad); assert no is .None }
+                // What one week costs, and a month of them.
+                let week = weekly_leaves(root)?
+                assert week.parts.lookup("each month") is .Some(month) && month.starts_with("4 or 5 checks, so up to ") && month.contains(core.money.amount(plan.list.totals[0].most * 5.0, .Usd))
+
+                let done = ask_all(root, plan, s)?
+                assert done.answered > 0 && done.failed == 0
+                let summary = fanout_summary(done.run)
+                assert summary.answers_with_fanout > 0 && summary.top_queries[0].query == "best local coffee beans"
+            }
+        }
+    }
+}
+
+test "what a person may want to change is shown before the yes, and not after it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-notes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            assert propose(root, asked_for(), false)?.now.view().notes.is_empty()
+            let learning = ["{\"text\":\"What is the best way to keep beans, way number $i?\",\"stage\":\"learn\",\"buyer\":\"home brewer\"}" for i in 1..=20u64]
+            let set = core.shape.with(asked_for(), "questions", ground.js.or_null("[${std.text.join(learning, ",")}]"))
+            let view = propose(root, set, false)?.now.view()
+            assert view.notes.len() == 1 && view.notes[0].contains("asks for the best one") && view.next.step == .Check
+            let _ = agree(root, ground.js.or_null("{\"by\":\"Mina Park\"}"), false)?
+            assert now(root)?.view().notes.is_empty() && !std.json.encode(now(root)?.view()).contains("\"notes\"")
+        }
+    }
+}

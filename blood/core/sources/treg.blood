@@ -119,7 +119,6 @@ const TOOL_JOBS: [(str, str, str, str); 3] = [
     (core.searches.LOCAL_VOLUME_PATH, "google ads local search volume for keywords", r"(?:google_ads|ads)\.search_volume$", "DataForSEO")
 ]
 
-const CHATGPT_JOB: str = "ask ChatGPT a prompt from a country"
 const ROWS: u64 = 10
 const CENTS: f64 = 0.02
 /// Most of its providers ask a price for each row.
@@ -276,7 +275,15 @@ const LONGEST_MS: u64 = 150_000
 /// Busy for a moment is no answer yet: it is asked again after these.
 const WAITS_MS: [i64; 2] = [1_000, 4_000]
 
-priv fn send_once(chosen: Chosen, tok: str, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+/// `id` is the same when a call is tried again after no answer came back, and treg then charges once.
+pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
+    let chosen = choose(c) catch { Cannot { say } => return core.sources.no(say), _ => ? }
+    let came = send_to(chosen, token()?, id)?
+    // treg chose the tool, so only here somebody can say which one the engine was asked with.
+    let asks_ai = JOBS.any({ j => j.1 == c.tool && j.0.starts_with("ai/") })
+    if asks_ai && came is .Done { data, cost } { .Done { data: core.ai_answers.signed(data, chosen.tool.id), cost } } else { came }
+}
+priv fn send_to(chosen: Chosen, tok: str, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
     let address = at("/call/${in_path(chosen.tool.id)}")?
     let headers: Vec<(str, str)> = [("X-Treg-Token", tok.clone()), ("X-Treg-Route-Max-Cost", ground.js.float_text(chosen.up_to)), ("Idempotency-Key", id.clone())]
     let ask = if chosen.tool.is_get {
@@ -290,29 +297,6 @@ priv fn send_once(chosen: Chosen, tok: str, id: str) -> core.sources.Sent needs 
         std.time.sleep(std.time.millis(wait))
     }
     read(ask.go(), chosen)
-}
-
-priv fn sum_costs(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (.Some(x), .Some(y)) => .Some(core.money.clean(x + y))
-        (.Some(x), .None) => .Some(x)
-        (.None, .Some(y)) => .Some(y)
-        (.None, .None) => .None
-    }
-}
-
-/// `id` is the same when a call is tried again after no answer came back, and treg then charges once.
-pub fn send(c: core.sources.Call, id: str) -> core.sources.Sent needs { core.sources.Asks } fails { core.Refusal } {
-    let chosen = choose(c) catch { Cannot { say } => return core.sources.no(say), _ => ? }
-    let tok = token()?
-    let first = send_once(chosen, tok, id)?
-    // Empirical GPT-5 fix: retry once with a distinct Idempotency-Key when ChatGPT returns web_search=false.
-    let is_chatgpt = c.tool == CHATGPT_JOB || chosen.tool.kind.contains("chatgpt")
-    if is_chatgpt && first is .Done { data, cost } && core.ai_answers.should_retry_chatgpt_response(data) {
-        let second = send_once(chosen, tok, "$id-retry1")?
-        if second is .Done { data: data2, cost: cost2 } { return .Done { data: data2, cost: sum_costs(cost, cost2) } }
-    }
-    first
 }
 
 priv fn in_address(v: std.json.Value) -> str {

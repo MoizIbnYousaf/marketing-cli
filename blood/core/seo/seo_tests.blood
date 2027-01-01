@@ -509,8 +509,8 @@ test "Look.json preserves health.pages, serializes all 8 additive snake_case fie
 
         // Opportunities & cannibalization sidecars.
         let opp_rep = OpportunityReport {
-            opportunities: [SearchOpportunity { url: "https://harbor.example/shop", normalized_key: "harbor.example/shop", score: 84, impressions: 1200.0, clicks: 15.0, position: 7.4, sessions: 50.0, business_value: 0.82, business_value_metric: "conversion_rate", demand_pct: 0.8, business_value_pct: 0.9, reachability_pct: 0.8, provider: "ga4" }]
-            gsc_candidates: 1, joined_count: 1, unmatched_gsc_count: 0, join_coverage: 1.0, business_value_metric: "conversion_rate", truncated: false, warnings: []
+            opportunities: [SearchOpportunity { url: "https://harbor.example/shop", normalized_key: "harbor.example/shop", score: 84, impressions: 1200.0, clicks: 15.0, position: 7.4, sessions: 50.0, business_value: .Some(0.82), business_value_metric: "key_event_rate", demand_pct: 0.8, business_value_pct: .Some(0.9), reachability_pct: 0.8, provider: "ga4" }]
+            gsc_candidates: 1, joined_count: 1, unmatched_gsc_count: 0, join_coverage: 1.0, business_value_metric: "key_event_rate", truncated: false, warnings: []
         }
         save_opportunities_report(root, opp_rep)?
         let can_rep = CannibalReport {
@@ -536,7 +536,7 @@ test "Look.json preserves health.pages, serializes all 8 additive snake_case fie
             id: "downtown", at: "2026-04-02T10:00:00.000Z", config: cfg, zoom: 14
             points: [LocalGridPoint { index: 0, row: 0, col: 0, lat: 43.65, lng: -79.38, rank: .Some(2), band: "1-3", competitors: [LocalPointRank { rank: 1, business_key: "roast", title: "Roast Lane" }] }]
             businesses: []
-            summary: LocalSummary { total_points: 1, found: 1, top3: 1, top3_percent: 100.0, average_rank: .Some(2.0), average_rank_all: 2.0, bands: Map.new() }
+            summary: LocalSummary { total_points: 1, found: 1, top3: 1, top3_percent: .Some(100.0), average_rank: .Some(2.0), average_rank_all: .Some(2.0), bands: Map.new() }
         }
         let _ = save_local_grid_scan(root, scan, false)?
 
@@ -573,7 +573,7 @@ test "Look.json preserves health.pages, serializes all 8 additive snake_case fie
         assert regs.len() == 1 && core.shape.said(regs[0], "kind") == "new-missing-title" && (core.shape.said(regs[0], "severity") == "stops" || core.shape.said(regs[0], "severity") == "hurts")
 
         let opps = core.shape.list(full_v, "opportunities")
-        assert opps.len() == 1 && core.shape.said(opps[0], "query") == "coffee club" && core.shape.count(opps[0], "score") == 84 && core.shape.number(opps[0], "business_value") == .Some(0.82)
+        assert opps.len() == 1 && core.shape.said(opps[0], "query") == "coffee club" && core.shape.count(opps[0], "score") == 84 && core.shape.number(opps[0], "business_value") == .Some(0.82) && core.shape.said(opps[0], "business_say") == "key event rate 82.0%"
 
         let cans = core.shape.list(full_v, "cannibal")
         assert cans.len() == 1 && core.shape.said(cans[0], "primary_url") == "https://harbor.example/club" && core.shape.count(cans[0], "competing_count") == 1 && core.shape.number(cans[0], "split_impressions") == .Some(360.0)

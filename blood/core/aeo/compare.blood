@@ -1,5 +1,5 @@
-/// This check against the one before. Only the same words, on the same engine, answered both times in the same way, are
-/// ever put side by side.
+/// This check against the one before. Only the first answers to the same words, on the same engine, asked from the same
+/// country and in the same way, are ever put side by side.
 namespace core.aeo
 
 @derive(std.Json, Copy)
@@ -33,64 +33,204 @@ pub struct Comparison {
     /// What went out in between. It stands beside the change. It does not prove a cause.
     pub moves: Vec<WentOut>
     pub say: str
-    /// Matched-cell period-over-period trend with 90% coverage gate.
+    /// The same answers and the same verdict, with what was left out and why.
     @std.Json(omit_empty) pub trend: Option<TrendReport> = .None
+    /// A line for each engine that answers with another model than before. It stands beside the change, and hides none.
+    @std.Json(omit_empty) pub models: Vec<str> = []
 }
 const MOST_FRESH: u64 = 8
 
 struct Pair { engine: core.sources.Engine, before: Answer, now: Answer }
+fn Pair.says_sources(p: Pair) -> bool { p.before.says_sources() && p.now.says_sources() }
 
-/// What somebody pasted from an app is not put beside what was asked from here. One company does the asking for both
-/// sources.
-priv fn Answer.asked_as(a: Answer) -> str { if ASK_FROM.any({ s => s.id() == a.way }) { "asked" } else { a.way.clone() } }
+const OTHER_WORDS: str = "other words"
+const OTHER_COUNTRY: str = "other country"
+const OTHER_WAY: str = "asked in another way"
+const NOT_BOTH: str = "not answered in both"
+const ONE_CHECK: str = "engine asked in one check only"
+/// Every reason to leave a question on an engine out, and how it is said after the number of them.
+const LEFT_OUT: [(str, str); 5] = [
+    (OTHER_WORDS, "with other words"), (OTHER_COUNTRY, "asked from another country"), (OTHER_WAY, "asked in another way")
+    (NOT_BOTH, "not answered in both checks"), (ONE_CHECK, "on an engine that only one check asked")
+]
 
-priv fn pairs(before: Run, now: Run, aside: Asides) -> Vec<Pair> needs { ground.text.Icu } {
-    let out: Vec<Pair> = []
-    for r in now.answered() {
-        let .Some(old) = before.answers.lookup(r.key.text()) else { continue }
-        let .Some(words) = now.questions.lookup(r.key.question) else { continue }
-        if old.state != .Answered || old.asked_as() != r.answer.asked_as() || before.questions.lookup(r.key.question) != .Some(words.clone()) || aside.of(words) is .Some(_) { continue }
-        out.push(.{ engine: r.key.engine, before: old, now: r.answer.clone() })
+/// What of two checks can be put side by side.
+struct Paired {
+    all: Vec<Pair> = []
+    dropped: Vec<Dropped> = []
+    /// How many questions this check asked on each engine that answered in both. An engine that only one of them asked says
+    /// nothing about how much is missing.
+    cells: Vec<(core.sources.Engine, u64)> = []
+    asked: u64
+    answered: u64
+    answered_before: u64
+    /// Every counted answer of this check is read.
+    all_read: bool
+    countries: Option<(str, str)>
+}
+fn Paired.cells_in_all(p: Paired) -> u64 { let n: u64 = 0; for (_, many) in p.cells { n += many } ; n }
+
+/// The questions of a check that name nobody, and the first answer of each engine to them.
+struct Asked { cells: Vec<Key>, firsts: std.BTreeMap<str, Answer>, answering: Vec<core.sources.Engine>, all_read: bool = true }
+priv fn asked_in(run: Run, aside: Asides, names: FollowedAs) -> Asked needs { ground.text.Icu } {
+    let counted: std.BTreeSet<str> = std.BTreeSet.new()
+    for id in run.questions.keys_view() { if aside.of(run.questions.lookup(id) ?? "") is .None { let _ = counted.insert(id.clone()) } }
+    let (out, seen): (Asked, std.BTreeSet<str>) = (.{ cells: [], firsts: std.BTreeMap.new(), answering: [] }, std.BTreeSet.new())
+    let all = keys_in(run.asks)
+    for r in run.rows() { all.push(r.key.clone()) }
+    for k in all { if counted.contains(k.question) && seen.insert(k.cell()) { out.cells.push(k.clone()) } }
+    for r in run.first_answers() {
+        if !counted.contains(r.key.question) { continue }
+        out.firsts.insert(r.key.cell(), r.answer.followed(names))
+        if !r.answer.is_read() { out.all_read = false }
+        if !out.answering.contains(r.key.engine) { out.answering.push(r.key.engine) }
     }
     out
 }
 
-priv fn change(sides: Vec<(bool, bool)>) -> Change {
+/// What somebody pasted from an app is not put beside what was asked from here. One company does the asking for both
+/// sources.
+priv fn Answer.asked_as(a: Answer) -> str { if ASK_FROM.any({ s => s.id() == a.way }) { "asked" } else { a.way.clone() } }
+/// treg and Firecrawl each have their own name for the same tool of cloro.
+priv fn same_tool(a: str, b: str) -> bool { a == b || (a.starts_with("cloro") && b.starts_with("cloro")) }
+/// Before an answer said what gave it, ChatGPT was asked a second time when it had not looked on the web, and only the
+/// second answer was kept. That is another way of asking.
+priv fn Answer.may_be_a_second(a: Answer, engine: core.sources.Engine) -> bool { a.by() is .None && engine == .ChatGpt && a.asked_as() == "asked" && a.searched is .Some(_) }
+/// What nobody wrote down keeps no two answers apart.
+priv fn asked_alike(engine: core.sources.Engine, before: Answer, now: Answer) -> bool {
+    if before.asked_as() != now.asked_as() { return false }
+    match (before.by(), now.by()) {
+        (.Some(a), .Some(b)) => same_tool(a, b)
+        (.None, .None) => true
+        _ => !before.may_be_a_second(engine) && !now.may_be_a_second(engine)
+    }
+}
+
+/// The only place that decides what is compared with what.
+priv fn pairs(before: Run, now: Run, aside: Asides, names: FollowedAs) -> Paired needs { ground.text.Icu } {
+    let (was, is) = (asked_in(before, aside, names), asked_in(now, aside, names))
+    let is_abroad = before.country != "" && now.country != "" && before.country != now.country
+    let out = Paired {
+        asked: is.cells.len(), answered: is.firsts.len(), answered_before: was.firsts.len(), all_read: is.all_read
+        countries: if is_abroad { .Some((before.country.clone(), now.country.clone())) } else { .None }
+    }
+    let by_words: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for id in before.questions.keys_view() { if before.questions.lookup(id) is .Some(words) { by_words.insert(words, id.clone()) } }
+    let left: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for k in is.cells {
+        if was.answering.contains(k.engine) && is.answering.contains(k.engine) {
+            if out.cells.find_index({ c => c.0 == k.engine }) is .Some(i) { out.cells[i].1 += 1 } else { out.cells.push((k.engine, 1)) }
+        }
+        let old = by_words.get_cloned(now.questions.lookup(k.question) ?? "")
+        let first: Option<Answer> = if old is .Some(id) { was.firsts.get_cloned(Key { engine: k.engine, question: id.clone(), sample: 1 }.cell()) } else { .None }
+        let why = if !was.cells.any({ c => c.engine == k.engine }) { ONE_CHECK } else if is_abroad { OTHER_COUNTRY } else if old is .None { OTHER_WORDS }
+            else if first is .Some(a) && is.firsts.get_cloned(k.cell()) is .Some(b) {
+                if asked_alike(k.engine, a, b) { out.all.push(.{ engine: k.engine, before: a, now: b }); continue }
+                OTHER_WAY
+            } else { NOT_BOTH }
+        left.insert(why.clone(), (left.get_cloned(why) ?? 0) + 1)
+    }
+    for k in was.cells { if !is.cells.any({ c => c.engine == k.engine }) { left.insert(ONE_CHECK.clone(), (left.get_cloned(ONE_CHECK) ?? 0) + 1) } }
+    for (why, _) in LEFT_OUT { if left.get_cloned(why) is .Some(cells) { out.dropped.push(.{ why: why.clone(), cells }) } }
+    out
+}
+
+/// The last check that something of this one can be put beside. When there is none, the one right before it, so that
+/// somebody can say why not. Every number about a change rests on this one check.
+priv fn beside(runs: [Run], s: Setup) -> Option<(u64, Paired)> needs { ground.text.Icu } {
+    let (aside, names) = (asides(s), followed_as(s.everyone()))
+    let none: Option<(u64, Paired)> = .None
+    let i = runs.len()
+    while i > 1 {
+        i -= 1
+        let found = pairs(runs[i - 1], runs[runs.len() - 1], aside, names)
+        if !found.all.is_empty() { return .Some((i - 1, found)) }
+        if none is .None { none = .Some((i - 1, found)) }
+    }
+    none
+}
+
+/// `may_tell`: enough stands side by side to say anything at all.
+priv fn change(sides: Vec<(bool, bool)>, may_tell: bool) -> Change {
     let (was, now): (u64, u64) = (0, 0)
     for (b, n) in sides { if b { was += 1 } ; if n { now += 1 } }
     let of = sides.len()
-    .{ before: .{ n: was, of }, now: .{ n: now, of }, way: change_of(was, of, now, of) }
+    .{ before: .{ n: was, of }, now: .{ n: now, of }, way: if may_tell { change_of(was, of, now, of) } else { .TooFew } }
 }
-priv fn named_in(all: [Pair], name: str) -> Change { change([(p.before.names_brand(name), p.now.names_brand(name)) for p in all]) }
+/// Only answers in which somebody looked for the name, both times.
+priv fn named_in(all: [Pair], name: str, may_tell: bool) -> Change { change([(p.before.names_brand(name), p.now.names_brand(name)) for p in all if p.before.was_sought(name) && p.now.was_sought(name)], may_tell) }
+/// Without a site there is nothing to cite, and so nothing to compare. Only answers of which both times somebody wrote
+/// down what they cite.
+priv fn cited_in(all: [Pair], domain: str, may_tell: bool) -> Change needs { ground.text.Icu } {
+    change(if domain == "" { [] } else { [(p.before.cites(domain), p.now.cites(domain)) for p in all if p.says_sources()] }, may_tell)
+}
+/// Whom they recommend is compared once this check is read, and nearly all of the other one.
+priv fn recommended_in(found: Paired, name: str, may_tell: bool) -> Change {
+    let read: Vec<(bool, bool)> = [(p.before.recommends(name), p.now.recommends(name)) for p in found.all if p.before.is_clear_on(name) && p.now.is_clear_on(name)]
+    let is_enough = found.all_read && meets_coverage_gate(read.len(), found.all.len())
+    change(read, may_tell && is_enough)
+}
 
 priv fn in_words(what: str, c: Change) -> Vec<str> {
     if c.moved() { ["You are $what ${if c.way == .Up { "more" } else { "less" }} often: ${c.now.n} of ${c.now.of} answers, ${c.before.n} of ${c.before.of} before"] } else { [] }
 }
 priv fn Comparison.words(c: Comparison) -> str {
-    if c.trend is .Some(t) && t.status == .Incomplete { return t.say.clone() }
-    if c.named.way == .TooFew { return "Only ${core.say.count(c.answers, "answer", "answers")} can be put side by side, which is too few to say anything" }
-    let out = in_words("named", c.named)
-    out.append_move(in_words("recommended", c.recommended))
-    out.append_move(in_words("cited", c.cited))
-    if out.is_empty() { out.push("Nothing moved more than chance explains: you are named in ${c.named.now.n} of ${c.named.now.of} answers, ${c.named.before.n} of ${c.named.before.of} before") }
-    for o in c.others { out.push("${o.name} is named ${if o.named.way == .Up { "more" } else { "less" }} often") }
+    let out: Vec<str> = []
+    if c.trend is .Some(t) && t.status != .Comparable { out.push(t.say.clone()) } else {
+        out.append_move(in_words("named", c.named))
+        out.append_move(in_words("recommended", c.recommended))
+        out.append_move(in_words("cited", c.cited))
+        if out.is_empty() { out.push("No clear change: you are named in ${c.named.now.n} of ${c.named.now.of} answers, ${c.named.before.n} of ${c.named.before.of} before") }
+        for o in c.others { out.push("${o.name} is named ${if o.named.way == .Up { "more" } else { "less" }} often") }
+    }
+    for m in c.models { out.push(m.clone()) }
     std.text.join(out, ". ")
+}
+
+/// Most engines never say their model, and then there is no line. `from`: the earlier check. A model is a newer one only when
+/// no answer up to that check came from it: an engine can have several, and it can go back to one that it had.
+priv fn other_models(runs: [Run], from: u64, all: [Pair]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in ENGINES {
+        let had: std.BTreeSet<str> = std.BTreeSet.new()
+        for i in 0..=from { for r in runs[i].answered() { if r.key.engine == e && r.answer.model is .Some(model) { let _ = had.insert(model.clone()) } } }
+        // An earlier answer that does not say its model may have come from this one.
+        let may_have_had = runs[from].answered().any({ r => r.key.engine == e && r.answer.model is .None })
+        let (newer, is_other, is_unknown, name): (Option<str>, bool, bool, str) = (.None, false, false, name_of(e))
+        for p in all {
+            if p.engine != e { continue }
+            // Both answers of a pair came the same way, so they have the same name.
+            name = p.now.said_by(e)
+            let .Some(now) = p.now.model else { continue }
+            let .Some(was) = p.before.model else { is_unknown = true; continue }
+            if was == now { continue }
+            is_other = true
+            if newer is .None && !may_have_had && !had.contains(now) { newer = .Some(now.clone()) }
+        }
+        if newer is .Some(model) {
+            let since = runs[runs.len() - 1].day()
+            for i in from + 1..runs.len() { if runs[i].answered().any({ r => r.key.engine == e && r.answer.model == .Some(model.clone()) }) { since = runs[i].day(); break } }
+            out.push("$name answers with a newer model since ${core.days.short(since)}")
+        } else if is_other { out.push("$name gives some answers with another model since ${core.days.short(runs[from].day())}") }
+        else if is_unknown { out.push("The model of the earlier answers of $name is not known") }
+    }
+    out
 }
 
 /// `.None` when there is no earlier check with the same questions.
 priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comparison> needs { ground.text.Icu } {
-    if runs.len() < 2 { return .None }
-    let (now, aside) = (runs[runs.len() - 1].clone(), asides(s))
-    let i = runs.len() - 1
-    let all: Vec<Pair> = []
-    while i > 0 && all.is_empty() { i -= 1; all = pairs(runs[i], now, aside) }
-    if all.is_empty() { return .None }
-    let (before, us) = (runs[i].clone(), s.brand.name.clone())
+    let .Some((i, found)) = beside(runs, s) else { return .None }
+    if found.all.is_empty() { return .None }
+    let all = found.all
+    let (now, before, us) = (runs[runs.len() - 1].clone(), runs[i].clone(), s.brand.name.clone())
+    let trend = trend_from(.Some(before.clone()), now, found, s)
+    let may_tell = trend.status == .Comparable
     let (from, to) = (before.day(), now.day())
 
     let (was, uses): (std.BTreeSet<str>, std.BTreeMap<str, u64>) = (std.BTreeSet.new(), std.BTreeMap.new())
+    // Where nobody wrote down what the earlier answer cites, no page of this one is new.
     for p in all { for page in p.before.sources { let _ = was.insert(page.url.clone()) } }
-    for p in all { for page in p.now.sources { if !was.contains(page.url) { uses.insert(page.url.clone(), (uses.get_cloned(page.url) ?? 0) + 1) } } }
+    for p in all { if !p.says_sources() { continue } ; for page in p.now.sources { if !was.contains(page.url) { uses.insert(page.url.clone(), (uses.get_cloned(page.url) ?? 0) + 1) } } }
     let fresh: Vec<FreshPage> = [.{ url: url.clone(), answers: uses.get_cloned(url) ?? 0 } for url in uses.keys_cloned()]
     let places = alphabet(uses.keys_cloned())
     fresh.sort_by({ a, b => more_first(a.answers, b.answers, places, a.url, b.url) })
@@ -99,19 +239,17 @@ priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comp
     for k in keys_in(now.asks) {
         if engines.any({ e => e.engine == k.engine }) { continue }
         let on_it: Vec<Pair> = [p.clone() for p in all if p.engine == k.engine]
-        engines.push(.{ engine: k.engine, named: named_in(on_it, us) })
+        engines.push(.{ engine: k.engine, named: named_in(on_it, us, may_tell) })
     }
     let others: Vec<OtherChange> = []
-    for c in s.competitors { let named = named_in(all, c.name); if named.moved() { others.push(.{ name: c.name.clone(), named }) } }
+    for c in s.competitors { let named = named_in(all, c.name, may_tell); if named.moved() { others.push(.{ name: c.name.clone(), named }) } }
     let went_out: Vec<WentOut> = []
     for m in moves { if m.live is .Some(live) && !core.days.is_after(from, live.on) && !core.days.is_after(live.on, to) { went_out.push(.{ name: m.name.clone(), on: live.on.clone() }) } }
 
-    let trend = compare_runs_trend(.Some(before.clone()), now, s)
     let out = Comparison {
-        before: before.id.clone(), days: core.days.between(from, to), answers: all.len(), named: named_in(all, us)
-        cited: change([(p.before.cites(s.brand.domain), p.now.cites(s.brand.domain)) for p in all])
-        recommended: change([(p.before.recommends(us), p.now.recommends(us)) for p in all if p.before.judged is .Some(_) && p.now.judged is .Some(_)])
-        engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: "", trend: .Some(trend)
+        before: before.id.clone(), days: core.days.between(from, to), answers: all.len(), named: named_in(all, us, may_tell)
+        cited: cited_in(all, s.brand.domain, may_tell), recommended: recommended_in(found, us, may_tell)
+        engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: "", trend: .Some(trend), models: other_models(runs, i, all)
     }
     out.say = out.words()
     .Some(out)

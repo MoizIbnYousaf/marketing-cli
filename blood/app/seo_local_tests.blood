@@ -31,7 +31,7 @@ priv fn make_local_grid(n: u64) -> SeoLocalGridView {
     SeoLocalGridView {
         keyword: "specialty coffee roaster"
         grid_size: n
-        top3_percent: if total > 0 { top3.to_f64() * 100.0 / total.to_f64() } else { 0.0 }
+        top3_percent: if total > 0 { .Some(top3.to_f64() * 100.0 / total.to_f64()) } else { .None }
         average_rank: if found > 0 { .Some(sum_rank / found.to_f64()) } else { .None }
         found
         total
@@ -122,5 +122,26 @@ test "local seo empty state stays honest without fabricated pins" {
         for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
         let said = all_said(s, 1280.0)
         assert said.contains("No local geo-grid scan yet") && said.contains("Ask your CMO to run a local grid")
+    }
+}
+
+test "a local pin whose search failed has its own colour and words, and stands outside of the counts" {
+    let grid = make_local_grid(3)
+    grid.points[1] = SeoLocalPointView { row: 0, col: 1, band: LOCAL_NOT_READ.clone(), read: false }
+    grid.not_read = 1
+    grid.found = 6
+    grid.change = .Some("Against the scan on 3 May: up at 2 and down at 1 of 8 points, top 3 at 3, before 2")
+    assert band_of_pin(.Some(grid.points[1].clone())) == LOCAL_NOT_READ && band_of_pin(.None) == LOCAL_NOT_READ
+    for theme in [Light.Day, Light.Night] {
+        let failed = local_band_look(look(theme), LOCAL_NOT_READ)
+        for band in LOCAL_BANDS { assert local_band_look(look(theme), band).fill != failed.fill }
+        let s = local_studio(.Some(grid.clone()), theme)
+        for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 }
+        let _ = s.typed.insert(LOCAL_PIN_KEY.clone(), "0,1")
+        let said = all_said(s, 1280.0)
+        assert said.contains("6 of 8 pins ranked in top 20") && said.contains("1 of 9 not read") && said.contains("6 / 8")
+        assert said.contains("Row 1, Col 2") && said.contains("The search for this pin failed") && said.contains("Not read (1)")
+        assert said.contains("Against the scan on 3 May")
+        assert !said.contains("Unranked")
     }
 }

@@ -26,6 +26,13 @@ pub struct SerpCompetitor {
 }
 @derive(std.Json)
 pub struct Shown { pub place: f64, pub url: str, pub title: str }
+/// The whole page that came for one search. `blocks`: the kinds of boxes around the normal results, in the order of the
+/// page, each once. `overview` is `.None` when none was seen in this answer, which is not the same as none at Google: some
+/// of them load later, and waiting for them costs more. `questions`: what people also ask.
+pub struct ResultPage { pub shown: Vec<Shown>, pub blocks: Vec<str>, pub overview: Option<SeenOverview>, pub questions: Vec<str> }
+/// Google's AI Overview. `after`: the place of the normal result above it, 0 when it is above all of them. `cites`: the
+/// addresses it links to, and "" for one that the answer hides.
+pub struct SeenOverview { pub after: f64, pub cites: Vec<str> }
 @derive(Copy, std.Json)
 pub struct Count { pub links: f64, pub sites: f64, pub broken: Option<f64> = .None }
 @derive(std.Json)
@@ -315,13 +322,46 @@ pub fn read_serp_competitors(answer: std.json.Value) -> Option<Vec<SerpCompetito
     if out.is_empty() { .None } else { .Some(out) }
 }
 
-pub fn read_results(answer: std.json.Value) -> Option<Vec<Shown>> {
-    let out: Vec<Shown> = []
+/// As many questions as are kept of one page.
+const MOST_QUESTIONS: u64 = 10
+
+pub fn read_result_page(answer: std.json.Value) -> Option<ResultPage> {
+    let out = ResultPage { shown: [], blocks: [], overview: .None, questions: [] }
     for r in items_of(answer) {
-        if core.shape.text(r, "type") != .Some("organic") { continue }
-        if number(r, "rank_group", 1.0) is .Some(place) { out.push(Shown { place, url: real_address(r), title: core.shape.said(r, "title") }) }
+        let kind = core.shape.said(r, "type")
+        if kind == "organic" {
+            if number(r, "rank_group", 1.0) is .Some(place) { out.shown.push(Shown { place, url: real_address(r), title: core.shape.said(r, "title") }) }
+            continue
+        }
+        if kind != "" && !out.blocks.contains(kind) { out.blocks.push(kind.clone()) }
+        if kind == "ai_overview" && out.overview is .None {
+            out.overview = .Some(SeenOverview { after: if out.shown.len() > 0 { out.shown[out.shown.len() - 1].place } else { 0.0 }, cites: cited_by(r) })
+        }
+        if kind == "people_also_ask" {
+            for q in core.shape.list(r, "items") {
+                let asked = ground.text.trim(core.shape.said(q, "title"))
+                if asked != "" && out.questions.len() < MOST_QUESTIONS && !out.questions.contains(asked) { out.questions.push(asked) }
+            }
+        }
     }
-    if out.is_empty() { .None } else { .Some(out) }
+    if out.shown.is_empty() { .None } else { .Some(out) }
+}
+/// Its list of sources, and the links in its text. A link back to a search at Google is no source.
+priv fn cited_by(overview: std.json.Value) -> Vec<str> {
+    let all: Vec<std.json.Value> = core.shape.list(overview, "references")
+    for part in core.shape.list(overview, "items") {
+        for r in core.shape.list(part, "references") { all.push(r.clone()) }
+        for l in core.shape.list(part, "links") { all.push(l.clone()) }
+    }
+    let out: Vec<str> = []
+    for r in all {
+        if ground.rx.of(r"^https?:\/\/(?:www\.)?google\.[a-z.]+\/search\b", "").test(core.shape.said(r, "url")) { continue }
+        let (url, domain) = (real_address(r), core.shape.said(r, "domain"))
+        let is_named = url == "" && domain != "" && !ground.rx.of(r"^(?:www\.)?google\.", "").test(domain)
+        let at = if is_named { "https://$domain" } else { url }
+        if !out.contains(at) { out.push(at) }
+    }
+    out
 }
 
 pub fn read_count(answer: std.json.Value) -> Option<Count> {

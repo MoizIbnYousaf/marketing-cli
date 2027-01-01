@@ -2,10 +2,10 @@
 namespace core.seo
 
 /// `more`: what the page itself says about it. `leads_to`: for a link, the address where nothing is; the page is the one
-/// it stands on.
+/// it stands on, and `on` names every page it stands on when there are more.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct At { pub address: str, pub more: Option<str>, @std.Json(omit_empty) pub leads_to: Option<str> = .None }
+pub struct At { pub address: str, pub more: Option<str>, @std.Json(omit_empty) pub leads_to: Option<str> = .None, @std.Json(omit_empty) pub on: Vec<str> = [] }
 
 /// `level`: "stops" keeps people or search engines out, "hurts" costs visitors, "tidy" can wait.
 @derive(std.Json)
@@ -70,20 +70,37 @@ pub struct Found {
     pub rows: Vec<FoundRow>
 }
 
-/// `place`: `.None` when the site is not in the results that were read. `sites`: who comes up, the first one first.
+/// What was seen of Google's AI Overview in the answer that was paid for. It is no AI answer of `mktg aeo`, and counts in
+/// none of its numbers. `shown` false: not seen in this answer, and Google can still show one. `cites_us`: `.None` when it
+/// does not say all the sites it cites. `above_us`: `.None` when the site is not in the results that were read.
 @derive(std.Json)
-pub struct PlaceRow { pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str> }
+pub struct Overview { pub shown: bool, pub cites_us: Option<bool> = .None, pub above_us: Option<bool> = .None, pub sites: Vec<str> = [] }
+/// `place`: `.None` when the site is not in the results that were read. `sites`: who comes up, the first one first.
+/// `overview`: `.None` when nobody knows, as in a row that an older version saved or that somebody handed in. The same goes
+/// for `blocks`, the boxes around the normal results, `questions`, what people also ask, and `pages`, the addresses of
+/// the first ten, which are empty then.
+@derive(std.Json)
+pub struct PlaceRow {
+    pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str>
+    pub overview: Option<Overview> = .None, pub blocks: Vec<str> = [], pub questions: Vec<str> = [], pub pages: Vec<str> = []
+}
 @derive(std.Json)
 pub struct Places { pub at: str, pub source: str, pub country: str, pub site: str, pub rows: Vec<PlaceRow> }
 @derive(std.Json)
 pub struct Point { pub at: str, pub place: Option<f64> }
-/// `change`: "first", "up", "down", "same", "in" or "out". `line`: the oldest first.
+/// `change`: "first", "up", "down", "same", "in" or "out". `line`: the oldest first. `overview_say`: the AI Overview in one
+/// sentence, and nothing when it is unknown.
 @derive(std.Json)
-pub struct Followed { pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str>, pub at: str, pub change: str, pub line: Vec<Point> }
+pub struct Followed {
+    pub words: str, pub place: Option<f64>, pub page: Option<str>, pub sites: Vec<str>, pub at: str, pub change: str, pub line: Vec<Point>
+    pub overview: Option<Overview> = .None, @std.Json(omit_empty) pub overview_say: str = ""
+    pub blocks: Vec<str> = [], pub questions: Vec<str> = [], pub pages: Vec<str> = []
+}
 
-/// `from`: the words or the site it was found with.
+/// `from`: the words or the site it was found with. `partial`: the question that failed beside the one that found it, and
+/// why, so the ideas for those words are not all there are.
 @derive(std.Json)
-pub struct Idea { pub words: str, pub volume: Option<f64>, pub difficulty: Option<f64>, pub intent: Option<str>, @std.Json(omit_empty) pub cpc: Option<f64> = .None, pub from: str, pub at: str, pub source: str }
+pub struct Idea { pub words: str, pub volume: Option<f64>, pub difficulty: Option<f64>, pub intent: Option<str>, @std.Json(omit_empty) pub cpc: Option<f64> = .None, pub from: str, pub at: str, pub source: str, @std.Json(omit_empty) pub partial: Option<str> = .None }
 
 @derive(std.Json)
 pub struct Links { pub links: f64, pub sites: f64, pub broken: Option<f64>, pub at: str, pub source: str, pub site: str, pub rows: Vec<core.searches.Link> }

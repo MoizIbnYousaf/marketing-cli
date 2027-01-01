@@ -1,0 +1,22 @@
+namespace mktg.seo
+
+priv fn place(words: str, say: str, questions: Vec<str>) -> core.seo.Followed {
+    core.seo.Followed { words: words.clone(), place: .Some(4.0), page: .None, sites: [], at: "2026-12-30T10:00:00.000Z", change: "same", line: [], overview_say: say.clone(), questions: questions.clone() }
+}
+
+test "the places on a screen say what was seen of the AI Overview, and what to do next" {
+    let asked: Vec<str> = ["Is it fresh?", "Is it strong?", "Is it cheap?", "Is it far?"]
+    let l = core.seo.Looked { places: [place("coffee club", "An AI Overview is above you and does not cite you", asked), place("tea", "", [])], missed: [], next: ["one", "two", "three", "four"] }
+    let text = places_shown(l)
+    assert text.contains("coffee club  same  An AI Overview is above you and does not cite you\n    People also ask: Is it fresh? | Is it strong? | Is it cheap?\n")
+    // Nothing is said about a search that nobody knows it of.
+    assert text.contains("tea  same\nNext: one\nNext: two\nNext: three\n1 more like this with --json")
+}
+
+test "ideas on a screen say when a part of the sources failed" {
+    let idea = core.seo.Idea { words: "cold brew", volume: .None, difficulty: .None, intent: .None, from: "coffee", at: "2026-12-30T10:00:00.000Z", source: "dataforseo", partial: .Some("keyword ideas, because DataForSEO did not answer") }
+    let whole = core.seo.Idea { partial: .None, ..idea.clone() }
+    let done = of_ideas([idea])
+    assert done.display is .Some(text) && text.contains("For \"coffee\" only a part of the answers came. Missing: keyword ideas, because DataForSEO did not answer.") && done.json.contains("\"partial\":\"keyword ideas")
+    assert of_ideas([whole]).display is .Some(all) && !all.contains("only a part")
+}

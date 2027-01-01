@@ -1,6 +1,8 @@
 /// The names of countries, by the two letters Studio knows them by.
 namespace studio
 
+/// "the United States", as one says it after "from".
+pub fn country_after_from(code: str) -> str { "${if ground.text.takes_the(code) { "the " } else { "" }}${country_name(code)}" }
 /// A country that is not in the list is called by its two letters.
 pub fn country_name(code: str) -> str {
     if code.len() != 2 { return code.clone() }

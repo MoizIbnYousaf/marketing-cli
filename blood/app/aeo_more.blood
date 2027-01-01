@@ -7,7 +7,7 @@ const LEGEND: [(Heard, str); 4] = [(.Picked, "Recommends you"), (.Named, "Names 
 pub fn questions_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
     let look = s.look
     let engines = if now.score is .Some(score) { [e.engine.clone() for e in score.engines] } else { agreed.engines.clone() }
-    top_with(mut v, look, [quiet(look, agreed.about())], "What each engine did", [quiet(look, "One mark for each: ${engine_names(engines)}. Open a question to read what they said, or to paste an answer.")], .Nothing, room)
+    top_with(mut v, look, [quiet(look, agreed.about())], "What each engine did", [quiet(look, "One mark for each: ${list([now.called(e) for e in engines])}. Open a question to read what they said, or to paste an answer.")], .Nothing, room)
     aeo_goes_on(s, mut v, now, room)
     let missing = if now.check is .Some(check) { check.left } else { 0.0 }
     if missing > 0.0 && now.busy is .None && now.next.step != "ask" { standing_out(mut v, look, "next") { mut v => ask_engines(s, mut v, "${of_many(missing, "answer", "answers")} missing", false, room - 38.0) } }
@@ -19,16 +19,27 @@ pub fn questions_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, 
         let some = [i for i in 0..agreed.questions.len() if agreed.questions[i].stage == stage]
         if some.len() == 0 { continue }
         v.col( stage, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            level(mut v, look, "level", "$name${if stage == "check" { ", never counted" } else { "" }}", 13.0, false)
+            level(mut v, look, "level", "$name${now.in_stage(stage)}", 13.0, false)
             let is_many = some.len() > MANY
             many_rows(s, mut v, "aeo-$stage", some.len(), some.len(), TWO_LINES) { mut v, i =>
                 let q = agreed.questions[some[i]]
                 let score: Option<QuestionScore> = if asked.lookup(q.id) is .Some(at) && now.score is .Some(all) { .Some(all.questions[at].clone()) } else { .None }
-                a_question(mut v, look, q, score, agreed.brand.name, is_many, room)
+                a_question(mut v, look, now, q, score, agreed.brand.name, is_many, room)
             }
         }
     }
     if now.fanout.len() > 0 { fanout_part(s, mut v, now, room) }
+}
+
+/// How the person does in this kind of question: ": 3 of 12 answers recommend you". Names only, until every answer is read.
+fn Aeo.in_stage(now: Aeo, stage: str) -> str {
+    if stage == "check" { return ", never counted" }
+    let .Some(score) = now.score else { return "" }
+    for one in score.by_stage {
+        let (part, did) = if score.all_read { (one.recommended, "recommend you") } else { (one.named, "name you") }
+        if one.key == stage && part.of > 0.0 { return ": ${part.part()} answers $did" }
+    }
+    ""
 }
 
 /// Top internal search queries emitted by LLMs (`fan_out_queries`), with frequency counts and engine tags.
@@ -73,7 +84,7 @@ priv fn legend(mut v: ui.View<Msg>, look: Look, room: f32) {
 }
 
 /// A question, whom the engines pick when they are asked it, and a mark for each. `is_cut`: there are so many that every row is as high as the others.
-priv fn a_question(mut v: ui.View<Msg>, look: Look, q: Question, score: Option<QuestionScore>, brand: str, is_cut: bool, room: f32) {
+priv fn a_question(mut v: ui.View<Msg>, look: Look, now: Aeo, q: Question, score: Option<QuestionScore>, brand: str, is_cut: bool, room: f32) {
     let cells = if score is .Some(is) { std.num.min(is.cells.len(), 12) } else { 0 }
     let marks = if cells == 0 { 0.0 } else { cells.to_f32() * (MARK_SIZE + 6.0) - 6.0 }
     let left = room - (if cells == 0 { 0.0 } else { marks + row_gap(v) })
@@ -88,7 +99,7 @@ priv fn a_question(mut v: ui.View<Msg>, look: Look, q: Question, score: Option<Q
             }
             if score is .Some(is) && cells > 0 {
                 v.row("marks", ui.Box { w: .Fixed(marks), h: .Fixed(MARK_SIZE), gap: 6.0, align: .Center }) { mut v =>
-                    v.describe(0u8, std.text.join(["${engine_name(c.engine)} ${c.mark().says()}" for c in is.cells], ". "))
+                    v.describe(0u8, std.text.join(["${now.called(c.engine)} ${c.says()}" for c in is.cells], ". "))
                     for i in 0..cells { mark(mut v, look, "mark-$i", is.cells[i].mark()) }
                 }
             }
@@ -105,16 +116,21 @@ pub fn questions_to_check(s: Studio, mut v: ui.View<Msg>, now: Aeo, proposed: Pr
     let look = s.look
     top_with(mut v, look, [], "Would your buyers ask this?", [quiet(look, "AI is asked exactly these, in every check. That is how two checks can be compared, so the words stay the same after your yes. Take out what no buyer of yours would ask.")], .Nothing, room)
     let against = Fact { name: "Compared with", text: list([c.name.clone() for c in proposed.competitors]) }
-    facts(mut v, look, [against, Fact { name: "Asked on", text: "${engine_names(proposed.engines)}, from ${country_name(proposed.country)}" }], room)
+    facts(mut v, look, [against, Fact { name: "Asked on", text: "${engine_names(proposed.engines)}, from ${country_after_from(proposed.country)}" }], room)
     for (stage, name) in STAGES {
         let some = [i for i in 0..proposed.questions.len() if proposed.questions[i].stage == stage]
         if some.len() == 0 { continue }
         part(mut v, look, stage, name, [], .Nothing, room) { mut v =>
             many_rows(s, mut v, "check-$stage", some.len(), some.len(), TWO_LINES) { mut v, i =>
                 let q = proposed.questions[some[i]]
-                let note = if now.aside.lookup(q.id) is .Some(why) { aside_says(why) } else { q.buyer.clone() }
+                let note = if now.aside.lookup(q.id) is .Some(why) { aside_says(why) } else { now.tried(q.id) ?? q.buyer.clone() }
                 a_tick(mut v, look, q, note, !s.opened.contains(without(q.id)), some.len() > MANY, room)
             }
+        }
+    }
+    if !now.notes.is_empty() {
+        part(mut v, look, "notes", "Before you say yes", [quiet(look, "Nothing here is wrong. You can agree as it is.")], .Nothing, room) { mut v =>
+            for i in 0..now.notes.len() { flow(mut v, "note-$i", [quiet(look, ended(now.notes[i]))], room, 14.0, LINE) }
         }
     }
     let is_over = s.is_yes_below
@@ -182,6 +198,10 @@ pub fn Studio.look_for_yes(mut s: Studio, scene: ui.Scene<Msg>) {
     if is_below != s.is_yes_below { s.is_yes_below = is_below; s.news += 1 }
 }
 
+const FIX_GROUPS: [(str, str); 3] = [("wrong", "Wrong today"), ("could", "Could win you answers"), ("maybe", "Not sure, so look first")]
+/// What nobody knows for sure stands by itself, and never in red.
+pub fn Fix.group(f: Fix) -> str { if f.is_wrong() { "wrong" } else if f.kind == "maybe" { "maybe" } else { "could" } }
+
 pub fn fixes_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
     let look = s.look
     let about: Vec<Bit> = [quiet(look, agreed.about())]
@@ -195,12 +215,12 @@ pub fn fixes_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
     top_with(mut v, look, about, "${many(now.fixes.len(), "thing")} to do", [quiet(look, note)], .Nothing, room)
     aeo_goes_on(s, mut v, now, room)
     part(mut v, look, "fixes", "", [], .Nothing, room) { mut v =>
-        for is_wrong in [true, false] {
-            let here = [i for i in 0..now.fixes.len() if now.fixes[i].is_wrong() == is_wrong]
+        for (group, says) in FIX_GROUPS {
+            let here = [i for i in 0..now.fixes.len() if now.fixes[i].group() == group]
             if here.is_empty() { continue }
-            v.col( if is_wrong { "wrong" } else { "could" }, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                level(mut v, look, "level", if is_wrong { "Wrong today" } else { "Could win you answers" }, 16.0, is_wrong)
-                up_to_many(s, mut v, if is_wrong { "fixes-wrong" } else { "fixes-could" }, here.len()) { mut v, i => a_fix(s, mut v, now.fixes[here[i]], room) }
+            v.col( group, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                level(mut v, look, "level", says, 16.0, group == "wrong")
+                up_to_many(s, mut v, "fixes-$group", here.len()) { mut v, i => a_fix(s, mut v, now.fixes[here[i]], room) }
             }
         }
     }
@@ -241,7 +261,13 @@ const READER_STATES: [(str, str); 4] = [("closed", "Closed"), ("refused", "Refus
 
 /// What it means for the person. The CMO reads the technical reason with `mktg aeo`.
 pub fn Reader.means(r: Reader) -> str {
-    match r.state { "open" => "For ${r.of}", "unsure" => "Nobody could tell whether ${r.of} gets in", _ => "Your site ${if r.state == "refused" { "sends ${r.of} away" } else { "does not let ${r.of} in" }}, so it cannot read your pages" }
+    if r.state == "closed" && !r.paths.is_empty() { return "Your site does not let ${r.of} read ${list(r.paths)}" }
+    match r.state {
+        "open" => "For ${r.of}", "unsure" => "Nobody could tell whether ${r.of} gets in"
+        // Studio asks from its own address and not from theirs, so the real one may still get in.
+        "refused" => "Your site refused a request in the name of ${r.of}, so it may not read your pages"
+        _ => "Your site does not let ${r.of} in, so it cannot read your pages"
+    }
 }
 
 pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
@@ -267,25 +293,55 @@ pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
     let note = if !has_site { "It can only repeat what others write about you. Your CMO can make a first page." } else if has { "$open of ${readers.len()} readers that fetch pages for an answer can.$own_choice" } else { "Studio asks ${host("https://${agreed.brand.domain}")} for a page in the name of each. It is free." }
     top_with(mut v, look, about, if has_site { "Can AI open your site?" } else { "AI has no page of yours to read" }, [quiet(look, note)], if now.busy is .Some(_) { .Nothing } else { .Do { act: s.look_now(if has { "Look again" } else { "Look now" }, false) } }, room)
     aeo_goes_on(s, mut v, now, room)
+    if check.look is .Some(seen) && seen.site_moved is .Some(to) {
+        notice(mut v, "moved", [Bit { text: "${host("https://${agreed.brand.domain}")} sends everybody to ${host(if to.contains("://") { to.clone() } else { "https://$to" })}. Tell your CMO to use that address as yours.", ink: look.ink }], room)
+    }
+    rests_on(s, mut v, now, agreed, score, check.look, room)
+    if now.ownership is .Some(own) && own.total() > 0 { citation_ownership_part(s, mut v, now, own, room) }
+    if !now.gaps.is_empty() { gaps_part(s, mut v, now, room) }
+    if check.look is .Some(seen) && !seen.own.is_empty() {
+        part(mut v, look, "own", "Your pages that AI cites", [quiet(look, "And your first page. What could not be read is not called missing.")], .Nothing, room) { mut v =>
+            long_list(s, mut v, "aeo-own", seen.own.len(), 9) { mut v, i => an_own_page(mut v, look, seen.own[i], i, room) }
+        }
+    }
     if readers.len() > 0 {
-        part(mut v, look, "readers", "", [], .Nothing, room) { mut v =>
+        part(mut v, look, "readers", "Who can read your site", [quiet(look, "Each one fetches pages for an answer. Whoever cannot open yours has to guess.")], .Nothing, room) { mut v =>
             many_rows(s, mut v, "aeo-readers", readers.len(), 5, TWO_LINES) { mut v, i =>
                 let one = readers[i]
                 let state = if READER_STATES.find_index({ known => known.0 == one.state }) is .Some(at) { READER_STATES[at].1.clone() } else { capital(one.state) }
+                let left = room - row_gap(v) - v.measure_text(state, ui.Font.sized(13.0, TEXT))
                 row(mut v, look, "reader-$i") { mut v =>
-                    named(mut v, look, one.agent, one.means(), room - row_gap(v) - v.measure_text(state, ui.Font.sized(13.0, TEXT)))
+                    v.col( "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        named(mut v, look, one.agent, one.means(), left)
+                        // Rows of a very long list are all as high as each other.
+                        if one.differs is .Some(hint) && readers.len() <= MANY { flow(mut v, "differs", [quiet(look, ended(hint))], left, 13.0, LINE) }
+                    }
                     words(mut v, "state", state, TEXT, 13.0, if one.state == "closed" || one.state == "refused" { look.bad } else { look.ink_3 })
                 }
             }
         }
     }
-    if readers.len() == 0 { v.spacer("no-readers", .Fill, .Fixed(28.0)) }
-    if now.ownership is .Some(own) && own.total() > 0 { citation_ownership_part(mut v, look, own, room) }
-    part(mut v, look, "cited", "What the answers are built on", [quiet(look, "The pages they cite, the ones behind the most questions first.")], .Nothing, room) { mut v =>
+}
+
+const PAGES_NOT_SITES: str = "aeo-cited-pages"
+
+/// The sites behind the answers, or page by page.
+priv fn rests_on(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, score: Score, seen: Option<Seen>, room: f32) {
+    let look = s.look
+    let has_both = !now.sources.is_empty() && !score.pages.is_empty()
+    let by_page = now.sources.is_empty() || (has_both && s.opened.contains(PAGES_NOT_SITES))
+    let note = if by_page { "The pages the answers cite, the ones behind the most questions first." } else { "The sites the answers cite, the ones behind the most answers first." }
+    part(mut v, look, "cited", "What the answers rest on", [quiet(look, note)], .Nothing, room) { mut v =>
+        if has_both {
+            // The one that is on goes back to its first row, and the other one opens.
+            let (here, there): (Msg, Msg) = (.From { list: "aeo-sites", row: 0 }, .Toggle { what: PAGES_NOT_SITES })
+            either(mut v, look, "Sites or pages", [("Sites", !by_page, if by_page { there.clone() } else { here.clone() }), ("Pages", by_page, if by_page { here } else { there })], false)
+        }
+        if !by_page { long_list(s, mut v, "aeo-sites", now.sources.len(), 10) { mut v, i => a_site(mut v, look, now, now.sources[i], i, room) }; return }
         if score.pages.len() == 0 { return }
         many_rows(s, mut v, "aeo-cited", score.pages.len(), 8, TWO_LINES) { mut v, i =>
             let one = score.pages[i]
-            let whose = fitted(mut v, one.whose(check.look, agreed.brand.name), room * 0.4, TEXT, 13.0)
+            let whose = fitted(mut v, one.whose(seen, agreed.brand.name), room * 0.4, TEXT, 13.0)
             row(mut v, look, "page-$i") { mut v =>
                 let aside = if whose.is_empty() { 0.0 } else { row_gap(v) + v.measure_text(whose, ui.Font.sized(13.0, TEXT)) }
                 named_away(mut v, look, LeadsTo { name: (one.title ?? "${host(one.url)}${path_of(one.url)}").clone(), to: one.url.clone() }, LeadsTo { name: "${host(one.url)}, behind ${of_many(one.answers, "answer", "answers")}" }, room - aside)
@@ -295,8 +351,77 @@ pub fn pages_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room
     }
 }
 
+/// Whose site it is, or what kind of site. Nobody guesses a kind.
+pub fn AeoSource.whose(a: AeoSource) -> str {
+    match a.owner { "own" => "Yours", "competitor" => a.name.clone() ?? "A competitor", _ => if a.kind is .Some(kind) { capital(kind) } else { "Kind not known" } }
+}
+
+/// "reddit.com", and under it "12 of 40 answers. ChatGPT 8 of 20, Claude 4 of 20".
+priv fn a_site(mut v: ui.View<Msg>, look: Look, now: Aeo, one: AeoSource, i: u64, room: f32) {
+    let whose = fitted(mut v, one.whose(), room * 0.4, TEXT, 13.0)
+    let engines = ["${now.called(e.engine)} ${e.answers.part()}" for e in one.engines if e.answers.n > 0.0]
+    let note = "${one.answers.part()} answers${if engines.is_empty() { "" } else { ". ${std.text.join(engines, ", ")}" }}"
+    row(mut v, look, "site-$i") { mut v =>
+        named_away(mut v, look, LeadsTo { name: one.domain.clone(), to: "https://${one.domain}" }, LeadsTo { name: note.clone() }, room - row_gap(v) - v.measure_text(whose, ui.Font.sized(13.0, TEXT)))
+        words(mut v, "whose", whose, TEXT, 13.0, look.ink_3)
+    }
+}
+
+const GAPS_FIRST: u64 = 5
+/// The questions of the gaps, each once, with what each engine did. The first ones matter most.
+pub fn Aeo.missing(now: Aeo) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for g in now.gaps {
+        let (named, cited) = (list(g.named), list([c.clone() for c in g.cited if !g.named.contains(c)]))
+        let did = if named.is_empty() { "cites $cited" } else if cited.is_empty() { "names $named" } else { "names $named and cites $cited" }
+        let says = "${now.called(g.engine)} $did"
+        if out.view_of().find_index({ one => one.0 == g.question }) is .Some(at) { out[at].2 = "${out[at].2}. $says" } else { out.push((g.question.clone(), g.text.clone(), says)) }
+    }
+    out
+}
+/// "12 answers to 9 questions". Answers and questions are two numbers. When only the first ones came along, nobody knows to
+/// how many questions.
+pub fn Aeo.says_gaps(now: Aeo) -> str {
+    let all: u64 = if now.ownership is .Some(own) { std.num.max(own.gap_count, now.gaps.len()) } else { now.gaps.len() }
+    if now.gaps.is_empty() { return many(all, "competitor gap") }
+    if all > now.gaps.len() { return many(all, "answer") }
+    "${many(all, "answer")} to ${many(now.missing().len(), "question")}"
+}
+
+priv fn gaps_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
+    let look = s.look
+    let (all, missing) = (if now.ownership is .Some(own) { own.gap_count } else { 0 }, now.missing())
+    let note = "${now.says_gaps()} ${if std.num.max(all, now.gaps.len()) == 1 { "names or cites" } else { "name or cite" }} a competitor and not you.${if all > now.gaps.len() { " These are the first ${now.gaps.len()}." } else { "" }} Open one to read what was said."
+    part(mut v, look, "gaps", "Where a competitor is named and you are not", [quiet(look, note)], .Nothing, room) { mut v =>
+        long_list(s, mut v, "aeo-gaps", missing.len(), GAPS_FIRST) { mut v, i =>
+            let (id, text, says) = missing[i].clone()
+            v.col( "gap-$i", ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft) }), w: .Fill, h: .Hug }) { mut v =>
+                v.on_click(.Go { to: "/aeo/${in_address(id)}" })
+                v.describe(0u8, "$text, $says")
+                v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 51.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v => named(mut v, look, text, says, room) }
+                line(mut v, "under", look)
+            }
+        }
+    }
+}
+
+const OWN_STATES: [(str, str); 3] = [("open", "Open"), ("gone", "Gone"), ("unread", "Not read")]
+/// A page of the person: whether it is there, and what stands in the way of a quote.
+priv fn an_own_page(mut v: ui.View<Msg>, look: Look, one: OwnPage, i: u64, room: f32) {
+    let state = if OWN_STATES.find_index({ known => known.0 == one.state }) is .Some(at) { OWN_STATES[at].1.clone() } else { capital(one.state) }
+    let left = room - row_gap(v) - v.measure_text(state, ui.Font.sized(13.0, TEXT))
+    row(mut v, look, "own-$i") { mut v =>
+        v.col( "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            named_away(mut v, look, LeadsTo { name: "${host(one.url)}${path_of(one.url)}", to: one.url.clone() }, LeadsTo { name: "" }, left)
+            if !one.say.is_empty() { flow(mut v, "say", [quiet(look, ended(one.say))], left, 13.0, LINE) }
+        }
+        words(mut v, "state", state, TEXT, 13.0, if one.state == "gone" { look.bad } else { look.ink_3 })
+    }
+}
+
 /// Proportional segmented vector bar (Own / Competitor / Other) plus competitor gap count on the Pages tab.
-priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnershipView, room: f32) {
+priv fn citation_ownership_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, own: AeoOwnershipView, room: f32) {
+    let look = s.look
     let total = own.total()
     if total == 0 { return }
     let is_day = look.light == .Day
@@ -316,7 +441,7 @@ priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnersh
         w_comp = w_comp * scale
         w_other = w_other * scale
     }
-    let gap_text = "${many(own.gap_count, "competitor gap")}"
+    let gap_text = now.says_gaps()
     let gap_bg = if own.gap_count > 0 {
         hex(if is_day { 0xFEE2E2 } else { 0x3A1A1D })
     } else {
@@ -351,10 +476,12 @@ priv fn citation_ownership_part(mut v: ui.View<Msg>, look: Look, own: AeoOwnersh
             line(mut v, "gap-rule", look)
             v.row( "gap-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 v.row( "gap-pill", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(gap_bg) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    // It opens the whole list of these questions, which stands below.
+                    if now.missing().len() > GAPS_FIRST { v.on_click(.Toggle { what: "aeo-gaps" }); v.describe(if s.opened.contains("aeo-gaps") { ui.EXPANDED } else { 0u8 }, gap_text) }
                     words(mut v, "is", gap_text, STRONG, 12.0, gap_ink)
                 }
                 let gap_note_w = std.f32.max(40.0, inner - v.measure_text(gap_text, ui.Font.sized(12.0, STRONG)) - 28.0)
-                cut(mut v, "gap-note", "Answers citing competitors without mentioning you", gap_note_w, TEXT, 12.5, look.ink_3)
+                cut(mut v, "gap-note", if own.gap_count == 1 { "Names or cites a competitor, and not you" } else { "Name or cite a competitor, and not you" }, gap_note_w, TEXT, 12.5, look.ink_3)
             }
         }
     }
@@ -374,8 +501,8 @@ pub fn aeo_setup(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room:
         }
         line_to_send(s, mut v, Typing { what: RIVAL_FIELD, hint: "Such as Rival rival.com" }, "Follow", false)
     }
-    let claude_note = if now.claude_auto && agreed.engines.contains("claude") { " Claude runs automatically." } else { "" }
-    let note = "${many(agreed.questions.len(), "question")} on ${engine_names(agreed.engines)}, from ${country_name(agreed.country)}. ${agreed.by} said yes on ${s.clock.said_day(agreed.on)}.$claude_note"
+    let claude_note = if s.claude_runs_alone() && agreed.engines.contains("claude") { " Claude runs automatically." } else { "" }
+    let note = "${many(agreed.questions.len(), "question")} on ${engine_names(agreed.engines)}, from ${country_after_from(agreed.country)}. ${agreed.by} said yes on ${s.clock.said_day(agreed.on)}.$claude_note"
     part(mut v, look, "change", "The questions", [quiet(look, note)], .Nothing, room) { mut v =>
         line_to_send(s, mut v, Typing { what: CHANGE_FIELD, hint: "Such as ask Perplexity too" }, "Tell your CMO", false)
     }

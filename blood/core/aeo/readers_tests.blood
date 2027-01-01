@@ -1,0 +1,247 @@
+/// Whether the readers of AI get in. The web is a made one: each page says what it answers, and to whom.
+namespace core.aeo
+
+struct Reply { url: str, reader: str, status: u16, headers: Vec<(str, str)>, body: str }
+struct MadeWeb { replies: Vec<Reply>, asked: Vec<str> }
+/// `reader`: a part of the name that asks. "" answers everybody that has no reply of its own.
+shareable service Town {
+    fn put(r: Reply)
+    fn clear()
+    fn asked() -> Vec<str>
+    fn reply(url: str, who: str) -> Option<Reply>
+}
+layer Town.Made: Town {
+    let st: std.sync.Mutex<MadeWeb> = std.sync.Mutex.new<MadeWeb>(MadeWeb { replies: [], asked: [] })
+    fn put(r: Reply) { std.sync.Mutex.with(st, { mut s => s.replies.push(r.clone()) }) }
+    fn clear() { std.sync.Mutex.with(st, { mut s => s = MadeWeb { replies: [], asked: [] } }) }
+    fn asked() -> Vec<str> { std.sync.Mutex.with(st, { s => s.asked.clone() }) }
+    fn reply(url: str, who: str) -> Option<Reply> {
+        std.sync.Mutex.with(st, { mut s =>
+            s.asked.push("$url ${for_whom(who)}")
+            let out: Option<Reply> = .None
+            for r in s.replies { if r.url == url && r.reader != "" && who.contains(r.reader) { out = .Some(r.clone()) } }
+            if out is .None { for r in s.replies { if r.url == url && r.reader == "" { out = .Some(r.clone()) } } }
+            out
+        })
+    }
+}
+/// "GPTBot" of "Mozilla/5.0 (compatible; GPTBot/1.0; +...)".
+fn for_whom(agent: str) -> str { if ground.rx.of(r"compatible; ([\w-]+)\/", "").first(agent, 0) is .Some(f) { f.text(agent, 1) } else { "" } }
+layer Line.Town: core.calls.Line needs { Town } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let who = ""
+        for h in r.headers { if h.starts_with("User-Agent: ") { who = h.clone() } }
+        let .Some(found) = Town.reply(r.url, who) else { return ground.web.Answer { status: 404, headers: [("content-type", "text/html")], body: std.bytes.of_str("nothing here") } }
+        if found.status == 0 { fail .NoAnswer { why: "timeout", timeout: true } }
+        let headers = found.headers.clone()
+        if !headers.any({ h => h.0 == "content-type" }) { headers.push(("content-type", "text/html; charset=utf-8")) }
+        ground.web.Answer { status: found.status, headers, body: std.bytes.of_str(found.body) }
+    }
+}
+layer AnyName: std.sys.Dns { fn resolve(_host: str) -> Vec<str> fails { std.sys.DnsError } { ["203.0.113.7"] } }
+
+fn page_says(url: str, body: str, status: u16 = 200, reader: str = "", headers: Vec<(str, str)> = []) needs { Town } { Town.put(.{ url: url.clone(), reader: reader.clone(), status, headers: headers.clone(), body: body.clone() }) }
+fn sends_to(url: str, to: str) needs { Town } { page_says(url, "", 301, "", [("location", to.clone())]) }
+/// A page with this many words, which names whoever `who` is.
+fn a_page(who: str, words: u64 = 300) -> str {
+    let text = ""
+    for i in 0..words { text.push("bean$i ") }
+    "<html><head><title>Our beans</title></head><body><h1>$who</h1><p>$text</p></body></html>"
+}
+fn of_agent(readers: Vec<Reader>, agent: str) -> Reader { for r in readers { if r.agent == agent { return r.clone() } } ; Reader { agent: agent.clone(), of: "", engines: [], does: .Answers, state: .Unsure, say: "nobody looked" } }
+
+/// The example company with its rival, and a check of these answers: the engine, the question and the pages it cites.
+fn harbor(more: Vec<Question> = []) -> Setup {
+    let questions: Vec<Question> = [
+        Question { id: "q1", text: "Where do I buy good beans?", stage: .Find, buyer: "home brewer", top: true }
+        Question { id: "q2", text: "Which coffee club ships on Sundays?", stage: .Compare, buyer: "home brewer" }
+        Question { id: "q3", text: "How long do beans stay fresh?", stage: .Learn, buyer: "office manager" }
+    ]
+    questions.append_cloned(more)
+    .{ brand: .{ name: "Harbor Coffee", domain: "harbor.example" }, competitors: [.{ name: "Roast Lane", domain: "roast.example" }], country: "US", engines: [.ChatGpt, .Claude], questions }
+}
+fn cites(pages: [str], names: [str] = []) -> Answer {
+    .{
+        at: "2026-12-30T10:00:00Z", way: "pasted", state: .Answered, say: .None, searched: .None, sources: [.{ url: p.clone(), title: .None } for p in pages]
+        names: [.{ name: names[i].clone(), at: i } for i in 0..names.len()], judged: .None
+    }
+}
+fn a_check(s: Setup, answers: Vec<(str, Answer)>) -> Run {
+    let run = new_run(s, 1, [], "2026-12-30")
+    for (key, a) in answers { run.answers.insert(key.clone(), a.clone()) }
+    run
+}
+fn looked_at(run: Run, s: Setup) -> OwnLook needs { core.site.visit.Web } { look_at_own(run, score_of(run, s), s) }
+
+const HOME: str = "https://harbor.example/"
+
+test "both lists of readers are one" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        let all = core.site.readers.all()
+        let readers = look_at_readers(HOME, .None)
+        assert [r.agent.clone() for r in readers] == [w.agent.clone() for w in all]
+        assert all.all({ w => w.page.starts_with("https://") && w.of != "" && (w.link is .Some(_) || w.trains) })
+        // A name in robots.txt speaks to one reader only.
+        for w in all { assert all.count({ o => o.agent == w.agent }) == 1 }
+        assert readers.all({ r => r.state == .Open && r.differs is .None && r.paths.is_empty() })
+        // What is never a visitor is never asked for in its name.
+        let asked = Town.asked()
+        assert asked.contains("$HOME DuckAssistBot") && !asked.any({ a => a.contains("-Extended") })
+        let shut = core.site.rules.robots("User-agent: OAI-SearchBot\nUser-agent: ChatGPT-User\nUser-agent: Claude-User\nDisallow: /\n", HOME)
+        assert core.site.readers.kept_out(shut, HOME) == ["ChatGPT"]
+    } } }
+}
+
+test "a page closed by path is named, and the front page stays open" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://harbor.example/robots.txt", "User-agent: OAI-SearchBot\nDisallow: /pricing\n")
+        for p in [HOME.clone(), "https://harbor.example/pricing"] { page_says(p, a_page("Harbor Coffee")) }
+        let s = harbor()
+        let run = a_check(s, [("chatgpt/q1-1", cites(["https://harbor.example/pricing"]))])
+        let look = looked_at(run, s)
+        let (bot, user) = (of_agent(look.readers, "OAI-SearchBot"), of_agent(look.readers, "ChatGPT-User"))
+        assert bot.state == .Closed && bot.paths == ["/pricing"] && bot.say == "robots.txt closes /pricing to it"
+        assert user.state == .Open && user.paths.is_empty()
+        // robots.txt is read once, and each page once by us.
+        let asked = Town.asked()
+        assert asked.count({ a => a.contains("/robots.txt") }) == 1 && asked.count({ a => a == "https://harbor.example/pricing mktg-health" }) == 1
+        // The fix opens that page, and counts only the questions that rest on it.
+        provide { Computer } {
+            let score = score_of(run, s)
+            let doors = closed_doors(.{ at: "", readers: look.readers.clone(), pages: [] }, score, s)
+            assert doors.len() == 1 && doors[0].fix.questions == ["q1"] && doors[0].fix.how == "Open /pricing in robots.txt for OAI-SearchBot" && doors[0].fix.why == "Your site does not let ChatGPT open /pricing."
+        }
+    } } }
+}
+
+test "a docs address is judged by its own robots.txt" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://docs.harbor.example/robots.txt", "User-agent: PerplexityBot\nDisallow: /\n")
+        page_says("https://harbor.example/robots.txt", "User-agent: Claude-SearchBot\nDisallow: /start\n")
+        for p in [HOME.clone(), "https://docs.harbor.example/start"] { page_says(p, a_page("Harbor Coffee")) }
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites(["https://docs.harbor.example/start"]))]), s)
+        let shut = of_agent(look.readers, "PerplexityBot")
+        assert shut.state == .Closed && shut.paths == ["docs.harbor.example/start"]
+        assert of_agent(look.readers, "Claude-SearchBot").state == .Open
+    } } }
+}
+
+test "no more than three robots.txt are read, and what stands on a fourth address is not guessed at" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        let pages: Vec<str> = ["https://$part.harbor.example/one" for part in ["docs", "blog", "shop"]]
+        for p in pages { page_says(p, a_page("Harbor Coffee")) }
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites(pages))]), s)
+        assert Town.asked().count({ a => a.contains("/robots.txt") }) == 3
+        assert look.own.count({ p => p.state == "open" }) == 3 && look.own.any({ p => p.state == "unread" && p.say.contains("No more than 3") })
+    } } }
+}
+
+test "Google-Extended is a question for the person and never a fix" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://harbor.example/robots.txt", "User-agent: Google-Extended\nDisallow: /\n")
+        page_says(HOME, a_page("Harbor Coffee"))
+        let s = harbor()
+        s.engines = [.Gemini]
+        let run = a_check(s, [("gemini/q1-1", cites(["https://blog.example/best"]))])
+        let look = looked_at(run, s)
+        let word = of_agent(look.readers, "Google-Extended")
+        assert word.state == .Closed && word.does == .Training && word.say.contains("Google Search, AI Overviews and AI Mode do not follow it. Ask the person")
+        assert of_agent(look.readers, "Googlebot").state == .Open
+        assert closed_doors(.{ at: "", readers: look.readers.clone(), pages: [] }, score_of(run, s), s).is_empty()
+    } } }
+}
+
+test "readers that open a page for a person are unsure behind robots.txt" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://harbor.example/robots.txt", "User-agent: *\nDisallow: /\n")
+        page_says(HOME, a_page("Harbor Coffee"))
+        let readers = look_at_readers(HOME, .None)
+        for agent in ["ChatGPT-User", "Perplexity-User", "meta-externalfetcher", "Amzn-User"] {
+            let r = of_agent(readers, agent)
+            assert r.state == .Unsure && r.say == "robots.txt closes the site to it. It opens a page because a person asked, and its maker says robots.txt may not hold it back"
+        }
+        for agent in ["OAI-SearchBot", "Claude-SearchBot", "Claude-User", "PerplexityBot", "Googlebot", "Bingbot", "MistralAI-User", "DuckAssistBot"] { assert of_agent(readers, agent).state == .Closed }
+        // Nobody knocks in the name of a reader that is shut out.
+        assert Town.asked().len() == 2
+        let s = harbor()
+        let run = a_check(s, [("chatgpt/q1-1", cites([]))])
+        let fix = closed_doors(.{ at: "", readers, pages: [] }, score_of(run, s), s)
+        assert fix.len() == 1 && !fix[0].fix.how.contains("ChatGPT-User") && fix[0].fix.how == "Open the site in robots.txt for OAI-SearchBot, Claude-SearchBot and Claude-User"
+    } } }
+}
+
+test "a refused request in the name of OAI-SearchBot is unsure" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        for agent in ["OAI-SearchBot", "meta-webindexer"] { page_says(HOME, "no", 403, agent) }
+        let readers = look_at_readers(HOME, .None)
+        let bot = of_agent(readers, "OAI-SearchBot")
+        assert bot.state == .Unsure && bot.say == "A request in its name was refused, and our address is not theirs. Look in the firewall log for OAI-SearchBot" && bot.was_turned_away()
+        assert of_agent(readers, "meta-webindexer").state == .Refused && of_agent(readers, "ChatGPT-User").state == .Open
+    } } }
+}
+
+fn was(agent: str, state: Door) -> Reader { Reader { agent: agent.clone(), of: "", engines: [], does: .Answers, state, say: "" } }
+test "an older look that calls a reader shut out is shown as far as it can be known" {
+    provide { Computer } {
+        // A reader that opens a page for a person, one that reads for answers, and one whose maker publishes no address.
+        let old: Vec<Reader> = [was("ChatGPT-User", .Closed), was("OAI-SearchBot", .Closed), was("OAI-SearchBot", .Refused), was("meta-webindexer", .Refused), was("Claude-User", .Open)]
+        let states: Vec<Door> = [.Unsure, .Closed, .Unsure, .Refused, .Open]
+        assert [r.door() for r in old] == states
+        let s = harbor()
+        let run = Run { look: .Some(.{ at: "2026-12-01T12:00:00Z", readers: old, pages: [] }), ..a_check(s, [("chatgpt/q1-1", cites([]))]) }
+        // Studio is given the same as the report says.
+        let n = Now { today: "2026-12-03", program: .{ version: 1, agreed: .Some(s.clone()), proposed: .None, last_id: 9, weekly: false }, older: .None, planned: .None, files: [], last: .Some(run.clone()), score: .Some(score_of(run, s)), fixes: [] }
+        let .Some(check) = n.view().check else { assert false; return }
+        assert check.look is .Some(shown) && [r.state for r in shown.readers] == states
+    }
+}
+
+test "a citation by that engine is said beside an unsure reader, and never beside robots.txt" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says("https://harbor.example/robots.txt", "User-agent: ChatGPT-User\nDisallow: /\n")
+        page_says(HOME, a_page("Harbor Coffee"))
+        for agent in ["OAI-SearchBot", "Claude-User"] { page_says(HOME, "no", 403, agent) }
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites(["https://harbor.example/"])), ("claude/q1-1", cites(["https://blog.example/"]))]), s)
+        assert of_agent(look.readers, "OAI-SearchBot").say.ends_with("ChatGPT cited your page in this check, so it most likely gets in")
+        for agent in ["ChatGPT-User", "Claude-User"] { let r = of_agent(look.readers, agent); assert r.state == .Unsure && !r.say.contains("cited your page") }
+    } } }
+}
+
+test "a thin page for the reader is a hint and the state stays open" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        page_says(HOME, a_page("Harbor Coffee"))
+        let pricing = "https://harbor.example/pricing"
+        page_says(pricing, a_page("Harbor Coffee", 900))
+        page_says(pricing, a_page("Harbor Coffee", 40), 200, "OAI-SearchBot")
+        page_says(pricing, a_page("Harbor Coffee", 900), 200, "Claude-User", [("x-robots-tag", "noindex")])
+        let s = harbor()
+        let look = looked_at(a_check(s, [("chatgpt/q1-1", cites([pricing.clone()]))]), s)
+        let (bot, user) = (of_agent(look.readers, "OAI-SearchBot"), of_agent(look.readers, "Claude-User"))
+        assert bot.state == .Open && bot.differs == .Some("It got 42 words of /pricing, and our own request got 902. Our address is not theirs, so this is a hint")
+        assert user.state == .Open && user.differs is .Some(d) && d.contains("leave /pricing out of search (noindex)")
+        // Nobody asked these engines, so the page is not opened in their name.
+        assert of_agent(look.readers, "Googlebot").differs is .None && !Town.asked().contains("$pricing Googlebot")
+    } } }
+}
+
+test "a site that moved to another domain is said" {
+    provide { Computer } { provide { std.sys.Clock.Test, AnyName, Town.Made, core.sources.Settings.Of([]) } { provide { Line.Town } {
+        sends_to(HOME, "https://harbor.test/")
+        page_says("https://harbor.test/", a_page("Harbor Coffee"))
+        let one = look_at_one(HOME, .None)
+        assert one.site_moved == .Some("harbor.test") && one.say == .Some("harbor.example sends everybody to harbor.test. Give that address as yours")
+        let s = harbor()
+        assert looked_at(a_check(s, []), s).moved == .Some("harbor.test")
+        // With www and without is one site.
+        Town.clear()
+        sends_to(HOME, "https://www.harbor.example/")
+        page_says("https://www.harbor.example/", a_page("Harbor Coffee"))
+        assert look_at_one(HOME, .None).site_moved is .None
+    } } }
+}

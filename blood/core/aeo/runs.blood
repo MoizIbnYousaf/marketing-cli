@@ -13,6 +13,8 @@ const SAMPLES: u64 = 3
 @derive(Eq)
 pub struct Key { pub engine: core.sources.Engine, pub question: str, pub sample: u64 }
 pub fn Key.text(k: Key) -> str { "${id_of(k.engine)}/${k.question}-${k.sample}" }
+/// The question on its engine, whichever time it was asked.
+fn Key.cell(k: Key) -> str { "${id_of(k.engine)}/${k.question}" }
 pub fn key_of(text: str) -> Option<Key> {
     let .Some(slash) = ground.text.place(text, "/") else { return .None }
     let last = text.len()
@@ -63,14 +65,33 @@ priv fn run_in(root: str, id: str) -> Option<Run> needs { std.sys.Fs } fails { c
     .Some(run)
 }
 
-/// Every check, the oldest first. A folder of 0.10.0 counts too.
-pub fn runs_in(root: str, setup: Setup) -> Vec<Run> needs { std.sys.Fs } fails { core.Refusal } {
+/// Every check, the oldest first. A folder of 0.10.0 counts too. `version`: the yes that `setup` is from, when it is known.
+/// Each answer says who was looked for in its words, also when its file does not: see [[Run.with_who_was_sought]].
+pub fn runs_in(root: str, setup: Setup, version: i64 = 0) -> Vec<Run> needs { std.sys.Fs } fails { core.Refusal } {
     let out: Vec<Run> = []
     for id in core.disk.names_or_none("$root/$RUNS") {
         if !is_run_folder(id) { continue }
-        if run_in(root, id)? is .Some(run) { out.push(run) } else if older_run(root, id, setup)? is .Some(run) { out.push(run) }
+        if run_in(root, id)? is .Some(run) { out.push(run.with_who_was_sought(root, setup, version)) } else if older_run(root, id, setup)? is .Some(run) { out.push(run) }
     }
     out.sort_by({ a, b => by_name(a.id, b.id) })
+    out
+}
+
+/// A check of 0.17.1 and before does not say who was looked for. The business always was. A competitor was, when the check
+/// names it somewhere. And when the check is from the yes that still holds, and the words of an answer are here: then
+/// everybody who was added since was looked for in them. Of anybody else it is unknown, and that is no "not named".
+priv fn Run.with_who_was_sought(r: Run, root: str, s: Setup, version: i64) -> Run needs { std.sys.Fs } {
+    let out = r.clone()
+    let rows = r.answered()
+    let is_same_yes = version > 0 && r.version == version
+    for row in rows {
+        if !row.answer.looked_for.is_empty() { continue }
+        let key = row.key.text()
+        let is_here = is_same_yes && core.disk.is_file("$root/${answer_file(r.id, key)}")
+        let sought: Vec<str> = [s.brand.name.clone()]
+        for c in s.competitors { if is_here || rows.any({ one => one.answer.names_brand(c.name) }) { sought.push(c.name.clone()) } }
+        let _ = out.answers.modify(key, { mut a => a.looked_for = sought.clone() })
+    }
     out
 }
 
@@ -78,6 +99,13 @@ pub fn runs_in(root: str, setup: Setup) -> Vec<Run> needs { std.sys.Fs } fails {
 pub struct Row { pub key: Key, pub answer: Answer }
 /// Always in the same order, however they came in.
 pub fn Run.answered(r: Run) -> Vec<Row> { [row.clone() for row in r.rows() if row.answer.state == .Answered] }
+/// The first answer of each engine to each question. A share counts only these: the same question asked again is not one
+/// more answer, or the questions that matter most would count three times.
+pub fn Run.first_answers(r: Run) -> Vec<Row> {
+    let (out, seen): (Vec<Row>, std.BTreeSet<str>) = ([], std.BTreeSet.new())
+    for row in r.answered() { if seen.insert(row.key.cell()) { out.push(row.clone()) } }
+    out
+}
 fn Run.rows(r: Run) -> Vec<Row> {
     let names = r.answers.keys()
     names.sort_by({ a, b => by_name(a, b) })
@@ -120,8 +148,25 @@ priv fn change_run(root: str, start: Run, dry: bool, change: |mut Run| -> () fro
 }
 
 /// An answer as it came, before anybody looked for names in it.
-pub struct NewAnswer { pub at: str, pub way: str, pub state: AnswerState, pub say: Option<str>, pub searched: Option<bool>, pub sources: Vec<core.ai_answers.Page>, pub text: str, pub fan_out_queries: Vec<str> = [] }
+pub struct NewAnswer {
+    pub at: str
+    pub way: str
+    pub state: AnswerState
+    pub say: Option<str>
+    pub searched: Option<bool>
+    pub sources: Vec<core.ai_answers.Page>
+    pub text: str
+    pub fan_out_queries: Vec<str> = []
+    pub surface: Option<str> = .None
+    pub model: Option<str> = .None
+}
 pub struct Placed { pub key: str, pub answer: NewAnswer }
+
+/// What answered. Whatever a person pasted came from the app of the engine, also in a file that does not say so.
+pub fn Answer.by(a: Answer) -> Option<str> { from_the_app(a.way, a.surface) }
+priv fn from_the_app(way: str, surface: Option<str>) -> Option<str> { if surface is .None && way == PASTED { .Some(APP.clone()) } else { surface.clone() } }
+const PASTED: str = "pasted"
+const APP: str = "app"
 
 priv fn clean_fan_out_queries(queries: [str]) -> Vec<str> needs { ground.text.Icu } {
     let space = ground.rx.of(r"\s+", "g")
@@ -138,11 +183,14 @@ priv fn clean_fan_out_queries(queries: [str]) -> Vec<str> needs { ground.text.Ic
 /// each, while nobody else can take it. A page linked in the words is cited too.
 pub fn keep(root: str, run: Run, setup: Setup, dry: bool, place: |Run| -> Vec<Placed> from { place } fails E) -> Run needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal, E } {
     let find = finder(setup.everyone())
+    let sought = find.looks_for()
     change_run(root, run, dry, { mut now =>
-        let texts: Vec<(str, str)> = []
+        let (texts, gone): (Vec<(str, str)>, Vec<str>) = ([], [])
         for p in place(now)? {
-            let a = p.answer
+            let a = p.answer.to_keep()
             let is_there = a.state == .Answered
+            // One that shows nothing can take the place of an answer, and then the old words are nobody's.
+            if !is_there { gone.push("$root/${answer_file(run.id, p.key)}") }
             if is_there { texts.push((answer_file(run.id, p.key), "${ground.text.trim(a.text)}\n")) }
             let sources = a.sources.clone()
             sources.append_move(links_in(a.text))
@@ -150,10 +198,12 @@ pub fn keep(root: str, run: Run, setup: Setup, dry: bool, place: |Run| -> Vec<Pl
             now.answers.insert(p.key.clone(), .{
                 at: a.at.clone(), way: a.way.clone(), state: a.state, say: a.say.clone(), searched: a.searched, sources: clean_sources(sources)
                 names: if is_there { find.within(plain_text(a.text)) } else { [] }, judged: .None
-                fan_out_queries: clean_fan_out_queries(a.fan_out_queries)
+                fan_out_queries: clean_fan_out_queries(a.fan_out_queries), surface: from_the_app(a.way, a.surface), model: a.model.clone()
+                looked_for: if is_there { sought.clone() } else { [] }
             })
         }
         if !dry && !texts.is_empty() { keep_out_of_git(root)?; core.project.write_all(root, texts)? }
+        if !dry { for path in gone { if core.disk.is_file(path) { let _removed = (try std.sys.Fs.remove(path)).is_ok() } } }
     })?
 }
 
@@ -175,25 +225,34 @@ pub struct Said {
     pub judged: Option<Judged>
     pub text: Option<str>
     @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
+    @std.Json(omit_empty) pub surface: Option<str> = .None
+    @std.Json(omit_empty) pub model: Option<str> = .None
 }
 pub fn said_about(root: str, run: Run, question: str) -> Vec<Said> needs { std.sys.Fs } {
     [.{
         key: r.key.text(), engine: r.key.engine, at: r.answer.at.clone(), way: r.answer.way.clone(), state: r.answer.state, say: r.answer.say.clone(), searched: r.answer.searched
         sources: r.answer.sources.clone(), names: r.answer.names.clone(), judged: r.answer.judged.clone(), text: words_of(root, run.id, r.key.text())
-        fan_out_queries: r.answer.fan_out_queries.clone()
+        fan_out_queries: r.answer.fan_out_queries.clone(), surface: r.answer.by(), model: r.answer.model.clone()
     } for r in run.rows() if r.key.question == question]
 }
 
-/// After a competitor is added: looks for its name in every answer whose words are still here.
-priv fn look_again(root: str, runs: [Run], setup: Setup) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+/// After somebody else is followed: looks for every name again in each answer whose words are still here. Of the others an
+/// older file does not say who was looked for, so what is known of that is written down now, before nobody can tell any more.
+/// `before`: the checks as [[runs_in]] gave them for those that were followed until now.
+priv fn look_again(root: str, before: [Run], setup: Setup) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
     let find = finder(setup.everyone())
-    for run in runs {
+    let sought = find.looks_for()
+    for run in before {
         if run.version == 0 { continue }
         let _ = change_run(root, run, false, { mut now =>
             for key in now.answers.keys() {
-                let .Some(text) = words_of(root, run.id, key) else { continue }
+                let .Some(text) = words_of(root, run.id, key) else {
+                    let known: Vec<str> = if run.answers.lookup(key) is .Some(a) { a.looked_for.clone() } else { [] }
+                    let _ = now.answers.modify(key, { mut a => if a.state == .Answered && a.looked_for.is_empty() { a.looked_for = known.clone() } })
+                    continue
+                }
                 let names = find.within(plain_text(text))
-                let _ = now.answers.modify(key, { mut a => a.names = names.clone() })
+                let _ = now.answers.modify(key, { mut a => a.names = names.clone(); a.looked_for = sought.clone() })
             }
         })?
     }

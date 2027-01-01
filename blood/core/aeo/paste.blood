@@ -1,0 +1,221 @@
+/// The questions for one engine in one file. The person asks them in the app, pastes each answer under its question, and
+/// the file comes back as answers of the check. No key and no source is needed.
+///
+/// What they paste was written by a machine. It is kept as words and never read for anything else: only the line that
+/// ends its own question ends it.
+///
+/// After the paste pack of openaeo (MIT, Copyright (c) 2026 openaeo contributors). See THIRD_PARTY_NOTICES.md.
+namespace core.aeo
+
+const PASTE: str = ".aeo/paste"
+const MOST_PASTED: u64 = 10
+/// What the person writes when the engine shows no answer.
+const NOTHING_SHOWN: str = "NONE"
+/// What they write on a line of its own above an answer that takes the place of the one that is saved.
+const TAKES_ITS_PLACE: str = "REPLACE"
+
+pub fn paste_file(e: core.sources.Engine) -> str { "$PASTE/${id_of(e)}.md" }
+/// Opens a file for a person. The folder is hidden, so they would not find it by looking.
+fn open_command(file: str) -> str { "${if std.os.macos() { "open" } else { "xdg-open" }} ${core.say.shell_word(file)}" }
+priv fn save_command(file: str) -> str { "mktg aeo save --from $file --json" }
+
+/// What `mktg aeo paste` says.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Paper {
+    pub file: str
+    /// The command that opens the file for the person.
+    pub open: str
+    pub engine: core.sources.Engine
+    pub questions: u64
+    /// How the person asks this engine.
+    pub how: str
+    pub next: Next
+    pub dry_run: bool
+}
+
+priv fn how_to_paste(e: core.sources.Engine) -> str { "${by_hand(e)}. Copy the whole answer with the copy button, so its links come along, and paste it under the question. Leave a question empty to skip it. Write $NOTHING_SHOWN when it shows no AI answer. Then say \"done\" to your agent." }
+priv fn head_of(check: str, e: core.sources.Engine) -> str { "<!-- aeo check $check engine ${id_of(e)} -->" }
+priv fn paper(run: Run, e: core.sources.Engine, ids: Vec<str>) -> str {
+    let out = "# ${name_of(e)}: ${core.say.count(ids.len(), "question", "questions")}\n\n${how_to_paste(e)}\n\n${head_of(run.id, e)}\n"
+    for i in 0..ids.len() { out.push("\n## ${i + 1}. ${core.person.flat(run.questions.lookup(ids[i]) ?? "")}\n<!-- answer ${ids[i]} -->\n\n\n\n<!-- end ${ids[i]} -->\n") }
+    out
+}
+
+@derive(Copy)
+pub enum Which { Top, All }
+/// Writes the file with what this engine has not answered yet: the questions that matter most, or every one.
+/// Answers that stand in it and are not saved, or are saved with other words, are never written over.
+pub fn paste(root: str, e: core.sources.Engine, which: Which, dry: bool) -> Paper needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    let n = now(root)?
+    let .Some(s) = n.program.agreed.clone() else { fail not_agreed() }
+    let (file, all) = (paste_file(e), which is .All)
+    let run = check_for(s, n.program.version, n.runs, n.today)
+    let ids = s.tops()
+    if all { for q in s.questions { if !ids.contains(q.id) { ids.push(q.id.clone()) } } }
+    let open = run.first_missing(e, ids)
+    if !all { open = open.slice(0, std.num.min(open.len(), MOST_PASTED)) }
+    if open.is_empty() {
+        let has = "${name_of(e)} has answered"
+        fail core.invalid(if all { "$has them all in this check" } else { "$has your top questions in this check" }, if all { ["mktg aeo --json"] } else { ["mktg aeo paste --engine ${id_of(e)} --all --json"] })
+    }
+    ANSWERS_TURN.run(root, dry, { =>
+        if core.project.read_text(root, file)? is .Some(text) {
+            let there = pasted_in(text) catch { Torn { why } => fail core.invalid("$file is there already, and $why. Nothing was written over", ["Repair the file, or delete it when its answers are not needed"]) }
+            let waits = [b.id.clone() for b in there.blocks if b.words_given() != "" && !(saved_run(there.check, n.runs) is .Some(r) && b.beside(root, r, there.engine) == .Same)]
+            if !waits.is_empty() { fail core.invalid("$file holds ${core.say.count(waits.len(), "answer", "answers")} that ${if waits.len() == 1 { "is" } else { "are" }} not saved", [save_command(file)]) }
+        }
+        if !dry { keep_out_of_git(root)?; core.project.write_all(root, [(file.clone(), paper(run, e, open))])? }
+    })?
+    let opens = open_command(file)
+    let next = Next {
+        step: .Ask, who: "person", say: "Ask ${name_of(e)} the ${core.say.count(open.len(), "question", "questions")} in the file and paste each answer under its question. To open it: $opens", read: [file.clone()]
+        how: "Open the file for the person ($opens), or tell them that command. Say the sentence in how. After they say done, run the command", command: save_command(file)
+    }
+    .{ file, open: opens, engine: e, questions: open.len(), how: how_to_paste(e), next, dry_run: dry }
+}
+priv fn saved_run(check: str, runs: [Run]) -> Option<Run> { for r in runs { if r.id == check { return .Some(r.clone()) } } ; .None }
+
+// --- The way back
+
+/// One question of the file. `text`: what stands under it, "" when that is nothing.
+struct Block { id: str, words: str, text: str }
+/// The first line can say that it takes the place of the saved one.
+fn Block.replaces(b: Block) -> bool { ground.text.trim(b.text.split("\n").get_cloned(0) ?? "") == TAKES_ITS_PLACE }
+/// The answer itself. "" when there is none.
+fn Block.words_given(b: Block) -> str { if b.replaces() { ground.text.trim(std.text.join(b.text.split("\n").slice(1, b.text.split("\n").len()), "\n")) } else { b.text.clone() } }
+fn Block.is_silent(b: Block) -> bool needs { ground.text.Icu } { ground.text.upper(b.words_given()) == NOTHING_SHOWN }
+
+/// How an answer in the file stands beside the one in the check. Away: the words of the saved one are on another
+/// computer, so nobody can compare them here.
+@derive(Copy, Eq)
+enum Beside { Waits, Same, Other, Away }
+fn Block.beside(b: Block, root: str, run: Run, e: core.sources.Engine) -> Beside needs { ground.text.Icu, std.sys.Fs } {
+    let key = Key { engine: e, question: b.id.clone(), sample: 1 }.text()
+    let .Some(saved) = run.answers.lookup(key) else { return .Waits }
+    if run.waits(key) { return .Waits }
+    if saved.state == .None || b.is_silent() { return if (saved.state == .None) == b.is_silent() { .Same } else { .Other } }
+    let .Some(words) = words_of(root, run.id, key) else { return .Away }
+    if ground.text.trim(words.replace("\r\n", "\n")) == b.words_given() { .Same } else { .Other }
+}
+
+struct Pasted { check: str, engine: core.sources.Engine, blocks: Vec<Block> }
+/// Why a file is not one of ours any more, or nobody can tell where an answer ends.
+struct Torn { why: str }
+
+const CHECK_LINE: str = r"^\s*<!--\s*aeo check (\S+) engine (\S+)\s*-->\s*$"
+const ANSWER_LINE: str = r"^\s*<!--\s*answer (\S+)\s*-->\s*$"
+const END_LINE: str = r"^\s*<!--\s*end (\S+)\s*-->\s*$"
+const TITLE_LINE: str = r"^##\s+\d+\.\s+(.+?)\s*$"
+
+/// The name in a line of this kind, or "" for any other line.
+priv fn named_in_line(line: str, kind: ground.rx.Pattern) -> str { if kind.first(line, 0) is .Some(f) { f.text(line, 1) } else { "" } }
+
+/// Inside an answer only the end line of its own question counts, whatever else looks like one. A file where that line
+/// stands once more is not taken: an answer that has it in its words could write the answer to the next question.
+priv fn pasted_in(text: str) -> Pasted fails { Torn } {
+    let (check_line, answer_line, end_line, title_line) = (ground.rx.of(CHECK_LINE, ""), ground.rx.of(ANSWER_LINE, ""), ground.rx.of(END_LINE, ""), ground.rx.of(TITLE_LINE, "u"))
+    let (check, engine, title, blocks): (str, Option<core.sources.Engine>, str, Vec<Block>) = ("", .None, "", [])
+    let open: Option<Block> = .None
+    // How often the end line of each question stands there, from the line on where its answer begins.
+    let ends: Map<str, u64> = Map.new()
+    for line in text.replace("\r\n", "\n").split("\n") {
+        let (begun, over) = (named_in_line(line, answer_line), named_in_line(line, end_line))
+        if ends.lookup(over) is .Some(n) { ends.insert(over.clone(), n + 1) }
+        if open is .Some(b) {
+            if over == b.id { blocks.push(.{ text: ground.text.trim(b.text), ..b.clone() }); open = .None; continue }
+            open = .Some(.{ text: "${b.text}$line\n", ..b.clone() })
+            continue
+        }
+        if engine is .None {
+            if check_line.first(line, 0) is .Some(f) { check = f.text(line, 1); engine = .Some(engine_called(f.text(line, 2)) ?? fail Torn { why: "it names an engine that this does not know" }) }
+            continue
+        }
+        if begun != "" {
+            if title == "" { fail Torn { why: "the question above ${core.say.one_line(line, 80)} is gone" } }
+            if ends.contains(begun) { fail stands_twice(begun) }
+            ends.insert(begun.clone(), 0)
+            open = .Some(.{ id: begun, words: title, text: "" })
+            title = ""
+            continue
+        }
+        let words = named_in_line(line, title_line)
+        if words != "" && title == "" { title = words; continue }
+        if ground.text.trim(line) != "" {
+            let after = if blocks.is_empty() { "before the first answer" } else { "after the answer to ${blocks[blocks.len() - 1].id}" }
+            fail Torn { why: "words stand outside the answer lines, $after. An answer goes between its answer line and its end line" }
+        }
+    }
+    let .Some(e) = engine else { fail Torn { why: "it has no line that says which check it belongs to" } }
+    if open is .Some(b) { fail Torn { why: "the line <!-- end ${b.id} --> is missing" } }
+    for b in blocks { if ends.lookup(b.id) != .Some(1) { fail stands_twice(b.id) } }
+    .{ check, engine: e, blocks }
+}
+
+priv fn stands_twice(id: str) -> Torn { .{ why: "a line that begins or ends the answer to ${core.say.one_line(id, 40)} stands twice, so nobody can tell where it ends. Take out the one that is part of an answer" } }
+
+/// Where the answers of a file go: into its check while that is fresh. An older one is left as it was, and a check that
+/// had not begun when the file was written begins now.
+priv fn run_of(f: Pasted, n: Now, s: Setup, file: str) -> Run fails { core.Refusal } {
+    let found = saved_run(f.check, n.runs)
+    if found is .Some(r) && core.days.between(r.day(), n.today) <= OPEN_DAYS { return r.clone() }
+    let day: Option<str> = if is_run_folder(f.check) { .Some(f.check[0..10].clone()) } else { .None }
+    let may_begin = day is .Some(d) && !core.days.is_after(d, n.today) && core.days.between(d, n.today) <= OPEN_DAYS
+    if found is .None && !may_begin { fail core.invalid("$file is for the check of ${core.say.one_line(f.check, 40)}, and there is none here", ["mktg aeo paste --engine ${id_of(f.engine)} --json"]) }
+    check_for(s, n.program.version, n.runs, n.today)
+}
+
+/// "q3 is saved already with other words", and how to replace it.
+priv fn saved_already(ids: Vec<str>, how: str, file: str) -> str {
+    let (one, it) = (ids.len() == 1, if ids.len() == 1 { "it" } else { "them" })
+    "${in_a_row(ids)} ${if one { "is" } else { "are" }} saved already $how. To replace $it, write $TAKES_ITS_PLACE on a line of its own above ${if one { "the" } else { "each" }} new answer in $file, and save the file again"
+}
+
+/// Saves what the person pasted. All of it is good, or none is saved. An answer that is there already stays as it is, and
+/// one with other words is named, with the way to replace it.
+pub fn save_from(root: str, given: str, dry: bool) -> Moved needs { Reads, std.sys.Env } fails { core.Refusal, core.growth.NotNow } {
+    let n = now(root)?
+    let .Some(s) = n.program.agreed.clone() else { fail not_agreed() }
+    let _ = core.project.inside(root, given)?
+    let .Some(text) = core.project.read_text(root, given)? else { fail core.not_found(core.say.one_line(given, 120), ["Write it first: mktg aeo paste --engine <engine> --json"]) }
+    let f = pasted_in(text) catch { Torn { why } => fail core.invalid("${core.say.one_line(given, 120)} was not saved: $why", ["Repair that place in the file and save it again. Nothing was saved"]) }
+    let run = run_of(f, n, s, core.say.one_line(given, 120))?
+    let wrong: Vec<str> = []
+    for b in f.blocks {
+        let words = run.questions.lookup(b.id)
+        if words is .None { wrong.push("there is no question ${core.say.one_line(b.id, 40)} in the check of ${run.id}"); continue }
+        if core.person.flat(words ?? "") != core.person.flat(b.words) { wrong.push("the words of ${b.id} were changed. An answer to other words is not an answer to this question") }
+        if ground.text.units(b.words_given()) > LONGEST { wrong.push("the answer to ${b.id} is longer than $LONGEST letters") }
+    }
+    if !wrong.is_empty() { fail core.invalid("${std.text.join(wrong, "; ")}. Nothing was saved", []) }
+    let filled = [b.clone() for b in f.blocks if b.words_given() != ""]
+    if filled.is_empty() { fail core.invalid("There is no answer in ${core.say.one_line(given, 120)} yet", ["The person pastes each answer under its question, and then the same command again"]) }
+    let (at, there, replaced): (str, u64, u64) = (core.now(), 0, 0)
+    let (other, away): (Vec<str>, Vec<str>) = ([], [])
+    let _ = keep(root, run, s, dry, { now =>
+        let out: Vec<Placed> = []
+        for b in filled {
+            let key = Key { engine: f.engine, question: b.id.clone(), sample: 1 }.text()
+            let stands = b.beside(root, now, f.engine)
+            if stands == .Same { there += 1; continue }
+            if stands != .Waits {
+                if !b.replaces() { if stands == .Other { other.push(b.id.clone()) } else { away.push(b.id.clone()) } ; continue }
+                replaced += 1
+            }
+            let is_silent = b.is_silent()
+            out.push(.{ key, answer: .{
+                at: at.clone(), way: "pasted", state: if is_silent { .None } else { .Answered }, say: if is_silent { .Some("${name_of(f.engine)} showed no answer") } else { .None }
+                searched: .None, sources: [], text: if is_silent { "" } else { b.words_given() }, surface: .Some("app")
+            } })
+        }
+        out
+    })?
+    let parts: Vec<str> = [core.say.count(filled.len() - there - other.len() - away.len(), "answer saved", "answers saved")]
+    if replaced > 0 { parts[0].push(", $replaced of them in place of ${if replaced == 1 { "an older one" } else { "older ones" }}") }
+    if there > 0 { parts.push(core.say.count(there, "was there already", "were there already")) }
+    if filled.len() < f.blocks.len() { parts.push("${f.blocks.len() - filled.len()} left empty") }
+    let said = [std.text.join(parts, ", ")].to_vec()
+    if !other.is_empty() { said.push(saved_already(other, "with other words", core.say.one_line(given, 120))) }
+    if !away.is_empty() { said.push(saved_already(away, "and ${if away.len() == 1 { "its" } else { "their" }} words are on another computer, so nobody can compare them here", core.say.one_line(given, 120))) }
+    .{ said: std.text.join(said, ". "), now: if dry { n.seen_from(root) } else { now_here(root)? } }
+}

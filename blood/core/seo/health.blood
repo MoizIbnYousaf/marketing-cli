@@ -35,7 +35,7 @@ priv fn grouped(findings: [Finding]) -> Vec<Fault> {
     for f in findings {
         let place: Option<u64> = .None
         for i in 0..out.len() { if out[i].id == f.id { place = .Some(i) } }
-        let one = At { address: f.address.clone(), more: f.more.clone(), leads_to: f.leads_to.clone() }
+        let one = At { address: f.address.clone(), more: f.more.clone(), leads_to: f.leads_to.clone(), on: if f.on.len() > 1 { f.on.clone() } else { [] } }
         if place is .Some(i) { out[i].pages.push(one) } else {
             let k = known(f.id)
             out.push(Fault { id: k.id.clone(), level: k.level.name(), what: k.what.clone(), why: k.why.clone(), fix: k.fix.clone(), pages: [one] })
@@ -48,13 +48,18 @@ priv fn grouped(findings: [Finding]) -> Vec<Fault> {
     out
 }
 
-/// Faults of `a` that `b` does not have. A page that `b` did not get to says nothing.
+/// What only robots.txt or the sitemap can tell.
+const OF_THE_FILES: [str; 5] = ["site-closed", "no-sitemap", "wrong-in-sitemap", "no-way-in", "invalid-llms-txt"]
+
+/// Faults of `a` that `b` does not have. A page that `b` did not get to says nothing, and neither does a file that did not
+/// answer it. What is no fault any more was never repaired.
 priv fn gone(a: Health, b: Health) -> u64 {
     let (has, read): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
     for f in b.faults { for p in f.pages { let _ = has.insert("${f.id} ${p.leads_to ?? p.address}") } }
     for p in b.pages { let _ = read.insert(p.address.clone()) }
     let n: u64 = 0
-    for f in a.faults { for p in f.pages { if !has.contains("${f.id} ${p.leads_to ?? p.address}") && (b.stopped is .None || read.contains(p.address)) { n += 1 } } }
+    let is_blind = b.faults.any({ f => f.id == "unread-file" })
+    for f in a.faults { if (is_blind && OF_THE_FILES.any({ id => id == f.id })) || !is_known(f.id) { continue } ; for p in f.pages { if !has.contains("${f.id} ${p.leads_to ?? p.address}") && (b.stopped is .None || read.contains(p.address)) { n += 1 } } }
     n
 }
 

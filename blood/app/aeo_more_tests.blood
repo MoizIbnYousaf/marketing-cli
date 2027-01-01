@@ -1,0 +1,87 @@
+/// The Pages and the Fixes of AI answers: what the answers rest on, where the person is missing, and what became of their
+/// own pages.
+namespace studio
+
+/// The Pages section with these JSON fields beside what `aeo_v013_with` has, and with this look behind the answers.
+priv fn pages_with(more: str, seen: str) -> Studio {
+    let s = aeo_v013_with("/aeo/pages", "{\"status\":\"no_data\"}$more")
+    if s.aeo is .Some(now) && (try std.json.decode<Seen>(seen)).ok() is .Some(look) {
+        let all = now.clone()
+        if now.check is .Some(check) { all.check = .Some(LastCheck { look: .Some(look), ..check.clone() }) }
+        s.aeo = .Some(all)
+    }
+    s
+}
+priv fn gap_json(i: u64, engine: str) -> str { "{\"question\":\"q$i\",\"text\":\"Question $i of a buyer?\",\"engine\":\"$engine\",\"named\":[\"Bigroaster\"],\"cited\":[\"Bigroaster\",\"Mill\"]}" }
+const SITES: str = ",\"sources\":[{\"domain\":\"reddit.com\",\"owner\":\"other\",\"name\":null,\"kind\":\"forum\",\"answers\":{\"n\":12,\"of\":40},\"engines\":[{\"engine\":\"chatgpt\",\"answers\":{\"n\":12,\"of\":20}},{\"engine\":\"claude\",\"answers\":{\"n\":0,\"of\":20}}],\"pages\":[]},{\"domain\":\"harbor.example\",\"owner\":\"own\",\"name\":\"Harbor Coffee\",\"kind\":\"your site\",\"answers\":{\"n\":3,\"of\":40},\"engines\":[],\"pages\":[]},{\"domain\":\"blog.example\",\"owner\":\"other\",\"name\":null,\"kind\":null,\"answers\":{\"n\":1,\"of\":40},\"engines\":[],\"pages\":[]}]"
+const NOT_OPENED: str = "{\"readers\":[],\"pages\":[]}"
+
+test "the Pages part says which sites the answers rest on, each out of how many" {
+    let s = pages_with(SITES, NOT_OPENED)
+    for w in [320.0f32, 480.0, 899.0, 1280.0] { assert drawn(s, w) == 1 }
+    let said = all_said(s, 1280.0)
+    assert said.contains("What the answers rest on") && said.contains("12 of 40 answers. ChatGPT 12 of 20") && !said.contains("Claude 0 of 20")
+    assert said.contains("Forum") && said.contains("Yours") && said.contains("Kind not known") && said.contains("Citation source ownership")
+    // The other way to look at it: page by page.
+    let t = opened(s, 1280.0, 1_600.0)
+    press_on(mut t, mut s, under(aeo_column("pages"), ["cited", "Sites or pages", "Pages"]))?
+    assert all_said(s, 1280.0).contains("the ones behind the most questions first") && !all_said(s, 1280.0).contains("12 of 40 answers")
+    // A press on the one that is on changes nothing.
+    shows(mut t, s)
+    press_on(mut t, mut s, under(aeo_column("pages"), ["cited", "Sites or pages", "Pages"]))?
+    assert s.opened.contains(PAGES_NOT_SITES)
+    shows(mut t, s)
+    press_on(mut t, mut s, under(aeo_column("pages"), ["cited", "Sites or pages", "Sites"]))?
+    assert all_said(s, 1280.0).contains("12 of 40 answers")
+}
+
+test "answers and questions are two numbers, and the number opens the questions" {
+    let four = std.text.join([gap_json(1, "chatgpt"), gap_json(1, "claude"), gap_json(2, "chatgpt"), gap_json(3, "chatgpt")], ",")
+    let s = pages_with(",\"gaps\":[$four]", NOT_OPENED)
+    let said = all_said(s, 1280.0)
+    assert said.contains("Where a competitor is named and you are not") && said.contains("4 answers to 3 questions name or cite a competitor and not you.") && !said.contains("competitor gap")
+    assert said.contains("ChatGPT names Bigroaster and cites Mill. Claude names Bigroaster and cites Mill")
+    let t = opened(s, 1280.0, 1_600.0)
+    press_on(mut t, mut s, under(aeo_column("pages"), ["gaps", "aeo-gaps", "rows", "gap-1"]))?
+    assert s.path == "/aeo/q2"
+
+    // Only the first ones come along. Nobody knows to how many questions the others are.
+    let many_of_them = pages_with(",\"gaps\":[${std.text.join([gap_json(i, "chatgpt") for i in 1..=8u64], ",")}]", NOT_OPENED)
+    if many_of_them.aeo is .Some(now) { let all = now.clone(); all.ownership = .Some(AeoOwnershipView { own: 1, competitor: 9, other: 1, gap_count: 37 }); many_of_them.aeo = .Some(all) }
+    assert all_said(many_of_them, 1280.0).contains("37 answers name or cite a competitor and not you. These are the first 8.") && !all_said(many_of_them, 1280.0).contains("Question 8 of a buyer?")
+    let u = opened(many_of_them, 1280.0, 1_600.0)
+    press_on(mut u, mut many_of_them, under(aeo_column("pages"), ["ownership", "card", "gap-row", "gap-pill"]))?
+    assert all_said(many_of_them, 1280.0).contains("Question 8 of a buyer?")
+}
+
+test "an own page is open, gone or not read, and a page that one reader may not open is named" {
+    let s = pages_with("", "{\"readers\":[{\"agent\":\"GPTBot\",\"of\":\"ChatGPT\",\"does\":\"training\",\"state\":\"closed\",\"say\":\"\"},{\"agent\":\"PerplexityBot\",\"of\":\"Perplexity\",\"does\":\"answers\",\"state\":\"closed\",\"say\":\"\",\"paths\":[\"/pricing\",\"/club\"]},{\"agent\":\"OAI-SearchBot\",\"of\":\"ChatGPT\",\"does\":\"answers\",\"state\":\"open\",\"say\":\"\",\"differs\":\"It got 40 words of /pricing, and our own request got 900\"}],\"pages\":[],\"site_moved\":\"harbor.test\",\"own\":[{\"url\":\"https://harbor.example/pricing\",\"state\":\"gone\",\"status\":404,\"say\":\"It answers 404\"},{\"url\":\"https://harbor.example/club\",\"state\":\"unread\",\"status\":503,\"say\":\"It answered 503, so nothing is known about it\"},{\"url\":\"https://harbor.example/\",\"state\":\"open\",\"status\":200,\"say\":\"\"}]}")
+    for theme in [Light.Day, Light.Night] { s.look = look(theme); for w in [320.0f32, 480.0, 1280.0] { assert drawn(s, w) == 1 } }
+    let said = all_said(s, 1280.0)
+    assert said.contains("Your pages that AI cites") && said.contains("harbor.example/pricing") && said.contains("Gone") && said.contains("Not read") && said.contains("It answered 503, so nothing is known about it.")
+    assert said.contains("Your site does not let Perplexity read /pricing and /club") && said.contains("It got 40 words of /pricing, and our own request got 900.")
+    assert said.contains("harbor.example sends everybody to harbor.test. Tell your CMO to use that address as yours.") && said.contains("1 of 2 readers")
+}
+
+test "what is not sure stands apart from what is wrong, and never in red" {
+    let s = engines_said("/aeo/fixes")
+    let .Some(now) = s.aeo else { assert false; return }
+    let all = now.clone()
+    let one = Fix { id: "maybe/chatgpt", kind: "maybe", name: "Check whether ChatGPT can open harbor.example", why: "", does: "", who: "person", questions: ["q1"], evidence: [] }
+    all.fixes.push(one.clone())
+    s.aeo = .Some(all)
+    assert !one.is_wrong() && one.group() == "maybe"
+    let said = all_said(s, 1280.0)
+    assert said.contains("Not sure, so look first") && said.contains("Wrong today")
+}
+
+test "a site and a gap are read here as the core writes them" {
+    let site = core.aeo.SourceRow {
+        domain: "harbor.example", owner: .Own, name: .Some("Harbor Coffee"), kind: .None, answers: .{ n: 3, of: 40 }
+        engines: [.{ engine: .ChatGpt, answers: .{ n: 3, of: 20 } }], pages: ["https://harbor.example/pricing"]
+    }
+    let read = std.json.decode<AeoSource>(std.json.encode(site))?
+    assert read.domain == "harbor.example" && read.whose() == "Yours" && read.kind is .None && read.answers.part() == "3 of 40" && read.engines[0].engine == "chatgpt" && read.pages.len() == 1
+    let gap = std.json.decode<AeoGap>(std.json.encode(core.aeo.GapRow { question: "q1", text: "Which one?", engine: .Claude, named: ["Bigroaster"], cited: [] }))?
+    assert gap.question == "q1" && gap.engine == "claude" && gap.named == ["Bigroaster"]
+}

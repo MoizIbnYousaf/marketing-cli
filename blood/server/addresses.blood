@@ -11,8 +11,9 @@ pub bundle Here = {
     core.World, server.guard.Door, server.limit.Limit, server.live.Audience, server.command.Callers, server.posts.Stopping, http.SseHub, server.bell.Bell, server.accounts.SigningIn, server.connect.Shown, server.setup.Last, server.ways.Ways,
     server.jobs.Jobs, server.brand_start.Blanks, server.brand_start.Wishes, server.awake.Reads, server.films.Films, server.seo.Check, server.leads.Jobs, server.aeo.Round, server.made.Desk
 }
-/// The same, and what [[ground.files.change]] needs to wait for its turn.
-pub bundle OnFiles = { Here, server.made.Eye, std.sys.Env, std.sys.Stdio }
+/// The same, and what [[ground.files.change]] needs to wait for its turn. The settings say which sources are connected, and
+/// asking one stays with [[Others]].
+pub bundle OnFiles = { Here, server.made.Eye, core.sources.Settings, std.sys.Env, std.sys.Stdio }
 /// The same, and others that may take a minute or never answer.
 pub bundle Others = { OnFiles, core.Sender, server.command.Mktg, server.turns.Turns, ground.web.Curl, ground.web.MemoryFile, core.sources.Asks, ground.db.Sqlite, ground.names.Names, std.sys.Dns, std.tasks.Tasks }
 

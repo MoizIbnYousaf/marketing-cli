@@ -15,6 +15,10 @@ pub struct Answer {
     pub searched: Option<bool>
     /// Internal web-search queries emitted by the model during retrieval, when reported by the provider.
     @std.Json(omit_empty) pub fan_out_queries: Vec<str> = []
+    /// What answered, as the source names it. `.None` when that is not known.
+    @std.Json(omit_empty) pub surface: Option<str> = .None
+    /// The model, when the provider itself says it. Never the one that was asked for.
+    @std.Json(omit_empty) pub model: Option<str> = .None
 }
 
 // --- The calls
@@ -94,19 +98,17 @@ pub fn chatgpt_llm(words: str, country: str) -> std.json.Value {
     ground.js.of(ChatGptAsk { user_prompt: words.clone(), web_search_country_iso_code: country.clone() })
 }
 
-// --- GPT-5 web-search auto-retry
+// --- A second try for one question
 
-/// True when ChatGPT answered with `web_search: false` even though web search was requested.
+/// ChatGPT was asked to look on the web, and says that it did not.
 pub fn needs_web_search_retry(engine: core.sources.Engine, answer: Answer, requested_web_search: bool) -> bool {
     engine == .ChatGpt && requested_web_search && answer.searched == .Some(false)
 }
 
-/// True when a raw ChatGPT payload parses cleanly with explicit `web_search: false`.
-pub fn should_retry_chatgpt_response(data: std.json.Value) -> bool needs { ground.text.Icu } {
-    if read(.ChatGpt, data) is .Some(a) { needs_web_search_retry(.ChatGpt, a, true) } else { false }
-}
-
-/// Runs an AI answer request and auto-retries once when ChatGPT returns `web_search: false` despite requesting web search.
+/// Asks once more when ChatGPT did not look on the web, and keeps the second answer only if it did.
+///
+/// Not for a check: a buyer gets the first answer, so a check counts that one, and it pays for one. Whoever tries a single
+/// question can use it, and pays for both.
 pub fn with_chatgpt_web_search_retry(
     engine: core.sources.Engine,
     requested_web_search: bool,
@@ -114,12 +116,30 @@ pub fn with_chatgpt_web_search_retry(
 ) -> Option<Answer> fails E {
     let .Some(first) = attempt(0)? else { return .None }
     if !needs_web_search_retry(engine, first, requested_web_search) { return .Some(first) }
-    if attempt(1)? is .Some(second) && second.text != "" { .Some(second) } else { .Some(first) }
+    if attempt(1)? is .Some(second) && second.text != "" && second.searched == .Some(true) { .Some(second) } else { .Some(first) }
 }
 
 // --- What came
 
+/// Under this name an answer carries the tool that gave it, next to what the tool said.
+const SIGNED: str = "answered_by"
+/// Whoever asks writes down with what. One that is signed already keeps its name: treg knows its tool better than we do.
+pub fn signed(data: std.json.Value, tool: str) -> std.json.Value {
+    if core.shape.said(data, SIGNED) != "" || !core.shape.is_object(data) { data.clone() } else { core.shape.with(data, SIGNED, ground.js.of(tool.clone())) }
+}
+/// DataForSEO repeats its address in every answer, also in one that treg hands on. So both ways have one name.
+priv fn surface_of(data: std.json.Value) -> Option<str> {
+    let path = core.shape.texts(core.searches.task_of(data), "path")
+    if !path.is_empty() { return .Some("/${std.text.join(path, "/")}") }
+    let tool = text(data, SIGNED)
+    if tool == "" { .None } else { .Some(tool) }
+}
+
 pub fn read(engine: core.sources.Engine, data: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
+    let .Some(a) = read_words(engine, data) else { return .None }
+    .Some(Answer { surface: surface_of(data), ..a })
+}
+priv fn read_words(engine: core.sources.Engine, data: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
     if engine == .Perplexity || engine == .Claude { return read_llm_response(engine, data) }
     // DataForSEO LLM Responses envelope can also carry ChatGPT / Gemini responses directly.
     if !(core.searches.task_of(data) is .Null) { return read_llm_response(engine, data) }
@@ -192,7 +212,9 @@ priv fn read_llm_response(engine: core.sources.Engine, data: std.json.Value) -> 
         .Some(flag) => .Some(flag)
         .None => if engine == .Perplexity || !sources.is_empty() || !fan_out.is_empty() { .Some(true) } else { .None }
     }
-    .Some(Answer { text: std.text.join(words, "\n\n"), sources, searched, fan_out_queries: fan_out })
+    // Only the answer's own word for it. The call beside it repeats the model that was asked for.
+    let model = text(result, "model_name")
+    .Some(Answer { text: std.text.join(words, "\n\n"), sources, searched, fan_out_queries: fan_out, model: if model == "" { .None } else { .Some(model) } })
 }
 
 priv fn explicit_searched(v: std.json.Value) -> Option<bool> {

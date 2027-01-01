@@ -51,53 +51,62 @@ priv fn make_run(id: str, country: str, s: Setup, engine: core.sources.Engine, o
     r
 }
 
-test "matched-cell trend classifies NoData, NoPrevious, ScopeChanged, Comparable (>=90%), and Incomplete (<90%)" {
+test "a change is told from 90% of the questions on, over the engines that answered in both checks" {
     provide { TrendComputer } {
         let s = trend_setup()
 
-        // 1. NoData: empty runs list or current run with only branded / failed answers.
+        // 1. Nothing was asked, or nothing that counts was answered.
         assert trend_of([], s).status == .NoData
-        let only_failed = make_run("2026-12-01", "US", s, .ChatGpt, 0, 0, 0, true)
-        let no_data = trend_of([only_failed], s)
+        let only_failed = make_run("2026-12-08", "US", s, .ChatGpt, 0, 0, 0, true)
+        let no_data = trend_of([make_run("2026-12-01", "US", s, .ChatGpt, 10, 3, 2, true), only_failed.clone()], s)
         assert no_data.status == .NoData && no_data.named is .None && no_data.cited is .None
+        // With nothing before it, that comes first.
+        assert trend_of([only_failed], s).status == .NoPrevious
 
-        // 2. NoPrevious: single valid run.
+        // 2. The first check with answers.
         let r1 = make_run("2026-12-01", "US", s, .ChatGpt, 10, 3, 2, true)
         let no_prev = trend_of([r1.clone()], s)
         assert no_prev.status == .NoPrevious && no_prev.current_cells == 10 && no_prev.expected_cells == 10 && no_prev.named is .None
 
-        // 3. Comparable at 100% coverage (10/10 matched non-branded cells; branded q11 excluded!).
+        // 3. All ten stand side by side. The question that names the brand is not among them.
         let r2_full = make_run("2026-12-08", "US", s, .ChatGpt, 10, 7, 5, false)
         let full = trend_of([r1.clone(), r2_full], s)
         assert full.status == .Comparable && full.matched_cells == 10 && full.expected_cells == 10 && full.coverage == 1.0
-        assert full.named is .Some(dn) && dn.before == 0.3 && dn.now == 0.7 && dn.delta == 0.4
+        assert full.named is .Some(dn) && dn.before == 0.3 && dn.now == 0.7 && dn.delta == 0.4 && dn.of == 10 && dn.is == change_of(3, 10, 7, 10)
         assert full.cited is .Some(dc) && dc.before == 0.2 && dc.now == 0.5 && dc.delta == 0.3
         assert full.engines.len() == 1 && full.engines[0].engine == .ChatGpt && full.engines[0].named is .Some(en) && en.delta == 0.4
 
-        // 4. Comparable at exact 90% boundary (9/10 cells answered in run 2, 1 failed -> delta ONLY over the 9 matched cells).
+        // 4. Nine of ten is 90%, and the numbers are those of the nine.
         // In r1, q1..q3 are named (3/9 on matched q1..q9 = 0.3333). In r2_90, q1..q6 are named (6/9 = 0.6667).
         let r2_90 = make_run("2026-12-08", "US", s, .ChatGpt, 9, 6, 3, false)
         let boundary = trend_of([r1.clone(), r2_90], s)
         assert boundary.status == .Comparable && boundary.matched_cells == 9 && boundary.expected_cells == 10 && boundary.coverage == 0.9
         assert boundary.named is .Some(dn9) && dn9.before == 0.3333 && dn9.now == 0.6667 && dn9.delta == 0.3334
 
-        // 5. Incomplete below 90% (8/10 cells = 80% < 90% -> headline AND per-engine deltas STRICTLY suppressed!).
+        // 5. Incomplete below 90%: 8 of 10 stand side by side, so nothing is told, not by engine either.
         let r2_80 = make_run("2026-12-08", "US", s, .ChatGpt, 8, 8, 8, false)
         let incomplete = trend_of([r1.clone(), r2_80.clone()], s)
         assert incomplete.status == .Incomplete && incomplete.matched_cells == 8 && incomplete.expected_cells == 10 && incomplete.coverage == 0.8
         assert incomplete.named is .None && incomplete.cited is .None && incomplete.recommended is .None
         assert incomplete.engines.len() == 1 && incomplete.engines[0].named is .None && incomplete.engines[0].cited is .None
-        // compare_runs also carries the Incomplete trend and warns honestly in `say`.
+        // The comparison says the same.
         let .Some(cmp) = compare_runs([r1.clone(), r2_80], s, []) else { assert false; return }
-        assert cmp.trend is .Some(t) && t.status == .Incomplete && cmp.say.contains("< 90%")
+        assert cmp.trend is .Some(t) && t.status == .Incomplete && cmp.say.contains("8 of 10") && cmp.say.contains("90%")
 
-        // 6. ScopeChanged on country mismatch AND on disjoint engines.
+        // 6. Another country is never compared, and both are named.
         let r2_gb = make_run("2026-12-08", "GB", s, .ChatGpt, 10, 8, 8, false)
         let sc_country = trend_of([r1.clone(), r2_gb], s)
-        assert sc_country.status == .ScopeChanged && sc_country.named is .None && sc_country.cited is .None
+        assert sc_country.status == .ScopeChanged && sc_country.named is .None && sc_country.cited is .None && sc_country.say.contains("US") && sc_country.say.contains("GB")
 
-        let r2_claude = make_run("2026-12-08", "US", s, .Claude, 10, 8, 8, false)
-        let sc_engine = trend_of([r1, r2_claude], s)
-        assert sc_engine.status == .ScopeChanged && sc_engine.named is .None && sc_engine.cited is .None
+        // 7. Two checks that share no engine share no answer.
+        let claude = make_run("2026-12-08", "US", s, .Claude, 10, 8, 8, false)
+        let apart = trend_of([r1.clone(), claude.clone()], s)
+        assert apart.status == .TooFew && apart.named is .None && apart.expected_cells == 0 && apart.dropped.len() == 1 && apart.dropped[0].cells == 20
+
+        // 8. An engine that is new in this check takes nothing away from the one that answered in both: 9 of 10 there.
+        let both = make_run("2026-12-08", "US", s, .ChatGpt, 9, 6, 3, false)
+        for key in claude.asks { both.asks.push(key.clone()); if claude.answers.lookup(key) is .Some(a) { both.answers.insert(key.clone(), a) } }
+        let shared = trend_of([r1, both], s)
+        assert shared.status == .Comparable && shared.expected_cells == 10 && shared.matched_cells == 9 && shared.engines.len() == 1 && shared.engines[0].engine == .ChatGpt
     }
 }

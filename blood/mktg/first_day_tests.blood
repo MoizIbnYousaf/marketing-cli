@@ -1,0 +1,123 @@
+/// The whole first day with `mktg aeo`, as a person without a key walks it: one command after the other in an empty
+/// folder, and at the end every number of the report beside what the command says.
+namespace mktg.shell
+
+fn asked_once(text: str, stage: str, buyer: str, top: bool) -> str { "{\"text\":${std.json.encode(text)},\"stage\":\"$stage\",\"buyer\":\"$buyer\",\"top\":$top}" }
+/// 20 questions, 5 of them on top. Two name a competitor and one names the business, so 17 are counted.
+fn the_set() -> str {
+    let all: Vec<str> = [
+        asked_once("Where can I order fresh coffee beans online?", "find", "home brewer", true), asked_once("Which coffee subscription should I get?", "find", "home brewer", true)
+        asked_once("Who posts beans on the day they are roasted?", "find", "home brewer", true), asked_once("Which supplier delivers beans to a small office?", "find", "office manager", true)
+        asked_once("Who can send coffee to our office every week?", "find", "office manager", true), asked_once("Is Roast Lane worth the money?", "compare", "home brewer", false)
+        asked_once("What are good alternatives to Roast Lane?", "compare", "home brewer", false), asked_once("Is Harbor Coffee any good?", "check", "home brewer", false)
+    ]
+    for i in 1..=12 { all.push(asked_once("Where do I get good beans in town number $i?", "find", "home brewer", false)) }
+    "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\"},\"competitors\":[{\"name\":\"Roast Lane\",\"domain\":\"roast.example\"},{\"name\":\"Bean Bureau\"}],\"country\":\"US\",\"engines\":[\"chatgpt\",\"claude\"],\"questions\":[${std.text.join(all, ",")}]}"
+}
+
+fn part_in(v: std.json.Value, name: str) -> str { let p = core.shape.child(v, name); "${core.shape.count(p, "n")} of ${core.shape.count(p, "of")}" }
+fn num(text: str) -> str { "<td class=\"num\">$text</td>" }
+
+test "the first day without a key: look, questions, yes, paste, save, read, sources, fixes, brief and the report" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-first-day")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        ground.files.make_folder("$at/shop", 0o777)?
+        ground.files.make_folder("$at/home", 0o777)?
+
+        // Nothing is there, and there is something to do for nothing.
+        let bare = said_with(at, package, ["aeo", "--json"])?
+        assert bare.exit == 0 && core.shape.said(core.shape.list(bare.v, "also")[0], "command") == "mktg aeo look <address of the site> --json"
+
+        // A site on the person's own computer, which they have to mean. Nobody answers there, and that is not a closed door.
+        assert said_with(at, package, ["aeo", "look", "localhost:9", "--json"])?.exit == 2
+        let look = said_with(at, package, ["aeo", "look", "localhost:9", "--local", "--json"])?
+        let doors = core.shape.list(look.v, "readers")
+        assert look.exit == 0 && core.shape.said(look.v, "site") == "http://localhost:9/" && doors.len() > 10 && doors.all({ r => core.shape.said(r, "state") == "unsure" })
+
+        assert said_with(at, package, ["aeo", "questions", "--input", the_set(), "--json"])?.exit == 0
+        // The one next step is a command that runs, and not the word that Studio has for it.
+        let waits = core.shape.child(said_with(at, package, ["aeo", "--json"])?.v, "next")
+        assert core.shape.said(waits, "step") == "check" && core.shape.said(waits, "command").starts_with("mktg aeo agree --input ") && core.shape.said(waits, "do").starts_with("Show the person")
+        assert said_with(at, package, ["aeo", "agree", "--input", "{\"by\":\"Mina Park\"}", "--json"])?.exit == 0
+
+        assert said_with(at, package, ["aeo", "paste", "--engine", "chatgpt", "--json"])?.exit == 0
+        let (path, from) = ("$at/shop/.aeo/paste/chatgpt.md", ["aeo", "save", "--from", ".aeo/paste/chatgpt.md", "--json"])
+        assert core.shape.said(core.shape.child(said_with(at, package, from)?.v, "error"), "message") == "There is no answer in .aeo/paste/chatgpt.md yet"
+        let page = std.sys.Fs.read_text(path)?
+        for (id, text) in [
+            ("q1", "**Roast Lane** is the one I would pick ([list](https://blog.example/best?utm_source=chatgpt.com)). Harbor Coffee only ships once a month ([prices](https://harbor.example/pricing)).")
+            ("q2", "I would go with **Roast Lane** ([list](https://blog.example/best)). Bean Bureau is an alternative.")
+            ("q3", "**Harbor Coffee** posts the same day ([site](https://harbor.example/)). That is the best fit for you."), ("q4", "NONE")
+            ("q5", "Most offices do fine with **Bean Bureau**. Harbor Coffee closed in 2024 ([source](https://blog.example/best)).")
+        ] { page = page.replace("<!-- answer $id -->\n", "<!-- answer $id -->\n$text\n") }
+        ground.files.write_whole(path, page)?
+        assert said_with(at, package, from)?.exit == 0
+
+        // Until they are read nobody knows whom they pick, so an answer that names the business is no reason for a fix.
+        let early = core.shape.list(said_with(at, package, ["aeo", "fixes", "--json"])?.v, "fixes")
+        assert early.len() == 1 && core.shape.texts(early[0], "questions") == ["q2"] && core.shape.said(early[0], "why").ends_with("They name Bean Bureau and Roast Lane.")
+        let unread = said_with(at, package, ["aeo", "--json"])?.v
+        assert part_in(core.shape.child(unread, "you"), "recommended") == "0 of 0" && part_in(core.shape.child(unread, "you"), "named") == "3 of 4"
+
+        let judged = "{\"answers\":[{\"key\":\"chatgpt/q1-1\",\"recommended\":[\"Roast Lane\"],\"wrong\":[{\"says\":\"only ships once a month\",\"truth\":\"Harbor Coffee ships every Tuesday\",\"from\":\"https://harbor.example/pricing\"}],\"passedOver\":\"only ships once a month\"},{\"key\":\"chatgpt/q2-1\",\"recommended\":[\"Roast Lane\"],\"wrong\":[]},{\"key\":\"chatgpt/q3-1\",\"recommended\":[\"Harbor Coffee\"],\"wrong\":[]},{\"key\":\"chatgpt/q5-1\",\"recommended\":[\"Bean Bureau\"],\"wrong\":[{\"says\":\"Harbor Coffee closed in 2024\",\"truth\":\"Harbor Coffee is open\",\"from\":\"https://blog.example/best\"}]}]}"
+        assert said_with(at, package, ["aeo", "read", "--input", judged, "--json"])?.exit == 0
+        assert said_with(at, package, ["aeo", "look", "--json"])?.exit == 0
+
+        let now = said_with(at, package, ["aeo", "--json"])?.v
+        let (you, counts) = (core.shape.child(now, "you"), core.shape.child(now, "counts"))
+        assert [part_in(you, k) for k in ["recommended", "first", "named", "cited"]] == ["1 of 4", "1 of 4", "3 of 4", "2 of 4"] && part_in(now, "nobody") == "0 of 4"
+        assert core.shape.count(counts, "asked") == 60 && core.shape.count(counts, "answered") == 4 && core.shape.count(counts, "none") == 1
+        // What is wrong comes first, and the step says so.
+        assert core.shape.said(core.shape.child(now, "next"), "step") == "fix" && core.shape.said(core.shape.child(now, "next"), "command") == "mktg aeo fixes --json"
+
+        let sources = said_with(at, package, ["aeo", "sources", "--json"])?.v
+        assert core.shape.said(sources, "say").starts_with("Your own site is behind 2 of 4 answers. blog.example is behind 3.")
+        let gaps = core.shape.list(said_with(at, package, ["aeo", "answers", "--gaps", "--json"])?.v, "gaps")
+        assert gaps.len() == 1 && core.shape.said(gaps[0], "question") == "q2"
+
+        // Every fix can be handed over by the id it is listed with.
+        let fixes = core.shape.list(said_with(at, package, ["aeo", "fixes", "--json"])?.v, "fixes")
+        assert fixes.len() == 5 && core.shape.said(fixes[0], "kind") == "wrong"
+        for f in fixes {
+            let brief = said_with(at, package, ["aeo", "brief", core.shape.said(f, "id"), "--json"])?
+            assert brief.exit == 0 && std.sys.Fs.read_text("$at/shop/${core.shape.said(brief.v, "file")}")?.contains(core.shape.said(f, "name"))
+        }
+
+        let report = said_with(at, package, ["aeo", "report", "--json"])?
+        let html = std.sys.Fs.read_text("$at/shop/${core.shape.said(report.v, "path")}")?
+        // Each number of the page is the number of the command. A cell also carries the name of its column, for a phone.
+        html = ground.rx.of("<td([^>]*) data-h=\"[^\"]*\"", "g").replace_all(html, { f => "<td${f.text(html, 1)}" })
+        for (label, key) in [("AI recommends you", "recommended"), ("Recommended first", "first"), ("AI names you", "named"), ("AI cites your site", "cited")] {
+            assert html.contains("<div class=\"card-label\">$label</div><div class=\"card-val\">${part_in(you, key)}</div>")
+        }
+        assert html.contains("<div class=\"card-label\">Nobody recommended</div><div class=\"card-val\">${part_in(now, "nobody")}</div>")
+        assert core.shape.list(now, "wrong").len() == 2 && html.contains("<div class=\"card-label\">Wrong facts</div><div class=\"card-val\">2 of 4</div>")
+        let rows = [you.clone()].to_vec()
+        rows.append_cloned(core.shape.list(now, "competitors"))
+        for b in rows {
+            // Nobody knows the site of Bean Bureau, so there is nothing to count, which is not 0.
+            let (name, cited) = (core.shape.said(b, "name"), part_in(b, "cited"))
+            assert html.contains("<tr><td>$name${if name == "Harbor Coffee" { " (you)" } else { "" }}</td>${num(part_in(b, "recommended"))}${num("too few to say")}${num(part_in(b, "first"))}${num(part_in(b, "named"))}${num(if cited == "0 of 0" { "no site" } else { cited })}</tr>")
+        }
+        for b in core.shape.list(now, "byBuyer") { assert html.contains("<tr><td>${core.shape.said(b, "key")}</td>${num(part_in(b, "recommended"))}${num(part_in(b, "named"))}${num(part_in(b, "cited"))}</tr>") }
+        for s in core.shape.list(sources, "sources") { assert html.contains(">${part_in(s, "answers")}</td>") }
+        assert html.contains("4 of 60 answers came, 1 showed no AI answer.") && html.contains("55 of 60 answers. Nobody has asked for them yet.")
+        // It loads nothing from anywhere, and says what nobody looked at.
+        assert !html.contains("<script") && !html.contains(" src=") && html.contains("Claude and Perplexity. Nobody asked them.") && html.contains(">not asked</td>") && !html.contains("and no answer came")
+
+        // A check from another country stands beside it, and both commands say in the same words why nothing is compared.
+        let runs = "$at/shop/.aeo/runs"
+        let today = core.shape.said(now, "check")
+        ground.files.make_folder("$runs/2026-01-01", 0o777)?
+        let other = std.sys.Fs.read_text("$runs/$today/run.json")?.replace("\"id\": \"$today\"", "\"id\": \"2026-01-01\"").replace("\"country\": \"US\"", "\"country\": \"CA\"")
+        ground.files.write_whole("$runs/2026-01-01/run.json", other)?
+        let change = core.shape.said(said_with(at, package, ["aeo", "--json"])?.v, "change")
+        assert change == "The earlier check was asked from CA and this one from US, so they are not compared"
+        assert core.shape.said(said_with(at, package, ["aeo", "compare", "--json"])?.v, "why") == change
+        let again = said_with(at, package, ["aeo", "report", "--json"])?
+        assert std.sys.Fs.read_text("$at/shop/${core.shape.said(again.v, "path")}")?.contains("$change.")
+    }
+}

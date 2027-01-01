@@ -1,0 +1,97 @@
+/// What the report says beside the numbers: whom it is about, how old each number is, and what nobody could say.
+/// [[build_editorial_report]] puts it together and [[core.seo.report_html]] draws it. The rules come from OpenSEO's
+/// report format (MIT, Copyright (c) 2026 Ben Senescu), see THIRD_PARTY_NOTICES.md. The words are ours.
+namespace core.seo
+
+/// `All`: the whole of it. `Ai`: only whether AI recommends the business.
+@derive(std.Copy, std.Eq)
+pub enum About { All, Ai }
+pub fn about_called(word: Option<str>) -> About fails { core.Refusal } {
+    match word { .None | .Some("all") => .All, .Some("ai") => .Ai, .Some(other) => fail core.invalid("A report is about \"ai\" or about \"all\", and not about \"$other\"", []) }
+}
+
+/// More would be a list, and a list is not a plan.
+const MOST_STEPS: u64 = 3
+
+/// "14 Dec 2026", of a moment or a day.
+priv fn day_of(at: str) -> str needs { std.sys.Clock } { core.days.short(core.days.of(at)) }
+
+/// About the whole site, so they say nothing about one page.
+const OF_THE_SITE: [str; 5] = ["site-closed", "not-https", "no-sitemap", "no-llms-txt", "invalid-llms-txt"]
+
+/// Every page that was read, once, by its worst fault. An address that did not load is no page that was read. `.None`
+/// for a check that did not write down its pages.
+priv fn severity_of(h: Health) -> Option<core.seo.report_html.SeverityCounts> {
+    if h.pages.is_empty() { return .None }
+    let worst: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for p in h.pages { worst.insert(p.address.clone(), 3) }
+    // An older check names one page of a link that leads nowhere, and only counts the others.
+    let some_unnamed = false
+    for f in h.faults {
+        if OF_THE_SITE.any({ id => id == f.id }) { continue }
+        let rank: u64 = match f.level { "stops" => 0, "hurts" => 1, _ => 2 }
+        for at in f.pages {
+            let on: Vec<str> = if at.on.is_empty() { [at.address.clone()] } else { at.on.clone() }
+            for address in on { if worst.get_cloned(address) is .Some(known) && rank < known { worst.insert(address.clone(), rank) } }
+            if at.on.is_empty() && at.leads_to is .Some(_) && (at.more ?? "").contains(", also on ") { some_unnamed = true }
+        }
+    }
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    for address in worst.keys_cloned() { counts[worst.get_cloned(address) ?? 3] += 1 }
+    if some_unnamed && counts[3] > h.fine { counts[0] += counts[3] - h.fine; counts[3] = h.fine }
+    .Some(.{ stops: counts[0], hurts: counts[1], tidy: counts[2], fine: counts[3] })
+}
+
+/// One line for each source, with its day, so that a number of six weeks ago does not look like one of today.
+priv fn measured(k: Kept, places: Option<Places>) -> Vec<str> needs { ground.text.Icu, std.sys.Clock } {
+    let out: Vec<str> = []
+    if k.health is .Some(h) {
+        let closed = if h.closed > 0 { " robots.txt closes ${core.say.count(h.closed, "page", "pages")} more, so nobody read ${if h.closed == 1 { "it" } else { "them" }}." } else { "" }
+        let stopped = if h.stopped is .Some(why) { " It ended early: ${core.say.sentence(why)}" } else { "" }
+        out.push("Your site: ${core.say.count(h.read, "page", "pages")} checked on ${day_of(h.at)}.$closed$stopped")
+    }
+    if k.found is .Some(f) {
+        let when = if f.days.is_empty() { "read on ${day_of(f.at)}" } else { "up to ${core.days.short(f.days[f.days.len() - 1].on)}" }
+        out.push(if f.counted { "Searches and clicks: counted by Google in Search Console, $when." } else { "Searches: an estimate from ${f.source}, $when. Google did not count them." })
+    }
+    if places is .Some(p) && !p.rows.is_empty() { out.push("Where you come up: ${core.say.count(p.rows.len(), "search", "searches")} looked up in ${ground.text.country(p.country)} on ${day_of(p.at)}, through ${p.source}.") }
+    if k.links is .Some(l) { out.push("Links to you: counted by ${l.source} on ${day_of(l.at)}.") }
+    out
+}
+/// One line for each source that is not there. Not known is never the same as not there.
+priv fn not_measured(k: Kept, places: Option<Places>) -> Vec<str> {
+    let out: Vec<str> = []
+    if k.health is .None { out.push("your site. Nobody has read its pages, so nothing here says they are fine.") }
+    if k.found is .None { out.push("what people type into Google before they find you. No numbers from Search Console are here.") }
+    if !(places is .Some(p) && !p.rows.is_empty()) { out.push("where you come up in Google. Nobody looked it up, and nothing here says you are not found.") }
+    if k.links is .None { out.push("who links to you. Nobody looked it up.") }
+    out
+}
+
+/// What is left to do about Search. What the person refused, what is out and what can wait is not put before them.
+priv fn steps_of(fixes: [Fix]) -> Vec<core.seo.report_html.Move> {
+    let out: Vec<core.seo.report_html.Move> = []
+    for f in fixes {
+        if out.len() == MOST_STEPS { break }
+        if core.proposals.is_over(f.in_plan) || f.when == "later" { continue }
+        out.push(.{ title: f.name.clone(), priority: if f.when == "first" { "P0" } else { "P1" }, impact: f.why.clone(), facts: f.evidence.clone(), steps: [f.how.clone()], state: core.proposals.stands(f.in_plan) })
+    }
+    out
+}
+
+/// The days after which a site is worth another look.
+const CHECK_AGAIN: i64 = 7
+/// What to check next, and when, for a report with nothing left to do.
+priv fn when_done(k: Kept) -> str needs { std.sys.Clock } {
+    if k.next is .Some(n) { return "${core.say.sentence(n.say)}${if n.why == "" { "" } else { " ${core.say.sentence(n.why)}" }}" }
+    if k.health is .Some(h) { "Nothing has to be done right now. Check your site again on ${core.days.short(core.days.add(core.days.of(h.at), CHECK_AGAIN))}." } else { "" }
+}
+
+/// It opens with the first change that is left. How it went since the last time is a line of its own.
+priv fn verdict_of(k: Kept, moves: [core.seo.report_html.Move]) -> (str, str) {
+    if !moves.is_empty() { return (core.say.sentence(moves[0].title), core.say.sentence(if moves[0].why != "" { moves[0].why } else { moves[0].impact })) }
+    if k.better.state == "none" { (k.better.say.clone(), "") } else { ("Nothing is left to fix right now.", "") }
+}
+priv fn since_then(b: Better) -> str {
+    if b.state is "first" | "none" { "" } else { "${core.say.sentence(b.say)}${if b.why == "" { "" } else { " ${core.say.sentence(b.why)}" }}" }
+}

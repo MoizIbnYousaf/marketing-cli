@@ -1,0 +1,52 @@
+/// What comes next, and what need not wait for it.
+namespace core.seo
+
+/// A check of today that found these faults.
+fn found_today(root: str, faults: Vec<Fault>) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let at = core.now()
+    HEALTH.put(root, at, ground.js.of(Health { site: "https://harbor.example/", at: at.clone(), read: 9, fine: 8, faults: faults.clone(), stopped: .None, closed: 0, before: .None }))?
+}
+
+/// Two pages for the same words, each with an estimate of how many people search.
+fn competing(shown: Option<f64>, clicks: Option<f64>) -> Found {
+    Found {
+        at: "2026-04-02T10:00:00.000Z", source: SEARCH_CONSOLE, counted: true, site: "https://harbor.example/", total: 1.0, clicks: .None, days: []
+        rows: [FoundRow { words: "coffee club", place: 7.0, page: .Some("https://harbor.example/$page"), shown, clicks, volume: .Some(5000.0), difficulty: .None } for page in ["club", "blog"]]
+    }
+}
+test "pages that compete are counted by what Google counted, and never by an estimate" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-compete")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert cannibal_from_files(tmp.path(), .Some(competing(.None, .None)), []).is_empty()
+        let both = cannibal_from_files(tmp.path(), .Some(competing(.Some(500.0), .Some(30.0))), [])
+        assert both.len() == 1 && both[0].split_impressions <= 1000.0
+    }
+}
+
+test "a repair that was found already does not wait for the numbers from Google" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-meanwhile")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            // Before the site is known and looked at there is one thing to do, and it is free already.
+            assert standing(root)?.kept.meanwhile is .None
+            says(root, .{ site: .Some("harbor.example") })?
+            assert standing(root)?.kept.next is .Some(n) && n.act == .Some("seo.check-site") && standing(root)?.kept.meanwhile is .None
+
+            let title = Fault { level: "hurts", ..fault("no-title", ["https://harbor.example/gift"]) }
+            found_today(root, [title.clone()])?
+            let k = standing(root)?.kept
+            assert k.next is .Some(wait) && wait.act == .Some("seo.add-export")
+            assert k.meanwhile is .Some(free) && free.act == .Some("plan.propose") && free.cost is .None && free.skill is .Some(_)
+            // What stops the site is the next step itself, and nothing stands beside it.
+            found_today(root, [title, Fault { level: "stops", ..fault("dead-link", ["https://harbor.example/"]) }])?
+            let stops = standing(root)?.kept
+            assert stops.next is .Some(first) && first.act == .Some("plan.propose") && stops.meanwhile is .None
+            // Nothing was found, so nothing is made up.
+            found_today(root, [])?
+            assert standing(root)?.kept.meanwhile is .None
+        }
+    }
+}

@@ -124,6 +124,14 @@ priv fn word(s: core.growth.PlannedState) -> str {
     match s { .Shown => "shown", .Yes => "yes", .Feedback => "feedback", .Skip => "skip", .Running => "running", .Done => "done", .Dropped => "dropped" }
 }
 
+/// The person said no to it, or it is out already. Nobody puts it before them again.
+pub fn is_over(in_plan: Option<str>) -> bool { in_plan is .Some("skip" | "done" | "dropped") }
+pub const IN_WORK: str = "agreed, in work"
+/// What a person reads beside a find that stands in the plan. "" for one that was never put forward.
+pub fn stands(in_plan: Option<str>) -> str {
+    match in_plan { .Some("yes" | "running") => IN_WORK, .Some("shown") => "in the plan, waits for your yes", .Some("feedback") => "in the plan, with your notes", _ => "" }
+}
+
 @derive(std.Json)
 pub struct Planned { pub title: str, pub state: str }
 

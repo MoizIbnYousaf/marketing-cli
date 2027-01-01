@@ -60,6 +60,8 @@ pub fn change_of(value: std.json.Value, before: std.json.Value) -> Change {
     let (.Some(now), .Some(was)) = (size(value), size(before)) else { return .Same }
     if now > was { .Up } else if now < was { .Down } else { .Same }
 }
+/// What the part says itself goes before what the two numbers look like.
+fn AreaNumber.moved(n: AreaNumber) -> Change { n.change ?? change_of(n.value, n.before) }
 
 /// `taught`: what the posts taught, the newest first. The moves of the goal add theirs.
 pub fn brought(root: str, home: str, taught: Vec<Learned>) -> Brought needs { Reads } fails { core.Refusal } {
@@ -69,7 +71,7 @@ pub fn brought(root: str, home: str, taught: Vec<Learned>) -> Brought needs { Re
     let (unknown, next): (Vec<Unknown>, Option<Question>) = ([], .None)
     for a in bring {
         for n in a.numbers {
-            let change = change_of(n.value, n.before)
+            let change = n.moved()
             let one = Moved { id: n.id.clone(), name: n.name.clone(), value: n.value.clone(), before: n.before.clone(), at: n.at.clone(), line: n.line.clone(), area: a.area.clone(), change }
             if change is .Up | .Down { news.push(one) } else { rest.push(one) }
         }

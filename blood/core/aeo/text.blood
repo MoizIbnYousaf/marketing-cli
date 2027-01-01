@@ -141,6 +141,23 @@ pub fn Finder.within(b: Finder, text: str) -> Vec<Seen> needs { ground.text.Icu 
 }
 pub fn names_in(text: str, brands: Vec<Brand>) -> Vec<Seen> needs { ground.text.Icu } { finder(brands).within(text) }
 
+/// The names it looks for. One that is too short to look for is not among them, so nobody takes it for absent.
+pub fn Finder.looks_for(b: Finder) -> Vec<str> { [s.name.clone() for s in b.all if s.own is .Some(_)] }
+
+/// The name that each brand is followed by, for every way it is written.
+pub struct FollowedAs { priv by: std.BTreeMap<str, str> }
+pub fn followed_as(brands: Vec<Brand>) -> FollowedAs needs { ground.text.Icu } {
+    let by: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for b in brands {
+        let all = b.spellings()
+        all.push(b.name.clone())
+        for one in all { let small = ground.text.lower(one); if !by.contains(small) { by.insert(small, b.name.clone()) } }
+    }
+    .{ by }
+}
+/// What nobody follows keeps the name that the answer gives it.
+pub fn FollowedAs.name(f: FollowedAs, written: str) -> str needs { ground.text.Icu } { f.by.get_cloned(ground.text.lower(ground.text.trim(written))) ?? written.clone() }
+
 // --- Pages
 
 const MOST_SOURCES: u64 = 60

@@ -1,0 +1,38 @@
+/// `mktg aeo sources` and `mktg aeo answers --gaps`.
+namespace mktg.shell
+
+test "the sites behind the answers and the gaps are told from the last check, each number with what it is out of" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo-sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        ground.files.make_folder("$at/shop", 0o777)?
+        // Before any check the lists are empty, and why stands beside them.
+        for line in [["aeo", "sources", "--json"], ["aeo", "answers", "--gaps"]] {
+            let none = said(at, line)?
+            assert none.exit == 0 && core.shape.said(none.v, "why") == "There are no answers yet" && core.shape.list(none.v, "gaps").is_empty() && core.shape.child(none.v, "check") is .Null
+        }
+        assert !core.disk.exists("$at/shop/.aeo")
+
+        let asked = std.text.join(["{\"text\":\"Where do I get good beans in town number $i?\",\"stage\":\"find\",\"buyer\":\"someone new\"}" for i in 0..20], ",")
+        let set = "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\"},\"competitors\":[{\"name\":\"Roast Lane\",\"domain\":\"roast.example\"}],\"country\":\"US\",\"engines\":[\"chatgpt\",\"claude\"],\"questions\":[$asked]}"
+        assert said(at, ["aeo", "questions", "--input", set, "--json"])?.exit == 0 && said(at, ["aeo", "agree", "--input", "{\"by\":\"Mina Park\"}", "--json"])?.exit == 0
+        let answers = [
+            ("q1", "Take Roast Lane, says [a thread](https://www.reddit.com/r/coffee) and [another](https://www.reddit.com/r/beans)."), ("q2", "Harbor Coffee, by [their page](https://harbor.example/pricing).")
+            ("q3", "See [this thread](https://www.reddit.com/r/coffee).")
+        ]
+        let all = std.text.join(["{\"engine\":\"chatgpt\",\"question\":\"$id\",\"way\":\"pasted\",\"text\":${std.json.encode(text)}}" for (id, text) in answers], ",")
+        assert said(at, ["aeo", "save", "--input", "{\"answers\":[$all]}", "--json"])?.exit == 0
+
+        let told = said(at, ["aeo", "sources", "--json"])?
+        let sites = core.shape.list(told.v, "sources")
+        assert told.exit == 0 && sites.len() == 2 && core.shape.said(sites[0], "domain") == "reddit.com" && core.shape.said(sites[0], "kind") == "forum"
+        assert core.shape.number(core.shape.child(sites[0], "answers"), "n") == .Some(2.0) && core.shape.number(core.shape.child(sites[0], "answers"), "of") == .Some(3.0) && core.shape.number(told.v, "of") == .Some(3.0)
+        assert core.shape.said(told.v, "say") == "Your own site is behind 1 of 3 answers. reddit.com is behind 2. 1 answer to 1 question names or cites a competitor and not you."
+        assert core.shape.list(said(at, ["aeo", "sources", "--limit", "1", "--json"])?.v, "sources").len() == 1
+        for bad in ["0", "many"] { let no = said(at, ["aeo", "sources", "--limit", bad.clone(), "--json"])?; assert no.exit == 2 && core.shape.said(core.shape.child(no.v, "error"), "message").contains("--limit takes a number from 1") }
+        let gaps = core.shape.list(said(at, ["aeo", "answers", "--gaps", "--json"])?.v, "gaps")
+        assert gaps.len() == 1 && core.shape.said(gaps[0], "question") == "q1" && core.shape.texts(gaps[0], "named") == ["Roast Lane"] && core.shape.texts(gaps[0], "cited").is_empty()
+        assert core.shape.list(said(at, ["aeo", "answers", "q3", "--gaps", "--json"])?.v, "gaps").is_empty() && said(at, ["aeo", "answers", "q99", "--gaps", "--json"])?.exit == 2
+    }
+}
