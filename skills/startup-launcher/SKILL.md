@@ -49,6 +49,7 @@ Check before fixing a launch date. Any **no** moves the date or drops this to a 
 - Signup and payment work end-to-end on a phone with a real address.
 - The primary outcome metric is tracked (`conversion-tracking`).
 - There is real proof (a consented customer quote, measured result, or live product demo); otherwise state honestly that it is new (never write "loved by hundreds").
+- The live site and the launch drafts say the same offer. Write `brand/product-truth.md` and run `mktg brand truth check --json`. A pricing page that still says the old beta, or a draft that still asks people to join a closed waitlist, moves the date.
 
 ### 3. Channels (Owned, Rented, Borrowed) & Five Launch Steps
 
@@ -82,6 +83,8 @@ Can nobody use it yet? Then BetaList and a page with an email field. The other p
 
 Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
+For a Reddit or Hacker News launch, run `mktg community list --for <category> --json` and then `mktg community check <draft> --to <community> --at <utc time> --json`. The seeded rules, each with its source URL and the day it was read, are in [references/community-rules.md](references/community-rules.md). A live page still wins when it disagrees.
+
 Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 
 ## Step 3: Look at the Live Form
@@ -96,7 +99,7 @@ The guides in `references/platforms/` cover twelve places and are from March 202
 - Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
 - A comment in the owner's name is a draft. They change it until it sounds like them.
 
-`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there. For Reddit and Show HN, `mktg community check` finds a wrong posting window, a missing developer disclosure, a link-only post, and an account that is too new.
 
 ## Step 5: Execution Flow
 

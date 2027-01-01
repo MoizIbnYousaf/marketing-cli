@@ -1,0 +1,112 @@
+/// What this brand may not say, what it no longer says, and what it must say: `brand/claims.md`.
+/// The market Claims Blacklist stays in `brand/landscape.md`. This file is the brand's own wording, and the one owner of retired phrases.
+namespace core.brand_claims
+
+pub const FILE: str = "brand/claims.md"
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Row {
+    pub phrase: str
+    pub why: str
+    pub replacement: str
+    /// Required rows only: empty means every piece of copy. Otherwise the phrase is needed when this trigger is there.
+    pub when: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct Book {
+    pub banned: Vec<Row> = []
+    pub retired: Vec<Row> = []
+    pub required: Vec<Row> = []
+}
+
+pub fn Book.count(b: Book) -> u64 { b.banned.len() + b.retired.len() + b.required.len() }
+
+/// The file of the project, or an empty book when it is not there. A file with words and no row is refused: nothing
+/// would be checked, and nobody would know.
+pub fn read(root: str) -> Book needs { std.sys.Fs } fails { core.Refusal } {
+    let text = core.project.read_text(root, FILE)? ?? ""
+    let book = parse(text)
+    if ground.text.trim(text) != "" && book.count() == 0 {
+        fail core.invalid("$FILE has no row that can be read", ["Write a table under ## Banned, ## Retired or ## Required: | Phrase | Why | Say instead |", "Remove $FILE when there is nothing to rule out"])
+    }
+    book
+}
+
+pub fn parse(text: str) -> Book {
+    let book = Book {}
+    for s in core.pages.sections(FILE, text) {
+        let name = std.text.ascii_lower_str(ground.text.trim(s.title))
+        if name.starts_with("banned") { for r in table(s.text, false) { book.banned.push(r.clone()) } }
+        else if name.starts_with("retired") { for r in table(s.text, false) { book.retired.push(r.clone()) } }
+        else if name.starts_with("required") { for r in table(s.text, true) { book.required.push(r.clone()) } }
+    }
+    book
+}
+
+/// Letters that compare: small, one kind of apostrophe and quote, and every run of space as one space, so a line break still matches.
+pub fn fold(text: str) -> str needs { ground.text.Icu } { folded(text, ground.rx.of(r"\s+", "g")) }
+priv fn folded(text: str, spaces: ground.rx.Pattern) -> str needs { ground.text.Icu } {
+    let t = ground.text.lower(text).replace("\u{2019}", "'").replace("\u{2018}", "'").replace("\u{201c}", "\"").replace("\u{201d}", "\"")
+    ground.text.trim(spaces.replace_all(t, { _ => " " }))
+}
+
+/// The lines of a page as one folded text, in which a phrase is found although its line was broken. An empty line ends a
+/// paragraph, and no phrase goes on behind it.
+pub struct Joined { pub text: str, priv starts: Vec<(u64, u64)> }
+pub fn joined(lines: [str]) -> Joined needs { ground.text.Icu } {
+    let spaces = ground.rx.of(r"\s+", "g")
+    let (parts, starts): (Vec<str>, Vec<(u64, u64)>) = ([], [])
+    let at: u64 = 0
+    for i in 0..lines.len() {
+        let line = folded(lines[i], spaces)
+        // A space goes on, a line end does not: a phrase has only spaces in it.
+        let part = if line == "" { "\n" } else { "$line " }
+        if line != "" { starts.push((at, i + 1)) }
+        at += part.len()
+        parts.push(part)
+    }
+    Joined { text: std.text.join(parts, ""), starts }
+}
+/// The lines on which the pattern begins, each once.
+pub fn Joined.lines(j: Joined, p: ground.rx.Pattern) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    for f in p.all(j.text) {
+        let .Some(at) = f.at(0) else { continue }
+        while next < j.starts.len() && j.starts[next].0 <= at.lo { next += 1 }
+        let line = if next == 0 { 1 } else { j.starts[next - 1].1 }
+        if !out.contains(line) { out.push(line) }
+    }
+    out
+}
+
+/// Finds the phrase in text that went through [[fold]]. It stands on its own there: "$5" is not in "$50".
+pub fn finder(phrase: str) -> ground.rx.Pattern needs { ground.text.Icu } { core.edges.phrase(fold(phrase)) }
+
+pub fn holds(text: str, phrase: str) -> bool needs { ground.text.Icu } { fold(phrase) != "" && finder(phrase).test(fold(text)) }
+
+priv fn table(section: str, required: bool) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let rows: u64 = 0
+    for line in section.split("\n") {
+        if !ground.text.trim(line).starts_with("|") { continue }
+        rows += 1
+        if rows <= 2 { continue }
+        let parts: Vec<str> = line.split("|")
+        // The first and last pieces sit outside the pipes.
+        if parts.len() < 3 { continue }
+        let phrase = ground.text.trim(parts[1])
+        if phrase == "" || phrase.starts_with("<!--") { continue }
+        let head = std.text.ascii_lower_str(phrase)
+        if head is "phrase" | "claim" | "wrong claim" { continue }
+        out.push(Row {
+            phrase: phrase.clone()
+            why: if parts.len() > 2 { ground.text.trim(parts[2]) } else { "" }
+            replacement: if parts.len() > 3 { ground.text.trim(parts[3]) } else { "" }
+            when: if required && parts.len() > 4 { ground.text.trim(parts[4]) } else { "" }
+        })
+    }
+    out
+}

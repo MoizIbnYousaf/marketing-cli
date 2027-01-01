@@ -79,6 +79,44 @@ priv fn Campaign.paths(c: Campaign) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// Credits a caption still needs, and files the file adapter would write without a clearance. They never hold a file export up.
+priv fn Campaign.credits(c: Campaign) -> Vec<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let out: Vec<str> = []
+    let unknown: Vec<str> = []
+    for g in c.groups {
+        for i in 0..g.entries.len() {
+            let item = g.entries[i].item.clone()
+            let paths = media_of(item)
+            for f in paths { if !unknown.contains(f) { unknown.push(f.clone()) } }
+            for f in paths {
+                for credit in core.rights.credits_for(c.root, f) {
+                    if !item.content.contains(credit) { out.push("Item $i (${g.road}): put this credit in the caption: $credit") }
+                    else { out.push("Item $i (${g.road}): credit for the caption: $credit") }
+                }
+                if g.road == "file" { if core.rights.problem(c.root, f, [], item.content) is .Some(why) { out.push("Item $i (file): $why") } }
+            }
+        }
+    }
+    if !unknown.is_empty() && !core.rights.is_kept(c.root) {
+        out.push("Nobody recorded that these may go out: ${std.text.join(unknown, ", ")}. This project has no ${core.rights.FILE} yet, so they are not held up. Begin with mktg rights add <file> --input '{...}' --json. From then on publishing refuses every file that is not cleared there.")
+    }
+    out
+}
+priv fn media_of(item: core.roads.Item) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in ["mediaPaths", "media_paths", "mediaPath"] {
+        if core.shape.child(item.metadata, name) is .List { .. } { for p in core.shape.texts(item.metadata, name) { if ground.text.trim(p) != "" && !out.contains(p.clone()) { out.push(p.clone()) } } }
+        else if core.shape.said(item.metadata, name) != "" { let p = core.shape.said(item.metadata, name); if !out.contains(p.clone()) { out.push(p) } }
+    }
+    for name in ["mediaUrls", "mediaUrl"] { for url in texts_in(core.shape.child(item.metadata, name)) { if ground.text.trim(url) != "" && !out.contains(url) { out.push(url.clone()) } } }
+    for (_, given) in core.shape.members(core.shape.child(item.metadata, "settings")) { for url in core.rights.web_of(given) { if !out.contains(url) { out.push(url.clone()) } } }
+    for name in ["media_ids", "part_media_ids"] { for id in texts_in(core.shape.child(item.metadata, name)) { out.push("typefully:$id") } }
+    for row in core.shape.list(item.metadata, "part_media_paths") {
+        if row is .List { items } { for one in items.view_of() { if one.as_str() is .Some(p) && ground.text.trim(p) != "" && !out.contains(p.clone()) { out.push(p) } } }
+    }
+    out
+}
+
 /// Gaps in an email that are worth reading before it goes. They never hold it up.
 priv fn Campaign.gaps(c: Campaign) -> Vec<str> {
     let out: Vec<str> = []
@@ -166,6 +204,7 @@ priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tel
     core.calls.know_everybody(c.home)
     let out = Report { campaign: c.name.clone(), adapters: [], total_items: 0, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: !confirm, warnings: c.paths() }
     for w in c.gaps() { out.warnings.push(w.clone()) }
+    for w in c.credits() { out.warnings.push(w.clone()) }
     if !confirm { out.preview = .Some(c.shown()) }
     for g in c.groups {
         let was: Option<core.roads.Result> = .None

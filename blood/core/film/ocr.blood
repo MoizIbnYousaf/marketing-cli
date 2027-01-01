@@ -1,0 +1,88 @@
+/// Words burned into a picture or a film, read on this computer. Tesseract does the reading when it is there.
+/// Nothing leaves the computer, and a missing reader is said, not guessed.
+namespace core.ocr
+
+pub bundle Tools = { core.media.Tools, std.sys.Env }
+
+const PICTURES: [str; 6] = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif"]
+const FILMS: [str; 5] = [".mp4", ".mov", ".mkv", ".webm", ".avi"]
+const READ_MS: u64 = 30_000
+const SAMPLE_MS: u64 = 60_000
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Seen {
+    pub file: str
+    /// `image`, or a timestamp such as `00:00:02.000`.
+    pub location: str
+    pub timestamp: Option<f64> = .None
+    pub text: str
+}
+
+pub fn available() -> bool needs { std.sys.Env, std.sys.Fs } { std.sys.which("tesseract", .BinaryOnly) is .Some(_) }
+
+pub fn kind(path: str) -> str {
+    let end = std.text.ascii_lower_str(ending(path))
+    if PICTURES.any({ e => e == end }) { "image" } else if FILMS.any({ e => e == end }) { "video" } else { "" }
+}
+
+/// Each picture, or frames spread over a film. `count` is how many frames of a film.
+pub fn read(path: str, file: str, count: u64) -> Vec<Seen> needs { Tools } fails { core.Refusal } {
+    if !available() { fail core.missing("tesseract", ["Install Tesseract OCR, on a Mac with: brew install tesseract", "On Debian or Ubuntu: sudo apt-get install tesseract-ocr"]) }
+    match kind(path) {
+        "image" => [Seen { file: file.clone(), location: "image", timestamp: .None, text: words(path)? }]
+        "video" => frames(path, file, count)?
+        _ => fail core.invalid("'$file' is not a picture or a film that lint media can read", ["Use png, jpg, jpeg, webp, gif, tif, mp4, mov, mkv, webm or avi"])
+    }
+}
+
+priv fn frames(path: str, file: str, count: u64) -> Vec<Seen> needs { Tools } fails { core.Refusal } {
+    core.media.tools()?
+    let probe = core.media.probe(path) catch { core.media.Unread { why } => fail core.io(file, why) }
+    if probe.video is .None { fail core.invalid("'$file' has no video stream.", []) }
+    let seconds = probe.duration_sec ?? 1.0
+    let folder = std.path.join(std.sys.temp_dir(), "mktg-ocr-${std.sys.Clock.wall().ns}")
+    ground.files.make_folder(folder, 0o700) catch { std.sys.IoError { kind, .. } => fail core.io(folder, core.disk.why(kind)) }
+    // The frames are ours and live only for this read. A leftover folder harms nobody.
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let n = std.num.max(1, count)
+    let evenly = "fps=${std.text.fmt_f64_fixed(n.to_f64() / std.f64.max(0.5, seconds), 4)}"
+    let ran = ground.programs.run("ffmpeg", ["-y", "-i", path.clone(), "-vf", evenly, "-frames:v", "$n", std.path.join(folder, "frame-%02d.png")], SAMPLE_MS, .None)
+    if ran.code != .Some(0) {
+        fail core.Refusal { code: "FFMPEG_ERROR", exit: 4, message: "Frame extraction failed. ${if ran.timed_out { "it took longer than ${SAMPLE_MS / 1_000} seconds" } else { ground.programs.last_of(ground.text.trim(ran.err), 300) }}", fixes: ["Check the video stream"] }
+    }
+    let out: Vec<Seen> = []
+    for i in 1..n + 1 {
+        let shot = std.path.join(folder, "frame-${pad(i)}.png")
+        if !core.disk.is_file(shot) { continue }
+        let at = moment(i, n, seconds)
+        out.push(Seen { file: file.clone(), location: clock(at), timestamp: .Some(at), text: words(shot)? })
+    }
+    out
+}
+
+/// Where frame `i` of `n` stands in the film, the first being 1. `fps` takes the frame in the middle of each part.
+priv fn moment(i: u64, n: u64, seconds: f64) -> f64 { (i.to_f64() - 0.5) * seconds / n.to_f64() }
+
+priv fn words(path: str) -> str needs { Tools } fails { core.Refusal } {
+    let ran = ground.programs.run("tesseract", [path.clone(), "stdout", "-l", "eng", "--psm", "6"], READ_MS, .None)
+    if ran.timed_out { fail core.Refusal { code: "OCR_ERROR", exit: 4, message: "tesseract took longer than ${READ_MS / 1_000} seconds", fixes: ["Try a smaller picture"] } }
+    if ran.code != .Some(0) { fail core.Refusal { code: "OCR_ERROR", exit: 4, message: "tesseract could not read the picture: ${ground.programs.last_of(ground.text.trim(ran.err), 300)}", fixes: ["Check that the file is a picture Tesseract can open"] } }
+    ground.text.trim(ran.out)
+}
+
+priv fn ending(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let at = name.rfind(".") ?? 0
+    if at == 0 { "" } else { name[at..name.len()].clone() }
+}
+priv fn pad(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn clock(seconds: f64) -> str {
+    let whole = std.f64.max(0.0, seconds)
+    let h = std.f64.floor(whole / 3_600.0).to_u64()
+    let m = std.f64.floor((whole - h.to_f64() * 3_600.0) / 60.0).to_u64()
+    let s = whole - h.to_f64() * 3_600.0 - m.to_f64() * 60.0
+    let sec = std.text.fmt_f64_fixed(s, 3)
+    "${two(h)}:${two(m)}:${if s < 10.0 { "0$sec" } else { sec }}"
+}
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

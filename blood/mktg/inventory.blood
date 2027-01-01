@@ -1,0 +1,139 @@
+/// `mktg inventory`: past posts and media with metrics, ranked for reuse.
+namespace mktg.inventory
+
+const PAGES: u64 = 5
+const CHARGES: str = "X charges the account's developer app for each post it reads: https://docs.x.com/x-api/getting-started/pricing"
+const STEPS: [str; 3] = ["import", "link", "show"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, core.tables.Steps, core.steps.Sends, core.gate.Asking } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? ""
+    if what != "" && !STEPS.any({ s => s == what }) {
+        fail core.invalid("mktg inventory does not know '$what'", ["mktg inventory --channel x --json", "mktg inventory import --file marketing/posts.json --channel x --json"])
+    }
+    let db = core.studio.file(c.shared.cwd)
+    provide { core.tables.Kept(db), core.Live.Nobody, core.Place.At(c.shared.cwd.clone(), mktg.place.home()) } {
+        match what {
+            "import" => import_posts(c)?
+            "link" => link(c)?
+            "show" => show(c)?
+            _ => list(c)?
+        }
+    }
+}
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let channel: Option<str> = if c.text("--channel") is .Some(name) { .Some(name) } else { .None }
+    let report = core.inventory.report(channel, c.text("--since"), c.text("--rank-by"))?
+    .{ json: std.json.encode(report), display: .Some(table(report, c.shared)) }
+}
+
+priv fn show(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let id = c.words.get_cloned(1) ?? fail core.invalid("Say which post", ["mktg inventory show 1001 --json"])
+    let post = core.inventory.one(id)?
+    .{ json: std.json.encode(post), display: .Some(line(post, c.shared)) }
+}
+
+priv fn import_posts(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, core.Live, std.sys.Clock, std.sys.Fs, std.os.Libc, core.steps.Sends, core.Place, core.gate.Asking } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let captured = c.text("--captured-at") ?? ""
+    if c.text("--from") is .Some(from) {
+        if from != "api" { fail core.invalid("--from is api, or leave it out and pass --file", ["mktg inventory import --from api --channel x --dry-run --json"]) }
+        return from_api(c, c.text("--channel") ?? "x", captured)?
+    }
+    let (text, kind, source) = import_text(c)?
+    let said = core.inventory.stated(text)
+    let channel = core.inventory.channel_of(c.text("--channel"), said.platform)?
+    let posts = core.inventory.parse(channel, text, kind)?
+    let saved = core.inventory.import_posts(channel, source, if captured == "" { said.captured_at ?? "" } else { captured }, posts, c.shared.dry)?
+    .{ json: std.json.encode(saved), display: .Some("  Imported ${saved.imported}, updated ${saved.updated}. Unknown stays unknown.") }
+}
+
+priv fn from_api(c: mktg.call.Call, channel: str, captured: str) -> mktg.output.Done needs { ground.db.Db, core.Live, std.sys.Clock, core.steps.Sends, core.Place, std.sys.Fs, core.gate.Asking } fails { core.Refusal } {
+    let place = core.inventory.clean_channel(channel)?
+    if place != "x" { fail core.not_built("inventory import from the $place API") }
+    let most = PAGES * core.x.PAGE_OF_POSTS
+    if c.shared.dry {
+        let preview = core.inventory.Imported { platform: place, source: "x-api", captured_at: if captured == "" { core.now() } else { captured.clone() }, imported: 0, updated: 0, unknown_metrics: 0, most_posts_read: .Some(most), costs: .Some(CHARGES), dry_run: .Some(true) }
+        return .{ json: std.json.encode(preview), display: .Some("  Would read up to $most posts of the X timeline, once the person says yes. $CHARGES") }
+    }
+    let account = x_account(c)?
+    let parts: Map<str, str> = Map.new()
+    parts.insert("reads", "Up to $most posts of ${account.name}, with their counts")
+    parts.insert("costs", "$CHARGES. An export with --file costs nothing.")
+    let yes = core.gate.Ask {
+        place: .Project { root: c.shared.cwd.clone() }, subject: "inventory import x ${account.id}", kind: .Spends
+        say: "Shall I read up to $most posts of ${account.name} from X? X charges for each one."
+        about: ["Up to $most posts of ${account.name} read from X"]
+    }.granted(c.yes(), { => .Ok(core.gate.Seen { leaves: [.{ what: "${account.name} on X", parts: parts.clone() }] }) })?
+    let read = try core.x.history(account, PAGES)
+    yes.came(match read { .Ok(told) => "${count_of(told.answer)} posts were read.", .Err(e) => e.detail.clone() })
+    let pages = match read { .Ok(told) => told, .Err(e) => fail core.network(e.detail) }
+    let posts: Vec<core.inventory.Incoming> = []
+    for page in pages.answer { posts.append_move(core.inventory.parse_api("x", page, account.name)?) }
+    let saved = core.inventory.import_posts("x", "x-api", captured, posts, false)?
+    .{ json: std.json.encode(saved), display: .Some("  Imported ${saved.imported} from X, updated ${saved.updated}. Unknown stays unknown.") }
+}
+
+priv fn count_of(pages: [std.json.Value]) -> u64 { let n: u64 = 0; for p in pages { n += core.shape.list(p, "data").len() }; n }
+
+priv fn x_account(c: mktg.call.Call) -> core.accounts.Account needs { std.sys.Fs, core.Place } fails { core.Refusal } {
+    let all = core.accounts.all(core.Place.home())?
+    let want = c.text("--account") ?? ""
+    let found: Vec<core.accounts.Account> = []
+    for a in all {
+        if a.platform != "x" { continue }
+        if want == "" || a.name == want || a.id == want { found.push(a.clone()) }
+    }
+    if found.len() == 0 { fail core.missing("an X account", ["Connect X with mktg accounts connect x --json", "Or import a file: mktg inventory import --file marketing/posts.json --channel x --json"]) }
+    if found.len() > 1 && want == "" { fail core.invalid("More than one X account is connected", ["Pass --account with the handle"]) }
+    found[0].clone()
+}
+
+priv fn link(c: mktg.call.Call) -> mktg.output.Done needs { ground.db.Db, core.Live, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let folder = c.text("--media") ?? fail core.invalid("Say the media folder with --media", ["mktg inventory link --media marketing/video --json"])
+    let saved = core.inventory.link_media(c.shared.cwd, folder, c.shared.dry)?
+    .{ json: std.json.encode(saved), display: .Some("  Linked ${saved.matched} media ${if saved.matched == 1 { "file" } else { "files" }}. ${saved.unmatched} still unmatched${if saved.ambiguous > 0 { ", ${saved.ambiguous} of them because more than one file could be it" } else { "" }}.") }
+}
+
+priv fn import_text(c: mktg.call.Call) -> (str, str, str) needs { std.sys.Fs, std.os.Libc } fails { core.Refusal } {
+    if c.shared.input is .Some(_) {
+        let .Some(v) = c.any_input("Invalid --input JSON: ", ["mktg inventory import --input - --channel x --json"])? else { fail core.invalid("Send the posts with --input or --file", []) }
+        return (ground.js.compact(v), "json", "input")
+    }
+    let path = c.text("--file") ?? fail core.invalid("Say the file with --file, --input, or --from api", ["mktg inventory import --file marketing/posts.json --channel x --json"])
+    core.say.refuse_control(path, "--file")?
+    core.say.refuse_encoded(path, "Use a plain path inside the project")?
+    let at = core.inside.find(c.shared.cwd, path) catch { core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project, such as marketing/posts.json"]) }
+    let opened = core.inside.open(c.shared.cwd, at) catch {
+        core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project"])
+        _ => fail core.invalid("The file $path cannot be read", ["mktg inventory import --file $path --json"])
+    } ?? fail core.not_found("File $path", ["mktg inventory import --file $path --json"])
+    let file = ground.files.all_of(move opened) catch { std.sys.IoError { .. } => fail core.invalid("The file $path cannot be read", ["mktg inventory import --file $path --json"]) }
+    (file.shown(), "json", "file")
+}
+
+priv fn table(r: core.inventory.Report, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg inventory")} ${s.dim("- ranked by ${r.rank_by}${if r.channel is .Some(c) { ", $c" } else { "" }}")}"]
+    if r.posts.len() == 0 { lines.push("  ${s.dim("No posts in the inventory yet. Import a file or the X timeline.")}") }
+    let shown: u64 = 0
+    for p in r.posts {
+        if shown >= 12 { break }
+        lines.push(line(p, s))
+        shown += 1
+    }
+    if r.unknown > 0 { lines.push("  ${s.dim("${r.unknown} ${if r.unknown == 1 { "post has" } else { "posts have" }} no ${r.rank_by} yet. Unknown stays unknown.")}") }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+priv fn line(p: core.inventory.Post, s: mktg.call.Shared) -> str {
+    let rate = if p.rate is .Some(n) { "${ground.js.float_text(std.f64.round(n * 10000.0) / 100.0)}%" } else { "unknown" }
+    let marks = if p.metrics.bookmarks is .Some(n) { ground.js.float_text(n) } else { "unknown" }
+    let seen = if p.metrics.impressions is .Some(n) { ground.js.float_text(n) } else { "unknown" }
+    let file = if p.media.len() > 0 && p.media[0].local_path is .Some(path) { path } else if p.media.len() > 0 { p.media[0].filename.clone() } else { "no media" }
+    let places = std.text.join(p.published_on, ",")
+    "  ${s.green(">")} ${p.remote_id}  $rate  bookmarks $marks / impressions $seen  $file  on $places"
+}

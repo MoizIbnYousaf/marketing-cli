@@ -1,0 +1,162 @@
+namespace core.inventory
+
+priv fn open_shop(root: str) needs { ground.db.Db, ground.cmem.CMemory, core.tables.Steps } fails { core.Refusal } {
+    core.tables.bring_up()?
+}
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("core/inventory/$name")?
+}
+
+test "normalized import ranks by bookmarks per impression and leaves unknown unknown" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let posts = parse("x", fixture("normalized.json")?, "json")?
+            assert posts.len() == 4
+            assert posts[3].impressions is .None && posts[3].bookmarks is .None
+            let saved = import_posts("x", "file", "2026-12-31T12:00:00Z", posts, false)?
+            assert saved.imported == 4
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_metrics WHERE metric = 'impressions'", [])?.int(0, "n") == 3
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_metrics WHERE post_id = (SELECT id FROM inventory_posts WHERE remote_id = '1004') AND metric = 'impressions'", [])?.int(0, "n") == 0
+            assert core.sql.rows("SELECT value FROM inventory_metrics WHERE metric = 'bookmarks' AND post_id = (SELECT id FROM inventory_posts WHERE remote_id = '1003')", [])?.real(0, "value") == 0.0
+
+            let report = report(.Some("x"), .None, .Some("bookmarks-per-impression"))?
+            assert report.posts.len() == 4
+            assert report.posts[0].remote_id == "1001" && report.posts[0].rate is .Some(r) && r > 0.008 && r < 0.0082
+            assert report.posts[1].remote_id == "1002" && report.posts[1].rate is .Some(r) && r > 0.0073 && r < 0.0075
+            assert report.posts[2].remote_id == "1003" && report.posts[2].rate == .Some(0.0)
+            assert report.posts[3].remote_id == "1004" && report.posts[3].rate is .None
+            assert report.posts[3].metrics.impressions is .None && report.posts[3].metrics.bookmarks is .None
+            assert report.unknown == 1
+        }
+    }
+}
+
+test "an X archive leaves impressions unknown, and a dry run writes nothing" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-archive")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let posts = parse("x", fixture("x-archive.js")?, "json")?
+            assert posts.len() == 3 && posts[0].likes == .Some(40.0) && posts[0].impressions is .None
+            let preview = import_posts("x", "archive", "2026-12-31T12:00:00Z", posts, true)?
+            assert preview.dry_run == .Some(true)
+            assert core.sql.rows("SELECT COUNT(*) AS n FROM inventory_posts", [])?.int(0, "n") == 0
+        }
+    }
+}
+
+test "X API JSON keeps a missing bookmark count unknown, never zero" {
+    provide { std.sys.Host } {
+        let posts = parse_api("x", ground.js.parse(fixture("x-api.json")?)?, "@riceapple")?
+        assert posts.len() == 2
+        assert posts[0].impressions == .Some(10000.0) && posts[0].bookmarks == .Some(81.0)
+        assert posts[1].impressions is .None && posts[1].bookmarks is .None && posts[1].likes == .Some(3.0)
+        assert posts[0].url == "https://x.com/riceapple/status/1001"
+    }
+}
+
+test "linking matches local files by name, and a clip already on LinkedIn is marked" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-link")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all("${tmp.path()}/marketing/video")?
+        for name in ["launch.mp4", "layouts.mp4", "rex.mp4", "unknown.mp4"] {
+            std.sys.Fs.write("${tmp.path()}/marketing/video/$name", std.sys.Fs.read("core/inventory/$name")?)?
+        }
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", "2026-12-31T12:00:00Z", parse("x", fixture("normalized.json")?, "json")?, false)?
+            let _ = import_posts("linkedin", "file", "2026-12-31T12:05:00Z", parse("linkedin", fixture("linkedin.json")?, "json")?, false)?
+            let linked = link_media(tmp.path(), "marketing/video", false)?
+            assert linked.matched >= 4
+            let launch = one("1001")?
+            assert launch.media[0].local_path == .Some("marketing/video/launch.mp4")
+            assert launch.media[0].sha256 is .Some(_)
+            assert launch.published_on.contains("x") && launch.published_on.contains("linkedin")
+            let rex = one("1003")?
+            assert rex.published_on == ["x"]
+        }
+    }
+}
+
+priv fn posts_of(channel: str, text: str) -> Vec<Incoming> fails { core.Refusal } { parse(channel, text, "json")? }
+const DAY: str = "2026-12-31T12:00:00Z"
+
+test "the same name is not the same file, and a name that two files have links nothing" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-names")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (path, text) in [("a/video.mp4", "one"), ("b/video.mp4", "two"), ("clip-2012.mp4", "three")] { ground.files.write_whole("${tmp.path()}/films/$path", text)? }
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", DAY, posts_of("x", "{\"posts\":[{\"id\":\"p\",\"media\":[{\"filename\":\"video.mp4\",\"sha256\":\"aaaa\"}]},{\"id\":\"n\",\"media\":[{\"filename\":\"video.mp4\"}]},{\"id\":\"12\",\"media\":[{\"id\":\"9\"}]}]}")?, false)?
+            let _ = import_posts("tiktok", "file", DAY, posts_of("tiktok", "{\"posts\":[{\"id\":\"q\",\"media\":[{\"filename\":\"video.mp4\",\"sha256\":\"bbbb\"}]}]}")?, false)?
+            assert one("p")?.published_on == ["x"] && one("q")?.published_on == ["tiktok"] && one("n")?.published_on == ["x"]
+            let linked = link_media(tmp.path(), "films", false)?
+            assert linked.matched == 0 && linked.unmatched == 4 && linked.ambiguous == 1
+            assert one("n")?.media[0].local_path is .None && one("12")?.media[0].local_path is .None
+        }
+    }
+}
+
+test "each picture of an archived post finds its own file, and stays linked when the post is read again" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for name in ["AAA", "BBB"] { ground.files.write_whole("${tmp.path()}/media/900-$name.jpg", name)? }
+        let archive = "[{\"tweet\":{\"id_str\":\"900\",\"full_text\":\"two\",\"extended_entities\":{\"media\":[{\"id_str\":\"11\",\"media_url_https\":\"https://a.example/AAA.jpg\"},{\"id_str\":\"12\",\"media_url_https\":\"https://a.example/BBB.jpg\"}]}}}]"
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", DAY, posts_of("x", archive)?, false)?
+            assert link_media(tmp.path(), "media", false)?.matched == 2
+            let seen = one("900")?
+            assert seen.media[0].local_path == .Some("media/900-AAA.jpg") && seen.media[1].local_path == .Some("media/900-BBB.jpg")
+            assert core.sql.rows("SELECT DISTINCT sha256 FROM inventory_published WHERE remote_id = '900'", [])?.rows.len() == 2
+            // The API has another way to write the same id, and no names.
+            let api = "{\"data\":[{\"id\":\"900\",\"text\":\"two\",\"attachments\":{\"media_keys\":[\"3_11\",\"3_12\"]}}]}"
+            for text in [archive.clone(), api, "{\"posts\":[{\"id\":\"900\",\"likes\":4}]}"] {
+                let _ = import_posts("x", "file", DAY, posts_of("x", text)?, false)?
+                let again = one("900")?
+                assert again.media.len() == 2 && again.media[0].local_path == .Some("media/900-AAA.jpg") && again.media[1].sha256 == seen.media[1].sha256 && again.media[1].filename == "BBB.jpg"
+            }
+        }
+    }
+}
+
+test "older counts never replace newer ones, and the rate is a rate under every ranking" {
+    provide { std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-inventory-old")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody } {
+            open_shop(tmp.path())?
+            let _ = import_posts("x", "file", "2026-12-30", posts_of("x", "{\"posts\":[{\"id\":\"1\",\"text\":\"new\",\"metrics\":{\"impressions\":900,\"bookmarks\":9}}]}")?, false)?
+            let _ = import_posts("x", "file", "2025-01-01", posts_of("x", "{\"posts\":[{\"id\":\"1\",\"text\":\"old\",\"metrics\":{\"impressions\":100,\"bookmarks\":5,\"likes\":2}}]}")?, false)?
+            let post = report(.None, .None, .Some("impressions"))?.posts[0].clone()
+            assert post.metrics.impressions == .Some(900.0) && post.metrics.likes == .Some(2.0) && post.text == "new" && post.rate == .Some(0.01)
+        }
+    }
+}
+
+test "a post list says its own platform and day, and another --channel is refused" {
+    let said = stated("{\"platform\":\"tiktok\",\"capturedAt\":\"2026-01-01\",\"posts\":[]}")
+    assert said.captured_at == .Some("2026-01-01") && channel_of(.None, said.platform)? == "tiktok" && channel_of(.Some("tiktok"), said.platform)? == "tiktok"
+    assert (try channel_of(.Some("x"), said.platform)) is .Err(r) && r.exit == 2
+    assert channel_of(.None, stated("window.YTD.tweets.part0 = []").platform)? == "x" && channel_of(.Some("twitter"), .None)? == "x"
+}
+
+test "somebody else's post that was passed on is no post of this account" {
+    let archive = posts_of("x", "[{\"tweet\":{\"id_str\":\"1\",\"full_text\":\"RT @famous: huge\",\"retweet_count\":\"99999\"}},{\"tweet\":{\"id_str\":\"2\",\"full_text\":\"mine\"}}]")?
+    assert archive.len() == 1 && archive[0].remote_id == "2"
+    let api = posts_of("x", "{\"data\":[{\"id\":\"3\",\"text\":\"huge\",\"referenced_tweets\":[{\"type\":\"retweeted\",\"id\":\"1\"}]},{\"id\":\"4\",\"text\":\"mine\"}]}")?
+    assert api.len() == 1 && api[0].remote_id == "4"
+}
+
+test "a whole archive of more than 8 MB is read" {
+    let text = "{\"posts\":[{\"id\":\"1\",\"text\":\"${"x".repeat(9_000_000)}\"}]}"
+    assert posts_of("x", text)?.len() == 1
+}

@@ -6,7 +6,11 @@ Distribution routing index. Live output from `mktg schema publish --json` and `m
 ```bash
 mktg publish --list-adapters --json
 mktg accounts --json        # what this computer can post to by itself
+mktg accounts limits --json # sourced caps, verification, scheduling by surface
+mktg accounts ready <place> --json  # can I post or schedule this now?
 mktg outbox --json          # what waits, what went out, needsYou[], timer
+mktg schedule list --json   # one ledger across every platform: planned, scheduled, sent, published, failed, held
+mktg schedule recheck --json # lint and rights on everything not yet published
 mktg publish --adapter mktg-native --list-integrations --json
 mktg publish --adapter postiz --list-integrations --json
 mktg publish --adapter postiz --diagnose --json
@@ -35,10 +39,12 @@ Every item in `adapters[].results[]` carries a `status` from this enum. Never pa
 | `draft-external` | Draft created on external service. NOT scheduled/sent. | `postiz` without `publish_at`; `postiz` or `typefully` when the service kept a draft |
 | `sent` | Confirmed sent/scheduled on external network. | `resend`; `direct` when it is out or waits in the outbox (`posts[].state` says which); `typefully` and `postiz` when the service has it scheduled, publishing, or published |
 | `written-file` | Exported to `.mktg/published/` on disk. | `file` |
-| `failed` | Rejected or unconfirmed. Check provider before re-sending if detail says "Unconfirmed". | all |
+| `failed` | Rejected or unconfirmed. Check provider before re-sending if `mayBeThere` is `true` or detail says "Unconfirmed". | all |
 | `skipped` | Dry-run preview or idempotency sent-marker hit. | all |
 
 Counts: `published` counts `sent` items ONLY. Staged work counts separately: `drafts`, `queuedLocal`, `writtenFiles`, plus `failed`. Any `failed` item exits `4` with full JSON on stdout (dry runs included).
+
+The project ledger is `mktg schedule`. Never call a row scheduled without `externalId`, and never call it published without `permalink`. `sent` is out on a place that gave no link. `held` may be out already: read its `reason`. A planned Typefully draft, a blocked upload, or a post the person still has to send stays `planned` or `held`.
 
 ## Posting from this computer (`direct`)
 
@@ -52,6 +58,7 @@ Counts: `published` counts `sent` items ONLY. Staged work counts separately: `dr
 ```
 
 - **Before you write,** read `platforms[]` in `mktg accounts --json`: `takes` says what fits in one post, and `options` names everything `metadata.settings.<platform>` may hold. `--dry-run` checks the whole post and sends nothing.
+- **Before you post or schedule,** run `mktg accounts ready <place> --kind <post|reel|short|video> --when <now|schedule> --surface <studio|web|app|api|mktg> --json`. `can` is `yes`, `no`, or `unknown`. On `unknown` read `why`, and ask the page or the person. Name the account with `--account` when several are connected. A number the platform does not publish stays unknown. If Studio or the API says a daily limit was reached, note it: `mktg accounts note <place> --input '{"hit":{"kind":"daily-upload","said":"<the words shown>"}}' --json`. Phone verification on YouTube does not by itself lift the daily upload cap. Instagram web cannot schedule Reels; TikTok Studio can schedule.
 - **Connect a place when a post first needs it**, one at a time: `mktg accounts connect <place> --post <id> --json`. Say `next.say`, then run `next.command`. The person presses once, here or in Studio (`place.connect`). Never ask for a password or key in chat, and never send them to a developer page. Only when they say that they have an app of their own there: `mktg accounts add <place> --with-key` in their own terminal.
 - **X, Threads, LinkedIn and Instagram** have a personal handoff through `outbox.open`. X and Threads open with the post in the composer, the other two get it copied, and the person presses Post. For a CMO working in Terminal Browser, follow "When a connector fails or the destination needs a browser" in `studio-posts.md` first. Use one handoff per delivery.
 - **With an app of their own** X takes money for every post, and for each part of a thread: say so first. Threads and Instagram then fetch pictures from the web: put the picture on the person's own site and give its address in `settings.<platform>.picture_urls`.
@@ -80,11 +87,12 @@ Check the exact linked profile before uploading. For a new single-platform item 
 
 1. Generate platform-native copy (`social-campaign` Atomize Long-Form Content for long-form sources).
 2. Inspect adapters/integrations (above). Run `--diagnose` for Postiz before live drafting.
-3. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
-4. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
-5. Pass on their yes, as below.
-6. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
-7. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
+3. For every local picture or video, `mktg rights check <file> --platform <place> --caption "<the caption>" --json`. Record a missing clearance with `mktg rights add` first. Check a picture on the web by its address. A hold, a place it is not cleared for, or a credit missing from the caption stops the post. Without `marketing/assets/rights.json` publishing only warns. For a YouTube Short set `metadata.settings.youtube.short` to `true` and check `--platform youtube-shorts`.
+4. Run `--dry-run --input '<manifest-json>' --json` first (writes nothing, exits 4 if unplannable).
+5. Run `--confirm --input '<manifest-json>' --json`. What stays on this computer is done now. Anything else answers `NEEDS_YES` and sends nothing.
+6. Pass on their yes, as below.
+7. Read every `adapters[].results[].status`; never say "posted" for `queued-local`, `yours` or `draft-external`.
+8. Mirror to Studio if running (`rules/studio-api-index.md`). A social post the person approves in Studio goes through `rules/studio-posts.md` instead: Studio sends it, so do not publish it again here.
 
 ## Their yes
 

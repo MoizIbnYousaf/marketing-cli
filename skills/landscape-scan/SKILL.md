@@ -14,6 +14,7 @@ The result is `brand/landscape.md`. Its `## Claims Blacklist` is read by a progr
 1. Read what is there: `brand/positioning.md`, `competitors.md`, `audience.md`, `learnings.md`. None is needed. Without them, ask what it is, who buys it and who else they look at, in one message.
 2. `mktg init` writes `brand/landscape.md` as a blank form, so a file that is there may still be empty. `mktg brand freshness --json` says `template` for it: that is a first run. Without the CLI, it is blank when every value is still a hint in an HTML comment.
 3. **Filled in?** Keep it and work on it: test every blocked claim again, since rivals close and prices move, add what is new, and say what changed before you replace the file. Under 14 days old and they ask about one claim: test that one only.
+4. **Our own offer.** `brand/landscape.md` is the market. What is true of this product now lives in `brand/product-truth.md`. When a price, plan, platform or call to action changed, update that file, put the old words under `## Retired` in `brand/claims.md`, and run `mktg brand truth check --json` before you treat a launch draft as ready.
 
 ## The Core Job
 

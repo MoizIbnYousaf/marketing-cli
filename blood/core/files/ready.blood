@@ -10,10 +10,11 @@ pub struct Missing { pub skills: Vec<str> = [], pub brand_files: Vec<str> = [], 
 pub struct Status { pub satisfied: bool = false, pub missing: Missing = .{}, pub remediation: Vec<str> = [] }
 
 /// How to get the programs that skills call.
-pub const PROGRAMS: [(str, str); 10] = [
+pub const PROGRAMS: [(str, str); 11] = [
     ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "brew install ffmpeg")
     ("remotion", "Install official Remotion plugin: https://remotion.dev/plugins"), ("whisper-cpp", "brew install whisper-cpp"), ("yt-dlp", "brew install yt-dlp")
     ("summarize", "npm i -g @steipete/summarize"), ("gh", "brew install gh"), ("higgsfield", "npm i -g @higgsfield/cli && higgsfield auth login")
+    ("tesseract", "brew install tesseract")
 ]
 
 pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services: [core.catalogs.Service], root: str) -> Status

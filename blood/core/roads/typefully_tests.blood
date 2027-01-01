@@ -56,6 +56,7 @@ test "a post goes to Typefully once, and another time for it is said and not sen
         let file = "${tmp.path()}/.mktg/publish/winter-hours-typefully.json"
         std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
         std.sys.Fs.write("${tmp.path()}/notes.txt", std.bytes.of_str("words"))?
+        core.rights.allow(tmp.path(), ["cup.png"], ["x"])?
         provide { core.roads.Wire, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
             // What goes wrong, whether it is a dry run, what is said, how many posts there are then, and how many calls it took.
             for (content, metadata, wrong, dry, says, there, calls) in [
@@ -71,6 +72,8 @@ test "a post goes to Typefully once, and another time for it is said and not sen
                 ("two", "{\"social_set_id\":7}", "broken", false, "failed: Unconfirmed: check Typefully before retrying. HTTP 503: {\"message\":\"Oops [hidden]\"}", 1, 1)
                 ("two", "{\"social_set_id\":7}", "", false, "failed: Unconfirmed: a request at ", 1, 0)
                 ("three", "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}", "", false, "sent: Typefully accepted it and is publishing it now", 1, 5)
+                ("four", "{\"media_ids\":[\"m-1\"]}", "", true, "failed: typefully:m-1 has no file in this project to clear.", 0, 1)
+                ("four", "{\"social_set_id\":7,\"part_media_ids\":[[\"m-2\"]]}", "", false, "failed: typefully:m-2 has no file in this project to clear.", 0, 0)
                 ("four", "{\"media_paths\":[\"notes.txt\"]}", "", true, "failed: Unsupported media extension '.txt'", 0, 0)
                 ("four", "{\"media_paths\":[\"../cup.png\"]}", "", true, "failed: Invalid media path '../cup.png':", 0, 0)
                 ("four", "{\"media_paths\":[\"/etc/hosts\"]}", "", true, "failed: Invalid media path '/etc/hosts':", 0, 0)
@@ -84,6 +87,13 @@ test "a post goes to Typefully once, and another time for it is said and not sen
                 assert core.roads.lines(told).starts_with(says) && core.roads.times("\"$content\"") == there && core.roads.Away.see().lines.len() == calls
                 assert told.results[0].is_there() == says.starts_with("skipped: already-sent")
             }
+            // It is out, so a hold that came later does not make a failure of it.
+            let held = ground.js.ours("{\"audio\":\"none\",\"people\":\"none\",\"clearedPlatforms\":[\"x\"],\"clearedBy\":\"test\",\"holds\":[{\"reason\":\"Look again\",\"owner\":\"Rosa\"}]}")
+            let _ = core.rights.add(tmp.path(), "cup.png", held, false)?
+            core.roads.goes_wrong([""], 0, file)
+            let out = "{\"social_set_id\":7,\"media_paths\":[\"cup.png\"],\"publish_at\":\"now\"}"
+            assert core.roads.lines(core.roads.go("typefully", core.roads.a_run(tmp.path(), [core.roads.an_item("three", out)], true))).starts_with("skipped: already-sent on ")
+            assert core.roads.lines(core.roads.go("typefully", core.roads.a_run(tmp.path(), [core.roads.an_item("seven", out)], true))).starts_with("failed: cup.png is on hold")
         }
     } }
 }
@@ -205,6 +215,7 @@ test "per-part media, alt text, and optional v2 metadata fields map cleanly into
         defer std.r#test.TempDir.close_quiet(move tmp)
         std.sys.Fs.write("${tmp.path()}/a.png", std.bytes.of_str("png-a"))?
         std.sys.Fs.write("${tmp.path()}/b.pdf", std.bytes.of_str("%PDF-1.4\nb"))?
+        core.rights.allow(tmp.path(), ["a.png", "b.pdf"], ["x"])?
         provide { MockLine, core.calls.Kept, std.sys.Env.Fixed(core.roads.keys()?) } {
             // Direct draft() with part_media_ids and optional X v2 metadata fields.
             let meta = "{\"platforms\":\"x, linkedin\",\"part_media_ids\":[[\"p0\"],[],[\"p2a\",\"p2b\"]],\"scratchpad_text\":\"Slot 4 notes\",\"reply_to_url\":\"https://x.com/u/status/1\",\"quote_post_url\":\"https://x.com/u/status/2\",\"hide_link_preview\":true,\"reply_settings\":\"following\",\"community_id\":\"comm-9\",\"share_with_followers\":false,\"paid_partnership\":true,\"made_with_ai\":false}"

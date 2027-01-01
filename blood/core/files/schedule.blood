@@ -1,0 +1,559 @@
+/// One schedule ledger for every platform: `marketing/schedule.json`.
+/// A planned time is not a schedule. Scheduled needs an external id. Published needs a permalink. What is out on a
+/// place that gives no link is sent.
+namespace core.schedule
+
+pub const FILE: str = "marketing/schedule.json"
+const STATES: [str; 6] = ["planned", "scheduled", "sent", "published", "failed", "held"]
+pub const STATE_WORDS: str = "planned, scheduled, sent, published, failed or held"
+const CANCELLED: str = "Cancelled in the outbox."
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum State { Planned, Scheduled, Sent, Published, Failed, Held }
+
+pub fn State.word(s: State) -> str { std.json.encode(s).replace("\"", "") }
+pub fn state_of(word: str) -> Option<State> {
+    match std.text.ascii_lower_str(word) {
+        "planned" => .Some(.Planned)
+        "scheduled" => .Some(.Scheduled)
+        "sent" => .Some(.Sent)
+        "published" => .Some(.Published)
+        "failed" => .Some(.Failed)
+        "held" => .Some(.Held)
+        _ => .None
+    }
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Entry {
+    pub id: str
+    pub platform: str
+    pub account: str
+    pub caption: str
+    pub planned_at: str
+    pub timezone: str
+    pub state: State
+    @std.Json(omit_empty) pub asset: Option<str> = .None
+    @std.Json(omit_empty) pub asset_sha256: Option<str> = .None
+    @std.Json(omit_empty) pub caption_sha256: Option<str> = .None
+    @std.Json(omit_empty) pub external_id: Option<str> = .None
+    @std.Json(omit_empty) pub external_url: Option<str> = .None
+    @std.Json(omit_empty) pub permalink: Option<str> = .None
+    @std.Json(omit_empty) pub reason: Option<str> = .None
+    @std.Json(omit_empty) pub outbox_id: Option<str> = .None
+    @std.Json(omit_empty) pub adapter: Option<str> = .None
+    pub updated_at: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Book { pub version: u64 = 1, pub timezone: str = "UTC", pub entries: Vec<Entry> = [] }
+
+@derive(std.Json)
+pub struct Issue { pub id: Option<str>, pub rule: str, pub message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Listed {
+    pub file: str, pub timezone: str, pub entries: Vec<Entry>, pub counts: Map<str, u64>
+    pub day: Option<str> = .None, pub platform: Option<str> = .None, pub state: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report { pub ok: bool, pub file: str, pub checked: u64, pub issues: Vec<Issue>, pub entries: Vec<Entry> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Recheck {
+    pub ok: bool, pub file: str, pub checked: u64, pub needs_fixing: Vec<Entry>, pub issues: Vec<Issue>
+    pub dry_run: bool
+}
+
+/// What add or update was given. Empty text means leave it, except on add where the required fields must be there.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Wanted {
+    pub id: Option<str> = .None
+    pub platform: Option<str> = .None
+    pub account: Option<str> = .None
+    pub caption: Option<str> = .None
+    pub asset: Option<str> = .None
+    pub planned_at: Option<str> = .None
+    pub timezone: Option<str> = .None
+    pub state: Option<str> = .None
+    pub external_id: Option<str> = .None
+    pub external_url: Option<str> = .None
+    pub permalink: Option<str> = .None
+    pub reason: Option<str> = .None
+    pub outbox_id: Option<str> = .None
+}
+
+pub fn load(root: str) -> Book needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, FILE)? else { return Book {} }
+    let .Some(book) = ground.js.decoded<Book>(ground.js.compact(v)) else { fail core.project.damaged(FILE) }
+    if book.version != 1 { fail core.project.damaged(FILE) }
+    if core.days.zone(book.timezone) is .None { fail core.invalid("$FILE timezone must be an IANA name such as America/Toronto", ["mktg schedule list --json"]) }
+    book
+}
+
+pub fn list(root: str, home: str, day: Option<str>, platform: Option<str>, state: Option<str>) -> Listed
+    needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let book = load(root)?
+    let over = overlay(root, home, book)?
+    let entries: Vec<Entry> = []
+    let counts: Map<str, u64> = Map.new()
+    for e in over.entries {
+        if platform is .Some(p) && e.platform != p { continue }
+        if state is .Some(s) && e.state.word() != s { continue }
+        if day is .Some(d) && day_of(e, book.timezone) != d { continue }
+        counts.insert(e.state.word(), (counts.lookup(e.state.word()) ?? 0) + 1)
+        entries.push(e.clone())
+    }
+    Listed { file: FILE, timezone: book.timezone.clone(), entries, counts, day: day.clone(), platform: platform.clone(), state: state.clone() }
+}
+
+pub fn add(root: str, wanted: Wanted, dry: bool) -> Entry needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    core.project.in_turn(root, FILE, dry, { => added(root, wanted, dry)? })?
+}
+
+pub fn update(root: str, id: str, wanted: Wanted, dry: bool) -> Entry needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    core.resource_id(id, "schedule id")?
+    core.project.in_turn(root, FILE, dry, { => changed(root, id, wanted, dry)? })?
+}
+
+pub fn verify(root: str, home: str) -> Report needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let book = load(root)?
+    let over = overlay(root, home, book)?
+    let issues: Vec<Issue> = []
+    for e in over.entries { for i in faults(root, e) { issues.push(i.clone()) } }
+    for p in of_project(home, root)? {
+        if !over.entries.any({ e => e.outbox_id == .Some(p.id.clone()) }) {
+            issues.push(Issue { id: .None, rule: "unlisted", message: "Outbox post ${p.id} on ${p.platform} is not in $FILE. Add it, or record its outbox id." })
+        }
+    }
+    Report { ok: issues.is_empty(), file: FILE, checked: over.entries.len(), issues, entries: over.entries }
+}
+
+pub fn recheck(root: str, dry: bool) -> Recheck
+    needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let book = load(root)?
+    let issues: Vec<Issue> = []
+    let needs: Vec<Entry> = []
+    let checked: u64 = 0
+    let forbidden = core.lint.forbidden(root)?
+    let rules = core.lint.rules()
+    for e in book.entries {
+        if e.state is .Published | .Sent { continue }
+        checked += 1
+        let found = looked(root, e, rules, forbidden)?
+        if found.len() > 0 {
+            needs.push(e.clone())
+            for i in found { issues.push(i.clone()) }
+        }
+    }
+    Recheck { ok: issues.is_empty(), file: FILE, checked, needs_fixing: needs, issues, dry_run: dry }
+}
+
+/// After the outbox writes a post of this project. A missing ledger is left alone. A damaged one must not undo the post.
+pub fn note_post(p: core.sending.Post) needs { ground.files.Turns, std.sys.Fs } {
+    if p.project == "" || !core.disk.is_folder(p.project) || !core.disk.is_file("${p.project}/$FILE") { return }
+    // The post already changed. A ledger that cannot be written stays as it was, and verify will say so.
+    try { noted_post(p)? } catch { core.Refusal { .. } => return }
+}
+
+/// After a confirmed publish. Typefully and Postiz answers update matching rows. Dry runs write nothing.
+pub fn note_publish(c: core.publishing.Campaign, r: core.publishing.Report)
+    needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs }
+{
+    if r.dry_run || !core.disk.is_file("${c.root}/$FILE") { return }
+    try { noted_publish(c, r)? } catch { core.Refusal { .. } => return }
+}
+
+/// After a scheduled Typefully or Postiz item is taken back.
+pub fn note_cancel(root: str, adapter: str, remote_id: str)
+    needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs }
+{
+    if remote_id == "" || !core.disk.is_file("$root/$FILE") { return }
+    try { noted_cancel(root, adapter, remote_id)? } catch { core.Refusal { .. } => return }
+}
+
+// --- Writing
+
+priv fn added(root: str, wanted: Wanted, dry: bool) -> Entry needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let book = load(root)?
+    let e = made(root, book.timezone, wanted)?
+    if book.entries.any({ x => x.id == e.id }) { fail core.conflict("Schedule already has '${e.id}'", "mktg schedule update ${e.id} --json") }
+    if !dry {
+        let next = book.clone()
+        // The first entry says in which zone the days of the ledger are. The zone of a later one is only its own.
+        if book.entries.is_empty() { next.timezone = e.timezone.clone() }
+        next.entries.push(e.clone())
+        write(root, next)?
+    }
+    e
+}
+
+priv fn changed(root: str, id: str, wanted: Wanted, dry: bool) -> Entry needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let book = load(root)?
+    let at: Option<u64> = .None
+    for i in 0..book.entries.len() { if book.entries[i].id == id { at = .Some(i) } }
+    let .Some(i) = at else { fail core.not_found("schedule entry: $id", ["mktg schedule list --json"]) }
+    let e = revised(root, book.entries[i].clone(), wanted)?
+    if !dry {
+        let next = book.clone()
+        next.entries[i] = e.clone()
+        write(root, next)?
+    }
+    e
+}
+
+priv fn made(root: str, zone: str, w: Wanted) -> Entry needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let platform = need(w.platform, "platform")?
+    let account = need(w.account, "account")?
+    let caption = need(w.caption, "caption")?
+    let planned = need(w.planned_at, "plannedAt")?
+    let timezone = w.timezone.clone() ?? zone.clone()
+    let id = if w.id is .Some(given) && given != "" { given.clone() } else { "$platform-${ground.hash.sha256(std.bytes.of_str("$platform|$account|$planned|$caption"))[0..10]}" }
+    core.resource_id(id, "schedule id")?
+    let e = Entry {
+        id, platform, account, caption: caption.clone(), planned_at: planned, timezone
+        state: state_of(w.state.clone() ?? "planned") ?? fail core.invalid("state must be $STATE_WORDS", [])
+        asset: empty_none(w.asset), asset_sha256: .None, caption_sha256: .None
+        external_id: empty_none(w.external_id), external_url: empty_none(w.external_url), permalink: empty_none(w.permalink)
+        reason: empty_none(w.reason), outbox_id: empty_none(w.outbox_id), adapter: .None, updated_at: core.now()
+    }
+    filled(root, e, Fresh { caption: true, asset: true, time: true })?
+}
+
+priv fn revised(root: str, was: Entry, w: Wanted) -> Entry needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let e = was.clone()
+    if w.platform is .Some(v) && v != "" { e.platform = v.clone() }
+    if w.account is .Some(v) && v != "" { e.account = v.clone() }
+    if w.caption is .Some(v) && v != "" { e.caption = v.clone() }
+    if w.asset is .Some(v) { e.asset = empty_none(.Some(v.clone())) }
+    if w.planned_at is .Some(v) && v != "" { e.planned_at = v.clone() }
+    if w.timezone is .Some(v) && v != "" { e.timezone = v.clone() }
+    if w.state is .Some(v) && v != "" { e.state = state_of(v) ?? fail core.invalid("state must be $STATE_WORDS", []) }
+    if w.external_id is .Some(v) { e.external_id = empty_none(.Some(v.clone())) }
+    if w.external_url is .Some(v) { e.external_url = empty_none(.Some(v.clone())) }
+    if w.permalink is .Some(v) { e.permalink = empty_none(.Some(v.clone())) }
+    if w.reason is .Some(v) { e.reason = empty_none(.Some(v.clone())) }
+    if w.outbox_id is .Some(v) { e.outbox_id = empty_none(.Some(v.clone())) }
+    e.updated_at = core.now()
+    filled(root, e, Fresh { caption: w.caption is .Some(v) && v != "", asset: w.asset is .Some(_), time: w.planned_at is .Some(_) || w.timezone is .Some(_) })?
+}
+
+/// What was given now. The rest keeps what was recorded: a hash taken again would hide that a file changed.
+@derive(std.Copy)
+struct Fresh { caption: bool, asset: bool, time: bool }
+
+priv fn filled(root: str, given: Entry, fresh: Fresh) -> Entry needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let e = given.clone()
+    known_place(e.platform)?
+    if when(e.planned_at) is .None { fail core.invalid("plannedAt needs a real time with a timezone offset or Z", ["Example: 2027-01-04T15:00:00-05:00"]) }
+    if core.days.zone(e.timezone) is .None { fail core.invalid("timezone must be an IANA name such as America/Toronto", []) }
+    if fresh.time && off_zone(e) is .Some(why) { fail core.invalid(why, ["Give the offset that ${e.timezone} has on that day, or a time in Z"]) }
+    core.say.refuse_control(e.account, "account")?
+    if fresh.caption { e.caption_sha256 = .Some(sum_of(inside_file(root, e.caption, "caption")?)?) }
+    if e.asset is .Some(path) && !fresh.asset {} else if e.asset is .Some(path) {
+        if core.address.is_passing(path) { fail core.Refusal { code: "EPHEMERAL_URL_REJECTED", exit: 2, message: "Refusing to persist ephemeral or signed URL: $path", fixes: ["Use a file in the project."] } }
+        e.asset_sha256 = .Some(sum_of(inside_file(root, path, "asset")?)?)
+    } else { e.asset_sha256 = .None }
+    honest(e)?
+    e
+}
+
+priv fn write(root: str, book: Book) -> () needs { std.sys.Fs } fails { core.Refusal } {
+    core.project.write_json(root, FILE, std.json.encode(book))?
+}
+
+// --- Honesty
+
+priv fn honest(e: Entry) -> () fails { core.Refusal } {
+    if !STATES.any({ s => s == e.state.word() }) { fail core.invalid("Unknown schedule state", []) }
+    if e.state == .Scheduled && empty(e.external_id) { fail core.invalid("'${e.id}' cannot be scheduled without an external id", ["Record the id the platform or service gave, then mark it scheduled"]) }
+    if e.state == .Sent && empty(e.external_id) { fail core.invalid("'${e.id}' cannot be sent without an external id", ["Record the id the platform or service gave, or mark it published with its public link"]) }
+    if e.state == .Published && empty(e.permalink) { fail core.invalid("'${e.id}' cannot be published without a permalink", ["Record the public link, then mark it published"]) }
+    if (e.state == .Held || e.state == .Failed) && empty(e.reason) { fail core.invalid("'${e.id}' is ${e.state.word()} and needs a reason", []) }
+    if e.permalink is .Some(url) && (!core.address.is_web(url) || core.address.href(url) == "") { fail core.invalid("permalink must be an https URL", []) }
+    if e.external_url is .Some(url) && url != "" && (!core.address.is_web(url) || core.address.href(url) == "") { fail core.invalid("externalUrl must be an https URL", []) }
+}
+
+priv fn faults(root: str, e: Entry) -> Vec<Issue> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let out: Vec<Issue> = []
+    if e.state == .Scheduled && empty(e.external_id) { out.push(issue(e.id, "no-external-id", "Marked scheduled without an external id. That is only planned.")) }
+    if e.state == .Sent && empty(e.external_id) { out.push(issue(e.id, "no-external-id", "Marked sent without an external id.")) }
+    if e.state == .Published && empty(e.permalink) { out.push(issue(e.id, "no-permalink", "Marked published without a permalink.")) }
+    if (e.state == .Held || e.state == .Failed) && empty(e.reason) { out.push(issue(e.id, "no-reason", "Held or failed needs a reason.")) }
+    if when(e.planned_at) is .None { out.push(issue(e.id, "time", "plannedAt needs a timezone offset or Z.")) }
+    if off_zone(e) is .Some(why) { out.push(issue(e.id, "time", why)) }
+    if core.places.of(e.platform) is .None { out.push(issue(e.id, "platform", "Unknown platform '${e.platform}'.")) }
+    match file_in(root, e.caption) {
+        .None => out.push(issue(e.id, "caption", "Caption file missing: ${e.caption}"))
+        .Some(path) => if sum_now(path) is .Some(now) {
+            if e.caption_sha256 is .Some(was) && was != now { out.push(issue(e.id, "caption-drift", "Caption file changed since it was recorded.")) }
+        } else { out.push(issue(e.id, "caption", "Caption file cannot be read: ${e.caption}")) }
+    }
+    if e.asset is .Some(path) {
+        match file_in(root, path) {
+            .None => out.push(issue(e.id, "asset", "Asset missing: $path"))
+            .Some(full) => if sum_now(full) is .Some(now) {
+                if e.asset_sha256 is .Some(was) && was != now { out.push(issue(e.id, "asset-drift", "Asset SHA-256 drifted. The file is not the one that was recorded.")) }
+            } else { out.push(issue(e.id, "asset", "Asset cannot be read: $path")) }
+        }
+    }
+    out
+}
+
+priv fn looked(root: str, e: Entry, rules: core.lint.Rules, forbidden: core.lint.Forbidden) -> Vec<Issue>
+    needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let out = faults(root, e)
+    let text = ""
+    if file_in(root, e.caption) is .Some(_) {
+        text = core.project.read_text(root, e.caption)? ?? ""
+        for f in rules.check(e.caption, text, forbidden, .{}) {
+            if f.severity == .Error || f.rule.stops() { out.push(issue(e.id, f.rule.name(), "${e.caption}:${f.line} ${f.message}")) }
+        }
+    }
+    if e.asset is .Some(path) { for i in rights(root, path, e, text)? { out.push(i.clone()) } }
+    out
+}
+
+/// Rights: the register clears the file for this place and caption, as publishing will ask, a brand reference still
+/// holds, and no signed URL was stored.
+priv fn rights(root: str, path: str, e: Entry, caption: str) -> Vec<Issue> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Issue> = []
+    let id = e.id.clone()
+    if core.rights.problem(root, path, [e.platform.clone()], caption) is .Some(why) {
+        // The ledger does not say if a film for YouTube is a Short. One that can be may be cleared as a Short too.
+        let as_short = e.platform == "youtube" && core.rights.no_short(core.project.resolve(root, path), path) is .None && core.rights.problem(root, path, ["youtube-shorts"], caption) is .None
+        if !as_short { out.push(issue(id, "rights", why)) }
+    }
+    if core.address.is_passing(path) { out.push(issue(id, "rights", "Asset is an ephemeral signed URL.")) }
+    if !path.starts_with("brand/references/") && !core.disk.is_file("$root/${core.refs.INDEX}") { return out }
+    let index = core.refs.load(root)?
+    for r in index.refs {
+        if core.shape.said(r, "canonicalRef") != path && core.shape.said(r, "cardFile") != path { continue }
+        for i in index.issues(root)? { if i.slug == core.shape.said(r, "slug") { out.push(issue(id, "rights", "${i.code}: ${i.message}")) } }
+    }
+    out
+}
+
+// --- Outbox and publish
+
+priv fn overlay(root: str, home: str, book: Book) -> Book needs { std.sys.Fs } fails { core.Refusal } {
+    let next = book.clone()
+    if home == "" { return next }
+    for p in of_project(home, root)? {
+        for i in 0..next.entries.len() {
+            if next.entries[i].outbox_id == .Some(p.id.clone()) { next.entries[i] = from_post(next.entries[i].clone(), p) }
+        }
+    }
+    next
+}
+
+priv fn of_project(home: str, root: str) -> Vec<core.sending.Post> needs { std.sys.Fs } fails { core.Refusal } {
+    if home == "" { return [] }
+    let real = std.sys.Fs.resolve(root) catch { std.sys.IoError { .. } => root.clone() }
+    [p.clone() for p in core.sending.read(home)?.posts if p.project == root || p.project == real]
+}
+
+priv fn from_post(was: Entry, p: core.sending.Post) -> Entry {
+    let e = was.clone()
+    e.outbox_id = .Some(p.id.clone())
+    e.adapter = .Some("direct")
+    e.planned_at = p.send_at.clone()
+    match p.state {
+        .Sent => {
+            if p.url is .Some(url) && url != "" { e.permalink = p.url.clone() }
+            // Slack gives no link, and neither may a person who says that they sent it.
+            e.state = if empty(e.permalink) { .Sent } else { .Published }
+            e.external_id = .Some(p.remote_id.clone() ?? p.id.clone())
+            e.reason = .None
+        }
+        .Scheduled | .Sending => { e.state = .Scheduled; e.external_id = .Some(p.remote_id.clone() ?? p.id.clone()); e.reason = .None }
+        .Failed => { e.state = .Failed; e.reason = .Some(p.detail.clone() ?? "The outbox says this post failed.") }
+        .Unclear => { e.state = .Held; e.reason = .Some(p.detail.clone() ?? "It may be out. Look on the platform first.") }
+        .Late => { e.state = .Held; e.reason = .Some(p.detail.clone() ?? "Late: a person has to say if it may still go.") }
+        .Cancelled => { e.state = .Held; e.reason = .Some(CANCELLED) }
+        .Yours => { e.state = .Planned; e.reason = .None }
+        .SignIn => { e.state = .Held; e.reason = .Some("Waiting for a sign-in.") }
+    }
+    e.updated_at = p.changed_at.clone()
+    e
+}
+
+priv fn noted_post(p: core.sending.Post) -> () needs { ground.files.Turns, std.sys.Fs } fails { core.Refusal } {
+    core.project.in_turn(p.project, FILE, false, { =>
+        let next = load(p.project)?
+        let rows: Vec<u64> = [i for i in 0..next.entries.len() if next.entries[i].outbox_id == .Some(p.id.clone())]
+        if rows.is_empty() { rows = waiting(p.project, next, p.platform, if p.is_nobodys() { .None } else { .Some(p.account.clone()) }, p.draft.text) }
+        for i in rows { next.entries[i] = from_post(next.entries[i].clone(), p) }
+        if !rows.is_empty() { write(p.project, next)? }
+    })?
+}
+
+/// The one row that these words for this place can be. None when several could be: it is better to leave the ledger
+/// behind, which verify tells, than to write one post over another. A row that is out, or that another post holds, is
+/// never it. `account`: nobody knows it for Typefully and Postiz.
+priv fn waiting(root: str, book: Book, platform: str, account: Option<core.sending.Name>, text: str) -> Vec<u64> needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    for i in 0..book.entries.len() {
+        let e = book.entries[i].clone()
+        if core.rights.place(e.platform) != core.rights.place(platform) || !(e.state is .Planned | .Held | .Failed) { continue }
+        if !empty(e.outbox_id) && e.state != .Failed && e.reason != .Some(CANCELLED) { continue }
+        if account is .Some(a) && plain(a.id) != plain(e.account) && plain(a.name) != plain(e.account) { continue }
+        if same_words(root, e, text) { out.push(i) }
+    }
+    if out.len() == 1 { out } else { [] }
+}
+priv fn plain(name: str) -> str { std.text.ascii_lower_str(ground.text.without_start(ground.text.trim(name), "@")) }
+
+priv fn noted_publish(c: core.publishing.Campaign, r: core.publishing.Report) -> ()
+    needs { ground.files.Turns, ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    // What stands in the outbox says it best itself, also when it was there before its row.
+    for a in r.adapters { for t in a.results { for post in t.posts ?? [] {
+        if core.sending.one(c.home, post.id) is .Some(p) { note_post(p) }
+    } } }
+    core.project.in_turn(c.root, FILE, false, { =>
+        let next = load(c.root)?
+        let found = false
+        for a in r.adapters {
+            if a.adapter != "typefully" && a.adapter != "postiz" { continue }
+            for g in c.groups {
+                if g.road != a.adapter { continue }
+                for t in a.results {
+                    if t.status == .Skipped || t.item >= g.entries.len() { continue }
+                    let item = g.entries[t.item].item.clone()
+                    let rows: Vec<u64> = [i for i in 0..next.entries.len() if t.remote_id is .Some(id) && id != "" && next.entries[i].external_id == .Some(id.clone())]
+                    if rows.is_empty() { for place in places_of(c, a.adapter, item, t) { for i in waiting(c.root, next, place, .None, item.content) { rows.push(i) } } }
+                    for i in rows { next.entries[i] = from_told(next.entries[i].clone(), a.adapter, t); found = true }
+                }
+            }
+        }
+        if found { write(c.root, next)? }
+    })?
+}
+
+priv fn noted_cancel(root: str, adapter: str, remote_id: str) -> ()
+    needs { ground.files.Turns, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    core.project.in_turn(root, FILE, false, { =>
+        let book = load(root)?
+        let next = book.clone()
+        let found = false
+        for i in 0..next.entries.len() {
+            if next.entries[i].external_id == .Some(remote_id.clone()) {
+                next.entries[i].state = .Held
+                next.entries[i].reason = .Some("Taken back on $adapter.")
+                next.entries[i].adapter = .Some(adapter.clone())
+                next.entries[i].updated_at = core.now()
+                found = true
+            }
+        }
+        if found { write(root, next)? }
+    })?
+}
+
+priv fn from_told(was: Entry, adapter: str, t: core.roads.Told) -> Entry needs { std.sys.Clock } {
+    let e = was.clone()
+    e.adapter = .Some(adapter.clone())
+    if t.remote_id is .Some(id) && id != "" { e.external_id = .Some(id.clone()) }
+    match t.status {
+        // It may be there, so nobody may read that it did not go out.
+        .Failed => { e.state = if t.may_be_there == .Some(true) { .Held } else { .Failed }; e.reason = .Some(t.detail.clone()) }
+        .DraftExternal => { e.state = .Planned; e.reason = .None }
+        .Sent if e.permalink is .Some(_) => { e.state = .Published; e.reason = .None }
+        .Sent if !empty(e.external_id) => { e.state = .Scheduled; e.reason = .None }
+        .Sent => { e.state = .Planned; e.reason = .None }
+        _ => {}
+    }
+    e.updated_at = core.now()
+    e
+}
+
+// --- Files and names
+
+/// The file may end in a new line that the post does not have.
+priv fn same_words(root: str, e: Entry, text: str) -> bool needs { std.sys.Fs } {
+    let .Some(kept) = core.project.read_text(root, e.caption) catch { core.Refusal { .. } => return false } else { return false }
+    ground.text.trim(kept) == ground.text.trim(text)
+}
+/// Where an item went. An item for Postiz may name its channels by their ids: then Postiz's book knows the places, once
+/// it has taken it.
+priv fn places_of(c: core.publishing.Campaign, adapter: str, item: core.roads.Item, t: core.roads.Told) -> Vec<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let named = if adapter == "typefully" { core.typefully.places(item) } else {
+        let taken: Vec<str> = []
+        // A book that nobody can read says nothing, and then the names in the item have to do.
+        let known = (try core.book.open(c.root, c.name, adapter)).ok()
+        if t.remote_id is .Some(id) && known is .Some(b) {
+            for (_, e) in b.entries() { if e.remote_id == .Some(id.clone()) || (e.remote_ids ?? []).contains(id) { taken = e.providers.clone() } }
+        }
+        if taken.is_empty() { taken = core.shape.texts(item.metadata, "platforms") }
+        if taken.is_empty() { core.shape.texts(item.metadata, "providers") } else { taken }
+    }
+    let out: Vec<str> = []
+    for n in named { let p = core.rights.place(n); if core.places.of(p) is .Some(_) && !out.contains(p) { out.push(p) } }
+    out
+}
+
+priv fn day_of(e: Entry, zone: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(at) = when(e.planned_at) else { return e.planned_at[0..std.num.min(10, e.planned_at.len())].clone() }
+    if core.days.zone(zone) is .Some(z) { z.day(at) } else { core.days.local(at) }
+}
+
+/// Why the time and the zone cannot both be true: the offset is not the one that the zone has then. Z is a time of its
+/// own, and UTC stands there when nobody named a zone.
+priv fn off_zone(e: Entry) -> Option<str> needs { std.sys.Fs } {
+    if e.planned_at.ends_with("Z") || e.timezone == "UTC" { return .None }
+    let at = when(e.planned_at)?
+    let there = core.days.zone(e.timezone)?.clock(at)
+    if e.planned_at.starts_with(there) { return .None }
+    .Some("plannedAt ${e.planned_at} does not have the offset of ${e.timezone}, where it is $there then")
+}
+
+priv fn when(text: str) -> Option<std.time.Timestamp> {
+    let .Some(f) = ground.rx.of(r"^(\d{4}-\d\d-\d\d)T((?:[01]\d|2[0-3]):[0-5]\d)(:[0-5]\d(?:\.\d{1,9})?)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$", "").first(text, 0) else { return .None }
+    let seconds = f.text(text, 3)
+    core.days.moment("${f.text(text, 1)}T${f.text(text, 2)}${if seconds == "" { ":00" } else { seconds }}${f.text(text, 4)}")
+}
+
+priv fn known_place(platform: str) -> () fails { core.Refusal } {
+    if core.places.of(platform) is .None { fail core.invalid("Unknown platform '$platform'", ["Use a place from mktg accounts --json, such as tiktok, youtube, instagram or x"]) }
+}
+
+priv fn inside_file(root: str, given: str, what: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(given, what)?
+    core.say.refuse_encoded(given, "Use plain paths, not URL-encoded components")?
+    let path = core.project.inside(root, given)?
+    if !core.disk.is_file(path) { fail core.not_found("$what file: $given", ["Put the file in the project and give its path"]) }
+    path
+}
+priv fn file_in(root: str, given: str) -> Option<str> needs { std.sys.Fs } {
+    let path = core.project.inside(root, given) catch { core.Refusal { .. } => return .None }
+    if core.disk.is_file(path) { .Some(path) } else { .None }
+}
+priv fn sum_of(path: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    ground.hash.sha256(std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) })
+}
+priv fn sum_now(path: str) -> Option<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let read = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(ground.hash.sha256(read))
+}
+
+priv fn need(v: Option<str>, name: str) -> str fails { core.Refusal } {
+    let .Some(text) = v else { fail core.invalid("Missing $name", ["mktg schedule add --input '{...}' --json"]) }
+    if ground.text.trim(text) == "" { fail core.invalid("Missing $name", []) }
+    core.say.refuse_control(text, name)?
+    text.clone()
+}
+priv fn empty(v: Option<str>) -> bool { v is .None || v == .Some("") }
+priv fn empty_none(v: Option<str>) -> Option<str> { if v is .Some(t) && ground.text.trim(t) != "" { .Some(t.clone()) } else { .None } }
+priv fn issue(id: str, rule: str, message: str) -> Issue { Issue { id: .Some(id.clone()), rule: rule.clone(), message: message.clone() } }

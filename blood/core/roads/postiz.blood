@@ -5,12 +5,13 @@ namespace core.postiz
 
 /// What a run knows after the first item. `lost`: why nobody can go. `is_over`: the rest would hear the same no.
 struct Work { door: core.postiz_client.Door, channels: Option<Vec<std.json.Value>>, lost: str, is_over: bool }
-struct No { why: str }
+/// `unsure`: Postiz may have it all the same.
+struct No { why: str, unsure: bool = false }
 
 pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { core.roads.Goes } {
     let service = core.roads.Service { id: "postiz", name: "Postiz", key: "POSTIZ_API_KEY", lost: "which posts Postiz has already" }
     let work = Work { door: core.postiz_client.ours(), channels: .None, lost: "", is_over: false }
-    r.over(service, tell, { i, _, mut book => one(r, i, mut work, mut book) catch { No { why } => core.roads.failed(i, why), core.postiz_plan.No { why } => core.roads.failed(i, why) } })
+    r.over(service, tell, { i, _, mut book => one(r, i, mut work, mut book) catch { No { why, unsure } => if unsure { core.roads.unsure(i, why) } else { core.roads.failed(i, why) }, core.postiz_plan.No { why } => core.roads.failed(i, why) } })
 }
 
 priv fn connected(mut w: Work) -> Vec<std.json.Value> needs { core.roads.Goes } fails { No } {
@@ -38,13 +39,21 @@ priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) ->
         let its = mark_of(r, item, plan, as_post)
         let .Some(e) = book.entry(its) else { continue }
         if e.cancelled_at is .Some(_) { continue }
-        if e.is_open() { fail No { why: "Unconfirmed: a previous run sent this item to Postiz at ${e.posted_at} but did not record Postiz's answer. Check Postiz for the ${if as_post { "post" } else { "draft" }} before re-sending; to send it again, remove entry $its from ${book.path()}." } }
-        if as_post != is_post { fail No { why: if as_post { other_time(e) } else { "Postiz has a draft with these words since ${e.posted_at}, and asking again would make a second one. Give that draft its time in Postiz, or use another campaign name. Nothing was sent." } } }
-        if is_post && plan.at != .Some(core.roads.NEXT) && e.publish_at != plan.at { fail No { why: other_time(e) } }
+        if e.is_open() { fail No { why: "Unconfirmed: a previous run sent this item to Postiz at ${e.posted_at} but did not record Postiz's answer. Check Postiz for the ${if as_post { "post" } else { "draft" }} before re-sending; to send it again, remove entry $its from ${book.path()}.", unsure: true } }
+        if as_post != is_post { fail No { unsure: as_post, why: if as_post { other_time(e) } else { "Postiz has a draft with these words since ${e.posted_at}, and asking again would make a second one. Give that draft its time in Postiz, or use another campaign name. Nothing was sent." } } }
+        if is_post && plan.at != .Some(core.roads.NEXT) && e.publish_at != plan.at { fail No { why: other_time(e), unsure: true } }
         return core.roads.went_before(i, if r.confirm { "already-sent (sent-marker hit)" } else { "[dry-run] already-sent (sent-marker hit); would skip" })
     }
 
     let (paths, urls) = core.postiz_plan.media(item)
+    if plan.has_short() {
+        for f in paths { if core.rights.no_short(core.project.resolve(r.root, f), f) is .Some(why) { fail No { why: "$why Nothing was sent." } } }
+        if !urls.is_empty() { fail No { why: "mktg cannot see on the web if ${urls[0]} is a Short. Attach the file itself. Nothing was sent." } }
+    }
+    let brought = paths.clone()
+    for url in urls { brought.push(url.clone()) }
+    for url in plan.web() { brought.push(url.clone()) }
+    for f in brought { if core.rights.problem(r.root, f, plan.places(), item.content) is .Some(why) { fail No { why: "$why Nothing was sent." } } }
     if !r.confirm {
         let n = paths.len() + urls.len()
         let files = if n == 0 { "" } else { " with $n media upload(s)" }
@@ -78,14 +87,14 @@ priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) ->
         // A 5xx may have left a draft behind. One more draft goes out to nobody, so it is asked for again.
         if !no.is_sure() && (is_post || no.kind != .Broken) {
             let odd = "Postiz answered HTTP ${no.status} with a body that is not JSON, so the $what is not confirmed"
-            if no.status >= 200 && no.status < 300 { fail No { why: if is_post { unsure("$odd.", book) } else { "$odd; check Postiz before re-sending. ${recorded(book)}" } } }
-            fail No { why: unsure("Postiz gave no clear answer (${no.words()}) The $what is not confirmed.", book) }
+            if no.status >= 200 && no.status < 300 { fail No { unsure: true, why: if is_post { unsure("$odd.", book) } else { "$odd; check Postiz before re-sending. ${recorded(book)}" } } }
+            fail No { why: unsure("Postiz gave no clear answer (${no.words()}) The $what is not confirmed.", book), unsure: true }
         }
         let note = try { drop_or_back(mut book, mark, before)?; "" } catch { err => " The pending entry could not be removed from ${book.path()} (${core.project.reason(err)}); a re-run will report this item unconfirmed." }
         fail No { why: "${if !is_post { no.words() } else if no.kind == .Refused { "Postiz refused it (HTTP ${no.status}): ${no.said}. Nothing was sent." } else { "${no.words()} Nothing was sent." }}$note" }
     } }
     let ids: Vec<str> = [core.shape.said(row, "postId") for row in core.shape.items(answer) if core.postiz_posts.is_id(core.shape.said(row, "postId"))]
-    if is_post && ids.len() < plan.channels.len() { fail No { why: unsure("Postiz answered without the id of the post. The post is not confirmed.", book) } }
+    if is_post && ids.len() < plan.channels.len() { fail No { why: unsure("Postiz answered without the id of the post. The post is not confirmed.", book), unsure: true } }
 
     let done: core.book.Entry = .{ posted_at: core.now(), ..entry }
     let kept = if is_post { core.book.Entry { remote_ids: .Some(ids.clone()), channels: .Some(plan.ids()), ..done } } else { done }
@@ -94,7 +103,7 @@ priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) ->
     }
     if !is_post { return core.roads.Told { item: i, status: .DraftExternal, detail: "draft on postiz → ${std.text.join(plan.providers(), ", ")}$note" } }
     let (status, says) = became(plan, ids, date, mut w.door)
-    core.roads.Told { item: i, status, detail: "$says$note", post_type: if status == .DraftExternal { .None } else { .Some(if plan.at == .Some("now") { "now" } else { "schedule" }) }, remote_id: .Some(ids[0].clone()) }
+    core.roads.Told { item: i, status, detail: "$says$note", post_type: if status == .DraftExternal { .None } else { .Some(if plan.at == .Some("now") { "now" } else { "schedule" }) }, remote_id: .Some(ids[0].clone()), may_be_there: if status == .Failed { .Some(true) } else { .None } }
 }
 
 /// A draft and a post that goes out are two different things to send.

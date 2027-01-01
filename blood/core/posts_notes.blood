@@ -73,6 +73,7 @@ priv fn say(platform: str, name: str, v: std.json.Value) -> Vec<str> needs { cor
         "notify_subscribers" => either(v, "Subscribers are told", "Subscribers are not told")
         "ping_everyone" => either(v, "Everyone in the channel is pinged", "Nobody is pinged")
         "silent" => either(v, "Arrives without a sound", "Arrives with a sound")
+        "short" => either(v, "A Short", "Not a Short")
         "share_to_feed" => either(v, "Also in the feed", "Only under Reels")
         // The words, and what is around them.
         "thread" => if v is .List { .. } { numbered(v, "Post", 2, ":") } else { ["In the thread ${plain(v)}"] }

@@ -11,15 +11,29 @@ const KATAKANA: str = r"[\p{Katakana}ー]"
 pub fn on_its_own(words: str) -> str { on_its_own_among(words, r"[\p{L}\p{N}]") }
 /// `letter`: what a word goes on with.
 pub fn on_its_own_among(words: str, letter: str) -> str {
+    let (begins, ends) = edges(letter)
+    "$begins(?:$words)$ends"
+}
+priv fn edges(letter: str) -> (str, str) {
     // They stand right beside a word in other letters, such as the endings of Korean.
     let beside = "[$UNSPACED${HANGUL}ー]"
     let spaced = "(?!$beside)$letter"
     let begins = "(?:(?<!$spaced)|(?=$beside))(?!(?<=$KATAKANA)$KATAKANA|(?<=$HANGUL)$HANGUL)"
     let ends = "(?:(?!$spaced)|(?<=$beside))(?!(?<=$KATAKANA)$KATAKANA)"
-    "$begins(?:$words)$ends"
+    (begins, ends)
 }
 
 /// Finds a word or a name on its own, in small letters or capitals.
 pub fn finder(word: str) -> ground.rx.Pattern { ground.rx.of(on_its_own(literally(word)), "iu") }
 /// The words as a pattern that finds these letters and no others.
 pub fn literally(words: str) -> str { ground.rx.of(r"[.*+?^${}()|[\]\\]", "g").replace_all(words, { f => "\\${f.text(words, 0)}" }) }
+
+/// Finds words that may begin or end with a sign: "$5" is in "US$5" and not in "$50" or "$5.50", "Music:" is in "Music:Foo".
+pub fn phrase(words: str) -> ground.rx.Pattern {
+    let (begins, ends) = edges(r"[\p{L}\p{N}]")
+    let first = if ground.rx.of(r"^[\p{L}\p{N}]", "u").test(words) { begins } else { "" }
+    let last = if ground.rx.of(r"[\p{L}\p{N}]$", "u").test(words) { ends } else { "" }
+    let before = if ground.rx.of(r"^\d", "").test(words) { r"(?<!\d[.,])" } else { "" }
+    let after = if ground.rx.of(r"\d$", "").test(words) { r"(?![.,]\d)" } else { "" }
+    ground.rx.of("$before$first(?:${literally(words)})$last$after", "giu")
+}

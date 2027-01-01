@@ -49,9 +49,12 @@ priv fn Judge.is_agreed(j: Judge, line: str) -> bool {
     claimed.len() > 0 && claimed.view_of().all({ n => proven.view_of().any({ p => p == n }) })
 }
 
-pub fn Judge.look(j: Judge, file: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } {
+pub fn Judge.look(j: Judge, file: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } { j.judged(file, text, false) }
+/// Words that belong to a post, such as those of its picture. What every post has to say may stand in the post itself.
+pub fn Judge.look_at_part(j: Judge, file: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } { j.judged(file, text, true) }
+priv fn Judge.judged(j: Judge, file: str, text: str, part: bool) -> Judged needs { core.Stock, ground.text.Icu } {
     let out = Judged {}
-    for issue in j.rules.check(file, text, j.forbidden, .{ strict: true }) {
+    for issue in j.rules.check(file, text, j.forbidden, .{ strict: true, part }) {
         if issue.rule == .StockPhrase { out.stock.push(issue.message.clone()) }
         if issue.severity == .Error && issue.rule != .UnsupportedClaim { out.wrong.push("$file:${issue.line} ${issue.message}") }
     }
@@ -87,7 +90,8 @@ pub fn Growth.check_finished(g: Growth, root: str, files: [str], proof: str) -> 
     }
     let claims: Vec<str> = [row[0].clone() for row in core.lint.blacklist(core.project.read_text(root, "brand/landscape.md")? ?? "")]
     let words: Vec<str> = if g.business is .Some(b) { b.never_say.clone() } else { [] }
-    let j = judge(proof, move core.lint.forbid(claims, words))
+    let base = core.lint.forbid(claims, words)
+    let j = judge(proof, move base.with_brand(core.brand_claims.read(root)?))
     let (wrong, said): (Vec<str>, Vec<str>) = ([], [])
     for file in files {
         if !core.readable.can_read(file) { continue }

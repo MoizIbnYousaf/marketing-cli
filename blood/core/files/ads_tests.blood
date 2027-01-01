@@ -32,6 +32,11 @@ test "a campaign keeps what a person wrote into it, and other words need their a
 
         for (headline, why) in [("All organic", "RULED_OUT_WORD"), ("Fresh \u{2014} daily", "EM_DASH_ERROR")] { assert code(try add(root, "spring", idea(headline), false)) == why }
         assert core.shape.list(need(root, "spring")?, "concepts").len() == 2
+        for (heading, phrase, why) in [("Banned", "morning", "BANNED_PHRASE"), ("Retired", "morning", "RETIRED_CLAIM"), ("Required", "Results not typical", "MISSING_REQUIRED")] {
+            ground.files.write_whole("$root/brand/claims.md", "## $heading\n| Phrase | Why | Say instead |\n|---|---|---|\n| $phrase | | |\n")?
+            assert code(try add(root, "spring", idea("Good morning"), false)) == why
+        }
+        std.sys.Fs.remove("$root/brand/claims.md")?
 
         ground.files.write_whole("$root/logo.svg", "<svg><!-- another --></svg>")?
         let errors = check(root, "spring", false)?.errors

@@ -24,19 +24,23 @@ Plan or revise a sequence for a real audience. Return usable posts and the state
 
 **Trigger:** "repurpose this", "atomize", "turn this article/podcast/video into social posts", "make posts out of this talk"
 
+When the source is a past post or clip, rank what already went out before you pick one: `mktg inventory import --file <export> --channel x --json`, then `mktg inventory link --media <folder> --json`, then `mktg inventory --channel x --rank-by bookmarks-per-impression --json`. A missing count stays unknown, and a file that `link` calls ambiguous stays unlinked: ask which one it is. Skip a clip whose `publishedOn` already names the destination.
+
 1. **Get the source:** Read the file, scrape the URL (`firecrawl_scrape` or page reader), or transcribe audio/video locally with `mktg transcribe <file or link> --json`. If unnamed, take the newest file in `marketing/content/` and say which.
 2. **Pick at most 2 active platforms:** From the request, `brand/audience.md`, or `mktg accounts --json`. An unattended account hurts more than it helps.
 3. **Extract 3 to 8 standalone items:** Pull concrete answers, sourced numbers, lessons from mistakes, sharp trade opinions, step-by-step workflows, or visualizable proof, noting the exact source location (paragraph or timestamp). Drop anything that fails the standalone test (never write hollow "read our article" teasers, never inflate/round source numbers, and never invent author experiences).
 4. **Match format and write native drafts:** Follow [references/platform-specs.md](references/platform-specs.md).
    - **LinkedIn:** Put the point in the first 2 lines before "more", use short paragraphs, and match personal vs company page voice (a company page has no "I").
    - **X / Twitter:** One clear thought per post; use a thread only when each part depends on the prior part and post 1 stands alone (no "a thread", no `1/9`, no hashtags; link in the last part or reply).
-   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this").
+   - **Reddit:** Disclose affiliation, answer completely in-post, share links only if asked, and never use engagement bait ("Agree?", "Tag a friend", "Save this"). Before a launch post, run `mktg community check <file> --to r/<community> --at <utc time> --json`.
    - **Hooks:** Write the first line last from a concrete true detail; vary openings across the batch and avoid generic openers ("Most people get this wrong", "Unpopular opinion").
-5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
+5. **Save and lint:** Save platform files under `marketing/social/<source-slug>/<platform>-posts.md` with YAML frontmatter (`platform`, `type`, `source`, `from`, `picture`, `letters`, `status: draft`). Run `mktg lint copy <file> --json` (keep source location citations during review, strip HTML comment notes before publishing). When `brand/claims.md` is there, that lint also refuses banned phrases, retired claims, and missing required wording. For a cover or a film, run `mktg lint media <file> --json` so on-screen text is checked too. Present strongest-first with pacing (1 to 2 posts/week per source) and wait for approval before scheduling.
 
 ## 1. Reconcile the calendar
 
-**Trigger:** "plan the posts for this week", "plan these posts"
+**Trigger:** "plan the posts for this week", "plan these posts", "what is scheduled"
+
+Keep one ledger for every platform: `mktg schedule list --json`. Add a planned row with `mktg schedule add --dry-run --json` first. Mark a row `scheduled` only with the external id the platform or service gave. Mark it `published` only with the permalink, and `sent` when the place gives none. A blocked upload stays `planned` or `held`. After a banned tagline or new pricing copy, run `mktg schedule recheck --json` and fix every unpublished row it lists.
 
 For a revision, read the live campaign before drafting. Match each provider ID to its exact profile, status, local time, thread parts and attachment IDs. Check the whole date range, including already published posts. Preserve the original snapshot separately. A local calendar might describe a proposal, a different account or a previous set of times.
 
@@ -61,6 +65,13 @@ Run `mktg lint campaign marketing/calendar.json --json` on the batch. Check the 
 
 Match each visual to its post. Open original assets first. A new video needs its own opening, action, payoff and sound plan. Label excerpts and staged demonstrations accurately. Use authentic product UI and check privacy, rights and what ships with the product. Keep personal wallpapers or custom settings distinct from default assets. Preserve a good attachment when the copy alone needs changing.
 
+Before a post with a picture or a video goes out, record its clearance and check it:
+```bash
+mktg rights add <file> --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram"],"clearedBy":"<who>"}' --dry-run --json
+mktg rights check <file> --platform instagram --caption "<the caption>" --json
+```
+Put every credit `check` names into the caption. A hold, a missing record, or a place the file is not cleared for stops `mktg publish` and the outbox. Without `marketing/assets/rights.json` they only warn.
+
 For an effects-only export, use `mktg media encode input.mov social.mp4 --audio-file effects.wav --dry-run --json`, then encode and check with `mktg media check social.mp4 --require-audio --json`. Inspect action frames and listen to the export. Report automated playback separately from visual inspection.
 
 ## 5. Apply only authorized changes
@@ -81,7 +92,7 @@ When nothing is connected, offer the first: it needs no other company.
 
 `mktg publish --adapter direct` posts to LinkedIn, X, Threads, Instagram, YouTube, Bluesky, Mastodon, Discord, Slack and Telegram with the person's own accounts. LinkedIn, X, Threads and Instagram go through their own hands: the page opens, and they press Post. On a VM or inside Rex when driving a visible signed-in browser tab directly, follow `cmo` (`rules/terminal-browser.md` and `rules/studio-posts.md`) to keep `terminal-browser` upgraded, set up its skill, ask the user to log in, and reserve the outbox entry once before publishing.
 
-1. Read `mktg accounts --json`: `accounts` is what they connected, and each platform's `takes` and `options` say what a post there may hold. Connect a place when a post first needs it: `mktg accounts connect <place> --post <id> --json`, then say `next.say` and run `next.command`. Never ask for a password or key.
+1. Read `mktg accounts --json`: `accounts` is what they connected, and each platform's `takes` and `options` say what a post there may hold. Before a post or a schedule, run `mktg accounts ready <place> --json` and follow `can` and `why`. Limits and sources: `mktg accounts limits <place> --json`. Connect a place when a post first needs it: `mktg accounts connect <place> --post <id> --json`, then say `next.say` and run `next.command`. Never ask for a password or key.
 2. Name the platforms in `metadata.platforms` and the approved time in `metadata.publish_at` (`now`, or a time with its zone). It is required: this route keeps no drafts, so leave a post out until its time is approved.
 3. Preview with `mktg publish --adapter direct --dry-run --input '<manifest>' --json`, then use `--confirm`. It answers `NEEDS_YES` with all that would leave: show it, and run `error.yes.command` with their name and their own words. A post for later waits in the outbox and leaves only while this computer is awake, with Studio open or the timer on. `mktg outbox timer on` asks them for the timer.
 4. Read `mktg outbox --json` after a post was due, and tell them about everything in `needsYou`. `mktg outbox cancel <id> --confirm` keeps a waiting post from going out.

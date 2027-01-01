@@ -19,7 +19,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 | 3 | `positioning-angles` | `brand/positioning.md` | Yes |
 | 4 | `creative` -> `brand-kit-playground` (+ optional `higgsfield-generate`) | `brand/creative-kit.md` + HTML preview | Visual |
 | 5 | `seo-content` (keyword plan + x2-3 articles) -> `social-campaign` (atomize) | `keyword-plan.md`, `marketing/content/*`, `marketing/social/*` | Per article |
-| 6 | `startup-launcher` (launch plan + directory submissions) | `marketing/launch/plan.md`, launch tracker | Yes |
+| 6 | `startup-launcher` (launch plan + directory submissions). For Reddit or Show HN, `mktg community list` then `mktg community check` | `marketing/launch/plan.md`, launch tracker | Yes |
 | 7 | `ads` (optional paid) + `social-campaign` (X and the other networks) | Campaign plan + drafts | Yes |
 | 8 | `mktg brand append-learning` | `brand/learnings.md` | - |
 **Stop:** Launch drafts staged, tracking wired (`conversion-tracking`), learnings logged.
@@ -65,7 +65,7 @@ When a request is strategic or ambiguous, run the **B2B Archetype Check** first 
 **Trigger:** "make a video", "product demo video", "turn slides into video", "video strategy". Led by `video-content`.
 | Ask shape | Chain |
 |---|---|
-| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability`) |
+| Product demo / footage edit / slides-to-video | `video-content` (`mktg media encode|loudnorm|sample|readability|repurpose`) |
 | Programmatic React / Remotion film | `remotion-video` (plus `video-content` post-process check) |
 | AI video / UGC / branded ad with avatar | `higgsfield-generate` (paid account; no AI-video fallback) |
 | HTML pitch deck / presentation | `frontend-slides` |

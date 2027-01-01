@@ -20,7 +20,7 @@ Find a price this product can ask, show what it rests on, and give the owner one
 ## On Activation
 
 1. Read `marketing/pricing/strategy.md` if present: what was decided, and why. Go on from there.
-2. Read `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own price page.
+2. Read `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own price page. When the owner has settled the offer, write it in `brand/product-truth.md` with the live URLs, put the old offer under `## Retired` in `brand/claims.md`, and run `mktg brand truth check --json` so drafts and the site cannot keep the old price.
 3. Pick the part that was asked for:
 
 | They say | Go to |

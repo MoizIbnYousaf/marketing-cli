@@ -14,6 +14,7 @@ depends-on: []
 allowed-tools:
   - Bash(mktg status *)
   - Bash(mktg media *)
+  - Bash(mktg rights *)
   - Bash(mktg transcribe *)
   - Bash(mktg show *)
   - Bash(mktg studio *)
@@ -25,7 +26,7 @@ allowed-tools:
 
 # Video from recordings, slides and footage
 
-You turn material that exists into a video that can go out, and you check the finished file rather than your plan for it. ffmpeg does the cutting and `mktg media` the delivery, on this computer and for free.
+You turn material that exists into a video that can go out, and you check the finished file rather than your plan for it. ffmpeg cuts; `mktg media` delivers, here and for free.
 
 | What there is | Go to |
 |---|---|
@@ -36,7 +37,7 @@ You turn material that exists into a video that can go out, and you check the fi
 | Only an idea, or text and numbers that have to move | `remotion-video` |
 | Slides to present, and no video | `frontend-slides` |
 
-Needs `ffmpeg`. If `mktg doctor` says it is missing, give the person the install line it prints and stop there. Everything you make goes to `marketing/video/<name>/` (keep intermediate cuts, previews and frame samples under `marketing/video/<name>/.scratch/` so Made for you shows only the finished video). Never write over the original.
+Needs `ffmpeg`. If `mktg doctor` says it is missing, give the install line it prints and stop. Everything you make goes to `marketing/video/<name>/` (keep cuts, previews and samples under `marketing/video/<name>/.scratch/` so Made for you shows only the finished video). Never write over the original.
 
 ## Clips from a long recording
 
@@ -90,9 +91,11 @@ mktg media check final.mp4 --platform vertical --require-audio --json           
 
 `encode` writes a new file with the size, colors and loudness the platforms take. It does not crop: a wide video stays wide under `--preset vertical`.
 
+**Several places:** [references/repurpose.md](references/repurpose.md). Nothing is posted.
+
 A steady noise behind a voice, such as a fan or a hiss, goes before `encode`: `ffmpeg -i in.mp4 -af "highpass=f=80,afftdn=nr=20:nf=-35" -c:v copy quieter.mp4`. Play both: noise that is still there wants `nf=-25`, a voice that sounds under water wants `nr=10`. Music and other voices stay.
 
-Look at the frames, then go through "Look at the message first" in [references/edit-and-qa.md](references/edit-and-qa.md). A file that passes `check` can still say the wrong thing.
+Look at the frames, then "Look at the message first" in [references/edit-and-qa.md](references/edit-and-qa.md). A file that passes `check` can still say the wrong thing.
 
 ## Hand over
 

@@ -1,0 +1,288 @@
+{
+  "lastVerified": "2026-12-31",
+  "places": [
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "facts": [
+        {
+          "id": "youtube.daily-uploads",
+          "topic": "upload-cap",
+          "say": "YouTube limits how many videos a channel can upload in a 24-hour period across desktop, mobile, and the YouTube API. The number is not published. It may vary by country or region and by channel history. After the limit, wait 24 hours.",
+          "count": null,
+          "windowHours": 24,
+          "surfaces": ["studio", "app", "api", "mktg"],
+          "kinds": ["video", "short"],
+          "supported": null,
+          "sources": [
+            "https://support.google.com/youtube/answer/10383400",
+            "https://support.google.com/youtube/answer/9890437"
+          ]
+        },
+        {
+          "id": "youtube.verification",
+          "topic": "verification",
+          "say": "Phone verification unlocks intermediate features. Daily limits still apply to uploads of videos and Shorts. Advanced features, including higher daily upload limits, need channel history or ID or video verification. If the account already has advanced features, wait 24 hours. Phone verification alone does not prove the advanced daily limit.",
+          "count": null,
+          "windowHours": 24,
+          "surfaces": ["studio", "app", "api"],
+          "kinds": ["video", "short"],
+          "supported": null,
+          "sources": [
+            "https://support.google.com/youtube/answer/9890437",
+            "https://support.google.com/youtube/answer/9891124"
+          ]
+        },
+        {
+          "id": "youtube.api-insert",
+          "topic": "rate-limit",
+          "say": "videos.insert has its own quota bucket: 1 unit per call, with a default of 100 uploads per day and 100 per minute per Google Cloud project. Daily quotas reset at midnight Pacific Time. This project quota is separate from the channel's own 24-hour upload cap.",
+          "count": 100,
+          "windowHours": 24,
+          "surfaces": ["api", "mktg"],
+          "kinds": ["video", "short"],
+          "supported": null,
+          "sources": [
+            "https://developers.google.com/youtube/v3/docs/videos/insert",
+            "https://developers.google.com/youtube/v3/determine_quota_cost"
+          ]
+        },
+        {
+          "id": "youtube.title",
+          "topic": "caption",
+          "say": "A title takes at most 100 characters. A description takes at most 5,000 characters in the video resource, and YouTube returns an error above 5,000 bytes. Neither may contain < or >.",
+          "count": 100,
+          "windowHours": null,
+          "surfaces": ["studio", "app", "api", "mktg"],
+          "kinds": ["video", "short"],
+          "supported": null,
+          "sources": [
+            "https://developers.google.com/youtube/v3/docs/videos",
+            "https://developers.google.com/youtube/terms/required-minimum-functionality"
+          ]
+        },
+        {
+          "id": "youtube.shorts-length",
+          "topic": "media",
+          "say": "A Short can be up to three minutes, with a square or vertical aspect ratio. A Short over one minute with any active copyright claim, also a manual one, is blocked.",
+          "count": 3,
+          "windowHours": null,
+          "surfaces": ["studio", "app", "api"],
+          "kinds": ["short"],
+          "supported": null,
+          "sources": ["https://support.google.com/youtube/answer/15424877"]
+        },
+        {
+          "id": "youtube.mktg-schedule",
+          "topic": "schedule",
+          "say": "This computer can hold a connected YouTube upload in the outbox and send it at the chosen time. The channel daily cap still applies when it is sent.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["video", "short"],
+          "supported": true,
+          "sources": ["https://support.google.com/youtube/answer/10383400"]
+        }
+      ]
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "facts": [
+        {
+          "id": "instagram.caption",
+          "topic": "caption",
+          "say": "Through the API a caption takes at most 2,200 characters, 30 hashtags, and 20 @ tags.",
+          "count": 2200,
+          "windowHours": null,
+          "surfaces": ["api", "mktg"],
+          "kinds": ["post", "reel"],
+          "supported": null,
+          "sources": ["https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media"]
+        },
+        {
+          "id": "instagram.app-schedule",
+          "topic": "schedule",
+          "say": "A public account can schedule reels, photos, and carousels from the Instagram app: up to 25 posts a day, up to 30 days ahead.",
+          "count": 25,
+          "windowHours": null,
+          "surfaces": ["app"],
+          "kinds": ["post", "reel"],
+          "supported": true,
+          "asks": "a public account",
+          "sources": [
+            "https://help.instagram.com/439971288310029/",
+            "https://help.instagram.com/1043402509628629/"
+          ]
+        },
+        {
+          "id": "instagram.web-schedule",
+          "topic": "schedule",
+          "say": "Instagram's scheduling help describes the Instagram app. The computer steps for a reel end at Share, with no date to set. instagram.com on the web is not a documented scheduler.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["web"],
+          "kinds": ["post", "reel"],
+          "supported": false,
+          "sources": [
+            "https://help.instagram.com/439971288310029/",
+            "https://help.instagram.com/270963803047681/"
+          ]
+        },
+        {
+          "id": "instagram.api-publish",
+          "topic": "rate-limit",
+          "say": "Official Meta pages disagree on the API publish cap. The Content Publishing guide says 100 API-published posts in a 24-hour moving period. The media_publish reference and the content_publishing_limit example say 50. Carousels count as one post. Ask GET /<IG_ID>/content_publishing_limit for the live quota.",
+          "count": 50,
+          "windowHours": 24,
+          "surfaces": ["api", "mktg"],
+          "kinds": ["post", "reel"],
+          "supported": null,
+          "sources": [
+            "https://developers.facebook.com/docs/instagram-platform/content-publishing",
+            "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media_publish",
+            "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit"
+          ]
+        },
+        {
+          "id": "instagram.api-schedule",
+          "topic": "schedule",
+          "say": "The Content Publishing guide tells apps that schedule posts to enforce the publishing rate limit themselves. The documented publish path creates a container and then publishes it. Native delayed publish is not a documented public parameter.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["api"],
+          "kinds": ["post", "reel"],
+          "supported": false,
+          "sources": ["https://developers.facebook.com/docs/instagram-platform/content-publishing"]
+        },
+        {
+          "id": "instagram.mktg-schedule",
+          "topic": "schedule",
+          "say": "This computer can hold a connected Instagram post in the outbox and publish it at the chosen time. The API publishing limit still applies when it is sent.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["post", "reel"],
+          "supported": true,
+          "sources": ["https://developers.facebook.com/docs/instagram-platform/content-publishing"]
+        }
+      ]
+    },
+    {
+      "id": "tiktok",
+      "name": "TikTok",
+      "facts": [
+        {
+          "id": "tiktok.studio-schedule",
+          "topic": "schedule",
+          "say": "TikTok Studio can upload, schedule, and edit posts, in the app and in a web browser at tiktok.com/tiktokstudio. Which tools are there differs between the app and the web. Check the upload screen for the schedule control.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["studio", "web", "app"],
+          "kinds": ["video"],
+          "supported": true,
+          "sources": ["https://support.tiktok.com/en/using-tiktok/creating-videos/creator-tools-on-tiktok"]
+        },
+        {
+          "id": "tiktok.studio-upload",
+          "topic": "media",
+          "say": "A video uploaded in TikTok Studio on the web must be MP4 or WebM, 720x1280 or higher, up to 30 minutes, and under 10 GB. TikTok's Creator Academy names 60 minutes, and the size could not be read on the page.",
+          "count": 30,
+          "windowHours": null,
+          "surfaces": ["studio", "web"],
+          "kinds": ["video"],
+          "supported": null,
+          "verified": false,
+          "sources": [
+            "https://support.tiktok.com/en/using-tiktok/creating-videos/creator-tools-on-tiktok",
+            "https://www.tiktok.com/creator-academy/article/power-of-tiktok-studio-web"
+          ]
+        },
+        {
+          "id": "tiktok.mktg",
+          "topic": "schedule",
+          "say": "This computer does not post to TikTok by itself. The person uploads in TikTok Studio, where scheduling is a Studio feature.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["video"],
+          "supported": false,
+          "sources": ["https://support.tiktok.com/en/using-tiktok/creating-videos/creator-tools-on-tiktok"]
+        }
+      ]
+    },
+    {
+      "id": "x",
+      "name": "X",
+      "facts": [
+        {
+          "id": "x.letters",
+          "topic": "caption",
+          "say": "A standard post takes 280 characters. Most Latin letters count as 1, emoji and CJK as 2, and every URL as 23.",
+          "count": 280,
+          "windowHours": null,
+          "surfaces": ["web", "app", "api", "mktg"],
+          "kinds": ["post"],
+          "supported": null,
+          "sources": ["https://docs.x.com/fundamentals/counting-characters"]
+        },
+        {
+          "id": "x.write-limit",
+          "topic": "rate-limit",
+          "say": "The X API rate-limit table gives POST /2/tweets 100 requests per 15 minutes per user and 10,000 per 24 hours per app. Other X pages have named 200 per 15 minutes and 300 posts and reposts per 3 hours. The x-rate-limit headers on the response are the live budget. A 429 waits until the window resets.",
+          "count": 100,
+          "windowHours": null,
+          "surfaces": ["api", "mktg"],
+          "kinds": ["post"],
+          "supported": null,
+          "sources": [
+            "https://docs.x.com/x-api/fundamentals/rate-limits",
+            "https://docs.x.com/x-api/posts/manage-tweets/integrate"
+          ]
+        },
+        {
+          "id": "x.mktg-schedule",
+          "topic": "schedule",
+          "say": "This computer can hold a connected X post in the outbox and send it at the chosen time. The write still counts against the API limits when it is sent.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["post"],
+          "supported": true,
+          "sources": ["https://docs.x.com/x-api/fundamentals/rate-limits"]
+        }
+      ]
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "facts": [
+        {
+          "id": "reddit.eligibility",
+          "topic": "gate",
+          "say": "A community can refuse a post until the account meets its own bars: account age, karma, and a verified email. Reddit does not publish those numbers. The Poster Eligibility Guide shows which criteria the account meets, without the thresholds.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["web", "app"],
+          "kinds": ["post"],
+          "supported": null,
+          "sources": [
+            "https://support.reddithelp.com/hc/en-us/articles/33702751586836-Poster-Eligibility-Guide-Post-Check",
+            "https://support.reddithelp.com/hc/en-us/articles/204511829-What-is-karma"
+          ]
+        },
+        {
+          "id": "reddit.mktg",
+          "topic": "schedule",
+          "say": "This computer does not post to Reddit by itself. The person posts in the community, after reading its rules.",
+          "count": null,
+          "windowHours": null,
+          "surfaces": ["mktg"],
+          "kinds": ["post"],
+          "supported": false,
+          "sources": ["https://support.reddithelp.com/hc/en-us/articles/33702751586836-Poster-Eligibility-Guide-Post-Check"]
+        }
+      ]
+    }
+  ]
+}

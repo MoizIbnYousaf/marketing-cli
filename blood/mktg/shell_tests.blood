@@ -11,7 +11,7 @@ layer std.sys.Dns.Cut: std.sys.Dns {
 
 bundle Machine = {
     core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.p256.Security, ground.programs.Family, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, ground.names.Cut, server.table.Inside,
-    std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks
+    std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, core.limits.Data
 }
 struct Said { v: std.json.Value, exit: u8 }
 fn Said.code(s: Said) -> str { core.shape.said(core.shape.child(s.v, "error"), "code") }
@@ -62,11 +62,12 @@ test "each command says what it lacks, with an exit code and a call that works" 
         for f in ["note.md", "film.mp4", "marketing/page.html"] { ground.files.write_whole("${tmp.path()}/shop/$f", "Fresh every Monday.")? }
         let lines: [([str], str, u8)] = [
             (["show"], "INVALID_ARGS", 2), (["show", "note.md"], "INVALID_ARGS", 2), (["show", "none.html", "--as", "codex"], "NOT_FOUND", 1), (["show", "note.md", "--as", "codex"], "STUDIO_NOT_OPEN", 3), (["show", "note.md", "--loud"], "UNKNOWN_FLAG", 2)
-            (["ad"], "INVALID_ARGS", 2), (["ad", "init", "../x"], "INVALID_ARGS", 2), (["ad", "check", "none"], "NOT_FOUND", 1), (["lint", "copy"], "INVALID_ARGS", 2), (["lint", "copy", "../../etc/hosts"], "INVALID_ARGS", 2)
+            (["ad"], "INVALID_ARGS", 2), (["ad", "init", "../x"], "INVALID_ARGS", 2), (["ad", "check", "none"], "NOT_FOUND", 1), (["lint", "copy"], "INVALID_ARGS", 2), (["lint", "copy", "../../etc/hosts"], "INVALID_ARGS", 2), (["lint", "media"], "INVALID_ARGS", 2)
             (["media", "probe"], "INVALID_ARGS", 2), (["media", "probe", "none.mp4"], "NOT_FOUND", 1), (["transcribe"], "INVALID_ARGS", 2), (["transcribe", "http://localhost/a"], "INVALID_ARGS", 2), (["voice", "say"], "INVALID_ARGS", 2)
             (["setup", "--host", "emacs"], "INVALID_HOST", 2), (["setup", "now"], "INVALID_ARGS", 2), (["setup", "--dryrun"], "UNKNOWN_FLAG", 2), (["init", "--host", "emacs"], "INVALID_ARGS", 2), (["init", "{ half"], "INVALID_ARGS", 2), (["init", "{}", "two"], "INVALID_ARGS", 2), (["init", "--from", "--yes"], "INVALID_ARGS", 2)
             (["doctor", "it"], "INVALID_ARGS", 2), (["doctor", "--host", "x"], "INVALID_ARGS", 2), (["cleanup", "all"], "INVALID_ARGS", 2), (["cleanup", "--uninstall", "--host", "x"], "INVALID_ARGS", 2), (["update", "me"], "INVALID_ARGS", 2), (["update", "--check"], "REGISTRY_UNREACHABLE", 5), (["update", "--upgrade"], "REGISTRY_UNREACHABLE", 5)
             (["compete", "look"], "INVALID_ARGS", 2), (["compete", "watch"], "INVALID_ARGS", 2), (["compete", "watch", "http://127.0.0.1:4870"], "INVALID_ARGS", 2), (["compete", "watch", "https://user@"], "INVALID_ARGS", 2), (["compete", "diff", "https://harbor.example"], "NETWORK_ERROR", 5)
+            (["brand", "truth"], "NOT_FOUND", 1), (["brand", "truth", "check"], "NOT_FOUND", 1), (["brand", "truth", "sync"], "INVALID_ARGS", 2)
             (["catalog"], "INVALID_ARGS", 2), (["catalog", "info"], "INVALID_ARGS", 2), (["catalog", "add", "../x", "--input", "{}"], "INVALID_ARGS", 2), (["catalog", "sell"], "INVALID_ARGS", 2), (["index", "query"], "INVALID_ARGS", 2), (["index", "query", "rye", "--type", "bread"], "INVALID_ARGS", 2)
             (["index", "status", "now"], "INVALID_ARGS", 2), (["cleanup", "--confirm"], "MISSING_DEPENDENCY", 3), (["update", "--host", "cline"], "MISSING_DEPENDENCY", 3), (["doctor"], "MISSING_DEPENDENCY", 3), (["release"], "NOT_FOUND", 1), (["ship-check"], "MISSING_DEPENDENCY", 3), (["verify"], "MISSING_DEPENDENCY", 3), (["verify", "--parallel", "99"], "INVALID_ARGS", 2), (["verify", "--capture", "../out"], "INVALID_ARGS", 2), (["ship-check", "--fresh", "maybe"], "INVALID_ARGS", 2)
         ]
@@ -265,7 +266,7 @@ test "mktg studio honors --port, keeps --dry-run clean on TTY vs JSON, and bare 
             }
             // Bare interactive `mktg setup` with Rex present mentions `mktg setup-rex` and never says "Nothing written."
             ground.files.make_folder("$at/home/.config/rex", 0o777)?
-            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.17.1\"}]}}")?
+            ground.files.write_whole("$at/home/.claude/plugins/installed_plugins.json", "{\"version\":2,\"plugins\":{\"marketing-cli@marketing-cli\":[{\"scope\":\"user\",\"installPath\":\"$at/home/.claude/plugins/cache/mktg\",\"version\":\"0.18.0\"}]}}")?
             ground.files.write_whole("$at/home/.claude/settings.json", r#"{"enabledPlugins":{"marketing-cli@marketing-cli":true}}"#)?
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("NO_COLOR", "1")])?) } {
                 provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {

@@ -1,9 +1,9 @@
 /// `mktg brand`: the brand files and what belongs to them. The rules are in [[core.brand]] and beside it.
 namespace mktg.brand
 
-const STEPS: [str; 13] = ["export", "import", "update", "freshness", "diff", "append-learning", "claims", "evidence", "kit", "delete", "reset", "refs", "research"]
+const STEPS: [str; 14] = ["export", "import", "update", "freshness", "diff", "append-learning", "claims", "evidence", "kit", "delete", "reset", "refs", "research", "truth"]
 
-pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here } fails { core.Refusal } {
     let root = c.shared.cwd
     match c.words.get_cloned(0) ?? "" {
         "" => fail core.invalid("Missing subcommand", ["Valid: ${listed(STEPS)}", "Usage: mktg brand <subcommand> [args]"])
@@ -20,6 +20,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fail
         "reset" => reset(c, root)?
         "refs" => mktg.brand_refs.run(c, root)?
         "research" => mktg.brand_research.run(c, root)?
+        "truth" => truth(c, root)?
         sub => fail core.invalid("Unknown subcommand: brand $sub", ["mktg brand $s" for s in STEPS])
     }
 }
@@ -244,4 +245,30 @@ priv fn reset(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.f
     let (cleared, kept) = core.brand.remembered(root, c.has("--include-learnings"))?
     if !c.shared.dry { core.brand.forget(root, cleared)? }
     .{ json: std.json.encode(Reset { cleared, kept, dry_run: c.shared.dry, included_learnings: c.has("--include-learnings") }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shown { file: str, truth: core.truth.Truth }
+
+/// `mktg brand truth` shows the file. `mktg brand truth check` compares it with the live pages and the copy.
+priv fn truth(c: mktg.call.Call, root: str) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here } fails { core.Refusal } {
+    let step = c.words.get_cloned(1) ?? ""
+    if step == "" {
+        c.no_more_than(1)?
+        let t = core.truth.read(root)?
+        .{ json: std.json.encode(Shown { file: core.truth.FILE, truth: t }), help: ["mktg brand truth check --json"] }
+    } else if step == "check" {
+        c.no_more_than(2)?
+        let extra = c.names("--files")
+        let report = core.truth.check(root, mktg.place.home(), .{ dry: c.shared.dry, offline: c.has("--offline") }, extra)?
+        let strict = c.has("--strict") && !report.ok
+        .{
+            json: std.json.encode(report), display: if c.shared.json { .None } else { .Some(report.shown()) }
+            help: if report.ok { [] } else { ["Fix the live page or the copy, then run mktg brand truth check --json again"] }
+            exit: if strict { 4 } else { 0 }
+        }
+    } else {
+        fail core.invalid("Unknown truth step: $step", ["mktg brand truth --json", "mktg brand truth check --json"])
+    }
 }

@@ -441,7 +441,7 @@ def check_step_3_and_4_create_and_status(lab: ScratchRexLab) -> str:
     status = until(attached_status, "com.moiz.mktg.studio ready + stream_attached", timeout=lab.timeout)
     print(f"PASS [3/10] created {block_id} and attached full-pixel stream", flush=True)
 
-    assert status.get("version") == "0.17.1", f"unexpected version in status: {status}"
+    assert status.get("version") == "0.18.0", f"unexpected version in status: {status}"
     assert status.get("renderer") in ("metal", "cairo"), f"unexpected renderer in status: {status}"
     assert normalize_page(status.get("page")) == "review", f"expected page review, got: {status}"
     assert Path(str(status.get("project", ""))).resolve() == lab.project.resolve(), status
@@ -532,7 +532,7 @@ def check_step_6_drop(lab: ScratchRexLab, block_id: str) -> None:
 
     # Exercise Agent-Drives-Every-Pixel RPCs (screen, video, highlight, snapshot) on the live block.
     scr = lab.call_block(block_id, "screen", {})
-    assert isinstance(scr, dict) and scr.get("version") == "0.17.1", f"unexpected screen reply: {scr}"
+    assert isinstance(scr, dict) and scr.get("version") == "0.18.0", f"unexpected screen reply: {scr}"
     assert scr.get("renderer") in ("metal", "cairo"), scr
     assert isinstance(scr.get("counts"), dict) and isinstance(scr.get("video"), dict), scr
     vp = scr.get("viewport") or {}
@@ -683,7 +683,7 @@ def check_step_9_plugin_restart(lab: ScratchRexLab, block_id: str) -> None:
     assert normalize_page(restored.get("page")) == "calendar", f"page did not survive restart: {restored}"
     assert restored.get("theme") == "night", f"theme did not survive restart: {restored}"
     assert restored.get("sidebar") is False, f"sidebar did not survive restart: {restored}"
-    assert restored.get("version") == "0.17.1", restored
+    assert restored.get("version") == "0.18.0", restored
     assert restored.get("renderer") in ("metal", "cairo"), restored
 
     print("PASS [9/10] server.plugin_restart restored project/page/theme/sidebar cleanly", flush=True)

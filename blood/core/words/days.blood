@@ -45,6 +45,8 @@ pub fn zone(name: str) -> Option<Zone> needs { std.sys.Fs } {
     let .Some(env) = (try std.sys.EnvMap.from([("TZ", name.clone())])).ok() else { return .None }
     provide { std.sys.Env.Fixed(move env) } { if ground.dates.own_zone() is .Some(zone) { .Some(Zone { zone }) } else { .None } }
 }
+/// What a clock shows there, to the minute: 2027-01-04T15:00.
+pub fn Zone.clock(z: Zone, at: std.time.Timestamp) -> str { std.time.format_civil(z.zone.date_time_at(at), "%Y-%m-%dT%H:%M") }
 pub fn Zone.day(z: Zone, at: std.time.Timestamp) -> str { std.time.format_date(z.zone.date_time_at(at).date) }
 
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]

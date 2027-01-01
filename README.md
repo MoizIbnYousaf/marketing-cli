@@ -60,6 +60,16 @@ mktg scorecard --channel x --since 30d --json
 
 Suggested format names: `desktop-demo`, `before-after`, `tip`, `comparison`, `thread`, `meme`, `reply`. Any other short name is kept. A post with no tag is `untagged`.
 
+## Post inventory
+
+To reuse a past clip, import the account history, link the local files, then rank. A missing count stays unknown, never zero.
+
+```bash
+mktg inventory import --file marketing/posts.json --channel x --json
+mktg inventory link --media marketing/video --json
+mktg inventory --channel x --rank-by bookmarks-per-impression --json
+```
+
 Judge a format by watch time, completion and saves before likes. Unknown stays unknown, never 0. A format needs at least three counted posts before any verdict. One or two weak posts are not enough to retire it: keep it in the rotation and test more.
 
 | The CMO does it | Only you can |
@@ -417,7 +427,7 @@ The installer in this repository is the source of truth. If the copy at marketin
 curl -fsSL https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/install.sh | sh
 ```
 
-Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.17.1` to pin a version).
+Detects your OS and CPU, verifies `SHA256SUMS.txt` before extracting to `~/.local/share/marketing-cli`, links `mktg`, `mktg-studio`, and `studio` into `~/.local/bin`, warns if an older `mktg` shadows it on `PATH`, and runs `mktg update --plugins` (pass `--no-plugins` via `sh -s -- --no-plugins` to skip plugin wiring, `--with-browser` to install pinned `blood-browser`, or set `MKTG_VERSION=0.18.0` to pin a version).
 
 **Or via npm:**
 
@@ -485,7 +495,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/bin/mktg doctor --json
 ```
 
-The first line reports `0.17.1`.
+The first line reports `0.18.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
@@ -735,16 +745,19 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg notebook` | `look`, `write`, `answer`, `done` | The CMO's Notebook: how the marketing is going, the gaps that wait for a yes, and what each sentence rests on |
 | `mktg studio` | `do`, `read` | Open Marketing Studio in the browser: the screens and their API, on one port of this computer |
 | `mktg show` | - | Show the person a page, a picture or a video you made, inside the open Studio |
-| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` | Inspect, validate, encode, loudness-normalize, and sample video assets with ffprobe/ffmpeg |
+| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability`, `repurpose` | Inspect, validate, encode, loudness-normalize, sample, and repurpose video assets with ffprobe/ffmpeg |
+| `mktg rights` | `add`, `list`, `check` | Keep the clearance of each picture, film and sound by its hash, and refuse a post whose file is not cleared for that place |
 | `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Manage versioned HTML email templates under brand/email-templates/ and run static/visual/copy QA |
 | `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
 | `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave`, `doubt`, `sure` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), doubt tracking (doubt, sure), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
 | `mktg scorecard` | `tag`, `record`, `import` | Which post formats work: tag a post, record what it brought, and read median and mean by format. Unknown stays unknown. A format is judged only after three counted posts |
+| `mktg inventory` | `import`, `link`, `show` | Past posts and media with metrics, ranked for reuse. Unknown stays unknown |
 | `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |
 | `mktg lint` | `campaign`, `copy` | Check marketing copy, briefs, emails, ads and social calendars by fixed rules, without a model |
+| `mktg community` | `list`, `check` | Seeded Reddit and Hacker News launch rules, and a local check of one draft. Nothing is posted |
 | `mktg tool` | - | Run a small command for another marketing service, such as Google Search Console, Plausible, Dub or Resend |
 | `mktg teardown` | `like-yours`, `plan`, `run`, `save`, `build`, `propose` | Find brands like yours, take their marketing apart, see it on one canvas, and get what a plan needs |
 <!-- commands:end -->

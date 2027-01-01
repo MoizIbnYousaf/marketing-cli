@@ -126,6 +126,7 @@ pub fn mark_sent(home: str, id: str, url: Option<str>, dry: bool) -> Post needs 
 
 /// Opens a post for the person who sends it themselves. Nothing leaves this computer.
 pub fn open(home: str, id: str, dry: bool) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+    held(there(home, id)?)?
     let p = edited(home, id, dry, { mut p => match p.state {
         .Yours if p.browser_at is .Some(_) => .Some("The CMO already has this post in Terminal Browser. Check the existing tab and account first.")
         .Yours => { p.opened_at = .Some(core.now()); .None }
@@ -224,6 +225,7 @@ priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, s
 /// A single browser attempt. No account defaults, posting rules or sibling posts change.
 pub fn browser(home: str, id: str, project: str, dry: bool, tab: core.by_hand.Tab = .OpenNew) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
     if !dry && !ground.desktop.in_pane() { fail refused("Choose the Rex pane for Terminal Browser first. No post has moved.") }
+    held(there(home, id)?)?
     let (p, page) = reserve_browser(home, id, project, dry)?
     core.by_hand.for_cmo(p, page, dry, tab)
 }
@@ -375,6 +377,11 @@ pub fn take_down(home: str, id: str) -> Post needs { core.platforms.Platforms, g
     let after = m.change({ mut p => { p.state = .Cancelled; p.detail = .Some("Taken off $name again.") } }) catch { r => fail refused("It is off $name now, and this computer could not write that down: ${r.message}") }
     if told.renewed is .Some(new) { core.accounts.keep(home, new)? }
     after
+}
+
+/// A file that is not cleared, or is on hold, does not go in front of the person either.
+priv fn held(p: Post) needs { std.sys.Fs } fails { core.Refusal } {
+    if core.rights.problem_of(p.project, p.platform, p.draft) is .Some(why) { fail refused(why) }
 }
 
 /// What people did with a post that is out, as far as the platform says.

@@ -1,6 +1,8 @@
 # What each place takes, and what people there expect
 
-The limits change. `mktg accounts --json` has the ones that hold for sending from this computer, and the page where you post has the last word.
+The limits change. `mktg accounts --json` has the ones that hold for sending from this computer. `mktg accounts limits --json` has the sourced upload, schedule, caption, and rate facts, each with its official page and a last-verified day. `mktg accounts ready <place> --json` answers whether this place can take the post now. The page where you post has the last word.
+
+A YouTube channel has a daily upload cap across Studio, the app, and the API. YouTube does not publish the number. Phone verification does not by itself lift it. After the cap, wait 24 hours. Instagram schedules Reels in the app, and the computer posting steps end at Share. TikTok Studio can schedule. X API writes have published rate limits. Reddit communities set their own karma and age bars, and Reddit does not publish those numbers.
 
 | Place | Text | Pictures and video |
 |---|---|---|
@@ -15,7 +17,7 @@ The limits change. `mktg accounts --json` has the ones that hold for sending fro
 
 ## Delivery files and covers for each place
 
-Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given.
+Make the picture in the shape each place wants first. `mktg media encode` keeps the shape it is given. To write every place from one film, use `mktg media repurpose`.
 
 | Place | Video | Cover |
 |---|---|---|
@@ -33,7 +35,7 @@ ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -q:v 2 instagram-cover.jpg
 ffmpeg -ss 2.5 -i vertical.mp4 -frames:v 1 -vf scale=2160:3840 shorts-thumbnail.jpg
 ```
 
-Then run `mktg media check <file> --platform x`, `linkedin` or `vertical` on each video.
+Then run `mktg media check <file> --platform x`, `linkedin`, `vertical`, `ig`, `tiktok` or `shorts` on each video.
 
 ## LinkedIn
 

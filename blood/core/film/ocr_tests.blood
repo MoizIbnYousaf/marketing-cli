@@ -1,0 +1,40 @@
+namespace core.ocr
+
+test "pictures and films are told apart by their ending" {
+    assert kind("cover.PNG") == "image" && kind("clip.mp4") == "video" && kind("notes.md") == ""
+}
+
+test "a frame has the time in the middle of its part of the film" {
+    assert [moment(i, 12, 60.0) for i in 1..4] == [2.5, 7.5, 12.5] && moment(1, 1, 60.0) == 30.0
+}
+
+test "tesseract reads burned-in words when it is on this computer" {
+    provide { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Host, std.sys.ProcSys } {
+        if !available() || std.sys.which("ffmpeg", .BinaryOnly) is .None { return }
+        let tmp = std.r#test.TempDir.with_prefix("ocr")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let font = font() ?? return
+        // Some builds of FFmpeg cannot draw words.
+        if !ground.programs.run("ffmpeg", ["-hide_banner", "-filters"], 15_000, .None).out.contains(" drawtext ") { return }
+        let cover = "${tmp.path()}/cover.png"
+        let drawn = ground.programs.run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white:s=900x220:d=1", "-vf", "drawtext=fontfile=$font:text='Make your Mac yours':fontsize=42:fontcolor=black:x=40:y=80", "-frames:v", "1", cover.clone()], 15_000, .None)
+        assert drawn.code == .Some(0)
+        let seen = read(cover, "cover.png", 1)?
+        assert seen.len() == 1 && seen[0].location == "image"
+        assert core.brand_claims.holds(seen[0].text, "Make your Mac yours")
+        let clip = "${tmp.path()}/clip.mp4"
+        let film = ground.programs.run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white:s=900x220:d=2", "-vf", "drawtext=fontfile=$font:text='Make your Mac yours':fontsize=42:fontcolor=black:x=40:y=80", "-pix_fmt", "yuv420p", clip.clone()], 20_000, .None)
+        assert film.code == .Some(0)
+        let frames = read(clip, "clip.mp4", 2)?
+        assert frames.len() >= 1
+        assert frames.any({ s => core.brand_claims.holds(s.text, "Make your Mac yours") })
+        assert frames[0].timestamp is .Some(_)
+    }
+}
+
+fn font() -> Option<str> needs { std.sys.Fs } {
+    for path in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"] {
+        if core.disk.is_file(path) { return .Some(path.clone()) }
+    }
+    .None
+}

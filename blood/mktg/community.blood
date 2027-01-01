@@ -1,0 +1,139 @@
+/// `mktg community`: seeded Reddit and Hacker News rules, and a local check of one draft. Nothing is posted.
+namespace mktg.community
+
+const STEPS: [str; 2] = ["list", "check"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? "list"
+    if !STEPS.any({ s => s == what }) {
+        fail core.invalid("mktg community does not know '$what'", ["mktg community list --for window-manager --json", "mktg community check draft.md --to r/MacOS --at 2027-01-02T12:00:00Z --json"])
+    }
+    match what {
+        "check" => check(c)?
+        _ => list(c)?
+    }
+}
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done fails { core.Refusal } {
+    c.no_more_than(1)?
+    let listed = core.community.list(c.text("--for"))
+    .{ json: std.json.encode(listed), display: .Some(show_list(listed, c.shared)) }
+}
+
+priv fn check(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let to = c.text("--to") ?? fail core.invalid("Say the community with --to", ["mktg community check draft.md --to r/MacOS --at 2027-01-02T12:00:00Z --json"])
+    core.say.refuse_control(to, "--to")?
+    let draft = draft_of(c)?
+    let report = core.community.check(to, draft)?
+    .{ json: std.json.encode(report), display: .Some(show_check(report, c.shared)), exit: if report.ok { 0 } else { 4 } }
+}
+
+priv fn draft_of(c: mktg.call.Call) -> core.community.Draft needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let draft = core.community.Draft {}
+    if c.input()? is .Some(given) {
+        draft.title = core.shape.said(given, "title")
+        draft.body = core.shape.said(given, "body")
+        if core.shape.text(given, "url") is .Some(u) { draft.url = .Some(u) }
+        if core.shape.text(given, "flair") is .Some(f) { draft.flair = .Some(f) }
+        if core.shape.text(given, "at") is .Some(a) { draft.at = a }
+        draft.karma = whole(given, "karma")
+        draft.account_days = whole(given, "accountDays")
+        if draft.account_days is .None { draft.account_days = whole(given, "account_days") }
+        draft.project_days = whole(given, "projectDays")
+        if draft.project_days is .None { draft.project_days = whole(given, "project_days") }
+        draft.windows = whole(given, "windows")
+        draft.apps = whole(given, "apps")
+        if given.get_view("discloses") is .Some(v) { draft.discloses = v.as_bool() }
+        if given.get_view("aiWritten") is .Some(v) { draft.ai_written = v.as_bool() }
+        if given.get_view("ai_written") is .Some(v) && draft.ai_written is .None { draft.ai_written = v.as_bool() }
+        if core.shape.text(given, "category") is .Some(k) { draft.category = .Some(k) }
+        if core.shape.text(given, "trust") is .Some(t) { draft.trust = .Some(t) }
+    } else {
+        let file = c.words.get_cloned(1) ?? fail core.invalid("Give the draft file, or --input JSON", ["mktg community check draft.md --to r/MacOS --json"])
+        let text = read(c.shared.cwd, file)?
+        let (title, body) = split_draft(text)
+        draft.title = title
+        draft.body = body
+    }
+    if c.text("--title") is .Some(t) { draft.title = t }
+    if c.text("--flair") is .Some(f) { draft.flair = .Some(f) }
+    if c.text("--at") is .Some(a) { draft.at = a }
+    if draft.at == "" { draft.at = ground.dates.iso(std.sys.Clock.wall()) }
+    if c.text("--karma") is .Some(n) { draft.karma = .Some(number(n, "--karma")?) }
+    if c.text("--account-days") is .Some(n) { draft.account_days = .Some(number(n, "--account-days")?) }
+    if c.text("--project-days") is .Some(n) { draft.project_days = .Some(number(n, "--project-days")?) }
+    if c.text("--windows") is .Some(n) { draft.windows = .Some(number(n, "--windows")?) }
+    if c.text("--apps") is .Some(n) { draft.apps = .Some(number(n, "--apps")?) }
+    if c.has("--discloses") { draft.discloses = .Some(true) }
+    if c.has("--ai-written") { draft.ai_written = .Some(true) }
+    if c.text("--category") is .Some(k) { draft.category = .Some(k) }
+    if c.text("--trust") is .Some(t) { draft.trust = .Some(t) }
+    core.say.refuse_control(draft.title, "title")?
+    core.say.refuse_control(draft.body, "body")?
+    core.say.refuse_control(draft.at, "--at")?
+    draft
+}
+
+priv fn whole(v: std.json.Value, key: str) -> Option<u64> {
+    if core.shape.number(v, key) is .Some(n) && n >= 0.0 && n < 1.0e15 { .Some(n.to_u64()) } else { .None }
+}
+
+priv fn number(text: str, flag: str) -> u64 fails { core.Refusal } {
+    std.num.parse_u64(text) catch { std.Overflow { .. } | std.Malformed { .. } => fail core.invalid("$flag is not a whole number", ["Leave $flag out when nobody counted it"]) }
+}
+
+/// The title and the body of a draft file. The block between two lines of `---` at the top is about the draft and no
+/// part of it. A `title` there counts when the text has none of its own.
+priv fn split_draft(text: str) -> (str, str) {
+    let lines = [std.text.strip_suffix(l, "\r") ?? l.clone() for l in text.split("\n")]
+    let (at, named): (u64, str) = (0, "")
+    while at < lines.len() && ground.text.trim(lines[at]) == "" { at += 1 }
+    if at < lines.len() && ground.text.trim(lines[at]) == "---" {
+        let end = at + 1
+        while end < lines.len() && ground.text.trim(lines[end]) != "---" { end += 1 }
+        // Without a second line it is a rule in the text.
+        if end < lines.len() {
+            let title = ground.rx.of(r#"^title:\s*(["']?)(.*?)\1\s*$"#, "i")
+            for i in at + 1..end { if title.first(lines[i], 0) is .Some(f) { named = f.text(lines[i], 2) } }
+            at = end + 1
+        }
+    }
+    while at < lines.len() && ground.text.trim(lines[at]) == "" { at += 1 }
+    if at >= lines.len() { return (named, "") }
+    let first = ground.text.trim(lines[at])
+    let head: Option<str> = if first.starts_with("# ") { .Some(first[2..first.len()].clone()) } else if first.starts_with("Title:") { .Some(first[6..first.len()].clone()) } else { .None }
+    let from = if head is .Some(_) { at + 1 } else { at }
+    let body = std.text.join([lines[i].clone() for i in from..lines.len()], "\n")
+    (if head is .Some(h) { ground.text.trim(h) } else { named }, body)
+}
+
+priv fn read(cwd: str, file: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(file, "file")?
+    let path = if file.starts_with("/") { std.path.normalize(file) } else {
+        ground.inside.path(cwd, file) catch { ground.inside.Outside { why } => fail core.invalid("Invalid path '$file': $why", []) }
+    }
+    let text = ground.files.read(path) catch { std.sys.IoError { kind, .. } => fail core.io(file, core.disk.why(kind)) }
+    text ?? fail core.not_found("file: $file", ["Give its path from this folder, or a full one"])
+}
+
+priv fn show_list(listed: core.community.Listed, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg community")} ${s.dim(if listed.category is .Some(c) { "- $c" } else { "- seeded communities" })}"]
+    for row in listed.communities {
+        lines.push("  ${row.rank}. ${row.name}  ${s.dim(row.fit)}")
+        lines.push("     ${row.why}")
+        lines.push("     ${s.dim("${row.source} (verified ${row.verified})")}")
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+priv fn show_check(r: core.community.Report, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg community check")} ${s.dim("- ${r.name}, ${r.weekday}, ${r.at}")}"]
+    if r.issues.len() == 0 { lines.push("  No rule of this checker fired.") }
+    for i in r.issues {
+        lines.push("  [${if i.severity == .Error { "error" } else { "warn" }}] ${i.rule}: ${i.message}")
+        lines.push("     ${s.dim("${i.source} (verified ${i.verified})")}")
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}

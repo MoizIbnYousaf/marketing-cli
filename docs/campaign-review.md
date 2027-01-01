@@ -65,6 +65,8 @@ mktg media encode capture.mov social.mp4 --audio-file effects.wav --fps 60 --jso
 mktg media check social.mp4 --require-audio --json
 ```
 
+To turn one finished film into Instagram Reels, TikTok, YouTube Shorts, LinkedIn and X files, run `mktg media repurpose social.mp4 --dry-run --json`, then the same command without `--dry-run`. It writes under `marketing/video/<name>/`, never over a file that is there, copies the original soundtrack, and adds no music. Nothing is posted.
+
 The replacement becomes the only audio stream. Align its duration with the picture within 50 ms. For a silent video, use `--mute`. Use a fresh MP4 path. Two-pass encoding uses an isolated pass log, and FFmpeg selects the appropriate H.264 level. A required audio check fails the report when the stream is missing, silent or unmeasurable. Check `ok` and listen through the file to verify the actual sounds.
 
 ## Update existing Typefully items

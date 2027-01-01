@@ -79,6 +79,7 @@ mktg index status --json                     # compiled .mktg/index.json health
 mktg index query "<term>" --json             # look a word up in brand/, the plan, teardowns, .seo/, .aeo/, emails, research
 mktg cmo brief --json                        # what matters today (at most three things), then where every part of the marketing stands
 mktg scorecard --channel x --since 30d --json # which formats work: median, save rate, completion, and a verdict only after 3 counted posts
+mktg inventory --channel x --rank-by bookmarks-per-impression --json # past posts and media, ranked for reuse. Unknown stays unknown
 mktg route "<any question>" --json           # how: the skill, the part to read, the command, the Studio action, what this project knows, which outside tool
 ```
 
@@ -115,6 +116,7 @@ Every answer has its source. `mark` says when it is a guess, when sources disagr
 ### Brand Memory, References & Evidence Rigor
 ```bash
 mktg brand freshness --json
+mktg brand truth check --json                           # live site and copy against brand/product-truth.md
 mktg brand kit --json                                   # typed colors/typography/visual tokens
 mktg brand claims --json                                # Claims Blacklist hard gate
 mktg brand evidence --strict --include-refs --json      # epistemic tags, em dashes, attributions
@@ -125,7 +127,10 @@ mktg brand research init <slug> --question "..." --depth full --json
 mktg brand research check <slug> --strict --json
 mktg brand research blind-review-packet <slug> --json   # strips conclusion for unbiased review
 mktg lint campaign marketing/calendar.json --json        # local report with profile and date checks
-mktg lint copy <file...> --json                         # structural anti-slop & blacklist lint
+mktg lint copy <file...> --json                         # structural anti-slop, Claims Blacklist, and brand/claims.md
+mktg lint media <file...> --json                        # banned on-screen text in pictures and films, with timestamps
+mktg community list --for window-manager --json         # seeded Reddit and HN places, ranked, with source URLs
+mktg community check draft.md --to r/MacOS --at 2027-01-02T12:00:00Z --json  # local pre-post check; nothing is posted
 ```
 
 ### Campaign Email Studio (no sending)
@@ -149,7 +154,17 @@ mktg media readability <file> --mobile-width 390 --json
 mktg media check <file> --platform both --check-audio --json
 mktg media encode clip.mov demo.mp4 --audio-file effects.wav --dry-run --json
 mktg media check demo.mp4 --require-audio --json
+mktg media repurpose clip.mp4 --platforms ig,tiktok,shorts,linkedin,x --dry-run --json
+mktg media check marketing/video/clip/ig/video.mp4 --platform ig --json
 ```
+
+### Asset rights and clearance
+```bash
+mktg rights list --json
+mktg rights add marketing/video/launch/final.mp4 --input '{"audio":"sfx-only","people":"none","clearedPlatforms":["instagram","tiktok","youtube-shorts"],"clearedBy":"Ana"}' --dry-run --json
+mktg rights check marketing/video/launch/final.mp4 --platform youtube --caption "Launch film" --json
+```
+The register is `marketing/assets/rights.json`, keyed by the hash of the file, or by the address of one on the web. Without it publishing warns and goes on. Once it exists, `mktg publish`, the outbox and a scheduled send refuse what is missing from it, on hold, not cleared for that place, or whose credit is not in the caption. YouTube long-form and YouTube Shorts are different places: `metadata.settings.youtube.short: true` says that it is a Short. See `docs/rights.md`.
 
 ### The Brand's Voice (ElevenLabs, the person's own characters)
 ```bash
@@ -180,11 +195,19 @@ mktg publish --adapter <name> --dry-run --input '<manifest>' --json
 mktg publish --adapter <name> --confirm --input '<manifest>' --json   # answers NEEDS_YES before anything leaves
 mktg publish --adapter postiz --cancel <remoteId> --confirm --json   # take back a scheduled post, with their yes
 mktg accounts --json                                                 # what is connected, and what each place takes
+mktg accounts limits [place] --json                                  # sourced upload, schedule, caption and rate limits
+mktg accounts ready <place> --kind short --when now --json           # yes | no | unknown, for any place. posts nothing
+mktg accounts health --json                                          # noted verification, limits hit, missing sign-in
+mktg accounts note <place> --input - --dry-run --json                # write down what the platform showed
 mktg accounts connect <place> --json                                 # get one place ready, when a post first needs it
 mktg outbox --json                                                   # what waits, what went out, needsYou[]
 mktg outbox open <id> --json                                         # one they send themselves: its page opens, with the words in it or copied
 mktg outbox cancel <id> --confirm --json                             # keep a waiting post from going out
+mktg schedule list --json                                            # one ledger across every platform
+mktg schedule add --platform youtube --account <name> --caption <file> --planned-at <time-with-zone> --dry-run --json
+mktg schedule recheck --json                                         # lint and rights on everything not yet published
 ```
+A ledger row is `scheduled` only with an external id, and `published` only with a permalink. `sent` is out without a link. A row that may be out already is `held`, not `failed`. A planned YouTube upload that was blocked stays `planned` or `held`. After brand rules change, run `mktg schedule recheck --json` before anything still waiting goes out. See [docs/schedule.md](docs/schedule.md).
 Status enum (definitions in `skills/cmo/rules/publish-index.md`): `queued-local` (native queue, NOT sent) | `yours` (direct hand-off, the person posts it) | `draft-external` (external draft, NOT scheduled) | `sent` (confirmed sent/scheduled) | `written-file` | `failed` (check provider if Unconfirmed) | `skipped`. `published` counts `sent` only. Any `failed` item exits `4`.
 
 ### Their Yes
@@ -231,4 +254,4 @@ mktg tool --list --json                     # list 12 standalone MIT CLIs in too
 
 ## Brand Files (Contract in `brand/SCHEMA.md`)
 
-All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).
+All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companions: `cmo-preferences.md` (90d), `product-truth.md` (pricing, plans, platforms, shipped features, and the source URLs that state them), `claims.md` (banned phrases, retired claims, required wording).

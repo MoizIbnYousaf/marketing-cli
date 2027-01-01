@@ -2,7 +2,7 @@
 namespace core.start
 
 /// `claims` and `words` are what the brand rules out. `place`: "their site", as a refusal calls it.
-struct Context { said: str, claims: Vec<str>, words: Vec<str>, proof: str, place: str }
+struct Context { said: str, claims: Vec<str>, words: Vec<str>, proof: str, place: str, book: core.brand_claims.Book }
 
 /// `more`: what they say in this very moment. It is a source like their own page.
 fn context(root: str, s: Option<State>, t: Texts, more: str) -> Context needs { Looks } {
@@ -21,6 +21,7 @@ fn context(root: str, s: Option<State>, t: Texts, more: str) -> Context needs { 
     Context {
         said: std.text.join([one.clone() for one in said if one != ""], "\n"), words
         claims: [row[0].clone() for row in core.lint.blacklist(core.disk.text_or_none("$root/brand/landscape.md") ?? "")]
+        book: core.brand_claims.parse(core.disk.text_or_none("$root/brand/claims.md") ?? "")
         proof: std.text.join([l.text.clone() for l in proof_lines(t.positioning)], "; ")
         place: if source.url is .Some(_) { "their site" } else if source.folder is .Some(_) { "their own page" } else { "what they told me" }
     }
@@ -30,7 +31,8 @@ fn context(root: str, s: Option<State>, t: Texts, more: str) -> Context needs { 
 fn Context.reader_for(c: Context, never: Vec<str>) -> Reader needs { ground.text.Icu } {
     let words = c.words.clone()
     for word in never { words.push(word.clone()) }
-    reader(c.said, c.place, c.proof, core.lint.forbid(c.claims, words))
+    let base = core.lint.forbid(c.claims, words)
+    reader(c.said, c.place, c.proof, base.with_brand(c.book))
 }
 
 /// Words that the voice rules out, one in a line or several with commas.

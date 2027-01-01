@@ -53,7 +53,7 @@ blood/
   lint.sh                  Blood source lint rules
   ground/                  OS, SQLite, HTTPS (libcurl), locks, time, regex, hashes, desktop, FFI
   core/                    Business rules, SQLite store, brand files, copy lint, outbox, accounts, yes-gate, SEO, AEO, film, page check
-  mktg/                    CLI entrypoint, 42 command handlers, embedded packs (inside.pack, package.pack)
+  mktg/                    CLI entrypoint, 46 command handlers, embedded packs (inside.pack, package.pack)
   server/                  Marketing Studio HTTP API, SSE events, background workers, sandboxed preview serving
   app/                     Native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
 rex/                       Portable Rex terminal integration (mktg.lua, mktg_radar.lua, mktg-radar-open, setup-rex.sh)
